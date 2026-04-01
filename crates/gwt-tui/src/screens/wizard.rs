@@ -912,22 +912,31 @@ fn default_agents() -> Vec<AgentEntry> {
 fn default_model_options(agent_id: &str) -> Vec<String> {
     match agent_id {
         "claude" => vec![
-            "Default".to_string(),
+            "Default (Opus 4.6)".to_string(),
             "opus".to_string(),
             "sonnet".to_string(),
             "haiku".to_string(),
         ],
         "codex" => vec![
-            "Default".to_string(),
-            "o3".to_string(),
-            "o4-mini".to_string(),
+            "Default (Auto)".to_string(),
+            "gpt-5.3-codex".to_string(),
+            "gpt-5.2-codex".to_string(),
+            "gpt-5.1-codex-max".to_string(),
+            "gpt-5.2".to_string(),
+            "gpt-5.1-codex-mini".to_string(),
         ],
         "gemini" => vec![
-            "Default".to_string(),
+            "Default (Auto)".to_string(),
+            "gemini-3-pro-preview".to_string(),
+            "gemini-3-flash-preview".to_string(),
             "gemini-2.5-pro".to_string(),
             "gemini-2.5-flash".to_string(),
+            "gemini-2.5-flash-lite".to_string(),
         ],
-        "opencode" => vec!["Default".to_string()],
+        "opencode" => vec![
+            "Default (Auto)".to_string(),
+            "Custom (provider/model)".to_string(),
+        ],
         _ => vec!["Default".to_string()],
     }
 }
