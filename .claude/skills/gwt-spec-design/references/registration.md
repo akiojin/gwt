@@ -22,18 +22,17 @@ Pick the next available number.
 All SPECs must use the `gwt-spec:` prefix:
 
 ```text
-gwt-spec: <concise description in the current user's language>
+gwt-spec: <concise English imperative description>
 ```
 
 - Always use `gwt-spec:` (not other prefixes).
-- Description should be a short action-oriented summary in the current user's
-  language.
+- Description should be a short imperative summary in English.
 
 ## Directory creation
 
 ```bash
 python3 ".claude/scripts/spec_artifact.py" \
-  --repo "." --create --title "gwt-spec: <description in the current user's language>"
+  --repo "." --create --title "gwt-spec: <description>"
 ```
 
 This creates:
@@ -48,7 +47,7 @@ specs/SPEC-{id}/
 ```json
 {
   "id": "SPEC-{id}",
-  "title": "gwt-spec: <description in the current user's language>",
+  "title": "gwt-spec: <description>",
   "status": "open",
   "phase": "Specify",
   "created_at": "2024-01-01T00:00:00Z",
@@ -62,9 +61,6 @@ After directory creation, write spec.md populated from the intake memo and
 domain model summary.
 
 ### Template
-
-Use the current user's language for the actual artifact text. The headings below
-show structure, not a required output language.
 
 ```markdown
 # Feature Specification: <title>

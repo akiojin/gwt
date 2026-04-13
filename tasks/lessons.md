@@ -75,6 +75,26 @@ Branches 一覧や Launch Agent の Issue 選択、Specs 一覧が global cache
 3. cache path や startup refresh を変えるときは、consumer 側の Rust test と
    index runner 側の Python test を同じ変更で固定する。
 
+## 2026-04-13 — test: PTY-heavy unit test は並列 `openpty` 競合を避ける
+
+### 事象
+
+`cargo test -p gwt-core -p gwt-terminal -p gwt-tui` を広く回すと、
+`gwt-terminal` の `manager` / `pane` / `pty` unit test が
+`failed to openpty: Unknown error: -6` で断続的に失敗した。
+
+### 原因
+
+- PTY を実際に確保する unit test が多数あり、デフォルトの並列 test 実行で
+  `openpty` が一時的に資源不足になっていた。
+- 一部テストは失敗を黙って skip しており、失敗原因を固定せずに見逃していた。
+
+### 再発防止策
+
+1. `gwt-terminal` の PTY-heavy unit test は共通 lock で直列化し、`openpty` 競合を避ける。
+2. 資源不足を理由に黙って return する skip を残さず、期待する成功条件をそのまま assertion に戻す。
+3. terminal/runtime 境界のように PTY と crossterm の両方を触る変更では、focused test だけでなく workspace 全体の broad verification まで再実行して flake を早めに表面化させる。
+
 ## 2026-04-12 — fix: 端末喪失時の crossterm 内部スピンによる CPU 100%
 
 ### 事象

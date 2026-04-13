@@ -29,6 +29,15 @@
           }
         ],
         "matcher": "Bash"
+      },
+      {
+        "hooks": [
+          {
+            "command": "'/Users/akiojin/Workbench/gwt/feature/update-skills/target/debug/gwt-tui' hook workflow-policy",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
       }
     ],
     "SessionStart": [

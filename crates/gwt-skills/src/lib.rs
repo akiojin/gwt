@@ -499,6 +499,14 @@ mod tests {
             dirs.contains(&"gwt-spec-build"),
             "missing gwt-spec-build skill dir"
         );
+        assert!(
+            dirs.contains(&"gwt-register-issue"),
+            "missing gwt-register-issue skill dir"
+        );
+        assert!(
+            dirs.contains(&"gwt-fix-issue"),
+            "missing gwt-fix-issue skill dir"
+        );
     }
 
     #[test]
@@ -515,6 +523,14 @@ mod tests {
             })
             .collect();
         assert!(files.contains(&"gwt-pr.md"), "missing gwt-pr.md command");
+        assert!(
+            files.contains(&"gwt-register-issue.md"),
+            "missing gwt-register-issue.md command"
+        );
+        assert!(
+            files.contains(&"gwt-fix-issue.md"),
+            "missing gwt-fix-issue.md command"
+        );
         assert!(
             files.contains(&"gwt-spec-brainstorm.md"),
             "missing gwt-spec-brainstorm.md command"
@@ -652,6 +668,72 @@ mod tests {
             assert!(
                 !issue_skill.contains("Before posting with `gh issue comment`"),
                 "unexpected direct gh issue comment guidance in {relative}"
+            );
+            assert!(
+                issue_skill.contains(
+                    "**Spec Status:** ALIGNED | IMPLEMENTATION-GAP | SPEC-GAP | SPEC-AMBIGUOUS"
+                ),
+                "expected spec-status routing contract in {relative}"
+            );
+            assert!(
+                issue_skill.contains("## Related SPECs"),
+                "expected related-spec issue body contract in {relative}"
+            );
+        }
+
+        for (command_relative, claude_skill_relative, codex_skill_relative) in [
+            (
+                ".claude/commands/gwt-register-issue.md",
+                ".claude/skills/gwt-register-issue/SKILL.md",
+                ".codex/skills/gwt-register-issue/SKILL.md",
+            ),
+            (
+                ".claude/commands/gwt-fix-issue.md",
+                ".claude/skills/gwt-fix-issue/SKILL.md",
+                ".codex/skills/gwt-fix-issue/SKILL.md",
+            ),
+        ] {
+            let command = std::fs::read_to_string(workspace_root.join(command_relative))
+                .unwrap_or_else(|err| panic!("failed to read {command_relative}: {err}"));
+            assert!(
+                command.contains(claude_skill_relative),
+                "expected command wrapper to target {claude_skill_relative}: {command_relative}"
+            );
+            assert!(
+                workspace_root.join(claude_skill_relative).exists(),
+                "expected visible Claude skill asset for {command_relative}"
+            );
+            assert!(
+                workspace_root.join(codex_skill_relative).exists(),
+                "expected visible Codex skill asset for {command_relative}"
+            );
+        }
+
+        for relative in [
+            ".claude/skills/gwt-register-issue/SKILL.md",
+            ".codex/skills/gwt-register-issue/SKILL.md",
+        ] {
+            let register_skill = std::fs::read_to_string(workspace_root.join(relative))
+                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
+            assert!(
+                register_skill.contains(
+                    "Spec Status: ALIGNED | IMPLEMENTATION-GAP | SPEC-GAP | SPEC-AMBIGUOUS"
+                ),
+                "expected spec-status classification in {relative}"
+            );
+            assert!(
+                register_skill.contains("## Related SPECs"),
+                "expected related-spec body template in {relative}"
+            );
+            assert!(
+                register_skill.contains("gwt issue create --title ... -f ..."),
+                "expected canonical issue create guidance in {relative}"
+            );
+            assert!(
+                register_skill.contains(
+                    "If a clear owner SPEC already covers a spec gap or ambiguous requirement, do not create a plain Issue."
+                ),
+                "expected spec-gap stop rule in {relative}"
             );
         }
 

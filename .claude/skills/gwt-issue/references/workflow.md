@@ -13,6 +13,8 @@
   prior context.
 - Classify the request type:
   BUG | FEATURE | ENHANCEMENT | DOCUMENTATION | CHORE | QUESTION | UNCLASSIFIED
+- Classify the spec status:
+  ALIGNED | IMPLEMENTATION-GAP | SPEC-GAP | SPEC-AMBIGUOUS
 
 ### Step 3: Search for an existing destination
 
@@ -26,6 +28,8 @@
   Switch to resolve mode and continue there.
 - If a clear SPEC already owns the scope, do not create a new item.
   Switch to `gwt-spec-ops` and continue there.
+- If a clear owner SPEC already covers a spec gap or ambiguous requirement, do not
+  create a plain Issue. Continue with the SPEC workflow instead.
 - If the search returns plausible candidates but no single clear owner, stop and present
   the top 1-3 candidates instead of creating a new item.
 - Report the result with `Chosen Path: EXISTING` and continue with the owning workflow.
@@ -39,6 +43,7 @@
 - chore / maintenance task
 - question or investigation request
 - narrowly scoped enhancement that does not need new product behavior specified first
+- `Spec Status` is `ALIGNED` or `IMPLEMENTATION-GAP`
 
 **Create a new local SPEC directory when:**
 
@@ -47,6 +52,7 @@
 - UI / UX flow decisions
 - cross-cutting or multi-subsystem changes
 - non-trivial technical or product tradeoffs
+- `Spec Status` is `SPEC-GAP` or `SPEC-AMBIGUOUS`
 
 When the need for a SPEC is clear, do not create a plain Issue first. Create the SPEC
 through `gwt-spec-register` and continue through `gwt-spec-ops`. Only create a plain
@@ -56,6 +62,32 @@ Issue too when the user explicitly asks for separate GitHub tracking.
 
 - Use Conventional Commit style titles (`fix:`, `feat:`, `docs:`, `chore:`).
 - Fill the required body sections with concrete request context, not `_TODO_`.
+- Use the plain-Issue body structure:
+
+```markdown
+## Summary
+
+...
+
+## Background
+
+...
+
+## Expected Outcome
+
+...
+
+## Related SPECs
+
+- #1935 gwt-spec: ...
+
+## Notes
+
+...
+```
+
+- Omit `## Related SPECs` only when no clear owner SPEC exists.
+- If the owner SPEC is ambiguous, stop and present candidates instead of creating the Issue.
 
 ### Step 7: Return the created Issue or active owner
 

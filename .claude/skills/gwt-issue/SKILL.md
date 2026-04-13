@@ -72,6 +72,19 @@ Create a **new local SPEC directory** when the request includes any of:
 When the need for a SPEC is clear, do not create a plain Issue first. Create the SPEC
 through `gwt-spec-register` and continue through `gwt-spec-ops`.
 
+## Spec Status Classification
+
+Classify the request before creating anything:
+
+- `ALIGNED`: no missing or contradictory SPEC contract blocks the plain-Issue path.
+- `IMPLEMENTATION-GAP`: a current public surface or owner SPEC already defines the
+  behavior, but the implementation is missing, incomplete, or contradictory. Treat this
+  as bug-class Issue work when no duplicate exists yet.
+- `SPEC-GAP`: the desired behavior is not defined well enough in the owner SPEC. Do not
+  create a plain Issue when a clear owner SPEC exists; update or create the SPEC first.
+- `SPEC-AMBIGUOUS`: existing SPEC material is incomplete or conflicting. Stop plain-Issue
+  creation and return to SPEC clarification before tracking implementation work.
+
 ## Title Rules for Plain Issues
 
 Use Conventional Commit style titles:
@@ -97,6 +110,10 @@ Prefer a short imperative summary. Do not use vague titles.
 ## Expected Outcome
 
 (expected result or completion condition)
+
+## Related SPECs
+
+(- `#1935 gwt-spec: ...` when a clear owner SPEC exists; omit this section when no SPEC applies)
 
 ## Notes
 
@@ -139,6 +156,8 @@ surface fails with an auth error, stop and ask the user to refresh GitHub authen
 - Extract the request summary, intended outcome, relevant subsystem, and any links or
   prior context.
 - Classify the request type.
+- Classify the `Spec Status`:
+  `ALIGNED | IMPLEMENTATION-GAP | SPEC-GAP | SPEC-AMBIGUOUS`.
 
 ### 3. Search for an existing destination
 
@@ -150,20 +169,26 @@ surface fails with an auth error, stop and ask the user to refresh GitHub authen
 
 - If a clear open Issue already tracks the request, do not create a new item.
 - If a clear SPEC already owns the scope, do not create a new item.
+- If a clear owner SPEC already covers a spec gap or ambiguous requirement, do not
+  create a plain Issue. Continue with SPEC workflow instead.
 - Report the result with `Chosen Path: EXISTING` and continue with the owning workflow.
 
 ### 5. Choose plain Issue or new SPEC
 
 Use the decision rules above.
 
-- Plain Issue: create directly with `gwt issue create --title ... -f ...`.
+- Plain Issue: create directly with `gwt issue create --title ... -f ...` only when
+  `Spec Status` is `ALIGNED` or `IMPLEMENTATION-GAP`.
 - New SPEC: create through `gwt-spec-register` (local directory), then continue through
-  `gwt-spec-ops`.
+  `gwt-spec-ops`. Use this path when `Spec Status` is `SPEC-GAP` or `SPEC-AMBIGUOUS`,
+  or when the feature decision rules already require a SPEC.
 
 ### 6. Create the plain Issue when needed
 
 Use `gwt issue create --title ... -f <body-file>` with the required title rule and issue
-body structure. Fill the sections with concrete request context, not `_TODO_`.
+body structure. Fill the sections with concrete request context, not `_TODO_`. Include
+`## Related SPECs` when a clear owner SPEC exists. If the owner SPEC is ambiguous, stop
+and present candidates instead of creating the Issue.
 
 ### 7. Return the created Issue or active owner
 
@@ -179,6 +204,7 @@ Before creating anything, report the decision:
 ## Registration Decision
 
 **Request Type:** BUG | FEATURE | ENHANCEMENT | DOCUMENTATION | CHORE | QUESTION | UNCLASSIFIED
+**Spec Status:** ALIGNED | IMPLEMENTATION-GAP | SPEC-GAP | SPEC-AMBIGUOUS
 **Duplicate Check:** CLEAN | EXISTING-ISSUE | EXISTING-SPEC | AMBIGUOUS
 **Chosen Path:** ISSUE | NEW-SPEC | EXISTING
 **Action:** <specific next step>
