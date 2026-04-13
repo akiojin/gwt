@@ -4,7 +4,7 @@
       {
         "hooks": [
           {
-            "command": "'/Users/akiojin/Workbench/gwt/develop/target/debug/gwt-tui' hook runtime-state PostToolUse",
+            "command": "'/Users/akiojin/Workbench/gwt/feature/mouse-focus/target/debug/gwt-tui' hook runtime-state PostToolUse",
             "type": "command"
           }
         ],
@@ -15,7 +15,7 @@
       {
         "hooks": [
           {
-            "command": "'/Users/akiojin/Workbench/gwt/develop/target/debug/gwt-tui' hook runtime-state PreToolUse",
+            "command": "'/Users/akiojin/Workbench/gwt/feature/mouse-focus/target/debug/gwt-tui' hook runtime-state PreToolUse",
             "type": "command"
           }
         ],
@@ -24,18 +24,18 @@
       {
         "hooks": [
           {
-            "command": "'/Users/akiojin/Workbench/gwt/develop/target/debug/gwt-tui' hook block-bash-policy",
+            "command": "'/Users/akiojin/Workbench/gwt/feature/mouse-focus/target/debug/gwt-tui' hook workflow-policy",
             "type": "command"
           }
         ],
-        "matcher": "Bash"
+        "matcher": "*"
       }
     ],
     "SessionStart": [
       {
         "hooks": [
           {
-            "command": "'/Users/akiojin/Workbench/gwt/develop/target/debug/gwt-tui' hook runtime-state SessionStart",
+            "command": "'/Users/akiojin/Workbench/gwt/feature/mouse-focus/target/debug/gwt-tui' hook runtime-state SessionStart",
             "type": "command"
           }
         ],
@@ -46,7 +46,7 @@
       {
         "hooks": [
           {
-            "command": "'/Users/akiojin/Workbench/gwt/develop/target/debug/gwt-tui' hook runtime-state Stop",
+            "command": "'/Users/akiojin/Workbench/gwt/feature/mouse-focus/target/debug/gwt-tui' hook runtime-state Stop",
             "type": "command"
           }
         ],
@@ -57,7 +57,7 @@
       {
         "hooks": [
           {
-            "command": "'/Users/akiojin/Workbench/gwt/develop/target/debug/gwt-tui' hook runtime-state UserPromptSubmit",
+            "command": "'/Users/akiojin/Workbench/gwt/feature/mouse-focus/target/debug/gwt-tui' hook runtime-state UserPromptSubmit",
             "type": "command"
           }
         ],
