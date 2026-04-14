@@ -290,7 +290,7 @@ fi
 - **SC-010**: When no executable Python 3.9+ candidate exists, startup or clone completion continues and the warning explains how to install Python and verify `python` or `py -3`.
 - **SC-011**: Launching gwt-tui in a repo that has the legacy `$WORKTREE/.gwt/index/` directories causes them to be deleted automatically without user prompts.
 - **SC-012**: Running `chroma_index_runner.py --action search-files --repo-hash ... --worktree-hash ...` from a fresh shell (TUI not running) succeeds even when no index exists, by auto-building the index inline.
-- **SC-013**: Editing a SPEC file in an open Worktree causes the next `gwt-spec-search` query to return the new content within 3 seconds (via watcher debounce + incremental re-embed).
+- **SC-013**: Updating the cached `spec` section of a `gwt-spec` Issue under `~/.gwt/cache/issues/<repo-hash>/` causes the next `gwt-spec-search` query to return the new content, and non-`gwt-spec` Issues are excluded from the SPEC index.
 - **SC-014**: Removing a Worktree through gwt TUI causes `~/.gwt/index/<repo-hash>/worktrees/<wt-hash>/` to be deleted before the next event loop tick.
 - **SC-015**: gwt TUI startup launches the Issue index refresh as an asynchronous background job; `load_initial_data` and the first interactive frame are not blocked by `gh issue list` latency.
 - **SC-016**: Two concurrent runner processes attempting to write the same index DB serialize via flock without producing `crashed-*` directories.

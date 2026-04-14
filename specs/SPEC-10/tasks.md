@@ -141,3 +141,10 @@
 - [x] T-IDX-048 Run `cargo fmt` and commit any formatting changes
 - [ ] T-IDX-049 Manual e2e (5 scenarios from `specs/SPEC-10/quickstart.md` Phase 8 additions) — pending user verification
 - [x] T-IDX-050 Open `bugfix/not-work-index → develop` PR with structured commit history per phase
+
+### Phase 8h: Issue-first SPEC search alignment
+
+- [ ] T-IDX-051 Add RED tests proving `search-specs` indexes `gwt-spec` Issue cache content and excludes non-SPEC Issues
+- [ ] T-IDX-052 Update `crates/gwt-core/runtime/chroma_index_runner.py` so `index-specs` / `search-specs` read `~/.gwt/cache/issues/<repo-hash>/` instead of `project_root/specs/SPEC-*`
+- [ ] T-IDX-053 Align active skill / command / contract docs with the Issue-first SPEC source of truth
+- [ ] T-IDX-054 Refresh `specs/SPEC-10/progress.md` and rerun focused verification for the issue-first SPEC search path
