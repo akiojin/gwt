@@ -378,6 +378,881 @@ pub fn worktree_fingerprint(worktree: &Path) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Exact working-tree state of the tracked Work event log.
+///
+/// This classification intentionally does not reuse [`worktree_fingerprint`]:
+/// verification freshness excludes `.gwt/`, while settlement is concerned
+/// only with `.gwt/work/events.jsonl` (SPEC-2359 FR-553).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkEventPathState {
+    Staged,
+    Unstaged,
+    Untracked,
+    Deleted,
+}
+
+/// Fail-closed reason returned by the live Work event Git probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkEventSettlementFailure {
+    Dirty(WorkEventPathState),
+    GitStatus,
+    MissingEventInHead,
+    MissingUpstream,
+    MissingRemoteRef,
+    RemoteReadback,
+    UnpushedHead,
+    RemoteDiverged,
+    ProbeDrift,
+}
+
+/// Result of proving that the exact Work event log is committed and present
+/// at the configured upstream's live remote SHA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkEventSettlementDecision {
+    Settled {
+        head_oid: String,
+        event_blob_oid: String,
+        remote: String,
+        remote_ref: String,
+        remote_oid: String,
+    },
+    Refused {
+        failure: WorkEventSettlementFailure,
+        detail: String,
+    },
+}
+
+const WORK_EVENT_SETTLEMENT_STATE_FILE: &str = "work-event-settlement.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkEventSettlementStatus {
+    Unsettled,
+    Settled,
+}
+
+/// Machine-local delivery evidence and the optional Stop obligation created
+/// by an explicit terminal Work update (FR-553/FR-555).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkEventSettlementRecord {
+    pub schema_version: u32,
+    pub session_id: String,
+    pub worktree: String,
+    pub event_path: String,
+    pub event_content_hash: String,
+    pub status: WorkEventSettlementStatus,
+    pub obligation_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<WorkEventSettlementFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<DateTime<Utc>>,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkEventSettlementGateFailure {
+    MissingSession,
+    StateUnavailable,
+    InvalidState,
+    SessionMismatch,
+    WorktreeMismatch,
+    EventPathMismatch,
+    EventStateChanged,
+    Delivery(WorkEventSettlementFailure),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEventSettlementGateError {
+    pub operation: String,
+    pub failure: WorkEventSettlementGateFailure,
+    pub detail: String,
+}
+
+impl std::fmt::Display for WorkEventSettlementGateError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} refused by Work Event Settlement ({:?}): {}",
+            self.operation, self.failure, self.detail
+        )
+    }
+}
+
+impl std::error::Error for WorkEventSettlementGateError {}
+
+impl WorkEventSettlementDecision {
+    fn refused(failure: WorkEventSettlementFailure, detail: impl Into<String>) -> Self {
+        Self::Refused {
+            failure,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl WorkEventSettlementGateError {
+    fn new(
+        operation: impl Into<String>,
+        failure: WorkEventSettlementGateFailure,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            operation: operation.into(),
+            failure,
+            detail: detail.into(),
+        }
+    }
+}
+
+fn canonical_worktree_identity(worktree: &Path) -> String {
+    let canonical = dunce::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    let normalized = canonical
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    #[cfg(windows)]
+    let normalized = normalized.to_lowercase();
+    normalized
+}
+
+fn work_event_relative_path(worktree: &Path) -> io::Result<String> {
+    gwt_core::paths::gwt_repo_local_work_events_path(worktree)
+        .strip_prefix(worktree)
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
+}
+
+fn work_event_content_hash(worktree: &Path) -> io::Result<String> {
+    let bytes = fs::read(gwt_core::paths::gwt_repo_local_work_events_path(worktree))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn compute_work_event_settlement_hash(record: &WorkEventSettlementRecord) -> String {
+    let mut canonical = record.clone();
+    canonical.content_hash.clear();
+    let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn work_event_settlement_integrity_ok(record: &WorkEventSettlementRecord) -> bool {
+    !record.content_hash.is_empty()
+        && record.content_hash == compute_work_event_settlement_hash(record)
+}
+
+/// Load the machine-local Work Event Settlement state. There is deliberately
+/// no worktree-mirror fallback: a tracked mirror would itself reopen the
+/// delivery obligation this record is meant to settle.
+pub fn load_work_event_settlement(
+    worktree: &Path,
+) -> io::Result<Option<WorkEventSettlementRecord>> {
+    let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
+    let Some(contents) =
+        crate::cli::trusted_store::read(&worktree, WORK_EVENT_SETTLEMENT_STATE_FILE)?
+    else {
+        return Ok(None);
+    };
+    let record = serde_json::from_str::<WorkEventSettlementRecord>(&contents)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    if record.schema_version != 1 || !work_event_settlement_integrity_ok(&record) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Work Event Settlement state has an invalid schema or integrity hash",
+        ));
+    }
+    Ok(Some(record))
+}
+
+/// Return whether a Work update for this Session is terminal and therefore
+/// must open (or reopen) an exact Work Event Settlement obligation.
+///
+/// This is deliberately a narrow lifecycle signal rather than a general
+/// "skill is active" check: active producing phases keep normal Work
+/// reminders, while verify/PR phases, completed build/execution lifecycles,
+/// and an already-open obligation stay in settlement mode (FR-555/FR-556).
+pub(crate) fn terminal_work_event_settlement_required(worktree: &Path, session_id: &str) -> bool {
+    let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
+
+    if let Ok(Some(build)) = gwt_core::skill_state::load(&worktree, crate::cli::build::SKILL_NAME) {
+        let terminal_phase = build
+            .phase
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|phase| matches!(phase, "verify" | "pr"));
+        if build.session_id == session_id && (!build.active || terminal_phase) {
+            return true;
+        }
+    }
+
+    if let Ok(Some(execution)) = execution_state::load(&worktree) {
+        if execution.primary_session_id == session_id
+            && execution.status != execution_state::ExecutionControlStatus::Active
+            && execution_state::integrity_ok(&execution)
+        {
+            return true;
+        }
+    }
+
+    matches!(
+        load_work_event_settlement(&worktree),
+        Ok(Some(record)) if record.session_id == session_id && record.obligation_open
+    )
+}
+
+fn save_work_event_settlement_unleased(
+    worktree: &Path,
+    record: &WorkEventSettlementRecord,
+) -> io::Result<WorkEventSettlementRecord> {
+    if crate::cli::trusted_store::trusted_dir_for_worktree(worktree).is_none() {
+        return Err(io::Error::new(
+            ErrorKind::NotFound,
+            "repo-scoped trusted store cannot be resolved for this worktree",
+        ));
+    }
+    let mut record = record.clone();
+    record.content_hash = compute_work_event_settlement_hash(&record);
+    let bytes = serde_json::to_vec_pretty(&record)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    crate::cli::trusted_store::write(worktree, WORK_EVENT_SETTLEMENT_STATE_FILE, &bytes)?;
+    let readback = crate::cli::trusted_store::read(worktree, WORK_EVENT_SETTLEMENT_STATE_FILE)?
+        .ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::NotFound,
+                "trusted Work Event Settlement write did not survive readback",
+            )
+        })?;
+    let readback_record = serde_json::from_str::<WorkEventSettlementRecord>(&readback)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    if readback_record != record || !work_event_settlement_integrity_ok(&readback_record) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "trusted Work Event Settlement readback differs from the written record",
+        ));
+    }
+    Ok(record)
+}
+
+fn settlement_state_error(
+    operation: &str,
+    failure: WorkEventSettlementGateFailure,
+    error: impl std::fmt::Display,
+) -> WorkEventSettlementGateError {
+    WorkEventSettlementGateError::new(operation, failure, error.to_string())
+}
+
+fn new_work_event_settlement_record(
+    worktree: &Path,
+    session_id: &str,
+    event_content_hash: String,
+    obligation_open: bool,
+) -> io::Result<WorkEventSettlementRecord> {
+    let now = Utc::now();
+    Ok(WorkEventSettlementRecord {
+        schema_version: 1,
+        session_id: session_id.to_string(),
+        worktree: canonical_worktree_identity(worktree),
+        event_path: work_event_relative_path(worktree)?,
+        event_content_hash,
+        status: WorkEventSettlementStatus::Unsettled,
+        obligation_open,
+        last_failure: None,
+        head_oid: None,
+        upstream_remote: None,
+        upstream_ref: None,
+        upstream_oid: None,
+        opened_at: obligation_open.then_some(now),
+        updated_at: now,
+        settled_at: None,
+        content_hash: String::new(),
+    })
+}
+
+/// Persist the exact event state created by an explicit terminal Work update.
+/// The state is machine-local and remains open until a live push readback
+/// proves that exact content settled.
+pub fn open_work_event_settlement_obligation(
+    worktree: &Path,
+    session_id: &str,
+) -> Result<WorkEventSettlementRecord, WorkEventSettlementGateError> {
+    const OPERATION: &str = "workspace.update";
+    if session_id.trim().is_empty() {
+        return Err(WorkEventSettlementGateError::new(
+            OPERATION,
+            WorkEventSettlementGateFailure::MissingSession,
+            "GWT_SESSION_ID is required to bind the settlement obligation",
+        ));
+    }
+    let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
+    if crate::cli::trusted_store::trusted_dir_for_worktree(&worktree).is_none() {
+        return Err(WorkEventSettlementGateError::new(
+            OPERATION,
+            WorkEventSettlementGateFailure::StateUnavailable,
+            "repo-scoped trusted store cannot be resolved; the obligation was not recorded",
+        ));
+    }
+    crate::cli::trusted_store::with_write_lease(&worktree, || {
+        let event_content_hash = work_event_content_hash(&worktree)?;
+        let record =
+            new_work_event_settlement_record(&worktree, session_id, event_content_hash, true)?;
+        save_work_event_settlement_unleased(&worktree, &record)
+    })
+    .map_err(|error| {
+        settlement_state_error(
+            OPERATION,
+            WorkEventSettlementGateFailure::StateUnavailable,
+            error,
+        )
+    })
+}
+
+fn validate_work_event_settlement_binding(
+    worktree: &Path,
+    session_id: &str,
+    operation: &str,
+    record: &WorkEventSettlementRecord,
+    event_content_hash: &str,
+) -> Result<(), WorkEventSettlementGateError> {
+    if record.session_id != session_id {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::SessionMismatch,
+            format!(
+                "settlement belongs to Session {}; current Session is {session_id}; perform the final Work update for this Session",
+                record.session_id
+            ),
+        ));
+    }
+    let worktree_identity = canonical_worktree_identity(worktree);
+    if record.worktree != worktree_identity {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::WorktreeMismatch,
+            format!(
+                "settlement belongs to worktree {}; current worktree is {worktree_identity}",
+                record.worktree
+            ),
+        ));
+    }
+    let event_path = work_event_relative_path(worktree).map_err(|error| {
+        settlement_state_error(
+            operation,
+            WorkEventSettlementGateFailure::EventPathMismatch,
+            error,
+        )
+    })?;
+    if record.event_path != event_path {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::EventPathMismatch,
+            format!(
+                "settlement is bound to {}; current exact path is {event_path}",
+                record.event_path
+            ),
+        ));
+    }
+    if record.event_content_hash != event_content_hash {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::EventStateChanged,
+            format!(
+                "{event_path} changed after the recorded terminal state; repeat the final Work update before commit/push"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Lease-internal Work Event Settlement gate. Callers must hold this
+/// worktree's trusted-store write lease for the full check-and-mutate cycle.
+pub(crate) fn require_work_event_settlement_unleased(
+    worktree: &Path,
+    session_id: &str,
+    operation: &str,
+) -> Result<WorkEventSettlementRecord, WorkEventSettlementGateError> {
+    if session_id.trim().is_empty() {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::MissingSession,
+            "GWT_SESSION_ID is required for Work Event Settlement",
+        ));
+    }
+    let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
+    if crate::cli::trusted_store::trusted_dir_for_worktree(&worktree).is_none() {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::StateUnavailable,
+            "repo-scoped trusted store cannot be resolved",
+        ));
+    }
+    let event_content_hash = work_event_content_hash(&worktree).map_err(|error| {
+        settlement_state_error(
+            operation,
+            WorkEventSettlementGateFailure::StateUnavailable,
+            error,
+        )
+    })?;
+    let mut record = match load_work_event_settlement(&worktree).map_err(|error| {
+        settlement_state_error(
+            operation,
+            WorkEventSettlementGateFailure::InvalidState,
+            error,
+        )
+    })? {
+        Some(record) => record,
+        None => new_work_event_settlement_record(
+            &worktree,
+            session_id,
+            event_content_hash.clone(),
+            false,
+        )
+        .map_err(|error| {
+            settlement_state_error(
+                operation,
+                WorkEventSettlementGateFailure::StateUnavailable,
+                error,
+            )
+        })?,
+    };
+    validate_work_event_settlement_binding(
+        &worktree,
+        session_id,
+        operation,
+        &record,
+        &event_content_hash,
+    )?;
+
+    let decision = probe_work_event_settlement(&worktree);
+    let content_hash_after = work_event_content_hash(&worktree).map_err(|error| {
+        settlement_state_error(
+            operation,
+            WorkEventSettlementGateFailure::EventStateChanged,
+            error,
+        )
+    })?;
+    if content_hash_after != event_content_hash {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::EventStateChanged,
+            "Work event content changed during settlement probe",
+        ));
+    }
+    let now = Utc::now();
+    record.updated_at = now;
+    match decision {
+        WorkEventSettlementDecision::Settled {
+            head_oid,
+            remote,
+            remote_ref,
+            remote_oid,
+            ..
+        } => {
+            record.status = WorkEventSettlementStatus::Settled;
+            record.obligation_open = false;
+            record.last_failure = None;
+            record.head_oid = Some(head_oid);
+            record.upstream_remote = Some(remote);
+            record.upstream_ref = Some(remote_ref);
+            record.upstream_oid = Some(remote_oid);
+            record.settled_at = Some(now);
+            save_work_event_settlement_unleased(&worktree, &record).map_err(|error| {
+                settlement_state_error(
+                    operation,
+                    WorkEventSettlementGateFailure::StateUnavailable,
+                    error,
+                )
+            })
+        }
+        WorkEventSettlementDecision::Refused { failure, detail } => {
+            record.status = WorkEventSettlementStatus::Unsettled;
+            record.last_failure = Some(failure);
+            record.head_oid = None;
+            record.upstream_remote = None;
+            record.upstream_ref = None;
+            record.upstream_oid = None;
+            record.settled_at = None;
+            save_work_event_settlement_unleased(&worktree, &record).map_err(|error| {
+                settlement_state_error(
+                    operation,
+                    WorkEventSettlementGateFailure::StateUnavailable,
+                    error,
+                )
+            })?;
+            Err(WorkEventSettlementGateError::new(
+                operation,
+                WorkEventSettlementGateFailure::Delivery(failure),
+                format!(
+                    "{detail}. Commit .gwt/work/events.jsonl with the task changes (or `chore(work): ...` only when it is the sole bookkeeping change), push the configured upstream, then retry."
+                ),
+            ))
+        }
+    }
+}
+
+/// Require live Work event settlement before a terminal or external mutation.
+/// Persisted `Settled` status is diagnostic only; this function always probes
+/// the configured remote again and fails closed on every unknown state.
+pub fn require_work_event_settlement(
+    worktree: &Path,
+    session_id: &str,
+    operation: &str,
+) -> Result<WorkEventSettlementRecord, WorkEventSettlementGateError> {
+    let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
+    if crate::cli::trusted_store::trusted_dir_for_worktree(&worktree).is_none() {
+        return Err(WorkEventSettlementGateError::new(
+            operation,
+            WorkEventSettlementGateFailure::StateUnavailable,
+            "repo-scoped trusted store cannot be resolved",
+        ));
+    }
+    crate::cli::trusted_store::with_write_lease(&worktree, || {
+        require_work_event_settlement_unleased(&worktree, session_id, operation)
+            .map_err(io::Error::other)
+    })
+    .map_err(|error| {
+        if let Some(gate_error) = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<WorkEventSettlementGateError>())
+        {
+            return gate_error.clone();
+        }
+        settlement_state_error(
+            operation,
+            WorkEventSettlementGateFailure::StateUnavailable,
+            error,
+        )
+    })
+}
+
+struct GitProbeOutput {
+    success: bool,
+    exit_code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn run_git_probe(worktree: &Path, args: &[&str]) -> io::Result<GitProbeOutput> {
+    if let Some(deadline) = gwt_core::operation_deadline::ensure_remaining("git")? {
+        let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
+            &gwt_core::process_console::global(),
+            gwt_core::process_console::ProcessKind::Git,
+            "git",
+            args,
+            gwt_core::process_console::SpawnOptions::new(format!("git {}", args.join(" ")))
+                .current_dir(worktree)
+                .forward_output(false),
+            deadline,
+        )?;
+        return Ok(GitProbeOutput {
+            success: output.success(),
+            exit_code: output.exit_code,
+            stdout: output.stdout.into_bytes(),
+            stderr: output.stderr.into_bytes(),
+        });
+    }
+    let output = gwt_core::process::hidden_command("git")
+        .args(args)
+        .current_dir(worktree)
+        .output()?;
+    Ok(GitProbeOutput {
+        success: output.status.success(),
+        exit_code: output.status.code(),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
+fn git_probe_text(worktree: &Path, args: &[&str]) -> Result<String, String> {
+    let output = run_git_probe(worktree, args).map_err(|error| error.to_string())?;
+    if !output.success {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("git {args:?} exited {:?}", output.exit_code)
+        } else {
+            stderr
+        });
+    }
+    String::from_utf8(output.stdout)
+        .map(|value| value.trim().to_string())
+        .map_err(|error| format!("git {args:?} returned non-UTF-8 output: {error}"))
+}
+
+fn work_event_status(worktree: &Path, relative_path: &str) -> Result<Vec<u8>, String> {
+    let output = run_git_probe(
+        worktree,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            relative_path,
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    if !output.success {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(output.stdout)
+}
+
+fn classify_work_event_status(status: &[u8]) -> Option<WorkEventPathState> {
+    let record = status
+        .split(|byte| *byte == 0)
+        .find(|record| !record.is_empty())?;
+    if record.len() < 2 {
+        return Some(WorkEventPathState::Unstaged);
+    }
+    let index = record[0];
+    let worktree = record[1];
+    if index == b'?' && worktree == b'?' {
+        return Some(WorkEventPathState::Untracked);
+    }
+    if index == b'D' || worktree == b'D' {
+        return Some(WorkEventPathState::Deleted);
+    }
+    if index != b' ' {
+        return Some(WorkEventPathState::Staged);
+    }
+    Some(WorkEventPathState::Unstaged)
+}
+
+fn configured_upstream(worktree: &Path) -> Result<(String, String), String> {
+    let branch = git_probe_text(worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    if branch.is_empty() {
+        return Err("HEAD is detached".to_string());
+    }
+    let remote = git_probe_text(
+        worktree,
+        &["config", "--get", &format!("branch.{branch}.remote")],
+    )?;
+    let remote_ref = git_probe_text(
+        worktree,
+        &["config", "--get", &format!("branch.{branch}.merge")],
+    )?;
+    if remote.is_empty() || remote_ref.is_empty() {
+        return Err(format!("branch {branch} has no configured upstream"));
+    }
+    Ok((remote, remote_ref))
+}
+
+fn live_remote_oid(
+    worktree: &Path,
+    remote: &str,
+    remote_ref: &str,
+) -> Result<Option<String>, String> {
+    let output = run_git_probe(worktree, &["ls-remote", "--exit-code", remote, remote_ref])
+        .map_err(|error| error.to_string())?;
+    if !output.success {
+        if output.exit_code == Some(2) {
+            return Ok(None);
+        }
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|error| format!("git ls-remote returned non-UTF-8 output: {error}"))?;
+    let mut lines = stdout.lines();
+    let line = lines
+        .next()
+        .ok_or_else(|| "git ls-remote returned no matching ref".to_string())?;
+    if lines.next().is_some() {
+        return Err("git ls-remote returned more than one matching ref".to_string());
+    }
+    let mut fields = line.split_whitespace();
+    let oid = fields
+        .next()
+        .ok_or_else(|| "git ls-remote omitted the object ID".to_string())?;
+    let observed_ref = fields
+        .next()
+        .ok_or_else(|| "git ls-remote omitted the ref name".to_string())?;
+    if fields.next().is_some()
+        || observed_ref != remote_ref
+        || !matches!(oid.len(), 40 | 64)
+        || !oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("git ls-remote returned an ambiguous ref record".to_string());
+    }
+    Ok(Some(oid.to_string()))
+}
+
+fn is_ancestor(worktree: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
+    let output = run_git_probe(
+        worktree,
+        &["merge-base", "--is-ancestor", ancestor, descendant],
+    )
+    .map_err(|error| error.to_string())?;
+    match output.exit_code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    }
+}
+
+/// Probe the live Git delivery state for `.gwt/work/events.jsonl`.
+///
+/// Every Git or parsing error refuses settlement. The probe reads the exact
+/// path and live configured remote; unrelated worktree changes are ignored.
+#[must_use]
+pub fn probe_work_event_settlement(worktree: &Path) -> WorkEventSettlementDecision {
+    let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
+    let events_path = gwt_core::paths::gwt_repo_local_work_events_path(&worktree);
+    let relative_path = match events_path.strip_prefix(&worktree) {
+        Ok(path) => path.to_string_lossy().replace('\\', "/"),
+        Err(error) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::GitStatus,
+                format!("cannot resolve Work event path: {error}"),
+            );
+        }
+    };
+
+    let status_before = match work_event_status(&worktree, &relative_path) {
+        Ok(status) => status,
+        Err(detail) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::GitStatus,
+                detail,
+            );
+        }
+    };
+    if let Some(state) = classify_work_event_status(&status_before) {
+        return WorkEventSettlementDecision::refused(
+            WorkEventSettlementFailure::Dirty(state),
+            format!("{relative_path} has {state:?} changes"),
+        );
+    }
+
+    let head_oid = match git_probe_text(&worktree, &["rev-parse", "--verify", "HEAD^{commit}"]) {
+        Ok(oid) if !oid.is_empty() => oid,
+        Ok(_) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::GitStatus,
+                "HEAD resolved to an empty object ID",
+            );
+        }
+        Err(detail) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::GitStatus,
+                detail,
+            );
+        }
+    };
+    let event_blob_oid = match git_probe_text(
+        &worktree,
+        &["rev-parse", "--verify", &format!("HEAD:{relative_path}")],
+    ) {
+        Ok(oid) if !oid.is_empty() => oid,
+        Ok(_) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::MissingEventInHead,
+                format!("HEAD does not contain {relative_path}"),
+            );
+        }
+        Err(detail) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::MissingEventInHead,
+                detail,
+            );
+        }
+    };
+    let (remote, remote_ref) = match configured_upstream(&worktree) {
+        Ok(upstream) => upstream,
+        Err(detail) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::MissingUpstream,
+                detail,
+            );
+        }
+    };
+    let remote_oid = match live_remote_oid(&worktree, &remote, &remote_ref) {
+        Ok(Some(oid)) => oid,
+        Ok(None) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::MissingRemoteRef,
+                format!("{remote} has no {remote_ref}"),
+            );
+        }
+        Err(detail) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::RemoteReadback,
+                detail,
+            );
+        }
+    };
+    let local_upstream_oid = match git_probe_text(
+        &worktree,
+        &["rev-parse", "--verify", "@{upstream}^{commit}"],
+    ) {
+        Ok(oid) if !oid.is_empty() => oid,
+        Ok(_) | Err(_) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::MissingUpstream,
+                "the configured upstream has no local tracking commit",
+            );
+        }
+    };
+
+    if local_upstream_oid != remote_oid {
+        return WorkEventSettlementDecision::refused(
+            WorkEventSettlementFailure::RemoteDiverged,
+            format!(
+                "local upstream {local_upstream_oid} differs from live {remote}/{remote_ref} {remote_oid}"
+            ),
+        );
+    }
+    if head_oid != remote_oid {
+        let failure = match is_ancestor(&worktree, &remote_oid, &head_oid) {
+            Ok(true) => WorkEventSettlementFailure::UnpushedHead,
+            Ok(false) | Err(_) => WorkEventSettlementFailure::RemoteDiverged,
+        };
+        return WorkEventSettlementDecision::refused(
+            failure,
+            format!("HEAD {head_oid} does not match live {remote}/{remote_ref} {remote_oid}"),
+        );
+    }
+
+    let status_after = match work_event_status(&worktree, &relative_path) {
+        Ok(status) => status,
+        Err(detail) => {
+            return WorkEventSettlementDecision::refused(
+                WorkEventSettlementFailure::ProbeDrift,
+                detail,
+            );
+        }
+    };
+    let head_after = git_probe_text(&worktree, &["rev-parse", "--verify", "HEAD^{commit}"]);
+    let blob_after = git_probe_text(
+        &worktree,
+        &["rev-parse", "--verify", &format!("HEAD:{relative_path}")],
+    );
+    if status_after != status_before
+        || head_after.as_deref() != Ok(head_oid.as_str())
+        || blob_after.as_deref() != Ok(event_blob_oid.as_str())
+    {
+        return WorkEventSettlementDecision::refused(
+            WorkEventSettlementFailure::ProbeDrift,
+            "Work event Git state changed during settlement probe",
+        );
+    }
+
+    WorkEventSettlementDecision::Settled {
+        head_oid,
+        event_blob_oid,
+        remote,
+        remote_ref,
+        remote_oid,
+    }
+}
+
 /// Minimal quote-aware command splitter: whitespace-separated arguments with
 /// double- and single-quote grouping. Deliberately supports no shell
 /// features (pipes, redirects, `&&`) — verification commands run as direct
@@ -845,7 +1720,379 @@ pub(super) fn run<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::test_support::{path_str, run_git, WorkEventSettlementGitFixture};
     use gwt_core::test_support::ScopedEnvVar;
+
+    fn assert_work_event_refusal(
+        decision: WorkEventSettlementDecision,
+        expected: WorkEventSettlementFailure,
+    ) {
+        match decision {
+            WorkEventSettlementDecision::Refused { failure, .. } => {
+                assert_eq!(failure, expected);
+            }
+            settled => panic!("expected {expected:?}, got {settled:?}"),
+        }
+    }
+
+    #[test]
+    fn work_event_settlement_accepts_pushed_event_log_contained_by_live_upstream() {
+        let fixture = WorkEventSettlementGitFixture::new();
+
+        let decision = probe_work_event_settlement(&fixture.repo);
+
+        assert!(
+            matches!(decision, WorkEventSettlementDecision::Settled { .. }),
+            "{decision:?}"
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_rejects_staged_unstaged_untracked_and_deleted_event_log() {
+        let staged = WorkEventSettlementGitFixture::new();
+        staged.append_event("staged");
+        run_git(&staged.repo, &["add", ".gwt/work/events.jsonl"]);
+        assert_work_event_refusal(
+            probe_work_event_settlement(&staged.repo),
+            WorkEventSettlementFailure::Dirty(WorkEventPathState::Staged),
+        );
+
+        let unstaged = WorkEventSettlementGitFixture::new();
+        unstaged.append_event("unstaged");
+        assert_work_event_refusal(
+            probe_work_event_settlement(&unstaged.repo),
+            WorkEventSettlementFailure::Dirty(WorkEventPathState::Unstaged),
+        );
+
+        let untracked = WorkEventSettlementGitFixture::new();
+        run_git(
+            &untracked.repo,
+            &["rm", "--quiet", "--cached", ".gwt/work/events.jsonl"],
+        );
+        run_git(
+            &untracked.repo,
+            &["commit", "--quiet", "-m", "test: untrack events"],
+        );
+        untracked.push();
+        assert_work_event_refusal(
+            probe_work_event_settlement(&untracked.repo),
+            WorkEventSettlementFailure::Dirty(WorkEventPathState::Untracked),
+        );
+
+        let deleted = WorkEventSettlementGitFixture::new();
+        fs::remove_file(deleted.repo.join(".gwt/work/events.jsonl")).unwrap();
+        assert_work_event_refusal(
+            probe_work_event_settlement(&deleted.repo),
+            WorkEventSettlementFailure::Dirty(WorkEventPathState::Deleted),
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_rejects_committed_but_unpushed_event_log() {
+        let fixture = WorkEventSettlementGitFixture::new();
+        fixture.append_event("committed");
+        fixture.commit_events();
+
+        assert_work_event_refusal(
+            probe_work_event_settlement(&fixture.repo),
+            WorkEventSettlementFailure::UnpushedHead,
+        );
+
+        fixture.push();
+        assert!(matches!(
+            probe_work_event_settlement(&fixture.repo),
+            WorkEventSettlementDecision::Settled { .. }
+        ));
+    }
+
+    #[test]
+    fn work_event_settlement_rejects_event_log_missing_from_head() {
+        let fixture = WorkEventSettlementGitFixture::new();
+        run_git(&fixture.repo, &["rm", "--quiet", ".gwt/work/events.jsonl"]);
+        run_git(
+            &fixture.repo,
+            &["commit", "--quiet", "-m", "test: remove settlement log"],
+        );
+        fixture.push();
+
+        assert_work_event_refusal(
+            probe_work_event_settlement(&fixture.repo),
+            WorkEventSettlementFailure::MissingEventInHead,
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_rejects_missing_upstream_and_remote_failures() {
+        let missing_upstream = WorkEventSettlementGitFixture::new();
+        run_git(&missing_upstream.repo, &["branch", "--unset-upstream"]);
+        assert_work_event_refusal(
+            probe_work_event_settlement(&missing_upstream.repo),
+            WorkEventSettlementFailure::MissingUpstream,
+        );
+
+        let missing_ref = WorkEventSettlementGitFixture::new();
+        run_git(
+            &missing_ref.repo,
+            &["push", "--quiet", "origin", "--delete", "work/settlement"],
+        );
+        assert_work_event_refusal(
+            probe_work_event_settlement(&missing_ref.repo),
+            WorkEventSettlementFailure::MissingRemoteRef,
+        );
+
+        let unreadable_remote = WorkEventSettlementGitFixture::new();
+        fs::rename(
+            &unreadable_remote.remote,
+            unreadable_remote.remote.with_extension("gone"),
+        )
+        .unwrap();
+        assert_work_event_refusal(
+            probe_work_event_settlement(&unreadable_remote.repo),
+            WorkEventSettlementFailure::RemoteReadback,
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_rejects_diverged_upstream() {
+        let fixture = WorkEventSettlementGitFixture::new();
+        let peer = fixture.root().join("peer");
+        run_git(
+            fixture.root(),
+            &[
+                "clone",
+                "--quiet",
+                "--branch",
+                "work/settlement",
+                path_str(&fixture.remote),
+                path_str(&peer),
+            ],
+        );
+        run_git(&peer, &["config", "user.name", "Settlement Peer"]);
+        run_git(&peer, &["config", "user.email", "peer@example.com"]);
+        fs::write(peer.join("remote-only.txt"), "remote\n").unwrap();
+        run_git(&peer, &["add", "remote-only.txt"]);
+        run_git(&peer, &["commit", "--quiet", "-m", "test: remote advance"]);
+        run_git(&peer, &["push", "--quiet"]);
+
+        assert_work_event_refusal(
+            probe_work_event_settlement(&fixture.repo),
+            WorkEventSettlementFailure::RemoteDiverged,
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_fails_closed_on_git_status_errors() {
+        let nongit = tempfile::tempdir().unwrap();
+        assert_work_event_refusal(
+            probe_work_event_settlement(nongit.path()),
+            WorkEventSettlementFailure::GitStatus,
+        );
+
+        let corrupt = WorkEventSettlementGitFixture::new();
+        fs::write(corrupt.repo.join(".git/index"), "not a git index").unwrap();
+        assert_work_event_refusal(
+            probe_work_event_settlement(&corrupt.repo),
+            WorkEventSettlementFailure::GitStatus,
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_uses_configured_non_origin_upstream() {
+        let fixture = WorkEventSettlementGitFixture::new();
+        let upstream = fixture.root().join("upstream.git");
+        run_git(
+            fixture.root(),
+            &["init", "--bare", "--quiet", path_str(&upstream)],
+        );
+        run_git(
+            &fixture.repo,
+            &["remote", "add", "upstream", path_str(&upstream)],
+        );
+        run_git(
+            &fixture.repo,
+            &[
+                "push",
+                "--quiet",
+                "--set-upstream",
+                "upstream",
+                "HEAD:refs/heads/work/settlement",
+            ],
+        );
+        fs::rename(&fixture.remote, fixture.remote.with_extension("gone")).unwrap();
+
+        assert!(matches!(
+            probe_work_event_settlement(&fixture.repo),
+            WorkEventSettlementDecision::Settled { remote, .. } if remote == "upstream"
+        ));
+    }
+
+    #[test]
+    fn work_event_settlement_is_independent_from_verification_fingerprint() {
+        let fixture = WorkEventSettlementGitFixture::new();
+        let clean_fingerprint = worktree_fingerprint(&fixture.repo);
+
+        fs::write(fixture.repo.join("src.txt"), "v2\n").unwrap();
+        assert_ne!(clean_fingerprint, worktree_fingerprint(&fixture.repo));
+        assert!(matches!(
+            probe_work_event_settlement(&fixture.repo),
+            WorkEventSettlementDecision::Settled { .. }
+        ));
+
+        let dirty_source_fingerprint = worktree_fingerprint(&fixture.repo);
+        fixture.append_event("verification-independent");
+        assert_eq!(
+            dirty_source_fingerprint,
+            worktree_fingerprint(&fixture.repo),
+            ".gwt bookkeeping must remain excluded from verification freshness"
+        );
+        assert_work_event_refusal(
+            probe_work_event_settlement(&fixture.repo),
+            WorkEventSettlementFailure::Dirty(WorkEventPathState::Unstaged),
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_obligation_roundtrips_in_trusted_store() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let fixture = WorkEventSettlementGitFixture::new();
+        fixture.append_event("terminal-update");
+
+        let opened = open_work_event_settlement_obligation(&fixture.repo, "session-a").unwrap();
+
+        assert_eq!(opened.status, WorkEventSettlementStatus::Unsettled);
+        assert!(opened.obligation_open);
+        assert_eq!(opened.session_id, "session-a");
+        assert_eq!(opened.event_path, ".gwt/work/events.jsonl");
+        assert_eq!(
+            load_work_event_settlement(&fixture.repo).unwrap(),
+            Some(opened)
+        );
+        assert!(
+            !fixture
+                .repo
+                .join(".gwt/skill-state/work-event-settlement.json")
+                .exists(),
+            "settlement obligation must stay machine-local"
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_obligation_requires_exact_session_worktree_and_event_state() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let fixture = WorkEventSettlementGitFixture::new();
+        fixture.append_event("terminal-update");
+        let opened =
+            open_work_event_settlement_obligation(&fixture.repo.join(".gwt/work"), "session-a")
+                .unwrap();
+        assert_eq!(
+            Path::new(&opened.worktree),
+            dunce::canonicalize(&fixture.repo).unwrap()
+        );
+
+        let wrong_session =
+            require_work_event_settlement(&fixture.repo, "session-b", "execution.complete")
+                .unwrap_err();
+        assert_eq!(
+            wrong_session.failure,
+            WorkEventSettlementGateFailure::SessionMismatch
+        );
+
+        fixture.append_event("late-update");
+        let changed =
+            require_work_event_settlement(&fixture.repo, "session-a", "execution.complete")
+                .unwrap_err();
+        assert_eq!(
+            changed.failure,
+            WorkEventSettlementGateFailure::EventStateChanged
+        );
+        assert!(
+            load_work_event_settlement(&fixture.repo)
+                .unwrap()
+                .unwrap()
+                .obligation_open,
+            "a mismatched exact event state must not settle the obligation"
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_obligation_settles_only_after_live_push_readback() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let fixture = WorkEventSettlementGitFixture::new();
+        fixture.append_event("terminal-update");
+        open_work_event_settlement_obligation(&fixture.repo, "session-a").unwrap();
+
+        let dirty = require_work_event_settlement(&fixture.repo, "session-a", "execution.complete")
+            .unwrap_err();
+        assert_eq!(
+            dirty.failure,
+            WorkEventSettlementGateFailure::Delivery(WorkEventSettlementFailure::Dirty(
+                WorkEventPathState::Unstaged
+            ))
+        );
+        fixture.commit_events();
+        let commit_only =
+            require_work_event_settlement(&fixture.repo, "session-a", "execution.complete")
+                .unwrap_err();
+        assert_eq!(
+            commit_only.failure,
+            WorkEventSettlementGateFailure::Delivery(WorkEventSettlementFailure::UnpushedHead)
+        );
+
+        fixture.push();
+        let settled =
+            require_work_event_settlement(&fixture.repo, "session-a", "execution.complete")
+                .unwrap();
+        assert_eq!(settled.status, WorkEventSettlementStatus::Settled);
+        assert!(!settled.obligation_open);
+        assert!(settled.settled_at.is_some());
+        assert_eq!(
+            load_work_event_settlement(&fixture.repo).unwrap(),
+            Some(settled)
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_gate_revalidates_live_remote_after_persisted_settlement() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let fixture = WorkEventSettlementGitFixture::new();
+        let first = require_work_event_settlement(&fixture.repo, "session-a", "pr.create").unwrap();
+        assert_eq!(first.status, WorkEventSettlementStatus::Settled);
+
+        fs::rename(&fixture.remote, fixture.remote.with_extension("gone")).unwrap();
+        let error =
+            require_work_event_settlement(&fixture.repo, "session-a", "pr.create").unwrap_err();
+        assert_eq!(
+            error.failure,
+            WorkEventSettlementGateFailure::Delivery(WorkEventSettlementFailure::RemoteReadback)
+        );
+        assert_eq!(
+            load_work_event_settlement(&fixture.repo)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkEventSettlementStatus::Unsettled
+        );
+    }
 
     /// Register a plan for the commands, then run them (the standard
     /// T-130-lite flow used everywhere Fresh evidence is needed).

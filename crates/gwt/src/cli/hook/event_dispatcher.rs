@@ -10,8 +10,8 @@ use std::{path::Path, time::Instant};
 use super::{
     board_reminder, diagnostics, execution_completion_stop_check, execution_control_stop_check,
     intake_completion_stop_check, skill_build_spec_stop_check, skill_discussion_stop_check,
-    skill_plan_spec_stop_check, skill_register_spec_stop_check, workflow_policy,
-    workspace_identity, HookError, HookOutput, IntentBoundaryEvent,
+    skill_plan_spec_stop_check, skill_register_spec_stop_check, work_event_settlement_stop_check,
+    workflow_policy, workspace_identity, HookError, HookOutput, IntentBoundaryEvent,
 };
 use crate::discussion_resume::{load_pending_goal, PendingDiscussionGoal};
 
@@ -162,7 +162,7 @@ fn handle_stop(
     // intake completion gate (SPEC-3248 P7A) has a persistent side effect
     // (self-improvement auto-capture) that must only fire for the block the
     // agent actually sees.
-    let stop_checks: [(&str, StopCheck<'_>); 7] = [
+    let stop_checks: [(&str, StopCheck<'_>); 8] = [
         (
             "skill-discussion-stop-check",
             Box::new(|| skill_discussion_stop_check::handle_with_input(worktree_root, input)),
@@ -199,6 +199,19 @@ fn handle_stop(
             "intake-completion-stop-check",
             Box::new(|| {
                 intake_completion_stop_check::handle_with_input(
+                    worktree_root,
+                    input,
+                    current_session,
+                )
+            }),
+        ),
+        // SPEC-2359 W-22 (FR-555): an explicit terminal Work update opens
+        // a persistent delivery obligation. Surface that exact commit/push
+        // recovery before the broader execution-control continuation.
+        (
+            "work-event-settlement-stop-check",
+            Box::new(|| {
+                work_event_settlement_stop_check::handle_with_input(
                     worktree_root,
                     input,
                     current_session,
@@ -320,6 +333,7 @@ After a successful start, run JSON operation `discuss.goal_started` with `params
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::test_support::WorkEventSettlementGitFixture;
     use crate::discussion_resume::PendingDiscussionGoal;
     use gwt_agent::{AgentId, Session, GWT_SESSION_ID_ENV, GWT_SESSION_RUNTIME_PATH_ENV};
     use gwt_core::test_support::ScopedEnvVar;
@@ -636,6 +650,60 @@ mod tests {
         assert!(
             !matches!(output, HookOutput::StopBlock { .. }),
             "settled execution must pass Stop, got {output:?}"
+        );
+    }
+
+    #[test]
+    fn work_event_settlement_gate_precedes_execution_control_gate() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = WorkEventSettlementGitFixture::new();
+        let _home = ScopedEnvVar::set("HOME", fixture.root());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", fixture.root());
+        let sessions_dir = fixture.root().join(".gwt").join("sessions");
+        let mut session = Session::new(&fixture.repo, "work/settlement", AgentId::Codex);
+        session.agent_session_id = Some("agent-settlement".to_string());
+        let session_id = session.id.clone();
+        session.save(&sessions_dir).unwrap();
+        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
+        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_env = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        gwt_skills::write_lane_file(&fixture.repo, &gwt_skills::EXECUTION_PROFILE).unwrap();
+        crate::cli::execution_state::materialize_at_launch(
+            &fixture.repo,
+            crate::cli::execution_state::ExecutionOwnerKind::Spec,
+            2359,
+            &session_id,
+            "$gwt-fix-issue",
+            false,
+        )
+        .unwrap();
+        fixture.append_event("terminal-update");
+        crate::cli::verification_record::open_work_event_settlement_obligation(
+            &fixture.repo,
+            &session_id,
+        )
+        .unwrap();
+        let stop_input = serde_json::json!({
+            "session_id": "agent-settlement",
+            "stop_hook_active": false,
+        })
+        .to_string();
+
+        let output = handle_with_input("Stop", &stop_input, &fixture.repo, Some(&session_id))
+            .expect("stop hook output");
+        let HookOutput::StopBlock { reason } = output else {
+            panic!("expected Work Event Settlement StopBlock, got {output:?}");
+        };
+        assert!(reason.contains("Work Event Settlement"), "{reason}");
+        assert!(reason.contains(".gwt/work/events.jsonl"), "{reason}");
+        assert!(
+            !reason.contains("Execution for spec #2359 is still active"),
+            "settlement gate must win before execution-control: {reason}"
         );
     }
 

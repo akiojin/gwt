@@ -17,10 +17,6 @@ pub(super) fn run<E: CliEnv>(
     action: SkillStateAction,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    if let Err(error) = record_current_work_terminal_before_finalize(env, &action) {
-        out.push_str(&format!("{VERB}: Work lifecycle update failed: {error}\n"));
-        return Ok(1);
-    }
     // SPEC-3248 P8a: a successful build completion also settles the launch's
     // Execution Control Record (best-effort — the build-spec skill flow must
     // not require a second explicit `execution.complete`). Guarded strictly:
@@ -41,6 +37,25 @@ pub(super) fn run<E: CliEnv>(
         }
         _ => None,
     };
+    if completed_spec.is_some() {
+        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+        if let Err(error) = crate::cli::verification_record::require_work_event_settlement(
+            &worktree,
+            &session_id,
+            "build.complete",
+        ) {
+            out.push_str(&format!("{VERB}: completion refused — {error}\n"));
+            return Ok(2);
+        }
+    }
+    if let Err(error) = record_current_work_terminal_before_finalize(env, &action) {
+        out.push_str(&format!("{VERB}: Work lifecycle update failed: {error}\n"));
+        return Ok(1);
+    }
     let code = skill_state_runtime::run(env, action, SKILL_NAME, SKILL_DISPLAY, VERB, out)?;
     if code == 0 {
         if let Some(spec) = completed_spec {
@@ -176,5 +191,122 @@ impl WorkTerminalKind {
             Self::Done => "Done",
             Self::Discarded => "Discarded",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gwt_core::test_support::ScopedEnvVar;
+
+    fn save_covering_evidence(worktree: &std::path::Path, session_id: &str, owner: u64) {
+        crate::cli::verification_record::save_plan(
+            worktree,
+            &crate::cli::verification_record::VerificationPlanRecord {
+                session_id: session_id.to_string(),
+                owner_number: Some(owner),
+                commands: vec!["git --version".to_string()],
+                derived: false,
+                worktree_fingerprint: String::new(),
+                created_at: chrono::Utc::now(),
+                content_hash: String::new(),
+            },
+        )
+        .unwrap();
+        crate::cli::verification_record::run_verification(
+            worktree,
+            session_id,
+            &["git --version".to_string()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn build_complete_refuses_unsettled_work_events_before_any_terminal_mutation() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-build-settlement");
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
+        crate::cli::execution_state::materialize_at_launch(
+            &fixture.repo,
+            crate::cli::execution_state::ExecutionOwnerKind::Spec,
+            2359,
+            "sess-build-settlement",
+            "gwt-execute",
+            false,
+        )
+        .unwrap();
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, SkillStateAction::Start { spec: 2359 }, &mut out).unwrap(),
+            0,
+            "{out}"
+        );
+        save_covering_evidence(&fixture.repo, "sess-build-settlement", 2359);
+        fixture.append_event("terminal-update");
+        crate::cli::verification_record::open_work_event_settlement_obligation(
+            &fixture.repo,
+            "sess-build-settlement",
+        )
+        .unwrap();
+        let skill_path = gwt_core::skill_state::state_path(&fixture.repo, SKILL_NAME);
+        let skill_before = std::fs::read(&skill_path).unwrap();
+        let execution_before =
+            crate::cli::trusted_store::read(&fixture.repo, "execution-control.json").unwrap();
+
+        let mut out = String::new();
+        let code = run(
+            &mut env,
+            SkillStateAction::Complete { spec: 2359 },
+            &mut out,
+        )
+        .unwrap();
+
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("Work Event Settlement"), "{out}");
+        assert_eq!(std::fs::read(&skill_path).unwrap(), skill_before);
+        assert!(
+            gwt_core::skill_state::load(&fixture.repo, SKILL_NAME)
+                .unwrap()
+                .unwrap()
+                .active
+        );
+        assert_eq!(
+            crate::cli::trusted_store::read(&fixture.repo, "execution-control.json").unwrap(),
+            execution_before
+        );
+
+        fixture.commit_events();
+        fixture.push();
+        save_covering_evidence(&fixture.repo, "sess-build-settlement", 2359);
+        let mut out = String::new();
+        assert_eq!(
+            run(
+                &mut env,
+                SkillStateAction::Complete { spec: 2359 },
+                &mut out
+            )
+            .unwrap(),
+            0,
+            "{out}"
+        );
+        assert!(
+            !gwt_core::skill_state::load(&fixture.repo, SKILL_NAME)
+                .unwrap()
+                .unwrap()
+                .active
+        );
+        assert_eq!(
+            crate::cli::execution_state::load(&fixture.repo)
+                .unwrap()
+                .unwrap()
+                .status,
+            crate::cli::execution_state::ExecutionControlStatus::Completed
+        );
     }
 }

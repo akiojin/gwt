@@ -401,7 +401,7 @@ Bookkeeping under `.gwt/` and `tasks/`, and documentation edits, are allowed.",
     ))
 }
 
-/// SPEC-3248 P9a (T-120): the execution/evidence state files are written
+/// SPEC-3248 P9a (T-120): the execution/evidence/delivery state files are written
 /// only by their canonical gwtd operations. Direct edits through the file
 /// tools are blocked in every lane — an edited record would fail integrity
 /// validation at the gates anyway, so the deny message routes to the
@@ -412,6 +412,7 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
     "verification-run.json",
     "verification-plan.json",
     "intake-outcome.json",
+    "work-event-settlement.json",
 ];
 
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
@@ -439,9 +440,9 @@ fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, H
         return Ok(HookOutput::Silent);
     }
     Ok(HookOutput::pre_tool_use_permission(
-        "Execution/evidence state files are written only by their canonical operations",
-        "This file is trusted execution/evidence state (SPEC-3248 P9a/P9b) — the worktree mirror and its repo-scoped trusted store copy alike. Direct edits are ignored or rejected at the completion/PR gates, so do not edit it. \
-Use the canonical JSON operations instead: `execution.complete` / `execution.blocked` / `execution.adopt` / `execution.reopen` for the execution control record, `verify.plan` / `verify.run` for verification plans and records, and `intake.outcome.record` for intake outcomes.",
+        "Execution/evidence/delivery state files are written only by their canonical operations",
+        "This file is trusted execution/evidence/delivery state (SPEC-3248 P9a/P9b; SPEC-2359 W-22) — the worktree mirror and its repo-scoped trusted store copy alike. Direct edits are ignored or rejected at the completion/PR gates, so do not edit it. \
+Use the canonical JSON operations instead: `execution.complete` / `execution.blocked` / `execution.adopt` / `execution.reopen` for the execution control record, `verify.plan` / `verify.run` for verification plans and records, `intake.outcome.record` for intake outcomes, and the terminal `workspace.update` plus live settlement gates for Work event delivery.",
     ))
 }
 
@@ -1491,6 +1492,7 @@ Coverage requirements.
             ".gwt/skill-state/verification-run.json",
             ".gwt/skill-state/verification-plan.json",
             ".gwt/skill-state/intake-outcome.json",
+            ".gwt/skill-state/work-event-settlement.json",
         ] {
             let event = HookEvent {
                 tool_name: Some("Edit".to_string()),
@@ -1528,6 +1530,7 @@ Coverage requirements.
         for trusted_path in [
             "C:/Users/u/.gwt/projects/abc123/trusted/0011223344556677/execution-control.json",
             "C:\\Users\\u\\.gwt\\projects\\abc123\\trusted\\0011223344556677\\verification-run.json",
+            "C:/Users/u/.gwt/projects/abc123/trusted/0011223344556677/work-event-settlement.json",
             "C:/Users/u/.GWT/Projects/abc123/Trusted/0011223344556677/EXECUTION-CONTROL.JSON",
             "E:/work/repo/.GWT/Skill-State/Verification-Plan.json",
         ] {

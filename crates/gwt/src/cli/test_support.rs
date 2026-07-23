@@ -14,13 +14,111 @@
 
 use std::{
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
+    process::Output,
 };
 
 use gwt_github::{CommentId, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
-use tempfile::tempdir;
+use tempfile::{tempdir, TempDir};
 
 use super::PrReviewThread;
+
+pub(crate) struct WorkEventSettlementGitFixture {
+    root: TempDir,
+    pub repo: PathBuf,
+    pub remote: PathBuf,
+}
+
+impl WorkEventSettlementGitFixture {
+    pub(crate) fn new() -> Self {
+        let root = tempdir().expect("settlement fixture root");
+        let repo = root.path().join("repo");
+        let remote = root.path().join("remote.git");
+        run_git(
+            root.path(),
+            &["init", "--bare", "--quiet", path_str(&remote)],
+        );
+        run_git(
+            root.path(),
+            &[
+                "init",
+                "--quiet",
+                "--initial-branch=work/settlement",
+                path_str(&repo),
+            ],
+        );
+        run_git(&repo, &["config", "user.name", "Settlement Test"]);
+        run_git(&repo, &["config", "user.email", "settlement@example.com"]);
+        fs::create_dir_all(repo.join(".gwt/work")).expect("create Work event directory");
+        fs::write(
+            repo.join(".gwt/work/events.jsonl"),
+            "{\"event\":\"start\"}\n",
+        )
+        .expect("seed Work event log");
+        fs::write(repo.join("src.txt"), "v1\n").expect("seed source");
+        run_git(&repo, &["add", ".gwt/work/events.jsonl", "src.txt"]);
+        run_git(&repo, &["commit", "--quiet", "-m", "test: seed settlement"]);
+        run_git(&repo, &["remote", "add", "origin", path_str(&remote)]);
+        run_git(
+            &repo,
+            &["push", "--quiet", "--set-upstream", "origin", "HEAD"],
+        );
+        Self { root, repo, remote }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        self.root.path()
+    }
+
+    /// Repository path alias for tests that previously used a `TempDir`
+    /// directly and now need a fully settled Git/upstream fixture.
+    pub(crate) fn path(&self) -> &Path {
+        &self.repo
+    }
+
+    pub(crate) fn append_event(&self, value: &str) {
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .open(self.repo.join(".gwt/work/events.jsonl"))
+            .expect("open Work event log");
+        writeln!(events, "{{\"event\":\"{value}\"}}").expect("append Work event");
+    }
+
+    pub(crate) fn commit_events(&self) {
+        run_git(&self.repo, &["add", ".gwt/work/events.jsonl"]);
+        run_git(
+            &self.repo,
+            &["commit", "--quiet", "-m", "test: update settlement"],
+        );
+    }
+
+    pub(crate) fn push(&self) {
+        run_git(&self.repo, &["push", "--quiet"]);
+    }
+}
+
+pub(crate) fn path_str(path: &Path) -> &str {
+    path.to_str().expect("test path must be UTF-8")
+}
+
+pub(crate) fn git_output(repo: &Path, args: &[&str]) -> Output {
+    gwt_core::process::hidden_command("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .expect("run git")
+}
+
+pub(crate) fn run_git(repo: &Path, args: &[&str]) {
+    let output = git_output(repo, args);
+    assert!(
+        output.status.success(),
+        "git {args:?} failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
 
 pub fn fake_gh_test_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();

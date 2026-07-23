@@ -533,7 +533,14 @@ pub fn compute_plan(
     // fast-path and then execution (FR-009). Replaces the SPEC-3247 ad-hoc
     // `SessionKind::from_env()` branch.
     let lane = super::context::HookContext::for_worktree(&session.worktree_path).lane;
-    let emit_work_state_reminders = lane.policy_flags.emit_work_state_reminders;
+    // FR-555: once this Session reaches its terminal settlement boundary,
+    // suppress only title/progress workspace.update text. Board/memory output
+    // and the stale/progress state updates below remain active.
+    let emit_work_state_reminders = lane.policy_flags.emit_work_state_reminders
+        && !crate::cli::verification_record::terminal_work_event_settlement_required(
+            &session.worktree_path,
+            &session.id,
+        );
 
     let mut plan = plan_reminder(ReminderInputs {
         event: intent_event,
@@ -1316,6 +1323,244 @@ mod tests {
             HookOutput::SystemMessage(text) => text,
             other => panic!("expected system message output, got {other:?}"),
         }
+    }
+
+    fn prime_terminal_work_reminder_state(repo: &Path, session: &Session, now: DateTime<Utc>) {
+        std::fs::write(repo.join(".gwt/work/memory.md"), "# Memory\n")
+            .expect("write memory source");
+
+        let mut projection = WorkspaceProjection::default_for_project(repo);
+        projection.id = "workspace-terminal-reminder".to_string();
+        projection.progress_summary = Some("Stable progress summary".to_string());
+        projection.agents.push(WorkspaceAgentSummary {
+            title_summary: Some("Stable work scope".to_string()),
+            current_focus: Some("terminal phase".to_string()),
+            ..workspace_agent(
+                &session.id,
+                Some("workspace-terminal-reminder"),
+                WorkspaceAgentAffiliationStatus::Assigned,
+            )
+        });
+        save_workspace_projection(repo, &projection).expect("save terminal projection");
+
+        let reminders = RemindersState {
+            last_title_summary_seen: Some("Stable work scope".to_string()),
+            unchanged_turn_count: TITLE_SUMMARY_STALE_TURN_THRESHOLD,
+            last_current_focus_seen: Some("implementation phase".to_string()),
+            phase_changed_in_window: false,
+            last_progress_summary_seen: Some("Stable progress summary".to_string()),
+            progress_summary_unchanged_turn_count: PROGRESS_SUMMARY_STALE_TURN_THRESHOLD,
+            last_progress_focus_seen: Some("implementation phase".to_string()),
+            progress_focus_changed_in_window: false,
+            ..RemindersState::default()
+        };
+        write_reminders_state(repo, &session.id, &reminders).expect("save reminder state");
+
+        post_entry(
+            repo,
+            entry(
+                "Other",
+                BoardEntryKind::Status,
+                "terminal-signal-board-marker",
+                "work/other",
+                "session-other",
+                now,
+            ),
+        )
+        .expect("post Board marker");
+    }
+
+    fn assert_terminal_work_reminders_suppressed(session: &Session, now: DateTime<Utc>) {
+        let language = resolve_narrative_language();
+        let title_reminder = texts::title_summary_stale_reminder(&language);
+        let progress_reminder = texts::progress_summary_reminder(&language, true, false);
+        let memory_reminder = texts::memory_update_reminder(&language, false);
+
+        let plan = compute_plan("UserPromptSubmit", session, now)
+            .expect("compute reminder plan")
+            .expect("intent-boundary plan");
+        let text = additional_context(&plan.output);
+
+        assert!(
+            !text.contains(title_reminder),
+            "terminal state must suppress only the title workspace.update reminder: {text}"
+        );
+        assert!(
+            !text.contains(progress_reminder),
+            "terminal state must suppress only the progress workspace.update reminder: {text}"
+        );
+        assert!(
+            text.contains("terminal-signal-board-marker"),
+            "terminal state must retain Board read injection: {text}"
+        );
+        assert!(
+            text.contains(memory_reminder),
+            "terminal state must retain the memory reminder: {text}"
+        );
+        assert_eq!(
+            plan.next_reminders.unchanged_turn_count,
+            TITLE_SUMMARY_STALE_TURN_THRESHOLD + 1,
+            "title stale counters must advance even while text is suppressed"
+        );
+        assert!(plan.next_reminders.phase_changed_in_window);
+        assert_eq!(
+            plan.next_reminders.progress_summary_unchanged_turn_count,
+            PROGRESS_SUMMARY_STALE_TURN_THRESHOLD + 1,
+            "progress stale counters must advance even while text is suppressed"
+        );
+        assert!(plan.next_reminders.progress_focus_changed_in_window);
+    }
+
+    #[test]
+    fn terminal_build_phases_suppress_work_reminders_but_keep_coordination_and_state_progress() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let _home = ScopedEnvVar::set("HOME", fixture.root());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", fixture.root());
+        let _execution = ScopedEnvVar::set(gwt_skills::GWT_SESSION_KIND_ENV, "execution");
+        let session = make_session(&fixture.repo, "work/settlement", "Codex");
+
+        for phase in ["verify", "pr"] {
+            let now = Utc::now();
+            prime_terminal_work_reminder_state(&fixture.repo, &session, now);
+            gwt_core::skill_state::save(
+                &fixture.repo,
+                crate::cli::build::SKILL_NAME,
+                &gwt_core::skill_state::SkillState {
+                    active: true,
+                    owner_spec: Some(2359),
+                    started_at: now,
+                    phase: Some(phase.to_string()),
+                    session_id: session.id.clone(),
+                },
+            )
+            .expect("save terminal build phase");
+
+            assert_terminal_work_reminders_suppressed(&session, now);
+        }
+    }
+
+    #[test]
+    fn inactive_build_lifecycle_suppresses_work_reminders_for_its_session() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let _home = ScopedEnvVar::set("HOME", fixture.root());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", fixture.root());
+        let _execution = ScopedEnvVar::set(gwt_skills::GWT_SESSION_KIND_ENV, "execution");
+        let session = make_session(&fixture.repo, "work/settlement", "Codex");
+        let now = Utc::now();
+        prime_terminal_work_reminder_state(&fixture.repo, &session, now);
+        gwt_core::skill_state::save(
+            &fixture.repo,
+            crate::cli::build::SKILL_NAME,
+            &gwt_core::skill_state::SkillState {
+                active: false,
+                owner_spec: Some(2359),
+                started_at: now,
+                phase: Some("green".to_string()),
+                session_id: session.id.clone(),
+            },
+        )
+        .expect("save inactive build lifecycle");
+
+        assert_terminal_work_reminders_suppressed(&session, now);
+    }
+
+    #[test]
+    fn another_sessions_terminal_signal_does_not_suppress_work_reminders() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let _home = ScopedEnvVar::set("HOME", fixture.root());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", fixture.root());
+        let _execution = ScopedEnvVar::set(gwt_skills::GWT_SESSION_KIND_ENV, "execution");
+        let session = make_session(&fixture.repo, "work/settlement", "Codex");
+        let now = Utc::now();
+        prime_terminal_work_reminder_state(&fixture.repo, &session, now);
+        gwt_core::skill_state::save(
+            &fixture.repo,
+            crate::cli::build::SKILL_NAME,
+            &gwt_core::skill_state::SkillState {
+                active: true,
+                owner_spec: Some(2359),
+                started_at: now,
+                phase: Some("verify".to_string()),
+                session_id: "session-other".to_string(),
+            },
+        )
+        .expect("save another Session's terminal phase");
+
+        let language = resolve_narrative_language();
+        let plan = compute_plan("UserPromptSubmit", &session, now)
+            .expect("compute reminder plan")
+            .expect("intent-boundary plan");
+        let text = additional_context(&plan.output);
+        assert!(
+            text.contains(texts::title_summary_stale_reminder(&language)),
+            "another Session must not suppress this Session's title reminder: {text}"
+        );
+        assert!(
+            text.contains(texts::progress_summary_reminder(&language, true, false)),
+            "another Session must not suppress this Session's progress reminder: {text}"
+        );
+    }
+
+    #[test]
+    fn terminal_execution_lifecycle_suppresses_work_reminders_for_its_session() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let _home = ScopedEnvVar::set("HOME", fixture.root());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", fixture.root());
+        let _execution = ScopedEnvVar::set(gwt_skills::GWT_SESSION_KIND_ENV, "execution");
+        let session = make_session(&fixture.repo, "work/settlement", "Codex");
+        let now = Utc::now();
+        prime_terminal_work_reminder_state(&fixture.repo, &session, now);
+        crate::cli::execution_state::materialize_at_launch(
+            &fixture.repo,
+            crate::cli::execution_state::ExecutionOwnerKind::Spec,
+            2359,
+            &session.id,
+            "$gwt-fix-issue",
+            false,
+        )
+        .expect("materialize execution lifecycle");
+        crate::cli::execution_state::settle(
+            &fixture.repo,
+            &session.id,
+            crate::cli::execution_state::ExecutionSettlement::Completed,
+        )
+        .expect("settle execution lifecycle");
+
+        assert_terminal_work_reminders_suppressed(&session, now);
+    }
+
+    #[test]
+    fn open_work_event_settlement_obligation_suppresses_work_reminders_for_its_session() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let _home = ScopedEnvVar::set("HOME", fixture.root());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", fixture.root());
+        let _execution = ScopedEnvVar::set(gwt_skills::GWT_SESSION_KIND_ENV, "execution");
+        let session = make_session(&fixture.repo, "work/settlement", "Codex");
+        let now = Utc::now();
+        prime_terminal_work_reminder_state(&fixture.repo, &session, now);
+        fixture.append_event("terminal-update");
+        crate::cli::verification_record::open_work_event_settlement_obligation(
+            &fixture.repo,
+            &session.id,
+        )
+        .expect("open settlement obligation");
+
+        assert_terminal_work_reminders_suppressed(&session, now);
     }
 
     #[test]

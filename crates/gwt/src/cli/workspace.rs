@@ -350,6 +350,23 @@ pub(super) fn run<E: CliEnv>(
                     )
                 })
                 .unwrap_or_else(|| env.repo_path().to_path_buf());
+            let terminal_settlement_session = agent_session
+                .as_deref()
+                .filter(|session_id| {
+                    crate::cli::verification_record::terminal_work_event_settlement_required(
+                        &work_event_root,
+                        session_id,
+                    )
+                })
+                .map(str::to_owned);
+            if terminal_settlement_session.is_some()
+                && crate::cli::trusted_store::trusted_dir_for_worktree(&work_event_root).is_none()
+            {
+                return Err(string_error(
+                    "terminal workspace.update refused: repo-scoped trusted store cannot be resolved for the Work Event Settlement obligation"
+                        .to_string(),
+                ));
+            }
             if let Some(session_id) = agent_session.as_deref() {
                 crate::agent_project_state::repair_split_agent_state_if_needed(
                     &project_state_root,
@@ -380,6 +397,13 @@ pub(super) fn run<E: CliEnv>(
                 update,
             )
             .map_err(|error| string_error(error.to_string()))?;
+            if let Some(session_id) = terminal_settlement_session.as_deref() {
+                crate::cli::verification_record::open_work_event_settlement_obligation(
+                    &work_event_root,
+                    session_id,
+                )
+                .map_err(|error| string_error(error.to_string()))?;
+            }
             publish_workspace_change(&project_state_root);
             out.push_str(&format!("workspace updated: {}\n", entry.id));
             Ok(0)
@@ -1241,6 +1265,8 @@ mod tests {
         save_workspace_projection, WorkspaceAgentAffiliationStatus, WorkspaceAgentSummary,
         WorkspaceProjection,
     };
+    use sha2::Digest;
+
     fn s(value: &str) -> String {
         value.to_string()
     }
@@ -1719,6 +1745,147 @@ mod tests {
         assert!(
             !gwt_core::paths::gwt_repo_local_work_events_path(&project_root).exists(),
             "agent workspace update must not write the repo-local Work event to the Project State root"
+        );
+    }
+
+    #[test]
+    fn terminal_workspace_update_opens_exact_work_event_settlement_obligation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let _session_env = crate::cli::test_support::ScopedEnvVar::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "session-terminal-update",
+        );
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let project_state_root = gwt_home.path().join("project-state");
+        std::fs::create_dir_all(&project_state_root).expect("project state root");
+        write_session_with_project_state_root(
+            "session-terminal-update",
+            &fixture.repo,
+            &project_state_root,
+        );
+        let mut projection = WorkspaceProjection::default_for_project(&project_state_root);
+        projection.agents.push(assigned_agent_with_window(
+            "session-terminal-update",
+            "project::terminal-update",
+            &fixture.repo,
+        ));
+        save_workspace_projection(&project_state_root, &projection).expect("save projection");
+        gwt_core::skill_state::save(
+            &fixture.repo,
+            "build-spec",
+            &gwt_core::skill_state::SkillState {
+                active: true,
+                owner_spec: Some(2359),
+                started_at: Utc::now(),
+                phase: Some("verify".to_string()),
+                session_id: "session-terminal-update".to_string(),
+            },
+        )
+        .expect("save terminal build phase");
+        let mut env = TestEnv::new(fixture.repo.clone());
+        let mut out = String::new();
+
+        let code = run(
+            &mut env,
+            WorkspaceCommand::Update {
+                title: None,
+                status: Some("active".to_string()),
+                status_text: None,
+                summary: Some("Final implementation summary".to_string()),
+                progress_summary: Some("Implementation and tests are complete".to_string()),
+                next_action: Some("Commit and push Work events".to_string()),
+                owner: None,
+                agent_session: Some("session-terminal-update".to_string()),
+                current_focus: Some("Preparing delivery settlement".to_string()),
+                title_summary: None,
+            },
+            &mut out,
+        )
+        .expect("terminal workspace update");
+
+        assert_eq!(code, 0, "{out}");
+        let obligation = crate::cli::verification_record::load_work_event_settlement(&fixture.repo)
+            .unwrap()
+            .expect("terminal update must persist an obligation");
+        assert_eq!(obligation.session_id, "session-terminal-update");
+        assert!(obligation.obligation_open);
+        assert_eq!(obligation.event_path, ".gwt/work/events.jsonl");
+        let event_bytes = std::fs::read(gwt_core::paths::gwt_repo_local_work_events_path(
+            &fixture.repo,
+        ))
+        .unwrap();
+        assert_eq!(
+            obligation.event_content_hash,
+            format!("{:x}", sha2::Sha256::digest(event_bytes)),
+            "obligation must bind the exact post-update event content"
+        );
+    }
+
+    #[test]
+    fn producing_phase_workspace_update_does_not_open_settlement_obligation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let _session_env = crate::cli::test_support::ScopedEnvVar::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "session-producing-update",
+        );
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        let project_state_root = gwt_home.path().join("project-state");
+        std::fs::create_dir_all(&project_state_root).expect("project state root");
+        write_session_with_project_state_root(
+            "session-producing-update",
+            &fixture.repo,
+            &project_state_root,
+        );
+        let mut projection = WorkspaceProjection::default_for_project(&project_state_root);
+        projection.agents.push(assigned_agent_with_window(
+            "session-producing-update",
+            "project::producing-update",
+            &fixture.repo,
+        ));
+        save_workspace_projection(&project_state_root, &projection).expect("save projection");
+        gwt_core::skill_state::save(
+            &fixture.repo,
+            "build-spec",
+            &gwt_core::skill_state::SkillState {
+                active: true,
+                owner_spec: Some(2359),
+                started_at: Utc::now(),
+                phase: Some("green".to_string()),
+                session_id: "session-producing-update".to_string(),
+            },
+        )
+        .expect("save producing build phase");
+        let mut env = TestEnv::new(fixture.repo.clone());
+        let mut out = String::new();
+
+        let code = run(
+            &mut env,
+            WorkspaceCommand::Update {
+                title: None,
+                status: Some("active".to_string()),
+                status_text: None,
+                summary: Some("Implementation in progress".to_string()),
+                progress_summary: Some("Writing tests and implementation".to_string()),
+                next_action: Some("Continue TDD".to_string()),
+                owner: None,
+                agent_session: Some("session-producing-update".to_string()),
+                current_focus: Some("Implementing settlement".to_string()),
+                title_summary: None,
+            },
+            &mut out,
+        )
+        .expect("producing workspace update");
+
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            crate::cli::verification_record::load_work_event_settlement(&fixture.repo)
+                .unwrap()
+                .is_none(),
+            "producing phases must not arm the terminal Stop obligation"
         );
     }
 

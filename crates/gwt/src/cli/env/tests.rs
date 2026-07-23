@@ -766,8 +766,19 @@ fn dispatch_json_envelope_issue_create_uses_body_param() {
 
 #[test]
 fn dispatch_json_envelope_pr_create_uses_body_param() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let mut env = TestEnv::new(temp.path().to_path_buf());
+    let _env_lock = crate::env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+    let _home =
+        crate::cli::test_support::ScopedEnvVar::set("HOME", fixture.root());
+    let _userprofile =
+        crate::cli::test_support::ScopedEnvVar::set("USERPROFILE", fixture.root());
+    let _session = crate::cli::test_support::ScopedEnvVar::set(
+        gwt_agent::GWT_SESSION_ID_ENV,
+        "session-json-pr-create",
+    );
+    let mut env = TestEnv::new(fixture.repo.clone());
     env.seed_created_pr(sample_pr_status());
     env.stdin = r#"{
         "schema_version": 1,

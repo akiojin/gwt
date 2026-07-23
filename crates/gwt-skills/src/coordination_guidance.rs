@@ -114,6 +114,26 @@ purpose and status as distinct fields;
 do not fold a status snapshot into the purpose, and do not rely on the
 Board body to convey what the Work is.
 
+### Final Work update settlement (execution sessions only)
+
+A successful terminal Work update opens a settlement obligation for the Work
+event it records. After it succeeds, do not rerun `workspace.update` because
+of a stale reminder; settle the event that is already recorded.
+
+Before PR or completion mutations, follow this exact order:
+
+1. Make the final Work update.
+2. Include tracked `.gwt/work/events.jsonl`, commit, push, then read back the
+   live upstream ref and confirm that it resolves to exactly the same commit
+   as `HEAD`. gwt never commits or pushes for you. Normally include the Work
+   event in the same commit as the task changes. Only when there are
+   no source changes and `.gwt/work/events.jsonl` is the only remaining diff
+   may you use a follow-up `chore(work): ...` commit.
+3. Run fresh verification after the push/readback succeeds.
+4. Perform any PR mutation (`pr.create`, `pr.edit`, or `pr.ready`) only with
+   that fresh verification evidence.
+5. Only then run `execution.complete` or `build.complete`.
+
 ## Git environment
 
 Do not manually create, switch, or delete branches/worktrees:
@@ -270,6 +290,26 @@ Work detail は purpose と status を別レイヤーで表示します — purp
 されます。purpose と status は別フィールドとして更新し、状態スナップ
 ショットを purpose に混ぜたり、Work が何かを Board body で伝えようと
 したりしないでください。
+
+### 最終 Work update の settlement（execution session のみ）
+
+terminal Work update が成功すると、記録された Work event の settlement
+obligation が開始します。成功後に stale reminder が表示されても、すでに
+記録済みの event を settle し、`workspace.update` を再実行しないでください。
+
+PR mutation または completion の前に、必ず次の順序で進めます:
+
+1. 最終 Work update を実行します。
+2. 追跡対象の `.gwt/work/events.jsonl` を含めて commit / push し、
+   live upstream ref を read back して `HEAD` と同じ commit を指すことを確認します。
+   gwt は commit / push を自動実行しません。通常は Work event を
+   task changes と同じ commit に含めます。source changes がなく、
+   `.gwt/work/events.jsonl` が唯一の残差である場合だけ、follow-up の
+   `chore(work): ...` commit を許可します。
+3. push / readback 成功後に fresh verification を実行します。
+4. その fresh verification evidence を使う場合だけ、
+   `pr.create` / `pr.edit` / `pr.ready` を実行します。
+5. その後にだけ `execution.complete` / `build.complete` を実行します。
 
 ## Git environment
 
@@ -527,6 +567,14 @@ mod tests {
             "fixing bug",
             "purpose = work scope",
             "purpose and status as distinct fields",
+            "Final Work update settlement",
+            "live upstream ref",
+            "fresh verification",
+            "gwt never commits or pushes for you",
+            "`chore(work): ...`",
+            "stale reminder",
+            "`pr.create`, `pr.edit`, or `pr.ready`",
+            "`execution.complete` or `build.complete`",
         ]
     }
 
@@ -628,6 +676,80 @@ mod tests {
             assert!(
                 intake.contains(shared),
                 "intake guidance must keep shared contract phrase: {shared}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_work_settlement_contract_is_ordered_parity_safe_and_execution_only() {
+        let execution = render_skill_md(SessionKind::Execution);
+        let intake = render_skill_md(SessionKind::Intake);
+
+        let ordered_execution_markers = [
+            "Make the final Work update",
+            "live upstream ref",
+            "Run fresh verification",
+            "Perform any PR mutation",
+            "Only then run `execution.complete` or `build.complete`",
+        ];
+        let mut previous = 0;
+        for marker in ordered_execution_markers {
+            let position = execution
+                .find(marker)
+                .unwrap_or_else(|| panic!("execution guidance must contain '{marker}'"));
+            assert!(
+                position >= previous,
+                "terminal settlement steps must remain in canonical order; '{marker}' moved"
+            );
+            previous = position;
+        }
+
+        for required in [
+            "gwt never commits or pushes for you",
+            "same commit as the task changes",
+            "no source changes",
+            "`.gwt/work/events.jsonl` is the only remaining diff",
+            "`chore(work): ...`",
+            "stale reminder",
+            "do not rerun `workspace.update`",
+            "`pr.create`, `pr.edit`, or `pr.ready`",
+        ] {
+            assert!(
+                execution.contains(required),
+                "execution settlement guidance must contain '{required}'"
+            );
+        }
+
+        for required in [
+            "最終 Work update の settlement",
+            "live upstream ref",
+            "fresh verification",
+            "gwt は commit / push を自動実行しません",
+            "task changes と同じ commit",
+            "source changes がなく",
+            "`.gwt/work/events.jsonl` が唯一の残差",
+            "`chore(work): ...`",
+            "stale reminder",
+            "`workspace.update` を再実行しない",
+            "`pr.create` / `pr.edit` / `pr.ready`",
+            "`execution.complete` / `build.complete`",
+        ] {
+            assert!(
+                SKILL_BODY_JA.contains(required),
+                "Japanese translation aid must preserve settlement-contract parity: '{required}'"
+            );
+        }
+
+        for producing_work_instruction in [
+            "Final Work update settlement",
+            "Make the final Work update",
+            "gwt never commits or pushes for you",
+            "`chore(work): ...`",
+            "Only then run `execution.complete` or `build.complete`",
+        ] {
+            assert!(
+                !intake.contains(producing_work_instruction),
+                "intake guidance must not carry producing-work instruction '{producing_work_instruction}'"
             );
         }
     }

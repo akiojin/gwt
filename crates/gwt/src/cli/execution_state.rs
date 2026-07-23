@@ -661,11 +661,17 @@ fn settle_locked(
 /// Complete an active execution only when the exact plan/run snapshot is
 /// fresh, evaluating evidence and committing the terminal transition under
 /// one owner write lease.
+#[derive(Debug)]
+enum CompletionGateFailure {
+    WorkEvent(crate::cli::verification_record::WorkEventSettlementGateError),
+    Verification(crate::cli::verification_record::EvidenceStatus),
+}
+
 fn settle_completed_with_evidence(
     worktree: &Path,
     session_id: &str,
     expected_owner_number: Option<u64>,
-) -> io::Result<Result<SettleResult, crate::cli::verification_record::EvidenceStatus>> {
+) -> io::Result<Result<SettleResult, CompletionGateFailure>> {
     crate::cli::trusted_store::with_write_lease(worktree, || {
         let Some(record) = load(worktree)? else {
             return Ok(Ok(SettleResult::NoRecord));
@@ -681,14 +687,31 @@ fn settle_completed_with_evidence(
         }
 
         use crate::cli::verification_record as vr;
+        if let Err(error) =
+            vr::require_work_event_settlement_unleased(worktree, session_id, "execution.complete")
+        {
+            return Ok(Err(CompletionGateFailure::WorkEvent(error)));
+        }
         let verification = match vr::load(worktree) {
             Ok(Some(verification)) => verification,
-            Ok(None) => return Ok(Err(vr::EvidenceStatus::MissingRecord)),
-            Err(_) => return Ok(Err(vr::EvidenceStatus::Unreadable)),
+            Ok(None) => {
+                return Ok(Err(CompletionGateFailure::Verification(
+                    vr::EvidenceStatus::MissingRecord,
+                )))
+            }
+            Err(_) => {
+                return Ok(Err(CompletionGateFailure::Verification(
+                    vr::EvidenceStatus::Unreadable,
+                )))
+            }
         };
         let plan = match vr::load_plan(worktree) {
             Ok(plan) => plan,
-            Err(_) => return Ok(Err(vr::EvidenceStatus::Unreadable)),
+            Err(_) => {
+                return Ok(Err(CompletionGateFailure::Verification(
+                    vr::EvidenceStatus::Unreadable,
+                )))
+            }
         };
         let status = vr::evaluate_evidence_snapshot(
             worktree,
@@ -698,7 +721,7 @@ fn settle_completed_with_evidence(
             &verification,
         );
         if status != vr::EvidenceStatus::Fresh {
-            return Ok(Err(status));
+            return Ok(Err(CompletionGateFailure::Verification(status)));
         }
         settle_locked(worktree, session_id, ExecutionSettlement::Completed).map(Ok)
     })
@@ -716,8 +739,8 @@ pub(crate) fn settle_completed_best_effort(
 ) {
     match settle_completed_with_evidence(worktree, session_id, Some(expected_owner_number)) {
         Ok(Ok(_)) => {}
-        Ok(Err(status)) => {
-            tracing::warn!(?status, "execution control settlement evidence refused");
+        Ok(Err(refusal)) => {
+            tracing::warn!(?refusal, "execution control settlement gate refused");
         }
         Err(error) => {
             tracing::warn!(?error, "execution control settlement failed");
@@ -838,7 +861,11 @@ pub(super) fn run<E: CliEnv>(
                 .map_err(|err| SpecOpsError::from(ApiError::Network(err.to_string())))?
             {
                 Ok(result) => result,
-                Err(status) => {
+                Err(CompletionGateFailure::WorkEvent(error)) => {
+                    out.push_str(&format!("execution: completion refused — {error}\n"));
+                    return Ok(2);
+                }
+                Err(CompletionGateFailure::Verification(status)) => {
                     out.push_str(&format!(
                         "execution: completion refused — {}\n",
                         status.describe()
@@ -2044,8 +2071,7 @@ mod tests {
             let _home = ScopedEnvVar::set("HOME", home.path());
             let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
-            let dir = tempfile::tempdir().unwrap();
-            crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+            let dir = crate::cli::test_support::WorkEventSettlementGitFixture::new();
 
             let blocked = settle_blocked(dir.path(), "sess-reopen");
             let blocked_at = blocked.settled_at.unwrap();
@@ -2992,7 +3018,9 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+            let _home = ScopedEnvVar::set("HOME", dir.root());
+            let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.root());
             save(dir.path(), &active_record("sess-op")).unwrap();
 
             // T-111: completion without tool-generated evidence is refused.
@@ -3033,6 +3061,52 @@ mod tests {
             );
         }
 
+        #[test]
+        fn complete_refuses_unsettled_work_events_before_execution_record_mutation() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedEnvVar::set("HOME", home.path());
+            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-settlement");
+            let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+            save(&fixture.repo, &active_record("sess-settlement")).unwrap();
+            save_covering_evidence(&fixture.repo, "sess-settlement", false);
+            fixture.append_event("terminal-update");
+            crate::cli::verification_record::open_work_event_settlement_obligation(
+                &fixture.repo,
+                "sess-settlement",
+            )
+            .unwrap();
+            let execution_before =
+                crate::cli::trusted_store::read(&fixture.repo, "execution-control.json").unwrap();
+
+            let (code, out) = run_cmd(&fixture.repo, ExecutionCommand::Complete).unwrap();
+
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("Work Event Settlement"), "{out}");
+            assert_eq!(
+                crate::cli::trusted_store::read(&fixture.repo, "execution-control.json").unwrap(),
+                execution_before,
+                "a refused completion must not mutate the execution record"
+            );
+            assert_eq!(
+                load(&fixture.repo).unwrap().unwrap().status,
+                ExecutionControlStatus::Active
+            );
+
+            fixture.commit_events();
+            fixture.push();
+            save_covering_evidence(&fixture.repo, "sess-settlement", false);
+            let (code, out) = run_cmd(&fixture.repo, ExecutionCommand::Complete).unwrap();
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(
+                load(&fixture.repo).unwrap().unwrap().status,
+                ExecutionControlStatus::Completed
+            );
+        }
+
         // T-111: a failing verification run never unlocks completion, while
         // execution.blocked stays available without evidence.
         #[test]
@@ -3041,7 +3115,9 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+            let _home = ScopedEnvVar::set("HOME", dir.root());
+            let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.root());
             save(dir.path(), &active_record("sess-op")).unwrap();
             crate::cli::verification_record::run_verification(
                 dir.path(),
@@ -3130,7 +3206,9 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+            let _home = ScopedEnvVar::set("HOME", dir.root());
+            let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.root());
             let mut record = active_record("sess-op");
             record.owner_number = 3248;
             save(dir.path(), &record).unwrap();
@@ -3247,7 +3325,9 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+            let _home = ScopedEnvVar::set("HOME", dir.root());
+            let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.root());
             save(dir.path(), &active_record("sess-old")).unwrap();
 
             // Reason is mandatory.

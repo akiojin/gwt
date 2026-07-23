@@ -110,6 +110,24 @@ pub(super) fn run<E: CliEnv>(
             | PrCommand::Ready { .. }
     );
     if is_pr_mutation {
+        let operation = match &cmd {
+            PrCommand::Create { .. } | PrCommand::CreateBody { .. } => "pr.create",
+            PrCommand::Edit { .. } | PrCommand::EditBody { .. } => "pr.edit",
+            PrCommand::Ready { .. } => "pr.ready",
+            _ => unreachable!("is_pr_mutation matched a recovery/read surface"),
+        };
+        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if let Err(error) = crate::cli::verification_record::require_work_event_settlement(
+            env.repo_path(),
+            &session_id,
+            operation,
+        ) {
+            out.push_str(&format!("PR mutation refused — {error}\n"));
+            return Ok(2);
+        }
         let is_ready_handoff = matches!(
             cmd,
             PrCommand::Create { draft: false, .. }
@@ -743,6 +761,128 @@ mod tests {
         .expect("run pr edit while blocked");
         assert_eq!(code, 2, "{out}");
         assert!(env.pr_edit_call_log.is_empty(), "edit must not reach gh");
+    }
+
+    #[test]
+    fn pr_work_event_gate_blocks_create_edit_and_ready_but_keeps_recovery_surfaces() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _session = gwt_core::test_support::ScopedEnvVar::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "sess-pr-settlement",
+        );
+        let fixture = crate::cli::test_support::WorkEventSettlementGitFixture::new();
+        fixture.append_event("terminal-update");
+        crate::cli::verification_record::open_work_event_settlement_obligation(
+            &fixture.repo,
+            "sess-pr-settlement",
+        )
+        .unwrap();
+        let mut env = crate::cli::TestEnv::new(fixture.repo.clone());
+        env.seed_pr(7, seeded_pr());
+        env.seed_created_pr(seeded_pr());
+        env.files.insert(
+            "blocker.md".to_string(),
+            "Settlement is blocked".to_string(),
+        );
+
+        let mut out = String::new();
+        let code = run(&mut env, PrCommand::Draft { number: 7 }, &mut out).unwrap();
+        assert_eq!(code, 0, "{out}");
+        let mut out = String::new();
+        let code = run(
+            &mut env,
+            PrCommand::Comment {
+                number: 7,
+                file: "blocker.md".to_string(),
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(env.pr_draft_call_log, vec![7]);
+        assert_eq!(env.pr_comments.len(), 1);
+
+        for command in [
+            PrCommand::CreateBody {
+                base: s("develop"),
+                head: None,
+                title: s("draft"),
+                body: s("body"),
+                labels: vec![],
+                draft: true,
+            },
+            PrCommand::CreateBody {
+                base: s("develop"),
+                head: None,
+                title: s("ready"),
+                body: s("body"),
+                labels: vec![],
+                draft: false,
+            },
+            PrCommand::EditBody {
+                number: 7,
+                title: Some(s("updated")),
+                body: None,
+                add_labels: vec![],
+            },
+            PrCommand::Ready { number: 7 },
+        ] {
+            let mut out = String::new();
+            let code = run(&mut env, command, &mut out).unwrap();
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("Work Event Settlement"), "{out}");
+        }
+        assert!(env.pr_create_call_log.is_empty());
+        assert!(env.pr_edit_call_log.is_empty());
+        assert!(env.pr_ready_call_log.is_empty());
+
+        fixture.commit_events();
+        fixture.push();
+        let mut out = String::new();
+        assert_eq!(
+            run(
+                &mut env,
+                PrCommand::CreateBody {
+                    base: s("develop"),
+                    head: None,
+                    title: s("draft"),
+                    body: s("body"),
+                    labels: vec![],
+                    draft: true,
+                },
+                &mut out,
+            )
+            .unwrap(),
+            0,
+            "{out}"
+        );
+        let mut out = String::new();
+        assert_eq!(
+            run(
+                &mut env,
+                PrCommand::EditBody {
+                    number: 7,
+                    title: Some(s("updated")),
+                    body: None,
+                    add_labels: vec![],
+                },
+                &mut out,
+            )
+            .unwrap(),
+            0,
+            "{out}"
+        );
+        let mut out = String::new();
+        assert_eq!(
+            run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap(),
+            0,
+            "{out}"
+        );
     }
 
     #[test]
