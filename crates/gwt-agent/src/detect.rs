@@ -133,6 +133,9 @@ mod tests {
 
     #[test]
     fn detect_all_returns_vec() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // Should not panic; returns whatever is installed
         let agents = AgentDetector::detect_all();
         // We cannot assert specific agents are installed, but the function should be safe
@@ -190,6 +193,9 @@ mod tests {
 
     #[test]
     fn detect_by_command_maps_known() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // Use a command that definitely exists
         if let Some(detected) = AgentDetector::detect_by_command("git") {
             assert_eq!(detected.agent_id, AgentId::Custom("git".to_string()));
@@ -199,6 +205,9 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn detect_by_command_preserves_the_absolute_which_path_off_windows() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let expected = which::which("git").expect("git must be available to the test runner");
         let detected = AgentDetector::detect_by_command("git").expect("git must be detected");
 

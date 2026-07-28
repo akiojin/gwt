@@ -957,7 +957,7 @@ mod tests {
 
     #[test]
     fn apply_host_path_hydration_to_std_env_does_not_panic() {
-        let _lock = path_env_test_lock()
+        let _lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original = std::env::var_os("PATH");
@@ -982,7 +982,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn apply_host_path_hydration_to_std_env_does_not_blank_path_when_no_inputs_on_linux() {
-        let _lock = path_env_test_lock()
+        let _lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_path = std::env::var_os("PATH");
@@ -1012,7 +1012,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn apply_host_path_hydration_to_std_env_preserves_existing_path_entries() {
-        let _lock = path_env_test_lock()
+        let _lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original = std::env::var_os("PATH");
@@ -1030,18 +1030,13 @@ mod tests {
         }
     }
 
-    fn path_env_test_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-    }
-
     #[cfg(not(windows))]
     #[test]
     fn apply_host_path_hydration_to_std_env_emits_info_event_with_path_summary() {
         use crate::test_capture::{CaptureLayer, CapturedEvents};
         use tracing_subscriber::layer::SubscriberExt;
 
-        let _lock = path_env_test_lock()
+        let _lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_path = std::env::var_os("PATH");
