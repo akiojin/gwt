@@ -180,7 +180,8 @@ mod tests {
                 "labels": [{"name": "bug"}],
                 "assignees": [{"login": "alice"}],
                 "body": "Description",
-                "url": "https://github.com/owner/repo/issues/42"
+                "url": "https://github.com/owner/repo/issues/42",
+                "updatedAt": "2026-08-05T10:00:00Z"
             },
             {
                 "number": 43,
@@ -189,7 +190,8 @@ mod tests {
                 "labels": [],
                 "assignees": [],
                 "body": null,
-                "url": "https://github.com/owner/repo/issues/43"
+                "url": "https://github.com/owner/repo/issues/43",
+                "updatedAt": "2026-08-05T10:01:00Z"
             }
         ]"#;
 
@@ -199,9 +201,17 @@ mod tests {
         assert_eq!(issues[0].title, "Fix bug");
         assert_eq!(issues[0].labels, vec!["bug"]);
         assert_eq!(issues[0].assignee.as_deref(), Some("alice"));
+        assert_eq!(
+            issues[0].updated_at.as_deref(),
+            Some("2026-08-05T10:00:00Z")
+        );
         assert_eq!(issues[1].number, 43);
         assert!(issues[1].assignee.is_none());
         assert!(issues[1].body.is_none());
+        assert_eq!(
+            issues[1].updated_at.as_deref(),
+            Some("2026-08-05T10:01:00Z")
+        );
     }
 
     #[test]
@@ -219,6 +229,17 @@ mod tests {
     #[test]
     fn issue_list_limit_is_high_enough_for_large_repositories() {
         assert_eq!(GITHUB_ISSUE_LIST_LIMIT, "1000");
+    }
+
+    #[test]
+    fn issue_list_fields_request_updated_at() {
+        let fields = issue_list_json_fields().split(',').collect::<Vec<_>>();
+
+        assert!(fields.contains(&"updatedAt"));
+        assert_eq!(
+            fields.iter().filter(|field| **field == "updatedAt").count(),
+            1
+        );
     }
 
     #[test]

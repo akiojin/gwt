@@ -950,6 +950,167 @@ mod tests {
         }
     }
 
+    fn live_issue(number: u64, labels: &[&str], updated_at: Option<&str>) -> gwt_git::issue::Issue {
+        gwt_git::issue::Issue {
+            number,
+            title: format!("Issue {number}"),
+            state: "OPEN".to_string(),
+            labels: labels.iter().map(|label| (*label).to_string()).collect(),
+            assignee: None,
+            body: None,
+            url: format!("https://github.com/example/repo/issues/{number}"),
+            updated_at: updated_at.map(str::to_string),
+        }
+    }
+
+    fn structured_spec(number: u64, updated_at: &str, plan: &str, tasks: &str) -> IssueSnapshot {
+        IssueSnapshot {
+            number: IssueNumber(number),
+            title: format!("SPEC {number}"),
+            body: format!(
+                "<!-- gwt-spec id={number} version=1 -->\n\
+                 <!-- sections:\n\
+                 spec=body\n\
+                 plan=body\n\
+                 tasks=body\n\
+                 -->\n\n\
+                 <!-- artifact:spec BEGIN -->\nSpec body\n<!-- artifact:spec END -->\n\n\
+                 <!-- artifact:plan BEGIN -->\n{plan}\n<!-- artifact:plan END -->\n\n\
+                 <!-- artifact:tasks BEGIN -->\n{tasks}\n<!-- artifact:tasks END -->"
+            ),
+            labels: vec!["gwt-spec".to_string()],
+            state: IssueState::Open,
+            updated_at: UpdatedAt::new(updated_at),
+            comments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn live_spec_readiness_reuses_only_matching_cache_generation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::new(dir.path().to_path_buf());
+        cache
+            .write_snapshot(&structured_spec(
+                42,
+                "2026-08-05T10:00:00Z",
+                "Plan body",
+                "- [ ] T-001",
+            ))
+            .expect("write matching spec cache");
+        cache
+            .write_snapshot(&structured_spec(
+                43,
+                "2026-08-05T10:00:00Z",
+                "   ",
+                "- [ ] T-001",
+            ))
+            .expect("write empty-plan spec cache");
+        cache
+            .write_snapshot(&structured_spec(
+                44,
+                "2026-08-05T10:00:00Z",
+                "Plan body",
+                "\n\t",
+            ))
+            .expect("write empty-tasks spec cache");
+        let mut refreshes = 0;
+
+        let (issues, errors) = issue_monitor_candidates_with_readiness(
+            vec![
+                live_issue(42, &["GWT-SPEC"], Some("2026-08-05T10:00:00Z")),
+                live_issue(43, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
+                live_issue(44, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
+            ],
+            dir.path(),
+            |_| {
+                refreshes += 1;
+                Ok(())
+            },
+        );
+
+        assert!(errors.is_empty());
+        assert_eq!(refreshes, 0, "matching generations must not hit GitHub");
+        assert_eq!(issues[0].readiness, crate::IssueMonitorReadiness::Ready);
+        assert_eq!(issues[1].readiness, crate::IssueMonitorReadiness::NotReady);
+        assert_eq!(issues[2].readiness, crate::IssueMonitorReadiness::NotReady);
+    }
+
+    #[test]
+    fn stale_or_missing_live_spec_cache_is_refreshed_per_issue_and_fails_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::new(dir.path().to_path_buf());
+        cache
+            .write_snapshot(&structured_spec(
+                42,
+                "2026-08-05T09:00:00Z",
+                "stale plan",
+                "stale tasks",
+            ))
+            .expect("write stale spec cache");
+        let refreshed_cache = Cache::new(dir.path().to_path_buf());
+        let mut refreshed_numbers = Vec::new();
+
+        let (issues, errors) = issue_monitor_candidates_with_readiness(
+            vec![
+                live_issue(42, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
+                live_issue(43, &["gwt-spec"], None),
+                live_issue(44, &["bug"], Some("2026-08-05T10:00:00Z")),
+            ],
+            dir.path(),
+            |number| {
+                refreshed_numbers.push(number.0);
+                match number.0 {
+                    42 => refreshed_cache
+                        .write_snapshot(&structured_spec(
+                            42,
+                            "2026-08-05T10:00:00Z",
+                            "fresh plan",
+                            "- [ ] T-002",
+                        ))
+                        .map_err(|error| error.to_string()),
+                    43 => Err("targeted refresh unavailable".to_string()),
+                    other => panic!("ordinary issue #{other} must not refresh"),
+                }
+            },
+        );
+
+        assert_eq!(refreshed_numbers, vec![42, 43]);
+        assert_eq!(issues[0].readiness, crate::IssueMonitorReadiness::Ready);
+        assert_eq!(issues[1].readiness, crate::IssueMonitorReadiness::NotReady);
+        assert_eq!(
+            issues[2].readiness,
+            crate::IssueMonitorReadiness::NotApplicable
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("#43"));
+        assert!(errors[0].contains("targeted refresh unavailable"));
+    }
+
+    #[test]
+    fn targeted_refresh_with_unparseable_spec_remains_not_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::new(dir.path().to_path_buf());
+
+        let (issues, errors) = issue_monitor_candidates_with_readiness(
+            vec![live_issue(45, &["gwt-spec"], Some("2026-08-05T10:00:00Z"))],
+            dir.path(),
+            |_| {
+                let mut malformed = github_issue(45);
+                malformed.labels = vec!["gwt-spec".to_string()];
+                malformed.updated_at = UpdatedAt::new("2026-08-05T10:00:00Z");
+                malformed.body = "<!-- gwt-spec id=45 version=1 -->\n<!-- sections: plan=comment:999 tasks=body -->".to_string();
+                cache
+                    .write_snapshot(&malformed)
+                    .map_err(|error| error.to_string())
+            },
+        );
+
+        assert_eq!(issues[0].readiness, crate::IssueMonitorReadiness::NotReady);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("#45"));
+        assert!(errors[0].contains("parse"));
+    }
+
     #[test]
     fn payloads_surface_autonomous_notices_as_toasts_when_gui_is_connected() {
         // SPEC #3200 FR-034 (T-111): daemon-side autonomous transitions queue
@@ -1271,23 +1432,35 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = Cache::new(dir.path().to_path_buf());
         let mut spec = github_issue(3165);
-        spec.title = "SPEC: Issue auto-improve monitor".to_string();
+        spec.title = "SPEC: Missing plan and tasks".to_string();
         spec.labels = vec!["gwt-spec".to_string()];
+        let ready_spec = structured_spec(3166, "t1", "Plan body", "- [ ] T-001");
         let mut closed = github_issue(3000);
         closed.title = "Closed issue".to_string();
         closed.state = IssueState::Closed;
         cache.write_snapshot(&spec).expect("write spec");
+        cache.write_snapshot(&ready_spec).expect("write ready spec");
         cache.write_snapshot(&closed).expect("write closed issue");
 
         let candidates = load_cached_issue_monitor_candidates(dir.path()).expect("load cache");
 
-        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates.len(), 3);
         assert_eq!(candidates[0].number, 3000);
         assert_eq!(candidates[0].state, IssueMonitorIssueState::Closed);
         assert_eq!(candidates[1].number, 3165);
-        assert_eq!(candidates[1].title, "SPEC: Issue auto-improve monitor");
+        assert_eq!(candidates[1].title, "SPEC: Missing plan and tasks");
         assert_eq!(candidates[1].labels, vec!["gwt-spec"]);
         assert_eq!(candidates[1].state, IssueMonitorIssueState::Open);
+        assert_eq!(
+            candidates[1].readiness,
+            crate::IssueMonitorReadiness::NotReady
+        );
+        assert_eq!(candidates[2].number, 3166);
+        assert_eq!(
+            candidates[2].readiness,
+            crate::IssueMonitorReadiness::Ready,
+            "unchecked tasks are valid implementation-ready content"
+        );
     }
 
     #[test]
