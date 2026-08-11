@@ -19,15 +19,21 @@
 //! exist at all on a fresh project (the Issue Monitor bootstrap trap), and the
 //! PM must come up regardless.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use gwt::persistence::{WindowGeometry, WindowProcessStatus};
 use gwt::pm_registry::{self, PmLaunchProfile, PmRegistration};
 use gwt::PmAgentOption;
+use uuid::Uuid;
 
-use super::{AppRuntime, BackendEvent, ClientId, OutboundEvent};
+use super::{
+    AgentCapabilityGrant, AgentCapabilityIssuer, AgentPmSendResponder, AppRuntime, BackendEvent,
+    ClientId, OutboundEvent, PmSubmitReservationRegistry, PtyWriterRegistry, UserEvent,
+};
 
 /// Fixed geometry for a freshly spawned PM pane.
 const PM_WINDOW_GEOMETRY: WindowGeometry = WindowGeometry {
@@ -48,6 +54,327 @@ const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
 pub(crate) struct PmWakeDecision {
     pub(crate) window_id: String,
     pub(crate) prompt: String,
+    project_root: PathBuf,
+    registration: PmRegistration,
+    operation_id: String,
+    kind: PmWakeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PmWakeKind {
+    Delta { signals: BTreeSet<String> },
+    Periodic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PmWakeDeliveryPhase {
+    InFlight,
+    AwaitingCrRetry,
+    AwaitingCommitRetry,
+}
+
+#[derive(Clone)]
+pub(crate) struct PendingPmWakeDelivery {
+    decision: PmWakeDecision,
+    phase: PmWakeDeliveryPhase,
+    expected_pty: Option<Arc<gwt_terminal::PtyHandle>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PmWakeDeliveryResult {
+    Verified,
+    SubmitUnverified,
+    CommitRetryable { error: String },
+    Terminal { error: String },
+}
+
+const PM_WAKE_SUBMIT_ATTEMPTS: usize = 2;
+const PM_WAKE_ACK_POLLS: usize = 12;
+const PM_WAKE_ACK_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+#[cfg(test)]
+type PmPaneAfterBodyTestHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+static PM_PANE_AFTER_BODY_TEST_HOOK: std::sync::LazyLock<
+    std::sync::Mutex<Option<PmPaneAfterBodyTestHook>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+#[cfg(test)]
+pub(crate) fn set_pm_pane_after_body_hook_for_test(hook: impl FnOnce() + Send + 'static) {
+    let mut slot = PM_PANE_AFTER_BODY_TEST_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(slot.replace(Box::new(hook)).is_none());
+}
+
+#[cfg(test)]
+fn invoke_pm_pane_after_body_test_hook() {
+    let hook = PM_PANE_AFTER_BODY_TEST_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(not(test))]
+fn invoke_pm_pane_after_body_test_hook() {}
+
+fn pm_delivery_marker(operation_id: &str) -> String {
+    format!("[gwt-delivery:{operation_id}]")
+}
+
+fn canonical_pm_message_text(text: &str) -> Result<String, String> {
+    let body = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\r'))
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    if body.is_empty() {
+        return Err("pm pane send: message must not be empty".to_string());
+    }
+    if body.len() > 8_192 {
+        return Err("pm pane send: message exceeds 8192 bytes".to_string());
+    }
+    if body.chars().any(char::is_control) {
+        return Err("pm pane send: message must be one line without control bytes".to_string());
+    }
+    Ok(format!("{body}\r"))
+}
+
+fn current_pty_writer(
+    writers: &PtyWriterRegistry,
+    window_id: &str,
+) -> Result<Arc<gwt_terminal::PtyHandle>, String> {
+    writers
+        .read()
+        .map_err(|_| "PM delivery PTY registry is unavailable".to_string())?
+        .get(window_id)
+        .cloned()
+        .ok_or_else(|| format!("no live runtime for pane {window_id}"))
+}
+
+fn reserve_pm_submit(
+    reservations: &PmSubmitReservationRegistry,
+    window_id: &str,
+    operation_id: &str,
+) -> Result<bool, String> {
+    let mut reservations = reservations
+        .lock()
+        .map_err(|_| "PM submit reservation registry is unavailable".to_string())?;
+    match reservations.get(window_id) {
+        Some(existing) => Ok(existing == operation_id),
+        None => {
+            reservations.insert(window_id.to_string(), operation_id.to_string());
+            Ok(true)
+        }
+    }
+}
+
+fn release_pm_submit(
+    reservations: &PmSubmitReservationRegistry,
+    window_id: &str,
+    operation_id: &str,
+) {
+    if let Ok(mut reservations) = reservations.lock() {
+        if reservations.get(window_id).map(String::as_str) == Some(operation_id) {
+            reservations.remove(window_id);
+        }
+    }
+}
+
+/// Revalidate the full durable PM registration and exact PTY generation while
+/// holding both read leases through the write. Replacing either authority
+/// waits for an in-flight write and makes every later write fail closed.
+fn write_registered_pm_pty(
+    writers: &PtyWriterRegistry,
+    window_id: &str,
+    expected_pty: &Arc<gwt_terminal::PtyHandle>,
+    prefs_path: &Path,
+    registration: &PmRegistration,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let outcome = pm_registry::with_exact_pm_registration(prefs_path, registration, |_| {
+        let current = writers
+            .read()
+            .map_err(|_| std::io::Error::other("PM delivery PTY registry is unavailable"))?;
+        let Some(writer) = current.get(window_id) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no live runtime for pane {window_id}"),
+            ));
+        };
+        if !Arc::ptr_eq(writer, expected_pty) {
+            return Err(std::io::Error::other(format!(
+                "pane {window_id} runtime generation changed"
+            )));
+        }
+        writer.write_input(bytes).map_err(std::io::Error::other)
+    })
+    .map_err(|error| format!("PM registration revalidation failed: {error}"))?;
+    outcome.ok_or_else(|| "registered PM authority changed before input mutation".to_string())
+}
+
+fn pm_wake_submit_is_acknowledged(loop_path: &Path, operation_id: &str) -> bool {
+    (0..PM_WAKE_ACK_POLLS).any(|_| {
+        let acknowledged = pm_registry::load_pm_loop_state(loop_path).is_ok_and(|state| {
+            state.last_delivery_operation_id.as_deref() == Some(operation_id)
+                && state.last_delivery_submitted_at.is_some()
+        });
+        if !acknowledged {
+            thread::sleep(PM_WAKE_ACK_POLL_INTERVAL);
+        }
+        acknowledged
+    })
+}
+
+fn prepare_pm_wake_submit(loop_path: &Path, decision: &PmWakeDecision) -> Result<(), String> {
+    let (prompt, _) = super::pty_io::split_pane_submit(&decision.prompt);
+    let prompt_sha256 = pm_registry::pm_delivery_prompt_sha256(prompt);
+    let (_, prepared) = pm_registry::mutate_pm_loop_state(loop_path, |state| {
+        if state
+            .pending_delivery_operation_id
+            .as_deref()
+            .is_some_and(|pending| pending != decision.operation_id)
+        {
+            return false;
+        }
+        state.pending_delivery_operation_id = Some(decision.operation_id.clone());
+        state.pending_delivery_prompt_sha256 = Some(prompt_sha256);
+        state.last_delivery_rejected_operation_id = None;
+        true
+    })
+    .map_err(|error| format!("PM wake reservation failed: {error}"))?;
+    prepared
+        .then_some(())
+        .ok_or_else(|| "another protected PM delivery is already prepared".to_string())
+}
+
+fn pm_wake_submit_was_rejected(loop_path: &Path, operation_id: &str) -> bool {
+    pm_registry::load_pm_loop_state(loop_path).is_ok_and(|state| {
+        state.last_delivery_rejected_operation_id.as_deref() == Some(operation_id)
+    })
+}
+
+fn clear_pm_wake_submit_reservation(loop_path: &Path, operation_id: &str) {
+    let _ = pm_registry::mutate_pm_loop_state(loop_path, |state| {
+        if state.pending_delivery_operation_id.as_deref() == Some(operation_id) {
+            state.pending_delivery_operation_id = None;
+            state.pending_delivery_prompt_sha256 = None;
+        }
+    });
+}
+
+fn commit_verified_pm_wake(loop_path: &Path, operation_id: &str) -> Result<(), String> {
+    let (_, matched) = pm_registry::mutate_pm_loop_state(loop_path, |state| {
+        if state.last_delivery_operation_id.as_deref() != Some(operation_id) {
+            return false;
+        }
+        let Some(submitted_at) = state.last_delivery_submitted_at.clone() else {
+            return false;
+        };
+        state.consecutive_continuations = 0;
+        state.pending_own_block = false;
+        state.last_wake_at = Some(submitted_at);
+        true
+    })
+    .map_err(|error| format!("PM wake clock commit failed: {error}"))?;
+    if matched {
+        Ok(())
+    } else {
+        Err("exact PM wake submit acknowledgement is no longer available".to_string())
+    }
+}
+
+fn run_pm_wake_delivery(
+    writers: &PtyWriterRegistry,
+    expected_pty: Option<&Arc<gwt_terminal::PtyHandle>>,
+    decision: &PmWakeDecision,
+    submit_only: bool,
+    commit_only: bool,
+) -> PmWakeDeliveryResult {
+    let loop_path = pm_registry::pm_loop_state_path_for_repo_path(&decision.project_root);
+    if commit_only {
+        return match commit_verified_pm_wake(&loop_path, &decision.operation_id) {
+            Ok(()) => PmWakeDeliveryResult::Verified,
+            Err(error) => PmWakeDeliveryResult::CommitRetryable { error },
+        };
+    }
+    if pm_wake_submit_is_acknowledged(&loop_path, &decision.operation_id) {
+        return match commit_verified_pm_wake(&loop_path, &decision.operation_id) {
+            Ok(()) => PmWakeDeliveryResult::Verified,
+            Err(error) => PmWakeDeliveryResult::CommitRetryable { error },
+        };
+    }
+    if !submit_only {
+        if let Err(error) = prepare_pm_wake_submit(&loop_path, decision) {
+            return PmWakeDeliveryResult::Terminal { error };
+        }
+    }
+    let Some(expected_pty) = expected_pty else {
+        return PmWakeDeliveryResult::Terminal {
+            error: "PM wake has no exact PTY generation".to_string(),
+        };
+    };
+    let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&decision.project_root);
+    let text = if submit_only {
+        "\r"
+    } else {
+        decision.prompt.as_str()
+    };
+    let attempts = if submit_only {
+        1
+    } else {
+        PM_WAKE_SUBMIT_ATTEMPTS
+    };
+    let successful_writes = std::cell::Cell::new(0_usize);
+    let outcome = super::pty_io::drive_verified_pane_submit(
+        text,
+        attempts,
+        |bytes| {
+            write_registered_pm_pty(
+                writers,
+                &decision.window_id,
+                expected_pty,
+                &prefs_path,
+                &decision.registration,
+                bytes,
+            )?;
+            successful_writes.set(successful_writes.get().saturating_add(1));
+            Ok(())
+        },
+        thread::sleep,
+        || pm_wake_submit_is_acknowledged(&loop_path, &decision.operation_id),
+    );
+    match outcome {
+        Ok(super::pty_io::VerifiedPaneSubmitOutcome::Verified { .. }) => {
+            match commit_verified_pm_wake(&loop_path, &decision.operation_id) {
+                Ok(()) => PmWakeDeliveryResult::Verified,
+                Err(error) => PmWakeDeliveryResult::CommitRetryable { error },
+            }
+        }
+        Ok(super::pty_io::VerifiedPaneSubmitOutcome::Unverified { .. }) => {
+            if pm_wake_submit_was_rejected(&loop_path, &decision.operation_id) {
+                clear_pm_wake_submit_reservation(&loop_path, &decision.operation_id);
+                PmWakeDeliveryResult::Terminal {
+                    error: "PM wake prompt did not match its protected composer reservation"
+                        .to_string(),
+                }
+            } else {
+                PmWakeDeliveryResult::SubmitUnverified
+            }
+        }
+        Err(error) if successful_writes.get() > 0 => {
+            tracing::warn!(%error, "PM wake submit failed after staging the prompt body; retaining CR-only recovery");
+            PmWakeDeliveryResult::SubmitUnverified
+        }
+        Err(error) => {
+            clear_pm_wake_submit_reservation(&loop_path, &decision.operation_id);
+            PmWakeDeliveryResult::Terminal { error }
+        }
+    }
 }
 
 /// What one monitor inbox snapshot contributes to the wake decision: every
@@ -454,6 +781,9 @@ impl AppRuntime {
         now: &str,
     ) -> Option<PmWakeDecision> {
         let signals = pm_wake_signals(inbox);
+        if self.pending_pm_wake_deliveries.contains_key(project_root) {
+            return None;
+        }
         let Some(seen) = self.pm_wake_seen.get(project_root) else {
             self.pm_wake_seen
                 .insert(project_root.to_path_buf(), signals);
@@ -505,31 +835,41 @@ impl AppRuntime {
             // delta so a floor-stopped loop is revived by the next snapshot.
             return None;
         }
-        self.pm_wake_seen
-            .insert(project_root.to_path_buf(), signals);
-        // Re-arm the budget and stamp the wake clock: new actionable work is
-        // exactly what the park was waiting for, and the stamp keeps the
-        // periodic wake from stacking a second prompt in the same window.
-        if let Err(error) = pm_registry::save_pm_loop_state(
-            &loop_path,
-            &pm_registry::PmLoopState {
-                last_wake_at: Some(now.to_string()),
-                ..pm_registry::PmLoopState::default()
-            },
-        ) {
-            tracing::warn!(%error, "PM wake could not re-arm the loop budget");
-        }
         let mut reasons = fresh;
         reasons.truncate(5);
-        Some(PmWakeDecision {
+        let operation_id = Uuid::new_v4().hyphenated().to_string();
+        let marker = pm_delivery_marker(&operation_id);
+        let decision = PmWakeDecision {
             window_id,
             prompt: format!(
                 "[gwt] Issue Monitor activity while the resident PM loop was idle ({}). \
                  Run one reconcile cycle now: read a fresh `issue.monitor.status` snapshot, \
-                 triage the new items, and report the milestone digest.\r",
-                reasons.join(", ")
+                 triage the new items, and report the milestone digest. {marker}\r",
+                reasons.join(", "),
             ),
-        })
+            project_root: project_root.to_path_buf(),
+            registration,
+            operation_id,
+            kind: PmWakeKind::Delta { signals },
+        };
+        if !reserve_pm_submit(
+            &self.pm_submit_reservations,
+            &decision.window_id,
+            &decision.operation_id,
+        )
+        .ok()?
+        {
+            return None;
+        }
+        self.pending_pm_wake_deliveries.insert(
+            project_root.to_path_buf(),
+            PendingPmWakeDelivery {
+                decision: decision.clone(),
+                phase: PmWakeDeliveryPhase::InFlight,
+                expected_pty: None,
+            },
+        );
+        Some(decision)
     }
 
     /// FR-108(b) (T-201, Issue #3505): the periodic wake — re-arm a quiet
@@ -547,6 +887,9 @@ impl AppRuntime {
         project_root: &Path,
         now: &str,
     ) -> Option<PmWakeDecision> {
+        if self.pending_pm_wake_deliveries.contains_key(project_root) {
+            return None;
+        }
         let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
         let monitor_prefs = gwt::load_issue_monitor_prefs(&monitor_prefs_path).ok()?;
         if !monitor_prefs.enabled {
@@ -571,23 +914,39 @@ impl AppRuntime {
         if !pm_wake_loop_is_quiet(&loop_state, interval_secs, now) {
             return None;
         }
-        if let Err(error) = pm_registry::save_pm_loop_state(
-            &loop_path,
-            &pm_registry::PmLoopState {
-                last_wake_at: Some(now.to_string()),
-                ..pm_registry::PmLoopState::default()
-            },
-        ) {
-            tracing::warn!(%error, "PM periodic wake could not re-arm the loop budget");
-        }
-        Some(PmWakeDecision {
+        let operation_id = Uuid::new_v4().hyphenated().to_string();
+        let marker = pm_delivery_marker(&operation_id);
+        let decision = PmWakeDecision {
             window_id,
-            prompt: "[gwt] Scheduled supervision tick: run one PM reconcile cycle now — read a \
-                     fresh `issue.monitor.status` snapshot, check the running agents' \
-                     `last_activity_at` and any NeedsHuman rows, and report the milestone \
-                     digest.\r"
-                .to_string(),
-        })
+            prompt: format!(
+                "[gwt] Scheduled supervision tick: run one PM reconcile cycle now — read a \
+                 fresh `issue.monitor.status` snapshot, check the running agents' \
+                 `last_activity_at` and any NeedsHuman rows, and report the milestone \
+                 digest. {marker}\r"
+            ),
+            project_root: project_root.to_path_buf(),
+            registration,
+            operation_id,
+            kind: PmWakeKind::Periodic,
+        };
+        if !reserve_pm_submit(
+            &self.pm_submit_reservations,
+            &decision.window_id,
+            &decision.operation_id,
+        )
+        .ok()?
+        {
+            return None;
+        }
+        self.pending_pm_wake_deliveries.insert(
+            project_root.to_path_buf(),
+            PendingPmWakeDelivery {
+                decision: decision.clone(),
+                phase: PmWakeDeliveryPhase::InFlight,
+                expected_pty: None,
+            },
+        );
+        Some(decision)
     }
 
     /// Execute the periodic wake against the resolved PM pane.
@@ -596,52 +955,197 @@ impl AppRuntime {
         project_root: &Path,
         now: &str,
     ) -> Vec<OutboundEvent> {
+        if self.resume_pending_pm_wake_delivery(project_root) {
+            return Vec::new();
+        }
         let Some(decision) = self.pm_periodic_wake_decision_at(project_root, now) else {
             return Vec::new();
         };
-        match self.write_pm_wake_prompt(&decision) {
-            Ok(()) => {
-                tracing::info!(
-                    window_id = %decision.window_id,
-                    "periodic wake re-armed the resident PM"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    window_id = %decision.window_id,
-                    "PM periodic wake prompt injection failed"
-                );
-            }
+        if let Err(error) = self.start_pm_wake_delivery(decision.clone(), false, false) {
+            return self.handle_pm_wake_delivery_complete(
+                &decision.project_root,
+                &decision.operation_id,
+                PmWakeDeliveryResult::Terminal { error },
+            );
         }
         Vec::new()
     }
 
-    /// Execute the wake: inject the prompt into the registered PM's pane. A
-    /// write failure is logged and dropped — the retained fingerprint was
-    /// already consumed, but the next genuinely new event will retry, and the
-    /// crash/resume paths own a dead pane.
+    /// Execute the wake off the event loop. The signal fingerprint and wake
+    /// clock remain untouched until the exact marker reaches UserPromptSubmit;
+    /// an unverified submit reserves the body and retries only the CR.
     pub(crate) fn pm_wake_events(
         &mut self,
         project_root: &Path,
         inbox: &[gwt::IssueMonitorInboxItem],
     ) -> Vec<OutboundEvent> {
+        if self.resume_pending_pm_wake_delivery(project_root) {
+            return Vec::new();
+        }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let Some(decision) = self.pm_wake_decision_at(project_root, inbox, &now) else {
             return Vec::new();
         };
-        match self.write_pm_wake_prompt(&decision) {
-            Ok(()) => {
+        if let Err(error) = self.start_pm_wake_delivery(decision.clone(), false, false) {
+            return self.handle_pm_wake_delivery_complete(
+                &decision.project_root,
+                &decision.operation_id,
+                PmWakeDeliveryResult::Terminal { error },
+            );
+        }
+        Vec::new()
+    }
+
+    fn resume_pending_pm_wake_delivery(&mut self, project_root: &Path) -> bool {
+        let Some(pending) = self.pending_pm_wake_deliveries.get(project_root).cloned() else {
+            return false;
+        };
+        match pending.phase {
+            PmWakeDeliveryPhase::InFlight => true,
+            PmWakeDeliveryPhase::AwaitingCrRetry => {
+                if let Some(current) = self.pending_pm_wake_deliveries.get_mut(project_root) {
+                    current.phase = PmWakeDeliveryPhase::InFlight;
+                }
+                if let Err(error) =
+                    self.start_pm_wake_delivery(pending.decision.clone(), true, false)
+                {
+                    self.handle_pm_wake_delivery_complete(
+                        project_root,
+                        &pending.decision.operation_id,
+                        PmWakeDeliveryResult::Terminal { error },
+                    );
+                }
+                true
+            }
+            PmWakeDeliveryPhase::AwaitingCommitRetry => {
+                if let Some(current) = self.pending_pm_wake_deliveries.get_mut(project_root) {
+                    current.phase = PmWakeDeliveryPhase::InFlight;
+                }
+                if let Err(error) =
+                    self.start_pm_wake_delivery(pending.decision.clone(), false, true)
+                {
+                    self.handle_pm_wake_delivery_complete(
+                        project_root,
+                        &pending.decision.operation_id,
+                        PmWakeDeliveryResult::CommitRetryable { error },
+                    );
+                }
+                true
+            }
+        }
+    }
+
+    fn start_pm_wake_delivery(
+        &mut self,
+        decision: PmWakeDecision,
+        submit_only: bool,
+        commit_only: bool,
+    ) -> Result<(), String> {
+        let expected_pty = if commit_only {
+            None
+        } else if submit_only {
+            self.pending_pm_wake_deliveries
+                .get(&decision.project_root)
+                .filter(|pending| pending.decision.operation_id == decision.operation_id)
+                .and_then(|pending| pending.expected_pty.clone())
+                .ok_or_else(|| {
+                    "PM wake CR retry lost its original PTY generation".to_string()
+                })
+                .map(Some)?
+        } else {
+            let writer = current_pty_writer(&self.pty_writers, &decision.window_id)?;
+            let pending = self
+                .pending_pm_wake_deliveries
+                .get_mut(&decision.project_root)
+                .filter(|pending| pending.decision.operation_id == decision.operation_id)
+                .ok_or_else(|| "PM wake reservation is no longer current".to_string())?;
+            pending.expected_pty = Some(Arc::clone(&writer));
+            Some(writer)
+        };
+        let pty_writers = Arc::clone(&self.pty_writers);
+        let proxy = self.proxy.clone();
+        let project_root = decision.project_root.clone();
+        let operation_id = decision.operation_id.clone();
+        let blocking_tasks = self.blocking_tasks.clone();
+        blocking_tasks.spawn(move || {
+            let result = run_pm_wake_delivery(
+                &pty_writers,
+                expected_pty.as_ref(),
+                &decision,
+                submit_only,
+                commit_only,
+            );
+            proxy.send(UserEvent::PmWakeDeliveryComplete {
+                project_root,
+                operation_id,
+                result,
+            });
+        });
+        Ok(())
+    }
+
+    pub(crate) fn handle_pm_wake_delivery_complete(
+        &mut self,
+        project_root: &Path,
+        operation_id: &str,
+        result: PmWakeDeliveryResult,
+    ) -> Vec<OutboundEvent> {
+        let Some(pending) = self.pending_pm_wake_deliveries.get(project_root).cloned() else {
+            return Vec::new();
+        };
+        if pending.decision.operation_id != operation_id {
+            return Vec::new();
+        }
+        match result {
+            PmWakeDeliveryResult::Verified => {
+                if let PmWakeKind::Delta { signals } = pending.decision.kind {
+                    self.pm_wake_seen
+                        .insert(project_root.to_path_buf(), signals);
+                }
+                self.pending_pm_wake_deliveries.remove(project_root);
+                release_pm_submit(
+                    &self.pm_submit_reservations,
+                    &pending.decision.window_id,
+                    &pending.decision.operation_id,
+                );
                 tracing::info!(
-                    window_id = %decision.window_id,
-                    "woke the resident PM for new Issue Monitor activity"
+                    window_id = %pending.decision.window_id,
+                    operation_id,
+                    "resident PM wake submit verified and committed"
                 );
             }
-            Err(error) => {
+            PmWakeDeliveryResult::SubmitUnverified => {
+                if let Some(current) = self.pending_pm_wake_deliveries.get_mut(project_root) {
+                    current.phase = PmWakeDeliveryPhase::AwaitingCrRetry;
+                }
+                tracing::warn!(
+                    window_id = %pending.decision.window_id,
+                    operation_id,
+                    "resident PM wake submit was not verified; next tick will retry CR only"
+                );
+            }
+            PmWakeDeliveryResult::CommitRetryable { error } => {
+                if let Some(current) = self.pending_pm_wake_deliveries.get_mut(project_root) {
+                    current.phase = PmWakeDeliveryPhase::AwaitingCommitRetry;
+                }
                 tracing::warn!(
                     %error,
-                    window_id = %decision.window_id,
-                    "PM wake prompt injection failed"
+                    operation_id,
+                    "resident PM wake was submitted; next tick will retry its durable clock commit"
+                );
+            }
+            PmWakeDeliveryResult::Terminal { error } => {
+                self.pending_pm_wake_deliveries.remove(project_root);
+                release_pm_submit(
+                    &self.pm_submit_reservations,
+                    &pending.decision.window_id,
+                    &pending.decision.operation_id,
+                );
+                tracing::warn!(
+                    %error,
+                    window_id = %pending.decision.window_id,
+                    operation_id,
+                    "resident PM wake delivery ended before verification"
                 );
             }
         }
@@ -656,22 +1160,27 @@ impl AppRuntime {
     /// the project that owns the target window, and that registration's own
     /// pane must be live right now. Everything else is refused with a typed
     /// reply and no write.
-    pub(crate) fn pm_pane_send_input_events(
+    pub(crate) fn authenticated_pm_pane_send_input_events(
         &mut self,
+        issuer: &AgentCapabilityIssuer,
         client_id: ClientId,
-        pm_session_id: &str,
+        grant: AgentCapabilityGrant,
         window_id: &str,
         text: &str,
+        responder: Option<AgentPmSendResponder>,
     ) -> Vec<OutboundEvent> {
         let refuse = |error: String| {
-            vec![OutboundEvent::reply(
-                client_id.clone(),
-                BackendEvent::PaneSendResult {
-                    ok: false,
-                    window_id: Some(window_id.to_string()),
-                    error: Some(error),
-                },
-            )]
+            let event = BackendEvent::PaneSendResult {
+                ok: false,
+                window_id: Some(window_id.to_string()),
+                error: Some(error),
+            };
+            if let Some(responder) = responder.as_ref() {
+                let _ = responder.send(event);
+                Vec::new()
+            } else {
+                vec![OutboundEvent::reply(client_id.clone(), event)]
+            }
         };
         // The window's owning tab decides which project's PM registration is
         // the authority — a PM can never reach a pane of another project.
@@ -689,9 +1198,18 @@ impl AppRuntime {
                 "pm pane send: unknown pane {window_id} (FR-111 refuses cross-project delivery)"
             ));
         };
+        let canonical_project_root = dunce::canonicalize(&project_root)
+            .map(|path| gwt_core::paths::normalize_windows_child_process_path(&path));
+        if canonical_project_root.as_ref().ok().map(PathBuf::as_path)
+            != Some(grant.principal().canonical_project_root())
+        {
+            return refuse(
+                "pm pane send: authenticated principal does not own the target project".to_string(),
+            );
+        }
         let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&project_root);
-        let registration = match pm_registry::load_pm_prefs(&prefs_path) {
-            Ok(prefs) => prefs.registration,
+        let registration = match pm_registry::load_pm_registration_locked(&prefs_path) {
+            Ok(registration) => registration,
             Err(error) => {
                 return refuse(format!("pm pane send: pm registration unreadable: {error}"))
             }
@@ -702,9 +1220,9 @@ impl AppRuntime {
                     .to_string(),
             );
         };
-        if registration.session_id != pm_session_id {
+        if registration.session_id != grant.principal().session_id() {
             return refuse(
-                "pm pane send: presented session is not the registered PM (FR-111 refuses foreign principals)"
+                "pm pane send: authenticated session is not the registered PM (FR-111 refuses foreign principals)"
                     .to_string(),
             );
         }
@@ -714,20 +1232,90 @@ impl AppRuntime {
                     .to_string(),
             );
         }
-        self.pane_send_input_to_window_events(client_id, window_id, text)
-    }
-
-    /// The one PTY write the wake path performs, against the window id the
-    /// decision resolved from the PM registration — mirrors
-    /// `pane_send_input_to_window_events` without a client reply.
-    fn write_pm_wake_prompt(&mut self, decision: &PmWakeDecision) -> Result<(), String> {
-        match self.runtimes.get(&decision.window_id) {
-            None => Err(format!("no live runtime for pane {}", decision.window_id)),
-            Some(runtime) => {
-                let pane = Arc::clone(&runtime.pane);
-                super::pty_io::write_pane_input_then_submit(&pane, &decision.prompt)
+        let text = match canonical_pm_message_text(text) {
+            Ok(text) => text,
+            Err(error) => return refuse(error),
+        };
+        let expected_pty = match current_pty_writer(&self.pty_writers, window_id) {
+            Ok(writer) => writer,
+            Err(error) => return refuse(error),
+        };
+        let operation_id = Uuid::new_v4().hyphenated().to_string();
+        match reserve_pm_submit(&self.pm_submit_reservations, window_id, &operation_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return refuse(format!(
+                    "pm pane send: pane {window_id} already has a privileged submit in progress"
+                ))
             }
+            Err(error) => return refuse(error),
         }
+        let issuer = issuer.clone();
+        let writers = Arc::clone(&self.pty_writers);
+        let reservations = Arc::clone(&self.pm_submit_reservations);
+        let proxy = self.proxy.clone();
+        let target_window_id = window_id.to_string();
+        let blocking_tasks = self.blocking_tasks.clone();
+        blocking_tasks.spawn(move || {
+            let mut writes = 0_usize;
+            let result = super::pty_io::drive_verified_pane_submit(
+                &text,
+                1,
+                |bytes| {
+                    issuer
+                        .with_current_grant(&grant, || {
+                            write_registered_pm_pty(
+                                &writers,
+                                &target_window_id,
+                                &expected_pty,
+                                &prefs_path,
+                                &registration,
+                                bytes,
+                            )
+                        })
+                        .ok_or_else(|| {
+                            "PM capability changed before input mutation".to_string()
+                        })??;
+                    if writes == 0 {
+                        invoke_pm_pane_after_body_test_hook();
+                    }
+                    writes = writes.saturating_add(1);
+                    Ok(())
+                },
+                thread::sleep,
+                || true,
+            );
+            let event = match result {
+                Ok(super::pty_io::VerifiedPaneSubmitOutcome::Verified { .. }) => {
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        window_id: None,
+                        error: None,
+                    }
+                }
+                Ok(super::pty_io::VerifiedPaneSubmitOutcome::Unverified { .. }) => {
+                    BackendEvent::PaneSendResult {
+                        ok: false,
+                        window_id: None,
+                        error: Some("PM pane submit was not verified".to_string()),
+                    }
+                }
+                Err(error) => BackendEvent::PaneSendResult {
+                    ok: false,
+                    window_id: None,
+                    error: Some(error),
+                },
+            };
+            release_pm_submit(&reservations, &target_window_id, &operation_id);
+            if let Some(responder) = responder {
+                let _ = responder.send(event);
+            } else {
+                proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                    client_id, event,
+                )]));
+            }
+        });
+        Vec::new()
     }
 
     /// Authoritative liveness for a stored PM registration (FR-001): the
@@ -1201,5 +1789,74 @@ pub(crate) mod test_gate {
         fn drop(&mut self) {
             PM_ENSURE_ENABLED.with(|cell| cell.set(false));
         }
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::commit_verified_pm_wake;
+
+    #[test]
+    fn wake_clock_commit_requires_the_exact_submitted_acknowledgement() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state_path = temp.path().join("project-state/pm-loop.json");
+        gwt::pm_registry::save_pm_loop_state(
+            &state_path,
+            &gwt::pm_registry::PmLoopState {
+                consecutive_continuations: 7,
+                last_continued_at: Some("2026-08-11T00:00:00Z".to_string()),
+                last_user_prompt_at: Some("2026-08-11T00:00:01Z".to_string()),
+                pending_own_block: true,
+                last_wake_at: None,
+                last_delivery_operation_id: Some(
+                    "72fc3cd4-ad49-43e3-bf3d-d791357643a3".to_string(),
+                ),
+                last_delivery_submitted_at: None,
+            },
+        )
+        .expect("seed incomplete acknowledgement");
+
+        let error = commit_verified_pm_wake(&state_path, "72fc3cd4-ad49-43e3-bf3d-d791357643a3")
+            .expect_err("an operation id without a submit timestamp is not verified");
+        assert!(error.contains("acknowledgement"));
+        let state = gwt::pm_registry::load_pm_loop_state(&state_path).expect("state after refusal");
+        assert_eq!(state.consecutive_continuations, 7);
+        assert!(state.pending_own_block);
+        assert_eq!(state.last_wake_at, None);
+    }
+
+    #[test]
+    fn exact_submitted_ack_commits_only_the_wake_budget_and_clock() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state_path = temp.path().join("project-state/pm-loop.json");
+        let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        gwt::pm_registry::save_pm_loop_state(
+            &state_path,
+            &gwt::pm_registry::PmLoopState {
+                consecutive_continuations: 7,
+                last_continued_at: Some("2026-08-11T00:00:00Z".to_string()),
+                last_user_prompt_at: Some("2026-08-11T00:00:01Z".to_string()),
+                pending_own_block: true,
+                last_wake_at: None,
+                last_delivery_operation_id: Some(operation_id.to_string()),
+                last_delivery_submitted_at: Some("2026-08-11T00:00:02Z".to_string()),
+            },
+        )
+        .expect("seed acknowledgement");
+
+        commit_verified_pm_wake(&state_path, operation_id).expect("commit verified wake");
+
+        let state = gwt::pm_registry::load_pm_loop_state(&state_path).expect("committed state");
+        assert_eq!(state.consecutive_continuations, 0);
+        assert!(!state.pending_own_block);
+        assert_eq!(state.last_wake_at.as_deref(), Some("2026-08-11T00:00:02Z"));
+        assert_eq!(
+            state.last_continued_at.as_deref(),
+            Some("2026-08-11T00:00:00Z")
+        );
+        assert_eq!(
+            state.last_user_prompt_at.as_deref(),
+            Some("2026-08-11T00:00:01Z")
+        );
     }
 }

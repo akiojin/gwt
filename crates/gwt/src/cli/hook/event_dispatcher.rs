@@ -121,7 +121,7 @@ fn handle_user_prompt_submit(
     });
     // SPEC-3431 FR-012: user contact re-arms the PM's resident-loop budget.
     run_value(event, "pm-loop-reset", || {
-        pm_loop_stop_check::handle_user_prompt_submit(worktree_root);
+        pm_loop_stop_check::handle_user_prompt_submit_with_input(worktree_root, input);
     });
     let output = run_step(event, "board-reminder", || {
         board_reminder::handle_with_input(event, input)

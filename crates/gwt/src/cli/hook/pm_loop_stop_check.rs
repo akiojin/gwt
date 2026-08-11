@@ -17,7 +17,7 @@
 use std::path::Path;
 
 use super::HookOutput;
-use crate::pm_registry::{self, PmLoopState};
+use crate::pm_registry;
 
 // The floor between continuations and the subscribe timeout both come from
 // `PmSettings::loop_interval_secs` (FR-035, default 60s): one knob, because a
@@ -33,26 +33,76 @@ const PM_LOOP_MAX_CONSECUTIVE: u32 = 12;
 /// UserPromptSubmit entry: real user contact re-arms the loop budget and
 /// stamps the conversation clock the T-093 wake path defers to.
 pub fn handle_user_prompt_submit(worktree: &Path) {
+    handle_user_prompt_submit_with_input(worktree, "{}");
+}
+
+/// UserPromptSubmit entry with the hook envelope. The compatibility wrapper
+/// above keeps existing callers source-compatible until the dispatcher passes
+/// the input through; only this path can acknowledge a protected delivery.
+pub fn handle_user_prompt_submit_with_input(worktree: &Path, input: &str) {
     handle_user_prompt_submit_at(
         worktree,
+        input,
         &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     );
 }
 
-fn handle_user_prompt_submit_at(worktree: &Path, now: &str) {
+fn handle_user_prompt_submit_at(worktree: &Path, input: &str, now: &str) {
     if !super::is_resident_pm_worktree(worktree) {
         return;
     }
     let Some(state_path) = pm_registry::pm_loop_state_path_for_pm_worktree(worktree) else {
         return;
     };
-    let _ = pm_registry::save_pm_loop_state(
-        &state_path,
-        &PmLoopState {
-            last_user_prompt_at: Some(now.to_string()),
-            ..PmLoopState::default()
-        },
-    );
+    let delivery_evidence = delivery_evidence_from_input(input);
+    let _ = pm_registry::mutate_pm_loop_state(&state_path, |state| {
+        state.consecutive_continuations = 0;
+        state.last_continued_at = None;
+        state.last_user_prompt_at = Some(now.to_string());
+        state.pending_own_block = false;
+        if let Some((operation_id, prompt_sha256)) = delivery_evidence {
+            let exact_reservation = state.pending_delivery_operation_id.as_deref()
+                == Some(operation_id.as_str())
+                && state.pending_delivery_prompt_sha256.as_deref()
+                    == Some(prompt_sha256.as_str());
+            if exact_reservation {
+                state.last_delivery_operation_id = Some(operation_id);
+                state.last_delivery_submitted_at = Some(now.to_string());
+                state.last_wake_at = Some(now.to_string());
+                state.pending_delivery_operation_id = None;
+                state.pending_delivery_prompt_sha256 = None;
+                state.last_delivery_rejected_operation_id = None;
+            } else if state.pending_delivery_operation_id.as_deref()
+                == Some(operation_id.as_str())
+            {
+                state.last_delivery_rejected_operation_id = Some(operation_id);
+            }
+        }
+    });
+}
+
+const DELIVERY_MARKER_PREFIX: &str = "[gwt-delivery:";
+const CANONICAL_UUID_LEN: usize = 36;
+const DELIVERY_MARKER_LEN: usize = DELIVERY_MARKER_PREFIX.len() + CANONICAL_UUID_LEN + 1;
+
+fn delivery_evidence_from_input(input: &str) -> Option<(String, String)> {
+    let envelope: serde_json::Value = serde_json::from_str(input).ok()?;
+    let prompt = envelope.get("prompt")?.as_str()?;
+    Some((
+        delivery_operation_id_from_prompt(prompt)?,
+        pm_registry::pm_delivery_prompt_sha256(prompt),
+    ))
+}
+
+fn delivery_operation_id_from_prompt(prompt: &str) -> Option<String> {
+    // Inspect one fixed-size suffix only: never copy, persist, or scan the
+    // untrusted prompt body looking for marker-like text.
+    let marker = prompt.get(prompt.len().checked_sub(DELIVERY_MARKER_LEN)?..)?;
+    let operation_id = marker
+        .strip_prefix(DELIVERY_MARKER_PREFIX)?
+        .strip_suffix(']')?;
+    let parsed = uuid::Uuid::parse_str(operation_id).ok()?;
+    (parsed.hyphenated().to_string() == operation_id).then(|| operation_id.to_string())
 }
 
 pub fn handle_with_input(worktree: &Path, input: &str) -> HookOutput {
@@ -100,52 +150,49 @@ fn handle_at(worktree: &Path, now: &str, stop_hook_active: bool) -> HookOutput {
                 || status.inbox.iter().any(|row| row.error_message.is_some())
         })
         .unwrap_or(false);
-    let mut state = pm_registry::load_pm_loop_state(&state_path).unwrap_or_default();
-    // A `stop_hook_active` chain the loop did not start belongs to another
-    // Stop gate — riding it would stack this loop's directive on top of that
-    // gate's forced continuation. The loop's own chain carries the marker set
-    // below and keeps flowing.
-    if stop_hook_active && !state.pending_own_block {
-        return HookOutput::Silent;
-    }
-    // Every Silent below ends the loop's own chain, so the marker is cleared
-    // (persisted only when it changes) before returning.
-    let end_own_chain = |state: &mut PmLoopState| {
-        if state.pending_own_block {
-            state.pending_own_block = false;
-            let _ = pm_registry::save_pm_loop_state(&state_path, state);
-        }
-    };
-    if !monitor_enabled {
-        end_own_chain(&mut state);
-        return HookOutput::Silent;
-    }
     let interval_secs = pm_registry::load_pm_prefs(&project_state.join("pm.json"))
         .map(|prefs| prefs.settings.loop_interval_secs_clamped())
         .unwrap_or(60);
-    if !has_unconsumed_observations && state.consecutive_continuations >= PM_LOOP_MAX_CONSECUTIVE {
-        end_own_chain(&mut state);
-        return HookOutput::Silent;
-    }
-    if let Some(last) = state.last_continued_at.as_deref() {
-        if let (Ok(now_t), Ok(last_t)) = (
-            chrono::DateTime::parse_from_rfc3339(now),
-            chrono::DateTime::parse_from_rfc3339(last),
-        ) {
-            if (now_t - last_t).num_seconds() < interval_secs as i64 {
-                end_own_chain(&mut state);
-                return HookOutput::Silent;
+    let should_continue = pm_registry::mutate_pm_loop_state(&state_path, |state| {
+        // A `stop_hook_active` chain the loop did not start belongs to another
+        // Stop gate — riding it would stack this loop's directive on top of
+        // that gate's forced continuation.
+        if stop_hook_active && !state.pending_own_block {
+            return false;
+        }
+        // Every other Silent outcome ends this loop's own chain.
+        if !monitor_enabled
+            || (!has_unconsumed_observations
+                && state.consecutive_continuations >= PM_LOOP_MAX_CONSECUTIVE)
+        {
+            state.pending_own_block = false;
+            return false;
+        }
+        if let Some(last) = state.last_continued_at.as_deref() {
+            if let (Ok(now_t), Ok(last_t)) = (
+                chrono::DateTime::parse_from_rfc3339(now),
+                chrono::DateTime::parse_from_rfc3339(last),
+            ) {
+                if (now_t - last_t).num_seconds() < interval_secs as i64 {
+                    state.pending_own_block = false;
+                    return false;
+                }
             }
         }
+        // FR-110: only truly empty cycles spend the park budget; held cycles
+        // keep the count so the brake resumes after observations are consumed.
+        if !has_unconsumed_observations {
+            state.consecutive_continuations = state.consecutive_continuations.saturating_add(1);
+        }
+        state.last_continued_at = Some(now.to_string());
+        state.pending_own_block = true;
+        true
+    })
+    .map(|(_, should_continue)| should_continue)
+    .unwrap_or(false);
+    if !should_continue {
+        return HookOutput::Silent;
     }
-    // FR-110: only truly empty cycles spend the park budget; held cycles keep
-    // the count as-is so the brake resumes once the observations are consumed.
-    if !has_unconsumed_observations {
-        state.consecutive_continuations = state.consecutive_continuations.saturating_add(1);
-    }
-    state.last_continued_at = Some(now.to_string());
-    state.pending_own_block = true;
-    let _ = pm_registry::save_pm_loop_state(&state_path, &state);
     HookOutput::stop_block(format!(
         "Resident PM loop: run one cycle before stopping. Try JSON operation `daemon.subscribe` \
          on the `issue_monitor` channel with `params.timeout_seconds:{interval_secs}`; if the \
@@ -162,6 +209,7 @@ fn handle_at(worktree: &Path, now: &str, stop_hook_active: bool) -> HookOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pm_registry::PmLoopState;
     use gwt_core::test_support::ScopedGwtHome;
 
     fn pm_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -319,7 +367,7 @@ mod tests {
             handle_at(&worktree, "2026-08-08T00:00:00Z", false),
             HookOutput::StopBlock { .. }
         ));
-        handle_user_prompt_submit_at(&worktree, "2026-08-08T00:00:30Z");
+        handle_user_prompt_submit_at(&worktree, "{}", "2026-08-08T00:00:30Z");
 
         let state_path =
             pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).expect("pm loop state path");
@@ -331,6 +379,136 @@ mod tests {
         assert_eq!(state.consecutive_continuations, 0);
         assert!(!state.pending_own_block);
         assert_eq!(state.last_continued_at, None);
+    }
+
+    /// FR-108c follow-up: the PM hook acknowledges the exact wake operation
+    /// whose prompt reached UserPromptSubmit. A generic prompt cannot satisfy
+    /// another delivery's verification probe.
+    #[test]
+    fn user_prompt_submit_records_the_exact_delivery_marker() {
+        let (home, _repo, worktree) = pm_fixture();
+        let _guard = ScopedGwtHome::set(home.path());
+        let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        let prompt = format!("reconcile now [gwt-delivery:{operation_id}]");
+        let state_path =
+            pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).expect("pm loop state path");
+        pm_registry::save_pm_loop_state(
+            &state_path,
+            &PmLoopState {
+                pending_delivery_operation_id: Some(operation_id.to_string()),
+                pending_delivery_prompt_sha256: Some(pm_registry::pm_delivery_prompt_sha256(
+                    &prompt,
+                )),
+                ..PmLoopState::default()
+            },
+        )
+        .expect("reserve exact protected prompt");
+        let input = serde_json::json!({
+            "prompt": prompt
+        })
+        .to_string();
+
+        handle_user_prompt_submit_at(&worktree, &input, "2026-08-08T00:00:30Z");
+
+        let state = pm_registry::load_pm_loop_state(&state_path).expect("state");
+        assert_eq!(
+            state.last_delivery_operation_id.as_deref(),
+            Some(operation_id)
+        );
+        assert_eq!(
+            state.last_delivery_submitted_at.as_deref(),
+            Some("2026-08-08T00:00:30Z")
+        );
+        assert_eq!(state.last_wake_at.as_deref(), Some("2026-08-08T00:00:30Z"));
+        let raw = std::fs::read_to_string(&state_path).expect("raw loop state");
+        assert!(
+            !raw.contains("reconcile now"),
+            "the hook must never persist the prompt body"
+        );
+    }
+
+    #[test]
+    fn protected_delivery_rejects_a_marker_with_unreserved_composer_text() {
+        let (home, _repo, worktree) = pm_fixture();
+        let _guard = ScopedGwtHome::set(home.path());
+        let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        let expected = format!("reconcile now [gwt-delivery:{operation_id}]");
+        let mixed = format!("unsent human text {expected}");
+        let state_path =
+            pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).expect("pm loop state path");
+        pm_registry::save_pm_loop_state(
+            &state_path,
+            &PmLoopState {
+                pending_delivery_operation_id: Some(operation_id.to_string()),
+                pending_delivery_prompt_sha256: Some(pm_registry::pm_delivery_prompt_sha256(
+                    &expected,
+                )),
+                ..PmLoopState::default()
+            },
+        )
+        .expect("reserve exact protected prompt");
+
+        handle_user_prompt_submit_at(
+            &worktree,
+            &serde_json::json!({ "prompt": mixed }).to_string(),
+            "2026-08-08T00:00:30Z",
+        );
+
+        let state = pm_registry::load_pm_loop_state(&state_path).expect("state");
+        assert_eq!(state.last_delivery_operation_id, None);
+        assert_eq!(state.last_delivery_submitted_at, None);
+        assert_eq!(state.last_wake_at, None);
+        assert_eq!(
+            state.last_delivery_rejected_operation_id.as_deref(),
+            Some(operation_id)
+        );
+    }
+
+    #[test]
+    fn user_prompt_submit_requires_a_canonical_uuid_at_the_exact_prompt_suffix() {
+        let (home, _repo, worktree) = pm_fixture();
+        let _guard = ScopedGwtHome::set(home.path());
+        let state_path =
+            pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).expect("pm loop state path");
+        pm_registry::save_pm_loop_state(
+            &state_path,
+            &PmLoopState {
+                last_delivery_operation_id: Some(
+                    "72fc3cd4-ad49-43e3-bf3d-d791357643a3".to_string(),
+                ),
+                last_delivery_submitted_at: Some("2026-08-08T00:00:00Z".to_string()),
+                ..PmLoopState::default()
+            },
+        )
+        .expect("seed prior delivery receipt");
+
+        for (index, prompt) in [
+            "ordinary user prompt".to_string(),
+            "[gwt-delivery:72fc3cd4-ad49-43e3-bf3d-d791357643a3] trailing".to_string(),
+            "[gwt-delivery:72FC3CD4-AD49-43E3-BF3D-D791357643A3]".to_string(),
+            "[gwt-delivery:not-a-uuid]".to_string(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let input = serde_json::json!({ "prompt": prompt }).to_string();
+            handle_user_prompt_submit_at(
+                &worktree,
+                &input,
+                &format!("2026-08-08T00:00:{:02}Z", index + 1),
+            );
+        }
+
+        let state = pm_registry::load_pm_loop_state(&state_path).expect("state");
+        assert_eq!(
+            state.last_delivery_operation_id.as_deref(),
+            Some("72fc3cd4-ad49-43e3-bf3d-d791357643a3"),
+            "generic or malformed prompts must not replace a prior exact receipt"
+        );
+        assert_eq!(
+            state.last_delivery_submitted_at.as_deref(),
+            Some("2026-08-08T00:00:00Z")
+        );
     }
 
     /// FR-110 (T-204): unconsumed observations hold the park — while the

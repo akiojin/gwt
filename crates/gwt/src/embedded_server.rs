@@ -771,6 +771,11 @@ pub(crate) enum AgentFrontendRequest {
     SendInput {
         text: String,
     },
+    PmSendInput {
+        window_id: String,
+        text: String,
+        responder: Option<AgentPmSendResponder>,
+    },
 }
 
 impl std::fmt::Debug for AgentFrontendRequest {
@@ -783,17 +788,40 @@ impl std::fmt::Debug for AgentFrontendRequest {
             Self::SendInput { .. } => {
                 formatter.write_str("AgentFrontendRequest::SendInput(<redacted>)")
             }
+            Self::PmSendInput { .. } => {
+                formatter.write_str("AgentFrontendRequest::PmSendInput(<redacted>)")
+            }
         }
     }
 }
 
 impl AgentFrontendRequest {
     pub(crate) fn mutates_host_state(&self) -> bool {
-        matches!(self, Self::CloseWindow { .. } | Self::SendInput { .. })
+        matches!(
+            self,
+            Self::CloseWindow { .. } | Self::SendInput { .. } | Self::PmSendInput { .. }
+        )
     }
 
     pub(crate) fn requires_producing_authority(&self) -> bool {
         matches!(self, Self::SendInput { .. })
+    }
+
+    pub(crate) fn send_pm_refusal(&self, error: impl Into<String>) -> bool {
+        let Self::PmSendInput {
+            window_id,
+            responder: Some(responder),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let _ = responder.send(BackendEvent::PaneSendResult {
+            ok: false,
+            window_id: Some(window_id.clone()),
+            error: Some(error.into()),
+        });
+        true
     }
 }
 
@@ -1079,6 +1107,45 @@ impl AgentSelfCloseCapabilityTicket {
 #[derive(Clone)]
 pub(crate) struct AgentSelfCloseResponder {
     sender: Arc<Mutex<Option<oneshot::Sender<AgentSelfCloseDirectAcceptance>>>>,
+}
+
+/// Origin-socket response channel for one accepted privileged PM send. The
+/// capability may rotate while the worker is between body and submit; this
+/// channel lets that terminal result bypass the stale-grant ClientHub fence
+/// without opening an ambient result stream.
+#[derive(Clone)]
+pub(crate) struct AgentPmSendResponder {
+    sender: Arc<Mutex<Option<oneshot::Sender<BackendEvent>>>>,
+}
+
+impl std::fmt::Debug for AgentPmSendResponder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AgentPmSendResponder(<redacted>)")
+    }
+}
+
+impl AgentPmSendResponder {
+    pub(crate) fn channel() -> (Self, oneshot::Receiver<BackendEvent>) {
+        let (sender, receiver) = oneshot::channel();
+        (
+            Self {
+                sender: Arc::new(Mutex::new(Some(sender))),
+            },
+            receiver,
+        )
+    }
+
+    pub(crate) fn send(&self, event: BackendEvent) -> Result<(), BackendEvent> {
+        let sender = self
+            .sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(sender) = sender else {
+            return Err(event);
+        };
+        sender.send(event)
+    }
 }
 
 impl std::fmt::Debug for AgentSelfCloseResponder {
@@ -2805,7 +2872,7 @@ impl AgentPaneSessionScope {
         }
     }
 
-    fn filter_inbound(&self, event: FrontendEvent) -> Option<AgentFrontendRequest> {
+    fn filter_inbound(&mut self, event: FrontendEvent) -> Option<AgentFrontendRequest> {
         match event {
             FrontendEvent::FrontendReady => Some(AgentFrontendRequest::Ready),
             FrontendEvent::CloseWindow { id, request_id }
@@ -2825,6 +2892,17 @@ impl AgentPaneSessionScope {
             {
                 Some(AgentFrontendRequest::SendInput { text })
             }
+            FrontendEvent::PmPaneSendInput {
+                pm_session_id: _,
+                window_id,
+                text,
+            } if self.allowed_window_ids.contains(&window_id) => {
+                Some(AgentFrontendRequest::PmSendInput {
+                    window_id,
+                    text,
+                    responder: None,
+                })
+            }
             _ => None,
         }
     }
@@ -2841,11 +2919,17 @@ impl AgentPaneSessionScope {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|id| self.allowed_window_ids.contains(id))
                 .then_some(payload),
-            "pane_send_result" if self.grant.principal().authorizes_producing_mutation() => value
-                .get("window_id")
-                .and_then(serde_json::Value::as_str)
-                .is_none_or(|id| self.allowed_window_ids.contains(id))
-                .then_some(payload),
+            "pane_send_result" => {
+                let window_is_allowed = value
+                    .get("window_id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|id| self.allowed_window_ids.contains(id));
+                if self.grant.principal().authorizes_producing_mutation() && window_is_allowed {
+                    Some(payload)
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -2943,7 +3027,7 @@ impl ClientSessionScope {
         }
     }
 
-    fn filter_inbound(&self, event: FrontendEvent) -> Option<ScopedFrontendRequest> {
+    fn filter_inbound(&mut self, event: FrontendEvent) -> Option<ScopedFrontendRequest> {
         match self {
             Self::Browser => Some(ScopedFrontendRequest::Browser(event)),
             Self::Agent(scope) => {
@@ -3013,6 +3097,28 @@ async fn send_agent_self_close_acceptance<S>(
     // result. If this future is cancelled while awaiting the sink, Rust drops
     // the owned acceptance and runs the same finalizer.
     drop(acceptance);
+}
+
+async fn send_agent_pm_terminal_result<S>(
+    sender: &mut S,
+    event: BackendEvent,
+    deadline_after: Duration,
+) where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    match serde_json::to_string(&event) {
+        Ok(payload) => {
+            let _ =
+                tokio::time::timeout(deadline_after, sender.send(Message::Text(payload.into())))
+                    .await;
+        }
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                "failed to serialize direct PM pane terminal result"
+            );
+        }
+    }
 }
 
 async fn send_agent_fence_close<S>(sender: &mut S, close_frame: ClientCloseFrame)
@@ -3164,6 +3270,7 @@ async fn client_session_with_scope(
                                                 }
                                             }
                                         }
+                                        let mut direct_pm_result = None;
                                         let direct_acceptance = match &mut request {
                                             AgentFrontendRequest::CloseWindow {
                                                 request_id: Some(_),
@@ -3174,6 +3281,16 @@ async fn client_session_with_scope(
                                                     AgentSelfCloseResponder::channel();
                                                 *responder = Some(direct_responder);
                                                 Some(acceptance)
+                                            }
+                                            AgentFrontendRequest::PmSendInput {
+                                                responder,
+                                                ..
+                                            } => {
+                                                let (direct_responder, result) =
+                                                    AgentPmSendResponder::channel();
+                                                *responder = Some(direct_responder);
+                                                direct_pm_result = Some(result);
+                                                None
                                             }
                                             _ => None,
                                         };
@@ -3196,6 +3313,42 @@ async fn client_session_with_scope(
                                             send_agent_fence_close(
                                                 &mut sender,
                                                 AGENT_STALE_BINDING_CLOSE,
+                                            )
+                                            .await;
+                                            break;
+                                        }
+                                        if let Some(mut direct_pm_result) = direct_pm_result {
+                                            // Once the current capability generation accepts a PM
+                                            // send, its terminal result belongs to this origin
+                                            // socket even if that capability rotates while the
+                                            // worker is between body and submit.
+                                            let deadline =
+                                                tokio::time::Instant::now() + Duration::from_secs(2);
+                                            let result = loop {
+                                                tokio::select! {
+                                                    result = &mut direct_pm_result => {
+                                                        break result.ok();
+                                                    }
+                                                    incoming = receiver.next() => {
+                                                        match incoming {
+                                                            Some(Ok(Message::Close(_)))
+                                                            | Some(Err(_))
+                                                            | None => break None,
+                                                            Some(Ok(_)) => {}
+                                                        }
+                                                    }
+                                                    _ = tokio::time::sleep_until(deadline) => {
+                                                        break None;
+                                                    }
+                                                }
+                                            };
+                                            let Some(result) = result else {
+                                                break;
+                                            };
+                                            send_agent_pm_terminal_result(
+                                                &mut sender,
+                                                result,
+                                                Duration::from_secs(2),
                                             )
                                             .await;
                                             break;
@@ -4254,6 +4407,29 @@ mod tests {
                 text: "hello".to_string(),
             })
             .is_none());
+        assert!(
+            matches!(
+                scope.filter_inbound(FrontendEvent::PmPaneSendInput {
+                    pm_session_id: "forged-payload-session".to_string(),
+                    window_id: "tab-owned::agent-1".to_string(),
+                    text: "supervise".to_string(),
+                }),
+                Some(super::AgentFrontendRequest::PmSendInput {
+                    window_id,
+                    text,
+                    ..
+                })
+                    if window_id == "tab-owned::agent-1" && text == "supervise"
+            ),
+            "the authenticated principal, not the payload Session claim, routes PM delivery"
+        );
+        assert!(scope
+            .filter_inbound(FrontendEvent::PmPaneSendInput {
+                pm_session_id: "session-1".to_string(),
+                window_id: "tab-foreign::agent-2".to_string(),
+                text: "must-not-cross-project".to_string(),
+            })
+            .is_none());
         assert!(scope
             .filter_inbound(FrontendEvent::TerminalInput {
                 id: "tab-owned::agent-1".to_string(),
@@ -4279,7 +4455,7 @@ mod tests {
             },
         )
         .expect("bound agent principal");
-        let bound_scope = super::AgentPaneSessionScope::new(super::AgentCapabilityGrant::new(
+        let mut bound_scope = super::AgentPaneSessionScope::new(super::AgentCapabilityGrant::new(
             "bound-capability".to_string(),
             bound_principal.clone(),
         ));
@@ -4793,6 +4969,159 @@ mod tests {
                 .is_empty(),
             "a rotated correlated close must not enqueue AgentFrontend"
         );
+        server.shutdown();
+    }
+
+    #[test]
+    fn accepted_pm_send_returns_terminal_result_on_origin_socket_after_rotation() {
+        let runtime = Runtime::new().expect("tokio runtime");
+        let (proxy, events) = AppEventProxy::stub();
+        let clients = ClientHub::default();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            clients.clone(),
+            Arc::new(RwLock::new(HashMap::new())),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .expect("embedded server");
+        let project = tempfile::tempdir().expect("project tempdir");
+        let issuer = server.agent_capability_issuer();
+        let original = issuer
+            .issue(project.path(), "pm-session")
+            .expect("PM capability");
+        let pane_url = issuer.agent_pane_websocket_url().to_string();
+        let window_id = "tab-owned::agent-1";
+
+        runtime.block_on(async {
+            let mut request = pane_url
+                .as_str()
+                .into_client_request()
+                .expect("agent pane WebSocket request");
+            request.headers_mut().insert(
+                AUTHORIZATION,
+                format!("Bearer {}", original.token)
+                    .parse()
+                    .expect("bearer header value"),
+            );
+            let (mut socket, _) = connect_async(request).await.expect("agent pane WebSocket");
+            let pane_queue = tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    let queue = clients
+                        .clients
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .values()
+                        .find(|registration| !registration.receives_broadcasts)
+                        .map(|registration| registration.queue.clone());
+                    if let Some(queue) = queue {
+                        break queue;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("pane client registration");
+            assert!(!pane_queue.enqueue(&PreparedOutbound {
+                payload: serde_json::json!({
+                    "kind": "workspace_state",
+                    "workspace": {
+                        "active_tab_id": "tab-owned",
+                        "recent_projects": [],
+                        "tabs": [{
+                            "id": "tab-owned",
+                            "project_root": project.path(),
+                            "workspace": { "windows": [{ "id": window_id }] }
+                        }]
+                    }
+                })
+                .to_string(),
+                kind: "workspace_state",
+                coalesce_key: None,
+                repair_pane_id: None,
+                class: QueueClass::IdempotentLatest,
+            }));
+            let _workspace = tokio::time::timeout(Duration::from_secs(1), socket.next())
+                .await
+                .expect("scoped workspace response")
+                .expect("workspace frame")
+                .expect("valid workspace frame");
+
+            socket
+                .send(WebSocketMessage::Text(
+                    serde_json::json!({
+                        "kind": "pm_pane_send_input",
+                        "pm_session_id": "forged-payload-session",
+                        "window_id": window_id,
+                        "text": "supervise now\r",
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .expect("send PM pane request");
+
+            let responder = tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    let dispatched = {
+                        let mut recorded = events
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let position = recorded
+                            .iter()
+                            .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
+                        position.map(|position| recorded.remove(position))
+                    };
+                    if let Some(UserEvent::AgentFrontend {
+                        request:
+                            AgentFrontendRequest::PmSendInput {
+                                window_id: dispatched_window,
+                                responder: Some(responder),
+                                ..
+                            },
+                        ..
+                    }) = dispatched
+                    {
+                        assert_eq!(dispatched_window, window_id);
+                        break responder;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("PM send dispatch with direct responder");
+
+            issuer
+                .issue(project.path(), "pm-session")
+                .expect("rotate capability after acceptance");
+            responder
+                .send(BackendEvent::PaneSendResult {
+                    ok: false,
+                    window_id: None,
+                    error: Some("capability changed before submit".to_string()),
+                })
+                .expect("origin socket is awaiting the terminal result");
+
+            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+                .await
+                .expect("direct PM terminal result")
+                .expect("terminal result frame")
+                .expect("valid terminal result frame");
+            let WebSocketMessage::Text(response) = response else {
+                panic!("PM terminal result must be text");
+            };
+            let response: serde_json::Value =
+                serde_json::from_str(response.as_ref()).expect("terminal result JSON");
+            assert_eq!(response["kind"], "pane_send_result");
+            assert_eq!(response["ok"], false);
+            assert_eq!(response["error"], "capability changed before submit");
+            assert_eq!(
+                pane_queue.len(),
+                0,
+                "the accepted PM result must bypass ClientHub and its stale-grant filter"
+            );
+        });
+
         server.shutdown();
     }
 

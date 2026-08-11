@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Durable record of the one resident PM session for a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +203,25 @@ pub struct PmLoopState {
     /// window, without touching the Stop-gate floor clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_at: Option<String>,
+    /// Exact protected-delivery operation acknowledged by UserPromptSubmit.
+    /// Only the canonical UUID marker is persisted; the prompt body is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery_submitted_at: Option<String>,
+    /// Body-free reservation used by UserPromptSubmit to reject a marker
+    /// appended to unrelated composer text. The cleartext prompt is never
+    /// persisted; only its SHA-256 and operation id cross the hook boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_delivery_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_delivery_prompt_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery_rejected_operation_id: Option<String>,
+}
+
+pub fn pm_delivery_prompt_sha256(prompt: &str) -> String {
+    format!("{:x}", Sha256::digest(prompt.as_bytes()))
 }
 
 /// `pm-loop.json` path derived from the PM worktree itself. The hook's cwd is
@@ -225,7 +245,7 @@ pub fn pm_loop_state_path_for_repo_path(repo_path: &Path) -> PathBuf {
     gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("project-state/pm-loop.json")
 }
 
-pub fn load_pm_loop_state(path: &Path) -> io::Result<PmLoopState> {
+fn load_pm_loop_state_unlocked(path: &Path) -> io::Result<PmLoopState> {
     match fs::read_to_string(path) {
         Ok(raw) => serde_json::from_str(&raw)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
@@ -234,13 +254,33 @@ pub fn load_pm_loop_state(path: &Path) -> io::Result<PmLoopState> {
     }
 }
 
+fn save_pm_loop_state_unlocked(path: &Path, state: &PmLoopState) -> io::Result<()> {
+    let content = serde_json::to_string_pretty(state).map_err(io::Error::other)?;
+    durable_atomic_write(path, content.as_bytes())
+}
+
+pub fn load_pm_loop_state(path: &Path) -> io::Result<PmLoopState> {
+    load_pm_loop_state_unlocked(path)
+}
+
 pub fn save_pm_loop_state(path: &Path, state: &PmLoopState) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let scratch = unique_pm_scratch_path(path);
-    fs::write(&scratch, serde_json::to_string_pretty(state)?)?;
-    fs::rename(&scratch, path)
+    with_stable_pm_state_lock(path, || save_pm_loop_state_unlocked(path, state))
+}
+
+/// Linearized cross-process read-modify-write for `pm-loop.json`.
+///
+/// The stable sibling lock survives the atomic rename and the durable writer
+/// syncs the scratch bytes plus parent directory before releasing that lock.
+pub fn mutate_pm_loop_state<T>(
+    path: &Path,
+    mutation: impl FnOnce(&mut PmLoopState) -> T,
+) -> io::Result<(PmLoopState, T)> {
+    with_stable_pm_state_lock(path, || {
+        let mut state = load_pm_loop_state_unlocked(path)?;
+        let result = mutation(&mut state);
+        save_pm_loop_state_unlocked(path, &state)?;
+        Ok((state, result))
+    })
 }
 
 /// Whether `path` is some project's canonical PM worktree.
@@ -319,7 +359,7 @@ fn durable_atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
         // Deadline-aware transactions must not become visible after their
         // acceptance boundary; recheck immediately before the canonical
         // rename (same convention as the Issue Monitor prefs writer).
-        gwt_core::operation_deadline::ensure_remaining("PM prefs durable rename")?;
+        gwt_core::operation_deadline::ensure_remaining("PM state durable rename")?;
         fs::rename(&scratch_path, path)?;
         sync_parent_directory(path)
     })();
@@ -329,7 +369,10 @@ fn durable_atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
     result
 }
 
-fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+fn with_stable_pm_state_lock<T>(
+    path: &Path,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -352,6 +395,10 @@ fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>)
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
     }
+}
+
+fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    with_stable_pm_state_lock(path, operation)
 }
 
 fn load_pm_prefs_unlocked(path: &Path) -> io::Result<PmPrefs> {
@@ -385,6 +432,23 @@ pub fn load_pm_prefs(path: &Path) -> io::Result<PmPrefs> {
 /// reconciliation without racing an in-flight registration update.
 pub fn load_pm_registration_locked(path: &Path) -> io::Result<Option<PmRegistration>> {
     with_pm_prefs_lock(path, || Ok(load_pm_prefs_unlocked(path)?.registration))
+}
+
+/// Hold `pm.lock` while the exact full registration remains current and run
+/// one protected operation. A missing or rotated registration returns `None`
+/// without invoking the closure or mutating durable state.
+pub fn with_exact_pm_registration<T>(
+    path: &Path,
+    expected: &PmRegistration,
+    operation: impl FnOnce(&PmRegistration) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    with_pm_prefs_lock(path, || {
+        let registration = load_pm_prefs_unlocked(path)?.registration;
+        let Some(registration) = registration.filter(|current| current == expected) else {
+            return Ok(None);
+        };
+        operation(&registration).map(Some)
+    })
 }
 
 pub fn save_pm_prefs(path: &Path, prefs: &PmPrefs) -> io::Result<()> {
@@ -645,6 +709,90 @@ mod tests {
             consecutive_crashes: 0,
             next_not_before: None,
         }
+    }
+
+    #[test]
+    fn pm_loop_mutation_serializes_concurrent_read_modify_write() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("project-state/pm-loop.json");
+        let writers = 12;
+        let barrier = Arc::new(Barrier::new(writers));
+        let mut threads = Vec::new();
+        for index in 0..writers {
+            let path = path.clone();
+            let barrier = Arc::clone(&barrier);
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                mutate_pm_loop_state(&path, |state| {
+                    state.consecutive_continuations =
+                        state.consecutive_continuations.saturating_add(1);
+                    state.last_continued_at = Some(format!("writer-{index}"));
+                })
+                .expect("linearized loop mutation");
+            }));
+        }
+        for thread in threads {
+            thread.join().expect("join loop writer");
+        }
+
+        let state = load_pm_loop_state(&path).expect("committed loop state");
+        assert_eq!(state.consecutive_continuations, writers as u32);
+        assert!(state.last_continued_at.is_some());
+        let names: Vec<String> = fs::read_dir(path.parent().expect("parent"))
+            .expect("read project state")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|name| name == "pm-loop.json" || name == "pm-loop.lock"),
+            "durable mutation must leave only canonical state and its stable lock: {names:?}"
+        );
+    }
+
+    #[test]
+    fn exact_pm_registration_lease_holds_the_stable_lock_and_rejects_rotation() {
+        let (_dir, path) = temp_prefs_path();
+        let exact = registration("pm-session-a");
+        try_register_pm(&path, exact.clone(), |_| false).expect("seed registration");
+        let before = fs::read(&path).expect("seeded bytes");
+
+        let leased = with_exact_pm_registration(&path, &exact, |registration| {
+            assert_eq!(registration, &exact);
+            let competing = fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(path.with_extension("lock"))?;
+            let contention = competing
+                .try_lock_exclusive()
+                .expect_err("lease closure must run while pm.lock remains held");
+            assert_eq!(contention.kind(), io::ErrorKind::WouldBlock);
+            Ok("leased")
+        })
+        .expect("exact lease");
+        assert_eq!(leased, Some("leased"));
+
+        let mut rotated = exact.clone();
+        rotated.consecutive_crashes = 1;
+        let mut invoked = false;
+        let rejected = with_exact_pm_registration(&path, &rotated, |_| {
+            invoked = true;
+            Ok(())
+        })
+        .expect("stale lease probe");
+        assert_eq!(rejected, None);
+        assert!(!invoked, "stale full registration must be zero-mutation");
+        assert_eq!(fs::read(&path).expect("bytes after rejection"), before);
     }
 
     #[test]

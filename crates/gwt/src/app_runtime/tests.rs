@@ -69,8 +69,8 @@ use super::{
 };
 use crate::{
     combined_window_id, geometry_to_pty_size, same_worktree_path, AgentFrontendRequest,
-    AgentSelfCloseResponder, AgentSessionPrincipal, AttachmentUploadStore, PtyWriterRegistry,
-    UploadedAttachment,
+    AgentPmSendResponder, AgentSelfCloseResponder, AgentSessionPrincipal, AttachmentUploadStore,
+    PtyWriterRegistry, UploadedAttachment,
 };
 
 #[test]
@@ -3087,6 +3087,7 @@ fn sample_runtime_with_events(
         pending_pm_launches: HashMap::new(),
         pm_sessions: HashMap::new(),
         pm_wake_seen: HashMap::new(),
+        pending_pm_wake_deliveries: HashMap::new(),
         pending_startup_pm_tabs: Vec::new(),
         pending_launch_feedback_contexts: HashMap::new(),
         issue_monitor_launch_deliveries: HashMap::new(),
@@ -3127,6 +3128,7 @@ fn sample_runtime_with_events(
         issue_client_factory: super::default_issue_client_factory(),
         pending_update: None,
         pty_writers,
+        pm_submit_reservations: Arc::new(Mutex::new(HashMap::new())),
         attachment_uploads: AttachmentUploadStore::new(temp_root.join("attachment-uploads")),
         persist_dispatcher,
         file_tree_worktree_roots: HashMap::new(),
@@ -3335,6 +3337,53 @@ fn queued_agent_pane_request_rechecks_generation_before_runtime_dispatch() {
             .any(|event| matches!(&event.event, BackendEvent::WindowCanvasState { .. })),
         "the current observation grant must still receive its scoped snapshot"
     );
+}
+
+#[test]
+fn queued_pm_send_rotation_returns_a_terminal_origin_result() {
+    let temp = tempdir().expect("tempdir");
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let (mut runtime, _) = sample_runtime_with_events(temp.path(), Vec::new(), None);
+    let issuer = crate::embedded_server::AgentCapabilityIssuer::for_test(
+        "http://127.0.0.1:43123/internal/hook-live",
+        "ws://127.0.0.1:43124/ws",
+        "ws://127.0.0.1:43123/internal/pane-ws",
+    );
+    runtime.agent_capability_issuer = Some(issuer.clone());
+    let original = issuer
+        .issue(&project, "pm-session")
+        .expect("original capability");
+    let queued_grant = issuer
+        .grant_for_test(&original.token)
+        .expect("queued authenticated grant");
+    issuer
+        .issue(&project, "pm-session")
+        .expect("rotate capability before tao dispatch");
+    let (responder, mut result) = AgentPmSendResponder::channel();
+
+    let outcome = runtime.handle_agent_frontend_event_if_current(
+        "pane-client".to_string(),
+        queued_grant,
+        AgentFrontendRequest::PmSendInput {
+            window_id: "tab-project::target".to_string(),
+            text: "supervise".to_string(),
+            responder: Some(responder),
+        },
+    );
+
+    assert!(matches!(
+        outcome,
+        super::AgentFrontendDispatchOutcome::Dispatched(events) if events.is_empty()
+    ));
+    assert!(matches!(
+        result.try_recv().expect("terminal origin result"),
+        BackendEvent::PaneSendResult {
+            ok: false,
+            error: Some(error),
+            ..
+        } if error.contains("capability changed")
+    ));
 }
 
 fn materialize_active_agent_pane_binding(
@@ -43289,6 +43338,8 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
     let _home = ScopedEnvVar::set("HOME", temp.path());
     let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
+    let (proxy, recorded_events) = AppEventProxy::stub();
+    runtime.proxy = proxy;
 
     // Parked long ago: budget exhausted, last continuation stale.
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
@@ -43333,13 +43384,67 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
         "the prompt must submit itself"
     );
 
-    let rearmed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("loop state");
+    let pending = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("loop state");
     assert_eq!(
-        rearmed.consecutive_continuations, 0,
-        "a wake re-arms the parked loop budget"
+        pending.consecutive_continuations, 12,
+        "choosing a wake must not re-arm the budget before submit is verified"
+    );
+    assert_eq!(
+        pending.last_wake_at, None,
+        "choosing a wake must not stamp the wake clock before delivery"
+    );
+    assert!(
+        !runtime
+            .pm_wake_seen
+            .get(&repo)
+            .expect("baseline signal set")
+            .contains("needs_human:42"),
+        "the wake fingerprint remains unconsumed until delivery succeeds"
     );
 
-    // The same snapshot again is consumed: no second wake for old news.
+    let operation_id = decision
+        .prompt
+        .strip_suffix("\r")
+        .and_then(|prompt| prompt.rsplit_once("[gwt-delivery:").map(|(_, tail)| tail))
+        .and_then(|tail| tail.strip_suffix(']'))
+        .expect("canonical delivery marker");
+    runtime.handle_pm_wake_delivery_complete(
+        &repo,
+        operation_id,
+        super::PmWakeDeliveryResult::SubmitUnverified,
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        recorded_events.lock().expect("recorded events").is_empty(),
+        "failed semantic verification must park for the next supervision tick instead of starting an eager retry loop"
+    );
+    assert!(
+        !runtime
+            .pm_wake_seen
+            .get(&repo)
+            .expect("uncommitted signal set")
+            .contains("needs_human:42"),
+        "an unverified submit must not consume the wake fingerprint"
+    );
+    runtime.handle_pm_wake_delivery_complete(
+        &repo,
+        operation_id,
+        super::PmWakeDeliveryResult::Verified,
+    );
+    assert!(
+        runtime
+            .pm_wake_seen
+            .get(&repo)
+            .expect("committed signal set")
+            .contains("needs_human:42"),
+        "only the verified completion consumes the wake fingerprint"
+    );
+    assert!(
+        !runtime.pending_pm_wake_deliveries.contains_key(&repo),
+        "verified completion clears the body reservation"
+    );
+
+    // The same snapshot is now durably accepted: no second wake for old news.
     assert!(
         runtime
             .pm_wake_decision_at(&repo, &now_with_escalation, "2026-08-08T02:00:00Z")
@@ -43641,11 +43746,18 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
     assert!(decision.prompt.contains("issue.monitor.status"));
     assert!(decision.prompt.ends_with('\r'));
 
-    let rearmed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("state");
-    assert_eq!(rearmed.consecutive_continuations, 0, "budget re-armed");
-    assert!(rearmed.last_wake_at.is_some(), "wake clock stamped");
+    let pending = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("state");
+    assert_eq!(
+        pending.consecutive_continuations, 12,
+        "eligibility alone must not re-arm the budget"
+    );
+    assert_eq!(
+        pending.last_wake_at, None,
+        "the wake clock waits for exact submit verification"
+    );
 
-    // The wake clock suppresses an immediate repeat.
+    // The in-memory reservation suppresses an immediate repeat while the
+    // exact submit and durable clock commit are pending.
     assert!(
         runtime
             .pm_periodic_wake_decision_at(&repo, "2026-08-10T01:00:10Z")
@@ -43771,8 +43883,23 @@ fn pm_pane_send_gate_refuses_everyone_but_the_live_registered_pm() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedEnvVar::set("HOME", temp.path());
     let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let (_repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
+    let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
     let target_window = "tab-1::other-window".to_string();
+    let issuer = crate::embedded_server::AgentCapabilityIssuer::for_test(
+        "http://127.0.0.1:43123/internal/hook-live",
+        "ws://127.0.0.1:43124/ws",
+        "ws://127.0.0.1:43123/internal/pane-ws",
+    );
+    let foreign_target = issuer
+        .issue(&repo, "other-session")
+        .expect("foreign capability");
+    let foreign_grant = issuer
+        .grant_for_test(&foreign_target.token)
+        .expect("foreign grant");
+    let pm_target = issuer
+        .issue(&repo, "pm-session-live")
+        .expect("PM capability");
+    let pm_grant = issuer.grant_for_test(&pm_target.token).expect("PM grant");
 
     let refusal_of = |events: &[OutboundEvent]| -> String {
         events
@@ -43790,11 +43917,13 @@ fn pm_pane_send_gate_refuses_everyone_but_the_live_registered_pm() {
 
     // A non-PM session is refused: the self-only world stays intact and the
     // privileged path does not open for it.
-    let events = runtime.pm_pane_send_input_events(
+    let events = runtime.authenticated_pm_pane_send_input_events(
+        &issuer,
         "client-1".to_string(),
-        "other-session",
+        foreign_grant,
         &target_window,
         "hello\r",
+        None,
     );
     assert!(
         refusal_of(&events).contains("not the registered PM"),
@@ -43802,22 +43931,26 @@ fn pm_pane_send_gate_refuses_everyone_but_the_live_registered_pm() {
     );
 
     // An unknown window is refused before any principal work.
-    let events = runtime.pm_pane_send_input_events(
+    let events = runtime.authenticated_pm_pane_send_input_events(
+        &issuer,
         "client-1".to_string(),
-        "pm-session-live",
+        pm_grant.clone(),
         "tab-9::ghost",
         "hello\r",
+        None,
     );
     assert!(refusal_of(&events).contains("unknown pane"));
 
     // The live registered PM passes the gate; with no PTY runtime in the
     // harness the write itself reports the missing runtime, which proves the
     // authorized injection path was reached (not a principal refusal).
-    let events = runtime.pm_pane_send_input_events(
+    let events = runtime.authenticated_pm_pane_send_input_events(
+        &issuer,
         "client-1".to_string(),
-        "pm-session-live",
+        pm_grant.clone(),
         &target_window,
         "hello\r",
+        None,
     );
     assert!(
         refusal_of(&events).contains("no live runtime"),
@@ -43826,14 +43959,157 @@ fn pm_pane_send_gate_refuses_everyone_but_the_live_registered_pm() {
 
     // A stale registration (PM pane gone) is refused at the liveness check.
     runtime.active_agent_sessions.remove(&pm_window_id);
-    let events = runtime.pm_pane_send_input_events(
+    let events = runtime.authenticated_pm_pane_send_input_events(
+        &issuer,
         "client-1".to_string(),
-        "pm-session-live",
+        pm_grant,
         &target_window,
         "hello\r",
+        None,
     );
     assert!(
         refusal_of(&events).contains("no live pane"),
         "a stale PM registration must not deliver"
     );
+}
+
+/// FR-111 hardening: capability authority is checked for every physical PTY
+/// mutation. Rotating the bearer after the body write but before the delayed
+/// submit must refuse the CR, report failure asynchronously, and never treat
+/// the stale delivery as complete.
+#[test]
+fn pm_pane_send_revalidates_capability_before_the_delayed_submit() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
+    let (proxy, recorded_events) = AppEventProxy::stub();
+    runtime.proxy = proxy;
+    let target_window = "tab-1::other-window".to_string();
+    insert_test_pane_runtime(&mut runtime, &target_window);
+    let target_pane = runtime
+        .runtimes
+        .get(&target_window)
+        .expect("target runtime")
+        .pane
+        .clone();
+    runtime.register_pty_writer(&target_window, &target_pane);
+
+    let issuer = crate::embedded_server::AgentCapabilityIssuer::for_test(
+        "http://127.0.0.1:43123/internal/hook-live",
+        "ws://127.0.0.1:43124/ws",
+        "ws://127.0.0.1:43123/internal/pane-ws",
+    );
+    let original = issuer
+        .issue(&repo, "pm-session-live")
+        .expect("PM capability");
+    let grant = issuer.grant_for_test(&original.token).expect("PM grant");
+    let rotating_issuer = issuer.clone();
+    let rotating_repo = repo.clone();
+    super::pm::set_pm_pane_after_body_hook_for_test(move || {
+        rotating_issuer
+            .issue(&rotating_repo, "pm-session-live")
+            .expect("rotate PM capability after body");
+    });
+
+    let immediate = runtime.authenticated_pm_pane_send_input_events(
+        &issuer,
+        "client-1".to_string(),
+        grant,
+        &target_window,
+        "supervise now\r",
+        None,
+    );
+    assert!(
+        immediate.is_empty(),
+        "an accepted delivery completes on the worker: {immediate:?}"
+    );
+    wait_for_recorded_event("stale PM submit refusal", &recorded_events, |events| {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                UserEvent::Dispatch(dispatched)
+                    if dispatched.iter().any(|outbound| matches!(
+                        &outbound.event,
+                        BackendEvent::PaneSendResult {
+                            ok: false,
+                            window_id: None,
+                            error: Some(error),
+                        } if error.contains("capability changed")
+                    ))
+            )
+        })
+    });
+}
+
+#[test]
+fn pm_pane_send_reserves_the_whole_body_to_submit_transaction() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
+    let target_window = "tab-1::other-window".to_string();
+    insert_test_pane_runtime(&mut runtime, &target_window);
+    let target_pane = runtime
+        .runtimes
+        .get(&target_window)
+        .expect("target runtime")
+        .pane
+        .clone();
+    runtime.register_pty_writer(&target_window, &target_pane);
+    let issuer = crate::embedded_server::AgentCapabilityIssuer::for_test(
+        "http://127.0.0.1:43123/internal/hook-live",
+        "ws://127.0.0.1:43124/ws",
+        "ws://127.0.0.1:43123/internal/pane-ws",
+    );
+    let capability = issuer
+        .issue(&repo, "pm-session-live")
+        .expect("PM capability");
+    let grant = issuer
+        .grant_for_test(&capability.token)
+        .expect("PM grant");
+    let (body_written_tx, body_written_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    super::pm::set_pm_pane_after_body_hook_for_test(move || {
+        body_written_tx.send(()).expect("report staged body");
+        release_rx.recv().expect("release delayed submit");
+    });
+
+    assert!(runtime
+        .authenticated_pm_pane_send_input_events(
+            &issuer,
+            "client-1".to_string(),
+            grant.clone(),
+            &target_window,
+            "first message\r",
+            None,
+        )
+        .is_empty());
+    body_written_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("first body reaches the transaction boundary");
+
+    let concurrent = runtime.authenticated_pm_pane_send_input_events(
+        &issuer,
+        "client-2".to_string(),
+        grant,
+        &target_window,
+        "second message\r",
+        None,
+    );
+    assert!(concurrent.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::PaneSendResult {
+            ok: false,
+            error: Some(error),
+            ..
+        } if error.contains("already has a privileged submit")
+    )));
+    release_tx.send(()).expect("finish first submit");
 }

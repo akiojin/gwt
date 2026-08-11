@@ -47,6 +47,62 @@ fn split_pane_submit(text: &str) -> (&str, Option<&str>) {
     (text, None)
 }
 
+/// Result of a body-once, submit-until-verified delivery. Verification is an
+/// injected semantic acknowledgement (for PM wakeups, the exact
+/// UserPromptSubmit marker), not a PTY write acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VerifiedPaneSubmitOutcome {
+    Verified { submit_attempts: usize },
+    Unverified { submit_attempts: usize },
+}
+
+/// Drive a provider-aware submit without ever duplicating the prompt body.
+///
+/// The caller owns the execution context: production runs this on the
+/// blocking pool and injects an authority-checked PTY writer plus a durable
+/// semantic probe; tests inject deterministic closures. `settle` runs before
+/// every submit byte, preserving the separate-write contract introduced by
+/// PR #3512.
+pub(super) fn drive_verified_pane_submit(
+    text: &str,
+    max_submit_attempts: usize,
+    mut write: impl FnMut(&[u8]) -> Result<(), String>,
+    mut settle: impl FnMut(Duration),
+    mut is_verified: impl FnMut() -> bool,
+) -> Result<VerifiedPaneSubmitOutcome, String> {
+    let (body, submit) = split_pane_submit(text);
+    if !body.is_empty() {
+        write(body.as_bytes())?;
+    }
+    let Some(submit) = submit else {
+        return Ok(VerifiedPaneSubmitOutcome::Verified { submit_attempts: 0 });
+    };
+    if max_submit_attempts == 0 {
+        return Ok(VerifiedPaneSubmitOutcome::Unverified { submit_attempts: 0 });
+    }
+
+    for submit_attempts in 1..=max_submit_attempts {
+        if (body.is_empty() || submit_attempts > 1) && is_verified() {
+            return Ok(VerifiedPaneSubmitOutcome::Verified {
+                submit_attempts: submit_attempts - 1,
+            });
+        }
+        settle(PANE_SUBMIT_SETTLE);
+        if (body.is_empty() || submit_attempts > 1) && is_verified() {
+            return Ok(VerifiedPaneSubmitOutcome::Verified {
+                submit_attempts: submit_attempts - 1,
+            });
+        }
+        write(submit.as_bytes())?;
+        if is_verified() {
+            return Ok(VerifiedPaneSubmitOutcome::Verified { submit_attempts });
+        }
+    }
+    Ok(VerifiedPaneSubmitOutcome::Unverified {
+        submit_attempts: max_submit_attempts,
+    })
+}
+
 /// Write one pane payload as the TUIs expect it: the body first, then the
 /// submit byte on its own once the TUI has settled (SPEC-3431 FR-108c). The
 /// delay runs on a detached thread holding an `Arc` clone of the pane, so the
@@ -543,7 +599,7 @@ impl AppRuntime {
 
 #[cfg(test)]
 mod submit_split_tests {
-    use super::split_pane_submit;
+    use super::{drive_verified_pane_submit, split_pane_submit, VerifiedPaneSubmitOutcome};
 
     /// SPEC-3431 FR-108c: the body and the submit byte must be separable, so
     /// the writer can put the carriage return in its own PTY write. A single
@@ -574,6 +630,71 @@ mod submit_split_tests {
     #[test]
     fn bare_terminator_has_an_empty_body() {
         assert_eq!(split_pane_submit("\r"), ("", Some("\r")));
+    }
+
+    /// SPEC-3431 FR-108c follow-up: a submit that was accepted by the PTY but
+    /// not observed by the provider is retried with the submit byte only. The
+    /// prompt body is never duplicated in the composer.
+    #[test]
+    fn unverified_submit_retries_only_the_carriage_return() {
+        let writes = std::cell::RefCell::new(Vec::new());
+
+        let outcome = drive_verified_pane_submit(
+            "wake body\r",
+            2,
+            |bytes| {
+                writes
+                    .borrow_mut()
+                    .push(String::from_utf8(bytes.to_vec()).expect("utf8 input"));
+                Ok(())
+            },
+            |_| {},
+            || writes.borrow().len() == 3,
+        )
+        .expect("second submit is verified");
+
+        assert_eq!(
+            *writes.borrow(),
+            ["wake body", "\r", "\r"],
+            "only the submit byte may be retried"
+        );
+        assert_eq!(
+            outcome,
+            VerifiedPaneSubmitOutcome::Verified { submit_attempts: 2 }
+        );
+    }
+
+    #[test]
+    fn delayed_ack_before_retry_suppresses_the_extra_carriage_return() {
+        let writes = std::cell::RefCell::new(Vec::new());
+        let acknowledged = std::cell::Cell::new(false);
+        let settles = std::cell::Cell::new(0_usize);
+
+        let outcome = drive_verified_pane_submit(
+            "wake body\r",
+            2,
+            |bytes| {
+                writes
+                    .borrow_mut()
+                    .push(String::from_utf8(bytes.to_vec()).expect("utf8 input"));
+                Ok(())
+            },
+            |_| {
+                let next = settles.get() + 1;
+                settles.set(next);
+                if next == 2 {
+                    acknowledged.set(true);
+                }
+            },
+            || acknowledged.get(),
+        )
+        .expect("delayed acknowledgement settles the original submit");
+
+        assert_eq!(*writes.borrow(), ["wake body", "\r"]);
+        assert_eq!(
+            outcome,
+            VerifiedPaneSubmitOutcome::Verified { submit_attempts: 1 }
+        );
     }
 }
 
