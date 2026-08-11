@@ -16,9 +16,11 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Durable record of the one resident PM session for a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +173,340 @@ pub enum PmRegisterOutcome {
 
 pub fn pm_prefs_path_for_repo_path(repo_path: &Path) -> PathBuf {
     gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("project-state/pm.json")
+}
+
+/// Append-only audit log for protected PM-to-pane delivery (FR-111).
+pub fn pm_delivery_receipts_path_for_repo_path(repo_path: &Path) -> PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path)
+        .join("project-state/pm-delivery-receipts.jsonl")
+}
+
+pub const PM_DELIVERY_RECEIPT_SCHEMA_VERSION: u32 = 1;
+
+/// Durable lifecycle state for one protected pane delivery.
+///
+/// `Prepared` is a write-ahead fence: the caller may mutate the PTY only
+/// after that row has been synced. Every post-attempt outcome is terminal and
+/// correlated by the same operation id and audit context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmDeliveryReceiptState {
+    Prepared,
+    Verified,
+    RetryableFailed,
+    Refused,
+}
+
+/// Secret-free authority and target identity carried by every receipt row.
+///
+/// The exact registration is represented by a stable SHA-256 fingerprint in
+/// addition to its operator-readable session fields. No prompt/body field is
+/// accepted by this type, so untrusted delivered text cannot enter the audit
+/// store accidentally.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmDeliveryAuditContext {
+    pub operation_id: String,
+    pub principal_session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registration_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registration_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registration_created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registration_fingerprint: Option<String>,
+    pub target_window_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_runtime: Option<String>,
+}
+
+impl PmDeliveryAuditContext {
+    pub fn from_registration(
+        operation_id: impl Into<String>,
+        registration: &PmRegistration,
+        target_window_id: impl Into<String>,
+        target_session_id: impl Into<String>,
+        target_agent_id: impl Into<String>,
+        target_runtime: impl Into<String>,
+    ) -> Self {
+        Self::from_principal_and_registration(
+            operation_id,
+            registration.session_id.clone(),
+            registration,
+            target_window_id,
+            target_session_id,
+            target_agent_id,
+            target_runtime,
+        )
+    }
+
+    /// Full audit context when the authenticated principal must be compared
+    /// with (and may differ from) the durable PM registration.
+    pub fn from_principal_and_registration(
+        operation_id: impl Into<String>,
+        principal_session_id: impl Into<String>,
+        registration: &PmRegistration,
+        target_window_id: impl Into<String>,
+        target_session_id: impl Into<String>,
+        target_agent_id: impl Into<String>,
+        target_runtime: impl Into<String>,
+    ) -> Self {
+        Self {
+            operation_id: operation_id.into(),
+            principal_session_id: principal_session_id.into(),
+            registration_session_id: Some(registration.session_id.clone()),
+            registration_agent_id: Some(registration.agent_id.clone()),
+            registration_created_at: registration.created_at.clone(),
+            registration_fingerprint: Some(pm_registration_fingerprint(registration)),
+            target_window_id: target_window_id.into(),
+            target_session_id: Some(target_session_id.into()),
+            target_agent_id: Some(target_agent_id.into()),
+            target_runtime: Some(target_runtime.into()),
+        }
+    }
+
+    /// Minimal truthful context for a preflight refusal where no durable PM
+    /// registration or resolved target Session/runtime exists.
+    pub fn for_refusal(
+        operation_id: impl Into<String>,
+        principal_session_id: impl Into<String>,
+        target_window_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            operation_id: operation_id.into(),
+            principal_session_id: principal_session_id.into(),
+            registration_session_id: None,
+            registration_agent_id: None,
+            registration_created_at: None,
+            registration_fingerprint: None,
+            target_window_id: target_window_id.into(),
+            target_session_id: None,
+            target_agent_id: None,
+            target_runtime: None,
+        }
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        for (name, value) in [
+            ("operation_id", self.operation_id.as_str()),
+            ("principal_session_id", self.principal_session_id.as_str()),
+            ("target_window_id", self.target_window_id.as_str()),
+        ] {
+            if value.is_empty() || value.contains(['\r', '\n']) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("PM delivery receipt {name} must be a non-empty single line"),
+                ));
+            }
+        }
+        for (name, value) in [
+            (
+                "registration_session_id",
+                self.registration_session_id.as_deref(),
+            ),
+            (
+                "registration_agent_id",
+                self.registration_agent_id.as_deref(),
+            ),
+            (
+                "registration_created_at",
+                self.registration_created_at.as_deref(),
+            ),
+            (
+                "registration_fingerprint",
+                self.registration_fingerprint.as_deref(),
+            ),
+            ("target_session_id", self.target_session_id.as_deref()),
+            ("target_agent_id", self.target_agent_id.as_deref()),
+            ("target_runtime", self.target_runtime.as_deref()),
+        ] {
+            if value.is_some_and(|value| value.is_empty() || value.contains(['\r', '\n'])) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("PM delivery receipt {name} must be a non-empty single line"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_resolved_delivery(&self) -> io::Result<()> {
+        let fully_resolved = self.registration_session_id.is_some()
+            && self.registration_agent_id.is_some()
+            && self.registration_fingerprint.is_some()
+            && self.target_session_id.is_some()
+            && self.target_agent_id.is_some()
+            && self.target_runtime.is_some()
+            && self.registration_session_id.as_deref() == Some(self.principal_session_id.as_str());
+        if !fully_resolved {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Prepared or attempted PM delivery requires exact registration and target metadata",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One append-only PM delivery audit row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmDeliveryReceipt {
+    pub schema_version: u32,
+    #[serde(flatten)]
+    pub context: PmDeliveryAuditContext,
+    pub state: PmDeliveryReceiptState,
+    pub recorded_at: String,
+    pub submit_attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+impl PmDeliveryReceipt {
+    pub fn prepared(context: PmDeliveryAuditContext, recorded_at: impl Into<String>) -> Self {
+        Self {
+            schema_version: PM_DELIVERY_RECEIPT_SCHEMA_VERSION,
+            context,
+            state: PmDeliveryReceiptState::Prepared,
+            recorded_at: recorded_at.into(),
+            submit_attempts: 0,
+            error_code: None,
+        }
+    }
+
+    pub fn terminal(
+        context: PmDeliveryAuditContext,
+        state: PmDeliveryReceiptState,
+        recorded_at: impl Into<String>,
+        submit_attempts: u32,
+        error_code: Option<&str>,
+    ) -> io::Result<Self> {
+        let receipt = Self {
+            schema_version: PM_DELIVERY_RECEIPT_SCHEMA_VERSION,
+            context,
+            state,
+            recorded_at: recorded_at.into(),
+            submit_attempts,
+            error_code: error_code.map(ToOwned::to_owned),
+        };
+        receipt.validate_terminal()?;
+        Ok(receipt)
+    }
+
+    fn validate_common(&self) -> io::Result<()> {
+        if self.schema_version != PM_DELIVERY_RECEIPT_SCHEMA_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported PM delivery receipt schema version",
+            ));
+        }
+        self.context.validate()?;
+        if self.recorded_at.is_empty()
+            || chrono::DateTime::parse_from_rfc3339(&self.recorded_at).is_err()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "PM delivery receipt recorded_at must be RFC3339",
+            ));
+        }
+        if let Some(error_code) = self.error_code.as_deref() {
+            let is_code = !error_code.is_empty()
+                && error_code.len() <= 128
+                && error_code.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
+                });
+            if !is_code {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "PM delivery receipt error_code must be a bounded machine code",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_prepared(&self) -> io::Result<()> {
+        self.validate_common()?;
+        self.context.validate_resolved_delivery()?;
+        if self.state != PmDeliveryReceiptState::Prepared
+            || self.submit_attempts != 0
+            || self.error_code.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Prepared PM delivery receipt cannot contain attempt outcome fields",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_terminal(&self) -> io::Result<()> {
+        self.validate_common()?;
+        let valid = match self.state {
+            PmDeliveryReceiptState::Prepared => false,
+            PmDeliveryReceiptState::Verified => {
+                self.context.validate_resolved_delivery()?;
+                self.submit_attempts > 0 && self.error_code.is_none()
+            }
+            PmDeliveryReceiptState::RetryableFailed => {
+                self.context.validate_resolved_delivery()?;
+                self.submit_attempts > 0 && self.error_code.is_some()
+            }
+            PmDeliveryReceiptState::Refused => {
+                self.submit_attempts == 0 && self.error_code.is_some()
+            }
+        };
+        if !valid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid terminal PM delivery receipt outcome fields",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_record(&self) -> io::Result<()> {
+        match self.state {
+            PmDeliveryReceiptState::Prepared => self.validate_prepared(),
+            PmDeliveryReceiptState::Verified
+            | PmDeliveryReceiptState::RetryableFailed
+            | PmDeliveryReceiptState::Refused => self.validate_terminal(),
+        }
+    }
+}
+
+fn pm_registration_fingerprint(registration: &PmRegistration) -> String {
+    fn hash_field(hasher: &mut Sha256, value: &[u8]) {
+        hasher.update((value.len() as u64).to_be_bytes());
+        hasher.update(value);
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"gwt-pm-registration-v1");
+    hash_field(&mut hasher, registration.session_id.as_bytes());
+    hash_field(&mut hasher, registration.agent_id.as_bytes());
+    hash_field(&mut hasher, registration.worktree_path.as_bytes());
+    hash_field(
+        &mut hasher,
+        registration
+            .created_at
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    hasher.update(registration.consecutive_crashes.to_be_bytes());
+    hash_field(
+        &mut hasher,
+        registration
+            .next_not_before
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    format!("{:x}", hasher.finalize())
 }
 
 /// Canonical worktree for the project's resident PM session.
@@ -351,6 +687,186 @@ fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>)
         (Ok(value), Ok(())) => Ok(value),
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+/// Hold the stable PM-registration lock only when `expected` is still the
+/// exact durable singleton generation, then run one bounded mutation against
+/// that authority. A zero wait is intentionally supported for tao-thread
+/// command-plane gates: contention fails closed instead of freezing the UI.
+pub fn with_exact_pm_registration_lease_wait<T>(
+    path: &Path,
+    expected: &PmRegistration,
+    wait: Duration,
+    operation: impl FnOnce(&PmRegistration) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    try_lock_exclusive_wait(&lock, wait)?;
+
+    let result = (|| {
+        let registration = load_pm_prefs_unlocked(path)?.registration;
+        let Some(registration) = registration.filter(|current| current == expected) else {
+            return Ok(None);
+        };
+        operation(&registration).map(Some)
+    })();
+    let unlock_result = FileExt::unlock(&lock);
+    match (result, unlock_result) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+/// Persist and sync a `Prepared` write-ahead row before invoking `mutation`.
+///
+/// A receipt write or lock failure is returned unchanged and the mutation is
+/// not invoked. The lock wait may be zero for tao-thread callers or a short,
+/// bounded duration for background workers.
+pub fn with_pm_delivery_prepared_receipt_wait<T>(
+    path: &Path,
+    prepared: &PmDeliveryReceipt,
+    wait: Duration,
+    mutation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    prepared.validate_prepared()?;
+    append_pm_delivery_receipt_wait(path, prepared, wait)?;
+    mutation()
+}
+
+/// Append and sync one terminal delivery outcome. Failures remain observable
+/// to the caller; they are never downgraded to log-only success.
+pub fn append_pm_delivery_terminal_receipt_wait(
+    path: &Path,
+    terminal: &PmDeliveryReceipt,
+    wait: Duration,
+) -> io::Result<()> {
+    terminal.validate_terminal()?;
+    append_pm_delivery_receipt_wait(path, terminal, wait)
+}
+
+/// Load the append-only receipt log for diagnostics and verification.
+pub fn load_pm_delivery_receipts(path: &Path) -> io::Result<Vec<PmDeliveryReceipt>> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    raw.lines()
+        .enumerate()
+        .map(|(index, line)| {
+            if line.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("empty PM delivery receipt row at line {}", index + 1),
+                ));
+            }
+            let receipt: PmDeliveryReceipt = serde_json::from_str(line).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "invalid PM delivery receipt row at line {}: {error}",
+                        index + 1
+                    ),
+                )
+            })?;
+            receipt.validate_record().map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "invalid PM delivery receipt contract at line {}: {error}",
+                        index + 1
+                    ),
+                )
+            })?;
+            Ok(receipt)
+        })
+        .collect()
+}
+
+fn append_pm_delivery_receipt_wait(
+    path: &Path,
+    receipt: &PmDeliveryReceipt,
+    wait: Duration,
+) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    try_lock_exclusive_wait(&lock, wait)?;
+    let result = append_pm_delivery_receipt_unlocked(path, receipt);
+    let unlock_result = FileExt::unlock(&lock);
+    match (result, unlock_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), _) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
+    }
+}
+
+fn append_pm_delivery_receipt_unlocked(path: &Path, receipt: &PmDeliveryReceipt) -> io::Result<()> {
+    let created = !path.exists();
+    if !created {
+        let existing = fs::read(path)?;
+        if !existing.is_empty() && existing.last() != Some(&b'\n') {
+            // A failed/crashed append can leave only its final row partial.
+            // Under the stable writer lock, discard that uncommitted suffix
+            // before appending the next complete row. Earlier synced rows are
+            // never rewritten or reinterpreted.
+            let committed_len = existing
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |index| index + 1);
+            let file = fs::OpenOptions::new().write(true).open(path)?;
+            file.set_len(u64::try_from(committed_len).map_err(io::Error::other)?)?;
+            file.sync_all()?;
+        }
+    }
+    let mut row = serde_json::to_vec(receipt)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    row.push(b'\n');
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(&row)?;
+    file.sync_all()?;
+    if created {
+        sync_parent_directory(path)?;
+    }
+    Ok(())
+}
+
+fn try_lock_exclusive_wait(file: &fs::File, wait: Duration) -> io::Result<()> {
+    let started = Instant::now();
+    loop {
+        match file.try_lock_exclusive() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let elapsed = started.elapsed();
+                if elapsed >= wait {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(2).min(wait - elapsed));
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 
@@ -645,6 +1161,342 @@ mod tests {
             consecutive_crashes: 0,
             next_not_before: None,
         }
+    }
+
+    fn delivery_context(
+        operation_id: &str,
+        registration: &PmRegistration,
+    ) -> PmDeliveryAuditContext {
+        PmDeliveryAuditContext::from_registration(
+            operation_id,
+            registration,
+            "window-target",
+            "session-target",
+            "codex",
+            "codex",
+        )
+    }
+
+    #[test]
+    fn delivery_receipt_prepared_is_durable_before_mutation_and_omits_body() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir
+            .path()
+            .join("project-state")
+            .join("pm-delivery-receipts.jsonl");
+        let pm_registration = registration("pm-session-a");
+        let context = delivery_context("operation-a", &pm_registration);
+        let prepared = PmDeliveryReceipt::prepared(context.clone(), "2026-08-11T00:00:00Z");
+        let untrusted_body = "secret prompt body\nthat must never enter audit";
+        let mut mutation_ran = false;
+
+        with_pm_delivery_prepared_receipt_wait(&path, &prepared, Duration::ZERO, || {
+            let raw = fs::read_to_string(&path)
+                .expect("Prepared must be readable before mutation is authorized");
+            assert!(raw.ends_with('\n'), "JSONL entry must be complete");
+            assert!(raw.contains("\"state\":\"prepared\""));
+            assert!(raw.contains("\"operation_id\":\"operation-a\""));
+            assert!(
+                !raw.contains(untrusted_body),
+                "the receipt API must not persist prompt/body content"
+            );
+            mutation_ran = true;
+            Ok(())
+        })
+        .expect("persist Prepared then mutate");
+        assert!(mutation_ran);
+
+        let terminal = PmDeliveryReceipt::terminal(
+            context,
+            PmDeliveryReceiptState::Verified,
+            "2026-08-11T00:00:01Z",
+            1,
+            None,
+        )
+        .expect("verified receipt");
+        append_pm_delivery_terminal_receipt_wait(&path, &terminal, Duration::ZERO)
+            .expect("append terminal receipt");
+
+        let receipts = load_pm_delivery_receipts(&path).expect("read receipt log");
+        assert_eq!(receipts, vec![prepared, terminal]);
+        assert_ne!(
+            receipts[0].context.registration_fingerprint,
+            delivery_context("operation-a", &registration("pm-session-b")).registration_fingerprint,
+            "registration rotation must produce a distinct audit generation"
+        );
+    }
+
+    #[test]
+    fn delivery_receipt_records_each_terminal_state_with_correlated_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        let registration = registration("pm-session-a");
+
+        let retry_context = delivery_context("operation-retry", &registration);
+        let retry = PmDeliveryReceipt::terminal(
+            retry_context.clone(),
+            PmDeliveryReceiptState::RetryableFailed,
+            "2026-08-11T00:00:02Z",
+            2,
+            Some("turn_start_not_observed"),
+        )
+        .expect("retry receipt");
+        append_pm_delivery_terminal_receipt_wait(&path, &retry, Duration::ZERO)
+            .expect("append retryable failure");
+
+        let refused_context = delivery_context("operation-refused", &registration);
+        let refused = PmDeliveryReceipt::terminal(
+            refused_context,
+            PmDeliveryReceiptState::Refused,
+            "2026-08-11T00:00:03Z",
+            0,
+            Some("pm_registration_rotated"),
+        )
+        .expect("refused receipt");
+        append_pm_delivery_terminal_receipt_wait(&path, &refused, Duration::ZERO)
+            .expect("append refusal");
+
+        let receipts = load_pm_delivery_receipts(&path).expect("read receipt log");
+        assert_eq!(receipts, vec![retry.clone(), refused.clone()]);
+        assert_eq!(retry.context.operation_id, "operation-retry");
+        assert_eq!(retry.context.principal_session_id, "pm-session-a");
+        assert_eq!(
+            retry.context.registration_session_id.as_deref(),
+            Some("pm-session-a")
+        );
+        assert_eq!(retry.context.target_window_id, "window-target");
+        assert_eq!(
+            retry.context.target_session_id.as_deref(),
+            Some("session-target")
+        );
+        assert_eq!(retry.context.target_agent_id.as_deref(), Some("codex"));
+        assert_eq!(retry.context.target_runtime.as_deref(), Some("codex"));
+        assert_eq!(retry.submit_attempts, 2);
+        assert_eq!(retry.error_code.as_deref(), Some("turn_start_not_observed"));
+        assert_eq!(refused.submit_attempts, 0);
+        assert_eq!(
+            refused.error_code.as_deref(),
+            Some("pm_registration_rotated")
+        );
+
+        let raw = fs::read_to_string(&path).expect("raw receipt log");
+        assert!(raw.contains("\"state\":\"retryable_failed\""));
+        assert!(raw.contains("\"state\":\"refused\""));
+        assert_eq!(
+            raw.lines().count(),
+            2,
+            "each append is exactly one JSONL row"
+        );
+    }
+
+    #[test]
+    fn delivery_receipt_recovers_an_incomplete_crash_tail_before_next_append() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        fs::write(&path, b"{\"schema_version\":1").expect("seed partial tail");
+        let registration = registration("pm-session-a");
+        let terminal = PmDeliveryReceipt::terminal(
+            delivery_context("operation-after-crash", &registration),
+            PmDeliveryReceiptState::Refused,
+            "2026-08-11T00:00:04Z",
+            0,
+            Some("previous_append_incomplete"),
+        )
+        .expect("terminal receipt");
+
+        append_pm_delivery_terminal_receipt_wait(&path, &terminal, Duration::ZERO)
+            .expect("append after partial tail");
+
+        assert_eq!(
+            load_pm_delivery_receipts(&path).expect("load repaired receipt log"),
+            vec![terminal]
+        );
+    }
+
+    #[test]
+    fn delivery_refusal_truthfully_records_missing_registration_and_target_runtime() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        let context = PmDeliveryAuditContext::for_refusal(
+            "operation-no-registration",
+            "authenticated-session",
+            "requested-window",
+        );
+        let refused = PmDeliveryReceipt::terminal(
+            context,
+            PmDeliveryReceiptState::Refused,
+            "2026-08-11T00:00:03Z",
+            0,
+            Some("pm_registration_missing"),
+        )
+        .expect("truthful refusal receipt");
+
+        append_pm_delivery_terminal_receipt_wait(&path, &refused, Duration::ZERO)
+            .expect("append preflight refusal");
+        let stored = load_pm_delivery_receipts(&path).expect("load refusal");
+        assert_eq!(stored, vec![refused.clone()]);
+        assert_eq!(
+            refused.context.principal_session_id,
+            "authenticated-session"
+        );
+        assert_eq!(refused.context.registration_session_id, None);
+        assert_eq!(refused.context.registration_fingerprint, None);
+        assert_eq!(refused.context.target_window_id, "requested-window");
+        assert_eq!(refused.context.target_session_id, None);
+        assert_eq!(refused.context.target_runtime, None);
+    }
+
+    #[test]
+    fn delivery_audit_distinguishes_authenticated_principal_from_durable_registration() {
+        let registration = registration("registered-pm");
+        let context = PmDeliveryAuditContext::from_principal_and_registration(
+            "operation-foreign-principal",
+            "foreign-session",
+            &registration,
+            "requested-window",
+            "target-session",
+            "codex",
+            "codex",
+        );
+        let refused = PmDeliveryReceipt::terminal(
+            context.clone(),
+            PmDeliveryReceiptState::Refused,
+            "2026-08-11T00:00:03Z",
+            0,
+            Some("principal_not_registered_pm"),
+        )
+        .expect("foreign principal refusal remains auditable");
+        assert_eq!(refused.context.principal_session_id, "foreign-session");
+        assert_eq!(
+            refused.context.registration_session_id.as_deref(),
+            Some("registered-pm")
+        );
+
+        let prepared = PmDeliveryReceipt::prepared(context, "2026-08-11T00:00:03Z");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        let error =
+            with_pm_delivery_prepared_receipt_wait(&path, &prepared, Duration::ZERO, || Ok(()))
+                .expect_err("a foreign principal must never cross the write-ahead mutation fence");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn delivery_receipt_lock_supports_zero_and_bounded_waits() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let lock_path = path.with_extension("lock");
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open receipt lock");
+        held.lock_exclusive().expect("hold receipt lock");
+        let prepared = PmDeliveryReceipt::prepared(
+            delivery_context("operation-contended", &registration("pm-session-a")),
+            "2026-08-11T00:00:00Z",
+        );
+
+        let contended =
+            with_pm_delivery_prepared_receipt_wait(&path, &prepared, Duration::ZERO, || Ok(()))
+                .expect_err("zero wait must fail closed under contention");
+        assert_eq!(contended.kind(), io::ErrorKind::WouldBlock);
+        assert!(!path.exists(), "contention must be zero-mutation");
+        FileExt::unlock(&held).expect("release lock");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let worker_barrier = Arc::clone(&barrier);
+        let worker_lock_path = lock_path.clone();
+        let worker = std::thread::spawn(move || {
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(worker_lock_path)
+                .expect("worker lock");
+            lock.lock_exclusive().expect("worker holds lock");
+            worker_barrier.wait();
+            std::thread::sleep(Duration::from_millis(20));
+            FileExt::unlock(&lock).expect("worker unlock");
+        });
+        barrier.wait();
+        with_pm_delivery_prepared_receipt_wait(
+            &path,
+            &prepared,
+            Duration::from_millis(250),
+            || Ok(()),
+        )
+        .expect("bounded wait must acquire a promptly released lock");
+        worker.join().expect("join worker");
+    }
+
+    #[test]
+    fn delivery_receipt_prepare_failure_is_returned_and_prevents_mutation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        fs::create_dir_all(&path).expect("make canonical path unwritable as a file");
+        let prepared = PmDeliveryReceipt::prepared(
+            delivery_context("operation-fail", &registration("pm-session-a")),
+            "2026-08-11T00:00:00Z",
+        );
+        let mut mutation_ran = false;
+
+        let error =
+            with_pm_delivery_prepared_receipt_wait(&path, &prepared, Duration::ZERO, || {
+                mutation_ran = true;
+                Ok(())
+            })
+            .expect_err("receipt write failures must remain observable");
+        assert_ne!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(!mutation_ran, "mutation requires a synced Prepared receipt");
+    }
+
+    #[test]
+    fn exact_registration_lease_rejects_rotation_and_zero_wait_contention() {
+        let (_dir, path) = temp_prefs_path();
+        let original = registration("pm-session-a");
+        try_register_pm(&path, original.clone(), |_| false).expect("seed registration");
+
+        let mut invoked = false;
+        let stale = registration("pm-session-b");
+        let stale_result =
+            with_exact_pm_registration_lease_wait(&path, &stale, Duration::ZERO, |_| {
+                invoked = true;
+                Ok(())
+            })
+            .expect("read exact generation");
+        assert!(stale_result.is_none());
+        assert!(!invoked, "a rotated PM generation must be zero-mutation");
+
+        let exact_result =
+            with_exact_pm_registration_lease_wait(&path, &original, Duration::ZERO, |_| {
+                invoked = true;
+                Ok("leased")
+            })
+            .expect("lease exact generation");
+        assert_eq!(exact_result, Some("leased"));
+        assert!(invoked);
+
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))
+            .expect("open lock");
+        held.lock_exclusive().expect("hold PM registration lock");
+        let contended =
+            with_exact_pm_registration_lease_wait(&path, &original, Duration::ZERO, |_| Ok(()))
+                .expect_err("tao-thread lease must fail closed instead of blocking");
+        assert_eq!(contended.kind(), io::ErrorKind::WouldBlock);
+        FileExt::unlock(&held).expect("unlock");
     }
 
     #[test]

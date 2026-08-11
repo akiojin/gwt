@@ -103,6 +103,7 @@ async fn run_async(
         PaneCommand::Send { id, text } => {
             send_pane_input(ws_url, project_root, id.as_deref(), &text).await
         }
+        PaneCommand::PmSend { id, text } => send_pm_message(ws_url, project_root, &id, &text).await,
     }
 }
 
@@ -159,6 +160,63 @@ async fn send_pane_input(
         };
     }
     Err("pane send: backend did not return pane_send_result".to_string())
+}
+
+/// SPEC-3431 T-206: ask the authenticated PM command plane to deliver one
+/// message to an exact pane and wait for the matching verified receipt. The
+/// capability supplies PM Session and project authority; neither is copied
+/// into the untrusted WebSocket payload.
+async fn send_pm_message(
+    ws_url: &str,
+    project_root: &str,
+    requested_id: &str,
+    text: &str,
+) -> Result<String, String> {
+    let mut socket = connect_pane_websocket(ws_url).await?;
+    send_frontend_event(&mut socket, json!({ "kind": "frontend_ready" })).await?;
+    let windows = next_workspace_windows(&mut socket, project_root, "PM message send").await?;
+    let window_id = resolve_window_id(&windows, requested_id)
+        .map(str::to_string)
+        .ok_or_else(|| format!("PM message send: unknown pane {requested_id}"))?;
+    let operation_id = uuid::Uuid::new_v4().hyphenated().to_string();
+
+    send_frontend_event(
+        &mut socket,
+        json!({
+            "kind": "pm_message_send",
+            "operation_id": operation_id,
+            "window_id": window_id,
+            "text": text,
+        }),
+    )
+    .await?;
+
+    let reply =
+        wait_for_pm_message_send_result(&mut socket, &operation_id, Duration::from_secs(5)).await?;
+    if reply
+        .window_id
+        .as_deref()
+        .is_some_and(|returned_id| returned_id != window_id)
+    {
+        return Err(format!(
+            "PM message send: matching operation returned a different pane than {window_id}"
+        ));
+    }
+    if !reply.ok || !reply.verified {
+        return Err(format!(
+            "PM message send rejected: {}",
+            reply
+                .error
+                .unwrap_or_else(|| "delivery was not verified".to_string())
+        ));
+    }
+
+    let runtime = reply.runtime.as_deref().unwrap_or("unknown runtime");
+    let receipt_window = reply.window_id.as_deref().unwrap_or(&window_id);
+    Ok(format!(
+        "sent PM message to {receipt_window} via {runtime} ({} submit attempt(s), verified)\n",
+        reply.submit_attempts
+    ))
 }
 
 async fn request_window_list(
@@ -390,6 +448,16 @@ struct PaneSendReply {
     error: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct PmMessageSendReply {
+    ok: bool,
+    window_id: Option<String>,
+    runtime: Option<String>,
+    submit_attempts: u8,
+    verified: bool,
+    error: Option<String>,
+}
+
 fn parse_pane_close_acceptance(
     value: &Value,
     expected_request_id: &str,
@@ -448,6 +516,69 @@ fn parse_pane_send_result(value: &Value) -> Result<Option<PaneSendReply>, String
         window_id,
         error,
     }))
+}
+
+fn parse_pm_message_send_result(
+    value: &Value,
+    expected_operation_id: &str,
+) -> Result<Option<PmMessageSendReply>, String> {
+    if value.get("kind").and_then(Value::as_str) != Some("pm_message_send_result") {
+        return Ok(None);
+    }
+    let operation_id = value
+        .get("operation_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "pm_message_send_result missing operation_id".to_string())?;
+    if operation_id != expected_operation_id {
+        return Ok(None);
+    }
+
+    let ok = value
+        .get("ok")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "pm_message_send_result missing ok".to_string())?;
+    let submit_attempts = value
+        .get("submit_attempts")
+        .and_then(Value::as_u64)
+        .and_then(|attempts| u8::try_from(attempts).ok())
+        .ok_or_else(|| "pm_message_send_result missing or invalid submit_attempts".to_string())?;
+    let verified = value
+        .get("verified")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "pm_message_send_result missing verified".to_string())?;
+    let optional_string = |field: &'static str| match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(format!("pm_message_send_result has invalid {field}")),
+    };
+
+    Ok(Some(PmMessageSendReply {
+        ok,
+        window_id: optional_string("window_id")?,
+        runtime: optional_string("runtime")?,
+        submit_attempts,
+        verified,
+        error: optional_string("error")?,
+    }))
+}
+
+async fn wait_for_pm_message_send_result(
+    socket: &mut PaneWebSocket,
+    expected_operation_id: &str,
+    deadline_after: Duration,
+) -> Result<PmMessageSendReply, String> {
+    tokio::time::timeout(deadline_after, async {
+        loop {
+            let value = next_backend_json(socket).await?;
+            if let Some(reply) = parse_pm_message_send_result(&value, expected_operation_id)? {
+                return Ok::<PmMessageSendReply, String>(reply);
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        "PM message send: backend timed out before matching pm_message_send_result".to_string()
+    })?
 }
 
 /// The injected text must end with a submit key so the runtime actually
@@ -765,6 +896,56 @@ mod tests {
         assert!(parse(&[s("send")]).is_err());
         assert!(parse(&[s("send"), s("agent-1")]).is_err());
         assert!(parse(&[s("send"), s("--text")]).is_err());
+    }
+
+    #[test]
+    fn pm_message_result_parser_waits_for_exact_operation_and_requires_receipt_fields() {
+        let mismatched = json!({
+            "kind": "pm_message_send_result",
+            "operation_id": "different-operation",
+            "ok": true,
+            "window_id": "tab-1::agent-1",
+            "runtime": "codex",
+            "submit_attempts": 1,
+            "verified": true,
+            "error": null
+        });
+        assert_eq!(
+            parse_pm_message_send_result(&mismatched, "expected-operation").unwrap(),
+            None
+        );
+
+        let matching = json!({
+            "kind": "pm_message_send_result",
+            "operation_id": "expected-operation",
+            "ok": true,
+            "window_id": "tab-1::agent-1",
+            "runtime": "codex",
+            "submit_attempts": 2,
+            "verified": true,
+            "error": null
+        });
+        let reply = parse_pm_message_send_result(&matching, "expected-operation")
+            .expect("valid result")
+            .expect("matching result");
+        assert!(reply.ok);
+        assert_eq!(reply.window_id.as_deref(), Some("tab-1::agent-1"));
+        assert_eq!(reply.runtime.as_deref(), Some("codex"));
+        assert_eq!(reply.submit_attempts, 2);
+        assert!(reply.verified);
+        assert_eq!(reply.error, None);
+
+        let malformed = json!({
+            "kind": "pm_message_send_result",
+            "operation_id": "expected-operation",
+            "ok": true,
+            "window_id": "tab-1::agent-1",
+            "runtime": "codex",
+            "submit_attempts": 256,
+            "verified": true,
+            "error": null
+        });
+        assert!(parse_pm_message_send_result(&malformed, "expected-operation").is_err());
     }
 
     #[test]
@@ -1208,6 +1389,115 @@ mod tests {
         });
 
         (format!("ws://{address}/internal/pane-ws"), server)
+    }
+
+    async fn spawn_pm_message_mock(
+        project_root: &'static str,
+        target: PersistedWindowState,
+    ) -> (String, tokio::task::JoinHandle<Value>) {
+        let workspace = workspace_state_for_test(project_root, vec![target]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind PM message mock");
+        let address = listener.local_addr().expect("PM message mock address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("accept PM message connection");
+            let mut socket = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("accept PM message websocket");
+            assert_eq!(next_frontend_kind(&mut socket).await, "frontend_ready");
+            socket
+                .send(Message::Text(workspace.to_string().into()))
+                .await
+                .expect("send PM workspace state");
+
+            let request = next_frontend_json(&mut socket).await;
+            let operation_id = request["operation_id"]
+                .as_str()
+                .expect("PM message operation id");
+            socket
+                .send(Message::Text(
+                    json!({
+                        "kind": "pm_message_send_result",
+                        "operation_id": "mismatched-operation",
+                        "ok": false,
+                        "window_id": request["window_id"],
+                        "runtime": null,
+                        "submit_attempts": 0,
+                        "verified": false,
+                        "error": "must be ignored"
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .expect("send mismatched PM result");
+            socket
+                .send(Message::Text(
+                    json!({
+                        "kind": "pm_message_send_result",
+                        "operation_id": operation_id,
+                        "ok": true,
+                        "window_id": request["window_id"],
+                        "runtime": "codex",
+                        "submit_attempts": 1,
+                        "verified": true,
+                        "error": null
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .expect("send matching PM result");
+            request
+        });
+
+        (format!("ws://{address}/internal/pane-ws"), server)
+    }
+
+    #[test]
+    fn pm_message_send_uses_capability_scope_and_waits_for_matching_receipt() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _token = ScopedEnvVar::set(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            "pm-message-capability",
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build pane test runtime");
+
+        runtime.block_on(async {
+            let project_root = "/repo/pm";
+            let target = window("tab-pm::agent-1", WindowPreset::Codex, Some("codex"));
+            let (ws_url, server) = spawn_pm_message_mock(project_root, target).await;
+
+            let output = send_pm_message(&ws_url, project_root, "agent-1", "please report status")
+                .await
+                .expect("matching verified receipt");
+            let request = server.await.expect("PM message mock task");
+
+            assert!(output.contains("tab-pm::agent-1"), "{output}");
+            assert_eq!(request["kind"], "pm_message_send");
+            assert_eq!(request["window_id"], "tab-pm::agent-1");
+            assert_eq!(request["text"], "please report status");
+            assert!(
+                uuid::Uuid::parse_str(request["operation_id"].as_str().expect("operation id"))
+                    .is_ok()
+            );
+            assert_eq!(
+                request.as_object().expect("PM message object").len(),
+                4,
+                "the payload must not carry a PM Session or project principal"
+            );
+            assert!(request.get("pm_session_id").is_none());
+            assert!(request.get("project").is_none());
+        });
     }
 
     #[test]

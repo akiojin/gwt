@@ -3087,6 +3087,8 @@ fn sample_runtime_with_events(
         pending_pm_launches: HashMap::new(),
         pm_sessions: HashMap::new(),
         pm_wake_seen: HashMap::new(),
+        pm_wake_reservations: HashMap::new(),
+        pending_pm_deliveries: HashMap::new(),
         pending_startup_pm_tabs: Vec::new(),
         pending_launch_feedback_contexts: HashMap::new(),
         issue_monitor_launch_deliveries: HashMap::new(),
@@ -43278,8 +43280,9 @@ fn pm_wake_fixture(temp: &tempfile::TempDir) -> (PathBuf, AppRuntime, String) {
     (repo, runtime, pm_window_id)
 }
 
-/// T-093 (FR-012): a parked PM is woken by a NeedsHuman transition, the wake
-/// targets exactly the registered PM's pane, and the loop budget is re-armed.
+/// T-093 / FR-108c: a parked PM wake targets exactly the registered pane, but
+/// choosing the wake is only a reservation. Durable dedupe and the loop clock
+/// may advance only after submit/turn-start verification succeeds.
 #[test]
 fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
     let _env_lock = env_test_lock()
@@ -43329,14 +43332,18 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
         decision.prompt
     );
     assert!(
-        decision.prompt.ends_with('\r'),
-        "the prompt must submit itself"
+        !decision.prompt.ends_with('\r'),
+        "runtime-specific submit must be a distinct PTY input"
     );
 
-    let rearmed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("loop state");
+    let still_parked = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("loop state");
     assert_eq!(
-        rearmed.consecutive_continuations, 0,
-        "a wake re-arms the parked loop budget"
+        still_parked.consecutive_continuations, 12,
+        "a decision alone must not claim that the wake was delivered"
+    );
+    assert!(
+        still_parked.last_wake_at.is_none(),
+        "the wake clock is committed only after verified submit"
     );
 
     // The same snapshot again is consumed: no second wake for old news.
@@ -43346,6 +43353,604 @@ fn pm_wake_targets_only_the_registered_pm_pane_on_new_needs_human() {
             .is_none(),
         "an already-woken signal set must not wake twice"
     );
+}
+
+/// SPEC-3431 FR-108c / T-218: a PTY failure must release the in-flight
+/// reservation without consuming the signal fingerprint or wake clock. The
+/// exact same Monitor snapshot is therefore eligible on the next tick.
+#[test]
+fn failed_signal_wake_delivery_remains_retryable_on_the_next_tick() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
+    let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
+    gwt::pm_registry::save_pm_loop_state(
+        &loop_path,
+        &gwt::pm_registry::PmLoopState {
+            consecutive_continuations: 12,
+            last_continued_at: Some("2026-08-11T00:00:00Z".to_string()),
+            ..gwt::pm_registry::PmLoopState::default()
+        },
+    )
+    .expect("seed parked loop");
+
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &[], "2026-08-11T01:00:00Z")
+        .is_none());
+    let escalated = [pm_wake_inbox_item(218, gwt::MonitorInboxState::NeedsHuman)];
+
+    // The fixture intentionally has no PTY runtime, so delivery fails after
+    // the eligibility decision.
+    assert!(runtime.pm_wake_events(&repo, &escalated).is_empty());
+
+    let state = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("loop state");
+    assert_eq!(state.consecutive_continuations, 12);
+    assert!(state.last_wake_at.is_none());
+    assert!(
+        runtime
+            .pm_wake_decision_at(&repo, &escalated, "2026-08-11T01:01:00Z")
+            .is_some(),
+        "failed delivery must leave the same signal eligible for retry"
+    );
+}
+
+/// SPEC-3431 FR-111 / FR-108c: Codex must receive the text and submit key in
+/// distinct PTY writes. A write-level ACK is insufficient; the state machine
+/// completes only after the exact turn-start observation and composer probe.
+#[test]
+fn pm_submit_driver_codex_separates_text_from_cr_and_requires_turn_start() {
+    use super::pm::{
+        drive_pm_submit, PmSubmitObservation, PmSubmitRuntime, PM_SUBMIT_MAX_ATTEMPTS,
+    };
+
+    let actions = std::cell::RefCell::new(Vec::<String>::new());
+    let submit_writes = std::cell::Cell::new(0_u8);
+    let outcome = drive_pm_submit(
+        PmSubmitRuntime::Codex,
+        "delivery marker 206",
+        |bytes| {
+            actions
+                .borrow_mut()
+                .push(String::from_utf8_lossy(bytes).into_owned());
+            if bytes == b"\r" {
+                submit_writes.set(submit_writes.get().saturating_add(1));
+            }
+            Ok(())
+        },
+        || PmSubmitObservation {
+            exact_turn_started: submit_writes.get() >= 1,
+            marker_in_composer: false,
+        },
+        |_| {},
+    );
+
+    assert!(outcome.verified);
+    assert_eq!(outcome.submit_attempts, 1);
+    assert_eq!(PM_SUBMIT_MAX_ATTEMPTS, 2);
+    assert_eq!(
+        actions.into_inner(),
+        vec!["delivery marker 206".to_string(), "\r".to_string()],
+        "text and CR must be separate transport writes"
+    );
+}
+
+/// Claude Code needs a render gap before the first submit, then a CR-only
+/// retry when the marker remains in the composer. The prompt body is written
+/// exactly once across both submit attempts.
+#[test]
+fn pm_submit_driver_claude_waits_then_retries_only_cr() {
+    use super::pm::{drive_pm_submit, PmSubmitObservation, PmSubmitRuntime};
+
+    let actions = std::cell::RefCell::new(Vec::<String>::new());
+    let submit_writes = std::cell::Cell::new(0_u8);
+    let outcome = drive_pm_submit(
+        PmSubmitRuntime::Claude,
+        "delivery marker 218",
+        |bytes| {
+            actions
+                .borrow_mut()
+                .push(String::from_utf8_lossy(bytes).into_owned());
+            if bytes == b"\r" {
+                submit_writes.set(submit_writes.get().saturating_add(1));
+            }
+            Ok(())
+        },
+        || PmSubmitObservation {
+            exact_turn_started: submit_writes.get() >= 2,
+            marker_in_composer: submit_writes.get() < 2,
+        },
+        |delay| {
+            actions
+                .borrow_mut()
+                .push(format!("wait:{}", delay.as_millis()))
+        },
+    );
+
+    assert!(outcome.verified);
+    assert_eq!(outcome.submit_attempts, 2);
+    let actions = actions.into_inner();
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|action| action.as_str() == "delivery marker 218")
+            .count(),
+        1,
+        "a submit retry must never duplicate the prompt text"
+    );
+    let text = actions
+        .iter()
+        .position(|action| action == "delivery marker 218")
+        .expect("text write");
+    let first_cr = actions
+        .iter()
+        .position(|action| action == "\r")
+        .expect("first CR");
+    assert!(
+        actions[text + 1..first_cr]
+            .iter()
+            .any(|action| action.starts_with("wait:")),
+        "Claude requires a render interval before its first CR"
+    );
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|action| action.as_str() == "\r")
+            .count(),
+        2,
+        "one bounded CR-only retry is required"
+    );
+}
+
+/// PTY writes without an exact UserPromptSubmit + composer-clear observation
+/// remain retryable failure, even when every write itself returned Ok.
+#[test]
+fn pm_submit_driver_never_promotes_write_ack_to_delivery_receipt() {
+    use super::pm::{drive_pm_submit, PmSubmitObservation, PmSubmitRuntime};
+
+    let outcome = drive_pm_submit(
+        PmSubmitRuntime::Claude,
+        "unconfirmed delivery",
+        |_| Ok(()),
+        || PmSubmitObservation {
+            exact_turn_started: false,
+            marker_in_composer: true,
+        },
+        |_| {},
+    );
+
+    assert!(!outcome.verified);
+    assert!(outcome.retryable);
+    assert_eq!(outcome.submit_attempts, 2);
+}
+
+fn pm_message_delivery_fixture(
+    temp: &tempfile::TempDir,
+) -> (
+    PathBuf,
+    AppRuntime,
+    crate::embedded_server::AgentCapabilityIssuer,
+    crate::embedded_server::AgentCapabilityGrant,
+    String,
+) {
+    let (repo, mut runtime, pm_window_id) = pm_wake_fixture(temp);
+    let target_window_id = "tab-1::other-window".to_string();
+    let tab = runtime
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.id == "tab-1")
+        .expect("PM project tab");
+    assert!(tab
+        .workspace
+        .set_session_id("pm-window", Some("pm-session-live".to_string())));
+    assert!(tab
+        .workspace
+        .set_session_id("other-window", Some("other-session".to_string())));
+    insert_test_pane_runtime(&mut runtime, &pm_window_id);
+    insert_test_pane_runtime(&mut runtime, &target_window_id);
+
+    let mut target_session =
+        gwt_agent::Session::new(&repo, "work/target", gwt_agent::AgentId::Codex);
+    target_session.id = "other-session".to_string();
+    target_session
+        .save(&runtime.sessions_dir)
+        .expect("persist target Session");
+    let mut pm_session = gwt_agent::Session::new(&repo, "pm", gwt_agent::AgentId::Codex);
+    pm_session.id = "pm-session-live".to_string();
+    pm_session
+        .save(&runtime.sessions_dir)
+        .expect("persist PM Session");
+
+    let issuer = crate::embedded_server::AgentCapabilityIssuer::for_test(
+        "http://127.0.0.1:43123/internal/hook-live",
+        "ws://127.0.0.1:43124/ws",
+        "ws://127.0.0.1:43123/internal/pane-ws",
+    );
+    let capability = issuer
+        .issue(&repo, "pm-session-live")
+        .expect("issue registered PM capability");
+    let grant = issuer
+        .grant_for_test(&capability.token)
+        .expect("authenticated PM grant");
+    runtime.agent_capability_issuer = Some(issuer.clone());
+    (repo, runtime, issuer, grant, target_window_id)
+}
+
+/// SPEC-3431 FR-111 / T-206: only the capability-authenticated registered PM
+/// can begin a delivery, and the first dispatch writes text only then leaves a
+/// correlated state machine for a later submit event.
+#[test]
+fn registered_pm_starts_exact_target_delivery_without_relaxing_pane_send() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("isolated HOME");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (_repo, mut runtime, _issuer, grant, target_window_id) = pm_message_delivery_fixture(&temp);
+    let operation_id = "8c251a4c-0057-4054-b0dc-43bd38481fb6".to_string();
+
+    let outcome = runtime.handle_agent_frontend_event_if_current(
+        "pm-client".to_string(),
+        grant,
+        AgentFrontendRequest::PmMessageSend {
+            operation_id: operation_id.clone(),
+            window_id: target_window_id.clone(),
+            text: "please report status".to_string(),
+        },
+    );
+
+    assert!(matches!(
+        outcome,
+        super::AgentFrontendDispatchOutcome::Dispatched(ref events) if events.is_empty()
+    ));
+    let pending = runtime
+        .pending_pm_deliveries
+        .get(&operation_id)
+        .expect("correlated PM delivery");
+    assert_eq!(pending.window_id, target_window_id);
+    assert_eq!(pending.target_session_id, "other-session");
+    assert_eq!(pending.submit_attempts, 0, "Enter is a later event");
+    assert!(pending.text.ends_with(&pending.marker));
+    let receipts = gwt::pm_registry::load_pm_delivery_receipts(
+        &gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(pending.project_root.as_path()),
+    )
+    .expect("Prepared receipt");
+    assert!(matches!(
+        receipts.as_slice(),
+        [gwt::pm_registry::PmDeliveryReceipt {
+            state: gwt::pm_registry::PmDeliveryReceiptState::Prepared,
+            ..
+        }]
+    ));
+    let raw_receipts = fs::read_to_string(
+        gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&pending.project_root),
+    )
+    .expect("receipt bytes");
+    assert!(!raw_receipts.contains("please report status"));
+}
+
+/// A write ACK and even a CR are not completion. The correlated reply becomes
+/// successful only after the exact target Session records UserPromptSubmit
+/// after delivery start and the marker is absent from the current composer.
+#[test]
+fn pm_message_completes_only_after_exact_turn_start_receipt() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("isolated HOME");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, _issuer, grant, target_window_id) = pm_message_delivery_fixture(&temp);
+    let operation_id = "a9bac2ee-df47-448a-a1f8-efed37660f80".to_string();
+
+    let started = runtime.handle_agent_frontend_event_if_current(
+        "pm-client".to_string(),
+        grant,
+        AgentFrontendRequest::PmMessageSend {
+            operation_id: operation_id.clone(),
+            window_id: target_window_id,
+            text: "report the current milestone".to_string(),
+        },
+    );
+    assert!(matches!(
+        started,
+        super::AgentFrontendDispatchOutcome::Dispatched(ref events) if events.is_empty()
+    ));
+    assert!(runtime
+        .handle_pm_delivery_advance(operation_id.clone())
+        .is_empty());
+    let started_at = runtime.pending_pm_deliveries[&operation_id].started_at;
+    let session_path = runtime.sessions_dir.join("other-session.toml");
+    let mut session = gwt_agent::Session::load(&session_path).expect("target Session");
+    session.last_hook_event = Some("UserPromptSubmit".to_string());
+    session.last_hook_event_at = Some(started_at + chrono::Duration::milliseconds(1));
+    session
+        .save(&runtime.sessions_dir)
+        .expect("persist hook receipt");
+
+    let events = runtime.handle_pm_delivery_advance(operation_id.clone());
+
+    assert!(matches!(events.as_slice(), [OutboundEvent {
+        event: BackendEvent::PmMessageSendResult {
+            operation_id: result_id,
+            ok: true,
+            verified: true,
+            submit_attempts: 1,
+            ..
+        },
+        ..
+    }] if result_id == &operation_id));
+    assert!(!runtime.pending_pm_deliveries.contains_key(&operation_id));
+    let receipts = gwt::pm_registry::load_pm_delivery_receipts(
+        &gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&repo),
+    )
+    .expect("delivery receipts");
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(
+        receipts[0].state,
+        gwt::pm_registry::PmDeliveryReceiptState::Prepared
+    );
+    assert_eq!(
+        receipts[1].state,
+        gwt::pm_registry::PmDeliveryReceiptState::Verified
+    );
+}
+
+/// FR-108c: the wake fingerprint and loop budget remain parked through text
+/// and CR writes. Only the exact PM Session hook receipt commits both.
+#[test]
+fn pm_wake_commits_dedupe_and_loop_clock_only_after_exact_turn_start() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("isolated HOME");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, _issuer, _grant, _target_window_id) =
+        pm_message_delivery_fixture(&temp);
+    let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
+    gwt::pm_registry::save_pm_loop_state(
+        &loop_path,
+        &gwt::pm_registry::PmLoopState {
+            consecutive_continuations: 12,
+            last_continued_at: Some("2026-08-11T00:00:00Z".to_string()),
+            ..gwt::pm_registry::PmLoopState::default()
+        },
+    )
+    .expect("park PM loop");
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &[], "2026-08-11T01:00:00Z")
+        .is_none());
+    let escalated = [pm_wake_inbox_item(218, gwt::MonitorInboxState::NeedsHuman)];
+    let decision = runtime
+        .pm_wake_decision_at(&repo, &escalated, "2026-08-11T01:01:00Z")
+        .expect("eligible wake decision");
+    runtime.begin_pm_wake_delivery(decision);
+    let operation_id = runtime
+        .pending_pm_deliveries
+        .iter()
+        .find_map(|(operation_id, pending)| pending.source.is_wake().then(|| operation_id.clone()))
+        .expect("pending wake delivery");
+
+    let before = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("parked state");
+    assert_eq!(before.consecutive_continuations, 12);
+    assert!(before.last_wake_at.is_none());
+    assert!(runtime
+        .handle_pm_delivery_advance(operation_id.clone())
+        .is_empty());
+    let started_at = runtime.pending_pm_deliveries[&operation_id]
+        .started_at
+        .clone();
+    let session_path = runtime.sessions_dir.join("pm-session-live.toml");
+    let mut session = gwt_agent::Session::load(&session_path).expect("PM Session");
+    session.last_hook_event = Some("UserPromptSubmit".to_string());
+    session.last_hook_event_at = Some(started_at + chrono::Duration::milliseconds(1));
+    session
+        .save(&runtime.sessions_dir)
+        .expect("persist PM hook");
+
+    assert!(runtime.handle_pm_delivery_advance(operation_id).is_empty());
+    let committed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("committed wake");
+    assert_eq!(committed.consecutive_continuations, 0);
+    assert!(committed.last_wake_at.is_some());
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &escalated, "2026-08-11T02:00:00Z")
+        .is_none());
+}
+
+/// FR-111 authority is the server-side capability principal plus the exact
+/// durable PM registration. A different live session cannot forge that role.
+#[test]
+fn non_registered_agent_cannot_forge_pm_message_authority() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("isolated HOME");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, issuer, _grant, target_window_id) = pm_message_delivery_fixture(&temp);
+    let foreign = issuer
+        .issue(&repo, "other-session")
+        .expect("issue ordinary agent capability");
+    let foreign_grant = issuer
+        .grant_for_test(&foreign.token)
+        .expect("ordinary agent grant");
+
+    let outcome = runtime.handle_agent_frontend_event_if_current(
+        "foreign-client".to_string(),
+        foreign_grant,
+        AgentFrontendRequest::PmMessageSend {
+            operation_id: "25d21cb5-3901-4287-b84e-fd71bb19834a".to_string(),
+            window_id: target_window_id,
+            text: "forged request".to_string(),
+        },
+    );
+
+    assert!(matches!(
+        outcome,
+        super::AgentFrontendDispatchOutcome::Dispatched(ref events)
+            if matches!(events.as_slice(), [OutboundEvent {
+                event: BackendEvent::PmMessageSendResult { ok: false, verified: false, .. },
+                ..
+            }])
+    ));
+    assert!(runtime.pending_pm_deliveries.is_empty());
+    let receipts = gwt::pm_registry::load_pm_delivery_receipts(
+        &gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&repo),
+    )
+    .expect("refusal receipt");
+    assert!(matches!(
+        receipts.as_slice(),
+        [gwt::pm_registry::PmDeliveryReceipt {
+            state: gwt::pm_registry::PmDeliveryReceiptState::Refused,
+            ..
+        }]
+    ));
+    assert_eq!(receipts[0].context.principal_session_id, "other-session");
+}
+
+/// The capability epoch is checked again at the delayed submit mutation, not
+/// only when text was accepted. Rotation therefore converts the operation to
+/// a zero-CR terminal failure.
+#[test]
+fn pm_message_submit_rejects_capability_rotation_after_text_write() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("isolated HOME");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, issuer, grant, target_window_id) = pm_message_delivery_fixture(&temp);
+    let operation_id = "14a8c691-1477-4f4c-b166-f93e72bb95d9".to_string();
+    let started = runtime.handle_agent_frontend_event_if_current(
+        "pm-client".to_string(),
+        grant,
+        AgentFrontendRequest::PmMessageSend {
+            operation_id: operation_id.clone(),
+            window_id: target_window_id,
+            text: "check the queue".to_string(),
+        },
+    );
+    assert!(matches!(
+        started,
+        super::AgentFrontendDispatchOutcome::Dispatched(ref events) if events.is_empty()
+    ));
+
+    issuer
+        .issue(&repo, "pm-session-live")
+        .expect("rotate PM capability");
+    let events = runtime.handle_pm_delivery_advance(operation_id.clone());
+
+    assert!(matches!(events.as_slice(), [OutboundEvent {
+        event: BackendEvent::PmMessageSendResult {
+            operation_id: result_id,
+            ok: false,
+            verified: false,
+            submit_attempts: 0,
+            ..
+        },
+        ..
+    }] if result_id == &operation_id));
+    assert!(!runtime.pending_pm_deliveries.contains_key(&operation_id));
+}
+
+#[test]
+fn pm_message_submit_rejects_registration_rotation_after_text_write() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("isolated HOME");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (repo, mut runtime, _issuer, grant, target_window_id) = pm_message_delivery_fixture(&temp);
+    let operation_id = "b21c3b0b-31b9-4455-a851-cc54f37ae5b7".to_string();
+    let started = runtime.handle_agent_frontend_event_if_current(
+        "pm-client".to_string(),
+        grant,
+        AgentFrontendRequest::PmMessageSend {
+            operation_id: operation_id.clone(),
+            window_id: target_window_id,
+            text: "check registration fencing".to_string(),
+        },
+    );
+    assert!(matches!(
+        started,
+        super::AgentFrontendDispatchOutcome::Dispatched(ref events) if events.is_empty()
+    ));
+
+    let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let predecessor = gwt::pm_registry::load_pm_prefs(&prefs_path)
+        .expect("PM prefs")
+        .registration
+        .expect("PM registration");
+    let mut successor = predecessor.clone();
+    successor.session_id = "rotated-pm-session".to_string();
+    assert!(
+        gwt::pm_registry::compare_and_swap_pm_registration(&prefs_path, &predecessor, successor,)
+            .expect("rotate PM registration")
+            .1
+    );
+
+    let events = runtime.handle_pm_delivery_advance(operation_id.clone());
+
+    assert!(matches!(
+        events.as_slice(),
+        [OutboundEvent {
+            event: BackendEvent::PmMessageSendResult {
+                ok: false,
+                verified: false,
+                submit_attempts: 0,
+                ..
+            },
+            ..
+        }]
+    ));
+    let receipts = gwt::pm_registry::load_pm_delivery_receipts(
+        &gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&repo),
+    )
+    .expect("receipts");
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(
+        receipts[0].state,
+        gwt::pm_registry::PmDeliveryReceiptState::Prepared
+    );
+    assert_eq!(
+        receipts[1].state,
+        gwt::pm_registry::PmDeliveryReceiptState::Refused
+    );
+}
+
+#[test]
+fn pm_message_rejects_multiline_payload_before_delivery_state() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("isolated HOME");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let (_repo, mut runtime, _issuer, grant, target_window_id) = pm_message_delivery_fixture(&temp);
+    let outcome = runtime.handle_agent_frontend_event_if_current(
+        "pm-client".to_string(),
+        grant,
+        AgentFrontendRequest::PmMessageSend {
+            operation_id: "45c7133d-44a9-4e87-b7da-48f924f2ebf0".to_string(),
+            window_id: target_window_id,
+            text: "first\nsecond".to_string(),
+        },
+    );
+    assert!(matches!(
+        outcome,
+        super::AgentFrontendDispatchOutcome::Dispatched(ref events)
+            if matches!(events.as_slice(), [OutboundEvent {
+                event: BackendEvent::PmMessageSendResult { ok: false, .. },
+                ..
+            }])
+    ));
+    assert!(runtime.pending_pm_deliveries.is_empty());
 }
 
 /// T-093: while the loop is (recently) active the wake is suppressed but the
@@ -43639,11 +44244,20 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
         .expect("standing work must periodically wake a quiet PM");
     assert_eq!(decision.window_id, pm_window_id);
     assert!(decision.prompt.contains("issue.monitor.status"));
-    assert!(decision.prompt.ends_with('\r'));
+    assert!(
+        !decision.prompt.ends_with('\r'),
+        "Codex and Claude submit are separate runtime-specific inputs"
+    );
 
-    let rearmed = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("state");
-    assert_eq!(rearmed.consecutive_continuations, 0, "budget re-armed");
-    assert!(rearmed.last_wake_at.is_some(), "wake clock stamped");
+    let still_parked = gwt::pm_registry::load_pm_loop_state(&loop_path).expect("state");
+    assert_eq!(
+        still_parked.consecutive_continuations, 12,
+        "eligibility alone cannot re-arm the loop"
+    );
+    assert!(
+        still_parked.last_wake_at.is_none(),
+        "wake clock waits for verified delivery"
+    );
 
     // The wake clock suppresses an immediate repeat.
     assert!(

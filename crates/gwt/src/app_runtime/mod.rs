@@ -729,6 +729,14 @@ pub struct AppRuntime {
     /// path has already seen. The first snapshot is a baseline; only signals
     /// beyond it can wake a quiet PM, so one event wakes at most once.
     pub(crate) pm_wake_seen: HashMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// A wake decision reserves its project before any PTY mutation. The
+    /// reservation suppresses delta/periodic double fire until verified
+    /// delivery commits the durable loop clock or the bounded reservation
+    /// expires.
+    pub(crate) pm_wake_reservations: HashMap<PathBuf, std::time::Instant>,
+    /// Correlated PM deliveries awaiting a separated submit event and exact
+    /// UserPromptSubmit + composer-clear observation.
+    pub(crate) pending_pm_deliveries: HashMap<String, pm::PendingPmDelivery>,
     /// SPEC-3431 FR-002: tabs whose PM ensure was queued at bootstrap and
     /// runs once the frontend reports canvas bounds (same deferral rule as
     /// startup auto-resume — agent panes never spawn before the canvas is
@@ -1360,6 +1368,8 @@ impl AppRuntime {
             pending_pm_launches: HashMap::new(),
             pm_sessions: HashMap::new(),
             pm_wake_seen: HashMap::new(),
+            pm_wake_reservations: HashMap::new(),
+            pending_pm_deliveries: HashMap::new(),
             pending_startup_pm_tabs: Vec::new(),
             pending_launch_feedback_contexts: HashMap::new(),
             issue_monitor_launch_deliveries: HashMap::new(),
@@ -3876,6 +3886,13 @@ impl AppRuntime {
             FrontendEvent::PaneSendInput { session_id, text } => {
                 self.pane_send_input_events(client_id, &session_id, &text)
             }
+            FrontendEvent::PmMessageSend { .. } => {
+                tracing::warn!(
+                    target: "gwt_security",
+                    "browser-scope PM message request rejected"
+                );
+                Vec::new()
+            }
             FrontendEvent::PasteImage {
                 id,
                 data_base64,
@@ -4625,6 +4642,17 @@ impl AppRuntime {
             } => AgentFrontendDispatchOutcome::Dispatched(
                 self.accept_agent_self_close(grant, id, request_id, responder),
             ),
+            AgentFrontendRequest::PmMessageSend {
+                operation_id,
+                window_id,
+                text,
+            } => AgentFrontendDispatchOutcome::Dispatched(self.accept_pm_message_send(
+                grant,
+                client_id,
+                operation_id,
+                window_id,
+                text,
+            )),
             AgentFrontendRequest::CloseWindow {
                 request_id: Some(_),
                 ..
@@ -4709,6 +4737,13 @@ impl AppRuntime {
                     }
                 };
                 self.pane_send_input_to_window_events(client_id, &window_id, &text)
+            }
+            AgentFrontendRequest::PmMessageSend { .. } => {
+                tracing::warn!(
+                    target: "gwt_security",
+                    "PM message bypassed generation-aware dispatch"
+                );
+                Vec::new()
             }
         }
     }

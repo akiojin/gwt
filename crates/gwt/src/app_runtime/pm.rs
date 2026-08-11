@@ -19,14 +19,17 @@
 //! exist at all on a fresh project (the Issue Monitor bootstrap trap), and the
 //! PM must come up regardless.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gwt::persistence::{WindowGeometry, WindowProcessStatus};
 use gwt::pm_registry::{self, PmLaunchProfile, PmRegistration};
 use gwt::PmAgentOption;
 
-use super::{AppRuntime, BackendEvent, OutboundEvent};
+use crate::{same_worktree_path, AgentCapabilityGrant, AgentSessionPrincipal};
+
+use super::{AppRuntime, BackendEvent, OutboundEvent, UserEvent};
 
 /// Fixed geometry for a freshly spawned PM pane.
 const PM_WINDOW_GEOMETRY: WindowGeometry = WindowGeometry {
@@ -39,6 +42,226 @@ const PM_WINDOW_GEOMETRY: WindowGeometry = WindowGeometry {
 /// Bootstrap prompt: invokes the materialized gwt-pm guidance skill.
 const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
 
+/// A wake gets one initial submit plus one CR-only retry. The prompt body is
+/// never written again: duplicating it is the failure mode FR-108c corrects.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const PM_SUBMIT_MAX_ATTEMPTS: u8 = 2;
+
+/// Claude Code needs a render gap between inserting text and submitting it.
+/// The driver receives `wait` as a dependency so this policy stays free of
+/// sleeps and can later be wired to the GUI event loop without blocking it.
+#[cfg_attr(not(test), allow(dead_code))]
+const PM_CLAUDE_SUBMIT_RENDER_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Codex also drops an Enter that arrives in the same PTY burst as the text.
+/// It needs a smaller, but still positive, event boundary.
+const PM_CODEX_SUBMIT_RENDER_DELAY: Duration = Duration::from_millis(50);
+
+/// The hook + screen projection arrives asynchronously after Enter. Poll for
+/// at most 1.5s before deciding whether a CR-only retry is warranted.
+const PM_SUBMIT_OBSERVATION_DELAY: Duration = Duration::from_millis(100);
+const PM_SUBMIT_OBSERVATION_POLLS: u8 = 15;
+const PM_MESSAGE_MAX_BYTES: usize = 8 * 1024;
+const PM_WAKE_RESERVATION_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Runtime-specific composer semantics used by the shared PM submit driver.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PmSubmitRuntime {
+    Claude,
+    Codex,
+    Generic,
+}
+
+impl PmSubmitRuntime {
+    fn from_agent_id(agent_id: &str) -> Self {
+        let agent_id = agent_id.to_ascii_lowercase();
+        if agent_id.contains("claude") {
+            Self::Claude
+        } else if agent_id.contains("codex") {
+            Self::Codex
+        } else {
+            Self::Generic
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Generic => "generic",
+        }
+    }
+
+    fn render_delay(self) -> Duration {
+        match self {
+            Self::Claude => PM_CLAUDE_SUBMIT_RENDER_DELAY,
+            Self::Codex | Self::Generic => PM_CODEX_SUBMIT_RENDER_DELAY,
+        }
+    }
+}
+
+/// Evidence sampled after one CR write.
+///
+/// A PTY write acknowledgement is deliberately absent: delivery is verified
+/// only when the exact runtime turn started and the marker left the composer.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PmSubmitObservation {
+    pub(crate) exact_turn_started: bool,
+    pub(crate) marker_in_composer: bool,
+}
+
+/// Bounded result returned to the future production wake wiring.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PmSubmitOutcome {
+    pub(crate) verified: bool,
+    pub(crate) retryable: bool,
+    pub(crate) submit_attempts: u8,
+    pub(crate) error: Option<String>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl PmSubmitOutcome {
+    fn verified(submit_attempts: u8) -> Self {
+        Self {
+            verified: true,
+            retryable: false,
+            submit_attempts,
+            error: None,
+        }
+    }
+
+    fn retryable(submit_attempts: u8, error: impl Into<String>) -> Self {
+        Self {
+            verified: false,
+            retryable: true,
+            submit_attempts,
+            error: Some(error.into()),
+        }
+    }
+}
+
+/// Write a PM message once, then drive runtime-specific submit verification.
+///
+/// Text and CR are always separate transport writes. Claude additionally gets
+/// a positive render delay before its first CR. Each successful CR is followed
+/// by a fresh observation; an unverified delivery receives at most one CR-only
+/// retry and remains retryable for the caller's next tick.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn drive_pm_submit<Write, Observe, Wait>(
+    runtime: PmSubmitRuntime,
+    text: &str,
+    mut write: Write,
+    mut observe: Observe,
+    mut wait: Wait,
+) -> PmSubmitOutcome
+where
+    Write: FnMut(&[u8]) -> Result<(), String>,
+    Observe: FnMut() -> PmSubmitObservation,
+    Wait: FnMut(std::time::Duration),
+{
+    if let Err(error) = write(text.as_bytes()) {
+        return PmSubmitOutcome::retryable(0, format!("PM prompt write failed: {error}"));
+    }
+
+    if runtime == PmSubmitRuntime::Claude {
+        wait(PM_CLAUDE_SUBMIT_RENDER_DELAY);
+    }
+
+    for submit_attempt in 1..=PM_SUBMIT_MAX_ATTEMPTS {
+        if let Err(error) = write(b"\r") {
+            return PmSubmitOutcome::retryable(
+                submit_attempt,
+                format!("PM submit write failed on attempt {submit_attempt}: {error}"),
+            );
+        }
+
+        let observation = observe();
+        if observation.exact_turn_started && !observation.marker_in_composer {
+            return PmSubmitOutcome::verified(submit_attempt);
+        }
+    }
+
+    PmSubmitOutcome::retryable(
+        PM_SUBMIT_MAX_ATTEMPTS,
+        format!("PM submit was not verified after {PM_SUBMIT_MAX_ATTEMPTS} attempts"),
+    )
+}
+
+#[derive(Clone)]
+pub(crate) enum PmDeliverySource {
+    Message {
+        client_id: String,
+        grant: AgentCapabilityGrant,
+    },
+    SignalWake {
+        signals: BTreeSet<String>,
+        now: String,
+    },
+    PeriodicWake {
+        now: String,
+    },
+}
+
+impl PmDeliverySource {
+    pub(crate) fn is_wake(&self) -> bool {
+        matches!(self, Self::SignalWake { .. } | Self::PeriodicWake { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PmDeliveryPhase {
+    AwaitingSubmit,
+    AwaitingObservation,
+    RetryWaiting,
+}
+
+#[derive(Clone)]
+pub(crate) struct PendingPmDelivery {
+    pub(crate) operation_id: String,
+    pub(crate) source: PmDeliverySource,
+    pub(crate) project_root: PathBuf,
+    pub(crate) registration: PmRegistration,
+    pub(crate) window_id: String,
+    pub(crate) target_session_id: String,
+    pub(crate) runtime: PmSubmitRuntime,
+    pub(crate) audit_context: pm_registry::PmDeliveryAuditContext,
+    pub(crate) marker: String,
+    pub(crate) text: String,
+    pub(crate) started_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) phase: PmDeliveryPhase,
+    pub(crate) submit_attempts: u8,
+    pub(crate) observation_polls: u8,
+    pub(crate) exact_turn_started: bool,
+}
+
+impl PendingPmDelivery {
+    fn result_event(
+        &self,
+        ok: bool,
+        verified: bool,
+        error: Option<String>,
+    ) -> Option<OutboundEvent> {
+        let PmDeliverySource::Message { client_id, .. } = &self.source else {
+            return None;
+        };
+        Some(OutboundEvent::reply(
+            client_id.clone(),
+            BackendEvent::PmMessageSendResult {
+                operation_id: self.operation_id.clone(),
+                ok,
+                window_id: Some(self.window_id.clone()),
+                runtime: Some(self.runtime.as_str().to_string()),
+                submit_attempts: self.submit_attempts,
+                verified,
+                error,
+            },
+        ))
+    }
+}
+
 /// SPEC-3431 T-093 (FR-012): a wake the monitor-event path decided on — which
 /// pane receives the prompt and what it says. The window id is only ever the
 /// registered PM session's live pane, resolved inside the decision; no caller
@@ -47,6 +270,20 @@ const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
 pub(crate) struct PmWakeDecision {
     pub(crate) window_id: String,
     pub(crate) prompt: String,
+    project_root: PathBuf,
+    registration: PmRegistration,
+    source: PmWakeSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PmWakeSource {
+    Signal {
+        signals: BTreeSet<String>,
+        now: String,
+    },
+    Periodic {
+        now: String,
+    },
 }
 
 /// What one monitor inbox snapshot contributes to the wake decision: every
@@ -464,6 +701,9 @@ impl AppRuntime {
                 .insert(project_root.to_path_buf(), signals);
             return None;
         }
+        if self.pm_wake_has_reservation(project_root) {
+            return None;
+        }
         // Monitor off = the user parked the project (the Stop-gate driver's
         // rule). Consume the delta: re-enabling is a GUI action with a human
         // present, not a moment to replay stale news.
@@ -504,20 +744,10 @@ impl AppRuntime {
             // delta so a floor-stopped loop is revived by the next snapshot.
             return None;
         }
-        self.pm_wake_seen
-            .insert(project_root.to_path_buf(), signals);
-        // Re-arm the budget and stamp the wake clock: new actionable work is
-        // exactly what the park was waiting for, and the stamp keeps the
-        // periodic wake from stacking a second prompt in the same window.
-        if let Err(error) = pm_registry::save_pm_loop_state(
-            &loop_path,
-            &pm_registry::PmLoopState {
-                last_wake_at: Some(now.to_string()),
-                ..pm_registry::PmLoopState::default()
-            },
-        ) {
-            tracing::warn!(%error, "PM wake could not re-arm the loop budget");
-        }
+        // Eligibility is only a process-local reservation. Durable dedupe and
+        // the loop wake clock advance after an exact turn-start receipt.
+        self.pm_wake_reservations
+            .insert(project_root.to_path_buf(), Instant::now());
         let mut reasons = fresh;
         reasons.truncate(5);
         Some(PmWakeDecision {
@@ -525,9 +755,15 @@ impl AppRuntime {
             prompt: format!(
                 "[gwt] Issue Monitor activity while the resident PM loop was idle ({}). \
                  Run one reconcile cycle now: read a fresh `issue.monitor.status` snapshot, \
-                 triage the new items, and report the milestone digest.\r",
+                 triage the new items, and report the milestone digest.",
                 reasons.join(", ")
             ),
+            project_root: project_root.to_path_buf(),
+            registration,
+            source: PmWakeSource::Signal {
+                signals,
+                now: now.to_string(),
+            },
         })
     }
 
@@ -546,6 +782,9 @@ impl AppRuntime {
         project_root: &Path,
         now: &str,
     ) -> Option<PmWakeDecision> {
+        if self.pm_wake_has_reservation(project_root) {
+            return None;
+        }
         let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
         let monitor_prefs = gwt::load_issue_monitor_prefs(&monitor_prefs_path).ok()?;
         if !monitor_prefs.enabled {
@@ -570,22 +809,20 @@ impl AppRuntime {
         if !pm_wake_loop_is_quiet(&loop_state, interval_secs, now) {
             return None;
         }
-        if let Err(error) = pm_registry::save_pm_loop_state(
-            &loop_path,
-            &pm_registry::PmLoopState {
-                last_wake_at: Some(now.to_string()),
-                ..pm_registry::PmLoopState::default()
-            },
-        ) {
-            tracing::warn!(%error, "PM periodic wake could not re-arm the loop budget");
-        }
+        self.pm_wake_reservations
+            .insert(project_root.to_path_buf(), Instant::now());
         Some(PmWakeDecision {
             window_id,
             prompt: "[gwt] Scheduled supervision tick: run one PM reconcile cycle now — read a \
                      fresh `issue.monitor.status` snapshot, check the running agents' \
                      `last_activity_at` and any NeedsHuman rows, and report the milestone \
-                     digest.\r"
+                     digest."
                 .to_string(),
+            project_root: project_root.to_path_buf(),
+            registration,
+            source: PmWakeSource::Periodic {
+                now: now.to_string(),
+            },
         })
     }
 
@@ -595,25 +832,719 @@ impl AppRuntime {
         project_root: &Path,
         now: &str,
     ) -> Vec<OutboundEvent> {
+        if self.resume_pending_pm_wake(project_root) {
+            return Vec::new();
+        }
         let Some(decision) = self.pm_periodic_wake_decision_at(project_root, now) else {
             return Vec::new();
         };
-        match self.write_pm_wake_prompt(&decision) {
-            Ok(()) => {
-                tracing::info!(
-                    window_id = %decision.window_id,
-                    "periodic wake re-armed the resident PM"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    window_id = %decision.window_id,
-                    "PM periodic wake prompt injection failed"
-                );
+        self.begin_pm_wake_delivery(decision);
+        Vec::new()
+    }
+
+    fn pm_wake_has_reservation(&mut self, project_root: &Path) -> bool {
+        let Some(created_at) = self.pm_wake_reservations.get(project_root).copied() else {
+            return false;
+        };
+        if created_at.elapsed() < PM_WAKE_RESERVATION_TTL {
+            true
+        } else {
+            self.pm_wake_reservations.remove(project_root);
+            false
+        }
+    }
+
+    fn resume_pending_pm_wake(&mut self, project_root: &Path) -> bool {
+        let Some(operation_id) =
+            self.pending_pm_deliveries
+                .iter()
+                .find_map(|(operation_id, delivery)| {
+                    (delivery.source.is_wake()
+                        && same_worktree_path(&delivery.project_root, project_root))
+                    .then(|| operation_id.clone())
+                })
+        else {
+            return false;
+        };
+        let retry_delivery = self
+            .pending_pm_deliveries
+            .get(&operation_id)
+            .filter(|delivery| delivery.phase == PmDeliveryPhase::RetryWaiting)
+            .cloned();
+        if let Some(retry_delivery) = retry_delivery {
+            let prepared = pm_registry::PmDeliveryReceipt::prepared(
+                retry_delivery.audit_context.clone(),
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            );
+            let path =
+                pm_registry::pm_delivery_receipts_path_for_repo_path(&retry_delivery.project_root);
+            if let Err(error) = pm_registry::with_pm_delivery_prepared_receipt_wait(
+                &path,
+                &prepared,
+                Duration::ZERO,
+                || Ok(()),
+            ) {
+                tracing::error!(%error, "PM wake retry Prepared receipt could not be persisted");
+                return true;
             }
         }
-        Vec::new()
+        let delay = self
+            .pending_pm_deliveries
+            .get_mut(&operation_id)
+            .and_then(|delivery| {
+                if delivery.phase != PmDeliveryPhase::RetryWaiting {
+                    return None;
+                }
+                delivery.phase = PmDeliveryPhase::AwaitingSubmit;
+                delivery.submit_attempts = 0;
+                delivery.observation_polls = 0;
+                delivery.exact_turn_started = false;
+                Some(delivery.runtime.render_delay())
+            });
+        if let Some(delay) = delay {
+            self.schedule_pm_delivery_advance(operation_id, delay);
+        }
+        true
+    }
+
+    pub(crate) fn begin_pm_wake_delivery(&mut self, decision: PmWakeDecision) {
+        let Some(target) = self.active_agent_sessions.get(&decision.window_id).cloned() else {
+            self.pm_wake_reservations.remove(&decision.project_root);
+            tracing::warn!(
+                window_id = %decision.window_id,
+                "PM wake target disappeared before delivery"
+            );
+            return;
+        };
+        let runtime = PmSubmitRuntime::from_agent_id(&target.agent_id);
+        if runtime == PmSubmitRuntime::Generic {
+            self.pm_wake_reservations.remove(&decision.project_root);
+            tracing::warn!(
+                window_id = %decision.window_id,
+                "PM wake target does not support verified submit"
+            );
+            return;
+        }
+        let operation_id = uuid::Uuid::new_v4().hyphenated().to_string();
+        let marker = format!("[gwt-delivery:{operation_id}]");
+        let source = match decision.source {
+            PmWakeSource::Signal { signals, now } => PmDeliverySource::SignalWake { signals, now },
+            PmWakeSource::Periodic { now } => PmDeliverySource::PeriodicWake { now },
+        };
+        let audit_context = pm_registry::PmDeliveryAuditContext::from_registration(
+            operation_id.clone(),
+            &decision.registration,
+            decision.window_id.clone(),
+            target.session_id.clone(),
+            target.agent_id.clone(),
+            runtime.as_str(),
+        );
+        let delivery = PendingPmDelivery {
+            operation_id: operation_id.clone(),
+            source,
+            project_root: decision.project_root.clone(),
+            registration: decision.registration.clone(),
+            window_id: decision.window_id.clone(),
+            target_session_id: target.session_id.clone(),
+            runtime,
+            audit_context,
+            text: format!("{} {marker}", decision.prompt),
+            marker,
+            started_at: chrono::Utc::now(),
+            phase: PmDeliveryPhase::AwaitingSubmit,
+            submit_attempts: 0,
+            observation_polls: 0,
+            exact_turn_started: false,
+        };
+        if let Err(error) = self.start_pm_delivery(delivery) {
+            self.pm_wake_reservations.remove(&decision.project_root);
+            tracing::warn!(%error, "PM wake prompt delivery could not start");
+        }
+    }
+
+    pub(crate) fn accept_pm_message_send(
+        &mut self,
+        grant: AgentCapabilityGrant,
+        client_id: String,
+        operation_id: String,
+        window_id: String,
+        text: String,
+    ) -> Vec<OutboundEvent> {
+        let principal: AgentSessionPrincipal = grant.principal().clone();
+        let project_root = principal.canonical_project_root().to_path_buf();
+        if uuid::Uuid::parse_str(&operation_id)
+            .ok()
+            .is_none_or(|parsed| parsed.hyphenated().to_string() != operation_id)
+        {
+            return self.pm_message_refusal_events(
+                &project_root,
+                principal.session_id(),
+                &client_id,
+                &operation_id,
+                &window_id,
+                "invalid_operation_id",
+                "operation_id must be a canonical UUID",
+            );
+        }
+        if text.trim().is_empty()
+            || text.len() > PM_MESSAGE_MAX_BYTES
+            || text.contains(['\r', '\n'])
+        {
+            return self.pm_message_refusal_events(
+                &project_root,
+                principal.session_id(),
+                &client_id,
+                &operation_id,
+                &window_id,
+                "invalid_message",
+                "PM message must be one non-empty line within 8192 bytes",
+            );
+        }
+        if self.pending_pm_deliveries.contains_key(&operation_id) {
+            return self.pm_message_refusal_events(
+                &project_root,
+                principal.session_id(),
+                &client_id,
+                &operation_id,
+                &window_id,
+                "operation_in_progress",
+                "PM delivery operation is already in progress",
+            );
+        }
+
+        let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&project_root);
+        let registration = match pm_registry::load_pm_prefs(&prefs_path)
+            .ok()
+            .and_then(|prefs| prefs.registration)
+        {
+            Some(registration) if registration.session_id == principal.session_id() => registration,
+            _ => {
+                return self.pm_message_refusal_events(
+                    &project_root,
+                    principal.session_id(),
+                    &client_id,
+                    &operation_id,
+                    &window_id,
+                    "registered_pm_required",
+                    "registered PM authority is required",
+                )
+            }
+        };
+        if self.live_pm_window_id(&registration.session_id).is_none() {
+            return self.pm_message_refusal_events(
+                &project_root,
+                principal.session_id(),
+                &client_id,
+                &operation_id,
+                &window_id,
+                "registered_pm_not_live",
+                "registered PM pane is not live",
+            );
+        }
+        let Some(target) = self.resolve_pm_delivery_target(&project_root, &window_id) else {
+            return self.pm_message_refusal_events(
+                &project_root,
+                principal.session_id(),
+                &client_id,
+                &operation_id,
+                &window_id,
+                "target_not_current",
+                "target pane is not a live agent in the PM project",
+            );
+        };
+        let runtime = PmSubmitRuntime::from_agent_id(&target.agent_id);
+        if runtime == PmSubmitRuntime::Generic {
+            return self.pm_message_refusal_events(
+                &project_root,
+                principal.session_id(),
+                &client_id,
+                &operation_id,
+                &window_id,
+                "unsupported_target_runtime",
+                "target runtime does not support verified PM delivery",
+            );
+        }
+
+        let marker = format!("[gwt-delivery:{operation_id}]");
+        let audit_context = pm_registry::PmDeliveryAuditContext::from_principal_and_registration(
+            operation_id.clone(),
+            principal.session_id().to_string(),
+            &registration,
+            window_id.clone(),
+            target.session_id.clone(),
+            target.agent_id.clone(),
+            runtime.as_str(),
+        );
+        let delivery = PendingPmDelivery {
+            operation_id: operation_id.clone(),
+            source: PmDeliverySource::Message {
+                client_id: client_id.clone(),
+                grant,
+            },
+            project_root,
+            registration: registration.clone(),
+            window_id: window_id.clone(),
+            target_session_id: target.session_id.clone(),
+            runtime,
+            audit_context,
+            text: format!("{text} {marker}"),
+            marker,
+            started_at: chrono::Utc::now(),
+            phase: PmDeliveryPhase::AwaitingSubmit,
+            submit_attempts: 0,
+            observation_polls: 0,
+            exact_turn_started: false,
+        };
+        match self.start_pm_delivery(delivery) {
+            Ok(()) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(target: "gwt_security", %error, "PM message delivery rejected");
+                vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::PmMessageSendResult {
+                        operation_id,
+                        ok: false,
+                        window_id: Some(window_id),
+                        runtime: Some(runtime.as_str().to_string()),
+                        submit_attempts: 0,
+                        verified: false,
+                        error: Some("PM delivery could not acquire current authority".to_string()),
+                    },
+                )]
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pm_message_refusal_events(
+        &self,
+        project_root: &Path,
+        principal_session_id: &str,
+        client_id: &str,
+        operation_id: &str,
+        window_id: &str,
+        error_code: &str,
+        message: &str,
+    ) -> Vec<OutboundEvent> {
+        let context = pm_registry::PmDeliveryAuditContext::for_refusal(
+            operation_id,
+            principal_session_id,
+            window_id,
+        );
+        let audit_result = pm_registry::PmDeliveryReceipt::terminal(
+            context,
+            pm_registry::PmDeliveryReceiptState::Refused,
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            0,
+            Some(error_code),
+        )
+        .and_then(|receipt| {
+            pm_registry::append_pm_delivery_terminal_receipt_wait(
+                &pm_registry::pm_delivery_receipts_path_for_repo_path(project_root),
+                &receipt,
+                Duration::ZERO,
+            )
+        });
+        if let Err(error) = &audit_result {
+            tracing::error!(%error, "PM delivery refusal receipt could not be persisted");
+        }
+        vec![OutboundEvent::reply(
+            client_id.to_string(),
+            BackendEvent::PmMessageSendResult {
+                operation_id: operation_id.to_string(),
+                ok: false,
+                // The target has not passed the project/window gate. Echoing
+                // it through the scoped socket would either disclose a
+                // foreign id or make the outbound filter swallow the refusal.
+                window_id: None,
+                runtime: None,
+                submit_attempts: 0,
+                verified: false,
+                error: Some(if audit_result.is_ok() {
+                    message.to_string()
+                } else {
+                    "PM delivery was refused and its audit receipt could not be persisted"
+                        .to_string()
+                }),
+            },
+        )]
+    }
+
+    fn resolve_pm_delivery_target(
+        &self,
+        project_root: &Path,
+        window_id: &str,
+    ) -> Option<super::ActiveAgentSession> {
+        let address = self.window_lookup.get(window_id)?;
+        let tab = self.tab(&address.tab_id)?;
+        let canonical_tab_root = dunce::canonicalize(&tab.project_root)
+            .map(|path| gwt_core::paths::normalize_windows_child_process_path(&path))
+            .ok()?;
+        let canonical_delivery_root = dunce::canonicalize(project_root)
+            .map(|path| gwt_core::paths::normalize_windows_child_process_path(&path))
+            .ok()?;
+        if canonical_tab_root != canonical_delivery_root {
+            return None;
+        }
+        let active = self.active_agent_sessions.get(window_id)?.clone();
+        let window = tab.workspace.window(&address.raw_id)?;
+        if window.session_id.as_deref() != Some(active.session_id.as_str())
+            || !self.runtimes.contains_key(window_id)
+            || matches!(
+                self.window_status(window_id),
+                Some(WindowProcessStatus::Stopped | WindowProcessStatus::Error)
+            )
+        {
+            return None;
+        }
+        Some(active)
+    }
+
+    fn start_pm_delivery(&mut self, delivery: PendingPmDelivery) -> Result<(), String> {
+        if self
+            .pending_pm_deliveries
+            .values()
+            .any(|pending| pending.window_id == delivery.window_id)
+        {
+            if let Err(error) = self.append_pm_delivery_terminal_receipt(
+                &delivery,
+                pm_registry::PmDeliveryReceiptState::Refused,
+                Some("target_delivery_in_progress"),
+            ) {
+                tracing::error!(%error, "PM busy-target refusal receipt failed");
+            }
+            return Err("target pane already has a pending PM delivery".to_string());
+        }
+        let receipt_path =
+            pm_registry::pm_delivery_receipts_path_for_repo_path(&delivery.project_root);
+        let prepared = pm_registry::PmDeliveryReceipt::prepared(
+            delivery.audit_context.clone(),
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        );
+        let initial_write = pm_registry::with_pm_delivery_prepared_receipt_wait(
+            &receipt_path,
+            &prepared,
+            Duration::ZERO,
+            || {
+                self.write_pm_delivery_input(&delivery, delivery.text.as_bytes())
+                    .map_err(std::io::Error::other)
+            },
+        );
+        if let Err(error) = initial_write {
+            let audit_result = self.append_pm_delivery_terminal_receipt(
+                &delivery,
+                pm_registry::PmDeliveryReceiptState::Refused,
+                Some("initial_delivery_not_committed"),
+            );
+            if let Err(audit_error) = audit_result {
+                tracing::error!(%audit_error, "PM initial-delivery refusal receipt failed");
+            }
+            return Err(error.to_string());
+        }
+        let operation_id = delivery.operation_id.clone();
+        let delay = delivery.runtime.render_delay();
+        self.pending_pm_deliveries
+            .insert(operation_id.clone(), delivery);
+        self.schedule_pm_delivery_advance(operation_id, delay);
+        Ok(())
+    }
+
+    fn append_pm_delivery_terminal_receipt(
+        &self,
+        delivery: &PendingPmDelivery,
+        state: pm_registry::PmDeliveryReceiptState,
+        error_code: Option<&str>,
+    ) -> Result<(), String> {
+        let receipt = pm_registry::PmDeliveryReceipt::terminal(
+            delivery.audit_context.clone(),
+            state,
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            u32::from(delivery.submit_attempts),
+            error_code,
+        )
+        .map_err(|error| error.to_string())?;
+        let path = pm_registry::pm_delivery_receipts_path_for_repo_path(&delivery.project_root);
+        pm_registry::append_pm_delivery_terminal_receipt_wait(&path, &receipt, Duration::ZERO)
+            .map_err(|error| error.to_string())
+    }
+
+    fn schedule_pm_delivery_advance(&self, operation_id: String, delay: Duration) {
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            std::thread::sleep(delay);
+            proxy.send(UserEvent::PmDeliveryAdvance { operation_id });
+        });
+    }
+
+    fn pending_pm_delivery_authority_is_current(&self, delivery: &PendingPmDelivery) -> bool {
+        let grant_current = match &delivery.source {
+            PmDeliverySource::Message { grant, .. } => self
+                .agent_capability_issuer
+                .as_ref()
+                .is_some_and(|issuer| issuer.grant_is_current(grant)),
+            PmDeliverySource::SignalWake { .. } | PmDeliverySource::PeriodicWake { .. } => true,
+        };
+        grant_current
+            && self
+                .live_pm_window_id(&delivery.registration.session_id)
+                .is_some()
+            && self.pending_pm_delivery_target_is_current(delivery)
+    }
+
+    fn pending_pm_delivery_target_is_current(&self, delivery: &PendingPmDelivery) -> bool {
+        self.resolve_pm_delivery_target(&delivery.project_root, &delivery.window_id)
+            .is_some_and(|target| {
+                target.session_id == delivery.target_session_id
+                    && PmSubmitRuntime::from_agent_id(&target.agent_id) == delivery.runtime
+            })
+    }
+
+    fn write_pm_delivery_input(
+        &self,
+        delivery: &PendingPmDelivery,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        if !self.pending_pm_delivery_authority_is_current(delivery) {
+            return Err("PM delivery authority changed".to_string());
+        }
+        let pane = self
+            .runtimes
+            .get(&delivery.window_id)
+            .map(|runtime| runtime.pane.clone())
+            .ok_or_else(|| "PM delivery target runtime disappeared".to_string())?;
+        let issuer_and_grant = match &delivery.source {
+            PmDeliverySource::Message { grant, .. } => self
+                .agent_capability_issuer
+                .clone()
+                .map(|issuer| (issuer, grant.clone())),
+            PmDeliverySource::SignalWake { .. } | PmDeliverySource::PeriodicWake { .. } => None,
+        };
+        let prefs_path = pm_registry::pm_prefs_path_for_repo_path(&delivery.project_root);
+        match pm_registry::with_exact_pm_registration_lease_wait(
+            &prefs_path,
+            &delivery.registration,
+            Duration::ZERO,
+            |_| {
+                if issuer_and_grant
+                    .as_ref()
+                    .is_some_and(|(issuer, grant)| !issuer.grant_is_current(grant))
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "agent capability changed",
+                    ));
+                }
+                let pane = pane
+                    .lock()
+                    .map_err(|_| std::io::Error::other("target pane lock poisoned"))?;
+                pane.write_input(bytes).map_err(std::io::Error::other)
+            },
+        ) {
+            Ok(Some(())) => Ok(()),
+            Ok(None) => Err("PM registration changed".to_string()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub(crate) fn handle_pm_delivery_advance(
+        &mut self,
+        operation_id: String,
+    ) -> Vec<OutboundEvent> {
+        let Some(mut delivery) = self.pending_pm_deliveries.remove(&operation_id) else {
+            return Vec::new();
+        };
+        let current = match delivery.phase {
+            PmDeliveryPhase::AwaitingSubmit => {
+                self.pending_pm_delivery_authority_is_current(&delivery)
+            }
+            PmDeliveryPhase::AwaitingObservation | PmDeliveryPhase::RetryWaiting => {
+                self.pending_pm_delivery_target_is_current(&delivery)
+            }
+        };
+        if !current {
+            return self.finish_pm_delivery_failure(
+                delivery,
+                "PM delivery authority changed before submit".to_string(),
+            );
+        }
+
+        match delivery.phase {
+            PmDeliveryPhase::AwaitingSubmit => {
+                if let Err(error) = self.write_pm_delivery_input(&delivery, b"\r") {
+                    return self.finish_pm_delivery_failure(delivery, error);
+                }
+                delivery.submit_attempts = delivery.submit_attempts.saturating_add(1);
+                delivery.phase = PmDeliveryPhase::AwaitingObservation;
+                delivery.observation_polls = 0;
+                self.pending_pm_deliveries
+                    .insert(operation_id.clone(), delivery);
+                self.schedule_pm_delivery_advance(operation_id, PM_SUBMIT_OBSERVATION_DELAY);
+                Vec::new()
+            }
+            PmDeliveryPhase::AwaitingObservation => {
+                let observation = self.observe_pm_delivery(&delivery);
+                delivery.exact_turn_started |= observation.exact_turn_started;
+                if delivery.exact_turn_started && !observation.marker_in_composer {
+                    return self.finish_pm_delivery_verified(delivery);
+                }
+                delivery.observation_polls = delivery.observation_polls.saturating_add(1);
+                if delivery.observation_polls < PM_SUBMIT_OBSERVATION_POLLS {
+                    self.pending_pm_deliveries
+                        .insert(operation_id.clone(), delivery);
+                    self.schedule_pm_delivery_advance(operation_id, PM_SUBMIT_OBSERVATION_DELAY);
+                    return Vec::new();
+                }
+                if !delivery.exact_turn_started && delivery.submit_attempts < PM_SUBMIT_MAX_ATTEMPTS
+                {
+                    delivery.phase = PmDeliveryPhase::AwaitingSubmit;
+                    delivery.observation_polls = 0;
+                    let delay = delivery.runtime.render_delay();
+                    self.pending_pm_deliveries
+                        .insert(operation_id.clone(), delivery);
+                    self.schedule_pm_delivery_advance(operation_id, delay);
+                    return Vec::new();
+                }
+                self.finish_pm_delivery_failure(
+                    delivery,
+                    "PM submit did not produce an exact turn-start receipt".to_string(),
+                )
+            }
+            PmDeliveryPhase::RetryWaiting => {
+                self.pending_pm_deliveries.insert(operation_id, delivery);
+                Vec::new()
+            }
+        }
+    }
+
+    fn observe_pm_delivery(&self, delivery: &PendingPmDelivery) -> PmSubmitObservation {
+        let session_path = self
+            .sessions_dir
+            .join(format!("{}.toml", delivery.target_session_id));
+        let exact_turn_started = gwt_agent::Session::load(&session_path).is_ok_and(|session| {
+            session.last_hook_event.as_deref() == Some("UserPromptSubmit")
+                && session
+                    .last_hook_event_at
+                    .is_some_and(|at| at > delivery.started_at)
+        });
+        let marker_in_composer = self
+            .runtimes
+            .get(&delivery.window_id)
+            .and_then(|runtime| runtime.pane.lock().ok())
+            .is_none_or(|pane| {
+                let screen = pane.screen();
+                let (row, _) = screen.cursor_position();
+                screen
+                    .contents()
+                    .split('\n')
+                    .nth(usize::from(row))
+                    .is_some_and(|line| line.contains(&delivery.marker))
+            });
+        PmSubmitObservation {
+            exact_turn_started,
+            marker_in_composer,
+        }
+    }
+
+    fn finish_pm_delivery_verified(&mut self, delivery: PendingPmDelivery) -> Vec<OutboundEvent> {
+        let audit_result = self.append_pm_delivery_terminal_receipt(
+            &delivery,
+            pm_registry::PmDeliveryReceiptState::Verified,
+            None,
+        );
+        match &delivery.source {
+            PmDeliverySource::SignalWake { signals, now } => {
+                self.pm_wake_seen
+                    .insert(delivery.project_root.clone(), signals.clone());
+                self.commit_verified_pm_wake(&delivery.project_root, now);
+            }
+            PmDeliverySource::PeriodicWake { now } => {
+                self.commit_verified_pm_wake(&delivery.project_root, now);
+            }
+            PmDeliverySource::Message { .. } => {}
+        }
+        match audit_result {
+            Ok(()) => delivery
+                .result_event(true, true, None)
+                .into_iter()
+                .collect(),
+            Err(error) => {
+                tracing::error!(%error, "verified PM delivery terminal receipt failed");
+                delivery
+                    .result_event(
+                        false,
+                        true,
+                        Some(
+                            "PM turn started, but its audit receipt could not be persisted"
+                                .to_string(),
+                        ),
+                    )
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+
+    fn commit_verified_pm_wake(&mut self, project_root: &Path, now: &str) {
+        let loop_path = pm_registry::pm_loop_state_path_for_repo_path(project_root);
+        let mut state = pm_registry::load_pm_loop_state(&loop_path).unwrap_or_default();
+        state.consecutive_continuations = 0;
+        state.last_wake_at = Some(now.to_string());
+        if let Err(error) = pm_registry::save_pm_loop_state(&loop_path, &state) {
+            tracing::warn!(%error, "verified PM wake could not persist its loop clock");
+            return;
+        }
+        self.pm_wake_reservations.remove(project_root);
+        tracing::info!("verified PM wake started a runtime turn");
+    }
+
+    fn finish_pm_delivery_failure(
+        &mut self,
+        mut delivery: PendingPmDelivery,
+        error: String,
+    ) -> Vec<OutboundEvent> {
+        tracing::warn!(
+            operation_id = %delivery.operation_id,
+            window_id = %delivery.window_id,
+            submit_attempts = delivery.submit_attempts,
+            "PM delivery remains unverified and retryable"
+        );
+        let (state, error_code) = if delivery.submit_attempts == 0 {
+            (
+                pm_registry::PmDeliveryReceiptState::Refused,
+                "authority_changed_before_submit",
+            )
+        } else {
+            (
+                pm_registry::PmDeliveryReceiptState::RetryableFailed,
+                "turn_start_not_observed",
+            )
+        };
+        let audit_failed = self
+            .append_pm_delivery_terminal_receipt(&delivery, state, Some(error_code))
+            .inspect_err(|audit_error| {
+                tracing::error!(%audit_error, "PM delivery failure receipt could not be persisted");
+            })
+            .is_err();
+        if delivery.source.is_wake() {
+            delivery.phase = PmDeliveryPhase::RetryWaiting;
+            self.pending_pm_deliveries
+                .insert(delivery.operation_id.clone(), delivery);
+            Vec::new()
+        } else {
+            delivery
+                .result_event(
+                    false,
+                    false,
+                    Some(if audit_failed {
+                        "PM delivery failed and its audit receipt could not be persisted"
+                            .to_string()
+                    } else {
+                        error
+                    }),
+                )
+                .into_iter()
+                .collect()
+        }
     }
 
     /// Execute the wake: inject the prompt into the registered PM's pane. A
@@ -625,43 +1556,15 @@ impl AppRuntime {
         project_root: &Path,
         inbox: &[gwt::IssueMonitorInboxItem],
     ) -> Vec<OutboundEvent> {
+        if self.resume_pending_pm_wake(project_root) {
+            return Vec::new();
+        }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let Some(decision) = self.pm_wake_decision_at(project_root, inbox, &now) else {
             return Vec::new();
         };
-        match self.write_pm_wake_prompt(&decision) {
-            Ok(()) => {
-                tracing::info!(
-                    window_id = %decision.window_id,
-                    "woke the resident PM for new Issue Monitor activity"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    window_id = %decision.window_id,
-                    "PM wake prompt injection failed"
-                );
-            }
-        }
+        self.begin_pm_wake_delivery(decision);
         Vec::new()
-    }
-
-    /// The one PTY write the wake path performs, against the window id the
-    /// decision resolved from the PM registration — mirrors
-    /// `pane_send_input_to_window_events` without a client reply.
-    fn write_pm_wake_prompt(&mut self, decision: &PmWakeDecision) -> Result<(), String> {
-        match self.runtimes.get(&decision.window_id) {
-            None => Err(format!("no live runtime for pane {}", decision.window_id)),
-            Some(runtime) => runtime
-                .pane
-                .lock()
-                .map_err(|error| error.to_string())
-                .and_then(|pane| {
-                    pane.write_input(decision.prompt.as_bytes())
-                        .map_err(|error| error.to_string())
-                }),
-        }
     }
 
     /// Authoritative liveness for a stored PM registration (FR-001): the

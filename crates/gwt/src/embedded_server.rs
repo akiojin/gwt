@@ -771,6 +771,11 @@ pub(crate) enum AgentFrontendRequest {
     SendInput {
         text: String,
     },
+    PmMessageSend {
+        operation_id: String,
+        window_id: String,
+        text: String,
+    },
 }
 
 impl std::fmt::Debug for AgentFrontendRequest {
@@ -783,13 +788,19 @@ impl std::fmt::Debug for AgentFrontendRequest {
             Self::SendInput { .. } => {
                 formatter.write_str("AgentFrontendRequest::SendInput(<redacted>)")
             }
+            Self::PmMessageSend { .. } => {
+                formatter.write_str("AgentFrontendRequest::PmMessageSend(<redacted>)")
+            }
         }
     }
 }
 
 impl AgentFrontendRequest {
     pub(crate) fn mutates_host_state(&self) -> bool {
-        matches!(self, Self::CloseWindow { .. } | Self::SendInput { .. })
+        matches!(
+            self,
+            Self::CloseWindow { .. } | Self::SendInput { .. } | Self::PmMessageSend { .. }
+        )
     }
 
     pub(crate) fn requires_producing_authority(&self) -> bool {
@@ -2825,6 +2836,15 @@ impl AgentPaneSessionScope {
             {
                 Some(AgentFrontendRequest::SendInput { text })
             }
+            FrontendEvent::PmMessageSend {
+                operation_id,
+                window_id,
+                text,
+            } => Some(AgentFrontendRequest::PmMessageSend {
+                operation_id,
+                window_id,
+                text,
+            }),
             _ => None,
         }
     }
@@ -2842,6 +2862,11 @@ impl AgentPaneSessionScope {
                 .is_some_and(|id| self.allowed_window_ids.contains(id))
                 .then_some(payload),
             "pane_send_result" if self.grant.principal().authorizes_producing_mutation() => value
+                .get("window_id")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|id| self.allowed_window_ids.contains(id))
+                .then_some(payload),
+            "pm_message_send_result" => value
                 .get("window_id")
                 .and_then(serde_json::Value::as_str)
                 .is_none_or(|id| self.allowed_window_ids.contains(id))
@@ -4398,6 +4423,100 @@ mod tests {
             scope.filter_repair_panes(vec!["any-project::terminal-1".to_string()]),
             vec!["any-project::terminal-1".to_string()]
         );
+    }
+
+    /// SPEC-3431 FR-111 / T-206: the internal agent WebSocket carries the
+    /// already-authenticated principal into the PM command plane. The payload
+    /// names only the exact target and correlation id; it cannot forge a PM
+    /// Session or project. PM control is non-producing, so an inspection
+    /// capability may be routed for the runtime's registered-PM gate to judge.
+    #[test]
+    fn agent_scope_routes_pm_message_without_accepting_a_payload_principal() {
+        let project = tempfile::tempdir().expect("project");
+        let principal = super::AgentSessionPrincipal::for_test(project.path(), "pm-session")
+            .expect("inspection principal");
+        let scope = super::AgentPaneSessionScope::new(super::AgentCapabilityGrant::new(
+            "pm-capability".to_string(),
+            principal,
+        ));
+
+        assert!(matches!(
+            scope.filter_inbound(FrontendEvent::PmMessageSend {
+                operation_id: "8c251a4c-0057-4054-b0dc-43bd38481fb6".to_string(),
+                window_id: "tab-project::agent-1".to_string(),
+                text: "please report status".to_string(),
+            }),
+            Some(super::AgentFrontendRequest::PmMessageSend {
+                operation_id,
+                window_id,
+                text,
+            }) if operation_id == "8c251a4c-0057-4054-b0dc-43bd38481fb6"
+                && window_id == "tab-project::agent-1"
+                && text == "please report status"
+        ));
+    }
+
+    #[test]
+    fn agent_scope_returns_pm_message_receipt_to_inspection_principal_only_in_project() {
+        let project = tempfile::tempdir().expect("project");
+        let principal = super::AgentSessionPrincipal::for_test(project.path(), "pm-session")
+            .expect("inspection principal");
+        let mut scope = super::AgentPaneSessionScope::new(super::AgentCapabilityGrant::new(
+            "pm-capability".to_string(),
+            principal,
+        ));
+        let workspace = serde_json::json!({
+            "kind": "workspace_state",
+            "workspace": {
+                "active_tab_id": "tab-project",
+                "recent_projects": [],
+                "tabs": [{
+                    "id": "tab-project",
+                    "project_root": project.path(),
+                    "workspace": { "windows": [{ "id": "tab-project::agent-1" }] }
+                }]
+            }
+        });
+        scope
+            .filter_outbound(workspace.to_string())
+            .expect("authenticated project projection");
+
+        let request = super::AgentFrontendRequest::PmMessageSend {
+            operation_id: "8c251a4c-0057-4054-b0dc-43bd38481fb6".to_string(),
+            window_id: "tab-project::agent-1".to_string(),
+            text: "please report status".to_string(),
+        };
+        assert!(request.mutates_host_state());
+        assert!(
+            !request.requires_producing_authority(),
+            "the registered-PM gate consumes the authenticated principal"
+        );
+
+        let receipt = serde_json::json!({
+            "kind": "pm_message_send_result",
+            "operation_id": "8c251a4c-0057-4054-b0dc-43bd38481fb6",
+            "ok": false,
+            "window_id": "tab-project::agent-1",
+            "runtime": null,
+            "submit_attempts": 0,
+            "verified": false,
+            "error": "PM delivery unavailable"
+        })
+        .to_string();
+        assert_eq!(scope.filter_outbound(receipt.clone()), Some(receipt));
+
+        let foreign_receipt = serde_json::json!({
+            "kind": "pm_message_send_result",
+            "operation_id": "8c251a4c-0057-4054-b0dc-43bd38481fb6",
+            "ok": false,
+            "window_id": "tab-foreign::agent-2",
+            "runtime": null,
+            "submit_attempts": 0,
+            "verified": false,
+            "error": "must remain hidden"
+        })
+        .to_string();
+        assert!(scope.filter_outbound(foreign_receipt).is_none());
     }
 
     #[test]

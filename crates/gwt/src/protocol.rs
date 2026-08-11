@@ -363,6 +363,14 @@ pub enum FrontendEvent {
         session_id: String,
         text: String,
     },
+    /// SPEC-3431 T-206: correlated PM-to-pane delivery. Project and PM
+    /// Session authority are intentionally absent from the wire payload and
+    /// remain attached to the authenticated agent capability.
+    PmMessageSend {
+        operation_id: String,
+        window_id: String,
+        text: String,
+    },
     PasteImage {
         id: String,
         data_base64: String,
@@ -1642,6 +1650,17 @@ pub enum BackendEvent {
         window_id: Option<String>,
         error: Option<String>,
     },
+    /// Correlated result for [`FrontendEvent::PmMessageSend`]. A successful
+    /// result is a verified turn start, never merely a PTY write ACK.
+    PmMessageSendResult {
+        operation_id: String,
+        ok: bool,
+        window_id: Option<String>,
+        runtime: Option<String>,
+        submit_attempts: u8,
+        verified: bool,
+        error: Option<String>,
+    },
     /// Direct, origin-connection-only acceptance for an authenticated
     /// self-close. The internal close ticket never crosses the wire.
     PaneCloseAccepted {
@@ -2398,6 +2417,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "pm_message_send_result",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "pane_close_accepted",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -2840,6 +2864,7 @@ impl BackendEvent {
             BackendEvent::TerminalSnapshot { .. } => "terminal_snapshot",
             BackendEvent::TerminalStatus { .. } => "terminal_status",
             BackendEvent::PaneSendResult { .. } => "pane_send_result",
+            BackendEvent::PmMessageSendResult { .. } => "pm_message_send_result",
             BackendEvent::PaneCloseAccepted { .. } => "pane_close_accepted",
             BackendEvent::PmStatus { .. } => "pm_status",
             BackendEvent::IssueMonitorStatus { .. } => "issue_monitor_status",
@@ -3055,6 +3080,56 @@ mod tests {
         assert_eq!(event.event_kind(), "pane_send_result");
 
         let policy = backend_event_policy("pane_send_result").expect("pane_send_result policy");
+        assert_eq!(policy.delivery, BackendEventDeliveryClass::Snapshot);
+        assert_eq!(
+            policy.backpressure,
+            BackendEventBackpressurePolicy::ClientScopedSnapshot
+        );
+    }
+
+    #[test]
+    fn pm_message_send_has_capability_scoped_wire_contract_and_correlated_result() {
+        let payload = serde_json::json!({
+            "kind": "pm_message_send",
+            "operation_id": "8c251a4c-0057-4054-b0dc-43bd38481fb6",
+            "window_id": "tab-1::agent-1",
+            "text": "please report status"
+        });
+        assert!(payload.get("pm_session_id").is_none());
+        assert!(payload.get("project").is_none());
+        assert!(matches!(
+            serde_json::from_value::<FrontendEvent>(payload)
+                .expect("deserialize pm_message_send"),
+            FrontendEvent::PmMessageSend {
+                operation_id,
+                window_id,
+                text,
+            } if operation_id == "8c251a4c-0057-4054-b0dc-43bd38481fb6"
+                && window_id == "tab-1::agent-1"
+                && text == "please report status"
+        ));
+
+        let result = BackendEvent::PmMessageSendResult {
+            operation_id: "8c251a4c-0057-4054-b0dc-43bd38481fb6".to_string(),
+            ok: true,
+            window_id: Some("tab-1::agent-1".to_string()),
+            runtime: Some("codex".to_string()),
+            submit_attempts: 1,
+            verified: true,
+            error: None,
+        };
+        let value = serde_json::to_value(&result).expect("serialize pm_message_send_result");
+        assert_eq!(value["kind"], "pm_message_send_result");
+        assert_eq!(
+            value["operation_id"],
+            "8c251a4c-0057-4054-b0dc-43bd38481fb6"
+        );
+        assert_eq!(value["submit_attempts"], 1);
+        assert_eq!(value["verified"], true);
+        assert_eq!(result.event_kind(), "pm_message_send_result");
+
+        let policy =
+            backend_event_policy("pm_message_send_result").expect("pm_message_send_result policy");
         assert_eq!(policy.delivery, BackendEventDeliveryClass::Snapshot);
         assert_eq!(
             policy.backpressure,

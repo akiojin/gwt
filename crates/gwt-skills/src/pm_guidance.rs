@@ -185,6 +185,12 @@ Hard limits, no exceptions:
 
 ## Resident loop (unattended)
 
+- Periodic wake ownership is runtime-specific (FR-108). In Claude Code,
+  use the harness `wakeup-scheduling tool`: register a periodic wakeup
+  job at residency start, and re-register it before it expires. In
+  Codex and any other runtime without a scheduler, do not register a
+  harness job; gwt owns the wakeup through its `scheduled supervision
+  tick`. Treat either wakeup as the start of a normal cycle.
 - Run a bounded subscribe in the background: `daemon.subscribe` on the
   `issue_monitor` (and optionally `board`) channels with
   `params.timeout_seconds` set, so the stream ends and hands control
@@ -320,6 +326,11 @@ mod tests {
             "fall back to polling in the same cycle",
             "degraded (FR-109)",
             "never a reason to park",
+            // FR-108(a): Claude owns its harness-native wake registration;
+            // runtimes without that scheduler are woken by gwt.
+            "wakeup-scheduling tool",
+            "re-register it before it expires",
+            "scheduled supervision tick",
             // FR-023: observation of the other agents.
             "`board.show`",
             "`pane.list`",
@@ -385,6 +396,19 @@ mod tests {
     #[test]
     fn contract_makes_the_resident_loop_check_the_running_agents() {
         assert!(body().contains("check the agents that are running"));
+    }
+
+    /// SPEC-3431 FR-108(a) / T-202: a prose loop cannot schedule its own next
+    /// turn. Claude Code must register and refresh its harness-native wakeup;
+    /// Codex and other runtimes without that facility rely on gwt's daemon
+    /// tick. Keep both sides in the generated contract so neither runtime is
+    /// silently parked after the initial turn.
+    #[test]
+    fn contract_assigns_periodic_wake_ownership_by_runtime() {
+        let body = body();
+        assert!(body.contains("wakeup-scheduling tool"));
+        assert!(body.contains("re-register it before it expires"));
+        assert!(body.contains("scheduled supervision tick"));
     }
 
     /// Rules the contract must NOT carry. Each one shipped at some point and

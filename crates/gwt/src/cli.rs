@@ -339,6 +339,9 @@ pub enum PaneCommand {
     /// `pane.send` (SPEC-3050: self-only injection
     /// into the calling agent's own pane).
     Send { id: Option<String>, text: String },
+    /// `pm.message.send` (SPEC-3431 T-206): PM-authorized delivery to an
+    /// exact pane. This remains distinct from self-only `pane.send`.
+    PmSend { id: String, text: String },
 }
 /// Sub-action for `plan.*` / `build.*` (SPEC-1935 FR-014q/r).
 #[derive(Debug, Clone, PartialEq, Eq)]

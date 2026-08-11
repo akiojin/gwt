@@ -1007,6 +1007,11 @@ enum UserEvent {
         grant: AgentCapabilityGrant,
         request: AgentFrontendRequest,
     },
+    /// Advance one PM delivery after a runtime-specific render/observation
+    /// interval without blocking tao's event loop.
+    PmDeliveryAdvance {
+        operation_id: String,
+    },
     /// Finalize one self-close that has already transitioned its exact
     /// capability generation to Closing and attempted a direct origin-socket
     /// acknowledgement.
@@ -2655,6 +2660,8 @@ mod tests {
             pending_pm_launches: HashMap::new(),
             pm_sessions: HashMap::new(),
             pm_wake_seen: HashMap::new(),
+            pm_wake_reservations: HashMap::new(),
+            pending_pm_deliveries: HashMap::new(),
             pending_startup_pm_tabs: Vec::new(),
             pending_auto_resume_sources: HashMap::new(),
             pending_startup_auto_resume_sessions: Vec::new(),
@@ -8116,6 +8123,9 @@ fn main() -> std::io::Result<()> {
                 let outcome =
                     app.handle_agent_frontend_event_if_current(client_id.clone(), grant, request);
                 apply_agent_frontend_dispatch_outcome(&clients, &client_id, outcome);
+            }
+            Event::UserEvent(UserEvent::PmDeliveryAdvance { operation_id }) => {
+                clients.dispatch(app.handle_pm_delivery_advance(operation_id));
             }
             Event::UserEvent(UserEvent::CommitAgentSelfClose { ticket }) => {
                 let events = app.commit_agent_self_close(ticket);

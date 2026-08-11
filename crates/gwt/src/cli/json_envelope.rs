@@ -462,6 +462,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             id: optional_string(params, "id")?,
             text: required_string(params, "text")?,
         }),
+        "pm.message.send" => CliCommand::Pane(PaneCommand::PmSend {
+            id: required_string(params, "id")?,
+            text: required_string(params, "text")?,
+        }),
         "pm.status" => CliCommand::Pm(crate::cli::pm::PmCommand::Status {
             project_root: optional_string(params, "project_root")?,
         }),
@@ -2760,6 +2764,31 @@ mod tests {
         assert!(matches!(
             ok("pane.send", json!({"text": "hi"})),
             CliCommand::Pane(PaneCommand::Send { .. })
+        ));
+    }
+
+    /// SPEC-3431 FR-111 / T-206: PM delivery is a distinct protected
+    /// operation with an exact target. It must never be represented as a
+    /// relaxation of the ordinary self-only `pane.send` operation.
+    #[test]
+    fn pm_message_send_parses_exact_target_and_text() {
+        assert_eq!(
+            ok(
+                "pm.message.send",
+                json!({"id": "tab-1::agent-1", "text": "please report status"})
+            ),
+            CliCommand::Pane(PaneCommand::PmSend {
+                id: "tab-1::agent-1".to_string(),
+                text: "please report status".to_string(),
+            })
+        );
+        assert!(matches!(
+            err("pm.message.send", json!({"text": "hello"})),
+            CliParseError::MissingFlag("id")
+        ));
+        assert!(matches!(
+            err("pm.message.send", json!({"id": "tab-1::agent-1"})),
+            CliParseError::MissingFlag("text")
         ));
     }
 
