@@ -326,6 +326,11 @@ impl AgentResourceSettings {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FrontendEvent {
     FrontendReady,
+    ProjectAggregateAck {
+        revision: u64,
+        visible: bool,
+        focused: bool,
+    },
     /// Explicit, client-scoped Recovery Center refresh. Durable identities are
     /// discovered from the active project and never accepted from the client.
     LoadRecoveryCenter {
@@ -1829,9 +1834,22 @@ pub enum UpdateAutoApplyPhase {
     Applying,
 }
 
+/// Server-owned project attention summary. It describes runtime state, not Work completion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectAgentAggregate {
+    pub running_count: usize,
+    pub block_count: usize,
+    pub error_count: usize,
+    pub unread: bool,
+    pub revision: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackendEvent {
+    ProjectAgentAggregate {
+        aggregate: ProjectAgentAggregate,
+    },
     HubState {
         hub: HubStateView,
     },
@@ -2672,6 +2690,11 @@ impl BackendEventPolicy {
 
 pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     BackendEventPolicy::new(
+        "project_agent_aggregate",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "hub_state",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -3197,6 +3220,7 @@ pub fn backend_event_policy(kind: &str) -> Option<BackendEventPolicy> {
 impl BackendEvent {
     pub fn event_kind(&self) -> &'static str {
         match self {
+            BackendEvent::ProjectAgentAggregate { .. } => "project_agent_aggregate",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WindowCanvasState { .. } => "workspace_state",
