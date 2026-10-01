@@ -416,6 +416,7 @@ fn process_launch_debug_redacts_agent_capability_and_session_identity() {
     let secret = "agent-capability-secret-sentinel";
     let readiness = "continue-readiness-secret-sentinel";
     let launch = ProcessLaunch {
+        initial_prompt_file: None,
         command: "docker".to_string(),
         args: vec![
             format!("{}={secret}", gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
@@ -1071,6 +1072,13 @@ fn terminal_agent_error_invalidates_input_even_when_pane_is_kept_for_diagnostics
         sample_active_agent_session("tab-1", &window_id),
     );
     insert_test_pane_runtime(&mut runtime, &window_id);
+    let prompt_file = tempfile::NamedTempFile::new_in(temp.path())
+        .expect("initial prompt")
+        .into_temp_path();
+    let prompt_path = prompt_file.to_path_buf();
+    let window_runtime = runtime.runtimes.get_mut(&window_id).expect("runtime");
+    let incarnation = window_runtime.incarnation;
+    window_runtime._initial_prompt_file = Some(Arc::new(prompt_file));
     let pane = runtime
         .runtimes
         .get(&window_id)
@@ -1110,6 +1118,22 @@ fn terminal_agent_error_invalidates_input_even_when_pane_is_kept_for_diagnostics
     assert!(
         generation.write_input(b"late PM body").is_err(),
         "a delivery prepared before terminal status must not begin a later physical write"
+    );
+    assert!(
+        prompt_path.exists(),
+        "an unconfirmed transport error must retain the prompt"
+    );
+    runtime.handle_runtime_status_event(
+        window_id.clone(),
+        incarnation,
+        WindowProcessStatus::Error,
+        Some("PTY process exited".to_string()),
+        true,
+    );
+    assert!(runtime.runtimes.contains_key(&window_id));
+    assert!(
+        !prompt_path.exists(),
+        "confirmed exit must release the prompt even while diagnostics remain"
     );
 }
 
@@ -4273,6 +4297,7 @@ fn sample_runtime_with_events(
         next_project_incarnation,
         project_navigation_request: 0,
         pending_project_navigation: None,
+        project_picker: Default::default(),
         project_route: Default::default(),
         recent_projects: Vec::new(),
         profile_selections: HashMap::new(),
@@ -8445,6 +8470,7 @@ fn agent_launch_success_dispatches_launch_complete_before_project_index_status()
     let (proxy, events) = AppEventProxy::stub();
     let completion: AgentLaunchCompletion = (
         ProcessLaunch {
+            initial_prompt_file: None,
             command: "agent".to_string(),
             args: Vec::new(),
             env: HashMap::new(),
@@ -12671,13 +12697,169 @@ fn project_prepare_open_returns_before_repo_restore_and_preserves_cancel() {
     drain_queued_blocking_tasks(&queued_tasks);
     let prepared = take_project_navigation_completion(&recorded_events);
     assert!(
-        runtime
+        !runtime
             .handle_project_navigation_prepared(prepared)
             .is_empty(),
-        "cancel must invalidate a completion that was already queued"
+        "cancelling a later picker must preserve the project open already queued"
     );
-    assert_eq!(runtime.tabs.len(), before_tabs);
-    assert_eq!(runtime.active_tab_id, before_active);
+    assert_eq!(runtime.tabs.len(), before_tabs + 1);
+}
+
+#[test]
+fn project_picker_requests_queue_work_and_cancel_replies_once_to_the_client() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    let (spawner, queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let started = runtime.open_project_dialog_events("picker-client");
+    let BackendEvent::PickerStarted { request_id, .. } = started[0].event else {
+        panic!("picker must acknowledge pending without opening a native dialog inline");
+    };
+    assert_eq!(queued.lock().unwrap().len(), 1);
+    let duplicate = runtime.select_clone_project_parent_events("picker-client");
+    assert!(matches!(
+        duplicate[0].event,
+        BackendEvent::PickerBusy { .. }
+    ));
+    assert_eq!(
+        queued.lock().unwrap().len(),
+        1,
+        "repeat must not queue another dialog"
+    );
+    let result =
+        runtime.handle_project_picker_finished("picker-client", request_id, true, Ok(None));
+    assert_eq!(result.len(), 1);
+    assert_eq!(
+        result[0].target,
+        gwt::project_transport::DispatchTarget::Client("picker-client".into())
+    );
+    assert!(
+        matches!(result[0].event, BackendEvent::PickerCancelled { request_id: id, .. } if id == request_id)
+    );
+    assert!(runtime
+        .handle_project_picker_finished("picker-client", request_id, true, Ok(None))
+        .is_empty());
+    assert!(matches!(
+        runtime.select_clone_project_parent_events("picker-client")[0].event,
+        BackendEvent::PickerStarted { .. }
+    ));
+}
+
+#[test]
+fn project_picker_timeout_keeps_native_worker_busy_until_it_exits() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    let (spawner, queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let started = runtime.open_project_dialog_events("client");
+    let BackendEvent::PickerStarted { request_id, .. } = started[0].event else {
+        panic!("started")
+    };
+    let timeout = runtime.handle_project_picker_finished(
+        "client",
+        request_id,
+        false,
+        Err("Folder selection timed out".into()),
+    );
+    assert_eq!(timeout.len(), 1);
+    assert!(matches!(timeout[0].event, BackendEvent::PickerError { .. }));
+    assert!(
+        matches!(
+            runtime.open_project_dialog_events("client")[0].event,
+            BackendEvent::PickerBusy { .. }
+        ),
+        "timeout must not permit another native dialog while the first is alive"
+    );
+    assert_eq!(queued.lock().unwrap().len(), 1);
+    assert!(
+        runtime
+            .handle_project_picker_finished(
+                "client",
+                request_id,
+                true,
+                Ok(Some(temp.path().into())),
+            )
+            .is_empty(),
+        "late selection must not open a project or send a second terminal reply"
+    );
+    assert_eq!(queued.lock().unwrap().len(), 1);
+    assert!(matches!(
+        runtime.open_project_dialog_events("client")[0].event,
+        BackendEvent::PickerStarted { .. }
+    ));
+}
+
+#[test]
+fn project_picker_selected_error_and_stale_results_preserve_request_identity() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    let started = runtime.select_clone_project_parent_events("client");
+    let BackendEvent::PickerStarted { request_id, .. } = started[0].event else {
+        panic!("started")
+    };
+    let selected = runtime.handle_project_picker_finished(
+        "client",
+        request_id,
+        true,
+        Ok(Some(temp.path().into())),
+    );
+    assert_eq!(selected.len(), 1);
+    assert!(
+        matches!(&selected[0].event, BackendEvent::PickerSelected { purpose, path, .. }
+        if purpose == "clone_parent" && path == &temp.path().display().to_string())
+    );
+    let next = runtime.open_project_dialog_events("client");
+    let BackendEvent::PickerStarted {
+        request_id: next_id,
+        ..
+    } = next[0].event
+    else {
+        panic!("started")
+    };
+    assert_ne!(request_id, next_id);
+    assert!(runtime
+        .handle_project_picker_finished("client", request_id, true, Ok(None))
+        .is_empty());
+    let timeout = runtime.handle_project_picker_finished(
+        "client",
+        next_id,
+        false,
+        Err("Folder selection timed out".into()),
+    );
+    assert_eq!(timeout.len(), 1);
+    assert!(
+        matches!(&timeout[0].event, BackendEvent::PickerError { request_id, message, .. }
+        if *request_id == next_id && message.contains("timed out"))
+    );
+    assert!(runtime
+        .handle_project_picker_finished("client", next_id, true, Ok(Some(temp.path().into())))
+        .is_empty());
+}
+
+#[test]
+fn project_picker_spawn_failure_clears_pending_and_search_runs_off_thread() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
+    runtime.blocking_tasks = BlockingTaskSpawner::failing("worker unavailable");
+    let failed = runtime.open_project_dialog_events("client");
+    assert_eq!(failed.len(), 2);
+    assert!(
+        matches!(&failed[1].event, BackendEvent::PickerError { message, .. } if message == "worker unavailable")
+    );
+    let (spawner, queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    assert!(matches!(
+        runtime.open_project_dialog_events("client")[0].event,
+        BackendEvent::PickerStarted { .. }
+    ));
+    let search = runtime.github_repository_search_events("client", "gwt");
+    assert!(search.is_empty(), "gh must run on the queued worker");
+    assert_eq!(queued.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -12753,7 +12935,9 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
     let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = blocking_tasks;
 
-    assert!(runtime.open_project_path_events(existing).is_empty());
+    assert!(runtime
+        .open_project_path_with_request_events(existing, Some("client-open-1".to_string()))
+        .is_empty());
     drain_queued_blocking_tasks(&queued_tasks);
     let prepared = take_project_navigation_completion(&recorded_events);
     let events = runtime.handle_project_navigation_prepared(prepared.clone());
@@ -12764,6 +12948,12 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
         "existing ProjectKey must not duplicate a tab"
     );
     assert_eq!(runtime.active_tab_id.as_deref(), Some("tab-existing"));
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::ProjectOpened { project_key, request_id, .. }
+            if project_key == &runtime.project_tab_incarnations["tab-existing"].project_key.to_string()
+                && request_id.as_deref() == Some("client-open-1")
+    )), "opening an existing project must produce an explicit Hub completion");
     assert!(events
         .iter()
         .any(|event| matches!(event.event, BackendEvent::WindowCanvasState { .. })));
@@ -12852,10 +13042,11 @@ fn project_prepare_spawn_failure_is_visible_for_open_and_switch() {
     let mut runtime = sample_runtime(temp.path(), tabs, Some("tab-first"));
     runtime.blocking_tasks = BlockingTaskSpawner::failing("worker unavailable");
 
-    let open_events = runtime.open_project_path_events(pending);
+    let open_events =
+        runtime.open_project_path_with_request_events(pending, Some("client-open-2".to_string()));
     assert!(open_events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::ProjectOpenError { message } if message == "worker unavailable"
+        BackendEvent::ProjectOpenError { message, request_id } if message == "worker unavailable" && request_id.as_deref() == Some("client-open-2")
     )));
     assert_eq!(runtime.active_tab_id.as_deref(), Some("tab-first"));
 
@@ -12863,7 +13054,7 @@ fn project_prepare_spawn_failure_is_visible_for_open_and_switch() {
     assert_eq!(runtime.active_tab_id.as_deref(), Some("tab-second"));
     assert!(switch_events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::ProjectOpenError { message } if message == "worker unavailable"
+        BackendEvent::ProjectOpenError { message, .. } if message == "worker unavailable"
     )));
 }
 
@@ -15025,6 +15216,7 @@ fn issue_monitor_review_launch_completion(
     };
     (
         ProcessLaunch {
+            initial_prompt_file: None,
             command,
             args,
             env: HashMap::new(),
@@ -15225,6 +15417,7 @@ fn genesis_pty_spawn_failure_terminalizes_generation_and_allows_successor_retry(
         window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command: "/definitely/missing/gwt-agent".to_string(),
                 args: Vec::new(),
                 env: HashMap::new(),
@@ -15406,6 +15599,7 @@ fn genesis_receipt_cleanup_failure_discards_published_work_and_active_owner() {
         window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -28067,6 +28261,7 @@ fn fresh_execution_launch_completion_recovers_prepared_receipt_and_defers_projec
         fixture.window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::from([
@@ -28880,6 +29075,7 @@ fn app_runtime_issue_monitor_launch_complete_marks_issue_launched_and_keeps_acti
         window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -28991,6 +29187,7 @@ fn app_runtime_close_finalizer_completes_while_a_live_pty_reader_is_attached() {
             &window_id,
             canvas_bounds(),
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -29095,6 +29292,7 @@ fn app_runtime_closing_issue_monitor_window_returns_issue_to_pending() {
         window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -29604,6 +29802,7 @@ fn app_runtime_start_work_launch_completion_registers_unassigned_agent() {
         window_id,
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -29696,6 +29895,7 @@ fn app_runtime_non_work_launch_registers_unassigned_agent() {
         window_id,
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -29799,6 +29999,7 @@ fn app_runtime_linked_launch_projection_failure_is_visible_and_stops_session() {
         window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -29913,6 +30114,7 @@ fn app_runtime_workspace_resume_launch_completion_carries_context_to_projection(
         window_id,
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -30011,6 +30213,7 @@ fn app_runtime_unlinked_resume_launch_completion_records_work_projection() {
         window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -30119,6 +30322,7 @@ fn automatic_resume_with_stale_execution_binding_completes_without_genesis_authe
         window_id.clone(),
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -30361,6 +30565,7 @@ fn app_runtime_issue_launch_completion_records_issue_owned_start_work_event() {
         window_id,
         Ok((
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -30458,6 +30663,7 @@ fn app_runtime_start_work_launch_completion_registers_multiple_unassigned_agents
             )
         };
         ProcessLaunch {
+            initial_prompt_file: None,
             command,
             args,
             env: HashMap::new(),
@@ -33433,6 +33639,7 @@ fn bound_runtime_launch_completion(
 ) -> AgentLaunchCompletion {
     (
         ProcessLaunch {
+            initial_prompt_file: None,
             command,
             args,
             env: HashMap::new(),
@@ -33655,6 +33862,7 @@ fn unbound_agent_pty_publishes_process_identity_for_session_observation() {
             &window_id,
             geometry,
             ProcessLaunch {
+                initial_prompt_file: None,
                 command,
                 args,
                 env: HashMap::new(),
@@ -49699,6 +49907,18 @@ fn app_runtime_manual_drain_applies_gracefully_once_quiescent() {
     let at = |secs: i64| since + chrono::Duration::seconds(secs);
 
     assert!(runtime.update_drain_tick_events_at(at(15)).is_empty());
+    let early_log = fs::read_to_string(gwt_core::update::update_log_path()).unwrap_or_default();
+    assert!(
+        early_log.lines().any(|line| {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            entry["stage"] == "pending_waiting"
+                && entry["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("agent-1"))
+                && entry["next_evaluation_at"] == at(30).to_rfc3339()
+        }),
+        "waiting must be observable before the warning cadence: {early_log}"
+    );
     assert!(runtime.update_drain_tick_events_at(at(30)).is_empty());
     assert_eq!(drained_events(&user_events), 0, "a Running pane blocks");
     assert_eq!(
@@ -50196,6 +50416,14 @@ fn app_runtime_staged_update_falls_back_to_manual_when_auto_apply_is_refused() {
         },
     ] {
         let events = runtime.update_staged_events_with("9.99.0", Some(refusal.clone()));
+        let log = fs::read_to_string(gwt_core::update::update_log_path()).unwrap_or_default();
+        assert!(
+            log.lines().any(|line| {
+                let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                entry["stage"] == "pending_refused" && entry["reason"] == refusal.notice("9.99.0")
+            }),
+            "automatic apply refusal must be in the update log: {log}"
+        );
         assert!(
             gwt::load_issue_monitor_prefs(&prefs_path)
                 .expect("reload")
@@ -61326,7 +61554,21 @@ fn assert_every_codex_hook_is_trusted(config: &toml::Value, hooks_path: &Path) {
     ];
     // Issue #4071: Codex keys hooks by the plain absolute path, never the
     // Windows `\\?\` verbatim form `std::fs::canonicalize` returns.
-    let canonical = dunce::canonicalize(hooks_path).expect("canonicalize hooks path");
+    //
+    // Issue #4879: ask the registration side for that form instead of
+    // restating it. `dunce::canonicalize` stood here, which on macOS resolves a
+    // `/var/...` launch path to `/private/var/...` — a key the product never
+    // writes and Codex never reads.
+    //
+    // The caller must hand over a path that came from
+    // `codex_hooks_paths_for_codex_discovery` rather than one joined by hand.
+    // The two registered copies do not share a canonical form: the
+    // worktree-local copy keeps the launch path as given, while the
+    // workspace-home copy is reached through git's `gitdir`, which git wrote
+    // canonically. No single rule applied to a hand-built path can match both,
+    // which is why this helper derives nothing of its own.
+    let canonical =
+        gwt_skills::codex_hook_trust_key_path(hooks_path).expect("derive Codex hook trust key");
     let hooks: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(hooks_path).expect("read hooks.json"))
             .expect("parse hooks.json");
@@ -61403,8 +61645,33 @@ fn codex_hook_trust_launch_trusts_every_discovered_worktree_hook_file() {
     let config: toml::Value =
         toml::from_str(&fs::read_to_string(&report.config_path).expect("read codex config"))
             .expect("parse codex config");
-    assert_every_codex_hook_is_trusted(&config, &worktree.join(".codex/hooks.json"));
-    assert_every_codex_hook_is_trusted(&config, &repo.join(".codex/hooks.json"));
+    // Issue #4879: take both paths from the product's own discovery derivation.
+    // Joining `.codex/hooks.json` onto the fixture roots by hand produced a
+    // workspace-home path that only looked right: the registration side reaches
+    // that copy through git's `gitdir`, so the hand-built form differed from the
+    // key it had written, and the assertion failed on a correct product.
+    let worktree_local = gwt_skills::codex_hooks_paths_for_codex_discovery(
+        &worktree,
+        gwt_skills::CodexHookDiscoveryMode::WorktreeLocal,
+    );
+    let workspace_home = gwt_skills::codex_hooks_paths_for_codex_discovery(
+        &worktree,
+        gwt_skills::CodexHookDiscoveryMode::WorkspaceHome,
+    );
+    assert_ne!(
+        worktree_local, workspace_home,
+        "fixture must be a linked worktree whose two hook copies are distinct"
+    );
+    assert!(
+        workspace_home
+            .iter()
+            .all(|path| path.starts_with(dunce::canonicalize(&repo).expect("canonical repo"))),
+        "the workspace-home copy must live under the repository checkout: \
+         {workspace_home:?} vs {repo:?}"
+    );
+    for path in worktree_local.iter().chain(workspace_home.iter()) {
+        assert_every_codex_hook_is_trusted(&config, path);
+    }
 }
 
 /// Issue #3967 AC-4: a pre-registration that cannot vouch for the gwt hooks
@@ -78685,6 +78952,7 @@ fn startup_restore_admits_only_resumable_sessions_with_live_work() {
                 &window_id,
                 canvas_bounds(),
                 ProcessLaunch {
+                    initial_prompt_file: None,
                     command: command.to_string(),
                     args: args.into_iter().map(str::to_string).collect(),
                     env: HashMap::new(),
@@ -80510,5 +80778,33 @@ fn termination_class_requires_exact_exit_and_readable_bridge_evidence() {
             u32::from(fault)
         );
         assert_eq!(after.issue_tiers[&4774].unknown_failures, 0);
+    }
+}
+
+/// Issue #4868: the Rust 1.99 rewrite replaced `fetch_update` + `checked_add`
+/// with `fetch_add`, which wraps where the old form refused to. These pin the
+/// two properties callers depend on: the value returned is the one claimed
+/// (not its successor), and a counter that can no longer promise a successor
+/// panics instead of wrapping around to a value already in use.
+mod incarnation_claiming {
+    use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn claiming_returns_the_current_value_and_advances_by_one() {
+        let counter = AtomicU64::new(1);
+        assert_eq!(super::super::claim_incarnation(&counter), 1);
+        assert_eq!(super::super::claim_incarnation(&counter), 2);
+        assert_eq!(super::super::claim_incarnation(&counter), 3);
+    }
+
+    #[test]
+    fn claiming_panics_instead_of_wrapping_when_the_space_is_exhausted() {
+        let counter = AtomicU64::new(u64::MAX);
+        let exhausted =
+            std::panic::catch_unwind(|| super::super::claim_incarnation(&counter)).is_err();
+        assert!(
+            exhausted,
+            "a counter that cannot promise a successor must panic, not hand out a reused value"
+        );
     }
 }

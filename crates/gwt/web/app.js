@@ -20,10 +20,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       import { createStartupMetrics } from "/startup-metrics.js";
       import {
         TITLEBAR_DOCK_HIT_HEIGHT,
-        clientPointFromDragEvent,
-        detachGeometryFromClientPoint,
         findTitlebarDockTarget,
-        resolveDragReleasePoint,
       } from "/window-docking.js";
       import {
         attentionForWorkspace,
@@ -74,7 +71,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         expandWorldRectForLayoutSize,
       } from "/camera-framing.js";
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
-      import { renderWindowTabs as renderWindowTabsView } from "/window-tabs-renderer.js";
       // SPEC-3038 US-3: Close Guard confirm modal renderer.
       import { renderWindowCloseConfirmModal } from "/window-close-confirm-modal.js";
       // SPEC-3064 Phase 3 (E4): the Settings windows surface (and its
@@ -173,6 +169,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         installSurfaceRail,
         surfaceForWindow,
       } from "/surface-rail.js";
+      import { createSplitSurfaces } from "/split-surfaces.js";
       import { shouldSkipTerminalFocusActivation } from "/clone-modal-focus-guard.js";
       import { createUiTraceProfiler } from "/ui-trace-profiler.js";
       import { UI_TRACE_EVENT, createUiTraceWiring } from "/ui-trace-wiring.js";
@@ -305,6 +302,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         },
       });
       const windowMap = new Map();
+      let splitSurfaces = null;
       const renderedWindowElementKeys = new Map();
       const renderedRuntimeStatusKeys = new Map();
       const renderedAgentKanbanBodyKeys = new Map();
@@ -470,7 +468,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       let reconnectTimer = null;
       let focusedId = null;
       let dragState = null;
-      let windowTabDragState = null;
       let panState = null;
       let resizeState = null;
       const geometrySyncState = createGeometrySyncState();
@@ -1399,7 +1396,8 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       }
 
       function isHubNavigationResult(kind) {
-        return ["hub_state", "project_open_error",
+        return ["hub_state", "project_open_error", "project_opened",
+          "picker_started", "picker_selected", "picker_cancelled", "picker_error", "picker_busy",
           "clone_project_parent_selected", "github_repository_search_results",
           "github_repository_search_error", "clone_project_progress", "clone_project_done",
           "clone_project_error"].includes(kind);
@@ -1434,6 +1432,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         });
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
+          clearPickerPending();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
           hubReconnectTimer = window.setTimeout(connectSocket, 1000);
@@ -1535,13 +1534,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         return windowData?.tab_group_id || windowData?.id || "";
       }
 
-      function windowTabsFor(windowData) {
-        const groupId = windowGroupId(windowData);
-        return (activeWorkspace().windows || []).filter(
-          (candidate) => windowGroupId(candidate) === groupId,
-        );
-      }
-
       function visibleWindowData(windowData) {
         if (isOffCanvasPlacement(windowData)) {
           return false;
@@ -1550,29 +1542,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
           return true;
         }
         return Boolean(windowData.tab_group_active);
-      }
-
-      function trackWindowTabDragPoint(event) {
-        if (!windowTabDragState) return;
-        const point = clientPointFromDragEvent(event, canvas.getBoundingClientRect());
-        if (point) {
-          windowTabDragState.lastClientPoint = point;
-        }
-      }
-
-      function detachGeometryFromTabDrag(event, drag, windowData) {
-        const canvasRect = canvas.getBoundingClientRect();
-        const releasePoint = resolveDragReleasePoint(
-          event,
-          drag?.lastClientPoint,
-          canvasRect,
-        );
-        return detachGeometryFromClientPoint(
-          releasePoint,
-          windowData,
-          canvasRect,
-          viewport,
-        );
       }
 
       function pointerWorldPoint(event) {
@@ -1882,6 +1851,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
           UI_TRACE_EVENT.renderAppState,
           { tabs: Array.isArray(nextState?.tabs) ? nextState.tabs.length : 0 },
           () => {
+            if (nextState?.active_tab_id !== appState.active_tab_id) splitSurfaces?.close();
             appState = mergeProjectCatalog(nextState || {
               app_version: "",
               tabs: [],
@@ -1892,6 +1862,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
             connectSocket();
             setVersionState(appState.app_version, versionState.latest);
             const tab = activeProjectTab();
+            document.getElementById("split-view-button").disabled = !tab;
             renderProjectPicker(tab);
             updateActionAvailability(tab);
             renderProjectOnboarding(tab);
@@ -2044,6 +2015,15 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       // The PM is not one of them. With no agent yet, it opens the Add Window
       // deck to launch one.
       function openSurface(surface) {
+        if (splitSurfaces?.isOpen()) {
+          if (!splitSurfaces.select(surface)) {
+            const existing = (activeWorkspace().windows || []).find(
+              (data) => surfaceForWindow(data) === surface && splitSurfaces.containsWindow(data.id),
+            );
+            if (existing) splitSurfaces.focusWindow(existing.id);
+          }
+          return;
+        }
         switch (surface) {
           case "issues":
             openWorkspaceOverview();
@@ -2304,6 +2284,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       }
 
       function clampWindowElementToCameraFrame(windowId) {
+        if (splitSurfaces?.isOpen()) return;
         const element = windowMap.get(windowId);
         if (!element) {
           return;
@@ -2416,6 +2397,25 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         if (!windowData) {
           return;
         }
+        if (splitSurfaces?.isOpen()) {
+          if (!splitSurfaces.containsWindow(windowId)) {
+            splitSurfaces.select(surfaceForWindow(windowData));
+          }
+          if (splitSurfaces.containsWindow(windowId)) {
+            if (notifyFocus) focusWindowRemotely(windowId);
+            else focusWindowLocally(windowId);
+            return;
+          }
+          // PM and legacy surfaces keep their existing single-view route.
+          splitSurfaces.close();
+        }
+        // The Windows rail also lists inactive members of saved window groups.
+        // Activate first; the next workspace render completes the pending frame.
+        if (windowData.tab_group_id && !windowData.tab_group_active) {
+          pendingFrameWindowId = windowId;
+          send({ kind: "activate_window_tab", id: windowId });
+          return;
+        }
         // Cap framing at 1:1 so the focused terminal never CSS-upscales (blur).
         const target = viewportForWorldRect(framingRectForWindow(windowData), {
           maxZoom: FRAME_ZOOM_MAX,
@@ -2480,7 +2480,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       let focusedWindowViewportReframeFrame = null;
 
       function frameFocusedWindowAfterViewportResize() {
-        if (!focusedId) {
+        if (splitSurfaces?.isOpen() || !focusedId) {
           return;
         }
         const windowData = workspaceWindowById(focusedId);
@@ -2739,6 +2739,9 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       // unit tests can reuse it.
       function canRefreshTerminalViewport(windowId) {
         const workspaceWindow = workspaceWindowById(windowId);
+        if (splitSurfaces?.isOpen() && !isOffCanvasPlacement(workspaceWindow)) {
+          return splitSurfaces.containsWindow(windowId);
+        }
         if (isOffCanvasPlacement(workspaceWindow)) {
           const terminalHost = terminalMap.get(windowId)?.terminal?.element?.parentElement;
           return elementHasLayoutBox(terminalHost);
@@ -3183,6 +3186,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
               modal,
               wizardModal,
               cloneProjectModal,
+              document.getElementById("open-project-path-modal"),
               branchCleanupModal,
               migrationModal,
             ],
@@ -3277,7 +3281,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         ),
       ) {
         const windowData = workspaceWindowById(windowId);
-        if (isOffCanvasPlacement(windowData)) {
+        if (isOffCanvasPlacement(windowData) || splitSurfaces?.containsWindow(windowId)) {
           send(updateTerminalGridMessage(windowId, cols, rows));
           return;
         }
@@ -3727,8 +3731,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
             const element = windowMap.get(windowId);
             if (!element) {
               renderWindowList();
-              refreshWindowTabTelemetry(windowData);
-
               return;
             }
             const chip = element.querySelector(".status-chip");
@@ -3758,7 +3760,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
             // expose either control.
             updateWindowKillSwitchControls(element, windowData, runtimeState);
             recomputeOperatorTelemetry();
-            refreshWindowTabTelemetry(windowData);
             label.textContent = windowRuntimeLabel(runtimeState);
             const runtimeDescription = windowRuntimeDescription(runtimeState, windowData?.preset);
             const statusTitle = effectiveDetail
@@ -3853,6 +3854,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       }
 
       function focusWindowLocally(windowId) {
+        splitSurfaces?.focusWindow(windowId);
         const targetElement = windowMap.get(windowId);
         if (focusedId === windowId && targetElement?.classList.contains("focused")) {
           raiseWindowElementLocally(targetElement);
@@ -3874,6 +3876,10 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       // Issue #4777 T-1: the pressed rail surface is the one the focused
       // window belongs to; no second selection state is kept.
       function syncSurfaceRail() {
+        if (splitSurfaces?.isOpen()) {
+          applySurfaceSelection(document, splitSurfaces.activeSurface());
+          return;
+        }
         const focused = focusedId
           ? (activeWorkspace().windows || []).find((windowData) => windowData.id === focusedId)
           : null;
@@ -3999,71 +4005,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         ) {
           send({ kind: "stop_all_windows" });
         }
-      }
-
-      // SPEC-3038 US-2: tabs carry the same Living Telemetry the window chrome
-      // shows. Only agent panes (terminal surface) report a state; other
-      // surfaces render plain tabs.
-      function windowTabTelemetryState(tab) {
-        if (!shouldShowRuntimeStatus(tab)) return "";
-        return runtimeStateForWindow(tab);
-      }
-
-      // AS-2.2: a runtime state change must repaint the tab strip of every
-      // window in the group (the visible strip belongs to the active window's
-      // element, not necessarily the one whose status changed).
-      function refreshWindowTabTelemetry(windowData) {
-        if (!windowData?.tab_group_id) return;
-        for (const tab of windowTabsFor(windowData)) {
-          const tabElement = windowMap.get(tab.id);
-          if (tabElement) renderWindowTabs(tab, tabElement);
-        }
-      }
-
-      function renderWindowTabs(windowData, element) {
-        const strip = element.querySelector(".window-tab-strip");
-        if (!strip) return;
-        renderWindowTabsView({
-          strip,
-          tabs: windowTabsFor(windowData).map((tab) => ({
-            ...tab,
-            agent_state: windowTabTelemetryState(tab),
-          })),
-          activeWindowId: windowData.id,
-          tooltipForWindow: windowTitleTooltip,
-          send,
-          requestClose: requestCloseWindow,
-          onTabDragStart: (event, tabId) => {
-            windowTabDragState = {
-              id: tabId,
-              docked: false,
-              lastClientPoint: clientPointFromDragEvent(
-                event,
-                canvas.getBoundingClientRect(),
-              ),
-            };
-            event.dataTransfer?.setData("text/plain", tabId);
-            if (event.dataTransfer) {
-              event.dataTransfer.effectAllowed = "move";
-            }
-          },
-          onTabDrag: trackWindowTabDragPoint,
-          onTabDragEnd: (event) => {
-            const drag = windowTabDragState;
-            trackWindowTabDragPoint(event);
-            windowTabDragState = null;
-            if (!drag || drag.docked) return;
-            const draggedWindow = workspaceWindowById(drag.id);
-            if (!draggedWindow?.tab_group_id) return;
-            const geometry = detachGeometryFromTabDrag(event, drag, draggedWindow);
-            if (!geometry) return;
-            send({
-              kind: "detach_window_tab",
-              id: drag.id,
-              geometry,
-            });
-          },
-        });
       }
 
       // SPEC-2008 camera-focus (UX fix): focus and camera move are SEPARATE.
@@ -5260,6 +5201,9 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         renderProjectOnboarding,
         applyWindowListEvent,
         applyCloneProjectReceiveEvent,
+        applyPickerReceiveEvent,
+        applyProjectOpenReceiveEvent,
+        clearPickerPending,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         handleWindowListEscape,
@@ -5622,10 +5566,10 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
                 <button class="icon-button" data-action="restart" aria-label="Restart agent" title="Restart agent" hidden>↻</button>
                 <button class="icon-button" data-action="minimize-to-issue" aria-label="Return to Issue list" title="Return to Issue list" hidden>▁</button>
                 <button class="icon-button" data-action="open-issue" aria-label="Open Issue" title="Open Issue" hidden>⧉</button>
+                <button class="icon-button" data-action="ungroup" aria-label="Ungroup window" title="Ungroup window" hidden>↗</button>
                 <button class="icon-button" data-action="close" aria-label="Close window">×</button>
               </div>
             </div>
-            <div class="window-tab-strip" aria-label="Window tabs"></div>
             <div class="window-body"></div>
             <div class="resize-handle"></div>
           `;
@@ -5634,6 +5578,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
 
           const titlebar = element.querySelector(".titlebar");
           const closeButton = element.querySelector("[data-action='close']");
+          const ungroupButton = element.querySelector("[data-action='ungroup']");
           const restartButton = element.querySelector("[data-action='restart']");
           const minimizeToIssueButton = element.querySelector("[data-action='minimize-to-issue']");
           const openIssueButton = element.querySelector("[data-action='open-issue']");
@@ -5670,6 +5615,17 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
             );
           });
 
+          ungroupButton.addEventListener("click", (event) => {
+            event.stopPropagation();
+            const currentWindow = workspaceWindowById(windowData.id);
+            if (!currentWindow?.tab_group_id) return;
+            send({
+              kind: "detach_window_tab",
+              id: currentWindow.id,
+              geometry: currentWindow.geometry,
+            });
+          });
+
           // SPEC-2008 camera-focus: minimize/maximize buttons were removed
           // (focusing a window flies the camera to frame it). The close (×)
           // button and the manual resize handle remain — framing fits the
@@ -5685,6 +5641,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
               return;
             }
             focusWindowRemotely(windowData.id);
+            if (splitSurfaces?.containsWindow(windowData.id)) return;
             // Issue #3364 — arm the same local edit guard as the resize path
             // so backlogged workspace_state broadcasts cannot fight the
             // pointer mid-drag, and capture the base revision for the drop
@@ -5715,30 +5672,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
             };
             titlebar.setPointerCapture(event.pointerId);
           });
-          titlebar.addEventListener("dragover", (event) => {
-            if (!windowTabDragState || windowTabDragState.id === windowData.id) {
-              return;
-            }
-            trackWindowTabDragPoint(event);
-            event.preventDefault();
-            if (event.dataTransfer) {
-              event.dataTransfer.dropEffect = "move";
-            }
-          });
-          titlebar.addEventListener("drop", (event) => {
-            if (!windowTabDragState || windowTabDragState.id === windowData.id) {
-              return;
-            }
-            event.preventDefault();
-            trackWindowTabDragPoint(event);
-            windowTabDragState.docked = true;
-            send({
-              kind: "dock_window_tab",
-              id: windowTabDragState.id,
-              target_id: windowData.id,
-            });
-          });
-
           resizeHandle.addEventListener("pointerdown", (event) => {
             event.stopPropagation();
             // SPEC-2014 Phase C1: Windows WebView2 occasionally fails to
@@ -5876,6 +5809,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
           return;
         }
 
+        element.querySelector("[data-action='ungroup']").hidden = !windowData.tab_group_id;
         element.querySelector(".title-text").textContent = windowDisplayTitle(windowData);
         const titleText = element.querySelector(".title-text");
         titleText.title = windowTitleTooltip(windowData);
@@ -5892,7 +5826,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         } else {
           delete element.dataset.pm;
         }
-        renderWindowTabs(windowData, element);
         if (windowData.agent_color) {
           element.dataset.agentColor = windowData.agent_color;
         } else {
@@ -5911,7 +5844,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
         const shouldPersistTerminalGeometry =
           previousWidth !== windowData.geometry.width ||
           previousHeight !== windowData.geometry.height;
-        element.classList.toggle("tabbed", windowTabsFor(windowData).length > 1);
         element.style.left = `${windowData.geometry.x}px`;
         element.style.top = `${windowData.geometry.y}px`;
         element.style.width = `${windowData.geometry.width}px`;
@@ -6073,6 +6005,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
               // with agent status events.
               recompute: recomputeOperatorTelemetry,
               afterSync: () => {
+                if (splitSurfaces?.isOpen()) return;
                 const topmostId = topmostWindowId(workspace);
                 if (topmostId && activeWindowIdSet?.has(topmostId)) {
                   focusWindowLocally(topmostId);
@@ -6086,6 +6019,7 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
                 }
               },
             });
+            splitSurfaces?.sync();
           },
         );
       }
@@ -6547,11 +6481,22 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
             applyKnowledgeReceiveEvent(event);
             break;
           case "project_open_error":
+            applyProjectOpenReceiveEvent(event);
             projectError = event.message;
             frontendUnits.projectWorkspaceShell.renderProjectPicker();
             frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
               frontendUnits.projectWorkspaceShell.activeProjectTab(),
             );
+            break;
+          case "project_opened":
+            applyProjectOpenReceiveEvent(event);
+            break;
+          case "picker_started":
+          case "picker_selected":
+          case "picker_cancelled":
+          case "picker_error":
+          case "picker_busy":
+            applyPickerReceiveEvent(event);
             break;
           // SPEC-3064 Phase 3 (E7): clone-project modal state and rendering
           // live in the project shell surface.
@@ -6960,8 +6905,6 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
           scheduleResizePointermoveApply();
         }
       });
-
-      window.addEventListener("dragover", trackWindowTabDragPoint);
 
       window.addEventListener("pointerup", (event) => {
         if (panState && panState.pointerId === event.pointerId) {
@@ -7485,6 +7428,31 @@ import { createCloseProjectController } from "/close-project-confirm-modal.js";
       if (kanbanDrawerBackdrop) {
         kanbanDrawerBackdrop.addEventListener("click", closeKanbanDrawer);
       }
+      splitSurfaces = createSplitSurfaces({
+        document,
+        stage,
+        getWindows: () => (activeWorkspace().windows || []).filter((data) => !isOffCanvasPlacement(data)),
+        getElement: (id) => windowMap.get(id),
+        restoreVisibility: (id, element) => { element.hidden = !visibleWindowData(workspaceWindowById(id)); },
+        openSurface: (surface) => {
+          const preset = surface === "issues" ? "issue" : surface;
+          send({ kind: "create_window", preset, bounds: visibleBounds() });
+        },
+        onChange: () => syncSurfaceRail(),
+        onLayout: (ids) => {
+          for (const id of ids) activateTerminalOnReveal(id);
+        },
+      });
+      document.getElementById("split-view-button").addEventListener("click", () => {
+        if (splitSurfaces.isOpen()) splitSurfaces.close();
+        else splitSurfaces.open(surfaceForWindow(workspaceWindowById(focusedId)));
+      });
+      window.addEventListener("resize", () => {
+        if (!splitSurfaces.isOpen()) return;
+        for (const id of windowMap.keys()) {
+          if (splitSurfaces.containsWindow(id)) scheduleTerminalFit(id, true);
+        }
+      });
       installSurfaceRail(document, { openSurface });
       // SPEC-2356 — keyboard equivalent for clicking the modal backdrop.
       // Without this, Esc only worked for the Hotkey overlay and Command
