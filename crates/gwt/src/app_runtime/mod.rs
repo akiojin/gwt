@@ -2339,7 +2339,7 @@ fn prepare_local_issue_monitor_claim_proposals(
     {
         return;
     }
-    let active_cap = monitor.config.max_active.max(1);
+    let active_cap = monitor.effective_max_active_agents();
     if monitor.active_count() >= active_cap {
         return;
     }
@@ -2849,7 +2849,7 @@ fn observe_local_claim_candidates(
     // FR-057: no launch profile means no claim, so the frontier is empty and
     // the scan spends no probe on it — the same gate the daemon scan applies.
     let claimable_cap = if monitor.has_launch_profile() {
-        monitor.config.max_active.max(1)
+        monitor.effective_max_active_agents()
     } else {
         0
     };
@@ -3067,6 +3067,7 @@ fn run_scheduled_issue_monitor_scan_with_budgets(
     }
 
     let mut monitor = gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
+    monitor.refresh_agent_capacity(project_root);
     // Issue #4084: this process is the local driver, so it classifies against
     // the canvas it just observed.
     if let Some(snapshot) = window_snapshot {
@@ -3169,6 +3170,7 @@ fn run_scheduled_issue_monitor_scan_with_budgets(
         &prefs_path,
         &mut monitor,
         |latest| {
+            latest.refresh_agent_capacity(project_root);
             latest.expire_stale_unbound_launches(now);
             // Issue #3883 AC-2/AC-3: restore tracking for agent windows that
             // are still on the canvas, inside the transaction that persists
@@ -6656,6 +6658,7 @@ impl AppRuntime {
                 gwt::IssueMonitorConfig::default(),
                 prefs.clone(),
             );
+            monitor.refresh_agent_capacity(project_root);
             let result = mutation(&mut monitor);
             Self::apply_local_issue_monitor_fallback_projection(
                 &mut monitor,
@@ -8064,8 +8067,11 @@ impl AppRuntime {
         &self,
         client_id: Option<&str>,
         project_root: Option<&Path>,
-        monitor: gwt::IssueMonitorState,
+        mut monitor: gwt::IssueMonitorState,
     ) -> Vec<OutboundEvent> {
+        if let Some(root) = project_root {
+            monitor.refresh_agent_capacity(root);
+        }
         let context = project_root.and_then(|root| self.project_context_for_root(root));
         let mut status = monitor.status_view();
         self.apply_issue_monitor_launch_profile_status(&mut status, project_root);
@@ -10125,7 +10131,8 @@ impl AppRuntime {
                     publication,
                     "max-active",
                     |monitor| {
-                        monitor.set_max_active_agents(max_active_agents);
+                        monitor.set_max_active_agents_override(max_active_agents);
+                        monitor.refresh_agent_capacity(&context.project_root);
                     },
                 )
             }
