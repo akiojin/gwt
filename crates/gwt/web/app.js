@@ -5439,7 +5439,7 @@ import { createUiStateStore } from "/ui-state-store.js";
       }
 
       const pmChatViews = new Map();
-      const { bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, subscribePmWindowState } = createPmWindowModel();
+      const { bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, subscribePmWindowState, subscribePmWindowView } = createPmWindowModel();
       const renderedTerminalPackets = new Map();
       subscribePmWindowState(state => state.windows[state.changedWindowId], state => {
         if (!state) return;
@@ -5449,8 +5449,6 @@ import { createUiStateStore } from "/ui-state-store.js";
           else frontendUnits.terminalHost.writeOutput(state.windowId, packet.dataBase64);
           renderedTerminalPackets.set(state.windowId, packet);
         }
-        const view = pmChatViews.get(state.windowId);
-        if (view) view.logHost.dataset.stateVersion = String(state.revision);
       });
 
       function disposePmChat(windowId) {
@@ -5506,7 +5504,7 @@ import { createUiStateStore } from "/ui-state-store.js";
         });
         pmChatViews.set(windowData.id, view);
         bindPmWindowState(windowData.id, windowData.session_id);
-        view.unsubscribe = subscribePmWindowState(state => state.windows[windowData.id], state => {
+        view.unsubscribe = subscribePmWindowView(state => state.windows[windowData.id], state => {
           view.controller.update(state);
           if (state) view.logHost.dataset.stateVersion = String(state.revision);
         });

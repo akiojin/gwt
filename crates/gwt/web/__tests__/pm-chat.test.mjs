@@ -128,6 +128,27 @@ test('Reports and raw terminal share one immutable version without replaying ter
   assert.ok(Object.isFrozen(model.readPmWindowState().windows.pm.reports));
 });
 
+test('RAW updates advance the view version without serializing unchanged filtered Reports', () => {
+  const { root, model, update } = fixture();
+  update([report(), { ...report('qa'), kind: 'qa', question: 'Why?' }]);
+  const select = root.querySelector('select');
+  select.querySelector('option[value="qa"]').selected = true;
+  select.dispatchEvent(new root.ownerDocument.defaultView.Event('change'));
+  const first = root.querySelector('article');
+  const stringify = JSON.stringify;
+  let serialized = 0;
+  try {
+    JSON.stringify = (...args) => { serialized++; return stringify(...args); };
+    for (const packet of ['one', 'two', 'three']) {
+      model.applyPmWindowReceiveEvent({ kind: 'terminal_output', id: 'pm',
+        data_base64: Buffer.from(packet).toString('base64') });
+    }
+  } finally { JSON.stringify = stringify; }
+  assert.equal(serialized, 0, 'RAW never scans the full Reports history');
+  assert.equal(root.querySelector('article'), first);
+  assert.equal(root.dataset.stateVersion, String(model.readPmWindowState().windows.pm.revision));
+});
+
 test('Execution log toggle retains Reports; stale sessions and native transcript cannot replace reports', () => {
   const { root, model, update, visibility } = fixture();
   update([report()]);

@@ -136,12 +136,12 @@ export function scanModule(source, file, { modules, rootName } = {}) {
               path: path + ">" + handler.name + ">" + finding.path });
           }
         }
-        else if (!(model && ["read", "update", "subscribe", "dispose"].includes(method))
+        else if (!(model && ["read", "update", "subscribe", "subscribeView", "dispose"].includes(method))
           && !dataMethods.has(method) && !callbacks.has(method) && method !== "addEventListener"
           && !pureNamespaces.test(spelling) && !pureObject.test(spelling)
           && !builtins.has(callee.name) && !schedules.has(callee.name)
           && !["clearTimeout", "clearInterval", "cancelAnimationFrame"].includes(callee.name)) add("unresolved-call", node, path, context);
-        const executeCallbacks = callbacks.has(method) || schedules.has(callee.name) || (model && ["update", "subscribe"].includes(method));
+        const executeCallbacks = callbacks.has(method) || schedules.has(callee.name) || (model && ["update", "subscribe", "subscribeView"].includes(method));
         for (const argument of node.arguments) {
           if (executeCallbacks) {
             const fn = functionPattern.test(argument.type) ? argument : argument.type === "Identifier" ? resolve(node, argument.name).fn : null;

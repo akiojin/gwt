@@ -19,7 +19,15 @@ test.describe('PM reports', () => {
       page.on('pageerror', error => errors.push(error.message));
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
       const theme = info.project.name.includes('light') ? 'light' : 'dark';
-      await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
+      await page.addInitScript(value => {
+        localStorage.setItem('gwt:ui:theme', value);
+        // This fixture explicitly loads Reports. Keep the periodic poll from
+        // racing the controlled multi-packet render assertion below.
+        window.setInterval = new Proxy(window.setInterval, { apply(target, receiver, args) {
+          if (typeof args[0] === 'function' && args[0].name === 'requestVisiblePmReports') return 0;
+          return Reflect.apply(target, receiver, args);
+        } });
+      }, theme);
       await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(BASE).origin });
       await gotoLiveGwt(page, BASE, { enableTestBridge: true });
       const pane = page.locator('.workspace-window').filter({ has: page.locator('.pm-chat') });
@@ -107,22 +115,40 @@ test.describe('PM reports', () => {
       await kindFilter.selectOption('all');
 
       const terminal = await pane.locator('.terminal-root').elementHandle();
-      await page.evaluate(({ id, session }) => {
+      const batching = await page.evaluate(async ({ id, session }) => {
+        const pane = document.querySelector(`.workspace-window[data-id="${id}"]`)!;
+        const views = [pane.querySelector('.pm-chat')!, pane.querySelector('.pm-conversation-log')!];
+        const versions = () => views.map(node => node.getAttribute('data-state-version'));
+        const before = versions();
+        const writes = [0, 0];
+        const observer = new MutationObserver(records => {
+          for (const record of records) writes[views.indexOf(record.target as Element)]++;
+        });
+        for (const node of views) observer.observe(node, { attributes: true, attributeFilter: ['data-state-version'] });
         const socket = (window as any).__gwtPlaywrightSockets.find((candidate: WebSocket) =>
           candidate.readyState === WebSocket.OPEN && new URL(candidate.url).searchParams.has('repo_hash'));
         for (const event of [
           { kind: 'terminal_snapshot', id, data_base64: btoa('RAW snapshot\r\n') },
-          { kind: 'terminal_output', id, data_base64: btoa('RAW appended\r\n') },
+          { kind: 'terminal_output', id, data_base64: btoa('RAW one\r\n') },
+          { kind: 'terminal_output', id, data_base64: btoa('RAW two\r\n') },
+          { kind: 'terminal_output', id, data_base64: btoa('RAW three\r\n') },
           { kind: 'pm_conversation', id, session_id: session, snapshot: { messages: [{ text: 'Native transcript must not appear' }] } },
           { kind: 'pm_reports', id, session_id: 'stale-session', reports: [] },
         ]) socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
+        const immediate = versions();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        observer.disconnect();
+        return { before, immediate, final: versions(), writes };
       }, { id, session: SESSION });
+      expect(batching.immediate).toEqual(batching.before);
+      expect(batching.writes).toEqual([1, 1]);
+      expect(batching.final[0]).toBe(batching.final[1]);
+      expect(Number(batching.final[0])).toBeGreaterThan(Number(batching.before[0]));
       await expect(reports).not.toContainText('RAW');
       await expect(reports).not.toContainText('Native transcript');
       await pane.getByRole('button', { name: 'Execution log', exact: true }).click();
       await expect(kindFilter).not.toBeVisible();
-      await expect(pane.locator('.xterm')).toContainText('RAW snapshot');
-      await expect(pane.locator('.xterm')).toContainText('RAW appended');
+      await expect(pane.locator('.xterm')).toContainText(/RAW snapshot[\s\S]*RAW one[\s\S]*RAW two[\s\S]*RAW three/);
       expect(await pane.locator('.terminal-root').evaluate((node, original) => node === original, terminal)).toBe(true);
       await pane.getByRole('button', { name: 'Reports', exact: true }).click();
       await expect(report).toBeVisible();

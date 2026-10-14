@@ -75,12 +75,15 @@ test("synchronous and scheduled callbacks retain the receiver boundary", () => {
 });
 
 test("subscribing inside a receiver includes the immediately rendered view", () => {
-  const findings = scanModule(`import { createUiStateStore } from "./ui-state-store.js";
+  for (const method of ['subscribe', 'subscribeView']) {
+    const findings = scanModule(`import { createUiStateStore } from "./ui-state-store.js";
     const model = createUiStateStore({ value: "" });
     function receive(event) {
-      model.subscribe(state => state.value, value => { element.textContent = value; });
+      model.${method}(state => state.value, value => { element.textContent = value; });
     }`, "fixture.js");
-  assert.equal(findings.filter(finding => finding.kind === "dom-write").length, 1);
+    assert.equal(findings.filter(finding => finding.kind === "dom-write").length, 1, method);
+    assert.equal(findings.filter(finding => finding.kind === 'unresolved-call').length, 0, method);
+  }
 });
 
 test("recursive helpers terminate even when nested switches change case context", () => {

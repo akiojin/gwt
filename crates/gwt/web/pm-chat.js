@@ -42,7 +42,8 @@ export function createPmWindowModel() {
   }
   function readPmWindowState() { return model.read(); }
   function subscribePmWindowState(select, render) { return model.subscribe(select, render); }
-  return { bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, readPmWindowState, subscribePmWindowState };
+  function subscribePmWindowView(select, render) { return model.subscribeView(select, render); }
+  return { bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, readPmWindowState, subscribePmWindowState, subscribePmWindowView };
 }
 
 // Read-only report view. The caller owns polling and the unchanged terminal.
@@ -52,6 +53,8 @@ export function createPmChat({ document, root, sessionId, onLogVisibility,
   let disposed = false;
   let logs = false;
   let digest = '';
+  let previousReports, previousKind;
+  let visibleReports = [];
   let latestState;
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -104,8 +107,9 @@ export function createPmChat({ document, root, sessionId, onLogVisibility,
     latestState = state;
     root.dataset.stateVersion = String(state.revision);
     const reports = state.reports;
-    const visibleReports = kindSelect.value === 'all' ? reports : reports.filter(report => report.kind === kindSelect.value);
-    const nextDigest = JSON.stringify([kindSelect.value, visibleReports]);
+    const changed = reports !== previousReports || kindSelect.value !== previousKind;
+    if (changed) visibleReports = kindSelect.value === 'all' ? reports : reports.filter(report => report.kind === kindSelect.value);
+    const nextDigest = changed ? JSON.stringify([kindSelect.value, visibleReports]) : digest;
     if (digest !== nextDigest) {
       const atBottom = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <= 32;
       const previousScroll = transcript.scrollTop;
@@ -147,6 +151,8 @@ export function createPmChat({ document, root, sessionId, onLogVisibility,
       transcript.scrollTop = atBottom ? transcript.scrollHeight : previousScroll;
       digest = nextDigest;
     }
+    previousReports = reports;
+    previousKind = kindSelect.value;
     notice.textContent = state.error || (!state.loaded ? 'Loading PM reports…'
       : !reports.length ? 'No PM reports yet. Use the execution log to interact with PM.'
         : visibleReports.length ? '' : `No ${kindLabels[kindSelect.value]} reports yet.`);
@@ -158,6 +164,8 @@ export function createPmChat({ document, root, sessionId, onLogVisibility,
     transcript.replaceChildren();
     transcript.scrollTop = 0;
     digest = '';
+    previousReports = previousKind = undefined;
+    visibleReports = [];
     showLogs(false);
   }
   function dispose() {
