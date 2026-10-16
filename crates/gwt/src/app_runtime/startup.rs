@@ -1738,21 +1738,24 @@ impl AppRuntime {
         // nobody asked for, so a terminal predecessor generation is left
         // alone instead of being continued into a new Active generation.
         config.automatic_restore = origin == RestoreOrigin::Automatic;
-        let agent_name = self.tab(tab_id).and_then(|tab| {
-            tab.workspace
-                .persisted()
-                .windows
-                .iter()
-                .find(|window| {
-                    crate::runtime_support::window_is_agent_pane(window)
-                        && matches!(
-                            window.status,
-                            WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                        )
-                        && window.session_id.as_deref() == Some(session.id.as_str())
-                })
-                .and_then(|window| window.agent_name.clone())
-        });
+        let agent_name = self
+            .tab(tab_id)
+            .and_then(|tab| {
+                tab.workspace
+                    .persisted()
+                    .windows
+                    .iter()
+                    .find(|window| {
+                        crate::runtime_support::window_is_agent_pane(window)
+                            && matches!(
+                                window.status,
+                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
+                            )
+                            && window.session_id.as_deref() == Some(session.id.as_str())
+                    })
+                    .and_then(|window| window.agent_name.clone())
+            })
+            .or_else(|| session.agent_name.clone());
         let geometry = self
             .remove_stale_paused_agent_window(tab_id, &session.id, None)
             .unwrap_or(fallback_geometry);
@@ -1770,6 +1773,7 @@ impl AppRuntime {
             config,
             geometry,
             workspace_resume_context,
+            agent_name.clone(),
         ) {
             Ok(mut events) => {
                 if let Some(window_id) = self
