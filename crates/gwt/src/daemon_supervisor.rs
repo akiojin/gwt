@@ -18,10 +18,8 @@
 //! Issue #3526 settled the Windows residency model on the same shape: the
 //! daemon is a user-session child of the GUI (named-pipe transport), not a
 //! Windows Service — a service could not create agent panes anyway and
-//! would not share the per-user `~/.gwt` state. Only the child's signal
-//! delivery differs: Unix sends `SIGTERM` so the serve loop unlinks its
-//! socket, Windows terminates the child and relies on the liveness-driven
-//! endpoint / authority-fence recovery that every crash already needs.
+//! would not share the per-user `~/.gwt` state. A GUI releases its connection
+//! presence at shutdown; the daemon decides when the final GUI has left.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -70,7 +68,7 @@ pub fn daemon_spawn_request(gwtd_path: &Path, project_root: &Path) -> DaemonSpaw
     DaemonSpawnRequest {
         program: gwtd_path.to_path_buf(),
         current_dir: project_root.to_path_buf(),
-        stdin_envelope: "{\"schema_version\":1,\"operation\":\"daemon.start\",\"params\":{}}\n"
+        stdin_envelope: "{\"schema_version\":1,\"operation\":\"daemon.start\",\"params\":{\"startup_intent\":\"gui_project\"}}\n"
             .to_string(),
     }
 }
@@ -120,9 +118,9 @@ pub struct DaemonEnsureInputs<'a> {
 /// Owns the daemon children this process started.
 ///
 /// Children are reaped lazily inside [`DaemonSupervisor::ensure_running`]
-/// rather than by a per-child waiter thread. That keeps the supervisor free of
-/// background threads. Owned children are stopped through their child handles;
-/// an external stale-version candidate must authenticate before it is signalled.
+/// while the GUI is active. On GUI shutdown, detached waiters reap them without
+/// stopping a daemon shared with another GUI. A stale-version candidate must
+/// authenticate before it is signalled.
 pub struct DaemonSupervisor {
     spawn: DaemonSpawner,
     children: Mutex<HashMap<PathBuf, Child>>,
@@ -274,10 +272,10 @@ impl DaemonSupervisor {
         let child_endpoint = child_endpoint_for_project(&children, &endpoint_path);
         let started_child_pid = reap_finished_child(&mut children, &child_endpoint);
 
-        let action = crate::daemon_publisher::resolve_project_daemon_bootstrap(
+        let action = resolve_gui_daemon_bootstrap(
             &gwt_home,
             &scope,
-            Some(expected_daemon_version),
+            expected_daemon_version,
             is_process_alive,
         )?;
 
@@ -296,10 +294,10 @@ impl DaemonSupervisor {
                         "daemon supervisor shut down during retirement verification".to_string()
                     );
                 }
-                let current = crate::daemon_publisher::resolve_project_daemon_bootstrap(
+                let current = resolve_gui_daemon_bootstrap(
                     &gwt_home,
                     &scope,
-                    Some(expected_daemon_version),
+                    expected_daemon_version,
                     is_process_alive,
                 )?;
                 if !matches!(current, DaemonBootstrapAction::RetireStaleVersion { endpoint: current } if current == endpoint)
@@ -308,18 +306,16 @@ impl DaemonSupervisor {
                         "daemon authority changed during retirement verification".to_string()
                     );
                 }
-                // Issue #4038 (AC-6): a daemon from a previous build survived
-                // the update (or was started by a hook while the old binary
-                // was still installed). Adopting it would serve stale logic
-                // for this project; retire it and let the next ensure tick
-                // spawn a version-matched replacement once its descriptor is
-                // unlinked.
+                // Retire an authenticated incompatible owner, including a
+                // same-version IPC-only build. The next ensure may spawn only
+                // after existing authority resolution proves that owner gone.
                 tracing::warn!(
                     pid = endpoint.pid,
                     daemon_version = %endpoint.daemon_version,
                     expected_daemon_version,
+                    project_transport_available = endpoint.project_transport_url.is_some(),
                     project_root = %project_root.display(),
-                    "retiring a runtime daemon of another gwt version instead of reusing it"
+                    "retiring a runtime daemon incompatible with this GUI"
                 );
                 retire_stale_daemon(endpoint.pid);
                 Ok(DaemonEnsureOutcome::RetiringStale { pid: endpoint.pid })
@@ -360,28 +356,45 @@ impl DaemonSupervisor {
         reap_finished_child(&mut children, &child_endpoint).is_some()
     }
 
-    /// Terminate every daemon this process started.
-    ///
-    /// The daemon is deliberately not left behind for the next launch: nothing
-    /// in the endpoint contract compares `daemon_version`, so a surviving
-    /// daemon from a previous build would be reused after an update. Stopping
-    /// the ones we own keeps exactly one, version-matched driver per project.
+    /// Stop admission and release child handles to non-destructive reapers.
+    /// Daemon lifetime follows all authenticated GUI presences, not merely the
+    /// GUI that happened to start it. Version retirement remains authenticated.
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
         for (endpoint_path, mut child) in children.drain() {
-            // SIGTERM lets the serve loop unlink its socket and endpoint file;
-            // `Child::kill` sends SIGKILL and would leave both behind.
-            terminate_gracefully(&mut child);
-            if let Err(error) = child.wait() {
-                tracing::warn!(
-                    %error,
-                    endpoint = %endpoint_path.display(),
-                    "failed to reap a runtime daemon during shutdown"
-                );
-            }
+            std::thread::spawn(move || {
+                if let Err(error) = child.wait() {
+                    tracing::warn!(%error, endpoint = %endpoint_path.display(),
+                        "failed to reap a detached runtime daemon");
+                }
+            });
         }
     }
+}
+
+/// Only GUI adoption requires the project transport. IPC-only callers retain
+/// the common bootstrap contract. A missing capability is a live incompatible
+/// owner, never evidence that a second owner may be spawned.
+fn resolve_gui_daemon_bootstrap(
+    gwt_home: &Path,
+    scope: &gwt_core::daemon::RuntimeScope,
+    expected_version: &str,
+    is_process_alive: &dyn Fn(u32) -> bool,
+) -> Result<gwt_core::daemon::DaemonBootstrapAction, String> {
+    use gwt_core::daemon::DaemonBootstrapAction;
+    let action = crate::daemon_publisher::resolve_project_daemon_bootstrap(
+        gwt_home,
+        scope,
+        Some(expected_version),
+        is_process_alive,
+    )?;
+    Ok(match action {
+        DaemonBootstrapAction::Reuse(endpoint) if endpoint.project_transport_url.is_none() => {
+            DaemonBootstrapAction::RetireStaleVersion { endpoint }
+        }
+        action => action,
+    })
 }
 
 fn authenticate_retirement_candidate(
@@ -489,13 +502,6 @@ fn last_daemon_stderr_line(endpoint_path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-#[cfg(unix)]
-fn terminate_gracefully(child: &mut Child) {
-    // The child has not been reaped yet (we still hold its handle), so the pid
-    // cannot have been recycled by another process.
-    terminate_pid_gracefully(child.id());
-}
-
 /// Issue #4038 (AC-6): SIGTERM a daemon named by a live endpoint descriptor so
 /// its serve loop unlinks the socket and descriptor. Liveness was just
 /// checked by the caller through the same descriptor, which is the strongest
@@ -511,22 +517,9 @@ fn terminate_pid_gracefully(pid: u32) {
     }
 }
 
-/// Windows has no cross-process cooperative signal for a windowless child
-/// (console control events need a shared console, which a `CREATE_NO_WINDOW`
-/// child does not have), so the supervisor terminates the daemon outright.
-/// The endpoint descriptor and authority fence it leaves behind are exactly
-/// what a crashed daemon leaves, and both are reclaimed by the liveness
-/// probes in `resolve_bootstrap_action` and the fence recovery (Issue #3526).
-#[cfg(windows)]
-fn terminate_gracefully(child: &mut Child) {
-    if let Err(error) = child.kill() {
-        tracing::warn!(pid = child.id(), %error, "failed to terminate a runtime daemon");
-    }
-}
-
 /// Issue #4038 (AC-6): Windows counterpart for a stale-version daemon this
-/// GUI did not spawn (no `Child` handle). Terminated outright like
-/// [`terminate_gracefully`]; the descriptor and fence it leaves behind are
+/// GUI did not spawn (no `Child` handle). Terminated outright; the descriptor
+/// and fence it leaves behind are
 /// reclaimed by the same liveness-driven recovery a crashed daemon needs.
 #[cfg(windows)]
 fn terminate_pid_gracefully(pid: u32) {
@@ -716,6 +709,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ensure_running_retires_a_live_daemon_of_another_version() {
+        check_authenticated_retirement("0.0.1-stale", false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_version_without_project_transport_is_retired_only_after_authentication() {
+        check_authenticated_retirement(env!("CARGO_PKG_VERSION"), false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_transport_appearing_during_authentication_prevents_retirement() {
+        check_authenticated_retirement(env!("CARGO_PKG_VERSION"), true);
+    }
+
+    #[cfg(unix)]
+    fn check_authenticated_retirement(version: &str, publish_transport_during_auth: bool) {
         use gwt_core::daemon::{persist_endpoint, DaemonEndpoint, RuntimeScope, RuntimeTarget};
 
         let gwt_home = tempfile::TempDir::new().expect("gwt home");
@@ -724,19 +734,37 @@ mod tests {
             RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).expect("scope");
         let socket_path = gwt_home.path().join("retire.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
         let endpoint = DaemonEndpoint::new(
             scope.clone(),
             std::process::id(),
             socket_path.display().to_string(),
             "secret-token".into(),
-            "0.0.1-stale".into(),
+            version.into(),
         );
         persist_endpoint(&scope.endpoint_path(gwt_home.path()), &endpoint).expect("persist");
 
         let server_scope = scope.clone();
+        let mut server_endpoint = endpoint.clone();
+        let endpoint_path = scope.endpoint_path(gwt_home.path());
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             use std::io::{BufRead, Write};
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if !matches!(
+                            stop_rx.recv_timeout(std::time::Duration::from_millis(100)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            return;
+                        }
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();
@@ -748,12 +776,16 @@ mod tests {
                 serde_json::from_str(&line).unwrap();
             assert_eq!(request.scope, server_scope);
             assert_eq!(request.auth_token, "secret-token");
+            if publish_transport_during_auth {
+                server_endpoint.project_transport_url = Some("http://127.0.0.1:12345".into());
+                persist_endpoint(&endpoint_path, &server_endpoint).unwrap();
+            }
             writeln!(
                 stream,
                 "{}",
                 serde_json::to_string(&gwt_core::daemon::IpcHandshakeResponse {
                     protocol_version: request.protocol_version,
-                    daemon_version: "0.0.1-stale".into(),
+                    daemon_version: server_endpoint.daemon_version.clone(),
                     accepted: true,
                     rejection_reason: None,
                 })
@@ -770,21 +802,25 @@ mod tests {
             ))
         });
         let retired = std::sync::Mutex::new(Vec::new());
-        let outcome = supervisor
-            .ensure_running_with(
-                project.path(),
-                DaemonEnsureInputs {
-                    gwt_home: gwt_home.path().to_path_buf(),
-                    is_process_alive: &|pid| pid == std::process::id(),
-                    expected_daemon_version: env!("CARGO_PKG_VERSION"),
-                    retire_stale_daemon: &|pid| retired.lock().unwrap().push(pid),
-                },
-            )
-            .expect("ensure succeeds");
+        let outcome = supervisor.ensure_running_with(
+            project.path(),
+            DaemonEnsureInputs {
+                gwt_home: gwt_home.path().to_path_buf(),
+                is_process_alive: &|pid| pid == std::process::id(),
+                expected_daemon_version: env!("CARGO_PKG_VERSION"),
+                retire_stale_daemon: &|pid| retired.lock().unwrap().push(pid),
+            },
+        );
 
+        let _ = stop_tx.send(());
         server.join().unwrap();
+        if publish_transport_during_auth {
+            assert!(outcome.unwrap_err().contains("authority changed"));
+            assert!(retired.lock().unwrap().is_empty());
+            return;
+        }
         assert_eq!(
-            outcome,
+            outcome.expect("ensure succeeds"),
             DaemonEnsureOutcome::RetiringStale {
                 pid: std::process::id()
             }
@@ -794,6 +830,47 @@ mod tests {
             scope.endpoint_path(gwt_home.path()).exists(),
             "the live daemon unlinks its own descriptor on SIGTERM; the supervisor does not"
         );
+    }
+
+    #[test]
+    fn missing_project_transport_cannot_retire_an_unauthenticated_owner() {
+        use gwt_core::daemon::{persist_endpoint, DaemonEndpoint, RuntimeScope, RuntimeTarget};
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
+        let endpoint = DaemonEndpoint::new(
+            scope.clone(),
+            std::process::id(),
+            home.path().join("absent.sock").display().to_string(),
+            "token".into(),
+            env!("CARGO_PKG_VERSION").into(),
+        );
+        persist_endpoint(&scope.endpoint_path(home.path()), &endpoint).unwrap();
+        assert!(
+            matches!(
+                crate::daemon_publisher::resolve_project_daemon_bootstrap(
+                    home.path(),
+                    &scope,
+                    None,
+                    &|_| true
+                )
+                .unwrap(),
+                gwt_core::daemon::DaemonBootstrapAction::Reuse(_)
+            ),
+            "IPC-only callers keep the existing daemon.start contract"
+        );
+        let supervisor =
+            DaemonSupervisor::with_spawner(|_| panic!("live owner must never be duplicated"));
+        let result = supervisor.ensure_running_with(
+            project.path(),
+            DaemonEnsureInputs {
+                gwt_home: home.path().to_path_buf(),
+                is_process_alive: &|_| true,
+                expected_daemon_version: env!("CARGO_PKG_VERSION"),
+                retire_stale_daemon: &|_| panic!("unauthenticated owner must not be signalled"),
+            },
+        );
+        assert!(result.unwrap_err().contains("not authenticated"));
     }
 
     fn supervisor_source_between(start: &str, end: &str) -> &'static str {

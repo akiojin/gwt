@@ -40,10 +40,10 @@ use uuid::Uuid;
 mod app_runtime;
 mod attachment_upload;
 mod dispatch_watchdog;
-mod docker_launch;
+use gwt::docker_launch;
 mod embedded_server;
 mod embedded_web;
-mod launch_runtime;
+use gwt::launch_runtime;
 mod project_index_bootstrap;
 mod repo_browser;
 mod runtime_health_poller;
@@ -143,10 +143,6 @@ pub(crate) use update_front_door::spawn_startup_update_check;
 pub(crate) use update_front_door::{classify_startup_update_state, StartupUpdateAction};
 
 type ClientId = String;
-const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
-const DOCKER_GWTD_BIN_PATH: &str = "/usr/local/bin/gwtd";
-const DOCKER_HOST_GWT_BIN_NAME: &str = "gwt-linux";
-const DOCKER_HOST_GWTD_BIN_NAME: &str = "gwtd-linux";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GuiFrontDoorLaunchSurface<'a> {
@@ -1229,6 +1225,7 @@ fn spawn_board_projection_refresh(
 /// resolve, so a daemon that comes up later is picked up automatically.
 #[derive(Default)]
 struct BoardDaemonSubscriberRegistry {
+    project_connections: Option<gwt::project_runtime::client::ProjectConnections>,
     subscribers: HashMap<
         PathBuf,
         (
@@ -1240,6 +1237,9 @@ struct BoardDaemonSubscriberRegistry {
 
 impl BoardDaemonSubscriberRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: EventLoopProxy<UserEvent>) {
+        if let Some(connections) = &mut self.project_connections {
+            connections.sync(app.project_contexts().into_iter().map(|context| (context.project_key, context.project_root)));
+        }
         let mut active_roots = HashSet::new();
         for tab in &app.tabs {
             let Some(context) = app.project_context(&tab.id) else {
@@ -1269,6 +1269,9 @@ impl BoardDaemonSubscriberRegistry {
     }
 
     fn shutdown(&mut self) {
+        if let Some(connections) = &mut self.project_connections {
+            connections.shutdown();
+        }
         self.subscribers.clear();
     }
 }
@@ -1330,6 +1333,42 @@ fn dispatch_daemon_project_event(
     payload: serde_json::Value,
     current_pid: u32,
 ) {
+    if channel == "project_runtime" {
+        if payload.get("event").and_then(serde_json::Value::as_str) == Some("pm_ensure_requested") {
+            if let Some(target)=payload.get("target").cloned().and_then(|value|serde_json::from_value(value).ok()) {
+                proxy.for_project(context.clone()).send(UserEvent::OwnerPmEnsureRequested { context:context.clone(),target });
+            }
+            return;
+        }
+        if payload.get("event").and_then(serde_json::Value::as_str) == Some("projection_close") {
+            if let Some(request) = payload.get("request").cloned().and_then(|value|serde_json::from_value(value).ok()) {
+                proxy.for_project(context.clone()).send(UserEvent::ProjectProjectionClose { context:context.clone(),request });
+            }
+            return;
+        }
+        if payload.get("event").and_then(serde_json::Value::as_str) == Some("monitor_presentation") {
+            if let Some(request) = payload.get("request").and_then(|request|
+                serde_json::from_value::<gwt::project_runtime::monitor::MonitorPresentationRequest>(request.clone()).ok()) {
+                proxy.for_project(context.clone()).send(UserEvent::MonitorPresentationRequested {
+                    context:context.clone(), request,
+                });
+            }
+            return;
+        }
+        if payload.get("event").and_then(serde_json::Value::as_str) != Some("pane_finalized") { return; }
+        #[derive(serde::Deserialize)]
+        struct PaneFinalized {
+            target: gwt::project_runtime::owner::CloseExactRequest,
+            remove_window: bool,
+            status: WindowProcessStatus,
+        }
+        let Ok(fact) = serde_json::from_value::<PaneFinalized>(payload) else { return; };
+        proxy.for_project(context.clone()).send(UserEvent::RemotePaneCompleted(Box::new(app_runtime::RemotePaneCompleted {
+            context: context.clone(), receipt: fact.target, remove_window: fact.remove_window,
+            status: fact.status, result: Ok(()),
+        })));
+        return;
+    }
     if let Some(event) =
         daemon_broadcast_user_event(channel, payload, &context.project_root, current_pid)
     {
@@ -1341,6 +1380,7 @@ fn daemon_subscriber_channels() -> Vec<String> {
     vec![
         "board".to_string(),
         "workspace".to_string(),
+        "project_runtime".to_string(),
         gwt::runtime_daemon_events::RUNTIME_OUTPUT_CHANNEL.to_string(),
         gwt::runtime_daemon_events::RUNTIME_STATUS_CHANNEL.to_string(),
         gwt::runtime_daemon_events::RUNTIME_HOOK_CHANNEL.to_string(),
@@ -1489,11 +1529,6 @@ fn issue_monitor_daemon_user_event(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DockerBundleMounts {
-    host_gwt: PathBuf,
-    host_gwtd: PathBuf,
-}
 
 /// Shared lock-free PTY writer registry used by the WebSocket fast-path.
 ///
@@ -1659,11 +1694,6 @@ enum UserEvent {
     RuntimeApprovalResolutionCancelled {
         id: String,
     },
-    /// Issue #3702: the fast-path just submitted or cleared a composer that
-    /// had unsent keystrokes. Deliver one coalesced PM wake if one was held.
-    FlushPendingPmWake {
-        id: String,
-    },
     RuntimeApprovalSettle {
         id: String,
         token: u64,
@@ -1758,7 +1788,7 @@ enum UserEvent {
     },
     /// Issue #4378 AC-2: the startup generation reaper finished on the
     /// blocking worker; Issue Monitor launch deliveries held meanwhile replay.
-    StartupGenerationReaperCompleted,
+    StartupGenerationReaperCompleted { result: Result<(), String> },
     WorkspaceProjectionChanged {
         project_root: PathBuf,
     },
@@ -1825,6 +1855,8 @@ enum UserEvent {
     /// questions. The scan cadence is a user-tunable poll interval (300s by
     /// default); daemon supervision is a liveness check that must not inherit
     /// it, or a crashed daemon would leave the control lane dead for minutes.
+    OwnerPmEnsureRequested { context:app_runtime::ProjectContext,target:gwt::project_runtime::owner::CloseExactRequest },
+    ProjectProjectionClose { context: app_runtime::ProjectContext, request: gwt::project_runtime::agent_frontend::ProjectionCloseRequest },
     RuntimeDaemonEnsureTick,
     /// Issue #3927 (SPEC #3340 FR-045): observer tick for runtime-owned
     /// terminal convergence of Issue-linked Agent windows. Its own short
@@ -1849,7 +1881,6 @@ enum UserEvent {
     },
     /// Completion of an off-event-loop physical answer submit to an exact
     /// live pane. Durable delivery acknowledgment begins only on this event.
-    IssueMonitorAnswerDeliveryComplete(app_runtime::IssueMonitorAnswerDelivery),
     /// Issue #4084 AC-2/AC-3: close the pane of an idle agent window whose
     /// Issue Monitor launch the daemon already released (daemon → GUI).
     IssueMonitorIdlePaneClose {
@@ -1902,6 +1933,12 @@ enum UserEvent {
         project_root: String,
         status: Box<gwt::ProjectIndexStatusView>,
     },
+    ProjectLaunchCompleted(Box<app_runtime::ProjectLaunchCompleted>),
+    MonitorPresentationCompleted(Box<app_runtime::MonitorPresentationCompleted>),
+    MonitorPreparationCompleted(Box<app_runtime::MonitorPreparationCompleted>),
+    MonitorPresentationRequested { context:app_runtime::ProjectContext, request:gwt::project_runtime::monitor::MonitorPresentationRequest },
+    ProjectCloseCompleted(Box<app_runtime::ProjectCloseCompleted>),
+    RemotePaneCompleted(Box<app_runtime::RemotePaneCompleted>),
     LaunchComplete {
         window_id: String,
         result: Box<AgentLaunchResult>,
@@ -1914,10 +1951,6 @@ enum UserEvent {
     PmWorktreePrepared {
         continuation: Box<crate::app_runtime::pm::PmWorktreeContinuation>,
         result: Result<PathBuf, String>,
-    },
-    ShellLaunchComplete {
-        window_id: String,
-        result: Box<Result<ProcessLaunch, String>>,
     },
     IssueLaunchWizardPrepared(IssueLaunchWizardPrepared),
     ProjectNavigationPrepared(Box<ProjectNavigationPrepared>),
@@ -2139,7 +2172,7 @@ mod tests {
         );
 
         assert!(
-            source.contains("app.ensure_runtime_daemons_for_enabled_projects()"),
+            source.contains("board_daemon_subscribers.sync(app, proxy.clone())"),
             "the ensure tick must reach the supervisor"
         );
         assert!(
@@ -2414,6 +2447,29 @@ mod tests {
         assert!(channels.iter().any(|channel| {
             channel == gwt::runtime_daemon_events::RUNTIME_APPROVAL_OVERLAY_CHANNEL
         }));
+    }
+
+    #[test]
+    fn daemon_pane_finalization_carries_the_exact_receipt_to_its_project() {
+        let root = PathBuf::from("/project");
+        let context = crate::app_runtime::ProjectContext {
+            tab_id: "tab".into(), project_key: gwt_core::paths::resolve_project_scope(&root).hash,
+            generation: 7, project_root: root,
+        };
+        let target = gwt::project_runtime::owner::CloseExactRequest {
+            pane_id: "tab::pane".into(), incarnation: 9, session_id: Some("session".into()), identity: None,
+        };
+        let (proxy, recorded) = AppEventProxy::stub();
+        super::dispatch_daemon_project_event(&proxy, &context, "project_runtime",
+            serde_json::json!({"event":"pane_finalized", "target":target, "remove_window":true, "status":WindowProcessStatus::Stopped}), std::process::id());
+        let events = recorded.lock().unwrap();
+        let [UserEvent::ProjectCompletion { context: recorded_context, event }] = events.as_slice() else {
+            panic!("the daemon close fact must be delivered to its project");
+        };
+        assert_eq!(recorded_context, &context);
+        let UserEvent::RemotePaneCompleted(completion) = event.as_ref() else { panic!("expected exact pane receipt"); };
+        assert_eq!(completion.receipt, target);
+        assert!(completion.remove_window && completion.result.is_ok());
     }
 
     #[test]
@@ -3988,6 +4044,13 @@ mod tests {
             // state never decides a launch.
             issue_monitor_provider_auth_probe: |_| gwt::issue_monitor::ProviderAuthState::Unknown,
             daemon_supervisor: Arc::new(gwt::daemon_supervisor::DaemonSupervisor::disabled()),
+            project_clients: Default::default(),
+            remote_runtime_started_at_ms: Default::default(),
+            remote_panes: Default::default(),
+            pending_project_closes: Default::default(),
+            remote_continue_panes: Default::default(),
+        pending_project_launches: Default::default(),
+        pending_remote_pane_completions: Default::default(),
             pending_workspace_resume_contexts: HashMap::new(),
             pending_continue_work: HashMap::new(),
             pending_fresh_execution_launches: HashMap::new(),
@@ -3997,6 +4060,8 @@ mod tests {
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             deferred_issue_monitor_launches: None,
+            startup_reaper_inflight: false,
+            pending_startup_restore_bounds: None,
             startup_worktree_inventories: HashMap::new(),
             pending_auto_resume_sources: HashMap::new(),
             pending_startup_restore_log: None,
@@ -5405,22 +5470,7 @@ mod tests {
             "late completion without a live project owner must be discarded"
         );
 
-        let shell_launch = runtime.handle_shell_launch_complete(
-            "tab-1::missing".to_string(),
-            Ok(ProcessLaunch {
-                command: "echo".to_string(),
-                args: Vec::new(),
-                env: HashMap::new(),
-                remove_env: Vec::new(),
-                cwd: None,
-                pending_tool_runtime_migration: None,
-                resource_policy: None,
-            }),
-        );
-        assert!(
-            shell_launch.is_empty(),
-            "late completion without a live project owner must be discarded"
-        );
+
     }
 
     #[test]
@@ -6705,46 +6755,6 @@ mod tests {
         ));
         assert!(matches!(
             raw_missing[1].event,
-            BackendEvent::TerminalStatus { ref detail, .. }
-                if detail.as_deref() == Some("Window not found")
-        ));
-
-        let shell_project_missing = runtime.handle_shell_launch_complete(
-            project_missing_id.clone(),
-            Ok(ProcessLaunch {
-                command: "echo".to_string(),
-                args: Vec::new(),
-                env: HashMap::new(),
-                remove_env: Vec::new(),
-                cwd: None,
-                pending_tool_runtime_migration: None,
-                resource_policy: None,
-            }),
-        );
-        assert!(
-            shell_project_missing.is_empty(),
-            "late completion without a live project owner must be discarded"
-        );
-
-        let shell_raw_missing = runtime.handle_shell_launch_complete(
-            raw_missing_id.clone(),
-            Ok(ProcessLaunch {
-                command: "echo".to_string(),
-                args: Vec::new(),
-                env: HashMap::new(),
-                remove_env: Vec::new(),
-                cwd: None,
-                pending_tool_runtime_migration: None,
-                resource_policy: None,
-            }),
-        );
-        assert!(matches!(
-            shell_raw_missing[0].event,
-            BackendEvent::WindowState { ref window_id, state }
-                if window_id == &raw_missing_id && state == WindowProcessStatus::Error
-        ));
-        assert!(matches!(
-            shell_raw_missing[1].event,
             BackendEvent::TerminalStatus { ref detail, .. }
                 if detail.as_deref() == Some("Window not found")
         ));
@@ -10013,7 +10023,12 @@ fn main() -> std::io::Result<()> {
                         return;
                     }
                     let mut ready = pending.take();
-                    ready.set_agent_capability_issuer(server.agent_capability_issuer());
+                    ready.project_clients = server.project_clients();
+                    board_daemon_subscribers.project_connections = Some(gwt::project_runtime::client::ProjectConnections::new(
+                        runtime.handle().clone(),
+                        Arc::clone(&ready.daemon_supervisor),
+                        ready.project_clients.clone(),
+                    ));
                     ready.set_server_url(browser_url.clone());
                     ready.set_usage_refresh(usage_refresh.clone());
                     board_projection_watchers.sync(&ready, proxy.clone());
@@ -10135,10 +10150,8 @@ fn main() -> std::io::Result<()> {
                         board_projection_watchers.shutdown();
                         workspace_projection_watchers.shutdown();
                         board_daemon_subscribers.shutdown();
-                        // Issue #3633: stop the daemons this GUI started so an
-                        // update never inherits a previous build's daemon.
-                        // Issue #4038 (AC-6): the supervisor additionally
-                        // refuses to adopt a live daemon of another version.
+                        // Presence release ends only GUI-owned project lifetime;
+                        // other GUI clients and standalone daemons remain alive.
                         app.daemon_supervisor.shutdown();
                         server.shutdown();
                     },
@@ -10292,9 +10305,6 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::RuntimeApprovalResolutionCancelled { id }) => {
                 app.cancel_runtime_approval_resolution(&id);
             }
-            Event::UserEvent(UserEvent::FlushPendingPmWake { id }) => {
-                app.flush_pending_pm_wake(&id);
-            }
             Event::UserEvent(UserEvent::RuntimeApprovalSettle { id, token }) => {
                 clients.dispatch(app.handle_runtime_approval_settle(&id, token));
             }
@@ -10388,8 +10398,8 @@ fn main() -> std::io::Result<()> {
                     app.handle_work_events_ingested(project_root, changed, local_branches);
                 clients.dispatch(events);
             }
-            Event::UserEvent(UserEvent::StartupGenerationReaperCompleted) => {
-                let events = app.handle_startup_generation_reaper_completed();
+            Event::UserEvent(UserEvent::StartupGenerationReaperCompleted { result }) => {
+                let events = app.finish_startup_generation_reaper(result);
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::WorkMergeStatus {
@@ -10538,8 +10548,15 @@ fn main() -> std::io::Result<()> {
                 let events = app.issue_monitor_scheduled_tick_events();
                 clients.dispatch(events);
             }
+            Event::UserEvent(UserEvent::OwnerPmEnsureRequested { context,target }) => {
+                clients.dispatch(app.handle_owner_pm_ensure_requested(context,target));
+            }
+            Event::UserEvent(UserEvent::ProjectProjectionClose { context, request }) => {
+                clients.dispatch(app.handle_projection_close_request(context, request));
+            }
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
-                app.ensure_runtime_daemons_for_enabled_projects();
+                board_daemon_subscribers.sync(app, proxy.clone());
+                app.retry_startup_generation_reaper();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
                 let mut events = app.terminal_convergence_tick_events();
@@ -10707,6 +10724,25 @@ fn main() -> std::io::Result<()> {
                     },
                 )]);
             }
+            Event::UserEvent(UserEvent::RemotePaneCompleted(completion)) => {
+                clients.dispatch(app.handle_remote_pane_completed(*completion));
+            }
+            Event::UserEvent(UserEvent::ProjectCloseCompleted(completion)) => {
+                clients.dispatch(app.handle_project_close_completed(*completion));
+                board_daemon_subscribers.sync(app, proxy.clone());
+            }
+            Event::UserEvent(UserEvent::MonitorPresentationRequested { context, request }) => {
+                app.handle_monitor_presentation_requested(&context, request);
+            }
+            Event::UserEvent(UserEvent::MonitorPreparationCompleted(completion)) => {
+                app.handle_monitor_preparation_completed(*completion);
+            }
+            Event::UserEvent(UserEvent::MonitorPresentationCompleted(completion)) => {
+                clients.dispatch(app.handle_monitor_presentation_completed(*completion));
+            }
+            Event::UserEvent(UserEvent::ProjectLaunchCompleted(completion)) => {
+                clients.dispatch(app.handle_project_launch_completed(*completion));
+            }
             Event::UserEvent(UserEvent::LaunchComplete { window_id, result }) => {
                 let events = app.handle_launch_complete(window_id, *result);
                 clients.dispatch(events);
@@ -10716,13 +10752,6 @@ fn main() -> std::io::Result<()> {
                 result,
             }) => {
                 let events = app.handle_pm_worktree_prepared(*continuation, result);
-                clients.dispatch(events);
-            }
-            Event::UserEvent(UserEvent::IssueMonitorAnswerDeliveryComplete(delivery)) => {
-                clients.dispatch(app.handle_issue_monitor_answer_delivery_complete(delivery));
-            }
-            Event::UserEvent(UserEvent::ShellLaunchComplete { window_id, result }) => {
-                let events = app.handle_shell_launch_complete(window_id, *result);
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::IssueLaunchWizardPrepared(prepared)) => {

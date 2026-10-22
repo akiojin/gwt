@@ -228,51 +228,7 @@ fn split_pane_submit(text: &str) -> (&str, Option<&str>) {
     (text, None)
 }
 
-/// Result of a body-once, submit-until-verified delivery. Verification is a
-/// semantic target acknowledgement, never merely a successful PTY write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum VerifiedPaneSubmitOutcome {
-    Verified { submit_attempts: usize },
-    Unverified { submit_attempts: usize },
-}
-
-/// Write the prompt body once, then retry only its submit terminator until the
-/// injected semantic acknowledgement says the exact target turn started.
-pub(super) fn drive_verified_pane_submit(
-    text: &str,
-    max_submit_attempts: usize,
-    mut write: impl FnMut(&[u8]) -> Result<(), String>,
-    mut settle: impl FnMut(Duration),
-    mut is_verified: impl FnMut() -> Result<bool, String>,
-) -> Result<VerifiedPaneSubmitOutcome, String> {
-    let (body, submit) = split_pane_submit(text);
-    if !body.is_empty() {
-        write(body.as_bytes())?;
-    }
-    let Some(submit) = submit else {
-        return Ok(VerifiedPaneSubmitOutcome::Verified { submit_attempts: 0 });
-    };
-
-    // Give the TUI composer time to consume the body before the first submit.
-    settle(PANE_SUBMIT_SETTLE);
-    for submit_attempts in 1..=max_submit_attempts {
-        if submit_attempts > 1 && is_verified()? {
-            return Ok(VerifiedPaneSubmitOutcome::Verified {
-                submit_attempts: submit_attempts - 1,
-            });
-        }
-        write(submit.as_bytes())?;
-        // Every submit, including the final attempt, receives a full semantic
-        // ACK grace period before the operation can become Ambiguous.
-        settle(PANE_SUBMIT_SETTLE);
-        if is_verified()? {
-            return Ok(VerifiedPaneSubmitOutcome::Verified { submit_attempts });
-        }
-    }
-    Ok(VerifiedPaneSubmitOutcome::Unverified {
-        submit_attempts: max_submit_attempts,
-    })
-}
+pub(super) use gwt::project_runtime::pm_delivery::{drive_verified_pane_submit, VerifiedPaneSubmitOutcome};
 
 /// Write one pane payload as the TUIs expect it: the body first, then the
 /// submit byte on its own once the TUI has settled (SPEC-3431 FR-108c). The
@@ -471,106 +427,61 @@ impl AppRuntime {
         window_id: &str,
         text: &str,
     ) -> Vec<OutboundEvent> {
-        // Issue #4145 AC-1: `pane.send` writes a whole prompt and submits it,
-        // so this is the prompt-send route for capability callers, alongside
-        // the WebSocket submit path in `embedded_server`.
-        let _perf_route = gwt::perf::RouteTimer::start(gwt::perf::PerfRoute::PromptSend);
-        let write_result = match self.runtimes.get(window_id) {
-            None => Err(format!("no live runtime for pane {window_id}")),
-            Some(runtime) => write_pane_input_then_submit(&runtime.pane, text),
-        };
-
-        match write_result {
-            Ok(()) => {
-                if gwt::window_state::is_approval_resolution_input(text) {
-                    self.begin_runtime_approval_resolution(window_id);
-                }
-                vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::PaneSendResult {
-                        ok: true,
-                        window_id: Some(window_id.to_string()),
-                        error: None,
-                    },
-                )]
-            }
-            Err(error) => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::PaneSendResult {
-                    ok: false,
-                    window_id: Some(window_id.to_string()),
-                    error: Some(error),
-                },
-            )],
+        let reply_id = client_id.clone();
+        let pane_id = window_id.to_string();
+        let result = self.queue_project_input(window_id, text, true, move |result| {
+            vec![OutboundEvent::reply(reply_id, BackendEvent::PaneSendResult {
+                ok: result.is_ok(), window_id: Some(pane_id), error: result.err(),
+            })]
+        });
+        match result {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(client_id, BackendEvent::PaneSendResult {
+                ok: false, window_id: Some(window_id.to_string()), error: Some(error),
+            })],
         }
     }
 
-    pub(crate) fn terminal_input_events(&mut self, id: &str, data: &str) -> Vec<OutboundEvent> {
-        let (incarnation, write_result) = {
-            let Some(runtime) = self.runtimes.get(id) else {
-                tracing::debug!(
-                    target: "gwt_input_trace",
-                    stage = "event_loop_runtime_missing",
-                    window_id = %id,
-                    outcome = "runtime_missing",
-                    "terminal_input dropped: no runtime for window"
-                );
-                return Vec::new();
-            };
-
-            let lock_started = Instant::now();
-            let lock_result = runtime.pane.lock().map_err(|error| error.to_string());
-            let lock_wait_us = lock_started.elapsed().as_micros() as u64;
-
-            let write_result = match lock_result {
-                Ok(pane) => {
-                    let write_started = Instant::now();
-                    let result = pane
-                        .write_input(data.as_bytes())
-                        .map_err(|error| error.to_string());
-                    tracing::debug!(
-                        target: "gwt_input_trace",
-                        stage = "pty_write",
-                        window_id = %id,
-                        lock_wait_us,
-                        write_us = write_started.elapsed().as_micros() as u64,
-                        ok = result.is_ok(),
-                        "terminal_input forwarded to PTY writer"
-                    );
-                    result
-                }
-                Err(error) => {
-                    tracing::debug!(
-                        target: "gwt_input_trace",
-                        stage = "pane_lock_failed",
-                        window_id = %id,
-                        lock_wait_us,
-                        outcome = "lock_failed",
-                        "terminal_input dropped: pane mutex poisoned"
-                    );
-                    Err(error)
-                }
-            };
-            (runtime.incarnation, write_result)
+    /// Only receipt identities cross this boundary; a leftover GUI runtime is
+    /// never used as a writer. Completion stays scoped to the Rust tab lifetime.
+    pub(super) fn queue_project_input(
+        &self,
+        id: &str,
+        data: &str,
+        submit: bool,
+        completed: impl FnOnce(Result<(), String>) -> Vec<OutboundEvent> + Send + 'static,
+    ) -> Result<(), String> {
+        let address = self.window_lookup.get(id).ok_or("pane window was removed")?;
+        let context = self.project_context(&address.tab_id).ok_or("pane project was removed")?;
+        let client = self.project_client_for_launch(&context)?;
+        let target = self.remote_panes.get(id).cloned().ok_or("pane has no daemon receipt")?;
+        let request = gwt::project_runtime::owner::InputRequest {
+            target, data: data.to_string(), submit,
         };
+        let proxy = self.proxy.for_project(context);
+        self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| runtime.block_on(client.input(&request)));
+            proxy.send(UserEvent::Dispatch(completed(result)));
+        }).map_err(|error| error.to_string())
+    }
 
-        match write_result {
-            Ok(()) => {
-                if gwt::window_state::is_approval_resolution_input(data) {
-                    self.begin_runtime_approval_resolution(id);
-                }
-                if !self.pane_has_unsent_user_input(id) {
-                    self.flush_pending_pm_wake(id);
-                }
-                Vec::new()
-            }
-            Err(error) => self.handle_runtime_status_event(
-                id.to_string(),
-                incarnation,
-                WindowProcessStatus::Error,
-                Some(error),
-                false,
-            ),
+    pub(crate) fn terminal_input_events(&mut self, id: &str, data: &str) -> Vec<OutboundEvent> {
+        let Some(project_key) = self.window_lookup.get(id)
+            .and_then(|address| self.project_key_for_tab(&address.tab_id)).cloned() else {
+            return Vec::new();
+        };
+        let pane_id = id.to_string();
+        let failure = move |error: String| OutboundEvent::project(project_key, BackendEvent::TerminalStatus {
+            id: pane_id, status: WindowProcessStatus::Error, detail: Some(error),
+        });
+        let async_failure = failure.clone();
+        match self.queue_project_input(id, data, false, move |result| {
+            result.err().map(async_failure).into_iter().collect()
+        }) {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![failure(error)],
         }
     }
 
@@ -1330,7 +1241,6 @@ impl AppRuntime {
             });
         self.remove_window_state_tracking(window_id);
         for state in self.project_states.values_mut() {
-            state.pending_pm_wakes.remove(window_id);
         }
         self.deregister_pty_writer(window_id);
         let mut threads = RuntimeStopThreads {
@@ -1454,8 +1364,42 @@ impl AppRuntime {
     /// Stop every active window runtime. Called from the application shutdown
     /// paths so no PTY / agent process outlives the GUI.
     pub(crate) fn stop_all_runtimes(&mut self) {
-        let ids: Vec<String> = self.runtimes.keys().cloned().collect();
-        self.stop_runtimes_in_shutdown_order(ids);
+        // Capture only this GUI's daemon-issued receipts before presence is
+        // detached. Another GUI's panes are outside this shutdown request.
+        let requests: Vec<_> = self.remote_panes.values().filter_map(|receipt| {
+            let key = self.project_key_for_window(&receipt.pane_id)?;
+            match self.project_clients.state(key) {
+                gwt::project_runtime::client::ProjectConnectionState::Ready(client) =>
+                    Some((client, receipt.clone())),
+                _ => {
+                    tracing::warn!(pane_id = %receipt.pane_id, "project daemon unavailable during GUI shutdown");
+                    None
+                }
+            }
+        }).collect();
+        if requests.is_empty() { return; }
+        // Shutdown may be requested from a thread already inside a runtime.
+        // A dedicated joining worker avoids nesting Tokio block_on calls.
+        let worker = std::thread::Builder::new().name("project-pane-shutdown".into()).spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| error.to_string())?;
+            runtime.block_on(async {
+                futures_util::future::join_all(requests.into_iter().map(|(client, receipt)| async move {
+                    if let Err(error) = client.close(&receipt).await {
+                        tracing::warn!(pane_id = %receipt.pane_id, %error, "project daemon refused exact GUI shutdown close");
+                    }
+                })).await;
+            });
+            Ok::<(), String>(())
+        });
+        match worker {
+            Ok(worker) => match worker.join() {
+                Ok(Ok(())) => {},
+                Ok(Err(error)) => tracing::error!(%error, "project shutdown worker failed"),
+                Err(_) => tracing::error!("project shutdown worker panicked"),
+            },
+            Err(error) => tracing::error!(%error, "could not start project shutdown worker"),
+        }
     }
 
     pub(super) fn stop_runtimes_in_shutdown_order(&mut self, ids: Vec<String>) {

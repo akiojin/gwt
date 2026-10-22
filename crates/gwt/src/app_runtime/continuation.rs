@@ -137,7 +137,7 @@ pub(super) struct ContinueWorkFailure {
 }
 
 impl ContinueWorkFailure {
-    fn failed(code: &'static str, message: impl Into<String>, retryable: bool) -> Self {
+    pub(super) fn failed(code: &'static str, message: impl Into<String>, retryable: bool) -> Self {
         Self {
             outcome: gwt::ContinueWorkOutcomeKind::Failed,
             message: message.into(),
@@ -4720,7 +4720,7 @@ impl AppRuntime {
         self.continue_work_correlated_outcome_events(context, client_id, operation_id, outcome)
     }
 
-    fn continue_work_uncached_failure_events(
+    pub(super) fn continue_work_uncached_failure_events(
         &self,
         client_id: &str,
         operation_id: String,
@@ -5588,708 +5588,79 @@ impl AppRuntime {
         if !self.project_context_is_current(context) {
             return Vec::new();
         }
+        let refusal = |this: &Self, code: &'static str, message: String| {
+            this.continue_work_uncached_failure_events(
+                client_id,
+                operation_id.clone(),
+                work_id.clone(),
+                ContinueWorkFailure::failed(code, message, true),
+            )
+        };
         if !canonical_public_id(&operation_id, 256) || !canonical_public_id(&work_id, 512) {
-            return self.continue_work_uncached_failure_events(
-                client_id,
-                operation_id,
-                work_id,
-                ContinueWorkFailure::failed(
-                    "invalid_request",
-                    "Continue work request identity is invalid.",
-                    false,
-                ),
+            return refusal(
+                self,
+                "invalid_request",
+                "Continue work request identity is invalid.".into(),
             );
         }
-        if let Some(cached) = self
-            .project_state(context)
-            .and_then(|state| state.continue_work_outcomes.get(&operation_id))
-            .cloned()
-        {
-            if cached.work_id != work_id {
-                return self.continue_work_uncached_failure_events(
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::failed(
-                        "operation_conflict",
-                        "This operation id is already bound to another Work.",
-                        false,
-                    ),
-                );
-            }
-            return self.continue_work_correlated_outcome_events(
-                context,
-                client_id,
-                operation_id,
-                cached,
+        let client = match self.project_client_for_launch(context) {
+            Ok(client) => client,
+            Err(error) => return refusal(self, "project_daemon_unavailable", error),
+        };
+        let key = (context.tab_id.clone(), operation_id.clone());
+        let previous = self.remote_continue_panes.get(&key).cloned();
+        if previous.as_ref().is_some_and(|(work, _)| work != &work_id) {
+            return refusal(
+                self,
+                "operation_conflict",
+                "This operation id is already bound to another Work.".into(),
             );
         }
-        if let Some((window_id, pending)) = self
-            .pending_continue_work
-            .iter()
-            .find(|(window_id, pending)| {
-                pending.operation_id == operation_id
-                    && self
-                        .window_lookup
-                        .get(window_id.as_str())
-                        .is_some_and(|address| address.tab_id == context.tab_id)
-            })
-            .map(|(window_id, pending)| (window_id.clone(), pending.clone()))
-        {
-            if pending.work_id != work_id {
-                return self.continue_work_uncached_failure_events(
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::failed(
-                        "operation_conflict",
-                        "This operation id is already bound to another Work.",
-                        false,
-                    ),
-                );
-            }
-            if !pending_execution_is_activated(&pending) {
-                if let Some(state) = self.project_state_mut(context) {
-                    state
-                        .continue_work_waiters
-                        .entry(operation_id.clone())
-                        .or_default()
-                        .insert(client_id.to_string());
-                }
-                return self.focus_existing_live_work_agent_events(&window_id, Some(bounds));
-            }
-        }
-        if self
-            .pending_continue_work
-            .iter()
-            .any(|(window_id, pending)| {
-                pending.work_id == work_id
-                    && pending.operation_id != operation_id
-                    && self
-                        .window_lookup
-                        .get(window_id.as_str())
-                        .is_some_and(|address| address.tab_id == context.tab_id)
-            })
-        {
-            return self.continue_work_failure_events(
-                context,
-                client_id,
-                operation_id,
-                work_id,
-                ContinueWorkFailure::failed(
-                    "continue_work_in_progress",
-                    "Continue work is already in progress for this Work.",
-                    true,
-                ),
-            );
-        }
-
-        let target = match self.resolve_continue_work_target(context, &work_id) {
-            Ok(target) => target,
-            Err(failure) if failure.code == "work_state_unavailable" => {
-                match self
-                    .resolve_continue_work_target_for_durable_operation(context, &operation_id)
-                {
-                    Ok(Some(target)) => target,
-                    Ok(None) => {
-                        return self.continue_work_uncached_failure_events(
-                            client_id,
-                            operation_id,
-                            work_id,
-                            failure,
-                        )
-                    }
-                    Err(reconciliation_failure) => {
-                        return self.continue_work_uncached_failure_events(
-                            client_id,
-                            operation_id,
-                            work_id,
-                            reconciliation_failure,
-                        )
-                    }
-                }
-            }
-            Err(failure) => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    failure,
-                )
-            }
-        };
-        // Issue #3759: Continue work is the GUI recovery route for a
-        // stranded owner. Rebuild a lost worktree pointer/projection from
-        // the owner ledger before the strict read so the route does not
-        // refuse the exact state it exists to recover from.
-        super::launch::heal_lost_generation_publication_best_effort(
-            &target.worktree_path,
-            target.owner,
-        );
-        let generation_was_missing = match gwt::cli::execution_state::load_generation_ledger(
-            &target.worktree_path,
-            target.owner,
-        ) {
-            Ok(Some(_)) => false,
-            Ok(None) => true,
-            Err(error) => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::conflict(format!(
-                        "The execution generation could not be verified: {error}"
-                    )),
-                )
-            }
-        };
-        let legacy_disposition = if generation_was_missing {
-            match gwt::cli::execution_state::load(&target.worktree_path) {
-                Ok(Some(record))
-                    if record.status
-                        == gwt::cli::execution_state::ExecutionControlStatus::Active =>
-                {
-                    let local_live =
-                        self.active_agent_sessions
-                            .iter()
-                            .any(|(window_id, active)| {
-                                active.session_id == record.primary_session_id
-                                    && active.tab_id == target.tab_id
-                                    && self.window_lookup.contains_key(window_id.as_str())
-                                    && self.window_status(window_id).is_some_and(|status| {
-                                        !matches!(
-                                            status,
-                                            WindowProcessStatus::Stopped
-                                                | WindowProcessStatus::Error
-                                        )
-                                    })
-                            });
-                    if local_live
-                        || matches!(
-                            self.classify_nonlocal_active_owner_liveness(
-                                &record.primary_session_id,
-                            ),
-                            ActiveOwnerLiveness::Stale(_)
-                        )
-                    {
-                        gwt::cli::execution_state::LegacyActiveDisposition::Live
-                    } else {
-                        gwt::cli::execution_state::LegacyActiveDisposition::Unknown
-                    }
-                }
-                _ => gwt::cli::execution_state::LegacyActiveDisposition::Unknown,
-            }
-        } else {
-            gwt::cli::execution_state::LegacyActiveDisposition::Unknown
-        };
-        if let Err(error) = gwt::cli::execution_state::ensure_generation_ledger(
-            &target.worktree_path,
-            target.owner,
-            legacy_disposition,
-        ) {
-            return self.continue_work_failure_events(
-                context,
-                client_id,
-                operation_id,
-                work_id,
-                ContinueWorkFailure::conflict(format!(
-                    "The current execution owner could not be classified safely: {error}"
-                )),
-            );
-        }
-        let ledger = match gwt::cli::execution_state::load_generation_ledger(
-            &target.worktree_path,
-            target.owner,
-        ) {
-            Ok(Some(ledger)) => ledger,
-            Ok(None) => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::failed(
-                        "execution_owner_missing",
-                        "No execution generation exists for this Work.",
-                        false,
-                    ),
-                )
-            }
-            Err(error) => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::conflict(format!(
-                        "The execution generation could not be verified: {error}"
-                    )),
-                )
-            }
-        };
-        let durable_attempt = match self.durable_continue_work_attempt(&target, &operation_id) {
-            Ok(attempt) => attempt,
-            Err(failure) => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    failure,
-                );
-            }
-        };
-        if let Some(attempt) = durable_attempt {
-            return self.reconcile_durable_continue_work_attempt(
-                client_id,
-                operation_id,
-                work_id,
-                bounds,
-                &target,
-                attempt,
-            );
-        }
-        let takeover_owner = match ledger.current_effective_status() {
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Active) => {
-                let Some(record) = gwt::cli::execution_state::load(&target.worktree_path)
-                    .ok()
-                    .flatten()
-                else {
-                    return self.continue_work_failure_events(
-                        context,
-                        client_id,
-                        operation_id,
-                        work_id,
-                        ContinueWorkFailure::conflict(
-                            "The active execution projection could not be verified.",
-                        ),
-                    );
+        let window_id =
+            if let Some((_, id)) = previous.filter(|(_, id)| self.window_lookup.contains_key(id)) {
+                id
+            } else {
+                let Some(tab) = self.tab_mut(&context.tab_id) else {
+                    return Vec::new();
                 };
-                if let Some((window_id, active)) = self
-                    .active_agent_sessions
-                    .iter()
-                    .find(|(window_id, active)| {
-                        active.session_id == record.primary_session_id
-                            && active.tab_id == target.tab_id
-                            && self.window_lookup.contains_key(window_id.as_str())
-                            && self.window_status(window_id).is_some_and(|status| {
-                                !matches!(
-                                    status,
-                                    WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                                )
-                            })
-                    })
-                    .map(|(window_id, active)| (window_id.clone(), active.clone()))
-                {
-                    let current = gwt::cli::execution_state::current_execution_binding(
-                        &target.worktree_path,
-                        target.owner,
-                    )
-                    .ok()
-                    .flatten();
-                    let durable = gwt_agent::Session::load_and_migrate(
-                        &self
-                            .sessions_dir
-                            .join(format!("{}.toml", active.session_id)),
-                    )
-                    .ok();
-                    if let (Some(current), Some(durable)) = (current, durable) {
-                        if self.ensure_local_active_execution_authority(
-                            &window_id,
-                            &active,
-                            target.owner,
-                            &current,
-                            durable,
-                        ) {
-                            let mut events = self
-                                .focus_existing_live_work_agent_events(&window_id, Some(bounds));
-                            self.cache_continue_work_outcome(
-                                context,
-                                operation_id.clone(),
-                                CachedContinueWorkOutcome {
-                                    work_id: work_id.clone(),
-                                    outcome: gwt::ContinueWorkOutcomeKind::FocusedExisting,
-                                    message: None,
-                                    error_code: None,
-                                    retryable: false,
-                                },
-                            );
-                            events.push(continue_work_outcome(
-                                client_id,
-                                operation_id,
-                                work_id,
-                                gwt::ContinueWorkOutcomeKind::FocusedExisting,
-                                None,
-                                None,
-                                false,
-                            ));
-                            return events;
-                        }
-                    }
-                }
-                match self.classify_nonlocal_active_owner_liveness(
-                    &record.primary_session_id,
-                ) {
-                    ActiveOwnerLiveness::Stale(reason) => {
-                        Some((record.primary_session_id, reason))
-                    }
-                    ActiveOwnerLiveness::Unknown => {
-                        return self.continue_work_failure_events(context,
-                            client_id,
-                            operation_id,
-                            work_id,
-                            ContinueWorkFailure::conflict(
-                                "Another Host may own the active execution; its liveness could not be determined.",
-                            ),
-                        )
-                    }
-                }
-            }
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Blocked) => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::failed(
-                        "execution_blocked",
-                        "Resolve and reopen the blocked execution before continuing Work.",
-                        false,
-                    ),
+                let window = tab.workspace.add_window_with_title(
+                    super::WindowPreset::Agent,
+                    "Continuing work",
+                    true,
+                    bounds.clone(),
                 );
-            }
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Completed) => None,
-            None => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::conflict(
-                        "The current execution generation is incomplete.",
-                    ),
-                );
-            }
-        };
-        let predecessor_session_id = match (
-            takeover_owner.as_ref(),
-            gwt::cli::execution_state::load(&target.worktree_path),
-        ) {
-            (Some((session_id, _)), _) => session_id.clone(),
-            (None, Ok(Some(record)))
-                if record.owner_kind == target.owner.kind
-                    && record.owner_number == target.owner.number
-                    && record.status
-                        == gwt::cli::execution_state::ExecutionControlStatus::Completed =>
-            {
-                record.primary_session_id
-            }
-            _ => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::conflict(
-                        "The current execution projection changed before continuation.",
-                    ),
-                )
-            }
-        };
-        let grok_home = match &target.launch_seed {
-            ContinueWorkLaunchSeed::DurableSession(source_session)
-                if source_session.agent_id == gwt_agent::AgentId::GrokBuild =>
-            {
-                self.active_profile_grok_home_for_continuation(
-                    source_session,
-                    &target.worktree_path,
-                )
-            }
-            _ => None,
-        };
-        let (mut config, outcome) = continuation_launch_config(
-            &target.launch_seed,
-            &target.worktree_path,
-            target.owner,
-            grok_home.as_deref(),
-        );
-        let continuation_session_id = uuid::Uuid::new_v4().to_string();
-        let predecessor_binding = match gwt::cli::execution_state::current_execution_binding(
-            &target.worktree_path,
-            target.owner,
-        ) {
-            Ok(Some(binding)) => binding,
-            _ => {
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::conflict(
-                        "The predecessor execution binding disappeared before launch.",
-                    ),
-                );
-            }
-        };
-        if outcome == gwt::ContinueWorkOutcomeKind::StartedWithHandoff {
-            config.args.push(handoff_context(
-                &target.resume_context,
-                &work_id,
-                &predecessor_binding,
-            ));
-        }
-        let requested_at = chrono::Utc::now();
-        let replaces_active_generation = takeover_owner.is_some();
-        let execution =
-            PendingContinueWorkExecution::Successor(gwt::cli::execution_state::SuccessorRequest {
-                operation_id: operation_id.clone(),
-                principal_id: "gwt-host-continuation".to_string(),
-                work_id: Some(work_id.clone()),
-                source: match outcome {
-                    gwt::ContinueWorkOutcomeKind::ContinuedConversation => {
-                        "continue-work:resume".to_string()
-                    }
-                    _ => "continue-work:handoff".to_string(),
-                },
-                session_binding_id: uuid::Uuid::new_v4().to_string(),
-                initial_session_id: continuation_session_id.clone(),
-                entrypoint: gwt::cli::execution_state::entrypoint_from_launch(
-                    &config.args,
-                    config.session_mode == gwt_agent::SessionMode::Resume,
-                ),
-                requested_at,
-            });
-        let prepared = match &execution {
-            PendingContinueWorkExecution::Successor(request) => {
-                if replaces_active_generation {
-                    gwt::cli::execution_state::prepare_active_continuation_successor(
-                        &target.worktree_path,
-                        target.owner,
-                        request,
-                    )
-                    .map(|_| ())
-                } else {
-                    gwt::cli::execution_state::prepare_successor(
-                        &target.worktree_path,
-                        target.owner,
-                        request,
-                    )
-                    .map(|_| ())
-                }
-            }
-            PendingContinueWorkExecution::Takeover(request) => {
-                gwt::cli::execution_state::prepare_generation_takeover(
-                    &target.worktree_path,
-                    target.owner,
-                    request,
-                )
-                .map(|_| ())
-            }
-        };
-        if let Err(error) = prepared {
-            return self.continue_work_failure_events(
-                context,
-                client_id,
-                operation_id,
-                work_id,
-                ContinueWorkFailure::conflict(format!(
-                    "The execution continuation could not be prepared: {error}"
-                )),
-            );
-        }
-        let planned_identity = match &execution {
-            PendingContinueWorkExecution::Successor(request) => {
-                gwt::cli::execution_state::prepared_successor_execution_binding(
-                    &target.worktree_path,
-                    target.owner,
-                    request,
-                )
-            }
-            PendingContinueWorkExecution::Takeover(request) => {
-                gwt::cli::execution_state::prepared_generation_takeover_execution_binding(
-                    &target.worktree_path,
-                    target.owner,
-                    request,
-                )
-            }
-        };
-        let planned_identity = match planned_identity {
-            Ok(identity) => identity,
-            Err(error) => {
-                if let Err(abort_error) = abort_prepared_execution(
-                    &target.worktree_path,
-                    target.owner,
-                    &execution,
-                    "prepared binding derivation failed",
-                ) {
-                    tracing::warn!(
-                        error_kind = ?abort_error.kind(),
-                        "prepared continuation binding failure could not be durably aborted"
-                    );
-                    return self.continue_work_uncached_failure_events(
-                        client_id,
-                        operation_id,
-                        work_id,
-                        ContinueWorkFailure::failed(
-                            "continuation_reconciliation_required",
-                            "The Prepared continuation could not prove a durable abort; retry reconciliation.",
-                            true,
-                        ),
-                    );
-                }
-                return self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::failed(
-                        "prepared_binding_failed",
-                        format!("The Prepared execution binding could not be verified: {error}"),
-                        true,
-                    ),
-                );
-            }
-        };
-        let repo_hash = match &target.launch_seed {
-            ContinueWorkLaunchSeed::DurableSession(source_session) => {
-                source_session.repo_hash.clone()
-            }
-            ContinueWorkLaunchSeed::WorkProjection { .. } => None,
-        }
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            gwt_core::repo_hash::detect_repo_hash(&target.worktree_path)
-                .map(|repo_hash| repo_hash.to_string())
-        });
-        let Some(repo_hash) = repo_hash else {
-            if let Err(abort_error) = abort_prepared_execution(
-                &target.worktree_path,
-                target.owner,
-                &execution,
-                "repository identity unavailable",
-            ) {
-                tracing::warn!(
-                    error_kind = ?abort_error.kind(),
-                    "repository identity failure could not durably abort continuation"
-                );
-                return self.continue_work_uncached_failure_events(
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::failed(
-                        "continuation_reconciliation_required",
-                        "The Prepared continuation could not prove a durable abort; retry reconciliation.",
-                        true,
-                    ),
-                );
-            }
-            return self.continue_work_failure_events(
-                context,
-                client_id,
-                operation_id,
-                work_id,
-                ContinueWorkFailure::failed(
-                    "repository_identity_unavailable",
-                    "The repository identity could not be verified for continuation.",
-                    false,
-                ),
-            );
-        };
-        let binding = gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: continuation_session_id,
-            repo_hash,
-            owner_kind: target.owner.kind.as_str().to_string(),
-            owner_number: target.owner.number,
-            identity: planned_identity,
-            capability_generation: 1,
-        };
-        let readiness_nonce = uuid::Uuid::new_v4().to_string();
-        config.env_vars.insert(
-            gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV.to_string(),
-            readiness_nonce.clone(),
-        );
-        config.execution_intent =
-            gwt_agent::ExecutionLaunchIntent::PreparedContinuation(binding.clone());
-        let dispatch_execution = execution.clone();
-        let (Some(work_branch), Some(work_agent_id)) =
-            (target.work_branch.clone(), target.work_agent_id.clone())
-        else {
-            let _ = abort_prepared_execution(
-                &target.worktree_path,
-                target.owner,
-                &execution,
-                "Work authority disappeared before continuation dispatch",
-            );
-            return self.continue_work_failure_events(
-                context,
-                client_id,
-                operation_id,
-                work_id,
-                ContinueWorkFailure::conflict(
-                    "The Work authority disappeared before continuation dispatch.",
-                ),
-            );
-        };
-        let pending = PendingContinueWork {
-            client_id: client_id.to_string(),
+                let id = super::combined_window_id(&context.tab_id, &window.id);
+                self.register_window(&context.tab_id, &window.id);
+                self.remote_continue_panes
+                    .insert(key, (work_id.clone(), id.clone()));
+                id
+            };
+        let (cols, rows) = super::geometry_to_pty_size(&bounds);
+        let request = gwt::project_runtime::owner::ContinueRequest {
+            project_root: context.project_root.clone(),
+            pane_id: window_id.clone(),
+            client_id: client_id.into(),
             operation_id: operation_id.clone(),
             work_id: work_id.clone(),
-            project_root: target.project_root.clone(),
-            worktree_path: target.worktree_path.clone(),
-            owner: target.owner,
-            work_branch,
-            work_agent_id,
-            work_agent_session_id: target.work_agent_session_id.clone(),
-            execution,
-            binding,
-            readiness_nonce,
-            outcome,
-            resume_context: target.resume_context.clone(),
-            predecessor_session_id,
-            predecessor_binding,
+            cols,
+            rows,
         };
-        match self.spawn_continue_work_window(
-            &target.tab_id,
-            config,
-            bounds,
-            target.resume_context,
-            pending,
+        if let Err(error) = self.queue_project_launch(
+            context.clone(),
+            window_id.clone(),
+            client,
+            super::launch::ProjectLaunchRequest::Continue(request),
         ) {
-            Ok(events) => events,
-            Err(error) => {
-                if let Err(abort_error) = abort_prepared_execution(
-                    &target.worktree_path,
-                    target.owner,
-                    &dispatch_execution,
-                    "continuation window dispatch failed",
-                ) {
-                    tracing::warn!(
-                        error_kind = ?abort_error.kind(),
-                        "window dispatch failure could not durably abort continuation"
-                    );
-                    return self.continue_work_uncached_failure_events(
-                        client_id,
-                        operation_id,
-                        work_id,
-                        ContinueWorkFailure::failed(
-                            "continuation_reconciliation_required",
-                            "The Prepared continuation could not prove a durable abort; retry reconciliation.",
-                            true,
-                        ),
-                    );
-                }
-                self.continue_work_failure_events(
-                    context,
-                    client_id,
-                    operation_id,
-                    work_id,
-                    ContinueWorkFailure::failed("launch_dispatch_failed", error, true),
-                )
-            }
+            self.forget_project_launch_reservation(&window_id);
+            return refusal(self, "launch_dispatch_failed", error);
         }
+        let mut events = vec![self.workspace_state_broadcast(context)];
+        events.extend(self.status_events(
+            window_id,
+            WindowProcessStatus::Starting,
+            Some("Continuing work...".into()),
+        ));
+        events
     }
 
     pub(crate) fn continue_work_launch_failed_events(

@@ -2,6 +2,17 @@
 //!
 //! These functions return the owned pane. Callers install it and retain the
 //! handshake guard through publication or uncertain-launch reconciliation.
+pub mod lifetime;
+pub mod launch;
+pub mod paths;
+pub mod owner;
+pub mod workspace;
+pub mod transport;
+pub mod client;
+pub mod continuation;
+pub mod runtime_events;
+pub(crate) mod monitor_usage;
+
 use gwt_terminal::{
     pty::{ProcessPolicy, SpawnConfig},
     Pane,
@@ -286,3 +297,14 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod owner_tests;
+pub mod monitor;
+pub mod launch_output_mirror;
+
+pub mod startup;
+
+pub mod agent_frontend;
+
+pub mod pm_delivery;

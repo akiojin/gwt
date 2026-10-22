@@ -32,11 +32,10 @@ use gwt::cli::hook::health::ManagedHookFailureSnapshot;
 use super::{
     active_agent_summary_from_session, current_git_branch, local_branch_exists,
     merge_active_sessions_into_projection, normalize_branch_name, origin_remote_ref,
-    retain_live_workspace_agents, save_workspace_launch_projection,
-    workspace_cleanup_candidate_for_projection, workspace_projection_owner_title,
-    ActiveAgentSession, AppRuntime, BackendEvent, ClientId, IssueBranchLinkStore, OutboundEvent,
-    ProjectContext, ProjectTabRuntime, UserEvent, WindowProcessStatus,
-    WorkspaceLaunchProjectionKind, WorkspaceResumeContext,
+    retain_live_workspace_agents, workspace_cleanup_candidate_for_projection,
+    workspace_projection_owner_title, ActiveAgentSession, AppRuntime, BackendEvent, ClientId,
+    IssueBranchLinkStore, OutboundEvent, ProjectContext, ProjectTabRuntime, UserEvent,
+    WindowProcessStatus, WorkspaceResumeContext,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -1763,13 +1762,6 @@ pub(super) fn workspace_work_event_kind_wire(
     }
 }
 
-pub(super) fn non_empty_workspace_text(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
 pub(super) fn workspace_resume_context_from_projection(
     projection: &gwt_core::workspace_projection::WorkspaceProjection,
 ) -> WorkspaceResumeContext {
@@ -2823,17 +2815,6 @@ pub(super) fn active_agent_session_matches_work(
     branch_matches || worktree_matches
 }
 
-fn unassigned_agent_summary_from_session(
-    session: &ActiveAgentSession,
-    updated_at: chrono::DateTime<chrono::Utc>,
-) -> gwt_core::workspace_projection::WorkspaceAgentSummary {
-    let mut summary = active_agent_summary_from_session(session, updated_at);
-    summary.affiliation_status =
-        gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Unassigned;
-    summary.workspace_id = None;
-    summary
-}
-
 pub(super) fn agent_launch_purpose_title(
     project_root: &Path,
     linked_issue_number: Option<u64>,
@@ -2876,62 +2857,6 @@ fn linked_issue_number_for_branch(
     let bytes = std::fs::read(path).ok()?;
     let store = serde_json::from_slice::<IssueBranchLinkStore>(&bytes).ok()?;
     store.branches.get(branch_name).copied()
-}
-
-pub(super) fn save_start_work_workspace_projection(
-    project_root: &Path,
-    session: &ActiveAgentSession,
-    base_branch: &str,
-    linked_issue_number: Option<u64>,
-    canonical_owner: Option<gwt::cli::execution_state::ExecutionOwnerKey>,
-    workspace_resume_context: Option<&WorkspaceResumeContext>,
-    live_session_ids: &std::collections::HashSet<String>,
-) -> Result<(), String> {
-    if workspace_resume_context.is_none() && linked_issue_number.is_none() {
-        let now = chrono::Utc::now();
-        return gwt_core::workspace_projection::mutate_workspace_projection(
-            project_root,
-            |projection| {
-                projection
-                    .register_unassigned_agent(unassigned_agent_summary_from_session(session, now));
-                projection.updated_at = now;
-                Ok(())
-            },
-        )
-        .map_err(|error| error.to_string());
-    }
-    save_workspace_launch_projection(
-        project_root,
-        session,
-        Some(base_branch),
-        linked_issue_number,
-        canonical_owner,
-        workspace_resume_context,
-        WorkspaceLaunchProjectionKind::StartWork,
-        live_session_ids,
-    )
-}
-
-pub(super) fn save_resumed_workspace_projection(
-    project_root: &Path,
-    session: &ActiveAgentSession,
-    base_branch: Option<&str>,
-    linked_issue_number: Option<u64>,
-    workspace_resume_context: &WorkspaceResumeContext,
-    live_session_ids: &std::collections::HashSet<String>,
-) -> Result<(), String> {
-    save_workspace_launch_projection(
-        project_root,
-        session,
-        base_branch,
-        linked_issue_number,
-        None,
-        Some(workspace_resume_context),
-        WorkspaceLaunchProjectionKind::Resume {
-            created_by_start_work: session.branch_name.starts_with("work/"),
-        },
-        live_session_ids,
-    )
 }
 
 fn prepare_active_work_projection(
@@ -5268,3 +5193,8 @@ mod bounded_cache_merge_tests {
         assert_eq!(history_git_identity_conflict_checks(), 0);
     }
 }
+
+pub(super) use gwt::project_runtime::workspace::{
+    non_empty_workspace_text, save_resumed_workspace_projection,
+    save_start_work_workspace_projection,
+};

@@ -536,7 +536,7 @@ fn windows_ci_runs_issue_monitor_launch_now_control_path_contracts() {
         "cargo test -p gwt --lib cli::issue::tests::immediate_scan_delivery_never_claims_an_unacknowledged_schedule -- --exact --test-threads=1",
         "cargo test -p gwt --lib cli::pane::tests::pane_websocket_request_carries_the_agent_capability_in_authorization -- --exact --test-threads=1",
         "cargo test -p gwt --lib cli::pane::tests::issue_monitor_scan_client_ -- --test-threads=1",
-        "cargo test -p gwt --bin gwt embedded_server::tests::authenticated_monitor_scan_routes_scope_guard_and_result_only_to_origin_socket -- --exact --test-threads=1",
+        "cargo test -p gwt --lib project_transport::agent_tests::authenticated_monitor_scan_routes_scope_guard_and_result_only_to_origin_socket -- --exact --test-threads=1",
         "cargo test -p gwt --bin gwt authenticated_pm_scan_now_ -- --test-threads=1",
         "cargo test -p gwt --bin gwt authenticated_scan_now_ -- --test-threads=1",
         "cargo test -p gwt --test issue_monitor_protocol_test frontend_issue_monitor_events_use_snake_case_wire_shape -- --exact --test-threads=1",

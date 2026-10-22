@@ -29,6 +29,56 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
+pub use gwt::project_runtime::launch::{PendingToolRuntimeMigration, ProcessLaunch};
+use gwt::project_runtime::{
+    client::{ProjectClient, ProjectConnectionState},
+    owner::{CloseExactRequest, LaunchIntent, LaunchReceipt, LaunchRequest, LaunchSettings},
+};
+
+#[derive(Clone)]
+pub(crate) struct ProjectLaunchCompleted {
+    pub(crate) context: super::ProjectContext,
+    pub(crate) window_id: String,
+    pub(crate) client: ProjectClient,
+    pub(crate) result: Result<Option<LaunchReceipt>, String>,
+    pub(crate) monitor_failure_committed: bool,
+    pub(crate) session: Option<gwt_agent::Session>,
+    pub(crate) continuation: Option<(String, String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MonitorPresentationCompleted {
+    pub(crate) context: super::ProjectContext,
+    pub(crate) delivery_id: String,
+    pub(crate) target: CloseExactRequest,
+    pub(crate) result: Result<(), String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MonitorPreparationCompleted {
+    pub(crate) context: super::ProjectContext,
+    pub(crate) delivery_id: String,
+    pub(crate) message: String,
+    pub(crate) result: Result<(), String>,
+}
+
+pub(super) enum ProjectLaunchRequest {
+    Agent(LaunchRequest),
+    Monitor(LaunchRequest),
+    Shell(gwt::project_runtime::owner::ShellRequest),
+    Continue(gwt::project_runtime::owner::ContinueRequest),
+}
+
+impl std::fmt::Debug for ProjectLaunchCompleted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProjectLaunchCompleted")
+            .field("window_id", &self.window_id)
+            .field("context", &self.context)
+            .field("ok", &self.result.is_ok())
+            .finish_non_exhaustive()
+    }
+}
 use gwt::project_runtime::ActiveLaunchHandshakeCleanup;
 #[cfg(test)]
 pub(super) use gwt::session_launch::apply_resume_identity_to_session;
@@ -44,17 +94,16 @@ use super::continuation::{
 };
 use super::{
     active_agent_session_matches_work, agent_launch_purpose_title,
-    apply_windows_host_shell_wrapper, combined_window_id, detect_shell_program,
+    apply_windows_host_shell_wrapper, combined_window_id,
     finalize_docker_agent_launch_config_with_binding, geometry_to_pty_size,
     install_launch_gwt_bin_env, intake_hook_config_is_disposable, is_ephemeral_worktree_path,
     launch_output_mirror, mark_auto_resume_source_completed, next_window_runtime_incarnation,
     normalize_branch_name, prepare_docker_runtime_for_launch,
     refresh_managed_gwt_assets_for_agent_with_codex_hook_discovery_mode,
     register_codex_managed_hook_trust_in_docker, register_codex_managed_project_trust_in_docker,
-    resolve_docker_agent_program_with_binding, resolve_launch_spec_with_fallback,
-    resolve_launch_worktree, same_worktree_path, save_resumed_workspace_projection,
-    save_start_work_workspace_projection, ActiveAgentSession, AgentCapabilityIssuer,
-    AgentKanbanLaunchTarget, AppEventProxy, AppRuntime, DockerLaunchBinding,
+    resolve_docker_agent_program_with_binding, resolve_launch_worktree, same_worktree_path,
+    save_resumed_workspace_projection, save_start_work_workspace_projection, ActiveAgentSession,
+    AgentCapabilityIssuer, AgentKanbanLaunchTarget, AppEventProxy, AppRuntime, DockerLaunchBinding,
     IssueMonitorLaunchDeliveryState, LaunchFeedbackContext, LiveSessionEntry, OutboundEvent, Pane,
     PendingContinueWork, PendingFreshExecutionLaunch, UserEvent, WindowGeometry, WindowPreset,
     WindowProcessStatus, WindowRuntime, WorkspaceResumeContext,
@@ -85,20 +134,6 @@ fn bound_pty_gate_program() -> Result<PathBuf, String> {
 fn bound_pty_gate_program() -> Result<PathBuf, String> {
     let current_exe = std::env::current_exe().map_err(|error| error.to_string())?;
     gwt::pty_start_gate::resolve_pty_start_gate_program(&current_exe)
-}
-
-#[derive(Clone)]
-pub struct ProcessLaunch {
-    pub(crate) command: String,
-    pub(crate) args: Vec<String>,
-    pub(crate) env: HashMap<String, String>,
-    pub(crate) remove_env: Vec<String>,
-    pub(crate) cwd: Option<PathBuf>,
-    pub(crate) pending_tool_runtime_migration: Option<PendingToolRuntimeMigration>,
-    /// SPEC #1921 Phase 86 (#3813): resource policy applied to the PTY tree
-    /// through the start gate before the target runs. `None` keeps the direct
-    /// spawn route (Shell panes, or isolation disabled).
-    pub(crate) resource_policy: Option<gwt_terminal::pty::ProcessPolicy>,
 }
 
 /// SPEC #1921 Phase 86 (#3813): resolve the AgentBootstrap resource policy
@@ -148,28 +183,6 @@ fn pty_gate_launch_parts() -> Result<(PathBuf, Vec<String>), String> {
         "--nocapture".to_string(),
     ];
     Ok((gate_program, gate_args))
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingToolRuntimeMigration {
-    source: gwt_agent::Session,
-    provenance: gwt_agent::ToolRuntimeProvenance,
-    target_session_id: String,
-}
-
-fn private_launch_env_key(key: &str) -> bool {
-    matches!(
-        key,
-        gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV
-            | gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV
-            | gwt_agent::GWT_SESSION_ID_ENV
-            | gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV
-    )
-}
-
-fn private_launch_env_assignment(argument: &str) -> Option<&str> {
-    let (key, _) = argument.split_once('=')?;
-    private_launch_env_key(key).then_some(key)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -598,42 +611,6 @@ where
                 format!("failed to persist the genesis Session binding: {error}"),
             ))
         }
-    }
-}
-
-impl std::fmt::Debug for ProcessLaunch {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let redacted_env = self
-            .env
-            .iter()
-            .map(|(key, value)| {
-                (
-                    key.as_str(),
-                    if private_launch_env_key(key) {
-                        "<redacted>"
-                    } else {
-                        value.as_str()
-                    },
-                )
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let redacted_args = self
-            .args
-            .iter()
-            .map(|argument| {
-                private_launch_env_assignment(argument)
-                    .map(|key| format!("{key}=<redacted>"))
-                    .unwrap_or_else(|| argument.clone())
-            })
-            .collect::<Vec<_>>();
-        formatter
-            .debug_struct("ProcessLaunch")
-            .field("command", &self.command)
-            .field("args", &redacted_args)
-            .field("env", &redacted_env)
-            .field("remove_env", &self.remove_env)
-            .field("cwd", &self.cwd)
-            .finish()
     }
 }
 
@@ -2183,6 +2160,8 @@ impl AgentWindowPlacement {
 
 #[derive(Debug, Clone)]
 struct AgentWindowSpawnOptions {
+    pm: bool,
+    restore: Option<gwt::project_runtime::owner::RestoreLaunchHint>,
     placement: AgentWindowPlacement,
     workspace_resume_context: Option<WorkspaceResumeContext>,
     launch_feedback_context: Option<LaunchFeedbackContext>,
@@ -3575,6 +3554,486 @@ impl AppRuntime {
         }
     }
 
+    pub(super) fn project_client_for_launch(
+        &self,
+        context: &super::ProjectContext,
+    ) -> Result<ProjectClient, String> {
+        if self.pending_project_closes.contains(&context.tab_id) {
+            return Err("Project close is in progress".into());
+        }
+        match self.project_clients.state(&context.project_key) {
+            ProjectConnectionState::Ready(client) => Ok(client),
+            ProjectConnectionState::Degraded { reason } => {
+                Err(format!("Project daemon is unavailable: {reason}"))
+            }
+            _ => Err("Project daemon is not connected; retry after the project reconnects.".into()),
+        }
+    }
+
+    pub(super) fn queue_project_launch(
+        &mut self,
+        context: super::ProjectContext,
+        window_id: String,
+        client: ProjectClient,
+        request: ProjectLaunchRequest,
+    ) -> Result<(), String> {
+        let pending_window_id = window_id.clone();
+        let proxy = self.proxy.clone();
+        let sessions_dir = self.sessions_dir.clone();
+        let continuation = match &request {
+            ProjectLaunchRequest::Continue(request) => Some((
+                request.client_id.clone(),
+                request.operation_id.clone(),
+                request.work_id.clone(),
+            )),
+            _ => None,
+        };
+        let queued = self.blocking_tasks
+            .try_spawn(move || {
+                // Capture only an existing Monitor binding. Disk readback below
+                // decides whether its diagnostic has durably replaced this reservation.
+                let monitor_binding = match &request {
+                    ProjectLaunchRequest::Monitor(launch) | ProjectLaunchRequest::Agent(launch) => {
+                        launch.settings.linked_issue_number.and_then(|issue| {
+                            let path = gwt::issue_monitor_prefs_path_for_repo_path(&launch.project_root);
+                            let prefs = gwt::load_issue_monitor_prefs(&path).ok()?;
+                            let delivery = launch.monitor_delivery_id.clone();
+                            let bound = delivery.as_ref().is_some_and(|id| prefs.pending_launch_deliveries.iter()
+                                .any(|pending| pending.delivery_id == *id && pending.issue_number == issue))
+                                || (launch.restore.is_some() && prefs.launched_issues.iter()
+                                    .any(|active| active.issue_number == issue && active.window_id == launch.pane_id));
+                            bound.then_some((path, issue, delivery, launch.pane_id.clone()))
+                        })
+                    }
+                    _ => None,
+                };
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())
+                    .and_then(|runtime| {
+                        runtime.block_on(async {
+                            match request {
+                                ProjectLaunchRequest::Agent(request) => {
+                                    client.launch(&request).await.map(Some)
+                                }
+                                ProjectLaunchRequest::Monitor(request) => {
+                                    client.monitor_launch(&request).await
+                                }
+                                ProjectLaunchRequest::Shell(request) => {
+                                    client.shell(&request).await.map(Some)
+                                }
+                                ProjectLaunchRequest::Continue(request) => {
+                                    client.continue_work(&request).await
+                                }
+                            }
+                        })
+                    });
+                let monitor_failure_committed = result.as_ref().err().and_then(|error| {
+                    let message = error.strip_prefix("project daemon request failed (409 Conflict): ")?;
+                    let (path, issue, delivery, pane_id) = monitor_binding.as_ref()?;
+                    let prefs = gwt::load_issue_monitor_prefs(path).ok()?;
+                    Some(prefs.failed_issues.iter().any(|failure|
+                        failure.issue_number == *issue && failure.message == message)
+                        && !prefs.launched_issues.iter().any(|active|
+                            active.issue_number == *issue && active.window_id == *pane_id)
+                        && !prefs.pending_launch_deliveries.iter().any(|pending|
+                            delivery.as_ref() == Some(&pending.delivery_id)))
+                }).unwrap_or(false);
+                if result.is_err() {
+                    let sessions = std::fs::read_dir(&sessions_dir).into_iter().flatten()
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.path())
+                        .filter(|path| path.extension().is_some_and(|extension| extension == "toml"))
+                        .filter_map(|path| gwt_agent::Session::load(&path).ok())
+                        .collect();
+                    proxy.send(UserEvent::RefreshLaunchWizardSessions(sessions));
+                }
+                // Presentation only. Close authority below always comes from the
+                // daemon receipt, never a Session decoded from disk.
+                let session = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|receipt| receipt.as_ref())
+                    .and_then(|receipt| receipt.session_id.as_ref())
+                    .and_then(|id| {
+                        gwt_agent::Session::load(
+                            &sessions_dir.join(format!("{id}.toml")),
+                        )
+                        .ok()
+                    });
+                proxy.send(UserEvent::ProjectLaunchCompleted(Box::new(
+                    ProjectLaunchCompleted {
+                        context,
+                        window_id,
+                        client,
+                        result,
+                        monitor_failure_committed,
+                        session,
+                        continuation,
+                    },
+                )));
+            })
+            .map_err(|error| error.to_string());
+        queued?;
+        self.pending_project_launches.insert(pending_window_id);
+        Ok(())
+    }
+
+    pub(crate) fn handle_project_launch_completed(
+        &mut self,
+        completion: ProjectLaunchCompleted,
+    ) -> Vec<OutboundEvent> {
+        let ProjectLaunchCompleted {
+            context,
+            window_id,
+            client,
+            result,
+            monitor_failure_committed,
+            session,
+            continuation,
+        } = completion;
+        self.pending_project_launches.remove(&window_id);
+        let early_completions = self.pending_remote_pane_completions.remove(&window_id).unwrap_or_default();
+        self.inflight_launches.retain(|_, (id, _)| id != &window_id);
+        if result.is_err()
+            && self.remote_panes.contains_key(&window_id)
+            && self.window_status(&window_id).is_some_and(|status| {
+                !matches!(status, WindowProcessStatus::Stopped | WindowProcessStatus::Error)
+            })
+        {
+            return Vec::new();
+        }
+        self.pending_auto_resume_sources.remove(&window_id);
+        let receipt = match result {
+            Ok(Some(receipt)) if receipt.pane_id == window_id => receipt,
+            Ok(None) => {
+                self.forget_project_launch_reservation(&window_id);
+                if !self.project_context_is_current(&context)
+                    || self.pending_project_closes.contains(&context.tab_id)
+                {
+                    return Vec::new();
+                }
+                let existing = continuation.as_ref().and_then(|(_, _, work_id)| {
+                    let state = self.project_state(&context)?;
+                    let cache = state.active_work_projection_cache.borrow();
+                    let view = cache.get(&context.tab_id)?;
+                    view.active_works.iter().flat_map(|workspace| &workspace.works)
+                        .filter(|work| &work.id == work_id)
+                        .flat_map(|work| &work.agents)
+                        .filter_map(|agent| agent.window_id.as_ref())
+                        .find(|id| self.remote_panes.contains_key(*id)
+                            && self.window_lookup.get(*id).is_some_and(|address| address.tab_id == context.tab_id))
+                        .cloned()
+                });
+                return existing.map(|id| self.focus_existing_live_work_agent_events(&id, None))
+                    .unwrap_or_else(|| vec![self.workspace_state_broadcast(&context)]);
+            }
+            Ok(_) => {
+                return self.project_launch_error_events(
+                    window_id,
+                    "Project daemon returned a different pane identity".into(),
+                )
+            }
+            Err(error) => {
+                if !self.project_context_is_current(&context)
+                    || !self.window_lookup.contains_key(&window_id)
+                {
+                    return Vec::new();
+                }
+                if monitor_failure_committed {
+                    tracing::warn!(%window_id, %error, "Monitor launch diagnostic committed by project daemon");
+                    self.forget_project_launch_reservation(&window_id);
+                    let _ = self.persist();
+                    return vec![self.workspace_state_broadcast(&context)];
+                }
+                let mut events = self.project_launch_error_events(window_id, error.clone());
+                if let Some((client_id, operation_id, work_id)) = continuation {
+                    events.extend(self.continue_work_uncached_failure_events(
+                        &client_id,
+                        operation_id,
+                        work_id,
+                        super::continuation::ContinueWorkFailure::failed(
+                            "launch_dispatch_failed",
+                            error,
+                            true,
+                        ),
+                    ));
+                }
+                return events;
+            }
+        };
+        let close = CloseExactRequest {
+            pane_id: receipt.pane_id.clone(),
+            incarnation: receipt.incarnation,
+            session_id: receipt.session_id.clone(),
+            identity: receipt.identity.clone(),
+        };
+        if !self.project_context_is_current(&context)
+            || self.pending_project_closes.contains(&context.tab_id)
+            || !self.window_lookup.contains_key(&window_id)
+        {
+            // A close can race the HTTP result while another GUI keeps the
+            // daemon alive. Compensate with the captured client's exact receipt.
+            let task = move || match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => {
+                    if let Err(error) = runtime.block_on(client.close(&close)) {
+                        tracing::error!(%error, pane_id = %close.pane_id, "failed to close a late project launch");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not schedule late project launch close")
+                }
+            };
+            std::thread::spawn(task);
+            return Vec::new();
+        }
+        self.remote_panes.insert(window_id.clone(), close);
+        if let Some(started) = receipt.started_at_ms {
+            self.remote_runtime_started_at_ms.insert(window_id.clone(), started);
+        } else {
+            self.remote_runtime_started_at_ms.remove(&window_id);
+        }
+        if let Some(address) = self.window_lookup.get(&window_id).cloned() {
+            if let Some(tab) = self.tab_mut(&address.tab_id) {
+                tab.workspace.set_session_id(&address.raw_id, receipt.session_id.clone());
+                tab.workspace.set_status(&address.raw_id, WindowProcessStatus::Running);
+            }
+        }
+
+        if let Some(session) =
+            session.filter(|session| receipt.session_id.as_deref() == Some(session.id.as_str()))
+        {
+            if let Some(address) = self.window_lookup.get(&window_id).cloned() {
+                if let Some(tab) = self.tab_mut(&address.tab_id) {
+                    tab.workspace.set_agent_id(&address.raw_id, session.agent_id.command());
+                }
+            }
+            self.launch_wizard_cache.record_session(session.clone());
+            self.active_agent_sessions.insert(
+                window_id.clone(),
+                ActiveAgentSession {
+                    window_id: window_id.clone(),
+                    session_id: session.id,
+                    agent_id: session.agent_id.command().into(),
+                    branch_name: session.branch,
+                    display_name: session.display_name,
+                    worktree_path: session.worktree_path.clone(),
+                    agent_project_root: session
+                        .project_state_root
+                        .as_ref()
+                        .unwrap_or(&context.project_root)
+                        .display()
+                        .to_string(),
+                    runtime_target: session.runtime_target,
+                    tab_id: context.tab_id.clone(),
+                },
+            );
+        }
+        let _ = self.persist();
+        self.record_restore_window_outcome(&window_id, Ok(()));
+        self.restore_launch_windows.remove(&window_id);
+        self.launch_error_terminal_details.remove(&window_id);
+        // Monitor presentation acknowledgement captures this exact saved layout
+        // before its launch feedback is removed below.
+        if let Some(delivery_id) = self.pending_launch_feedback_contexts.get(&window_id)
+            .and_then(|feedback| feedback.issue_monitor_delivery_id.clone())
+        {
+            if let Err(error) = self.queue_monitor_presentation(&context, &window_id, &delivery_id) {
+                tracing::warn!(%error, %delivery_id, "Monitor presentation remains pending");
+            }
+        }
+        self.pending_workspace_resume_contexts.remove(&window_id);
+        self.pending_launch_feedback_contexts.remove(&window_id);
+        self.window_pty_statuses
+            .insert(window_id.clone(), WindowProcessStatus::Running);
+        let mut events = self.status_events(window_id, WindowProcessStatus::Running, None);
+        events.push(self.workspace_state_broadcast(&context));
+        for completion in early_completions {
+            events.extend(self.handle_remote_pane_completed(completion));
+        }
+        events
+    }
+
+    pub(super) fn queue_monitor_preparation_failure(&mut self, context: &super::ProjectContext,
+        issue_number: u64, delivery_id: &str, message: &str, session_mode: gwt_agent::SessionMode,
+    ) -> Result<(), String> {
+        self.issue_monitor_launch_deliveries.insert(delivery_id.into(),
+            super::IssueMonitorLaunchDeliveryState::LaunchFailed { message:message.into(), session_mode });
+        let client = self.project_client_for_launch(context)?;
+        let tab = self.tab(&context.tab_id).ok_or("Monitor project tab disappeared")?;
+        let request = gwt::project_runtime::monitor::MonitorPreparationFailure {
+            project_root:context.project_root.clone(),issue_number,delivery_id:delivery_id.into(),
+            pane_id:super::combined_window_id(&context.tab_id, &tab.workspace.next_window_id_preview(WindowPreset::Agent)),
+            message:message.into(),session_mode,
+        };
+        let context = context.clone();
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| runtime.block_on(client.monitor_preparation_failed(&request)));
+            proxy.send(UserEvent::MonitorPreparationCompleted(Box::new(MonitorPreparationCompleted {
+                context,delivery_id:request.delivery_id,message:request.message,result,
+            })));
+        })
+    }
+
+    pub(crate) fn handle_monitor_preparation_completed(&mut self, completion: MonitorPreparationCompleted) {
+        if !self.project_context_is_current(&completion.context) { return; }
+        if let Err(error) = completion.result {
+            tracing::warn!(%error, project_root = %completion.context.project_root.display(),
+                "Monitor preparation failure acknowledgement remains pending");
+        } else if matches!(self.issue_monitor_launch_deliveries.get(&completion.delivery_id),
+            Some(super::IssueMonitorLaunchDeliveryState::LaunchFailed {message,..}) if message == &completion.message) {
+            self.issue_monitor_launch_deliveries.remove(&completion.delivery_id);
+        }
+    }
+
+    pub(crate) fn handle_monitor_presentation_requested(&mut self, context: &super::ProjectContext,
+        request: gwt::project_runtime::monitor::MonitorPresentationRequest) {
+        if !self.project_context_is_current(context)
+            || self.remote_panes.get(&request.target.pane_id) != Some(&request.target) { return; }
+        if let Err(error) = self.queue_monitor_presentation(context, &request.target.pane_id, &request.delivery_id) {
+            tracing::warn!(%error, "Monitor owner presentation request remains pending");
+        }
+    }
+
+    pub(super) fn queue_monitor_presentation(
+        &mut self, context: &super::ProjectContext, window_id: &str, delivery_id: &str,
+    ) -> Result<(), String> {
+        let target = self.remote_panes.get(window_id).cloned()
+            .ok_or("Monitor presentation has no exact daemon pane receipt")?;
+        self.issue_monitor_launch_deliveries.insert(delivery_id.into(),
+            super::IssueMonitorLaunchDeliveryState::LaunchedPendingAck { window_id: window_id.into() });
+        let client = self.project_client_for_launch(context)?;
+        self.persist_issue_monitor_delivery_workspace(&context.project_root, window_id)
+            .map_err(|error| error.to_string())?;
+        let context = context.clone();
+        let delivery_id = delivery_id.to_string();
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.try_spawn(move || {
+            let request = gwt::project_runtime::monitor::MonitorPresentationRequest {
+                delivery_id: delivery_id.clone(), target: target.clone(),
+            };
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| runtime.block_on(client.monitor_presentation(&request)));
+            proxy.send(UserEvent::MonitorPresentationCompleted(Box::new(MonitorPresentationCompleted {
+                context, delivery_id, target, result,
+            })));
+        })
+    }
+
+    pub(crate) fn handle_monitor_presentation_completed(
+        &mut self, completion: MonitorPresentationCompleted,
+    ) -> Vec<OutboundEvent> {
+        // Replaced panes and reopened projects cannot consume an older ACK.
+        if !self.project_context_is_current(&completion.context)
+            || self.remote_panes.get(&completion.target.pane_id) != Some(&completion.target)
+        {
+            return Vec::new();
+        }
+        match completion.result {
+            Ok(()) => {
+                self.issue_monitor_launch_deliveries.insert(completion.delivery_id,
+                    super::IssueMonitorLaunchDeliveryState::Launched {
+                        window_id: completion.target.pane_id,
+                    });
+                Vec::new()
+            }
+            Err(error) => {
+                tracing::warn!(%error, delivery_id = %completion.delivery_id,
+                    "Monitor presentation acknowledgement remains pending");
+                Vec::new()
+            }
+        }
+    }
+
+    fn project_launch_error_events(
+        &mut self,
+        window_id: String,
+        error: String,
+    ) -> Vec<OutboundEvent> {
+        self.log_window_launch_error("project_daemon_launch", &window_id, &error);
+        self.record_restore_window_outcome(
+            &window_id, Err(super::startup::RestoreRefusal::LaunchNotStarted),
+        );
+        let restored = self.restore_launch_windows.remove(&window_id).is_some();
+        let context = self.window_lookup.get(&window_id)
+            .and_then(|address| self.project_context(&address.tab_id));
+        // A Monitor-owned failure remains visible until its daemon commits
+        // the failure. Only the canvas reservation is owned by this adapter.
+        let can_close_restore = restored
+            && self.pending_launch_feedback_contexts.get(&window_id)
+                .is_none_or(|feedback| feedback.issue_monitor_issue_number.is_none())
+            && context.as_ref().is_some_and(|context| {
+                gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root))
+                    .is_ok_and(|prefs| !prefs.launched_issues.iter().any(|launch| launch.window_id == window_id))
+            });
+        self.pending_workspace_resume_contexts.remove(&window_id);
+        self.pending_launch_feedback_contexts.remove(&window_id);
+        self.window_pty_statuses
+            .insert(window_id.clone(), WindowProcessStatus::Error);
+        let detail = Self::user_facing_launch_error_detail(&error);
+        self.window_details.insert(window_id.clone(), detail.clone());
+        self.launch_error_terminal_details.insert(window_id.clone(), detail.clone());
+        let diagnostic = self.launch_error_terminal_output_event(window_id.clone(), &detail);
+        let mut events = self.status_events(window_id.clone(), WindowProcessStatus::Error, Some(detail));
+        events.extend(diagnostic);
+        if can_close_restore {
+            self.forget_project_launch_reservation(&window_id);
+            self.window_details.remove(&window_id);
+            self.launch_error_terminal_details.remove(&window_id);
+            let _ = self.persist();
+            if let Some(context) = context { events.push(self.workspace_state_broadcast(&context)); }
+        }
+        events
+    }
+
+    pub(crate) fn handle_projection_close_request(
+        &mut self,
+        context: super::ProjectContext,
+        request: gwt::project_runtime::agent_frontend::ProjectionCloseRequest,
+    ) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(&context) || self.remote_panes.contains_key(&request.window_id)
+            || self.runtimes.contains_key(&request.window_id) { return Vec::new(); }
+        let Some(address) = self.window_lookup.get(&request.window_id) else { return Vec::new(); };
+        if address.tab_id != context.tab_id { return Vec::new(); }
+        let actual = self.tab(&address.tab_id).and_then(|tab|tab.workspace.window(&address.raw_id));
+        if actual.is_none_or(|window|window.session_id != request.session_id) { return Vec::new(); }
+        let gwt::project_runtime::client::ProjectConnectionState::Ready(client) = self.project_clients.state(&context.project_key) else { return Vec::new(); };
+        self.forget_project_launch_reservation(&request.window_id);
+        let _ = self.persist();
+        let result = gwt::project_runtime::agent_frontend::ProjectionCloseResult { request,closed:true };
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error|error.to_string())
+                .and_then(|runtime| runtime.block_on(client.projection_close_result(&result)));
+            if let Err(error) = result { tracing::warn!(%error,"GUI projection close ACK failed"); }
+        }) { tracing::warn!(%error,"GUI projection close ACK could not be queued"); }
+        vec![self.workspace_state_broadcast(&context)]
+    }
+
+    pub(super) fn forget_project_launch_reservation(&mut self, window_id: &str) {
+        self.remote_runtime_started_at_ms.remove(window_id);
+        self.pending_project_launches.remove(window_id);
+        self.pending_remote_pane_completions.remove(window_id);
+        if let Some(address) = self.window_lookup.remove(window_id) {
+            if let Some(tab) = self.tab_mut(&address.tab_id) {
+                tab.workspace.close_window(&address.raw_id);
+            }
+        }
+        self.inflight_launches.retain(|_, (id, _)| id != window_id);
+        self.remote_continue_panes
+            .retain(|_, (_, id)| id != window_id);
+        self.window_pty_statuses.remove(window_id);
+        self.pending_workspace_resume_contexts.remove(window_id);
+        self.pending_launch_feedback_contexts.remove(window_id);
+    }
+
     pub(crate) fn handle_launch_complete(
         &mut self,
         window_id: String,
@@ -4402,82 +4861,6 @@ impl AppRuntime {
         events
     }
 
-    pub(crate) fn handle_shell_launch_complete(
-        &mut self,
-        window_id: String,
-        result: Result<ProcessLaunch, String>,
-    ) -> Vec<OutboundEvent> {
-        match result {
-            Ok(process_launch) => {
-                let Some(address) = self.window_lookup.get(&window_id).cloned() else {
-                    return self.launch_error_events(
-                        window_id,
-                        "Window not found".to_string(),
-                        None,
-                    );
-                };
-                let Some(tab) = self.tab(&address.tab_id) else {
-                    return self.launch_error_events(
-                        window_id,
-                        "Project tab not found".to_string(),
-                        None,
-                    );
-                };
-                let Some(window) = tab.workspace.window(&address.raw_id) else {
-                    return self.launch_error_events(
-                        window_id,
-                        "Window not found".to_string(),
-                        None,
-                    );
-                };
-                let geometry = window.geometry.clone();
-
-                // SPEC-2809 (revised) — second Launch Wizard exit path
-                // emits the same launch banner sequence as the primary
-                // handler so the Console window's `agent` tab is
-                // consistent regardless of which wizard outcome the user
-                // came in through.
-                let stage_id = next_agent_launch_stage_id(&self.agent_launch_stage_counter);
-                emit_agent_launch_stage(
-                    stage_id,
-                    "resolve_binary",
-                    &format!("wizard launch {}", process_launch.command),
-                );
-                emit_agent_launch_stage(
-                    stage_id,
-                    "prepare_env",
-                    &launch_argv_summary(&process_launch.args),
-                );
-                match self.spawn_process_window_with_console_kind(
-                    &window_id,
-                    geometry,
-                    process_launch,
-                    Some(gwt_core::process_console::ProcessKind::AgentBootstrap),
-                ) {
-                    Ok(()) => {
-                        emit_agent_launch_stage(stage_id, "ready", "PTY handoff complete");
-                        self.launch_error_terminal_details.remove(&window_id);
-                        let mut events = self
-                            .project_context(&address.tab_id)
-                            .map(|context| self.workspace_state_broadcast(&context))
-                            .into_iter()
-                            .collect::<Vec<_>>();
-                        let composed_status = self
-                            .window_status(&window_id)
-                            .unwrap_or(WindowProcessStatus::Running);
-                        events.extend(self.status_events(window_id, composed_status, None));
-                        events
-                    }
-                    Err(error) => {
-                        emit_agent_launch_stage(stage_id, "error", &error);
-                        self.launch_error_events(window_id, error, None)
-                    }
-                }
-            }
-            Err(error) => self.launch_error_events(window_id, error, None),
-        }
-    }
-
     pub(crate) fn start_window(
         &mut self,
         tab_id: &str,
@@ -4491,171 +4874,74 @@ impl AppRuntime {
             self.set_window_status(tab_id, raw_id, WindowProcessStatus::Running);
             return self.status_events(window_id, WindowProcessStatus::Running, None);
         }
-        // Issue #4145 AC-1: a process pane is created synchronously here —
-        // shell resolution, env, resource policy and the PTY spawn all happen
-        // before this returns — so one guard is the whole pane-create route for
-        // the non-agent half of the surface. Agent panes are asynchronous and
-        // are recorded from `handle_launch_complete` instead.
-        let _perf_route = gwt::perf::RouteTimer::start(gwt::perf::PerfRoute::PaneCreate);
-
-        let project_root = self
-            .tab(tab_id)
-            .map(|tab| tab.project_root.clone())
-            .unwrap_or_else(|| PathBuf::from("."));
-
-        let shell = match detect_shell_program() {
-            Ok(shell) => shell,
-            Err(error) => {
-                let detail = error.to_string();
-                self.set_window_status(tab_id, raw_id, WindowProcessStatus::Error);
-                self.window_details
-                    .insert(window_id.clone(), detail.clone());
-                return self.status_events(window_id, WindowProcessStatus::Error, Some(detail));
-            }
-        };
-
-        let launch = match resolve_launch_spec_with_fallback(preset, &shell) {
-            Ok(launch) => launch,
-            Err(error) => {
-                let detail = error.to_string();
-                self.set_window_status(tab_id, raw_id, WindowProcessStatus::Error);
-                self.window_details
-                    .insert(window_id.clone(), detail.clone());
-                return self.status_events(window_id, WindowProcessStatus::Error, Some(detail));
-            }
-        };
-
-        let effective_env = match self.active_profile_spawn_env() {
-            Ok(env) => env,
-            Err(error) => {
-                self.set_window_status(tab_id, raw_id, WindowProcessStatus::Error);
-                self.window_details.insert(window_id.clone(), error.clone());
-                return self.status_events(window_id, WindowProcessStatus::Error, Some(error));
-            }
-        }
-        .with_project_root(&project_root);
-        let (mut env, remove_env) = effective_env.into_parts();
-
-        // SPEC-2809 (revised) — Surface the launch pipeline for AI
-        // agent presets (Codex / Claude / Agent) so the Console
-        // window's `agent` tab shows what gwt is doing leading up to the
-        // PTY spawn. Plain `Shell` panes do not emit launch banners
-        // because nothing distinguishes them from arbitrary terminals.
-        let is_agent_preset = matches!(
-            preset,
-            WindowPreset::Claude | WindowPreset::Codex | WindowPreset::Agent
-        );
-        // SPEC #1921 Phase 86 (#3813): agent presets carry the resource
-        // policy and cargo budget; Shell panes keep the direct spawn path.
-        let resource_policy = if is_agent_preset {
-            match self.profile_config_path().and_then(|config_path| {
-                resolve_agent_resource_launch(&config_path, &project_root, &mut env)
-            }) {
-                Ok(policy) => policy,
-                Err(error) => {
-                    self.set_window_status(tab_id, raw_id, WindowProcessStatus::Error);
-                    self.window_details.insert(window_id.clone(), error.clone());
-                    return self.status_events(window_id, WindowProcessStatus::Error, Some(error));
+        let result = (|| {
+            let context = self
+                .project_context(tab_id)
+                .ok_or("Project tab not found")?;
+            let client = self.project_client_for_launch(&context)?;
+            let (cols, rows) = geometry_to_pty_size(&geometry);
+            let operation_id = uuid::Uuid::new_v4().to_string();
+            let request = match preset {
+                WindowPreset::Shell => {
+                    ProjectLaunchRequest::Shell(gwt::project_runtime::owner::ShellRequest {
+                        project_root: context.project_root.clone(),
+                        pane_id: window_id.clone(),
+                        operation_id,
+                        cols,
+                        rows,
+                        config: crate::ShellLaunchConfig {
+                            working_dir: Some(context.project_root.clone()),
+                            branch: None,
+                            base_branch: None,
+                            display_name: "Shell".into(),
+                            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                            docker_service: None,
+                            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+                            windows_shell: None,
+                            env_vars: HashMap::new(),
+                            remove_env: Vec::new(),
+                            command_override: None,
+                            command_args_override: None,
+                        },
+                    })
                 }
-            }
-        } else {
-            None
-        };
-        let console_kind =
-            is_agent_preset.then_some(gwt_core::process_console::ProcessKind::AgentBootstrap);
-        let stage_id =
-            is_agent_preset.then(|| next_agent_launch_stage_id(&self.agent_launch_stage_counter));
-        if let Some(id) = stage_id {
-            emit_agent_launch_stage(
-                id,
-                "resolve_binary",
-                &format!("{} ({})", preset.title(), launch.command),
-            );
-            emit_agent_launch_stage(
-                id,
-                "prepare_env",
-                &format!("project_root={}", project_root.display()),
-            );
-            emit_agent_launch_stage(id, "spawn_pty", &launch_argv_summary(&launch.args));
-        }
-        // Legacy direct presets bypass the Launch Wizard, but their PTYs
-        // still belong in the same Session observation and stop lifecycle.
-        if matches!(preset, WindowPreset::Claude | WindowPreset::Codex) {
-            let agent_id = if preset == WindowPreset::Claude {
-                gwt_agent::AgentId::ClaudeCode
-            } else {
-                gwt_agent::AgentId::Codex
+                WindowPreset::Claude | WindowPreset::Codex => {
+                    let agent = if preset == WindowPreset::Claude {
+                        gwt_agent::AgentId::ClaudeCode
+                    } else {
+                        gwt_agent::AgentId::Codex
+                    };
+                    let config = gwt_agent::AgentLaunchBuilder::new(agent)
+                        .working_dir(context.project_root.clone())
+                        .build();
+                    ProjectLaunchRequest::Agent(LaunchRequest {
+                        pm: false,
+                        restore: None,
+                        project_root: context.project_root.clone(),
+                        pane_id: window_id.clone(),
+                        operation_id,
+                        cols,
+                        rows,
+                        settings: LaunchSettings::try_from(config)?,
+                        intent: LaunchIntent::Automatic,
+                        workspace_resume_context: None,
+                        monitor_delivery_id: None,
+                    })
+                }
+                _ => return Err("This process preset requires the Launch Wizard".to_string()),
             };
-            let branch = gwt_git::repository::Repository::discover(&project_root)
-                .ok()
-                .and_then(|repo| repo.current_branch().ok().flatten())
-                .unwrap_or_default();
-            let mut session = gwt_agent::Session::new(&project_root, &branch, agent_id.clone());
-            session.project_state_root = Some(project_root.clone());
-            session.launch_command = launch.command.clone();
-            session.launch_args = launch.args.clone();
-            session.update_status(gwt_agent::AgentStatus::Running);
-            if let Err(error) = session.save(&self.sessions_dir) {
-                let detail = format!("Failed to save agent Session: {error}");
-                self.set_window_status(tab_id, raw_id, WindowProcessStatus::Error);
-                self.window_details
-                    .insert(window_id.clone(), detail.clone());
-                return self.status_events(window_id, WindowProcessStatus::Error, Some(detail));
-            }
-            if let Some(tab) = self.tab_mut(tab_id) {
-                let _ = tab
-                    .workspace
-                    .set_session_id(raw_id, Some(session.id.clone()));
-            }
-            self.active_agent_sessions.insert(
-                window_id.clone(),
-                ActiveAgentSession {
-                    window_id: window_id.clone(),
-                    session_id: session.id,
-                    agent_id: agent_id.command().to_string(),
-                    branch_name: branch,
-                    display_name: session.display_name,
-                    worktree_path: project_root.clone(),
-                    agent_project_root: project_root.display().to_string(),
-                    runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-                    tab_id: tab_id.to_string(),
-                },
-            );
-        }
-        match self.spawn_process_window_with_console_kind(
-            &window_id,
-            geometry,
-            ProcessLaunch {
-                command: launch.command,
-                args: launch.args,
-                env,
-                remove_env,
-                cwd: Some(project_root),
-                pending_tool_runtime_migration: None,
-                resource_policy,
-            },
-            console_kind,
-        ) {
+            self.queue_project_launch(context, window_id.clone(), client, request)
+        })();
+        match result {
             Ok(()) => {
-                if let Some(id) = stage_id {
-                    emit_agent_launch_stage(id, "ready", "PTY handoff complete");
-                }
-                let composed_status = self
-                    .window_status(&window_id)
-                    .unwrap_or(WindowProcessStatus::Running);
-                self.status_events(window_id, composed_status, None)
+                self.set_window_status(tab_id, raw_id, WindowProcessStatus::Running);
+                self.status_events(
+                    window_id,
+                    WindowProcessStatus::Running,
+                    Some("Launching...".into()),
+                )
             }
-            Err(error) => {
-                if let Some(id) = stage_id {
-                    emit_agent_launch_stage(id, "error", &error);
-                }
-                if matches!(preset, WindowPreset::Claude | WindowPreset::Codex) {
-                    self.mark_agent_session_stopped(&window_id);
-                }
-                self.set_window_status(tab_id, raw_id, WindowProcessStatus::Error);
-                self.window_details.insert(window_id.clone(), error.clone());
-                self.status_events(window_id, WindowProcessStatus::Error, Some(error))
-            }
+            Err(error) => self.project_launch_error_events(window_id, error),
         }
     }
 
@@ -4849,6 +5135,8 @@ impl AppRuntime {
             tab_id,
             config,
             AgentWindowSpawnOptions {
+                pm: false,
+                restore: None,
                 placement: AgentWindowPlacement::Centered(bounds),
                 workspace_resume_context,
                 launch_feedback_context: None,
@@ -4870,6 +5158,8 @@ impl AppRuntime {
             tab_id,
             config,
             AgentWindowSpawnOptions {
+                pm: false,
+                restore: None,
                 placement: AgentWindowPlacement::Centered(bounds),
                 workspace_resume_context,
                 launch_feedback_context: Some(launch_feedback_context),
@@ -4891,6 +5181,8 @@ impl AppRuntime {
             tab_id,
             config,
             AgentWindowSpawnOptions {
+                pm: false,
+                restore: None,
                 placement: AgentWindowPlacement::Exact(geometry),
                 workspace_resume_context,
                 launch_feedback_context: Some(launch_feedback_context),
@@ -4913,6 +5205,8 @@ impl AppRuntime {
             tab_id,
             config,
             AgentWindowSpawnOptions {
+                pm: false,
+                restore: None,
                 placement: AgentWindowPlacement::Centered(bounds),
                 workspace_resume_context,
                 launch_feedback_context,
@@ -4933,6 +5227,40 @@ impl AppRuntime {
             tab_id,
             config,
             AgentWindowSpawnOptions {
+                pm: false,
+                restore: None,
+                placement: AgentWindowPlacement::Exact(geometry),
+                workspace_resume_context,
+                launch_feedback_context: None,
+                agent_kanban_target: None,
+                continuation: None,
+            },
+        )
+    }
+
+    pub(super) fn spawn_pm_agent_window_at_geometry(
+        &mut self, tab_id:&str, config:gwt_agent::LaunchConfig, geometry:WindowGeometry,
+    ) -> Result<Vec<OutboundEvent>,String> {
+        self.spawn_agent_window_with_placement(tab_id,config,AgentWindowSpawnOptions {
+            pm:true, restore:None, placement:AgentWindowPlacement::Exact(geometry),
+            workspace_resume_context:None,launch_feedback_context:None,agent_kanban_target:None,continuation:None,
+        })
+    }
+
+    pub(super) fn spawn_restored_agent_window_at_geometry(
+        &mut self,
+        tab_id: &str,
+        config: gwt_agent::LaunchConfig,
+        geometry: WindowGeometry,
+        workspace_resume_context: Option<WorkspaceResumeContext>,
+        restore: gwt::project_runtime::owner::RestoreLaunchHint,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        self.spawn_agent_window_with_placement(
+            tab_id,
+            config,
+            AgentWindowSpawnOptions {
+                pm: false,
+                restore: Some(restore),
                 placement: AgentWindowPlacement::Exact(geometry),
                 workspace_resume_context,
                 launch_feedback_context: None,
@@ -4954,6 +5282,8 @@ impl AppRuntime {
             tab_id,
             config,
             AgentWindowSpawnOptions {
+                pm: false,
+                restore: None,
                 placement: AgentWindowPlacement::Centered(bounds),
                 workspace_resume_context: Some(workspace_resume_context),
                 launch_feedback_context: None,
@@ -5016,13 +5346,16 @@ impl AppRuntime {
     fn spawn_agent_window_with_placement(
         &mut self,
         tab_id: &str,
-        config: gwt_agent::LaunchConfig,
+        mut config: gwt_agent::LaunchConfig,
         options: AgentWindowSpawnOptions,
     ) -> Result<Vec<OutboundEvent>, String> {
         let context = self
             .project_context(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
+        let client = self.project_client_for_launch(&context)?;
         let AgentWindowSpawnOptions {
+            pm,
+            restore,
             placement,
             workspace_resume_context,
             launch_feedback_context,
@@ -5038,10 +5371,6 @@ impl AppRuntime {
             .as_ref()
             .and_then(|context| context.issue_monitor_issue_number);
         let issue_monitor_launch = issue_monitor_issue_number.is_some();
-        let issue_monitor_trust_candidate = issue_monitor_trust_candidate_from_feedback(
-            &config.agent_id,
-            launch_feedback_context.as_ref(),
-        )?;
         if continuation.is_some() {
             if let Some(window_id) =
                 self.pending_continue_work
@@ -5099,7 +5428,6 @@ impl AppRuntime {
         // Resolve every synchronously fallible launch dependency before adding
         // a window. A Continue work dispatch error must leave no untracked pane
         // for its caller to clean up after durably aborting the attempt.
-        let profile_config_path = self.profile_config_path()?;
         let issue_link_cache_dir = self.issue_link_cache_dir.clone();
         let continuation_project_root = continuation
             .as_ref()
@@ -5113,15 +5441,37 @@ impl AppRuntime {
                 .project_root
                 .clone()
         });
-        let prepared_manual_launch_claim = claim_prepared_manual_successor_launch(
-            &self.sessions_dir,
-            &project_root_path,
-            &config,
-        )?;
+        let (operation_id, intent) = match std::mem::replace(
+            &mut config.execution_intent,
+            gwt_agent::ExecutionLaunchIntent::Automatic,
+        ) {
+            gwt_agent::ExecutionLaunchIntent::Automatic => {
+                (uuid::Uuid::new_v4().to_string(), LaunchIntent::Automatic)
+            }
+            gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
+                operation_id,
+                expected_binding,
+                expected_predecessor,
+                expected_runtime,
+                ..
+            } => (
+                operation_id,
+                LaunchIntent::ManualSuccessor {
+                    expected_binding,
+                    expected_predecessor: expected_predecessor.map(|identity| *identity),
+                    stop_existing: expected_runtime.is_some(),
+                },
+            ),
+            _ => {
+                return Err(
+                    "Prepared execution authority must be resolved by the project daemon".into(),
+                )
+            }
+        };
+        let settings = LaunchSettings::try_from(config.clone())?;
         let tab = self
             .tab_mut(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
-        let project_root = project_root_path.display().to_string();
         let title = config.display_name.clone();
         let purpose_title = workspace_resume_context
             .as_ref()
@@ -5196,9 +5546,6 @@ impl AppRuntime {
             Some("Launching...".to_string()),
         ));
 
-        let proxy = self.proxy.for_project(context);
-        let sessions_dir = self.sessions_dir.clone();
-        let agent_capability_issuer = self.agent_capability_issuer.clone();
         if let Some(context) = workspace_resume_context {
             self.pending_workspace_resume_contexts
                 .insert(window_id.clone(), context);
@@ -5231,19 +5578,32 @@ impl AppRuntime {
                 .insert(window_id.clone(), continuation);
         }
 
-        thread::spawn(move || {
-            Self::spawn_agent_window_async_with_claim(
-                proxy,
-                sessions_dir,
-                project_root,
-                window_id,
-                config,
-                profile_config_path,
-                agent_capability_issuer,
-                prepared_manual_launch_claim,
-                issue_monitor_trust_candidate,
-            );
-        });
+        let (cols, rows) = geometry_to_pty_size(&window.geometry);
+        let request = LaunchRequest {
+            pm,
+            restore,
+                pane_id: window_id.clone(),
+                project_root: project_root_path,
+                operation_id,
+                cols,
+                rows,
+                settings,
+                intent,
+                workspace_resume_context: self.pending_workspace_resume_contexts.get(&window_id).cloned(),
+                monitor_delivery_id: self.pending_launch_feedback_contexts.get(&window_id)
+                    .and_then(|feedback| feedback.issue_monitor_delivery_id.clone()),
+            };
+        let request = if request.monitor_delivery_id.is_some() {
+            ProjectLaunchRequest::Monitor(request)
+        } else {
+            ProjectLaunchRequest::Agent(request)
+        };
+        if let Err(error) = self.queue_project_launch(
+            context, window_id.clone(), client, request,
+        ) {
+            self.forget_project_launch_reservation(&window_id);
+            return Err(error);
+        }
 
         Ok(events)
     }
@@ -5303,7 +5663,7 @@ impl AppRuntime {
         // their immediate-PTY behavior untouched (FR-142).
         let docker_output_mirror =
             (config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker).then(|| {
-                launch_output_mirror::DockerLaunchOutputMirror::start(
+                launch_output_mirror::start(
                     proxy.clone(),
                     window_id.clone(),
                 )
@@ -5947,91 +6307,27 @@ impl AppRuntime {
         work_id: &str,
         close_kind: &str,
     ) -> Vec<OutboundEvent> {
-        let work_id = work_id.trim();
-        if work_id.is_empty() {
-            return Vec::new();
-        }
-        let close_kind = match close_kind.trim().to_ascii_lowercase().as_str() {
-            "done" => gwt_core::workspace_projection::WorkCloseKind::Done,
-            "discarded" => gwt_core::workspace_projection::WorkCloseKind::Discarded,
-            other => {
-                tracing::warn!(
-                    work_id = %work_id,
-                    close_kind = %other,
-                    "ignoring Work close with unknown close_kind"
-                );
+        if !self.project_context_is_current(context) { return Vec::new(); }
+        let client = match self.project_client_for_launch(context) {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(%error, "Work close refused without its project owner");
                 return Vec::new();
             }
         };
-
-        if !self.project_context_is_current(context) {
-            return Vec::new();
-        }
-        let project_root = context.project_root.clone();
-
-        // The session id of an agent-session Work is encoded in the Work id
-        // (`work-session-<session_id>`). A live agent owns the Work when any
-        // active session matches that id.
-        let session_id = work_id
-            .strip_prefix("work-session-")
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let has_live_agent = session_id.is_some_and(|session_id| {
-            self.active_agent_sessions
-                .values()
-                .any(|session| session.session_id == session_id)
+        let request = gwt::project_runtime::owner::WorkCloseRequest {
+            project_root: context.project_root.clone(),
+            work_id: work_id.into(),
+            close_kind: close_kind.into(),
+        };
+        let queued = self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| runtime.block_on(client.close_work(&request)));
+            if let Err(error) = result { tracing::warn!(%error, "project owner refused Work close"); }
         });
-
-        let decision = gwt_core::workspace_projection::decide_work_close(has_live_agent, None);
-
-        match decision {
-            gwt_core::workspace_projection::WorkCloseDecision::BlockedLiveAgent => {
-                // FR-352: never clean up a Work while its agent session is live.
-                tracing::warn!(
-                    work_id = %work_id,
-                    session_id = session_id.unwrap_or_default(),
-                    "Work close blocked: owning agent session is still live; stop the agent before closing"
-                );
-                return Vec::new();
-            }
-            gwt_core::workspace_projection::WorkCloseDecision::RecordOnly => {
-                // Work close records lifecycle only. Worktree deletion is an
-                // independent cleanup operation with its own safety gates.
-            }
-        }
-
-        // Record the terminal close in the work history. Idempotent against an
-        // already-closed Work, so a duplicate close emits no new event.
-        let now = chrono::Utc::now();
-        let recorded = match close_kind {
-            gwt_core::workspace_projection::WorkCloseKind::Done => {
-                gwt_core::workspace_projection::emit_workspace_done_event_if_absent(
-                    &project_root,
-                    work_id,
-                    now,
-                )
-            }
-            gwt_core::workspace_projection::WorkCloseKind::Discarded => {
-                gwt_core::workspace_projection::emit_workspace_discard_event_if_absent(
-                    &project_root,
-                    work_id,
-                    now,
-                )
-            }
-        };
-        if let Err(error) = recorded {
-            tracing::warn!(
-                work_id = %work_id,
-                error = %error,
-                "failed to record Work terminal close event"
-            );
-        }
-
-        // Broadcast the refreshed projection so the Work leaves the active
-        // surface for every connected client.
-        self.active_work_projection_broadcast_for_tab(&context.tab_id)
-            .into_iter()
-            .collect()
+        if let Err(error) = queued { tracing::warn!(%error, "Work close dispatch queue is full"); }
+        Vec::new()
     }
 
     pub(crate) fn mark_agent_session_stopped(&mut self, window_id: &str) {
@@ -6197,23 +6493,7 @@ impl AppRuntime {
         project_root: Option<&Path>,
         session: &ActiveAgentSession,
     ) -> bool {
-        if !is_ephemeral_worktree_path(&session.worktree_path) {
-            return false;
-        }
-        let Some(main_repo_path) =
-            project_root.and_then(|root| gwt_git::worktree::main_worktree_root(root).ok())
-        else {
-            return !session.worktree_path.exists();
-        };
-        match gwt_git::WorktreeManager::new(&main_repo_path).list() {
-            Ok(worktrees) => worktrees
-                .iter()
-                .find(|info| same_worktree_path(&info.path, &session.worktree_path))
-                // On a branch → a real worktree. Detached → ephemeral.
-                .is_none_or(|info| info.branch.is_none()),
-            // Cannot enumerate: fall back to "gone means it was ephemeral".
-            Err(_) => !session.worktree_path.exists(),
-        }
+        gwt::project_runtime::workspace::session_uses_ephemeral_worktree_for_project(project_root, session)
     }
 
     fn revoke_unbound_agent_capability(&self, token: Option<&str>) {
@@ -6242,47 +6522,7 @@ impl AppRuntime {
         project_root: Option<&Path>,
         session: &ActiveAgentSession,
     ) {
-        let worktree_path = session.worktree_path.as_path();
-        let main_repo_path = project_root
-            .and_then(|root| gwt_git::worktree::main_worktree_root(root).ok())
-            .unwrap_or_else(|| worktree_path.to_path_buf());
-        let manager = gwt_git::WorktreeManager::new(&main_repo_path);
-
-        match manager.ephemeral_worktree_has_local_work_with(worktree_path, |entry| {
-            intake_hook_config_is_disposable(worktree_path, entry)
-        }) {
-            Ok(true) => {
-                tracing::warn!(
-                    worktree_path = %worktree_path.display(),
-                    "ephemeral worktree has local work (changes, ignored files, or commits); keeping it so nothing is lost"
-                );
-                return;
-            }
-            Ok(false) => {}
-            Err(error) => {
-                // Fail closed: if we cannot prove the worktree is empty, keep it.
-                tracing::warn!(
-                    worktree_path = %worktree_path.display(),
-                    error = %error,
-                    "could not determine ephemeral worktree cleanliness; keeping it"
-                );
-                return;
-            }
-        }
-
-        if let Err(error) =
-            gwt::managed_assets::cleanup_worktree_with_codex_project_trust(worktree_path, || {
-                manager
-                    .remove_force(worktree_path)
-                    .map_err(|error| std::io::Error::other(error.to_string()))
-            })
-        {
-            tracing::warn!(
-                worktree_path = %worktree_path.display(),
-                error = %error,
-                "failed to revoke Codex project trust and remove clean ephemeral worktree"
-            );
-        }
+        gwt::project_runtime::workspace::finalize_ephemeral_worktree_for_project(project_root, session)
     }
 
     /// Compatibility hook for the runtime-status path. Current ephemeral-worktree cleanup
@@ -6305,133 +6545,7 @@ impl AppRuntime {
         session: &ActiveAgentSession,
         updated_at: chrono::DateTime<chrono::Utc>,
     ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
-        let session_id = session.session_id.trim();
-        if session_id.is_empty() {
-            return None;
-        }
-        let work_items_root = project_root.to_path_buf();
-        let session_id = session_id.to_string();
-        let log_session_id = session.session_id.clone();
-        let fallback_branch = session.branch_name.clone();
-        let fallback_worktree_path = session.worktree_path.clone();
-        Some(Box::new(move || {
-            let projection =
-                gwt_core::workspace_projection::load_workspace_projection(&work_items_root)
-                    .ok()
-                    .flatten();
-            let agent_summary = projection
-                .as_ref()
-                .and_then(|projection| projection.latest_agent_for_session(&session_id));
-            let assigned_work_id = agent_summary
-                .filter(|agent| agent.is_assigned())
-                .and_then(|agent| agent.workspace_id.clone());
-            let fallback_work_id = format!("work-session-{session_id}");
-            // #3065: owner / summary / the title fallback must come from the
-            // session's own Work item, never from the repo-shared projection.
-            let agent_title = agent_summary
-                .and_then(|agent| {
-                    agent
-                        .title_summary
-                        .clone()
-                        .or_else(|| agent.current_focus.clone())
-                })
-                .filter(|value| !value.trim().is_empty());
-            let board_refs = projection
-                .as_ref()
-                .map(|projection| projection.board_refs.clone())
-                .unwrap_or_default();
-            let branch = agent_summary
-                .and_then(|agent| agent.branch.clone())
-                .or_else(|| {
-                    projection
-                        .as_ref()
-                        .and_then(|projection| projection.git_details.as_ref())
-                        .and_then(|details| details.branch.clone())
-                })
-                .or(Some(fallback_branch))
-                .filter(|value| !value.trim().is_empty());
-            let worktree_path = agent_summary
-                .and_then(|agent| agent.worktree_path.clone())
-                .or_else(|| {
-                    projection
-                        .as_ref()
-                        .and_then(|projection| projection.git_details.as_ref())
-                        .and_then(|details| details.worktree_path.clone())
-                })
-                .or(Some(fallback_worktree_path));
-            let git_details = projection
-                .as_ref()
-                .and_then(|projection| projection.git_details.clone());
-            let execution_container = (branch.is_some() || worktree_path.is_some()).then(|| {
-                gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
-                    branch,
-                    worktree_path,
-                    pr_number: git_details.as_ref().and_then(|details| details.pr_number),
-                    pr_url: git_details
-                        .as_ref()
-                        .and_then(|details| details.pr_url.clone()),
-                    pr_state: git_details
-                        .as_ref()
-                        .and_then(|details| details.pr_state.clone()),
-                }
-            });
-            let lookup_branch = execution_container
-                .as_ref()
-                .and_then(|container| container.branch.clone());
-            let lookup_worktree = execution_container
-                .as_ref()
-                .and_then(|container| container.worktree_path.clone());
-            // #3065: resolve identity from the session's own Work item. The
-            // works.json IO already happens on this background thread for the
-            // record itself, so the lookup adds no UI-loop cost.
-            let works = gwt_core::workspace_projection::load_workspace_work_items(&work_items_root)
-                .ok()
-                .flatten();
-            let work_id = assigned_work_id
-                .filter(|work_id| {
-                    works.as_ref().is_some_and(|works| {
-                        works.work_items.iter().any(|item| item.id == *work_id)
-                    })
-                })
-                .unwrap_or(fallback_work_id);
-            let own_item = works.as_ref().and_then(|works| {
-                gwt_core::workspace_projection::find_work_item_for_container(
-                    works,
-                    &work_items_root,
-                    lookup_branch.as_deref(),
-                    lookup_worktree.as_deref(),
-                )
-                .map(|item| {
-                    (
-                        item.title.clone(),
-                        item.summary.clone().or_else(|| item.intent.clone()),
-                        item.owner.clone(),
-                    )
-                })
-            });
-            let (item_title, summary, owner) = own_item.unwrap_or((String::new(), None, None));
-            let title =
-                agent_title.or_else(|| Some(item_title).filter(|value| !value.trim().is_empty()));
-            if let Err(error) = gwt_core::workspace_projection::record_workspace_work_paused_event(
-                &work_items_root,
-                &work_id,
-                title.as_deref(),
-                summary.as_deref(),
-                owner.as_deref(),
-                &board_refs,
-                execution_container,
-                Some(&session_id),
-                updated_at,
-            ) {
-                tracing::warn!(
-                    error = %error,
-                    work_items_root = %work_items_root.display(),
-                    session_id = %log_session_id,
-                    work_id = %work_id,
-                    "failed to persist Paused Work for stopped Agent session"
-                );
-            }
-        }))
+        gwt::project_runtime::workspace::paused_work_record_task(project_root, session, updated_at)
     }
 
     fn persist_paused_work_for_stopped_session(
@@ -6490,2911 +6604,6 @@ impl AppRuntime {
 #[cfg(test)]
 #[path = "agent_launch_stage_tests.rs"]
 mod agent_launch_stage_tests;
-
-#[cfg(test)]
-mod docker_session_persistence_tests {
-    use super::*;
-
-    #[test]
-    fn production_docker_session_reload_matches_finalized_process_worktree() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-        let project = temp.path().join("project");
-        let sessions_dir = temp.path().join("sessions");
-        std::fs::create_dir_all(&project).expect("create project");
-        std::fs::write(
-            project.join("docker-compose.yml"),
-            "services:\n  app:\n    image: alpine:3.19\n    working_dir: /workspace/production\n",
-        )
-        .expect("write compose");
-
-        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
-            .working_dir(&project)
-            .branch("work/docker-production")
-            .build();
-        config.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
-        config.docker_service = Some("app".to_string());
-        config.command = "codex".to_string();
-        config.args = vec!["--no-alt-screen".to_string()];
-        let runtime = crate::resolved_test_docker_runtime(temp.path());
-        let plan = crate::resolve_docker_launch_plan(&project, Some("app"))
-            .expect("resolve Docker launch plan");
-        let binding = DockerLaunchBinding::capture_for_test(runtime.clone(), plan);
-        let runtime_worktree =
-            finalize_docker_agent_launch_config_with_binding(&mut config, Some(&binding))
-                .expect("finalize Docker launch")
-                .expect("Docker runtime worktree");
-
-        let mut session = gwt_agent::Session::new(
-            &project,
-            "work/docker-production",
-            gwt_agent::AgentId::Codex,
-        );
-        session.project_state_root = Some(project.clone());
-        session.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
-        let session_id = session.id.clone();
-        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-
-        persist_finalized_launch_session(
-            &sessions_dir,
-            &runtime_path,
-            &mut session,
-            Some(&runtime_worktree),
-        )
-        .expect("persist finalized production launch");
-
-        let process_launch = ProcessLaunch {
-            command: config.command,
-            args: config.args,
-            env: config.env_vars,
-            remove_env: config.remove_env,
-            cwd: config.working_dir,
-            pending_tool_runtime_migration: None,
-            resource_policy: None,
-        };
-        assert_eq!(process_launch.command, runtime.binary());
-        let workdir_index = process_launch
-            .args
-            .iter()
-            .position(|arg| arg == "-w")
-            .expect("compose exec -w");
-        let process_worktree = process_launch
-            .args
-            .get(workdir_index + 1)
-            .expect("compose exec worktree");
-        let reloaded = gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml")))
-            .expect("reload production Session");
-        let binding = reloaded
-            .docker_runtime_binding
-            .expect("persisted Docker binding");
-
-        assert_eq!(
-            binding.runtime_worktree_path,
-            PathBuf::from(process_worktree)
-        );
-        assert_eq!(
-            binding.project_state_scope_hash,
-            gwt_core::paths::project_scope_hash(&project)
-                .as_str()
-                .to_string()
-        );
-        assert!(runtime_path.exists(), "runtime state must be persisted");
-    }
-}
-
-#[cfg(test)]
-mod agent_endpoint_env_tests {
-    use super::*;
-    use std::ffi::OsString;
-
-    struct ScopedEnvVar {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl ScopedEnvVar {
-        fn set(key: &'static str, value: &Path) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for ScopedEnvVar {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous.as_ref() {
-                std::env::set_var(self.key, previous);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
-
-    #[test]
-    fn authenticated_active_resume_binding_repairs_missing_owner_before_install() {
-        let mut session = gwt_agent::Session::new(
-            PathBuf::from("missing-owner-session-worktree"),
-            "work/issue-42",
-            gwt_agent::AgentId::Codex,
-        );
-        session.id = "predecessor-session".to_string();
-        session.repo_hash = Some("trusted-repository".to_string());
-        let binding = gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: "successor-session".to_string(),
-            repo_hash: "trusted-repository".to_string(),
-            owner_kind: "issue".to_string(),
-            owner_number: 42,
-            identity: gwt_agent::ExecutionBindingIdentity {
-                generation_id: "generation-42".to_string(),
-                binding_id: "binding-42".to_string(),
-                ledger_head_hash: "ledger-head-42".to_string(),
-            },
-            capability_generation: 1,
-        };
-        let mut launch_owner = None;
-
-        install_authenticated_active_resume_binding(&mut session, &mut launch_owner, &binding)
-            .expect("authenticated binding must repair a missing launch owner");
-
-        assert_eq!(session.id, binding.session_id);
-        assert_eq!(session.linked_issue_number, Some(42));
-        assert_eq!(session.execution_binding.as_ref(), Some(&binding));
-        assert_eq!(launch_owner, Some(42));
-    }
-
-    #[test]
-    fn authenticated_active_resume_binding_rejects_foreign_owner_without_mutation() {
-        let mut session = gwt_agent::Session::new(
-            PathBuf::from("foreign-owner-session-worktree"),
-            "work/issue-41",
-            gwt_agent::AgentId::Codex,
-        );
-        session.id = "foreign-owner-session".to_string();
-        session.linked_issue_number = Some(41);
-        let original_id = session.id.clone();
-        let original_owner = session.linked_issue_number;
-        let original_binding = session.execution_binding.clone();
-        let binding = gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: "trusted-owner-session".to_string(),
-            repo_hash: "trusted-repository".to_string(),
-            owner_kind: "issue".to_string(),
-            owner_number: 42,
-            identity: gwt_agent::ExecutionBindingIdentity {
-                generation_id: "generation-42".to_string(),
-                binding_id: "binding-42".to_string(),
-                ledger_head_hash: "ledger-head-42".to_string(),
-            },
-            capability_generation: 1,
-        };
-        let mut launch_owner = Some(41);
-
-        let error =
-            install_authenticated_active_resume_binding(&mut session, &mut launch_owner, &binding)
-                .expect_err("a trusted foreign owner must not overwrite Session authority");
-
-        assert!(
-            error.contains("does not match the linked Session owner"),
-            "{error}"
-        );
-        assert_eq!(session.id, original_id);
-        assert_eq!(session.linked_issue_number, original_owner);
-        assert_eq!(session.execution_binding, original_binding);
-        assert_eq!(launch_owner, Some(41));
-    }
-
-    fn init_execution_repo(repo: &Path, branch: &str) {
-        std::fs::create_dir_all(repo).expect("create execution repository");
-        for args in [
-            vec!["init", "-q", "-b", branch],
-            vec![
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/example/launch-binding.git",
-            ],
-        ] {
-            let output = gwt_core::process::hidden_command("git")
-                .args(&args)
-                .current_dir(repo)
-                .output()
-                .expect("run git");
-            assert!(
-                output.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-    }
-
-    struct PersistedExecutionLaunch {
-        project: PathBuf,
-        sessions_dir: PathBuf,
-        owner: gwt::cli::execution_state::ExecutionOwnerKey,
-        session: gwt_agent::Session,
-    }
-
-    fn persisted_execution_launch(home: &Path) -> PersistedExecutionLaunch {
-        let project = home.join("project");
-        init_execution_repo(&project, "work/issue-2359");
-        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
-        let owner = gwt::cli::execution_state::ExecutionOwnerKey {
-            kind: gwt::cli::execution_state::ExecutionOwnerKind::Spec,
-            number: 2359,
-        };
-        let mut session =
-            gwt_agent::Session::new(&project, "work/issue-2359", gwt_agent::AgentId::Codex);
-        session.project_state_root = Some(project.clone());
-        session.linked_issue_number = Some(owner.number);
-        session.update_status(gwt_agent::AgentStatus::Running);
-        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session.id);
-        persist_finalized_launch_session(&sessions_dir, &runtime_path, &mut session, None)
-            .expect("persist finalized Session before authority");
-        PersistedExecutionLaunch {
-            project,
-            sessions_dir,
-            owner,
-            session,
-        }
-    }
-
-    #[test]
-    fn producing_launch_persists_exact_binding_before_issuing_bound_capability() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("install exact bound launch authority");
-
-        let persisted = gwt_agent::Session::load(
-            &launch
-                .sessions_dir
-                .join(format!("{}.toml", launch.session.id)),
-        )
-        .expect("reload bound Session");
-        let binding = persisted
-            .execution_binding
-            .expect("producing Session binding");
-        assert_eq!(binding.capability_generation, 1);
-        assert_eq!(
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("read current generation")
-                .expect("current generation binding"),
-            binding.identity
-        );
-        let token = env
-            .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
-            .expect("bound capability token");
-        let grant = issuer
-            .grant_for_test(token)
-            .expect("authenticate issued capability");
-        assert!(grant.principal().authorizes_producing_mutation());
-        assert_eq!(grant.principal().execution_binding(), Some(&binding));
-    }
-
-    fn rebound_relaunch_fixture(
-        home: &Path,
-    ) -> (
-        PersistedExecutionLaunch,
-        AgentCapabilityIssuer,
-        gwt_agent::SessionExecutionBinding,
-    ) {
-        let mut launch = persisted_execution_launch(home);
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("materialize predecessor generation");
-        let (receipt, binding) =
-            gwt::prepare_resume_producing_authority(&launch.project, &launch.session.id)
-                .expect("recover producing authority for the relaunch");
-        assert_eq!(
-            receipt.outcome,
-            gwt::AgentExecutionContinuationOutcome::ReboundCurrent,
-            "an Active ECR relaunch of its own primary session rebinds the current generation"
-        );
-        assert_eq!(binding.session_id, launch.session.id);
-        let session_path = launch
-            .sessions_dir
-            .join(format!("{}.toml", launch.session.id));
-        let mut predecessor =
-            gwt_agent::Session::load(&session_path).expect("reload rebound predecessor");
-        predecessor.update_status(gwt_agent::AgentStatus::Stopped);
-        predecessor
-            .save(&launch.sessions_dir)
-            .expect("persist stopped rebound predecessor");
-        let predecessor_identity = gwt_agent::SessionExecutionIdentity::from_session(&predecessor)
-            .expect("read rebound predecessor identity")
-            .expect("rebound predecessor must be bound");
-        let host_started_at = gwt::process::host_process_start_time(std::process::id())
-            .expect("resolve test Host process identity");
-        gwt_agent::SessionRuntimeState::for_execution_process(
-            gwt_agent::AgentStatus::Stopped,
-            &predecessor_identity,
-            1,
-            host_started_at,
-            i32::MAX as u32,
-            1,
-        )
-        .save(&gwt_agent::runtime_state_path(
-            &launch.sessions_dir,
-            &launch.session.id,
-        ))
-        .expect("persist exact stopped rebound runtime");
-        (launch, issuer, binding)
-    }
-
-    /// SPEC #3590 FR-001 / US-1 / US-4: a live Active holder must not refuse
-    /// another launch. The second launch starts its own generation beside the
-    /// holder's; the holder keeps its Active generation and its binding.
-    #[test]
-    fn prepared_successor_concurrent_launch_recovers_and_rolls_back_its_exact_candidate() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut genesis_env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut genesis_env)
-        .expect("materialize the first producing generation");
-
-        let holder_id = launch.session.id.clone();
-        let holder_identity = gwt_agent::SessionExecutionIdentity::from_session(
-            &gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session"),
-        )
-        .expect("read holder identity")
-        .expect("holder must be bound");
-
-        let mut relaunch = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        relaunch.project_state_root = Some(launch.project.clone());
-        relaunch.linked_issue_number = Some(launch.owner.number);
-        relaunch.update_status(gwt_agent::AgentStatus::Running);
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut relaunch,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("a concurrent launch must start beside a live holder");
-
-        assert!(
-            env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "the concurrent launch must receive its own producing capability"
-        );
-        let binding = relaunch
-            .execution_binding
-            .clone()
-            .expect("the concurrent launch must be bound");
-        assert_ne!(
-            binding.identity.generation_id,
-            holder_identity.execution_binding.identity.generation_id,
-            "the concurrent launch must own a new generation, not the holder's"
-        );
-
-        let ledger =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("load owner ledger")
-                .expect("owner ledger exists");
-        assert!(
-            !ledger.lifecycle_events.iter().any(|event| {
-                event.generation_id == holder_identity.execution_binding.identity.generation_id
-            }),
-            "the live holder generation must not be terminalized by a concurrent launch"
-        );
-        let holder_session =
-            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session after the concurrent launch");
-        assert_eq!(
-            gwt_agent::SessionExecutionIdentity::from_session(&holder_session)
-                .expect("read holder identity after the concurrent launch")
-                .expect("holder must stay bound"),
-            holder_identity,
-            "the existing window must be untouched by the concurrent launch"
-        );
-
-        // A second Prepared launch for the owner must not make recovery of
-        // this Session ambiguous (Issue #4395 AC-3).
-        let mut other = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        other.project_state_root = Some(launch.project.clone());
-        other.linked_issue_number = Some(launch.owner.number);
-        other.update_status(gwt_agent::AgentStatus::Running);
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut other,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut HashMap::new())
-        .expect("prepare another concurrent candidate");
-        let other_path = launch.sessions_dir.join(format!("{}.toml", other.id));
-        let other_before = std::fs::read(&other_path).unwrap();
-        assert!(
-            gwt::cli::execution_state::prepared_owner_launch_successor_for_predecessor(
-                &launch.project,
-                launch.owner,
-                &holder_identity.execution_binding.identity,
-            )
-            .expect("concurrent launches are not terminal manual-launch replays")
-            .is_none()
-        );
-        let nonce = &env[gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV];
-        let recover = |issue| {
-            pending_fresh_execution_launch_from_session(
-                &launch.sessions_dir,
-                &relaunch.id,
-                &launch.project,
-                launch.project.to_str().unwrap(),
-                issue,
-                None,
-                None,
-                None,
-                nonce,
-                &gwt_agent::AgentId::Codex,
-            )
-        };
-        let pending = recover(Some(launch.owner.number))
-            .expect("recover the exact concurrent candidate among two Prepared launches");
-        assert_eq!(pending.binding, binding);
-        assert!(recover(Some(launch.owner.number + 1)).is_err());
-
-        rollback_materialized_fresh_execution_launch(
-            &launch.sessions_dir,
-            &relaunch.id,
-            &launch.project,
-            "readiness reconstruction failed",
-            &gwt_agent::AgentId::Codex,
-        )
-        .expect("a failed concurrent launch must roll back its candidate");
-        assert!(!launch
-            .sessions_dir
-            .join(format!("{}.toml", relaunch.id))
-            .exists());
-        let remaining =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .unwrap()
-                .unwrap();
-        let prepared = gwt::cli::execution_state::blocking_prepared_transactions(
-            &launch.sessions_dir,
-            &remaining,
-        );
-        assert_eq!(prepared.len(), 1);
-        assert_eq!(prepared[0].candidate_session_id, other.id);
-        assert_eq!(std::fs::read(other_path).unwrap(), other_before);
-        assert_eq!(remaining.generations, ledger.generations);
-        assert_eq!(remaining.lifecycle_events, ledger.lifecycle_events);
-    }
-
-    /// SPEC #3590 FR-009: each concurrent session settles its own generation.
-    /// The predecessor is no longer current, so its settlement must land on
-    /// the generation it holds instead of being refused for the successor's.
-    #[test]
-    fn concurrent_sessions_settle_their_own_generations_independently() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut genesis_env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut genesis_env)
-        .expect("materialize the first producing generation");
-        let holder_id = launch.session.id.clone();
-        let holder_generation = gwt_agent::SessionExecutionIdentity::from_session(
-            &gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session"),
-        )
-        .expect("read holder identity")
-        .expect("holder must be bound")
-        .execution_binding
-        .identity
-        .generation_id;
-
-        let mut relaunch = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        relaunch.project_state_root = Some(launch.project.clone());
-        relaunch.linked_issue_number = Some(launch.owner.number);
-        relaunch.update_status(gwt_agent::AgentStatus::Running);
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut relaunch,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("a concurrent launch must start beside a live holder");
-        let successor_generation = relaunch
-            .execution_binding
-            .clone()
-            .expect("the concurrent launch must be bound")
-            .identity
-            .generation_id;
-
-        // The launch leaves its successor Prepared; the runtime activates it
-        // when the pane starts producing. Drive that step so both generations
-        // are live at once, which is the state FR-009 is about.
-        let prepared =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("load owner ledger")
-                .expect("owner ledger exists")
-                .continuation_attempts
-                .iter()
-                .rev()
-                .find(|attempt| {
-                    attempt.request.source
-                        == gwt::cli::execution_state::CONCURRENT_LINKED_OWNER_LAUNCH_SOURCE
-                })
-                .expect("the concurrent launch must record a successor attempt")
-                .request
-                .clone();
-        gwt::cli::execution_state::activate_successor(&launch.project, launch.owner, &prepared)
-            .expect("activate the concurrent successor");
-
-        let settled = gwt::cli::execution_state::settle(
-            &launch.project,
-            &holder_id,
-            gwt::cli::execution_state::ExecutionSettlement::Completed,
-        )
-        .expect("the predecessor session must be able to settle");
-        assert!(
-            matches!(
-                settled,
-                gwt::cli::execution_state::SettleResult::Settled(ref record)
-                    if record.primary_session_id == holder_id
-                        && record.status
-                            == gwt::cli::execution_state::ExecutionControlStatus::Completed
-            ),
-            "the predecessor must settle its own generation: {settled:?}"
-        );
-
-        let ledger =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("load owner ledger")
-                .expect("owner ledger exists");
-        assert!(
-            ledger.lifecycle_events.iter().any(|event| {
-                event.generation_id == holder_generation
-                    && event.to_status
-                        == gwt::cli::execution_state::ExecutionControlStatus::Completed
-            }),
-            "the predecessor settlement must be audited on its own generation"
-        );
-        assert_eq!(
-            ledger.current_generation_id, successor_generation,
-            "settling the predecessor must not move the current generation"
-        );
-        assert_eq!(
-            gwt::cli::execution_state::load(&launch.project)
-                .expect("load flat execution projection")
-                .expect("flat projection exists")
-                .primary_session_id,
-            relaunch.id,
-            "the flat projection must keep naming the current generation's session"
-        );
-    }
-
-    /// Issue #3457: an unreachable holder is not merely concurrent. Once its
-    /// Host is gone the durable `.toml` is an orphan with no runtime sidecar in
-    /// any namespace, so nothing can ever settle that generation. It is
-    /// terminalized under exact proof and released to a successor rather than
-    /// left Active beside the new launch forever.
-    #[test]
-    fn fresh_launch_supersedes_a_generation_whose_holder_is_unreachable() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut genesis_env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut genesis_env)
-        .expect("materialize the first producing generation");
-
-        // The Host process that owned the holder is gone: its runtime
-        // namespace was cleared and the durable record still reads Running.
-        let holder_id = launch.session.id.clone();
-        std::fs::remove_file(gwt_agent::runtime_state_path(
-            &launch.sessions_dir,
-            &holder_id,
-        ))
-        .expect("clear the holder runtime sidecar");
-
-        let mut relaunch = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        relaunch.project_state_root = Some(launch.project.clone());
-        relaunch.linked_issue_number = Some(launch.owner.number);
-        relaunch.update_status(gwt_agent::AgentStatus::Running);
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut relaunch,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("a fresh launch must supersede an unreachable holder");
-
-        assert!(
-            env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "the superseding launch must receive its producing capability"
-        );
-        let binding = relaunch
-            .execution_binding
-            .clone()
-            .expect("the superseding launch must be bound");
-        assert_eq!(binding.session_id, relaunch.id);
-        assert_ne!(
-            binding.identity.generation_id,
-            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session")
-                .execution_binding
-                .expect("holder binding")
-                .identity
-                .generation_id,
-            "the successor must own a new generation, not the holder's"
-        );
-    }
-
-    #[test]
-    fn fresh_launch_retries_three_abandoned_prepared_candidates_without_receipts() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let install = |session: &mut gwt_agent::Session| {
-            FinalizedAgentCapabilityLaunch {
-                issuer: Some(&issuer),
-                sessions_dir: &launch.sessions_dir,
-                session,
-                project_root: &launch.project,
-                worktree: &launch.project,
-                producing_owner: Some(launch.owner),
-                prepared_continuation: None,
-                rebound_continuation: None,
-                execution_entrypoint: "$gwt-execute #2359",
-                runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-                container_runtime: None,
-                permission_decision: None,
-            }
-            .install(&mut HashMap::new())
-        };
-        install(&mut launch.session).expect("genesis");
-        std::fs::remove_file(gwt_agent::runtime_state_path(
-            &launch.sessions_dir,
-            &launch.session.id,
-        ))
-        .expect("old holder Host disappeared");
-        let new_candidate = || {
-            let mut session = gwt_agent::Session::new(
-                &launch.project,
-                "work/issue-2359",
-                gwt_agent::AgentId::Codex,
-            );
-            session.project_state_root = Some(launch.project.clone());
-            session.linked_issue_number = Some(launch.owner.number);
-            session.update_status(gwt_agent::AgentStatus::Running);
-            session
-        };
-        let mut candidate = new_candidate();
-        install(&mut candidate).expect("first candidate");
-        for failure in 0..3 {
-            let attempt =
-                gwt::cli::execution_state::prepared_fresh_linked_owner_launch_for_session(
-                    &launch.project,
-                    launch.owner,
-                    &candidate.id,
-                )
-                .expect("read attempt")
-                .expect("Prepared attempt");
-            let mut handshake = gwt::cli::execution_state::claim_prepared_session_launch(
-                &launch.project,
-                launch.owner,
-                &launch.sessions_dir,
-                &candidate,
-            )
-            .expect("claim candidate")
-            .expect("handshake");
-            clear_durable_launch_recovery(&launch.sessions_dir, &candidate.id)
-                .expect("simulate lost receipt");
-            let mut next = new_candidate();
-            if failure == 0 {
-                let candidate_path = launch.sessions_dir.join(format!("{}.toml", candidate.id));
-                let before = std::fs::read(&candidate_path).expect("live candidate bytes");
-                install(&mut next).expect("independent launch beside live Prepared candidate");
-                assert_eq!(
-                    std::fs::read(&candidate_path).expect("preserved live candidate"),
-                    before
-                );
-                assert_eq!(
-                    gwt::cli::execution_state::continuation_attempt_for_operation(
-                        &launch.project,
-                        launch.owner,
-                        &attempt.request.operation_id,
-                    )
-                    .expect("read live attempt")
-                    .expect("live attempt")
-                    .status,
-                    gwt::cli::execution_state::ContinuationAttemptStatus::Prepared,
-                );
-                next = new_candidate();
-            }
-            handshake.host_pid = i32::MAX as u32;
-            handshake.host_started_at = 1;
-            std::fs::write(
-                gwt_agent::active_launch_handshake_path(&launch.sessions_dir, &candidate.id),
-                serde_json::to_vec_pretty(&handshake).expect("serialize dead Host proof"),
-            )
-            .expect("persist exact dead Host handshake");
-            let prepared_work =
-                gwt_core::workspace_projection::transact_workspace_state_with_commit(
-                    &launch.project,
-                    &attempt.request.operation_id,
-                    |_projection, _work_items, _| Ok(((), Vec::new())),
-                    || {
-                        Err(gwt_core::error::GwtError::Other(
-                            "simulate Host exit before Work commit".to_string(),
-                        ))
-                    },
-                );
-            assert!(prepared_work.is_err());
-            install(&mut next).expect("next launch must release the exact abandoned candidate");
-            assert_eq!(
-                gwt::cli::execution_state::continuation_attempt_for_operation(
-                    &launch.project,
-                    launch.owner,
-                    &attempt.request.operation_id,
-                )
-                .expect("read aborted attempt")
-                .expect("attempt")
-                .status,
-                gwt::cli::execution_state::ContinuationAttemptStatus::Aborted,
-            );
-            assert_eq!(
-                gwt_core::workspace_projection::workspace_state_external_commit_resolution(
-                    &launch.project,
-                    &attempt.request.operation_id,
-                )
-                .expect("read rejected Work transaction"),
-                gwt_core::workspace_projection::ExternalWorkspaceCommitResolution::Rejected,
-            );
-            assert!(!launch
-                .sessions_dir
-                .join(format!("{}.toml", candidate.id))
-                .exists());
-            candidate = next;
-        }
-    }
-
-    /// Issue #3759: the owner ledger is committed before the worktree-scoped
-    /// pointer/projection pair (`write_activated_generation`), and trusted-
-    /// store GC of a removed worktree deletes that pair while the owner ledger
-    /// stays. Either way the next Issue Monitor / Start Work launch on the
-    /// same worktree used to die before the PTY with "execution generation
-    /// pointer is missing after ledger ownership was established", burning
-    /// every retry. A lost publication is a pure function of the ledger and
-    /// must be rebuilt before the fresh-launch preflight reads authority.
-    #[test]
-    fn fresh_launch_republishes_a_lost_generation_pointer_before_reading_authority() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut genesis_env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut genesis_env)
-        .expect("materialize the first producing generation");
-
-        // The holder's Host is gone (forced restart) ...
-        let holder_id = launch.session.id.clone();
-        std::fs::remove_file(gwt_agent::runtime_state_path(
-            &launch.sessions_dir,
-            &holder_id,
-        ))
-        .expect("clear the holder runtime sidecar");
-        // ... and the worktree-scoped publication was lost while the owner
-        // ledger survived (GC of the trusted worktree directory).
-        let trusted_dir = gwt::cli::trusted_store::trusted_dir_for_worktree(&launch.project)
-            .expect("trusted worktree directory");
-        std::fs::remove_file(trusted_dir.join("execution-generation-pointer.json"))
-            .expect("drop trusted pointer");
-        std::fs::remove_file(trusted_dir.join("execution-control.json"))
-            .expect("drop trusted projection");
-        let _ = std::fs::remove_file(
-            launch
-                .project
-                .join(".gwt/skill-state/execution-generation-pointer.json"),
-        );
-        let _ = std::fs::remove_file(
-            launch
-                .project
-                .join(".gwt/skill-state/execution-control.json"),
-        );
-        let error =
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect_err("fixture must reproduce the strict-view failure");
-        assert!(
-            error.to_string().contains(
-                "execution generation pointer is missing after ledger ownership was established"
-            ),
-            "{error}"
-        );
-
-        let mut relaunch = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        relaunch.project_state_root = Some(launch.project.clone());
-        relaunch.linked_issue_number = Some(launch.owner.number);
-        relaunch.update_status(gwt_agent::AgentStatus::Running);
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut relaunch,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("a fresh launch must self-heal a lost pointer instead of failing before the PTY");
-
-        assert!(
-            env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "the healed launch must receive its producing capability"
-        );
-        let binding = relaunch
-            .execution_binding
-            .clone()
-            .expect("the healed launch must be bound");
-        assert_eq!(binding.session_id, relaunch.id);
-        // The successor is Prepared at install time and activates once the
-        // PTY handshake completes, so the published current generation is
-        // still the healed predecessor; what matters is that the strict view
-        // is readable again instead of failing before the PTY.
-        assert!(
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("strict view is readable again")
-                .is_some(),
-            "the healed pointer/projection must publish the predecessor generation"
-        );
-        assert_ne!(
-            binding.identity.generation_id,
-            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session")
-                .execution_binding
-                .expect("holder binding")
-                .identity
-                .generation_id,
-            "the successor must own a new generation, not the holder's"
-        );
-    }
-
-    /// Issue #3472: a `Completed` generation is already settled — its holder
-    /// returned its authority on the way out, so nothing can ever reopen it in
-    /// place. Refusing a later fresh launch there permanently strands the
-    /// owner: only the manual Launch Agent wizard reaches the Completed
-    /// successor route, so Issue Monitor retries and Start Work collide
-    /// forever with a generation that finished successfully. A Completed
-    /// predecessor must mint the next lifetime instead of blocking it.
-    #[test]
-    fn fresh_launch_succeeds_over_a_completed_generation() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut genesis_env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut genesis_env)
-        .expect("materialize the first producing generation");
-
-        // The predecessor settles cleanly and its Host exits. The durable
-        // Session and its runtime sidecar both survive, so the holder is
-        // *reachable* evidence — the unreachable-holder route of Issue #3457
-        // deliberately does not fire here.
-        let holder_id = launch.session.id.clone();
-        assert!(
-            matches!(
-                gwt::cli::execution_state::settle(
-                    &launch.project,
-                    &holder_id,
-                    gwt::cli::execution_state::ExecutionSettlement::Completed,
-                )
-                .expect("settle the predecessor generation"),
-                gwt::cli::execution_state::SettleResult::Settled(_)
-            ),
-            "the fixture must reach a Completed generation"
-        );
-        let mut holder =
-            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session");
-        holder.update_status(gwt_agent::AgentStatus::Stopped);
-        holder
-            .save(&launch.sessions_dir)
-            .expect("persist stopped holder");
-        assert_eq!(
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("read ledger")
-                .expect("ledger")
-                .current_effective_status(),
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Completed)
-        );
-        let predecessor_binding =
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("read completed predecessor binding")
-                .expect("completed predecessor generation");
-
-        let mut relaunch = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        relaunch.project_state_root = Some(launch.project.clone());
-        relaunch.linked_issue_number = Some(launch.owner.number);
-        relaunch.update_status(gwt_agent::AgentStatus::Running);
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut relaunch,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("a fresh launch must start a successor over a Completed generation");
-
-        assert_eq!(
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("read current generation"),
-            Some(predecessor_binding),
-            "pre-readiness preparation must preserve the Completed predecessor as current",
-        );
-        assert!(
-            env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "the successor launch must receive its producing capability"
-        );
-        let binding = relaunch
-            .execution_binding
-            .clone()
-            .expect("the successor launch must be bound");
-        assert_eq!(binding.session_id, relaunch.id);
-        let ledger =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("read ledger after the successor launch")
-                .expect("ledger after the successor launch");
-        assert_ne!(
-            binding.identity.generation_id,
-            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session")
-                .execution_binding
-                .expect("holder binding")
-                .identity
-                .generation_id,
-            "the successor must own a new generation, not the settled one"
-        );
-        // The audit trail must state which terminal state the successor left,
-        // so a later reader can tell a completed handoff from a recovery.
-        let attempt = ledger
-            .continuation_attempts
-            .last()
-            .expect("the successor launch must append a continuation attempt");
-        assert_eq!(
-            attempt.predecessor_status,
-            gwt::cli::execution_state::SuccessorPredecessorStatus::Completed,
-            "the attempt must record that its predecessor was Completed"
-        );
-        assert_eq!(
-            attempt.request.source,
-            gwt::cli::execution_state::MANUAL_COMPLETED_OWNER_LAUNCH_SOURCE,
-            "a Completed predecessor uses the Completed owner-launch source"
-        );
-        assert!(
-            gwt::cli::execution_state::is_owner_launch_successor_attempt(attempt),
-            "the attempt must classify as an owner launch successor"
-        );
-        assert!(
-            ledger.lifecycle_events.iter().any(|event| {
-                event.to_status == gwt::cli::execution_state::ExecutionControlStatus::Completed
-                    && event.session_id == holder_id
-            }),
-            "the settled predecessor transition must remain in the lifecycle audit trail"
-        );
-    }
-
-    /// Issue #3472: an Active generation held by a Session that durably
-    /// stopped and left an exact terminal runtime exit record can never
-    /// settle itself. The genesis path must supersede it through the exact
-    /// terminal proof transaction instead of refusing forever, exactly like
-    /// the manual Launch Agent preflight already does.
-    #[test]
-    fn fresh_launch_supersedes_active_generation_with_exact_terminal_holder_proof() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut genesis_env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut genesis_env)
-        .expect("materialize the first producing generation");
-
-        // The holder durably stopped and its runtime sidecar records the
-        // exact dead child process, so no Host can ever settle it.
-        let holder_id = launch.session.id.clone();
-        let mut holder =
-            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session");
-        holder.update_status(gwt_agent::AgentStatus::Stopped);
-        holder
-            .save(&launch.sessions_dir)
-            .expect("persist stopped holder");
-        let holder_identity = gwt_agent::SessionExecutionIdentity::from_session(&holder)
-            .expect("read holder identity")
-            .expect("holder must be bound");
-        let host_started_at = gwt::process::host_process_start_time(std::process::id())
-            .expect("resolve test Host process identity");
-        gwt_agent::SessionRuntimeState::for_execution_process(
-            gwt_agent::AgentStatus::Stopped,
-            &holder_identity,
-            1,
-            host_started_at,
-            i32::MAX as u32,
-            1,
-        )
-        .save(&gwt_agent::runtime_state_path(
-            &launch.sessions_dir,
-            &holder_id,
-        ))
-        .expect("persist exact terminal holder runtime");
-
-        let mut relaunch = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        relaunch.project_state_root = Some(launch.project.clone());
-        relaunch.linked_issue_number = Some(launch.owner.number);
-        relaunch.update_status(gwt_agent::AgentStatus::Running);
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut relaunch,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("a fresh launch must supersede a holder with exact terminal proof");
-
-        assert!(
-            env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "the superseding launch must receive its producing capability"
-        );
-        let binding = relaunch
-            .execution_binding
-            .clone()
-            .expect("the superseding launch must be bound");
-        assert_ne!(
-            binding.identity.generation_id,
-            holder_identity.execution_binding.identity.generation_id,
-            "the successor must own a new generation, not the holder's"
-        );
-        let ledger =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("load owner ledger")
-                .expect("owner ledger exists");
-        assert!(
-            ledger.lifecycle_events.iter().any(|event| {
-                event.generation_id == holder_identity.execution_binding.identity.generation_id
-                    && event.from_status
-                        == gwt::cli::execution_state::ExecutionControlStatus::Active
-                    && event.to_status == gwt::cli::execution_state::ExecutionControlStatus::Blocked
-                    && event
-                        .operation_id
-                        .as_deref()
-                        .is_some_and(|id| id.ends_with(":terminalize-predecessor"))
-            }),
-            "the supersede must audit the exact predecessor terminalization"
-        );
-    }
-
-    #[test]
-    fn rebound_current_resume_installs_active_authority_for_predecessor_session() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
-
-        let durable_predecessor = gwt_agent::Session::load(
-            &launch
-                .sessions_dir
-                .join(format!("{}.toml", launch.session.id)),
-        )
-        .expect("reload rebound predecessor");
-        let predecessor_identity =
-            gwt_agent::SessionExecutionIdentity::from_session(&durable_predecessor)
-                .expect("read rebound predecessor identity")
-                .expect("rebound predecessor must be bound");
-        let predecessor_runtime = gwt_agent::SessionRuntimeState::load(
-            &gwt_agent::runtime_state_path(&launch.sessions_dir, &launch.session.id),
-        )
-        .expect("load rebound predecessor runtime");
-        assert_eq!(durable_predecessor.status, gwt_agent::AgentStatus::Stopped);
-        assert_eq!(
-            predecessor_runtime.execution_identity.as_ref(),
-            Some(&predecessor_identity),
-            "ReboundCurrent requires exact terminal predecessor proof",
-        );
-
-        // Issue #3423 root cause: a ReboundCurrent binding has no Prepared
-        // attempt, so the Prepared install validator must never see it.
-        assert!(
-            !gwt::cli::execution_state::prepared_execution_binding_matches(
-                &launch.project,
-                launch.owner,
-                &launch.session.id,
-                &binding.identity,
-            )
-            .expect("read Prepared authority"),
-            "a rebound current-generation binding never matches a Prepared attempt"
-        );
-
-        let mut resumed = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        resumed.project_state_root = Some(launch.project.clone());
-        resumed.linked_issue_number = Some(launch.owner.number);
-        resumed.id = binding.session_id.clone();
-        resumed
-            .set_execution_binding(Some(binding.clone()))
-            .expect("carry rebound binding on the resumed Session");
-        resumed.update_status(gwt_agent::AgentStatus::Running);
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut resumed,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: None,
-            prepared_continuation: None,
-            rebound_continuation: Some(&binding),
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("install rebound continuation authority");
-
-        let token = env
-            .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
-            .expect("rebound capability token");
-        let grant = issuer
-            .grant_for_test(token)
-            .expect("authenticate issued capability");
-        assert!(
-            grant.principal().authorizes_producing_mutation(),
-            "a rebound relaunch must recover producing authority"
-        );
-        assert_eq!(grant.principal().execution_binding(), Some(&binding));
-    }
-
-    /// Issue #4207: drive the Issue Monitor resume coordinator over a
-    /// predecessor generation that is already settled — exactly what a Session
-    /// that finished its work and pushed leaves behind.
-    ///
-    /// The coordinator answers `SuccessorCreated` there, and that answer comes
-    /// out of `activate_successor_with_session_rebind`: the successor is
-    /// planned *and activated* under one lease, so the binding it hands back is
-    /// Active authority for a generation that is already current.
-    fn successor_created_relaunch_fixture(
-        home: &Path,
-    ) -> (
-        PersistedExecutionLaunch,
-        AgentCapabilityIssuer,
-        gwt_agent::SessionExecutionBinding,
-    ) {
-        let mut launch = persisted_execution_launch(home);
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("materialize predecessor generation");
-
-        let holder_id = launch.session.id.clone();
-        assert!(
-            matches!(
-                gwt::cli::execution_state::settle(
-                    &launch.project,
-                    &holder_id,
-                    gwt::cli::execution_state::ExecutionSettlement::Completed,
-                )
-                .expect("settle the predecessor generation"),
-                gwt::cli::execution_state::SettleResult::Settled(_)
-            ),
-            "the fixture must reach a Completed generation"
-        );
-        let mut holder =
-            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
-                .expect("reload holder Session");
-        holder.update_status(gwt_agent::AgentStatus::Stopped);
-        holder
-            .save(&launch.sessions_dir)
-            .expect("persist stopped holder");
-        // The predecessor incarnation ran and exited: its runtime sidecar
-        // survives, still describing the generation it held and a child that
-        // is provably gone. That is what a relaunch actually finds on disk.
-        let holder_identity = gwt_agent::SessionExecutionIdentity::from_session(&holder)
-            .expect("read holder identity")
-            .expect("holder must be bound");
-        let host_started_at = gwt::process::host_process_start_time(std::process::id())
-            .expect("resolve test Host process identity");
-        gwt_agent::SessionRuntimeState::for_execution_process(
-            gwt_agent::AgentStatus::Stopped,
-            &holder_identity,
-            1,
-            host_started_at,
-            i32::MAX as u32,
-            1,
-        )
-        .save(&gwt_agent::runtime_state_path(
-            &launch.sessions_dir,
-            &holder_id,
-        ))
-        .expect("persist the finished predecessor incarnation");
-
-        let (receipt, binding) =
-            gwt::prepare_resume_producing_authority(&launch.project, &holder_id)
-                .expect("recover producing authority for the relaunch");
-        assert_eq!(
-            receipt.outcome,
-            gwt::AgentExecutionContinuationOutcome::SuccessorCreated,
-            "a settled predecessor cannot rebind in place; it mints a successor"
-        );
-        assert_eq!(binding.session_id, holder_id);
-        (launch, issuer, binding)
-    }
-
-    /// Issue #4207 AC-1 / AC-2: a `SuccessorCreated` resume must launch.
-    ///
-    /// The launch worker used to route this outcome into the Prepared install
-    /// arm on the premise that "only `SuccessorCreated` carries a Prepared
-    /// attempt". The coordinator activates the successor it creates, so that
-    /// premise is false: `prepared_execution_binding_matches` looks for an
-    /// attempt that is already `Activated`, answers `false`, and the launch
-    /// dies before the PTY with `Prepared continuation no longer matches its
-    /// owner generation attempt`. Every resume of a Session that had settled
-    /// its generation — i.e. every Issue that had progressed far enough to
-    /// push — was refused that way, permanently.
-    ///
-    /// The binding is Active authority for the current generation, so the
-    /// install must recover it as such instead of parking the owner.
-    #[test]
-    fn successor_created_resume_installs_active_authority_instead_of_refusing_as_prepared() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let (launch, issuer, binding) = successor_created_relaunch_fixture(home.path());
-
-        assert_eq!(
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("read current generation"),
-            Some(binding.identity.clone()),
-            "the coordinator already activated the successor it handed back"
-        );
-        assert!(
-            !gwt::cli::execution_state::prepared_execution_binding_matches(
-                &launch.project,
-                launch.owner,
-                &binding.session_id,
-                &binding.identity,
-            )
-            .expect("read Prepared authority"),
-            "an activated successor can never satisfy the Prepared validator — \
-             this is the exact reading that refused the launch"
-        );
-
-        let mut resumed = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        resumed.project_state_root = Some(launch.project.clone());
-        resumed.linked_issue_number = Some(launch.owner.number);
-        resumed.id = binding.session_id.clone();
-        resumed
-            .set_execution_binding(Some(binding.clone()))
-            .expect("carry the activated binding on the resumed Session");
-        resumed.update_status(gwt_agent::AgentStatus::Running);
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut resumed,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: None,
-            prepared_continuation: Some(&binding),
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("a SuccessorCreated resume must install its already-active authority");
-
-        let token = env
-            .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
-            .expect("resumed capability token");
-        let grant = issuer
-            .grant_for_test(token)
-            .expect("authenticate issued capability");
-        assert!(
-            grant.principal().authorizes_producing_mutation(),
-            "the resume must recover producing authority"
-        );
-        assert_eq!(grant.principal().execution_binding(), Some(&binding));
-    }
-
-    #[test]
-    fn rebound_continuation_rejects_stale_generation_binding() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
-
-        let mut stale = binding.clone();
-        stale.identity.generation_id = "gen-stale".to_string();
-        let mut resumed = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        resumed.project_state_root = Some(launch.project.clone());
-        resumed.linked_issue_number = Some(launch.owner.number);
-        resumed.id = stale.session_id.clone();
-        resumed
-            .set_execution_binding(Some(stale.clone()))
-            .expect("carry stale binding");
-
-        let mut env = HashMap::new();
-        let error = FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut resumed,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: None,
-            prepared_continuation: None,
-            rebound_continuation: Some(&stale),
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect_err("a stale rebound binding must fail closed");
-        assert!(
-            error.contains(
-                "Rebound continuation no longer matches the current execution generation"
-            ),
-            "{error}"
-        );
-        assert!(
-            !env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "a rejected rebound install must not issue a capability"
-        );
-    }
-
-    #[test]
-    fn rebound_continuation_cannot_enter_genesis_launch_path() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
-
-        let mut resumed = gwt_agent::Session::new(
-            &launch.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        resumed.project_state_root = Some(launch.project.clone());
-        resumed.id = binding.session_id.clone();
-
-        let mut env = HashMap::new();
-        let error = FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut resumed,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: Some(&binding),
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect_err("rebound continuation must not mint genesis authority");
-        assert!(
-            error.contains("Rebound continuation cannot enter the genesis execution launch path"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn prepared_continuation_issues_observation_only_capability_without_activating_successor() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut predecessor = persisted_execution_launch(home.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut predecessor_env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &predecessor.sessions_dir,
-            session: &mut predecessor.session,
-            project_root: &predecessor.project,
-            worktree: &predecessor.project,
-            producing_owner: Some(predecessor.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut predecessor_env)
-        .expect("materialize predecessor generation");
-        assert!(matches!(
-            gwt::cli::execution_state::settle(
-                &predecessor.project,
-                &predecessor.session.id,
-                gwt::cli::execution_state::ExecutionSettlement::Completed,
-            )
-            .expect("settle predecessor"),
-            gwt::cli::execution_state::SettleResult::Settled(_)
-        ));
-        let settled_predecessor_identity = gwt::cli::execution_state::current_execution_binding(
-            &predecessor.project,
-            predecessor.owner,
-        )
-        .expect("read settled predecessor binding")
-        .expect("settled predecessor generation");
-
-        let continuation_session_id = uuid::Uuid::new_v4().to_string();
-        let request = gwt::cli::execution_state::SuccessorRequest {
-            operation_id: "prepared-launch-operation".to_string(),
-            principal_id: "host-test-principal".to_string(),
-            work_id: Some("work-prepared-launch".to_string()),
-            source: "continue-work".to_string(),
-            session_binding_id: uuid::Uuid::new_v4().to_string(),
-            initial_session_id: continuation_session_id.clone(),
-            entrypoint: "resume".to_string(),
-            requested_at: chrono::Utc::now(),
-        };
-        gwt::cli::execution_state::prepare_successor(
-            &predecessor.project,
-            predecessor.owner,
-            &request,
-        )
-        .expect("prepare successor");
-        let planned_identity = gwt::cli::execution_state::prepared_successor_execution_binding(
-            &predecessor.project,
-            predecessor.owner,
-            &request,
-        )
-        .expect("derive exact future binding");
-        let mut continuation = gwt_agent::Session::new(
-            &predecessor.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        continuation.id = continuation_session_id;
-        continuation.project_state_root = Some(predecessor.project.clone());
-        continuation.linked_issue_number = Some(predecessor.owner.number);
-        continuation.update_status(gwt_agent::AgentStatus::Running);
-        let binding = gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: continuation.id.clone(),
-            repo_hash: continuation
-                .repo_hash
-                .clone()
-                .expect("continuation repository hash"),
-            owner_kind: predecessor.owner.kind.as_str().to_string(),
-            owner_number: predecessor.owner.number,
-            identity: planned_identity.clone(),
-            capability_generation: 1,
-        };
-        continuation
-            .set_execution_binding(Some(binding.clone()))
-            .expect("bind Prepared continuation Session");
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &predecessor.sessions_dir,
-            session: &mut continuation,
-            project_root: &predecessor.project,
-            worktree: &predecessor.project,
-            producing_owner: None,
-            prepared_continuation: Some(&binding),
-            rebound_continuation: None,
-            execution_entrypoint: "resume",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("issue exact Prepared capability");
-
-        let token = env
-            .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
-            .expect("Prepared capability token");
-        let grant = issuer
-            .grant_for_test(token)
-            .expect("authenticate Prepared capability");
-        assert_eq!(
-            grant.principal().execution_authority_kind(),
-            crate::embedded_server::AgentExecutionAuthorityKind::Prepared
-        );
-        assert!(!grant.principal().authorizes_producing_mutation());
-        assert_eq!(grant.principal().execution_binding(), Some(&binding));
-        assert_eq!(
-            gwt::cli::execution_state::current_execution_binding(
-                &predecessor.project,
-                predecessor.owner,
-            )
-            .expect("read current predecessor binding"),
-            Some(settled_predecessor_identity),
-            "issuing Prepared authority must not activate the successor"
-        );
-        assert!(
-            gwt::cli::execution_state::prepared_execution_binding_matches(
-                &predecessor.project,
-                predecessor.owner,
-                &continuation.id,
-                &planned_identity,
-            )
-            .expect("read Prepared authority")
-        );
-    }
-
-    #[test]
-    fn prepared_capability_issuance_retains_same_id_replacement() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut predecessor = persisted_execution_launch(home.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &predecessor.sessions_dir,
-            session: &mut predecessor.session,
-            project_root: &predecessor.project,
-            worktree: &predecessor.project,
-            producing_owner: Some(predecessor.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut HashMap::new())
-        .expect("materialize predecessor generation");
-        gwt::cli::execution_state::settle(
-            &predecessor.project,
-            &predecessor.session.id,
-            gwt::cli::execution_state::ExecutionSettlement::Completed,
-        )
-        .expect("settle predecessor");
-
-        let continuation_session_id = uuid::Uuid::new_v4().to_string();
-        let request = gwt::cli::execution_state::SuccessorRequest {
-            operation_id: "prepared-replacement-operation".to_string(),
-            principal_id: "host-test-principal".to_string(),
-            work_id: Some("work-prepared-replacement".to_string()),
-            source: "continue-work".to_string(),
-            session_binding_id: uuid::Uuid::new_v4().to_string(),
-            initial_session_id: continuation_session_id.clone(),
-            entrypoint: "resume".to_string(),
-            requested_at: chrono::Utc::now(),
-        };
-        gwt::cli::execution_state::prepare_successor(
-            &predecessor.project,
-            predecessor.owner,
-            &request,
-        )
-        .expect("prepare successor");
-        let planned_identity = gwt::cli::execution_state::prepared_successor_execution_binding(
-            &predecessor.project,
-            predecessor.owner,
-            &request,
-        )
-        .expect("derive future binding");
-        let mut candidate = gwt_agent::Session::new(
-            &predecessor.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        candidate.id = continuation_session_id;
-        candidate.project_state_root = Some(predecessor.project.clone());
-        candidate.linked_issue_number = Some(predecessor.owner.number);
-        candidate.update_status(gwt_agent::AgentStatus::Running);
-        let binding = gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: candidate.id.clone(),
-            repo_hash: candidate
-                .repo_hash
-                .clone()
-                .expect("candidate repository hash"),
-            owner_kind: predecessor.owner.kind.as_str().to_string(),
-            owner_number: predecessor.owner.number,
-            identity: planned_identity,
-            capability_generation: 1,
-        };
-        candidate
-            .set_execution_binding(Some(binding.clone()))
-            .expect("bind candidate");
-
-        let session_path = predecessor
-            .sessions_dir
-            .join(format!("{}.toml", candidate.id));
-        let mut replacement = candidate.clone();
-        replacement.agent_id = gwt_agent::AgentId::Custom("replacement".to_string());
-        replacement
-            .save(&predecessor.sessions_dir)
-            .expect("save same-id replacement");
-        let replacement_before =
-            std::fs::read(&session_path).expect("read replacement Session bytes");
-        let mut env = HashMap::new();
-
-        let error = FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &predecessor.sessions_dir,
-            session: &mut candidate,
-            project_root: &predecessor.project,
-            worktree: &predecessor.project,
-            producing_owner: None,
-            prepared_continuation: Some(&binding),
-            rebound_continuation: None,
-            execution_entrypoint: "resume",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect_err("capability issuance must reject a same-id replacement");
-
-        assert!(
-            error.contains("already exists"),
-            "replacement conflict should be actionable: {error}"
-        );
-        assert_eq!(
-            std::fs::read(&session_path).expect("read retained replacement"),
-            replacement_before,
-            "capability issuance must retain the replacement byte-identically"
-        );
-        assert!(
-            !env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "no capability may be issued after Session create-if-absent rejection"
-        );
-    }
-
-    #[test]
-    fn explicit_linked_owner_launch_imports_generationless_blocked_predecessor_before_preparing_fresh_lifetime(
-    ) {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let project = home.path().join("project");
-        init_execution_repo(&project, "work/issue-1974");
-        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
-        let owner = gwt::cli::execution_state::ExecutionOwnerKey {
-            kind: gwt::cli::execution_state::ExecutionOwnerKind::Issue,
-            number: 1974,
-        };
-        let legacy_session_id = "fe3a92d8-60c6-46ae-8a83-1b3bac0891fa";
-        gwt::cli::execution_state::materialize_at_launch(
-            &project,
-            owner.kind,
-            owner.number,
-            legacy_session_id,
-            "$gwt-execute #1974",
-            false,
-        )
-        .expect("materialize legacy flat execution");
-        assert!(matches!(
-            gwt::cli::execution_state::settle(
-                &project,
-                legacy_session_id,
-                gwt::cli::execution_state::ExecutionSettlement::Blocked {
-                    reason: "legacy delivery stopped before PR handoff".to_string(),
-                    missing_verification: Some("legacy browser verification".to_string()),
-                },
-            )
-            .expect("settle legacy flat execution"),
-            gwt::cli::execution_state::SettleResult::Settled(_)
-        ));
-        assert!(
-            gwt::cli::execution_state::current_execution_binding(&project, owner)
-                .expect("probe generation-less legacy state")
-                .is_none(),
-            "the regression fixture must not pre-create a generation ledger"
-        );
-        let legacy_projection = gwt::cli::trusted_store::read(&project, "execution-control.json")
-            .expect("read trusted legacy projection")
-            .expect("trusted legacy projection");
-
-        let mut successor =
-            gwt_agent::Session::new(&project, "work/issue-1974", gwt_agent::AgentId::Codex);
-        successor.project_state_root = Some(project.clone());
-        successor.linked_issue_number = Some(owner.number);
-        successor.update_status(gwt_agent::AgentStatus::Running);
-        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &successor.id);
-        persist_finalized_launch_session(&sessions_dir, &runtime_path, &mut successor, None)
-            .expect("persist fresh launch Session before authority");
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut env = HashMap::new();
-
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &sessions_dir,
-            session: &mut successor,
-            project_root: &project,
-            worktree: &project,
-            producing_owner: Some(owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #1974",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("prepare a fresh lifetime from the generation-less Blocked predecessor");
-
-        assert_eq!(
-            gwt::cli::trusted_store::read(&project, "execution-control.json")
-                .expect("read imported predecessor projection")
-                .expect("imported predecessor projection"),
-            legacy_projection,
-            "pre-readiness launch must preserve the exact terminal predecessor bytes"
-        );
-        let ledger = gwt::cli::execution_state::load_generation_ledger(&project, owner)
-            .expect("read imported legacy ledger")
-            .expect("imported legacy ledger");
-        assert_eq!(ledger.generations.len(), 1);
-        assert_eq!(
-            ledger.generations[0].execution_control_json, legacy_projection,
-            "legacy terminal bytes must remain the immutable predecessor snapshot"
-        );
-        assert_eq!(
-            ledger.current_effective_status(),
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Blocked)
-        );
-        assert_eq!(
-            ledger.generations[0].identity.initial_session_id,
-            legacy_session_id
-        );
-        let persisted =
-            gwt_agent::Session::load(&sessions_dir.join(format!("{}.toml", successor.id)))
-                .expect("reload fresh Prepared Session");
-        let binding = persisted
-            .execution_binding
-            .expect("fresh launch must persist a Prepared successor binding");
-        assert_ne!(
-            gwt::cli::execution_state::current_execution_binding(&project, owner)
-                .expect("read current predecessor binding")
-                .expect("current predecessor binding"),
-            binding.identity,
-            "Prepared successor must not become current before authenticated Ready"
-        );
-        let attempt = gwt::cli::execution_state::prepared_fresh_linked_owner_launch_for_session(
-            &project,
-            owner,
-            &successor.id,
-        )
-        .expect("read fresh Prepared attempt")
-        .expect("fresh Prepared attempt");
-        assert_eq!(
-            attempt.status,
-            gwt::cli::execution_state::ContinuationAttemptStatus::Prepared
-        );
-        assert!(env.contains_key(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV));
-        let token = env
-            .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
-            .expect("fresh Prepared capability token");
-        let grant = issuer
-            .grant_for_test(token)
-            .expect("authenticate fresh Prepared capability");
-        assert_eq!(
-            grant.principal().execution_authority_kind(),
-            crate::embedded_server::AgentExecutionAuthorityKind::Prepared
-        );
-    }
-
-    #[test]
-    fn explicit_linked_owner_launch_prepares_fresh_lifetime_from_blocked_predecessor() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut predecessor = persisted_execution_launch(home.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &predecessor.sessions_dir,
-            session: &mut predecessor.session,
-            project_root: &predecessor.project,
-            worktree: &predecessor.project,
-            producing_owner: Some(predecessor.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut HashMap::new())
-        .expect("materialize predecessor generation");
-        assert!(matches!(
-            gwt::cli::execution_state::settle(
-                &predecessor.project,
-                &predecessor.session.id,
-                gwt::cli::execution_state::ExecutionSettlement::Blocked {
-                    reason: "legacy blocker without same-lifetime recovery contract".to_string(),
-                    missing_verification: Some("legacy blocker".to_string()),
-                },
-            )
-            .expect("settle predecessor as Blocked"),
-            gwt::cli::execution_state::SettleResult::Settled(_)
-        ));
-        let predecessor_binding = gwt::cli::execution_state::current_execution_binding(
-            &predecessor.project,
-            predecessor.owner,
-        )
-        .expect("read blocked predecessor binding")
-        .expect("blocked predecessor generation");
-
-        let mut successor = gwt_agent::Session::new(
-            &predecessor.project,
-            "work/issue-2359",
-            gwt_agent::AgentId::Codex,
-        );
-        successor.project_state_root = Some(predecessor.project.clone());
-        successor.linked_issue_number = Some(predecessor.owner.number);
-        successor.update_status(gwt_agent::AgentStatus::Running);
-        let runtime_path = gwt_agent::runtime_state_path(&predecessor.sessions_dir, &successor.id);
-        persist_finalized_launch_session(
-            &predecessor.sessions_dir,
-            &runtime_path,
-            &mut successor,
-            None,
-        )
-        .expect("persist fresh launch Session before authority");
-
-        let mut env = HashMap::new();
-        FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &predecessor.sessions_dir,
-            session: &mut successor,
-            project_root: &predecessor.project,
-            worktree: &predecessor.project,
-            producing_owner: Some(predecessor.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect("explicit fresh launch must prepare a new lifetime from legacy Blocked");
-
-        assert_eq!(
-            gwt::cli::execution_state::current_execution_binding(
-                &predecessor.project,
-                predecessor.owner,
-            )
-            .expect("read current generation"),
-            Some(predecessor_binding),
-            "pre-readiness preparation must preserve the terminal predecessor as current",
-        );
-        let persisted = gwt_agent::Session::load(
-            &predecessor
-                .sessions_dir
-                .join(format!("{}.toml", successor.id)),
-        )
-        .expect("reload fresh prepared Session");
-        let binding = persisted
-            .execution_binding
-            .expect("fresh launch must persist its prepared generation binding");
-        let token = env
-            .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
-            .expect("fresh launch Prepared capability token");
-        let grant = issuer
-            .grant_for_test(token)
-            .expect("authenticate fresh Prepared capability");
-        assert_eq!(
-            grant.principal().execution_authority_kind(),
-            crate::embedded_server::AgentExecutionAuthorityKind::Prepared,
-        );
-        assert!(!grant.principal().authorizes_producing_mutation());
-        assert_eq!(grant.principal().execution_binding(), Some(&binding));
-    }
-
-    #[test]
-    fn failed_bound_capability_install_rolls_back_the_persisted_session_binding() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let issuer = AgentCapabilityIssuer::for_test(
-            "not-a-hook-url",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let runtime = crate::resolved_test_docker_runtime(home.path());
-        let mut env = HashMap::new();
-        let error = FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Docker,
-            container_runtime: Some(&runtime),
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect_err("invalid Docker hook endpoint must fail");
-
-        assert!(error.contains("invalid host hook forward URL"));
-        let persisted = gwt_agent::Session::load(
-            &launch
-                .sessions_dir
-                .join(format!("{}.toml", launch.session.id)),
-        )
-        .expect("reload failed launch Session");
-        assert!(
-            persisted.execution_binding.is_none(),
-            "failed capability installation must not leave producing authority"
-        );
-        assert!(
-            !env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "failed capability installation must not expose a bearer"
-        );
-        assert!(
-            gwt::cli::execution_state::load(&launch.project)
-                .expect("read failed launch ECR")
-                .is_none(),
-            "known endpoint failure must be rejected before flat ECR materialization"
-        );
-        assert!(
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("read failed launch generation")
-                .is_none(),
-            "known endpoint failure must not leave a ghost generation"
-        );
-    }
-
-    #[test]
-    fn producing_launch_without_host_issuer_refuses_before_execution_materialization() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let mut env = HashMap::new();
-        let error = FinalizedAgentCapabilityLaunch {
-            issuer: None,
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect_err("producing launch requires its Host capability issuer");
-
-        assert!(error.contains("Host capability issuer"));
-        assert!(gwt::cli::execution_state::load(&launch.project)
-            .expect("read refused launch ECR")
-            .is_none());
-        assert!(gwt::cli::execution_state::current_execution_binding(
-            &launch.project,
-            launch.owner
-        )
-        .expect("read refused launch generation")
-        .is_none());
-        let persisted = gwt_agent::Session::load(
-            &launch
-                .sessions_dir
-                .join(format!("{}.toml", launch.session.id)),
-        )
-        .expect("reload refused launch Session");
-        assert!(persisted.execution_binding.is_none());
-    }
-
-    #[test]
-    fn producing_launch_preflights_a_closing_issuer_before_execution_materialization() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let inspection = issuer
-            .issue(&launch.project, &launch.session.id)
-            .expect("issue pre-existing inspection capability");
-        let grant = issuer
-            .grant_for_test(&inspection.token)
-            .expect("authenticate pre-existing capability");
-        let close_ticket = issuer
-            .begin_self_close_if_current(&grant)
-            .expect("hold issuer in closing state");
-        let mut env = HashMap::new();
-        let error = FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env)
-        .expect_err("closing Host issuer must refuse producing launch");
-
-        assert!(issuer.rollback_self_close(&close_ticket));
-        assert!(issuer.revoke_token(&inspection.token));
-        assert!(error.contains("closing"));
-        assert!(
-            gwt::cli::execution_state::load(&launch.project)
-                .expect("read closing launch ECR")
-                .is_none(),
-            "issuer availability must be rejected before flat ECR materialization"
-        );
-        assert!(
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("read closing launch generation")
-                .is_none(),
-            "issuer availability must be rejected before generation materialization"
-        );
-    }
-
-    #[test]
-    fn genesis_session_binding_io_failure_fails_closed_without_unverified_terminalization() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let session_path = launch
-            .sessions_dir
-            .join(format!("{}.toml", launch.session.id));
-        let saved_session_path = home.path().join("session-before-io-failure.toml");
-        let session_before = std::fs::read(&session_path).expect("read Session before failure");
-        std::fs::rename(&session_path, &saved_session_path)
-            .expect("move Session file before injected failure");
-        std::fs::create_dir(&session_path).expect("block atomic Session replacement");
-        let mut env = HashMap::new();
-        let result = FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut env);
-        std::fs::remove_dir(&session_path).expect("remove injected Session path blocker");
-        std::fs::rename(&saved_session_path, &session_path)
-            .expect("restore Session file after injected failure");
-        let error = result.expect_err("Session binding persistence must fail");
-
-        assert!(error.contains("Session binding"), "{error}");
-        assert!(error.contains("terminal"), "{error}");
-        let failed_ledger =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("read failed genesis ledger")
-                .expect("failed genesis ledger remains as audit evidence");
-        assert_eq!(
-            failed_ledger.current_effective_status(),
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Active),
-            "unreadable Session identity must retain authority for exact reconciliation"
-        );
-        let persisted = gwt_agent::Session::load(
-            &launch
-                .sessions_dir
-                .join(format!("{}.toml", launch.session.id)),
-        )
-        .expect("reload pre-binding Session");
-        assert!(persisted.execution_binding.is_none());
-        assert_eq!(
-            std::fs::read(&session_path).expect("read restored Session"),
-            session_before,
-            "the failed write must retain the pre-binding Session byte-identically",
-        );
-        assert!(durable_launch_recovery_exists(
-            &launch.sessions_dir,
-            &launch.session.id,
-        ));
-        assert!(
-            gwt_core::workspace_projection::load_workspace_work_items(&launch.project)
-                .expect("read absent Work projection")
-                .is_none(),
-            "pre-readiness failure must not publish Work",
-        );
-        assert!(
-            !env.contains_key(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
-            "binding persistence failure must precede bearer issuance"
-        );
-
-        let ledger_before_retry = failed_ledger;
-        let receipt_path = launch
-            .sessions_dir
-            .join("execution-launch-recovery")
-            .join(format!("{}.json", launch.session.id));
-        let receipt_before_retry =
-            std::fs::read(&receipt_path).expect("read exact recovery receipt");
-        let retry_error = FinalizedAgentCapabilityLaunch {
-            issuer: Some(&issuer),
-            sessions_dir: &launch.sessions_dir,
-            session: &mut launch.session,
-            project_root: &launch.project,
-            worktree: &launch.project,
-            producing_owner: Some(launch.owner),
-            prepared_continuation: None,
-            rebound_continuation: None,
-            execution_entrypoint: "$gwt-execute #2359",
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            container_runtime: None,
-            permission_decision: None,
-        }
-        .install(&mut HashMap::new())
-        .expect_err("unreconciled Active authority must reject a blind retry");
-        assert!(retry_error.contains("Continue work"), "{retry_error}");
-        assert_eq!(
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("read authority after retry")
-                .expect("authority after retry"),
-            ledger_before_retry,
-        );
-        assert_eq!(
-            std::fs::read(&session_path).expect("read Session after retry"),
-            session_before,
-        );
-        assert_eq!(
-            std::fs::read(&receipt_path).expect("read receipt after retry"),
-            receipt_before_retry,
-        );
-    }
-
-    #[test]
-    fn genesis_session_persistence_unknown_outcome_cleans_exact_durable_binding() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-
-        persist_durable_launch_recovery(
-            &launch.sessions_dir,
-            DurableLaunchRecoveryKind::Genesis,
-            &launch.session.id,
-            &launch.project,
-            &launch.project,
-            launch.owner,
-            None,
-            None,
-        )
-        .expect("persist genesis recovery receipt");
-        gwt::cli::execution_state::materialize_at_launch(
-            &launch.project,
-            launch.owner.kind,
-            launch.owner.number,
-            &launch.session.id,
-            "$gwt-execute #2359",
-            false,
-        )
-        .expect("materialize genesis authority");
-        gwt::cli::execution_state::ensure_generation_ledger(
-            &launch.project,
-            launch.owner,
-            gwt::cli::execution_state::LegacyActiveDisposition::Live,
-        )
-        .expect("materialize genesis generation ledger");
-        let identity =
-            gwt::cli::execution_state::current_execution_binding(&launch.project, launch.owner)
-                .expect("read genesis authority")
-                .expect("genesis binding");
-        let binding = gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: launch.session.id.clone(),
-            repo_hash: launch
-                .session
-                .repo_hash
-                .clone()
-                .expect("fixture repository hash"),
-            owner_kind: launch.owner.kind.as_str().to_string(),
-            owner_number: launch.owner.number,
-            identity,
-            capability_generation: 1,
-        };
-        launch
-            .session
-            .set_execution_binding(Some(binding.clone()))
-            .expect("bind genesis Session");
-        let session_identity = gwt_agent::SessionExecutionIdentity::from_session(&launch.session)
-            .unwrap()
-            .unwrap();
-        let genesis = MaterializedGenesisLaunch {
-            worktree_path: launch.project.clone(),
-            owner: launch.owner,
-            session_id: launch.session.id.clone(),
-            binding,
-            session_identity,
-        };
-        let sessions_dir = launch.sessions_dir.clone();
-        persist_durable_launch_recovery(
-            &sessions_dir,
-            DurableLaunchRecoveryKind::Genesis,
-            &genesis.session_id,
-            &genesis.worktree_path,
-            &genesis.worktree_path,
-            genesis.owner,
-            Some(&genesis.binding),
-            Some(&genesis.session_identity.agent_id),
-        )
-        .expect("bind genesis recovery receipt to the exact Session");
-
-        let error = persist_genesis_session_binding_with(
-            &sessions_dir,
-            &mut launch.session,
-            &genesis,
-            |session| {
-                session.save(&sessions_dir)?;
-                Err::<bool, _>(std::io::Error::other(
-                    "simulated response loss after durable Session replacement",
-                ))
-            },
-        )
-        .expect_err("unknown persistence outcome must fail the launch");
-
-        assert!(error.contains("simulated response loss"), "{error}");
-        assert_eq!(
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner,)
-                .expect("read terminalized genesis")
-                .expect("genesis ledger")
-                .current_effective_status(),
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Blocked),
-        );
-        assert!(
-            !sessions_dir
-                .join(format!("{}.toml", genesis.session_id))
-                .exists(),
-            "an exact Session that may have committed before Err must be removed"
-        );
-        assert!(
-            !crate::app_runtime::continuation::durable_launch_recovery_exists(
-                &sessions_dir,
-                &genesis.session_id,
-            ),
-            "the receipt may clear only after exact Session cleanup"
-        );
-    }
-
-    #[test]
-    fn genesis_terminalization_rejects_same_binding_agent_replacement_without_authority_mutation() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let mut launch = persisted_execution_launch(home.path());
-        gwt::cli::execution_state::materialize_at_launch(
-            &launch.project,
-            launch.owner.kind,
-            launch.owner.number,
-            &launch.session.id,
-            "$gwt-execute #2359",
-            false,
-        )
-        .expect("materialize genesis authority");
-        gwt::cli::execution_state::ensure_generation_ledger(
-            &launch.project,
-            launch.owner,
-            gwt::cli::execution_state::LegacyActiveDisposition::Live,
-        )
-        .expect("materialize genesis ledger");
-        let binding = gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: launch.session.id.clone(),
-            repo_hash: launch
-                .session
-                .repo_hash
-                .clone()
-                .expect("fixture repository hash"),
-            owner_kind: launch.owner.kind.as_str().to_string(),
-            owner_number: launch.owner.number,
-            identity: gwt::cli::execution_state::current_execution_binding(
-                &launch.project,
-                launch.owner,
-            )
-            .expect("read genesis authority")
-            .expect("genesis binding"),
-            capability_generation: 1,
-        };
-        launch
-            .session
-            .set_execution_binding(Some(binding.clone()))
-            .expect("bind genesis Session");
-        launch
-            .session
-            .save(&launch.sessions_dir)
-            .expect("save exact genesis Session");
-        let session_identity = gwt_agent::SessionExecutionIdentity::from_session(&launch.session)
-            .unwrap()
-            .unwrap();
-        let genesis = MaterializedGenesisLaunch {
-            worktree_path: launch.project.clone(),
-            owner: launch.owner,
-            session_id: launch.session.id.clone(),
-            binding,
-            session_identity,
-        };
-        let session_path = launch
-            .sessions_dir
-            .join(format!("{}.toml", genesis.session_id));
-        let mut replacement = launch.session.clone();
-        replacement.agent_id = gwt_agent::AgentId::Custom("review-bot".to_string());
-        replacement
-            .save(&launch.sessions_dir)
-            .expect("replace genesis Session Agent");
-        let replacement_before = std::fs::read(&session_path).expect("read replacement Session");
-        let ledger_before =
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("read authority before")
-                .expect("authority before");
-
-        let error = terminalize_materialized_genesis_launch(
-            &launch.sessions_dir,
-            Some(&genesis),
-            "simulated launch rollback",
-        )
-        .expect_err("replacement Agent must fail closed");
-
-        assert!(error.contains("identity changed"), "{error}");
-        assert_eq!(
-            std::fs::read(&session_path).expect("read retained replacement Session"),
-            replacement_before,
-        );
-        assert_eq!(
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("read authority after")
-                .expect("authority after"),
-            ledger_before,
-        );
-
-        launch
-            .session
-            .save(&launch.sessions_dir)
-            .expect("restore exact genesis Session");
-        terminalize_materialized_genesis_launch(
-            &launch.sessions_dir,
-            Some(&genesis),
-            "simulated exact launch rollback",
-        )
-        .expect("exact genesis cleanup");
-        assert!(!session_path.exists());
-        assert_eq!(
-            gwt::cli::execution_state::load_generation_ledger(&launch.project, launch.owner)
-                .expect("read terminal authority")
-                .expect("terminal authority")
-                .current_effective_status(),
-            Some(gwt::cli::execution_state::ExecutionControlStatus::Blocked),
-        );
-    }
-
-    #[test]
-    fn launch_injects_the_runtime_specific_pane_websocket_endpoint() {
-        let project = tempfile::tempdir().expect("project tempdir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(project.path());
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut env = HashMap::new();
-
-        install_agent_capability_env(
-            &mut env,
-            Some(&issuer),
-            project.path(),
-            "session-pane-env",
-            gwt_agent::LaunchRuntimeTarget::Host,
-            None,
-        )
-        .expect("install agent launch endpoints");
-
-        assert_eq!(
-            env.get(gwt_agent::GWT_HOOK_FORWARD_URL_ENV)
-                .map(String::as_str),
-            Some("http://127.0.0.1:45123/internal/hook-live")
-        );
-        assert_eq!(
-            env.get(gwt_agent::GWT_PANE_WS_URL_ENV).map(String::as_str),
-            Some("ws://127.0.0.1:45123/internal/pane-ws")
-        );
-
-        let mut docker_env = HashMap::new();
-        let docker_runtime = crate::resolved_test_docker_runtime(project.path());
-        install_agent_capability_env(
-            &mut docker_env,
-            Some(&issuer),
-            project.path(),
-            "session-pane-env-docker",
-            gwt_agent::LaunchRuntimeTarget::Docker,
-            Some(&docker_runtime),
-        )
-        .expect("install Docker agent launch endpoints");
-
-        assert_eq!(
-            docker_env
-                .get(gwt_agent::GWT_HOOK_FORWARD_URL_ENV)
-                .map(String::as_str),
-            Some("http://host.docker.internal:45123/internal/hook-live")
-        );
-        assert_eq!(
-            docker_env
-                .get(gwt_agent::GWT_PANE_WS_URL_ENV)
-                .map(String::as_str),
-            Some("ws://host.docker.internal:45123/internal/pane-ws")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn launch_contract_pins_a_stateful_wrapper_across_override_and_endpoint_consumers() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().expect("tempdir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-        let wrapper = temp.path().join("stateful-container-wrapper");
-        std::fs::write(
-            &wrapper,
-            r#"#!/bin/sh
-counter="$0.count"
-count=0
-if [ -f "$counter" ]; then
-  read count < "$counter"
-fi
-count=$((count + 1))
-printf '%s\n' "$count" > "$counter"
-if [ "$count" -eq 1 ]; then
-  printf 'Docker version 28.3.0, build test\n'
-else
-  printf 'podman version 5.4.2\n'
-fi
-"#,
-        )
-        .expect("write stateful wrapper");
-        let mut permissions = std::fs::metadata(&wrapper)
-            .expect("wrapper metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&wrapper, permissions).expect("chmod stateful wrapper");
-
-        // test-hygiene: allow-production-probe-deadline Integration test observes real CLI invocation counts and pinned binary reuse.
-        let runtime = gwt_docker::detect::ResolvedContainerRuntime::resolve(
-            wrapper.to_str().expect("UTF-8 wrapper path"),
-        )
-        .expect("resolve launch runtime once");
-        let bundle = crate::docker_launch::docker_bundle_mounts_for_home(temp.path());
-        let override_content = crate::docker_launch::docker_bundle_override_content_for_runtime(
-            "app",
-            &bundle,
-            runtime.kind(),
-        );
-        let issuer = AgentCapabilityIssuer::for_test(
-            "http://127.0.0.1:45123/internal/hook-live",
-            "ws://127.0.0.1:46234/ws",
-            "ws://127.0.0.1:45123/internal/pane-ws",
-        );
-        let mut env = HashMap::new();
-        install_agent_capability_env(
-            &mut env,
-            Some(&issuer),
-            temp.path(),
-            "session-stateful-runtime",
-            gwt_agent::LaunchRuntimeTarget::Docker,
-            Some(&runtime),
-        )
-        .expect("install pinned Docker endpoints");
-
-        assert!(override_content.contains(gwt_docker::DOCKER_HOST_GATEWAY_EXTRA_HOST));
-        assert_eq!(
-            env.get(gwt_agent::GWT_HOOK_FORWARD_URL_ENV)
-                .map(String::as_str),
-            Some("http://host.docker.internal:45123/internal/hook-live")
-        );
-        assert_eq!(
-            env.get(gwt_agent::GWT_PANE_WS_URL_ENV).map(String::as_str),
-            Some("ws://host.docker.internal:45123/internal/pane-ws")
-        );
-        assert_eq!(
-            std::fs::read_to_string(wrapper.with_extension("count"))
-                .expect("read wrapper probe count")
-                .trim(),
-            "1",
-            "one launch must probe a configured runtime wrapper exactly once"
-        );
-    }
-}
 
 #[cfg(test)]
 mod fr001_capability_cache_tests {
@@ -9482,253 +6691,9 @@ mod lazy_session_ledger_tests {
     }
 }
 
-#[cfg(test)]
-mod tool_runtime_integration_tests {
+#[cfg(all(test, windows))]
+mod window_launch_status_tests {
     use super::*;
-
-    fn provenance() -> gwt_agent::ToolRuntimeProvenance {
-        gwt_agent::ToolRuntimeProvenance {
-            schema_version: gwt_agent::ToolRuntimeProvenance::CURRENT_SCHEMA_VERSION,
-            official_package: "@openai/codex".to_string(),
-            requested_selector: "latest".to_string(),
-            resolved_exact_version: "0.116.0".to_string(),
-            runner_kind: gwt_agent::ToolRuntimeRunnerKind::Npx,
-            resolution_reason: gwt_agent::ToolRuntimeResolutionReason::RequestedSelector,
-        }
-    }
-
-    #[test]
-    fn quick_start_source_session_hydrates_tool_runtime_provenance_before_prepare() {
-        let sessions_dir = tempfile::tempdir().expect("sessions dir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(sessions_dir.path());
-        let worktree = tempfile::tempdir().expect("worktree");
-        let mut session = gwt_agent::Session::new(
-            worktree.path(),
-            "work/issue-3456",
-            gwt_agent::AgentId::Codex,
-        );
-        session.tool_runtime_provenance = Some(provenance());
-        session.save(sessions_dir.path()).expect("save session");
-
-        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
-            .tool_runtime_source_session_id(session.id.clone())
-            .build();
-        let migration =
-            hydrate_tool_runtime_provenance_from_source_session(sessions_dir.path(), &mut config)
-                .expect("hydrate provenance");
-
-        assert!(migration.is_none());
-        assert_eq!(
-            config.tool_runtime_provenance,
-            session.tool_runtime_provenance
-        );
-    }
-
-    #[test]
-    fn legacy_source_session_migration_is_staged_until_authenticated_commit() {
-        let sessions_dir = tempfile::tempdir().expect("sessions dir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(sessions_dir.path());
-        let worktree = tempfile::tempdir().expect("worktree");
-        let mut session = gwt_agent::Session::new(
-            worktree.path(),
-            "work/issue-3456",
-            gwt_agent::AgentId::Codex,
-        );
-        session.schema_version = 0;
-        session.save(sessions_dir.path()).expect("save session");
-        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
-            .tool_runtime_source_session_id(session.id.clone())
-            .build();
-
-        let migration =
-            hydrate_tool_runtime_provenance_from_source_session(sessions_dir.path(), &mut config)
-                .expect("load migration source")
-                .expect("legacy source");
-        assert!(
-            gwt_agent::Session::load(&sessions_dir.path().join(format!("{}.toml", session.id)))
-                .expect("reload before resolution")
-                .tool_runtime_provenance
-                .is_none(),
-            "loading a legacy source must not mutate it before health succeeds"
-        );
-
-        config.tool_runtime_provenance = Some(provenance());
-        let pending = pending_lazy_tool_runtime_provenance_migration(
-            migration,
-            &config,
-            "target-session".to_string(),
-        )
-        .expect("stage migration")
-        .expect("a resolved provenance stages a migration");
-        assert!(
-            gwt_agent::Session::load(&sessions_dir.path().join(format!("{}.toml", session.id)))
-                .expect("reload staged source")
-                .tool_runtime_provenance
-                .is_none(),
-            "staging an exact plan must not mutate the legacy source before authenticated SessionStart"
-        );
-        persist_lazy_tool_runtime_provenance_migration(sessions_dir.path(), &pending)
-            .expect("commit migration");
-
-        assert_eq!(
-            gwt_agent::Session::load(&sessions_dir.path().join(format!("{}.toml", session.id)))
-                .expect("reload migrated session")
-                .tool_runtime_provenance,
-            config.tool_runtime_provenance
-        );
-    }
-
-    /// Issue #3527: a healthy direct runner resolves no package provenance —
-    /// `resolve_host_runner_health_checked` returns early for direct, non-Host,
-    /// and non-builtin launches. A legacy source Session then has nothing to
-    /// backfill, which must skip the migration rather than fail the launch
-    /// before PTY.
-    #[test]
-    fn unresolved_provenance_skips_the_legacy_migration_instead_of_failing_the_launch() {
-        let sessions_dir = tempfile::tempdir().expect("sessions dir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(sessions_dir.path());
-        let worktree = tempfile::tempdir().expect("worktree");
-        let session = gwt_agent::Session::new(
-            worktree.path(),
-            "work/issue-3527",
-            gwt_agent::AgentId::ClaudeCode,
-        );
-        session.save(sessions_dir.path()).expect("save session");
-        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
-            .tool_runtime_source_session_id(session.id.clone())
-            .build();
-
-        let migration =
-            hydrate_tool_runtime_provenance_from_source_session(sessions_dir.path(), &mut config)
-                .expect("load migration source")
-                .expect("legacy source");
-        assert!(
-            config.tool_runtime_provenance.is_none(),
-            "a direct runner launch resolves no package provenance"
-        );
-
-        let pending = pending_lazy_tool_runtime_provenance_migration(
-            migration,
-            &config,
-            "target-session".to_string(),
-        )
-        .expect("an unresolved provenance must not abort the launch");
-
-        assert!(
-            pending.is_none(),
-            "there is nothing to backfill, so no migration may be staged"
-        );
-        assert!(
-            gwt_agent::Session::load(&sessions_dir.path().join(format!("{}.toml", session.id)))
-                .expect("reload source session")
-                .tool_runtime_provenance
-                .is_none(),
-            "skipping the migration must leave the legacy Session untouched"
-        );
-    }
-
-    #[test]
-    fn missing_explicit_source_session_fails_closed_before_package_resolution() {
-        let sessions_dir = tempfile::tempdir().expect("sessions dir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(sessions_dir.path());
-        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
-            .tool_runtime_source_session_id("missing-session")
-            .tool_runtime_provenance(provenance())
-            .build();
-
-        let error =
-            hydrate_tool_runtime_provenance_from_source_session(sessions_dir.path(), &mut config)
-                .expect_err("an explicit missing source must fail closed");
-
-        assert!(error.contains("missing-session"));
-        assert_eq!(config.tool_runtime_provenance, Some(provenance()));
-    }
-
-    #[test]
-    fn lazy_provenance_migration_cas_failure_preserves_current_session_bytes() {
-        let sessions_dir = tempfile::tempdir().expect("sessions dir");
-        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(sessions_dir.path());
-        let worktree = tempfile::tempdir().expect("worktree");
-        let session = gwt_agent::Session::new(
-            worktree.path(),
-            "work/issue-3456",
-            gwt_agent::AgentId::Codex,
-        );
-        session.save(sessions_dir.path()).expect("save session");
-        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
-            .tool_runtime_source_session_id(session.id.clone())
-            .build();
-        let migration =
-            hydrate_tool_runtime_provenance_from_source_session(sessions_dir.path(), &mut config)
-                .expect("load migration source")
-                .expect("legacy source");
-
-        let mut concurrent = session.clone();
-        concurrent.display_name = "Concurrent update".to_string();
-        concurrent
-            .save_if_unchanged(sessions_dir.path(), &session)
-            .expect("concurrent save");
-        let path = sessions_dir.path().join(format!("{}.toml", session.id));
-        let expected_bytes = std::fs::read(&path).expect("read concurrent bytes");
-        config.tool_runtime_provenance = Some(provenance());
-        let pending = pending_lazy_tool_runtime_provenance_migration(
-            migration,
-            &config,
-            "target-session".to_string(),
-        )
-        .expect("stage migration")
-        .expect("a resolved provenance stages a migration");
-
-        let error = persist_lazy_tool_runtime_provenance_migration(sessions_dir.path(), &pending)
-            .expect_err("stale migration must fail closed");
-
-        assert!(error.contains("raced"));
-        assert_eq!(
-            std::fs::read(path).expect("read bytes after rejected migration"),
-            expected_bytes
-        );
-    }
-
-    #[test]
-    fn exact_tool_runtime_plan_is_not_rewritten_by_bun_cache_fast_path() {
-        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
-            .tool_runtime_provenance(provenance())
-            .build();
-        config.command = "npx.cmd".to_string();
-        config.args = vec!["--yes".to_string(), "@openai/codex@0.116.0".to_string()];
-        let expected = (config.command.clone(), config.args.clone());
-
-        assert!(!apply_post_resolution_bun_cache_fast_path(&mut config).is_applied());
-        assert_eq!((config.command, config.args), expected);
-    }
-
-    // Issue #3857 AC-5: a rejected cache entry is explained in the agent
-    // terminal with the resolved path and the reason it could not be launched.
-    #[test]
-    fn bun_cache_fast_path_rejection_names_the_path_and_reason_in_the_terminal() {
-        let executable =
-            Path::new("/tmp/bunx-501-opencode-ai@latest/node_modules/opencode-ai/bin/opencode.exe");
-
-        let bytes = bun_cache_fast_path_rejection_terminal_bytes(
-            executable,
-            "the file is neither a script nor a recognized native executable (ELF, Mach-O, PE).",
-        );
-        let text = String::from_utf8(bytes).expect("utf8 terminal line");
-
-        assert!(text.starts_with("[gwt] "), "{text}");
-        assert!(text.contains("opencode-ai/bin/opencode.exe"), "{text}");
-        assert!(
-            text.contains("neither a script nor a recognized native executable"),
-            "{text}"
-        );
-        assert!(
-            text.contains("Falling back to the bunx package runner"),
-            "{text}"
-        );
-        assert!(text.ends_with("\r\n"), "{text}");
-    }
-
-    #[cfg(windows)]
     #[test]
     fn targeted_windows_official_provider_stays_starting_during_pre_spawn_health_checks() {
         for agent_id in [gwt_agent::AgentId::Codex, gwt_agent::AgentId::ClaudeCode] {

@@ -26,6 +26,15 @@ use super::{
     WindowPreset, WindowProcessStatus,
 };
 
+#[derive(Debug, Clone)]
+pub(crate) struct RemotePaneCompleted {
+    pub(crate) context: super::ProjectContext,
+    pub(crate) receipt: gwt::project_runtime::owner::CloseExactRequest,
+    pub(crate) remove_window: bool,
+    pub(crate) status: WindowProcessStatus,
+    pub(crate) result: Result<(), String>,
+}
+
 /// One uniform view over the window-keyed containers listed in
 /// [`window_scoped_state`], so the release path and the residue probe can be
 /// generated from the same list regardless of map or set.
@@ -94,6 +103,10 @@ macro_rules! window_scoped_state {
     ($runtime:ident, $id:ident, $visit:ident) => {
         // Removed by the close path itself; listed so the probe proves it.
         $visit!($runtime, $id, runtimes);
+        $visit!($runtime, $id, remote_panes);
+        $visit!($runtime, $id, remote_runtime_started_at_ms);
+        $visit!($runtime, $id, pending_project_launches);
+        $visit!($runtime, $id, pending_remote_pane_completions);
         $visit!($runtime, $id, active_agent_sessions);
         $visit!($runtime, $id, agent_capability_tokens);
         $visit!($runtime, $id, window_details);
@@ -537,6 +550,62 @@ impl AppRuntime {
         vec![self.workspace_state_broadcast(&context)]
     }
 
+    fn remote_pane_error(&self, context: &super::ProjectContext, id: &str, error: String) -> Vec<OutboundEvent> {
+        vec![OutboundEvent::project(context.project_key.clone(), BackendEvent::PaneCloseResult {
+            ok: false, window_id: id.to_string(), reason: Some(error),
+        })]
+    }
+
+    fn request_remote_pane_finish(&self, context: super::ProjectContext,
+        receipt: gwt::project_runtime::owner::CloseExactRequest, remove_window: bool,
+    ) -> Vec<OutboundEvent> {
+        let gwt::project_runtime::client::ProjectConnectionState::Ready(client) =
+            self.project_clients.state(&context.project_key)
+        else { return self.remote_pane_error(&context, &receipt.pane_id, "Project daemon is unavailable; the pane remains open".into()); };
+        let failure_context = context.clone();
+        let failure_id = receipt.pane_id.clone();
+        let proxy = self.proxy.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(async {
+                    if remove_window { client.close(&receipt).await } else { client.stop(&receipt).await }
+                }));
+            proxy.send(super::UserEvent::RemotePaneCompleted(Box::new(RemotePaneCompleted {
+                context, receipt, remove_window, status: WindowProcessStatus::Stopped, result,
+            })));
+        }) { return self.remote_pane_error(&failure_context, &failure_id, error.to_string()); }
+        Vec::new()
+    }
+
+    pub(crate) fn handle_remote_pane_completed(&mut self, completion: RemotePaneCompleted) -> Vec<OutboundEvent> {
+        if self.project_context_is_current(&completion.context)
+            && self.pending_project_launches.contains(&completion.receipt.pane_id)
+            && !self.remote_panes.contains_key(&completion.receipt.pane_id)
+        {
+            let pending = self.pending_remote_pane_completions.entry(completion.receipt.pane_id.clone()).or_default();
+            if !pending.iter().any(|fact| fact.receipt == completion.receipt
+                && fact.status == completion.status && fact.remove_window == completion.remove_window)
+            { pending.push(completion); }
+            return Vec::new();
+        }
+        let RemotePaneCompleted { context, receipt, remove_window, status, result } = completion;
+        if !self.project_context_is_current(&context) || self.remote_panes.get(&receipt.pane_id) != Some(&receipt) {
+            return Vec::new();
+        }
+        if let Err(error) = result { return self.remote_pane_error(&context, &receipt.pane_id, error); }
+        self.active_agent_sessions.remove(&receipt.pane_id);
+        if remove_window {
+            self.remote_panes.remove(&receipt.pane_id);
+            return self.close_window_events(&receipt.pane_id);
+        }
+        let Some(address) = self.window_lookup.get(&receipt.pane_id).cloned() else { return Vec::new(); };
+        self.set_window_status(&address.tab_id, &address.raw_id, status);
+        let _ = self.persist();
+        let mut events = vec![self.workspace_state_broadcast(&context)];
+        events.extend(self.status_events(receipt.pane_id, status, None));
+        events
+    }
+
     pub(crate) fn close_window_events(&mut self, id: &str) -> Vec<OutboundEvent> {
         self.close_window_outcome(id).events
     }
@@ -554,7 +623,7 @@ impl AppRuntime {
     /// Window ids are reassigned lowest-free, so a surviving entry is not only
     /// retained memory — it is state a future window with the same id would
     /// read as its own.
-    fn forget_window_scoped_state(&mut self, id: &str) {
+    pub(super) fn forget_window_scoped_state(&mut self, id: &str) {
         macro_rules! forget {
             ($runtime:ident, $id:ident, $field:ident) => {
                 WindowScopedEntries::forget(&mut $runtime.$field, $id);
@@ -562,7 +631,6 @@ impl AppRuntime {
         }
         window_scoped_state!(self, id, forget);
         for state in self.project_states.values_mut() {
-            state.pending_pm_wakes.remove(id);
             state.pending_pm_launches.remove(id);
         }
     }
@@ -582,9 +650,6 @@ impl AppRuntime {
         }
         window_scoped_state!(self, id, probe);
         for state in self.project_states.values() {
-            if state.pending_pm_wakes.contains_key(id) {
-                residue.push("pending_pm_wakes");
-            }
             if state.pending_pm_launches.contains_key(id) {
                 residue.push("pending_pm_launches");
             }
@@ -609,7 +674,7 @@ impl AppRuntime {
         total += self
             .project_states
             .values()
-            .map(|state| state.pending_pm_wakes.len() + state.pending_pm_launches.len())
+            .map(|state| state.pending_pm_launches.len())
             .sum::<usize>();
         total
     }
@@ -664,7 +729,13 @@ impl AppRuntime {
                 events: Vec::new(),
             };
         };
-        let issue_monitor_project_root = self.issue_monitor_project_root_for_window(id);
+        if let Some(receipt) = self.remote_panes.get(id).cloned() {
+            return CloseWindowOutcome {
+                closed: false,
+                events: self.request_remote_pane_finish(context, receipt, true),
+            };
+        }
+        let _ = (notify_issue_monitor, self_close_ticket);
         if !close_window_from_workspace(
             &mut self.tabs,
             &mut self.window_lookup,
@@ -682,19 +753,9 @@ impl AppRuntime {
         // in-flight restore marker must not outlive its window.
         self.record_restore_window_outcome(id, Err(super::startup::RestoreRefusal::WindowClosed));
         self.restore_launch_windows.remove(id);
-        // Issue #3783: the accepted close is the in-memory removal above.
-        // Everything that may wait on PTY, execution, Session, or Work locks
-        // runs in one detached finalizer and cannot delay PaneCloseResult.
-        self.queue_accepted_window_close_finalizer(
-            id,
-            issue_monitor_project_root,
-            notify_issue_monitor,
-            self_close_ticket,
-        );
-        // Issue #4234 AC-3: the finalizer above takes the runtime, the session
-        // and the capability token because it needs their values. Everything
-        // else keyed by this window id is released here, after the finalizer
-        // has captured what it owns.
+        // The daemon already finalized any runtime; only local display state
+        // remains. Never reconstruct Session authority from its cached view.
+        self.active_agent_sessions.remove(id);
         self.forget_window_scoped_state(id);
         let _ = self.persist();
         let mut events = vec![self.workspace_state_broadcast(&context)];
@@ -777,15 +838,9 @@ impl AppRuntime {
         let Some(context) = self.project_context(&address.tab_id) else {
             return Vec::new();
         };
-        // Tear down the live runtime (kills the PTY + joins reader/status
-        // threads + deregisters the writer). This reuses the exact same stop
-        // primitive that `close_window_events` uses, so no PTY management is
-        // reimplemented. `stop_window_runtime` also persists the Paused Work
-        // marker for an agent session via `mark_agent_session_stopped`.
-        self.stop_window_runtime(id);
-        // Render the surviving window as Stopped. `stop_window_runtime` already
-        // removed the pty/hook tracking, so the workspace record is the source
-        // of truth for the post-stop status.
+        if let Some(receipt) = self.remote_panes.get(id).cloned() {
+            return self.request_remote_pane_finish(context, receipt, false);
+        }
         self.set_window_status(
             &address.tab_id,
             &address.raw_id,
@@ -814,7 +869,7 @@ impl AppRuntime {
             return Vec::new();
         }
         let running_ids: Vec<String> = self
-            .runtimes
+            .remote_panes
             .keys()
             .filter(|id| self.project_key_for_window(id) == Some(&context.project_key))
             .cloned()

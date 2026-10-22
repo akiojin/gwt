@@ -697,31 +697,18 @@ impl AppRuntime {
         )
         .filename(filename.clone())
         .outbound(client_id.clone())];
-        let terminal_events = self.terminal_input_events(&window_id, &prompt);
-        if terminal_events.is_empty() {
-            events.push(
-                AttachmentProgressUpdate::new(
-                    window_id,
-                    operation_id,
-                    AttachmentProgressPhase::Attached,
-                    file_count,
-                )
-                .filename(filename)
-                .outbound(client_id),
-            );
-        } else {
-            events.extend(terminal_events);
-            events.push(
-                AttachmentProgressUpdate::new(
-                    window_id,
-                    operation_id,
-                    AttachmentProgressPhase::Failed,
-                    file_count,
-                )
-                .filename(filename)
-                .message("failed to inject attachment prompt")
-                .outbound(client_id),
-            );
+        let id_for_input = window_id.clone();
+        let complete = move |result: Result<(), String>| {
+            let phase = if result.is_ok() { AttachmentProgressPhase::Attached } else { AttachmentProgressPhase::Failed };
+            let mut update = AttachmentProgressUpdate::new(
+                window_id, operation_id, phase, file_count,
+            ).filename(filename);
+            if let Err(error) = result { update = update.message(error); }
+            vec![update.outbound(client_id)]
+        };
+        let completion = complete.clone();
+        if let Err(error) = self.queue_project_input(&id_for_input, &prompt, false, completion) {
+            events.extend(complete(Err(error)));
         }
         events
     }

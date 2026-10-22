@@ -399,6 +399,10 @@ pub struct DaemonEndpoint {
     pub pid: u32,
     pub bind: String,
     pub auth_token: String,
+    /// Private GUI-to-project transport served by this same daemon owner.
+    /// Absence does not invalidate an otherwise live legacy IPC owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_transport_url: Option<String>,
     pub updated_at_unix_ms: i64,
 }
 
@@ -417,6 +421,7 @@ impl DaemonEndpoint {
             pid,
             bind,
             auth_token,
+            project_transport_url: None,
             updated_at_unix_ms: chrono::Utc::now().timestamp_millis(),
         }
     }

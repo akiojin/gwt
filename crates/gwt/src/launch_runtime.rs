@@ -1,4 +1,14 @@
-use super::*;
+use std::{collections::HashMap, path::{Path, PathBuf}};
+#[cfg(any(test, feature = "test-gh-guard"))]
+use std::time::Duration;
+use crate as gwt;
+use crate::{detect_shell_program, ShellLaunchConfig};
+use crate::docker_launch::*;
+use crate::project_runtime::paths::*;
+use crate::project_runtime::launch::ProcessLaunch;
+use crate::worktree_form::{is_ephemeral_worktree_path, EPHEMERAL_WORKTREE_PREFIX};
+const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
+
 
 mod base_freshness;
 
@@ -515,7 +525,7 @@ fn is_start_work_branch_name(branch_name: &str) -> bool {
 /// never destroyed). Bounded by `max_removals` so a pathological pile-up
 /// cannot stall startup. Returns the number removed. Never errors — best-effort
 /// recovery.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-gh-guard"))]
 pub fn prune_orphan_intake_worktrees(repo_path: &Path, max_removals: usize) -> usize {
     let Some(plan) = plan_orphan_intake_worktree_prune(repo_path) else {
         return 0;
@@ -534,7 +544,7 @@ pub struct OrphanIntakePrunePlan {
 }
 
 impl OrphanIntakePrunePlan {
-    pub(crate) fn detached_worktree_paths(&self) -> &[PathBuf] {
+    pub fn detached_worktree_paths(&self) -> &[PathBuf] {
         &self.worktree_paths
     }
 }
@@ -1065,7 +1075,7 @@ fn build_powershell_command_script(command: &str, args: &[String], cwd: Option<&
     script.join("; ")
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-gh-guard"))]
 pub fn apply_host_package_runner_fallback_with_probe<F>(
     config: &mut gwt_agent::LaunchConfig,
     fallback_executable: String,
@@ -1077,7 +1087,7 @@ where
     gwt_agent::apply_host_package_runner_fallback_with_probe(config, fallback_executable, probe)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-gh-guard"))]
 pub fn probe_host_package_runner_with_timeout(
     command: &str,
     args: Vec<String>,
@@ -1100,7 +1110,7 @@ pub fn probe_host_package_runner_with_timeout(
     .success
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-gh-guard"))]
 pub fn command_matches_runner(command: &str, runner: &str) -> bool {
     let path = Path::new(command);
     path.file_stem()
@@ -1558,7 +1568,7 @@ mod tests {
         result.expect("existing worktree is reusable");
         assert!(working_dir
             .as_deref()
-            .is_some_and(|path| { crate::same_worktree_path(path, &existing_worktree) }));
+            .is_some_and(|path| { crate::project_runtime::paths::same_worktree_path(path, &existing_worktree) }));
         handle.join().expect("resolver thread");
     }
 
@@ -1697,7 +1707,7 @@ mod tests {
 
         assert!(working_dir
             .as_deref()
-            .is_some_and(|path| crate::same_worktree_path(path, &worktree)));
+            .is_some_and(|path| crate::project_runtime::paths::same_worktree_path(path, &worktree)));
         assert_eq!(
             fs::read_to_string(worktree.join("unique.txt")).expect("preserved worktree"),
             "preserve me\n"
@@ -1793,7 +1803,7 @@ mod tests {
             .map(|(path, _)| Path::new(path))
             .expect("diagnostic must identify the residual worktree");
         assert!(
-            crate::same_worktree_path(reported_worktree, &worktree),
+            crate::project_runtime::paths::same_worktree_path(reported_worktree, &worktree),
             "{error}"
         );
         assert!(working_dir.is_none());
@@ -1852,7 +1862,7 @@ mod tests {
 
         assert!(working_dir
             .as_deref()
-            .is_some_and(|path| crate::same_worktree_path(path, &worktree)));
+            .is_some_and(|path| crate::project_runtime::paths::same_worktree_path(path, &worktree)));
         assert_eq!(
             fs::read_to_string(worktree.join("unique.txt")).expect("preserved worktree"),
             "orphaned\n"

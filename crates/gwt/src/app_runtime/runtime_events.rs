@@ -20,7 +20,7 @@ use super::{
 /// Issue #3274: how many trailing non-empty screen lines survive into the
 /// persistent window detail when an agent process errors out.
 const AGENT_ERROR_TAIL_LINES: usize = 3;
-const AGENT_ERROR_TAIL_MAX_CHARS: usize = 240;
+
 /// Issue #3616: how many trailing screen lines are searched for a provider
 /// quota notice. Wider than the error tail because a CLI can print a prompt or
 /// blank frame after the notice, and the notice itself soft-wraps.
@@ -47,12 +47,12 @@ const APPROVAL_SETTLE_DELAY: Duration = Duration::from_millis(100);
 /// longer exists in the agent's store, this is the only explanation the user
 /// ever gets — promote it to an explicit diagnostic (SPEC-1921 exact session
 /// restore amendment: stale provider ids keep a visible diagnostic).
-const EXACT_RESUME_FAILURE_SIGNATURE: &str = "No conversation found with session ID";
-const PROVIDER_ERROR_PREFIX: &str = "Error: ";
-const RESUME_WRITER_CONFLICT_OUTER_PREFIX: &str = "Failed to resume session from ";
-const RESUME_WRITER_CONFLICT_PREFIX: &str = "thread/resume failed during TUI bootstrap:";
-const RESUME_WRITER_CONFLICT_SUFFIX: &str = "already has an active writer";
-const RESUME_WRITER_CONFLICT_CODE: &str = "(code -32600)";
+
+
+
+
+
+
 const CODEX_DIRECTORY_TRUST_PROMPT_REASON: &str =
     "Codex requires directory trust confirmation for the managed worktree";
 
@@ -259,188 +259,13 @@ mod runtime_hook_stage_timing_tests {
     }
 }
 
-fn marker_is_inside_double_quotes(line: &str, marker_offset: usize) -> bool {
-    let mut quoted = false;
-    let mut escaped = false;
-    for byte in line[..marker_offset].bytes() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match byte {
-            b'\\' => escaped = true,
-            b'"' => quoted = !quoted,
-            _ => {}
-        }
-    }
-    quoted
-}
+#[cfg(test)]
+use gwt::project_runtime::runtime_events::AGENT_ERROR_TAIL_MAX_CHARS;
 
-fn resume_writer_conflict_outer_offset(line: &str) -> Option<usize> {
-    let anchored_provider_output = |offset: usize| {
-        let output = &line[offset..];
-        if output.starts_with(RESUME_WRITER_CONFLICT_OUTER_PREFIX) {
-            Some(offset)
-        } else {
-            output
-                .strip_prefix(PROVIDER_ERROR_PREFIX)
-                .filter(|detail| detail.starts_with(RESUME_WRITER_CONFLICT_OUTER_PREFIX))
-                .map(|_| offset + PROVIDER_ERROR_PREFIX.len())
-        }
-    };
-
-    let trimmed = line.trim_start();
-    let leading_whitespace = line.len() - trimmed.len();
-    anchored_provider_output(leading_whitespace).or_else(|| {
-        let last_output = " — last output: ";
-        let output_offset = line.find(last_output)? + last_output.len();
-        anchored_provider_output(output_offset)
-    })
-}
-
-/// Classify a typed failure out of an agent's exit detail.
-///
-/// The two exit-detail causes are checked in this order because they answer
-/// different questions. A provider quota block is a property of the account
-/// and applies to any session mode, so it is tested first; the late-resume
-/// writer race can only happen while resuming. Screen-only onboarding prompts
-/// are classified separately from this exit-detail path.
-pub(super) fn classify_issue_monitor_failure(
-    detail: &str,
-    session_mode: gwt_agent::SessionMode,
-) -> Option<gwt::IssueMonitorFailure> {
-    if let Some(failure) = classify_provider_usage_limit(detail) {
-        return Some(failure);
-    }
-    classify_resume_writer_conflict(detail, session_mode)
-}
-
-/// Issue #3616: the provider stated it is out of quota.
-///
-/// Detection lives in `gwt_core::usage` because the message formats and their
-/// reset clauses are provider domain knowledge, not runtime-event knowledge.
-/// `Local::now()` is the reference zone on purpose: both providers print a
-/// local wall clock with no offset, so the machine running the agent is the
-/// only anchor available.
-pub(super) fn classify_provider_usage_limit(detail: &str) -> Option<gwt::IssueMonitorFailure> {
-    let notice = gwt_core::usage::detect_provider_limit_notice(detail, &chrono::Local::now())?;
-    Some(provider_usage_limit_failure(&notice, None, None))
-}
-
-/// `pane_agent_id` is the agent the pane is actually running, and it wins over
-/// the notice's own wording: Claude's weekly-limit text names no provider at
-/// all, and mis-attributing the block would tell the PM the wrong account is
-/// out.
-pub(super) fn provider_usage_limit_failure(
-    notice: &gwt_core::usage::ProviderLimitNotice,
-    pane_agent_id: Option<&str>,
-    evidence: Option<gwt::IssueMonitorProviderQuotaHoldEvidence>,
-) -> gwt::IssueMonitorFailure {
-    gwt::IssueMonitorFailure::ProviderUsageLimit {
-        provider: provider_label(notice, pane_agent_id),
-        resets_at: notice
-            .resets_at
-            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        evidence: evidence.map(Box::new),
-    }
-}
-
-/// The agent id to report as the exhausted account, falling back to the
-/// notice's hint and finally to `unknown` — never to a guess.
-pub(super) fn provider_label(
-    notice: &gwt_core::usage::ProviderLimitNotice,
-    pane_agent_id: Option<&str>,
-) -> String {
-    if let Some(agent_id) = pane_agent_id
-        .map(str::trim)
-        .filter(|agent_id| !agent_id.is_empty())
-    {
-        return agent_id.to_string();
-    }
-    match notice.provider {
-        Some(gwt_core::usage::UsageProvider::Codex) => "codex".to_string(),
-        Some(gwt_core::usage::UsageProvider::ClaudeCode) => "claude".to_string(),
-        None => "unknown".to_string(),
-    }
-}
-
-/// Classify the provider's exact late-resume writer race without promoting
-/// unrelated launch failures that happen to mention a writer.
-fn classify_resume_writer_conflict(
-    detail: &str,
-    session_mode: gwt_agent::SessionMode,
-) -> Option<gwt::IssueMonitorFailure> {
-    if session_mode != gwt_agent::SessionMode::Resume {
-        return None;
-    }
-    detail.lines().find_map(|line| {
-        let outer_offset = resume_writer_conflict_outer_offset(line)?;
-        let prefix_offset =
-            outer_offset + line[outer_offset..].find(RESUME_WRITER_CONFLICT_PREFIX)?;
-        if marker_is_inside_double_quotes(line, prefix_offset) {
-            return None;
-        }
-        let after_prefix = prefix_offset + RESUME_WRITER_CONFLICT_PREFIX.len();
-        let writer_offset =
-            after_prefix + line[after_prefix..].find(RESUME_WRITER_CONFLICT_SUFFIX)?;
-        if marker_is_inside_double_quotes(line, writer_offset) {
-            return None;
-        }
-        let after_writer = writer_offset + RESUME_WRITER_CONFLICT_SUFFIX.len();
-        let code_offset = after_writer + line[after_writer..].find(RESUME_WRITER_CONFLICT_CODE)?;
-        if marker_is_inside_double_quotes(line, code_offset) {
-            return None;
-        }
-        Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
-            holder_window_id: None,
-        })
-    })
-}
-
-/// Compose the persistent window detail for an errored agent process from the
-/// plain exit detail and the final screen tail. Pure so the classification is
-/// unit-testable without a PTY.
-fn compose_agent_error_detail(base: Option<String>, tail: Option<&str>) -> Option<String> {
-    let tail = tail.map(str::trim).filter(|tail| !tail.is_empty());
-    let Some(tail) = tail else {
-        return base;
-    };
-    // Issue #3490: several Codex agents initializing the shared `~/.codex`
-    // state directory at once lose the SQLite race, and the provider's answer
-    // is a nested stack trace that tells the operator nothing actionable.
-    // Checked before truncation because the lock refusal is the tail of a long
-    // path-heavy message and would be cut off. The replacement carries the
-    // transient-retry hint, so the Issue Monitor requeues without spending an
-    // attempt on host contention.
-    if gwt_agent::is_codex_shared_state_lock_failure(tail) {
-        return Some(gwt_agent::codex_shared_state_lock_detail());
-    }
-    // Issue #4445: an npm shim whose target executable was renamed away by the
-    // provider's auto-update reports a localized shell message and a bare exit
-    // status. The path it could not find is the whole diagnosis, and it is at
-    // the head of the tail, so it is named before truncation can drop it.
-    if let Some(named) = gwt_agent::missing_launcher_binary_detail(tail) {
-        return Some(named);
-    }
-    let tail: String = if tail.chars().count() > AGENT_ERROR_TAIL_MAX_CHARS {
-        let mut truncated: String = tail.chars().take(AGENT_ERROR_TAIL_MAX_CHARS).collect();
-        truncated.push('…');
-        truncated
-    } else {
-        tail.to_string()
-    };
-    if tail.contains(EXACT_RESUME_FAILURE_SIGNATURE) {
-        return Some(
-            "Exact session restore failed. The agent no longer has this conversation; \
-             use Continue work to start a new conversation with handoff context."
-                .to_string(),
-        );
-    }
-    match base {
-        Some(base) if !base.is_empty() => Some(format!("{base} — last output: {tail}")),
-        _ => Some(format!("Agent exited — last output: {tail}")),
-    }
-}
+pub(super) use gwt::project_runtime::runtime_events::{
+    classify_issue_monitor_failure, classify_provider_usage_limit,
+    provider_usage_limit_failure, provider_label, compose_agent_error_detail,
+};
 
 impl AppRuntime {
     /// Deliver the shared diagnostic stream only to projects with a consumer.
@@ -1012,10 +837,16 @@ impl AppRuntime {
         status: WindowProcessStatus,
         detail: Option<String>,
     ) -> Vec<OutboundEvent> {
-        // The daemon wire format has no exact local PTY incarnation or child
-        // exit receipt. It may update diagnostics, but never terminalize a
-        // producing Session in this process.
-        self.handle_runtime_status_inner(id, status, detail, false, false, false)
+        let Some(address) = self.window_lookup.get(&id).cloned() else { return Vec::new(); };
+        // This is the owner's composed display state. GUI hook/usage caches
+        // cannot reinterpret it or turn it into Session lifecycle authority.
+        self.set_window_status(&address.tab_id, &address.raw_id, status);
+        match detail.as_ref().filter(|detail| !detail.is_empty()) {
+            Some(detail) => { self.window_details.insert(id.clone(), detail.clone()); },
+            None => { self.window_details.remove(&id); },
+        }
+        let _ = self.persist();
+        self.status_events(id, status, detail)
     }
 
     fn handle_runtime_status_inner(

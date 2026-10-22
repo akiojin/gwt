@@ -899,7 +899,18 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .unwrap_or(IndexScope::All),
         }),
         "diagnostics.cpu" => CliCommand::Diagnostics(DiagnosticsCommand::Cpu { json: true }),
-        "daemon.start" => CliCommand::Daemon(DaemonCommand::Start),
+        "daemon.start" => CliCommand::Daemon(
+            match optional_string(params, "startup_intent")?.as_deref() {
+                None | Some("standalone") => DaemonCommand::Start,
+                Some("gui_project") => DaemonCommand::StartGuiProject,
+                Some(_) => {
+                    return Err(CliParseError::InvalidValue {
+                        flag: "startup_intent",
+                        reason: "must be standalone or gui_project",
+                    })
+                }
+            },
+        ),
         "daemon.status" => CliCommand::Daemon(DaemonCommand::Status),
         "daemon.subscribe" => daemon_subscribe(params)?,
         "hook.register_codex_managed_hook_trust" | "hook.register-codex-managed-hook-trust" => {
@@ -5527,6 +5538,26 @@ mod tests {
             CliParseError::MissingFlag(flag) => assert_eq!(flag, "channels"),
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn daemon_start_preserves_standalone_and_accepts_gui_project_intent() {
+        assert!(matches!(
+            ok("daemon.start", json!({})),
+            CliCommand::Daemon(DaemonCommand::Start)
+        ));
+        assert!(matches!(
+            ok("daemon.start", json!({"startup_intent": "standalone"})),
+            CliCommand::Daemon(DaemonCommand::Start)
+        ));
+        assert!(matches!(
+            ok("daemon.start", json!({"startup_intent": "gui_project"})),
+            CliCommand::Daemon(DaemonCommand::StartGuiProject)
+        ));
+        assert!(matches!(
+            err("daemon.start", json!({"startup_intent": "invalid"})),
+            CliParseError::InvalidValue { .. }
+        ));
     }
 
     /// SPEC-3431 FR-025: the PM's resident loop subscribes, then reconciles

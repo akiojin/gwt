@@ -10,6 +10,22 @@ use serde_json::json;
 use tempfile::tempdir;
 
 #[test]
+fn project_transport_endpoint_round_trips_without_changing_legacy_daemon_discovery() {
+    let root = tempdir().unwrap();
+    let scope = RuntimeScope::new("repo", "worktree", root.path().into(), RuntimeTarget::Host)
+        .unwrap();
+    let endpoint = DaemonEndpoint::new(scope.clone(), 4242, "socket".into(), "token".into(), "version".into());
+    let legacy = serde_json::to_value(&endpoint).unwrap();
+    assert!(legacy.get("project_transport_url").is_none());
+    let mut advertised = legacy.clone();
+    advertised["project_transport_url"] = json!("http://127.0.0.1:42123");
+    let decoded: DaemonEndpoint = serde_json::from_value(advertised.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), advertised);
+    let legacy_decoded: DaemonEndpoint = serde_json::from_value(legacy).unwrap();
+    assert!(legacy_decoded.is_usable(&scope, DAEMON_PROTOCOL_VERSION, |pid| pid == 4242));
+}
+
+#[test]
 fn daemon_endpoint_path_is_scoped_by_repo_and_worktree() {
     let project_root = tempdir().unwrap();
     let scope = RuntimeScope::new(

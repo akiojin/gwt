@@ -201,16 +201,15 @@ fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> Str
 }
 
 use super::{
-    build_shell_process_launch, combined_window_id, detect_wizard_docker_context_and_status,
-    knowledge_error_event, knowledge_kind_for_preset, linked_issue_workspace_context,
+    combined_window_id, detect_wizard_docker_context_and_status, knowledge_error_event,
+    knowledge_kind_for_preset, linked_issue_workspace_context,
     list_branch_entries_with_active_sessions, normalize_branch_name, preferred_issue_launch_branch,
-    resolve_launch_worktree, resolve_shell_launch_worktree, save_shell_work_projection,
-    session_exact_resume_materializable, synthetic_branch_entry,
+    resolve_launch_worktree, session_exact_resume_materializable, synthetic_branch_entry,
     workspace_projection_for_current_resume, workspace_resume_branch_exists,
     workspace_resume_branch_from_journal_project_root, workspace_resume_context_for_work_item,
     workspace_resume_context_from_journal, workspace_resume_context_from_projection,
-    workspace_resume_owner_issue_number, AgentKanbanLaunchTarget, AppEventProxy, AppRuntime,
-    BackendEvent, DispatchTarget, IssueLaunchWizardPrepared, IssueMonitorProfileSaveContext,
+    workspace_resume_owner_issue_number, AgentKanbanLaunchTarget, AppRuntime, BackendEvent,
+    DispatchTarget, IssueLaunchWizardPrepared, IssueMonitorProfileSaveContext,
     LaunchFeedbackContext, LaunchWizardMemoryCache, LaunchWizardSession, OutboundEvent,
     WindowPreset, WindowProcessStatus, WorkspaceResumeContext, WORKSPACE_OVERVIEW_JOURNAL_LIMIT,
 };
@@ -2292,7 +2291,7 @@ impl AppRuntime {
                     // Issue #3851: the TTL bounds pre-PTY materialization only.
                     // Once a runtime exists, SessionStart may legitimately wait
                     // for terminal input; runtime status owns exit recovery.
-                    let live_runtime = self.runtimes.contains_key(&window_id)
+                    let live_runtime = self.remote_panes.contains_key(&window_id)
                         && self.window_status(&window_id).is_some_and(|status| {
                             !matches!(
                                 status,
@@ -2315,99 +2314,39 @@ impl AppRuntime {
                         );
                     }
                 }
-                Some(super::IssueMonitorLaunchDeliveryState::LaunchedPendingAck { window_id }) => {
-                    return self.issue_monitor_launch_completed_delivery_events(
-                        project_root,
-                        issue_number,
-                        &window_id,
-                        Some(delivery_id),
-                    );
+                Some(super::IssueMonitorLaunchDeliveryState::LaunchedPendingAck { window_id })
+                | Some(super::IssueMonitorLaunchDeliveryState::Launched { window_id }) => {
+                    if let Some(context) = self.project_context_for_root(project_root) {
+                        if let Err(error) = self.queue_monitor_presentation(&context, &window_id, delivery_id) {
+                            tracing::warn!(%error, %delivery_id, "Monitor presentation retry remains pending");
+                        }
+                    }
+                    return Vec::new();
                 }
-                Some(super::IssueMonitorLaunchDeliveryState::Launched { window_id }) => {
-                    return self.issue_monitor_launch_succeeded_delivery_events(
-                        project_root,
-                        issue_number,
-                        &window_id,
-                        Some(delivery_id),
-                    );
-                }
-                Some(super::IssueMonitorLaunchDeliveryState::LaunchFailed {
-                    message,
-                    session_mode,
-                }) => {
-                    return self.issue_monitor_launch_failed_delivery_events_with_mode(
-                        Some(project_root),
-                        issue_number,
-                        &message,
-                        Some(delivery_id),
-                        session_mode,
-                    );
+                Some(super::IssueMonitorLaunchDeliveryState::LaunchFailed { message, session_mode }) => {
+                    if let Some(context) = self.project_context_for_root(project_root) {
+                        if let Err(error) = self.queue_monitor_preparation_failure(&context,
+                            issue_number, delivery_id, &message, session_mode) {
+                            tracing::warn!(%error, %delivery_id, "Monitor preparation failure remains pending");
+                        }
+                    }
+                    return Vec::new();
                 }
                 None => {}
             }
-            if let Some((window_id, was_materialized, _)) =
+            if let Some((window_id, _, _)) =
                 self.existing_issue_monitor_delivery_window(project_root, issue_number, delivery_id)
             {
-                match self.claim_issue_monitor_launch_delivery(
-                    project_root,
-                    issue_number,
-                    delivery_id,
-                    &window_id,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => return recovery_events,
-                    Err(error) => {
-                        recovery_events.extend(self.issue_monitor_control_error_events(
-                            Some(project_root),
-                            None,
-                            error,
-                            "reclaim-launch-delivery-window",
-                            Some(issue_number),
-                        ));
-                        return recovery_events;
+                if self.remote_panes.contains_key(&window_id) {
+                    if let Some(context) = self.project_context_for_root(project_root) {
+                        if let Err(error) = self.queue_monitor_presentation(&context, &window_id, delivery_id) {
+                            tracing::warn!(%error, %delivery_id, "Monitor replay remains pending");
+                        }
                     }
-                }
-                if !was_materialized {
-                    let exact_live_holder = self.active_agent_sessions.contains_key(&window_id)
-                        && self.runtimes.contains_key(&window_id)
-                        && self.window_status(&window_id).is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        });
-                    if !exact_live_holder {
-                        recovery_events.extend(
-                            self.close_window_after_issue_monitor_finalize_events(&window_id),
-                        );
-                    }
-                } else {
-                    let Some((window_id, materialized, workspace_durable)) = self
-                        .existing_issue_monitor_delivery_window(
-                            project_root,
-                            issue_number,
-                            delivery_id,
-                        )
-                    else {
-                        return recovery_events;
-                    };
-                    return if materialized && workspace_durable {
-                        self.issue_monitor_launch_succeeded_delivery_events(
-                            project_root,
-                            issue_number,
-                            &window_id,
-                            Some(delivery_id),
-                        )
-                    } else {
-                        self.issue_monitor_launch_completed_delivery_events(
-                            project_root,
-                            issue_number,
-                            &window_id,
-                            Some(delivery_id),
-                        )
-                    };
+                    return recovery_events;
                 }
             }
+
         }
         match self.silent_issue_monitor_launch_events_for_project(
             project_root,
@@ -2456,74 +2395,22 @@ impl AppRuntime {
                 recovery_events
             }
             Err(error) => {
-                let answered_handoff_pending = gwt::load_issue_monitor_prefs(
-                    &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
-                )
-                .ok()
-                .is_some_and(|prefs| {
-                    prefs.autonomous_handoffs.iter().any(|handoff| {
-                        handoff.issue_number == issue_number
-                            && handoff.answer.is_some()
-                            && handoff.delivered_at.is_none()
-                    })
-                });
-                if answered_handoff_pending {
-                    if let Some(delivery_id) = delivery_id.as_deref() {
-                        self.issue_monitor_launch_deliveries.remove(delivery_id);
+                if let Some(delivery_id) = delivery_id.as_deref() {
+                    if let Err(ack_error) = self.queue_monitor_preparation_failure(&context,
+                        issue_number, delivery_id, &error, gwt_agent::SessionMode::Normal) {
+                        tracing::warn!(%ack_error, project_root = %project_root.display(),
+                            "Monitor preparation failure remains pending");
                     }
-                    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-                    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    let settlement = gwt::prepare_autonomous_handoff_delivery_from_prefs(
-                        &prefs_path,
-                        issue_number,
-                        &now,
-                    )
-                    .and_then(|prepared| match prepared {
-                        Some(gwt::AutonomousHandoffDeliveryPreparation::Ready(prepared)) => {
-                            gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                                &prefs_path,
-                                &prepared.handoff_id,
-                                &prepared.session_id,
-                                prepared.attempt,
-                                &error,
-                                &now,
-                            )
-                            .map(Some)
-                        }
-                        _ => Ok(None),
-                    });
-                    let disposition = match settlement {
-                        Ok(Some(gwt::AutonomousHandoffDeliveryFailureOutcome::Retry {
-                            retry_not_before,
-                            ..
-                        })) => format!(" exact-session retry after {retry_not_before}"),
-                        Ok(Some(gwt::AutonomousHandoffDeliveryFailureOutcome::Escalated {
-                            ..
-                        })) => " parked for human review after bounded retries".to_string(),
-                        Ok(Some(gwt::AutonomousHandoffDeliveryFailureOutcome::Rejected))
-                        | Ok(None) => " kept in its existing durable delivery state".to_string(),
-                        Err(settlement_error) => {
-                            format!(" could not persist its delivery failure: {settlement_error}")
-                        }
-                    };
-                    recovery_events.push(OutboundEvent::project(context.project_key.clone(),
-                        BackendEvent::IssueMonitorToast {
-                            notification_transition: None,
-                            level: "error".to_string(),
-                            message: format!(
-                                "Issue Monitor could not continue the exact answered session;{disposition}: {error}"
-                            ),
-                            issue_number: Some(issue_number),
-                        },
-                    ).with_error_project_root(&context.project_root));
-                } else {
-                    recovery_events.extend(self.issue_monitor_launch_failed_delivery_events(
-                        Some(project_root),
-                        issue_number,
-                        &error,
-                        delivery_id.as_deref(),
-                    ));
                 }
+                recovery_events.push(OutboundEvent::project(context.project_key.clone(),
+                    BackendEvent::IssueMonitorLaunchFailed { issue_number, message:error.clone() })
+                    .with_error_project_root(&context.project_root));
+                recovery_events.push(OutboundEvent::project(context.project_key.clone(),
+                    BackendEvent::IssueMonitorToast {
+                        notification_transition:None,level:"error".into(),
+                        message:format!("Issue Monitor could not prepare the launch: {error}"),
+                        issue_number:Some(issue_number),
+                    }).with_error_project_root(&context.project_root));
                 recovery_events
             }
         }
@@ -2645,7 +2532,7 @@ impl AppRuntime {
         else {
             return Err("Project tab not found".to_string());
         };
-        let (project_kind, migration_pending, project_root, proposed_window_id) = {
+        let (project_kind, migration_pending, project_root) = {
             let Some(tab) = self.tab(&tab_id) else {
                 return Err("Project tab not found".to_string());
             };
@@ -2653,32 +2540,9 @@ impl AppRuntime {
                 tab.kind,
                 tab.migration_pending,
                 tab.project_root.clone(),
-                combined_window_id(
-                    &tab_id,
-                    &tab.workspace.next_window_id_preview(WindowPreset::Agent),
-                ),
+
             )
         };
-        if let Some(delivery_id) = delivery_id.as_deref() {
-            match self.claim_issue_monitor_launch_delivery(
-                &project_root,
-                issue_number,
-                delivery_id,
-                &proposed_window_id,
-            ) {
-                Ok(true) => {}
-                Ok(false) => return Ok(Some(Vec::new())),
-                Err(error) => {
-                    return Ok(Some(self.issue_monitor_control_error_events(
-                        Some(&project_root),
-                        None,
-                        error,
-                        "claim-launch-delivery",
-                        Some(issue_number),
-                    )));
-                }
-            }
-        }
         if project_kind != gwt::ProjectKind::Git {
             return Err("Issue Monitor launch requires a Git project".to_string());
         }
@@ -3035,167 +2899,15 @@ impl AppRuntime {
             }
             return Ok((None, None));
         }
-        if let Some(holder_window_id) = self.issue_monitor_native_conversation_holder(&session) {
-            let Some(handoff) = autonomous_handoff.as_ref() else {
-                return Ok((None, Some(holder_window_id)));
-            };
-            if !self.active_agent_sessions.contains_key(&holder_window_id) {
-                // A materializing window reserves the native writer identity
-                // but is not yet a conversation that can accept an answer.
+        // Preserve the readonly selection policy. The daemon still owns
+        // admission, answer delivery, Session writes and the physical process.
+        if let Some(holder) = self.issue_monitor_native_conversation_holder(&session) {
+            if autonomous_handoff.is_none() {
+                return Ok((None, Some(holder)));
+            }
+            if !self.active_agent_sessions.contains_key(&holder) {
                 return Ok((Some(Vec::new()), None));
             }
-            let Some(pane) = self
-                .runtimes
-                .get(&holder_window_id)
-                .map(|runtime| runtime.pane.clone())
-            else {
-                // The exact conversation is known to be owned or currently
-                // materializing, but there is no writable live pane yet. Keep
-                // the durable delivery pending instead of launching a second
-                // writer or consuming the answer.
-                return Ok((Some(Vec::new()), None));
-            };
-            let local_delivery_key = delivery_id
-                .clone()
-                .unwrap_or_else(|| format!("handoff:{}", handoff.handoff_id));
-            if matches!(
-                self.issue_monitor_launch_deliveries.get(&local_delivery_key),
-                Some(super::IssueMonitorLaunchDeliveryState::Materializing { window_id, .. })
-                    if window_id == &holder_window_id
-            ) {
-                return Ok((Some(Vec::new()), None));
-            }
-            if let Some(delivery_id) = delivery_id.as_deref() {
-                match self.claim_issue_monitor_launch_delivery(
-                    project_root,
-                    issue_number,
-                    delivery_id,
-                    &holder_window_id,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => return Ok((Some(Vec::new()), None)),
-                    Err(error) => {
-                        return Err(format!(
-                            "failed to bind the autonomous answer delivery to live window \
-                             {holder_window_id}: {error}"
-                        ));
-                    }
-                }
-            }
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
-                &prefs_path,
-                issue_number,
-                &now,
-            )
-            .map_err(|error| format!("failed to prepare the autonomous answer: {error}"))?
-            {
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ready(prepared)) => prepared,
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Backoff {
-                    retry_not_before,
-                    ..
-                }) => {
-                    return Err(format!(
-                        "answered autonomous handoff delivery is in backoff until {retry_not_before}"
-                    ));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::InFlight { .. }) => {
-                    return Ok((Some(Vec::new()), None));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ambiguous { reason, .. }) => {
-                    return Err(reason);
-                }
-                None => return Ok((Some(Vec::new()), None)),
-            };
-            let record_pre_submit_failure =
-                |message: &str| match gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                    &prefs_path,
-                    &prepared.handoff_id,
-                    &prepared.session_id,
-                    prepared.attempt,
-                    message,
-                    &now,
-                ) {
-                    Ok(_) => message.to_string(),
-                    Err(error) => {
-                        format!("{message}; failed to record bounded retry: {error}")
-                    }
-                };
-            let target = match super::autonomous_handoff_delivery_target_for_session(
-                &session,
-                issue_number,
-                &holder_window_id,
-                delivery_id.as_deref(),
-                &self.issue_monitor_materializer_id,
-            ) {
-                Ok(target) => target,
-                Err(error) => return Err(record_pre_submit_failure(&error)),
-            };
-            let bound = match gwt::bind_autonomous_handoff_delivery_target_from_prefs(
-                &prefs_path,
-                &prepared.handoff_id,
-                &prepared.session_id,
-                prepared.attempt,
-                &target,
-            ) {
-                Ok(bound) => bound,
-                Err(error) => {
-                    let error = format!("failed to bind the autonomous answer target: {error}");
-                    return Err(record_pre_submit_failure(&error));
-                }
-            };
-            if !bound {
-                let error = "autonomous answer target no longer matches its durable attempt";
-                return Err(record_pre_submit_failure(error));
-            }
-            self.issue_monitor_launch_deliveries.insert(
-                local_delivery_key.clone(),
-                super::IssueMonitorLaunchDeliveryState::Materializing {
-                    window_id: holder_window_id.clone(),
-                    started_at: std::time::Instant::now(),
-                },
-            );
-            let proxy = self.proxy.clone();
-            let project_root = project_root.to_path_buf();
-            let worker_holder_window_id = holder_window_id.clone();
-            let worker_delivery_id = delivery_id.clone();
-            let worker_local_delivery_key = local_delivery_key.clone();
-            let handoff_id = prepared.handoff_id.clone();
-            let handoff_session_id = prepared.session_id.clone();
-            let attempt = prepared.attempt;
-            let prompt = format!("{}\r", prepared.prompt);
-            if let Err(error) = self.blocking_tasks.try_spawn(move || {
-                let result = super::pty_io::write_pane_input_and_submit_blocking(&pane, &prompt);
-                proxy.send(UserEvent::IssueMonitorAnswerDeliveryComplete(
-                    super::IssueMonitorAnswerDelivery {
-                        project_root,
-                        issue_number,
-                        holder_window_id: worker_holder_window_id,
-                        delivery_id: worker_delivery_id,
-                        local_delivery_key: worker_local_delivery_key,
-                        handoff_id,
-                        session_id: handoff_session_id,
-                        attempt,
-                        result,
-                    },
-                ));
-            }) {
-                self.issue_monitor_launch_deliveries
-                    .remove(&local_delivery_key);
-                let _ = gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                    &prefs_path,
-                    &prepared.handoff_id,
-                    &prepared.session_id,
-                    prepared.attempt,
-                    &error,
-                    &now,
-                );
-                return Err(format!(
-                    "failed to schedule the autonomous answer delivery to live window \
-                     {holder_window_id}: {error}"
-                ));
-            }
-            return Ok((Some(Vec::new()), None));
         }
         let mut config = super::launch_config_from_persisted_session(&session);
         if !session.worktree_path.as_path().exists() {
@@ -3222,41 +2934,8 @@ impl AppRuntime {
                 issue_number.to_string(),
             );
         }
-        // Write-ahead before the exact Resume is scheduled. The protected
-        // prompt is consumed only by this launch; UserPromptSubmit supplies
-        // the semantic receipt that marks it delivered.
-        let autonomous_delivery_attempt = if autonomous_handoff.is_some() {
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            match gwt::prepare_autonomous_handoff_delivery_from_prefs(
-                &prefs_path,
-                issue_number,
-                &now,
-            )
-            .map_err(|error| format!("failed to prepare the autonomous answer: {error}"))?
-            {
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ready(prepared)) => {
-                    config.args.push(prepared.prompt.clone());
-                    Some(prepared)
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Backoff {
-                    retry_not_before,
-                    ..
-                }) => {
-                    return Err(format!(
-                        "answered autonomous handoff delivery is in backoff until {retry_not_before}"
-                    ));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::InFlight { .. }) => {
-                    return Ok((Some(Vec::new()), None));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ambiguous { reason, .. }) => {
-                    return Err(reason);
-                }
-                None => return Ok((Some(Vec::new()), None)),
-            }
-        } else {
-            None
-        };
+        // The daemon reads the canonical handoff and prepares its attempt.
+        // No prepared answer or runtime ownership proof crosses this boundary.
         let workspace_resume_context = Some(workspace_resume_context_for_work_item(
             project_root,
             Some(session.branch.as_str()),
@@ -3281,7 +2960,7 @@ impl AppRuntime {
             issue_monitor_delivery_id: delivery_id,
             issue_monitor_project_root: Some(project_root.to_path_buf()),
             issue_monitor_session_mode: Some(config.session_mode),
-            issue_monitor_autonomous_handoff: autonomous_delivery_attempt.clone(),
+            issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
         };
@@ -3294,20 +2973,7 @@ impl AppRuntime {
         );
         let mut events = match launch {
             Ok(events) => events,
-            Err(error) => {
-                if let Some(prepared) = autonomous_delivery_attempt {
-                    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    let _ = gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                        &prefs_path,
-                        &prepared.handoff_id,
-                        &prepared.session_id,
-                        prepared.attempt,
-                        &error,
-                        &now,
-                    );
-                }
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         };
         events.push(OutboundEvent::project(
             context.project_key.clone(),
@@ -3731,7 +3397,7 @@ impl AppRuntime {
             .iter()
             .find_map(|(window_id, active)| {
                 let runtime_incarnation = self
-                    .runtimes
+                    .remote_panes
                     .get(window_id)
                     .map(|runtime| runtime.incarnation);
                 (active.session_id == predecessor.session_id
@@ -3919,7 +3585,7 @@ impl AppRuntime {
                         && self.manual_holder_durable_identity_is_exact(intent)
                         && intent.local_window_id.as_deref() == Some(window_id.as_str())
                         && intent.local_runtime_incarnation.is_some_and(|incarnation| {
-                            self.runtimes
+                            self.remote_panes
                                 .get(window_id)
                                 .is_some_and(|runtime| runtime.incarnation == incarnation)
                         })
@@ -4013,7 +3679,7 @@ impl AppRuntime {
                         && self.manual_holder_durable_identity_is_exact(intent)
                         && intent.local_window_id.as_deref() == Some(window_id.as_str())
                         && intent.local_runtime_incarnation.is_some_and(|incarnation| {
-                            self.runtimes
+                            self.remote_panes
                                 .get(window_id)
                                 .is_some_and(|runtime| runtime.incarnation == incarnation)
                         })
@@ -4045,78 +3711,6 @@ impl AppRuntime {
                     self.store_launch_wizard(session);
                     return vec![self.launch_wizard_state_outbound(context)];
                 };
-                let Some(runtime_incarnation) = intent.local_runtime_incarnation else {
-                    let error =
-                        "The exact holder runtime incarnation is unavailable; no successor was started."
-                            .to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                };
-                if let Err(error) = self.stop_exact_manual_holder_runtime(
-                    window_id,
-                    runtime_incarnation,
-                    &intent.predecessor,
-                    true,
-                ) {
-                    let error = format!(
-                        "The holder could not be proven stopped; no successor was started: {error}"
-                    );
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                }
-                let stopped = gwt_agent::Session::load(
-                    &self
-                        .sessions_dir
-                        .join(format!("{}.toml", intent.predecessor.session_id)),
-                )
-                .ok()
-                .and_then(|session| {
-                    gwt_agent::SessionExecutionIdentity::from_session(&session).ok()
-                })
-                .flatten()
-                .is_some_and(|identity| {
-                    identity == intent.predecessor
-                        && matches!(
-                            gwt_agent::Session::load(
-                                &self
-                                    .sessions_dir
-                                    .join(format!("{}.toml", identity.session_id))
-                            )
-                            .map(|session| session.status),
-                            Ok(gwt_agent::AgentStatus::Stopped
-                                | gwt_agent::AgentStatus::Interrupted)
-                        )
-                });
-                if !stopped {
-                    let error = "The holder could not be proven stopped; no successor was started."
-                        .to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                }
                 fixed_config.execution_intent = gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
                     operation_id: intent.operation_id,
                     expected_binding: intent.predecessor.execution_binding.identity.clone(),
@@ -4454,9 +4048,9 @@ impl AppRuntime {
 
     pub(super) fn materialize_launch_wizard_agent_with<F>(
         &mut self,
-        mut session: LaunchWizardSession,
+        session: LaunchWizardSession,
         owns_visible_slot: bool,
-        mut config: Box<gwt_agent::LaunchConfig>,
+        config: Box<gwt_agent::LaunchConfig>,
         spawn: F,
     ) -> Vec<OutboundEvent>
     where
@@ -4469,29 +4063,6 @@ impl AppRuntime {
         let context = session.project_context.clone();
         if !self.project_context_is_current(&context) {
             return Vec::new();
-        }
-        let manual_project_root = self
-            .tab(&session.tab_id)
-            .map(|tab| tab.project_root.clone())
-            .ok_or_else(|| "Project tab not found".to_string());
-        if let Err(error) = manual_project_root.and_then(|project_root| {
-            self.prepare_manual_successor_before_pane(&project_root, &mut config)
-        }) {
-            Self::log_launch_wizard_error(
-                &session,
-                "manual_successor_preflight",
-                "submit",
-                Some(config.agent_id.command()),
-                &error,
-            );
-            session.wizard.clear_launch_materialization_pending();
-            session.wizard.error = Some(error);
-            return if owns_visible_slot {
-                self.store_launch_wizard(session);
-                vec![self.launch_wizard_state_outbound(&context)]
-            } else {
-                Vec::new()
-            };
         }
         let requested_agent_id = config.agent_id.command().to_string();
         let spawn_result = spawn(self, &session, config);
@@ -4940,129 +4511,47 @@ impl AppRuntime {
     ) -> Result<Vec<OutboundEvent>, String> {
         let context = self
             .project_context(tab_id)
-            .ok_or_else(|| "Project tab not found".to_string())?;
-        let tab = self
-            .tab_mut(tab_id)
-            .ok_or_else(|| "Project tab not found".to_string())?;
-        let project_root = tab.project_root.display().to_string();
-        let project_root_path = tab.project_root.clone();
+            .ok_or("Project tab not found")?;
+        let client = self.project_client_for_launch(&context)?;
+        let tab = self.tab_mut(tab_id).ok_or("Project tab not found")?;
         let title = format!(
             "{} · {}",
             config.display_name,
-            config.branch.as_ref().unwrap_or(&"work".to_string())
+            config.branch.as_deref().unwrap_or("work")
         );
         let window = tab
             .workspace
             .add_window_with_title(WindowPreset::Shell, title, false, bounds);
         self.register_window(tab_id, &window.id);
         let window_id = combined_window_id(tab_id, &window.id);
-
+        let (cols, rows) = crate::geometry_to_pty_size(&window.geometry);
+        let request = gwt::project_runtime::owner::ShellRequest {
+            project_root: context.project_root.clone(),
+            pane_id: window_id.clone(),
+            operation_id: Uuid::new_v4().to_string(),
+            cols,
+            rows,
+            config,
+        };
+        if let Err(error) = self.queue_project_launch(
+            context.clone(),
+            window_id.clone(),
+            client,
+            super::launch::ProjectLaunchRequest::Shell(request),
+        ) {
+            self.forget_project_launch_reservation(&window_id);
+            return Err(error);
+        }
         self.window_pty_statuses
             .insert(window_id.clone(), WindowProcessStatus::Running);
         self.window_hook_states.remove(&window_id);
-
-        // SPEC-2359 US-80 (FR-427): register the Start-Work Shell as a
-        // first-class Work so it appears in the Active Work / Workspace
-        // projection like an agent. `config.branch` is set even for new
-        // branches, so the branch-derived Work id is stable before the worktree
-        // exists; `config.working_dir` is `None` until the async launch creates
-        // a new-branch worktree.
-        let live_session_ids: std::collections::HashSet<String> = self
-            .active_agent_sessions
-            .values()
-            .map(|session| session.session_id.clone())
-            .collect();
-        let shell_work_registered = match save_shell_work_projection(
-            &project_root_path,
-            &window_id,
-            config.working_dir.clone(),
-            config.branch.clone(),
-            &live_session_ids,
-        ) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    project_root = %project_root_path.display(),
-                    window_id = %window_id,
-                    error = %error,
-                    "shell Work projection registration skipped"
-                );
-                false
-            }
-        };
-
         let mut events = vec![self.workspace_state_broadcast(&context)];
-        if shell_work_registered {
-            if let Some(tab) = self.tab(tab_id) {
-                if let Some(projection) = self.active_work_projection_for_tab(tab_id, tab) {
-                    events.push(OutboundEvent::project(
-                        context.project_key.clone(),
-                        BackendEvent::ActiveWorkProjection {
-                            projection: Box::new(projection),
-                        },
-                    ));
-                }
-            }
-        }
         events.extend(self.status_events(
-            window_id.clone(),
-            WindowProcessStatus::Running,
-            Some("Launching...".to_string()),
-        ));
-
-        let proxy = self.proxy.for_project(context);
-        let profile_config_path = self.profile_config_path()?;
-        thread::spawn(move || {
-            Self::spawn_wizard_shell_window_async(
-                proxy,
-                project_root,
-                window_id,
-                config,
-                profile_config_path,
-            );
-        });
-
-        Ok(events)
-    }
-
-    pub(crate) fn spawn_wizard_shell_window_async(
-        proxy: AppEventProxy,
-        project_root: String,
-        window_id: String,
-        mut config: ShellLaunchConfig,
-        profile_config_path: PathBuf,
-    ) {
-        let result = (|| {
-            proxy.send(UserEvent::LaunchProgress {
-                window_id: window_id.clone(),
-                message: "Preparing worktree...".to_string(),
-            });
-            resolve_shell_launch_worktree(Path::new(&project_root), &mut config)?;
-            let worktree_path = config
-                .working_dir
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&project_root));
-            gwt_agent::LaunchEnvironment::from_active_profile(
-                &profile_config_path,
-                config.runtime_target,
-            )?
-            .with_project_root(&worktree_path)
-            .apply_to_parts(&mut config.env_vars, &mut config.remove_env);
-
-            if config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker {
-                proxy.send(UserEvent::LaunchProgress {
-                    window_id: window_id.clone(),
-                    message: "Starting Docker service...".to_string(),
-                });
-            }
-
-            build_shell_process_launch(Path::new(&project_root), &mut config)
-        })();
-
-        proxy.send(UserEvent::ShellLaunchComplete {
             window_id,
-            result: Box::new(result),
-        });
+            WindowProcessStatus::Running,
+            Some("Launching...".into()),
+        ));
+        Ok(events)
     }
 
     pub(super) fn refresh_open_launch_wizard_from_cache(

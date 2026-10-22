@@ -2049,7 +2049,18 @@ impl ClientSessionScope {
 }
 
 pub async fn client_session(socket: WebSocket, state: TransportState, scope: ClientScope) {
-    client_session_with_scope(socket, state, ClientSessionScope::Browser(scope)).await;
+    client_session_with_scope(socket, state, ClientSessionScope::Browser(scope), None).await;
+}
+
+/// The private Rust GUI relay preserves its origin client id and the daemon's
+/// encoded outbound stream. A live registration may never be replaced.
+pub async fn project_client_session(
+    socket: WebSocket,
+    state: TransportState,
+    project_key: gwt_core::repo_hash::ProjectKey,
+    client_id: String,
+) {
+    client_session_with_scope(socket, state, ClientSessionScope::Browser(ClientScope::Project(project_key)), Some(client_id)).await;
 }
 
 async fn agent_pane_client_session(
@@ -2061,6 +2072,7 @@ async fn agent_pane_client_session(
         socket,
         state,
         ClientSessionScope::Agent(AgentPaneSessionScope::new(grant)),
+        None,
     )
     .await;
 }
@@ -2169,12 +2181,26 @@ async fn client_session_with_scope(
     socket: WebSocket,
     state: TransportState,
     mut scope: ClientSessionScope,
+    requested_client_id: Option<String>,
 ) {
-    let client_id = Uuid::new_v4().to_string();
+    let mut socket = socket;
+    let client_id = requested_client_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let outbound = match &scope {
-        ClientSessionScope::Browser(scope) => state
-            .clients
-            .register_scoped(client_id.clone(), scope.clone()),
+        ClientSessionScope::Browser(scope) => {
+            let queue = Arc::new(ClientQueue::default());
+            let inserted = {
+                let mut clients = state.clients.clients.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let std::collections::hash_map::Entry::Vacant(entry) = clients.entry(client_id.clone()) {
+                    entry.insert(ClientRegistration { queue: queue.clone(), receives_broadcasts: true, scope: scope.clone() });
+                    true
+                } else { false }
+            };
+            if !inserted {
+                let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1008, reason: "client connection already registered".into() }))).await;
+                return;
+            }
+            queue
+        },
         ClientSessionScope::Agent(_) => state.clients.register_pane(client_id.clone()),
     };
     let (mut sender, mut receiver) = socket.split();
@@ -4529,3 +4555,7 @@ mod tests {
         assert_eq!(hub.scope("a"), Some(ClientScope::Hub));
     }
 }
+
+#[cfg(test)]
+#[path = "project_transport/agent_tests.rs"]
+mod agent_tests;

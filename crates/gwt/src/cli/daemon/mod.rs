@@ -101,7 +101,16 @@ pub(super) fn run<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     match cmd {
-        DaemonCommand::Start => start_daemon(env, out),
+        DaemonCommand::Start => start_daemon(
+            env,
+            out,
+            crate::project_runtime::lifetime::DaemonStartupIntent::Standalone,
+        ),
+        DaemonCommand::StartGuiProject => start_daemon(
+            env,
+            out,
+            crate::project_runtime::lifetime::DaemonStartupIntent::GuiProject,
+        ),
         DaemonCommand::Status => report_status(env, out),
         DaemonCommand::Subscribe {
             channels,
@@ -415,7 +424,11 @@ fn format_probe_result(result: &Result<DaemonStatus, String>) -> String {
     }
 }
 
-fn start_daemon<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOpsError> {
+fn start_daemon<E: CliEnv>(
+    env: &mut E,
+    out: &mut String,
+    intent: crate::project_runtime::lifetime::DaemonStartupIntent,
+) -> Result<i32, SpecOpsError> {
     let scope = resolve_scope(env)?;
     let gwt_home = gwt_core::paths::gwt_home();
     sweep_past_generation_endpoints(&scope.daemon_dir(&gwt_home));
@@ -445,7 +458,12 @@ fn start_daemon<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOps
             // flush its readiness lines while the serve loop is still
             // running. Returning the buffer-only `out` here would mean
             // those lines are visible only after shutdown.
-            server::serve_blocking(scope, endpoint_path, env.stdout())
+            match intent {
+                crate::project_runtime::lifetime::DaemonStartupIntent::Standalone => {
+                    server::serve_blocking(scope, endpoint_path, env.stdout())
+                }
+                _ => server::serve_blocking_with_intent(scope, endpoint_path, env.stdout(), intent),
+            }
         }
     }
 }

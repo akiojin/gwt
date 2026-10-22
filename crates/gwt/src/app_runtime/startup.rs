@@ -25,7 +25,7 @@ use std::{
     time::Instant,
 };
 
-use super::continuation::ActiveOwnerLiveness;
+pub(super) use gwt::project_runtime::startup::{reap_defunct_active_generations, StartupGenerationReaperSummary, GenerationReaperFailureLog};
 use super::terminal_convergence::{RestoreAdmission, TerminalCloseReason};
 use super::{
     combined_window_id, execute_orphan_intake_worktree_prune, launch_config_from_persisted_session,
@@ -279,15 +279,6 @@ impl RestoreAdmissionLog {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StartupGenerationReaperSummary {
-    pub inspected: usize,
-    pub reaped: usize,
-    pub replayed: usize,
-    pub protected: usize,
-    pub unchanged: usize,
-    pub failures: usize,
-}
 
 pub(super) fn prepare_open_project_window_restores(
     workspace: &gwt::PersistedWindowCanvasState,
@@ -599,23 +590,6 @@ fn startup_auto_resume_window_was_open(session: &gwt_agent::Session) -> bool {
 /// A durable status is not process evidence. Even Waiting/Unknown holders
 /// must reach the exact stage, which protects live runtimes and in-flight
 /// launches. Missing or unreadable records still fail closed.
-fn durable_holder_admits_exact_stage(sessions_dir: &Path, session_id: &str) -> bool {
-    matches!(
-        gwt_agent::inspect_session_path(&sessions_dir.join(format!("{session_id}.toml"))),
-        gwt_agent::SessionPathState::Present(_)
-    )
-}
-
-/// How the reaper reports owner ledgers it cannot inspect.
-///
-/// Startup reports each one once at `warn`; the scan cadence would repeat the
-/// same permanent set (owners whose worktree was deleted) every tick, so it
-/// reports them at `debug` and lets the summary count carry the signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GenerationReaperFailureLog {
-    Warn,
-    Debug,
-}
 
 /// Issue #4075: keep gwt's recommended Codex keys in the host Codex config.
 ///
@@ -1224,30 +1198,53 @@ impl AppRuntime {
     /// restore protection set is snapshotted here, so the worker judges exactly
     /// the sessions this startup is about to restore. Issue Monitor launch
     /// deliveries are held until the worker reports back.
-    pub(super) fn spawn_startup_generation_reaper(&mut self, startup_worktrees: &[PathBuf]) {
-        let (protected_exact_sessions, protected_unknown_session_ids) =
-            self.startup_reaper_protection();
-        let sessions_dir = self.sessions_dir.clone();
-        let worktrees = startup_worktrees.to_vec();
-        let proxy = self.proxy.clone();
+    pub(super) fn spawn_startup_generation_reaper(&mut self, _startup_worktrees: &[PathBuf]) {
         self.deferred_issue_monitor_launches = Some(Vec::new());
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            reap_defunct_active_generations(
-                &sessions_dir,
-                &worktrees,
-                &protected_exact_sessions,
-                &protected_unknown_session_ids,
-                GenerationReaperFailureLog::Warn,
-            );
-            proxy.send(crate::UserEvent::StartupGenerationReaperCompleted);
-        }) {
-            tracing::warn!(
-                %error,
-                "startup generation reaper could not be scheduled; running it inline"
-            );
-            self.deferred_issue_monitor_launches = None;
-            self.reap_startup_defunct_active_generations(startup_worktrees);
+        self.retry_startup_generation_reaper();
+    }
+
+    pub(crate) fn retry_startup_generation_reaper(&mut self) {
+        if self.deferred_issue_monitor_launches.is_none() || self.startup_reaper_inflight {
+            return;
         }
+        let mut requests = Vec::new();
+        for tab in &self.tabs {
+            let Some(context) = self.project_context(&tab.id) else { return; };
+            let gwt::project_runtime::client::ProjectConnectionState::Ready(client) =
+                self.project_clients.state(&context.project_key) else { return; };
+            let restore_session_ids = self.pending_startup_auto_resume_sessions.iter()
+                .filter(|pending| pending.tab_id == tab.id)
+                .map(|pending| pending.session.id.clone()).collect();
+            requests.push((client, gwt::project_runtime::startup::StartupRecoveryRequest {
+                project_root: context.project_root, restore_session_ids,
+            }));
+        }
+        self.startup_reaper_inflight = true;
+        let proxy = self.proxy.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(async move {
+                    for (client, request) in requests { client.recover_startup(&request).await?; }
+                    Ok(())
+                }));
+            proxy.send(crate::UserEvent::StartupGenerationReaperCompleted { result });
+        }) {
+            self.startup_reaper_inflight = false;
+            tracing::warn!(%error, "startup owner recovery could not be scheduled; retaining launch hold");
+        }
+    }
+
+    pub(crate) fn finish_startup_generation_reaper(&mut self, result: Result<(), String>) -> Vec<OutboundEvent> {
+        self.startup_reaper_inflight = false;
+        if let Err(error) = result {
+            tracing::warn!(%error, "startup owner recovery failed; retaining launch hold for retry");
+            return Vec::new();
+        }
+        let mut events = self.handle_startup_generation_reaper_completed();
+        if let Some(bounds) = self.pending_startup_restore_bounds.take() {
+            events.extend(self.startup_auto_resume_ready_events(bounds));
+        }
+        events
     }
 
     fn startup_reaper_protection(
@@ -1277,150 +1274,6 @@ impl AppRuntime {
 /// used to hold its owner's generation until the next GUI restart, which in
 /// practice meant forever: the queue kept refusing the owner and the only
 /// recovery left was registering the work under a fresh Issue number.
-pub(super) fn reap_defunct_active_generations(
-    sessions_dir: &Path,
-    worktrees: &[PathBuf],
-    protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
-    protected_unknown_session_ids: &HashSet<String>,
-    failure_log: GenerationReaperFailureLog,
-) -> StartupGenerationReaperSummary {
-    let started_at = std::time::Instant::now();
-    let scan = gwt::cli::execution_state::inspect_startup_active_generation_ledgers(worktrees);
-    let mut summary = StartupGenerationReaperSummary {
-        failures: scan.failures.len(),
-        ..StartupGenerationReaperSummary::default()
-    };
-    for failure in &scan.failures {
-        match failure_log {
-            GenerationReaperFailureLog::Warn => tracing::warn!(
-                path = %failure.path.display(),
-                error = %failure.message,
-                "startup Active generation owner inspection failed closed"
-            ),
-            GenerationReaperFailureLog::Debug => tracing::debug!(
-                path = %failure.path.display(),
-                error = %failure.message,
-                "scan Active generation owner inspection failed closed"
-            ),
-        }
-    }
-
-    let liveness_by_session = super::continuation::classify_nonlocal_active_owner_liveness_batch_at(
-        sessions_dir,
-        scan.candidates
-            .iter()
-            .filter(|candidate| candidate.replay_operation_id.is_none())
-            .map(|candidate| candidate.session_id.as_str()),
-    );
-
-    for candidate in scan.candidates {
-        summary.inspected += 1;
-        if candidate.replay_operation_id.is_some() {
-            match gwt::cli::execution_state::repair_startup_defunct_active_generation(&candidate) {
-                Ok(gwt::cli::execution_state::StartupActiveGenerationReapOutcome::Replayed) => {
-                    summary.replayed += 1;
-                }
-                Ok(_) => {
-                    summary.unchanged += 1;
-                }
-                Err(error) => {
-                    summary.failures += 1;
-                    tracing::warn!(
-                        owner_kind = candidate.owner.kind.as_str(),
-                        owner_number = candidate.owner.number,
-                        generation_id = %candidate.generation_id,
-                        %error,
-                        "startup Active generation replay failed closed"
-                    );
-                }
-            }
-            continue;
-        }
-        if protected_unknown_session_ids.contains(&candidate.session_id) {
-            summary.protected += 1;
-            continue;
-        }
-        let liveness = liveness_by_session
-            .get(&candidate.session_id)
-            .copied()
-            .unwrap_or(ActiveOwnerLiveness::Unknown);
-        // Issue #3934: the coarse prefilter only decides what is worth the
-        // exact revalidation below; it must not be the reason a holder is
-        // never looked at. It reports `Unknown` for a durably Idle Session,
-        // which is exactly the state a closed agent window leaves behind,
-        // so admit every durable state the exact stage is allowed to
-        // reclaim and let that stage make the decision.
-        if !matches!(liveness, ActiveOwnerLiveness::Stale(_))
-            && !durable_holder_admits_exact_stage(sessions_dir, &candidate.session_id)
-        {
-            summary.unchanged += 1;
-            continue;
-        }
-        let exact_holder = match gwt::cli::execution_state::startup_candidate_holder_identity(
-            sessions_dir,
-            &candidate,
-        ) {
-            Ok(Some(identity)) => identity,
-            Ok(None) => {
-                summary.unchanged += 1;
-                continue;
-            }
-            Err(error) => {
-                summary.failures += 1;
-                tracing::warn!(
-                    owner_kind = candidate.owner.kind.as_str(),
-                    owner_number = candidate.owner.number,
-                    generation_id = %candidate.generation_id,
-                    %error,
-                    "startup Active generation exact holder inspection failed closed"
-                );
-                continue;
-            }
-        };
-        match gwt::cli::execution_state::reap_startup_defunct_active_generation(
-            &candidate,
-            sessions_dir,
-            &exact_holder,
-            protected_exact_sessions,
-        ) {
-            Ok(gwt::cli::execution_state::StartupActiveGenerationReapOutcome::Reaped) => {
-                summary.reaped += 1;
-            }
-            Ok(gwt::cli::execution_state::StartupActiveGenerationReapOutcome::Replayed) => {
-                summary.replayed += 1;
-            }
-            Ok(gwt::cli::execution_state::StartupActiveGenerationReapOutcome::Protected) => {
-                summary.protected += 1;
-            }
-            Ok(gwt::cli::execution_state::StartupActiveGenerationReapOutcome::Unchanged) => {
-                summary.unchanged += 1;
-            }
-            Err(error) => {
-                summary.failures += 1;
-                tracing::warn!(
-                    owner_kind = candidate.owner.kind.as_str(),
-                    owner_number = candidate.owner.number,
-                    generation_id = %candidate.generation_id,
-                    %error,
-                    "startup Active generation reap failed closed"
-                );
-            }
-        }
-    }
-    tracing::info!(
-        inspected = summary.inspected,
-        reaped = summary.reaped,
-        replayed = summary.replayed,
-        protected = summary.protected,
-        unchanged = summary.unchanged,
-        failures = summary.failures,
-        roots_scanned = scan.roots_scanned,
-        owners_inspected = scan.owners_inspected,
-        duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-        "startup Active generation reaper completed"
-    );
-    summary
-}
 
 impl AppRuntime {
     fn defer_restore_summary(
@@ -1485,6 +1338,10 @@ impl AppRuntime {
         &mut self,
         bounds: WindowGeometry,
     ) -> Vec<OutboundEvent> {
+        if self.deferred_issue_monitor_launches.is_some() {
+            self.pending_startup_restore_bounds = Some(bounds);
+            return Vec::new();
+        }
         gwt::perf::startup::mark(gwt::perf::startup::StartupPhase::CanvasReady);
         let _phase =
             gwt::perf::startup::PhaseTimer::start(gwt::perf::startup::StartupPhase::RestoreDrain);
@@ -1646,11 +1503,18 @@ impl AppRuntime {
             .keys()
             .cloned()
             .collect::<std::collections::HashSet<_>>();
-        match self.spawn_agent_window_at_geometry(
+        match self.spawn_restored_agent_window_at_geometry(
             tab_id,
             config,
             geometry,
             workspace_resume_context,
+            gwt::project_runtime::owner::RestoreLaunchHint {
+                source_session_id: session.id.clone(),
+                mode: match origin {
+                    RestoreOrigin::Automatic => gwt::project_runtime::owner::RestoreLaunchMode::Automatic,
+                    RestoreOrigin::UserRequested => gwt::project_runtime::owner::RestoreLaunchMode::UserRequested,
+                },
+            },
         ) {
             Ok(events) => {
                 if let Some(window_id) = self
@@ -2213,16 +2077,16 @@ impl AppRuntime {
     }
 
     fn load_recovery_session(sessions_dir: &Path, session_id: &str) -> Option<gwt_agent::Session> {
-        gwt_agent::update_session_if_changed(sessions_dir, session_id, |session| {
-            if session.status != gwt_agent::AgentStatus::Interrupted
-                && session.worktree_path.exists()
-                && session.should_mark_interrupted_from_lifecycle()
-            {
-                session.update_status(gwt_agent::AgentStatus::Interrupted);
-            }
-            Ok(())
-        })
-        .ok()
+        // Selection is a read-only projection. The project owner persists
+        // lifecycle recovery before it acknowledges the startup barrier.
+        let mut session = gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).ok()?;
+        if session.status != gwt_agent::AgentStatus::Interrupted
+            && session.worktree_path.exists()
+            && session.should_mark_interrupted_from_lifecycle()
+        {
+            session.update_status(gwt_agent::AgentStatus::Interrupted);
+        }
+        Some(session)
     }
 
     pub(crate) fn set_agent_capability_issuer(&mut self, issuer: AgentCapabilityIssuer) {

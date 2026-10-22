@@ -155,18 +155,7 @@ impl BlockingTaskSpawner {
     }
 }
 
-static NEXT_WINDOW_RUNTIME_INCARNATION: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
-
-pub(crate) fn next_window_runtime_incarnation() -> u64 {
-    NEXT_WINDOW_RUNTIME_INCARNATION
-        .fetch_update(
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-            |incarnation| incarnation.checked_add(1),
-        )
-        .expect("window runtime incarnation space exhausted")
-}
+pub(crate) use gwt::project_runtime::owner::next_window_runtime_incarnation;
 
 pub struct WindowRuntime {
     /// Process-local identity of this exact PTY runtime. A window id may be
@@ -294,6 +283,9 @@ pub(crate) use workspace_views::{
 // Production callers only ever pass this through from
 // `AppRuntime::readiness_pane_evidence`, so the name itself is needed by the
 // readiness policy tests alone (Issue #3482).
+pub(crate) use launch::{ProjectLaunchCompleted, MonitorPresentationCompleted, MonitorPreparationCompleted};
+pub(crate) use project_tabs::ProjectCloseCompleted;
+pub(crate) use window::RemotePaneCompleted;
 #[cfg(test)]
 pub(crate) use launch::ReadinessPaneEvidence;
 use launch::{launch_config_from_persisted_session, IssueBranchLinkStore};
@@ -314,9 +306,11 @@ use project_tabs::recovery_state_label;
 use settings_update::{os_url_open_command, validate_server_url, validate_update_log_path};
 use startup::mark_auto_resume_source_completed;
 use ui_trace::save_ui_trace_to_log_dir;
+#[cfg(test)]
+use workspace::save_shell_work_projection;
 use workspace::{
     active_agent_summary_from_session, merge_active_sessions_into_projection,
-    retain_live_workspace_agents, save_shell_work_projection, save_workspace_launch_projection,
+    retain_live_workspace_agents, save_workspace_launch_projection,
     workspace_cleanup_candidate_for_projection, workspace_projection_for_current_resume,
     workspace_projection_owner_title, WorkspaceLaunchProjectionKind,
 };
@@ -348,26 +342,7 @@ struct WorkspaceWorktreeReconcileOutcome {
     backfilled: usize,
 }
 
-#[derive(Debug, Clone)]
-pub struct ActiveAgentSession {
-    pub(crate) window_id: String,
-    pub(crate) session_id: String,
-    pub(crate) agent_id: String,
-    pub(crate) branch_name: String,
-    pub(crate) display_name: String,
-    pub(crate) worktree_path: PathBuf,
-    pub(crate) agent_project_root: String,
-    pub(crate) runtime_target: gwt_agent::LaunchRuntimeTarget,
-    pub(crate) tab_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WorkspaceResumeContext {
-    pub(crate) title: Option<String>,
-    pub(crate) owner: Option<String>,
-    pub(crate) summary: Option<String>,
-    pub(crate) next_action: Option<String>,
-}
+pub use gwt::project_runtime::workspace::{ActiveAgentSession, WorkspaceResumeContext};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingContinueWork {
@@ -422,18 +397,6 @@ pub(crate) struct CachedContinueWorkOutcome {
     pub(crate) message: Option<String>,
     pub(crate) error_code: Option<String>,
     pub(crate) retryable: bool,
-}
-
-impl WorkspaceResumeContext {
-    fn purpose_title(&self) -> Option<String> {
-        self.title
-            .as_deref()
-            .or(self.summary.as_deref())
-            .or(self.owner.as_deref())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -755,77 +718,7 @@ impl LaunchFeedbackContext {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct IssueMonitorAnswerDelivery {
-    pub(crate) project_root: PathBuf,
-    pub(crate) issue_number: u64,
-    pub(crate) holder_window_id: String,
-    pub(crate) delivery_id: Option<String>,
-    pub(crate) local_delivery_key: String,
-    pub(crate) handoff_id: String,
-    pub(crate) session_id: String,
-    pub(crate) attempt: u32,
-    pub(crate) result: Result<(), String>,
-}
-
-fn autonomous_handoff_delivery_target_for_session(
-    session: &gwt_agent::Session,
-    issue_number: u64,
-    window_id: &str,
-    delivery_id: Option<&str>,
-    materializer_id: &str,
-) -> Result<gwt::autonomous_handoff::AutonomousHandoffDeliveryTarget, String> {
-    if session.linked_issue_number != Some(issue_number) {
-        return Err(format!(
-            "answered handoff target Session {} is not linked to Issue #{issue_number}",
-            session.id
-        ));
-    }
-    let native_session_id = session
-        .exact_resume_session_id()
-        .filter(|identity| !identity.trim().is_empty())
-        .ok_or_else(|| {
-            format!(
-                "answered handoff target Session {} has no exact native identity",
-                session.id
-            )
-        })?;
-    let repo_hash = session
-        .repo_hash
-        .clone()
-        .filter(|hash| !hash.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "answered handoff target Session {} has no repository identity",
-                session.id
-            )
-        })?;
-    let project_state_root = gwt::validated_project_state_root_for_session_recovery(session)
-        .map_err(|error| {
-            format!(
-                "answered handoff target Session {} has invalid Project State identity: {error}",
-                session.id
-            )
-        })?;
-    let materializer_pid = std::process::id();
-    let materializer_started_at = gwt::process::host_process_start_time(materializer_pid)
-        .ok_or_else(|| {
-            "answered handoff materializer process identity is unavailable".to_string()
-        })?;
-    Ok(gwt::autonomous_handoff::AutonomousHandoffDeliveryTarget {
-        gwt_session_id: session.id.clone(),
-        native_session_id: native_session_id.to_string(),
-        provider: session.agent_id.to_string(),
-        issue_number,
-        repo_hash,
-        project_state_root: project_state_root.to_string_lossy().into_owned(),
-        window_id: window_id.to_string(),
-        materializer_id: materializer_id.to_string(),
-        materializer_pid,
-        materializer_started_at,
-        delivery_id: delivery_id.map(str::to_string),
-    })
-}
+use gwt::project_runtime::monitor::autonomous_handoff_delivery_target_for_session;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IssueMonitorLaunchDeliveryState {
@@ -966,7 +859,6 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) pm_wake_seen: HashMap<PathBuf, std::collections::BTreeSet<String>>,
     /// Issue #3702: one coalesced wake waiting for the PM composer to submit
     /// or clear. Keyed by the live PM window id.
-    pub(crate) pending_pm_wakes: HashMap<String, pm::PmWakeDecision>,
     /// Issue #4375: repositories whose PM worktree preparation is running on a
     /// blocking worker. Preparing the worktree is Git work that used to run on
     /// the GUI event loop, where it was atomic; this gate keeps a second ensure
@@ -1009,7 +901,6 @@ pub(crate) fn initial_project_states(
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_wake_seen: Default::default(),
-                    pending_pm_wakes: Default::default(),
                     pending_pm_worktree_preparations: Default::default(),
                     pending_launch_wizard_materializations: HashMap::new(),
                     issue_monitor_scheduled_scans_in_flight: HashSet::new(),
@@ -1300,6 +1191,15 @@ pub struct AppRuntime {
     /// supervisor is driven from the scheduled tick, which makes the restart
     /// of a crashed daemon fall out of the same idempotent call.
     pub(crate) daemon_supervisor: Arc<gwt::daemon_supervisor::DaemonSupervisor>,
+    pub(crate) project_clients: gwt::project_runtime::client::ProjectClientRegistry,
+    /// Exact close expectations come only from a daemon launch receipt.
+    pub(crate) remote_runtime_started_at_ms: HashMap<String, u64>,
+    pub(crate) remote_panes: HashMap<String, gwt::project_runtime::owner::CloseExactRequest>,
+    pub(crate) pending_project_closes: HashSet<String>,
+    /// Presentation correlation only; the daemon owns operation idempotency.
+    pub(crate) remote_continue_panes: HashMap<(String, String), (String, String)>,
+    pub(crate) pending_project_launches: HashSet<String>,
+    pub(crate) pending_remote_pane_completions: HashMap<String, Vec<window::RemotePaneCompleted>>,
     /// Prepared producing continuations keyed by their pending/active window.
     /// The entry remains until an authenticated SessionStart finalizes the
     /// generation + Work transaction and promotes the same bearer.
@@ -1333,6 +1233,8 @@ pub struct AppRuntime {
     /// startup generation reaper runs on the blocking worker. `Some` until the
     /// reaper reports back; the held deliveries then replay in arrival order.
     pub(crate) deferred_issue_monitor_launches: Option<Vec<DeferredIssueMonitorLaunch>>,
+    pub(crate) startup_reaper_inflight: bool,
+    pub(crate) pending_startup_restore_bounds: Option<WindowGeometry>,
     /// Issue #4398 AC-3: each project's worktree listing from bootstrap, held
     /// until the startup index status probe takes the active project's one.
     pub(crate) startup_worktree_inventories:
@@ -2509,29 +2411,6 @@ fn run_scheduled_issue_monitor_scan(
     )
 }
 
-/// Issue #4084 AC-1: hand the canvas snapshot to the live daemon, which owns
-/// the scan in production. Failure is not an error: without a daemon this
-/// process is the driver and classifies against the same snapshot itself.
-///
-/// Issue #4131: this was `#[cfg(unix)]`, which made it a no-op on the one
-/// platform where it mattered most. The daemon runs on Windows too (named
-/// pipe, Issue #3526) and takes scan authority there, so it classified every
-/// scan against no canvas at all — and a launch whose pane an auto-update
-/// restart killed held its slot until a PM stopped it by hand.
-fn publish_issue_monitor_window_snapshot(
-    project_root: &Path,
-    snapshot: &gwt::IssueMonitorWindowSnapshot,
-) {
-    if let Err(error) =
-        gwt::daemon_publisher::publish_issue_monitor_window_snapshot(project_root, snapshot)
-    {
-        tracing::debug!(
-            %error,
-            "Issue Monitor window snapshot stayed local; no daemon accepted it"
-        );
-    }
-}
-
 /// The read/probe phase's own budget. Exceeding it degrades the scan's
 /// findings; it must never consume the budget the commit phase needs.
 const ISSUE_MONITOR_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
@@ -2605,13 +2484,6 @@ fn run_scheduled_issue_monitor_scan_with_budgets(
     // `env_test_lock()` and repoint `HOME` instead. The rule is enforced by
     // `crates/gwt/tests/bin_gwt_home_isolation_contract_test.rs`.
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-
-    // Issue #4084 AC-1: publish the canvas before the authority probe. A live
-    // daemon owns the scan in production and would otherwise never see the
-    // window statuses this process is the only one able to read.
-    if let Some(snapshot) = window_snapshot {
-        publish_issue_monitor_window_snapshot(project_root, snapshot);
-    }
 
     let prefs = gwt::load_issue_monitor_prefs(&prefs_path)
         .map_err(|error| format!("load Issue Monitor prefs failed: {error}"))?;
@@ -2940,7 +2812,6 @@ impl AppRuntime {
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_wake_seen: Default::default(),
-                    pending_pm_wakes: Default::default(),
                     pending_pm_worktree_preparations: Default::default(),
                     pending_launch_wizard_materializations: HashMap::new(),
                     issue_monitor_scheduled_scans_in_flight: HashSet::new(),
@@ -3234,6 +3105,8 @@ impl AppRuntime {
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             deferred_issue_monitor_launches: None,
+            startup_reaper_inflight: false,
+            pending_startup_restore_bounds: None,
             startup_worktree_inventories: HashMap::new(),
             update_resume_tab_ids: HashSet::new(),
             update_drain_released_projects: Vec::new(),
@@ -3244,6 +3117,13 @@ impl AppRuntime {
             issue_monitor_fallback_commit_timeout: ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT,
             issue_monitor_provider_auth_probe: gwt::issue_monitor::provider_auth_state_from_env,
             daemon_supervisor: Arc::new(gwt::daemon_supervisor::DaemonSupervisor::gwtd()),
+            project_clients: Default::default(),
+            remote_runtime_started_at_ms: Default::default(),
+            remote_panes: HashMap::new(),
+            pending_project_closes: HashSet::new(),
+            remote_continue_panes: HashMap::new(),
+            pending_project_launches: HashSet::new(),
+            pending_remote_pane_completions: HashMap::new(),
             pending_continue_work: HashMap::new(),
             pending_fresh_execution_launches: HashMap::new(),
             pending_auto_resume_sources: HashMap::new(),
@@ -3992,65 +3872,6 @@ impl AppRuntime {
         gwt::daemon_publisher::publish_issue_monitor_control(project_root, payload)
     }
 
-    fn claim_issue_monitor_launch_delivery(
-        &self,
-        project_root: &Path,
-        issue_number: u64,
-        delivery_id: &str,
-        materializer_window_id: &str,
-    ) -> Result<bool, gwt::runtime_daemon_events::IssueMonitorControlPublishError> {
-        let materializer_id = self.issue_monitor_materializer_id.clone();
-        let materializer_pid = std::process::id();
-        let publication = self.publish_issue_monitor_control(
-            project_root,
-            serde_json::json!({
-                "claim_launch_delivery": {
-                    "issue_number": issue_number,
-                    "delivery_id": delivery_id,
-                    "materializer_id": materializer_id.clone(),
-                    "materializer_pid": materializer_pid,
-                    "materializer_window_id": materializer_window_id,
-                }
-            }),
-        );
-        match publication {
-            Ok(()) => {
-                let prefs = gwt::load_issue_monitor_prefs(
-                    &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
-                )
-                .map_err(|error| {
-                    gwt::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(
-                        format!("launch delivery claim readback failed: {error}"),
-                    )
-                })?;
-                Ok(prefs.pending_launch_deliveries.iter().any(|delivery| {
-                    delivery.issue_number == issue_number
-                        && delivery.delivery_id == delivery_id
-                        && delivery.materializer_id.as_deref() == Some(materializer_id.as_str())
-                        && delivery.materializer_pid == Some(materializer_pid)
-                        && delivery.materializer_window_id.as_deref()
-                            == Some(materializer_window_id)
-                }))
-            }
-            Err(error) if error.allows_local_fallback() => self
-                .commit_local_issue_monitor_control_for_project(project_root, |monitor| {
-                    monitor.claim_launch_delivery(
-                        issue_number,
-                        delivery_id,
-                        &materializer_id,
-                        materializer_pid,
-                        materializer_window_id,
-                        gwt::process::is_host_process_alive,
-                    )
-                })
-                .map(|(_monitor, accepted)| accepted),
-            Err(gwt::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(_)) => {
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     fn persist_issue_monitor_delivery_workspace(
         &self,
         project_root: &Path,
@@ -4263,95 +4084,6 @@ impl AppRuntime {
                 Some(issue_number),
             ),
         }
-    }
-
-    pub(crate) fn handle_issue_monitor_answer_delivery_complete(
-        &mut self,
-        delivery: IssueMonitorAnswerDelivery,
-    ) -> Vec<OutboundEvent> {
-        let IssueMonitorAnswerDelivery {
-            project_root,
-            issue_number,
-            holder_window_id,
-            delivery_id,
-            local_delivery_key,
-            handoff_id,
-            session_id,
-            attempt,
-            result,
-        } = delivery;
-        let owns_materialization = matches!(
-            self.issue_monitor_launch_deliveries.get(&local_delivery_key),
-            Some(IssueMonitorLaunchDeliveryState::Materializing { window_id, .. })
-                if window_id == &holder_window_id
-        );
-        if !owns_materialization {
-            return Vec::new();
-        }
-        if let Err(error) = result {
-            self.issue_monitor_launch_deliveries
-                .remove(&local_delivery_key);
-            let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project_root);
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let ambiguity = gwt::mark_autonomous_handoff_delivery_ambiguous_from_prefs(
-                &prefs_path,
-                &handoff_id,
-                &session_id,
-                attempt,
-                &error,
-                &now,
-            );
-            let suffix = match ambiguity {
-                Ok(true) => " The outcome is ambiguous, so the Issue was parked for human review."
-                    .to_string(),
-                Ok(false) => " The durable delivery attempt no longer matched.".to_string(),
-                Err(marker_error) => {
-                    format!(" The ambiguous durable state could not be recorded: {marker_error}")
-                }
-            };
-            return self
-                .issue_monitor_project_notification(
-                    Some(&project_root),
-                    BackendEvent::IssueMonitorToast {
-                        notification_transition: None,
-                        level: "error".to_string(),
-                        message: format!(
-                            "Issue Monitor could not deliver the human answer to live window \
-                     {holder_window_id}: {error}.{suffix}"
-                        ),
-                        issue_number: Some(issue_number),
-                    },
-                )
-                .into_iter()
-                .collect();
-        }
-        let mut events = self.issue_monitor_launch_completed_delivery_events(
-            &project_root,
-            issue_number,
-            &holder_window_id,
-            delivery_id.as_deref(),
-        );
-        let semantic_receipt_already_settled = delivery_id.as_deref().is_some_and(|delivery_id| {
-            self.autonomous_answer_receipt_settled_delivery(&project_root, delivery_id, &handoff_id)
-        });
-        if delivery_id.is_none() || semantic_receipt_already_settled {
-            self.issue_monitor_launch_deliveries
-                .remove(&local_delivery_key);
-        }
-        events.extend(
-            self.issue_monitor_project_notification(
-                Some(&project_root),
-                BackendEvent::IssueMonitorToast {
-                    notification_transition: None,
-                    level: "info".to_string(),
-                    message:
-                        "Issue Monitor submitted the human answer; waiting for the provider receipt"
-                            .to_string(),
-                    issue_number: Some(issue_number),
-                },
-            ),
-        );
-        events
     }
 
     pub(crate) fn autonomous_answer_receipt_settled_delivery(
@@ -5338,18 +5070,6 @@ impl AppRuntime {
             events.extend(self.close_window_after_issue_monitor_finalize_events(window_id));
         }
         events
-    }
-
-    /// SPEC #3200 T-045/FR-025: a monitored autonomous agent showed liveness
-    /// (a runtime status change). Best-effort refresh of the daemon's
-    /// stuck-detection window for the mapped issue. No-op for non-monitor windows.
-    /// SPEC-3431 FR-068: the last recorded activity for `window_id`.
-    #[cfg(test)]
-    pub(crate) fn last_agent_activity_for_test(
-        &self,
-        window_id: &str,
-    ) -> Option<chrono::DateTime<chrono::Utc>> {
-        self.last_agent_activity.get(window_id).copied()
     }
 
     /// SPEC-3431 FR-068: minimum gap between heartbeat publications for one
@@ -6702,92 +6422,6 @@ impl AppRuntime {
         events
     }
 
-    /// Issue #3633 AC-1/AC-2: keep a runtime daemon alive for every project
-    /// whose Issue Monitor is enabled.
-    ///
-    /// The daemon is the single driver for the Issue Monitor control lane
-    /// (`scan_now`, `daemon.subscribe`), and nothing in the production
-    /// topology used to start one. Because the check is idempotent, "start it"
-    /// and "restart the one that died" are the same call; the caller only has
-    /// to keep calling.
-    pub(crate) fn ensure_runtime_daemons_for_enabled_projects(&mut self) {
-        let mut seen_prefs_paths = HashSet::new();
-        let project_roots: Vec<PathBuf> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.kind == gwt::ProjectKind::Git && !tab.migration_pending)
-            .filter_map(|tab| {
-                let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&tab.project_root);
-                seen_prefs_paths
-                    .insert(prefs_path.clone())
-                    .then(|| (tab.project_root.clone(), prefs_path))
-            })
-            .filter(|(_, prefs_path)| {
-                gwt::load_issue_monitor_prefs(prefs_path)
-                    .map(|prefs| prefs.enabled)
-                    .unwrap_or(false)
-            })
-            .map(|(project_root, _)| project_root)
-            .collect();
-        for project_root in project_roots {
-            self.ensure_runtime_daemon_for(&project_root);
-        }
-    }
-
-    /// Make sure a runtime daemon serves `project_root`.
-    ///
-    /// A failure here is logged rather than surfaced as a toast: the GUI
-    /// fallback still scans, so a daemon that cannot start degrades the
-    /// control lane instead of stopping the monitor. AC-5's staleness
-    /// projection is what makes the degraded state visible to a reader.
-    pub(crate) fn ensure_runtime_daemon_for(&self, project_root: &Path) {
-        let reservation = match self.daemon_supervisor.reserve_ensure(project_root) {
-            Ok(Some(reservation)) => reservation,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::warn!(%error, project_root = %project_root.display(), "could not reserve daemon supervision");
-                return;
-            }
-        };
-        let supervisor = Arc::clone(&self.daemon_supervisor);
-        let project_root = project_root.to_path_buf();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            let _reservation = reservation;
-            match supervisor.ensure_running(&project_root) {
-            Ok(gwt::daemon_supervisor::DaemonEnsureOutcome::Spawned { pid }) => {
-                tracing::info!(
-                    pid,
-                    project_root = %project_root.display(),
-                    "started the runtime daemon for the Issue Monitor"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(
-                %error,
-                project_root = %project_root.display(),
-                "could not start the runtime daemon; the Issue Monitor stays on the local fallback"
-            ),
-        }
-        }) {
-            tracing::warn!(%error, "could not enqueue daemon supervision");
-        }
-    }
-
-    /// Issue #4584: why this window is held, when something is holding it.
-    ///
-    /// The two causes that mean a pane stopped but its process did not: the
-    /// provider's account ran out (Issue #3616) or a provider API error ended
-    /// the turn. Both already store a rendered detail; this is where they are
-    /// handed to a reader who cannot see the pane.
-    pub(crate) fn pane_hold_reason(&self, window_id: &str) -> Option<String> {
-        if !self.provider_quota_holds.contains_key(window_id)
-            && !self.provider_api_error_holds.contains_key(window_id)
-        {
-            return None;
-        }
-        self.window_details.get(window_id).cloned()
-    }
-
     /// Issue #4084 AC-1: the complete agent-window canvas of one project tab.
     ///
     /// Absence from this snapshot is what makes a launch binding dead, so it
@@ -6821,17 +6455,10 @@ impl AppRuntime {
                     review_dispatch: self
                         .issue_monitor_review_dispatch_windows
                         .contains(&window_id),
-                    // Issue #4584: only a real hold explains itself here.
-                    // `window_details` also carries ordinary launch chatter,
-                    // and a row that always says something is a row nobody
-                    // reads, so the reason is taken from the two maps that
-                    // mean the pane actually stopped.
-                    hold_reason: self.pane_hold_reason(&window_id),
-                    // Issue #4608: the hook-independent liveness signal.
-                    last_output_at: self
-                        .window_last_output_at
-                        .get(&window_id)
-                        .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+                    // Runtime facts are filled by the daemon only after its
+                    // captured pane receipt matches this complete canvas row.
+                    hold_reason: None,
+                    last_output_at: None,
                     issue_number,
                     status: window.status,
                     window_id,
@@ -6865,6 +6492,11 @@ impl AppRuntime {
                 "Project closed before its scheduled scan started".to_string(),
             ));
         };
+        let gwt::project_runtime::client::ProjectConnectionState::Ready(project_client) = self.project_clients.state(&context.project_key) else {
+            return Err(IssueMonitorScanEnqueueError::WorkerUnavailable("Project owner is not connected".into()));
+        };
+        let snapshot_targets = window_snapshot.as_ref().map(|snapshot| snapshot.windows.iter()
+            .filter_map(|window| self.remote_panes.get(&window.window_id).cloned()).collect::<Vec<_>>()).unwrap_or_default();
         if !self
             .project_state_mut(&context)
             .expect("current project state")
@@ -6882,6 +6514,12 @@ impl AppRuntime {
         let fallback_commit_timeout = self.issue_monitor_fallback_commit_timeout;
         let spawn = self.blocking_tasks.try_spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(snapshot) = window_snapshot.as_ref() {
+                    let delivered = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                        .map_err(|error| error.to_string())
+                        .and_then(|runtime| runtime.block_on(project_client.monitor_window_snapshot(snapshot.clone(), snapshot_targets)));
+                    if let Err(error) = delivered { return (Err(error), Vec::new()); }
+                }
                 let vanished_window_failures =
                     Self::finalize_issue_monitor_vanished_windows_in_background(
                         &worker_project_root,
@@ -10407,10 +10045,7 @@ impl AppRuntime {
                     // SPEC-3885 T-020: the live PTY runtime owns the agent's
                     // start time, so the Issue row's elapsed time survives a
                     // frontend reload. A window with no runtime reports none.
-                    window.runtime_started_at_ms = self
-                        .runtimes
-                        .get(&window.id)
-                        .map(|runtime| runtime.started_at_ms);
+                    window.runtime_started_at_ms = self.remote_runtime_started_at_ms.get(&window.id).copied();
                     if worktree_form_projection == WorktreeFormProjection::Resolve {
                         window.worktree_form = self
                             .active_agent_sessions
@@ -10488,6 +10123,10 @@ impl AppRuntime {
     }
 
     pub(crate) fn window_status(&self, window_id: &str) -> Option<WindowProcessStatus> {
+        if self.remote_panes.contains_key(window_id) {
+            let address = self.window_lookup.get(window_id)?;
+            return self.tab(&address.tab_id)?.workspace.window(&address.raw_id).map(|window| window.status);
+        }
         let base = self.base_window_status(window_id)?;
         let preset = self.window_preset(window_id)?;
         Some(
@@ -10753,146 +10392,25 @@ impl AppRuntime {
     pub(crate) fn handle_provider_usage_snapshot(
         &mut self,
         accounts: Vec<gwt_core::usage::ProviderUsage>,
-        now: chrono::DateTime<chrono::Utc>,
+        _now: chrono::DateTime<chrono::Utc>,
     ) -> Vec<OutboundEvent> {
-        let timestamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let prefs_paths = self
-            .tabs
-            .iter()
+        let projects = self.tabs.iter()
             .filter(|tab| tab.kind == gwt::ProjectKind::Git && !tab.migration_pending)
-            .map(|tab| gwt::issue_monitor_prefs_path_for_repo_path(&tab.project_root))
+            .filter_map(|tab| self.project_key_for_tab(&tab.id).cloned())
             .collect::<HashSet<_>>();
-        for prefs_path in prefs_paths {
-            let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                std::time::Instant::now() + local_issue_monitor_prefs_timeout(),
-            );
-            if let Err(error) =
-                gwt::issue_monitor::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-                    let mut monitor = gwt::IssueMonitorState::with_prefs(
-                        gwt::IssueMonitorConfig::default(),
-                        prefs.clone(),
-                    );
-                    let mut changed = false;
-                    for account in &accounts {
-                        changed |= monitor.reconcile_provider_usage(account, &timestamp);
-                    }
-                    if changed {
-                        *prefs = monitor.prefs();
-                    }
-                    Ok(())
-                })
-            {
-                tracing::warn!(%error, "provider usage recovery could not be persisted; next poll retries");
+        for key in projects {
+            let gwt::project_runtime::client::ProjectConnectionState::Ready(client) = self.project_clients.state(&key) else { continue; };
+            let accounts = accounts.clone();
+            if self.blocking_tasks.try_spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                    .map_err(|error| error.to_string())
+                    .and_then(|runtime| runtime.block_on(client.usage_snapshot(&accounts)));
+                if let Err(error) = result { tracing::warn!(%error, "provider usage observation could not reach its project owner; next poll retries"); }
+            }).is_err() {
+                tracing::warn!("provider usage observation worker busy; next poll retries");
             }
         }
-        let released = self
-            .provider_quota_holds
-            .iter()
-            .filter_map(|(window_id, failure)| {
-                let gwt::IssueMonitorFailure::ProviderUsageLimit {
-                    provider,
-                    evidence: Some(evidence),
-                    ..
-                } = failure
-                else {
-                    return None;
-                };
-                let account = accounts.iter().find(|account| {
-                    Some(account.provider) == gwt::issue_monitor::usage_provider_for_agent(provider)
-                })?;
-                evidence
-                    .contradicted_by(account, now)
-                    .then(|| (window_id.clone(), evidence.screen_text.clone()))
-            })
-            .collect::<Vec<_>>();
-        let mut events = Vec::new();
-        for (window_id, screen) in released {
-            if let Some(notice) = screen.as_deref().and_then(|screen| {
-                gwt_core::usage::detect_provider_limit_notice(
-                    screen,
-                    &now.with_timezone(&chrono::Local),
-                )
-            }) {
-                self.released_provider_quota_notices
-                    .insert(window_id.clone(), notice);
-            }
-            self.provider_quota_holds.remove(&window_id);
-            self.provider_quota_candidates.remove(&window_id);
-            self.window_details.remove(&window_id);
-            if let Some(state) = self.recompute_window_state(&window_id) {
-                events.extend(self.status_events(window_id, state, None));
-            }
-        }
-        self.provider_usage_accounts = accounts;
-        self.hasten_provider_quota_reverifications(now);
-        events.extend(self.sweep_provider_quota_candidates(now));
-        events
-    }
-
-    /// Issue #4366 AC-5: a poller reading newer than a held provider's last
-    /// refused launch, and reading the account as usable, contradicts the
-    /// hold. The daemon is asked to give that provider its re-verification
-    /// launch now; the launch outcome, not the reading, decides the release.
-    fn hasten_provider_quota_reverifications(&self, now: chrono::DateTime<chrono::Utc>) {
-        let at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let mut project_roots: Vec<PathBuf> = Vec::new();
-        for tab in &self.tabs {
-            if tab.kind == gwt::ProjectKind::Git && !project_roots.contains(&tab.project_root) {
-                project_roots.push(tab.project_root.clone());
-            }
-        }
-        for project_root in project_roots {
-            let Ok(prefs) = gwt::load_issue_monitor_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
-            ) else {
-                continue;
-            };
-            // Only a hold whose re-verification is not yet due is hastened;
-            // every due one is left out whatever the pool offers.
-            let admission_holds = prefs.launch_admission_provider_quota_holds(&at, |_| true);
-            for (provider, evidence) in &prefs.provider_quota_hold_evidence {
-                if !admission_holds.contains_key(provider)
-                    || !gwt::issue_monitor::provider_reports_healthy_for_agent(
-                        provider,
-                        &self.provider_usage_accounts,
-                    )
-                {
-                    continue;
-                }
-                let reading_is_newer = self
-                    .provider_usage_accounts
-                    .iter()
-                    .filter(|account| {
-                        matches!(
-                            (&account.provider, provider.as_str()),
-                            (gwt_core::usage::UsageProvider::Codex, "codex")
-                                | (gwt_core::usage::UsageProvider::ClaudeCode, "claude")
-                        )
-                    })
-                    .filter_map(|account| account.fetched_at)
-                    .zip(
-                        chrono::DateTime::parse_from_rfc3339(&evidence.recorded_at)
-                            .ok()
-                            .map(|recorded| recorded.with_timezone(&chrono::Utc)),
-                    )
-                    .any(|(fetched, recorded)| fetched > recorded);
-                if !reading_is_newer {
-                    continue;
-                }
-                if let Err(error) = self.publish_issue_monitor_control(
-                    &project_root,
-                    serde_json::json!({
-                        "quota_hold_reverify": { "provider": provider, "at": at },
-                    }),
-                ) {
-                    tracing::debug!(
-                        error = %error,
-                        provider = %provider,
-                        "issue monitor quota re-verification publish failed (non-fatal)"
-                    );
-                }
-            }
-        }
+        Vec::new()
     }
 
     #[cfg(test)]

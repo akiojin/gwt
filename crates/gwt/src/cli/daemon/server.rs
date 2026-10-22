@@ -165,6 +165,20 @@ pub(super) fn serve_blocking<W: std::io::Write + ?Sized>(
     endpoint_path: PathBuf,
     writer: &mut W,
 ) -> Result<i32, SpecOpsError> {
+    serve_blocking_with_intent(
+        scope,
+        endpoint_path,
+        writer,
+        crate::project_runtime::lifetime::DaemonStartupIntent::Standalone,
+    )
+}
+
+pub(super) fn serve_blocking_with_intent<W: std::io::Write + ?Sized>(
+    scope: RuntimeScope,
+    endpoint_path: PathBuf,
+    writer: &mut W,
+    intent: crate::project_runtime::lifetime::DaemonStartupIntent,
+) -> Result<i32, SpecOpsError> {
     // Resolve before anything is persisted or announced: a runtime root
     // longer than `sun_path` must surface as a diagnosis here rather than
     // as a bare bind failure after the endpoint file already advertised an
@@ -186,7 +200,7 @@ pub(super) fn serve_blocking<W: std::io::Write + ?Sized>(
     ensure_socket_not_served(&socket_path)?;
 
     let auth_token = uuid::Uuid::new_v4().to_string();
-    let endpoint = DaemonEndpoint::new(
+    let mut endpoint = DaemonEndpoint::new(
         scope,
         std::process::id(),
         socket_path.to_string_lossy().to_string(),
@@ -199,8 +213,14 @@ pub(super) fn serve_blocking<W: std::io::Write + ?Sized>(
         .worker_threads(2)
         .build()
         .map_err(|err| config_error(format!("tokio runtime build failed: {err}")))?;
+    let lifetime = crate::project_runtime::lifetime::ProjectLifetime::new(intent);
     let bound = runtime.block_on(async {
-        bind_daemon(&endpoint, &socket_path, &endpoint_path, authority_lease)
+        let project = crate::project_runtime::transport::BoundProjectTransport::bind(Arc::clone(&lifetime))
+            .await.map_err(|error| config_error(error.to_string()))?;
+        endpoint.project_transport_url = Some(project.url().map_err(|error| config_error(error.to_string()))?);
+        let mut bound = bind_daemon(&endpoint, &socket_path, &endpoint_path, authority_lease)?;
+        bound.project = Some(project);
+        Ok::<_, SpecOpsError>(bound)
     })?;
 
     // Stream readiness lines to the caller's stdout *before* entering
@@ -238,6 +258,11 @@ pub(super) fn serve_blocking<W: std::io::Write + ?Sized>(
     let shutdown = Arc::new(DaemonShutdown::new());
     let result = runtime.block_on(async {
         spawn_signal_watcher(Arc::clone(&shutdown));
+        let lifetime_shutdown = Arc::clone(&shutdown);
+        tokio::spawn(async move {
+            lifetime.wait_for_shutdown().await;
+            lifetime_shutdown.request();
+        });
         run_bound_server(
             endpoint.clone(),
             endpoint_path.clone(),
@@ -288,6 +313,25 @@ pub async fn run_server(
     .await
 }
 
+/// Test-only real worker fixture with an explicit, joined shutdown.
+#[cfg(test)]
+pub(crate) async fn run_server_until(
+    endpoint: DaemonEndpoint,
+    socket_path: PathBuf,
+    endpoint_path: PathBuf,
+    stop: tokio::sync::oneshot::Receiver<()>,
+) -> Result<i32, SpecOpsError> {
+    let shutdown = Arc::new(DaemonShutdown::new());
+    let signal = Arc::clone(&shutdown);
+    let watcher = tokio::spawn(async move { let _ = stop.await; signal.request(); });
+    let result = run_server_with_shutdown_and_worker_config(
+        endpoint, socket_path, endpoint_path, BroadcastHub::new(), shutdown,
+        crate::IssueMonitorConfig::default(), ISSUE_MONITOR_SCAN_TIMEOUT,
+    ).await;
+    watcher.abort();
+    result
+}
+
 #[cfg(test)]
 async fn run_server_with_shutdown_and_worker_config(
     endpoint: DaemonEndpoint,
@@ -315,6 +359,7 @@ async fn run_server_with_shutdown_and_worker_config(
 struct BoundDaemon {
     listener: IpcListener,
     authority_lease: crate::IssueMonitorAuthorityLease,
+    project: Option<crate::project_runtime::transport::BoundProjectTransport>,
 }
 
 fn acquire_daemon_startup_lease(
@@ -357,6 +402,7 @@ fn bind_daemon(
     Ok(BoundDaemon {
         listener,
         authority_lease,
+        project: None,
     })
 }
 
@@ -372,10 +418,16 @@ async fn run_bound_server(
     let BoundDaemon {
         mut listener,
         authority_lease,
+        project,
     } = bound;
     // Keep one handle through listener and worker shutdown: a failed worker
     // must not admit a second daemon while this server still answers IPC.
     let authority_lease = Arc::new(authority_lease);
+    let project_hub = hub.clone();
+    let publisher = Arc::new(move |channel: &str, payload: serde_json::Value| {
+        project_hub.publish(channel, DaemonFrame::Event { channel: channel.to_string(), payload });
+    });
+    let mut project = project.map(|project| project.start(&endpoint, publisher)).transpose().map_err(config_error)?;
     let mut issue_monitor_worker = spawn_issue_monitor_worker_with_lease(
         endpoint.scope.clone(),
         hub.clone(),
@@ -407,6 +459,16 @@ async fn run_bound_server(
                 tracing::info!("gwtd daemon: shutdown signal received");
                 break;
             }
+            _ = async {
+                match project.as_mut() {
+                    Some(project) => project.finished().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                tracing::error!("project runtime server stopped unexpectedly");
+                shutdown.request();
+                break;
+            }
             accept = listener.accept() => {
                 match accept {
                     Ok(stream) => {
@@ -436,6 +498,11 @@ async fn run_bound_server(
     // registered its waiter.
     shutdown.request();
     heal_task.abort();
+    if let Some(project) = project {
+        if let Err(error) = project.shutdown().await {
+            tracing::error!(%error, "project runtime shutdown failed");
+        }
+    }
 
     // The worker owns authority revocation, durable compensations, and child
     // reaping. Do not let the server return (and drop the Tokio runtime) before
@@ -1772,8 +1839,9 @@ async fn wait_for_issue_monitor_scan(
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum IssueMonitorControl {
+    ProviderUsageSnapshot { accounts: Vec<gwt_core::usage::ProviderUsage>, at: String },
     Enabled(bool),
     /// SPEC #3200 T-046/FR-024: arm/disarm the unattended autonomous mode kill
     /// switch. Disarming stops new autonomous candidates on the next scan.
@@ -1932,7 +2000,7 @@ enum IssueMonitorControl {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct AcceptedIssueMonitorControl {
     control_id: String,
     // Keep the first admission's time across pending clones and receipt
@@ -2500,6 +2568,9 @@ fn apply_routine_issue_monitor_control(
                 monitor.record_provider_activity(issue_number, &agent_id, &at)
             })
         }
+        IssueMonitorControl::ProviderUsageSnapshot { accounts, at } => {
+            crate::project_runtime::monitor_usage::reconcile_monitor_provider_usage(monitor, &accounts, &at)
+        }
         IssueMonitorControl::QuotaHoldReverify { provider, at } => {
             monitor.hasten_provider_quota_reverification(&provider, &at)
         }
@@ -2922,12 +2993,31 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
     }
 }
 
+#[cfg(test)]
+#[test]
+fn authenticated_owner_control_is_not_discarded_as_a_same_process_echo() {
+    let payload = crate::runtime_daemon_events::issue_monitor_payload("control",
+        serde_json::json!({"scan_now": {}}), std::process::id());
+    assert_eq!(decode_issue_monitor_control(payload), Some(IssueMonitorControl::ScanNow));
+}
+
+#[cfg(test)]
+#[test]
+fn provider_usage_observations_enter_the_existing_monitor_control_queue() {
+    let mut account = gwt_core::usage::ProviderUsage::degraded(
+        gwt_core::usage::UsageProvider::Codex, gwt_core::usage::UsageState::NoData);
+    account.account_id = Some("observed-account".into());
+    let now = "2026-09-29T00:00:00Z";
+    let payload = crate::runtime_daemon_events::issue_monitor_payload("control",
+        serde_json::json!({"provider_usage": {"accounts": [account], "at": now}}), std::process::id() + 1);
+    let control = decode_issue_monitor_control(payload).expect("usage observations must reach the single Monitor prefs owner");
+    let mut monitor = crate::IssueMonitorState::with_prefs(Default::default(), Default::default());
+    assert!(apply_routine_issue_monitor_control(&mut monitor, control, now));
+    assert_eq!(monitor.prefs().provider_quota_accounts["codex"].account_id, "observed-account");
+}
+
 fn decode_issue_monitor_control(payload: serde_json::Value) -> Option<IssueMonitorControl> {
-    match crate::runtime_daemon_events::decode_runtime_daemon_event(
-        crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
-        payload,
-        std::process::id(),
-    )? {
+    match crate::runtime_daemon_events::decode_issue_monitor_control_payload(payload)? {
         crate::runtime_daemon_events::RuntimeDaemonEvent::IssueMonitor { event } => {
             if event.get("event")?.as_str()? != "control" {
                 return None;
@@ -3075,6 +3165,12 @@ fn decode_issue_monitor_control(payload: serde_json::Value) -> Option<IssueMonit
                     at,
                     agent_id,
                 });
+            }
+            if let Some(usage) = payload.get("provider_usage") {
+                let accounts = serde_json::from_value(usage.get("accounts")?.clone()).ok()?;
+                let at = usage.get("at")?.as_str()?.trim();
+                chrono::DateTime::parse_from_rfc3339(at).ok()?;
+                return Some(IssueMonitorControl::ProviderUsageSnapshot { accounts, at: at.into() });
             }
             if let Some(reverify) = payload.get("quota_hold_reverify") {
                 let provider = reverify.get("provider")?.as_str()?.trim();

@@ -133,6 +133,8 @@ pub enum CliCommand {
 pub enum DaemonCommand {
     /// `daemon.start` — bootstrap and serve the runtime daemon.
     Start,
+    /// GUI-owned project daemon; lifetime follows authenticated GUI presence.
+    StartGuiProject,
     /// `daemon.status` — print whether a daemon is registered for cwd scope.
     Status,
     /// `daemon.subscribe` — connect to the running daemon,

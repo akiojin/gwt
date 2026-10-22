@@ -255,6 +255,18 @@ pub fn issue_monitor_payload_with_project_store(
     .expect("issue monitor payload with project store serializes")
 }
 
+/// Authenticated control requests are commands, including commands issued by
+/// this daemon's own project owner. Broadcast echo suppression does not apply.
+pub(crate) fn decode_issue_monitor_control_payload(payload: Value) -> Option<RuntimeDaemonEvent> {
+    let payload: IssueMonitorPayload = serde_json::from_value(payload).ok()?;
+    if payload.event != "control" { return None; }
+    let mut event = serde_json::json!({"event": payload.event, "payload": payload.payload});
+    if let Some(project_store) = payload.project_store {
+        event["project_store"] = serde_json::to_value(project_store).ok()?;
+    }
+    Some(RuntimeDaemonEvent::IssueMonitor { event })
+}
+
 pub fn decode_runtime_daemon_event(
     channel: &str,
     payload: Value,

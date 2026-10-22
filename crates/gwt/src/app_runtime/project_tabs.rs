@@ -36,6 +36,13 @@ use super::{
     UserEvent, Uuid, WindowCanvasState,
 };
 
+#[derive(Debug, Clone)]
+pub(crate) struct ProjectCloseCompleted {
+    pub(crate) context: ProjectContext,
+    pub(crate) receipts: Vec<gwt::project_runtime::owner::CloseExactRequest>,
+    pub(crate) result: Result<(), String>,
+}
+
 pub(crate) fn initial_project_tab_incarnations(
     tabs: &[ProjectTabRuntime],
 ) -> (HashMap<String, ProjectIncarnation>, u64) {
@@ -931,6 +938,26 @@ impl AppRuntime {
         )])
     }
 
+    fn project_close_error(&self, context: &ProjectContext, message: String) -> Vec<OutboundEvent> {
+        vec![OutboundEvent::project(context.project_key.clone(), BackendEvent::CloseProjectError {
+            project_key: context.project_key.to_string(), message,
+        })]
+    }
+
+    pub(crate) fn handle_project_close_completed(&mut self, completion: ProjectCloseCompleted) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(&completion.context) { return Vec::new(); }
+        self.pending_project_closes.remove(&completion.context.tab_id);
+        if let Err(error) = completion.result {
+            return self.project_close_error(&completion.context, error);
+        }
+        for receipt in completion.receipts {
+            if self.remote_panes.get(&receipt.pane_id).is_some_and(|current| current == &receipt) {
+                self.remote_panes.remove(&receipt.pane_id);
+            }
+        }
+        self.close_project_tab_events(&completion.context.tab_id)
+    }
+
     pub(crate) fn close_project_tab_events(&mut self, tab_id: &str) -> Vec<OutboundEvent> {
         let Some(context) = self.project_context(tab_id) else {
             return Vec::new();
@@ -938,6 +965,36 @@ impl AppRuntime {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
             return Vec::new();
         };
+        if self.pending_project_closes.contains(tab_id) {
+            return Vec::new();
+        }
+        let receipts: Vec<_> = self.remote_panes.iter()
+            .filter(|(id, _)| self.window_lookup.get(*id).is_some_and(|address| address.tab_id == tab_id))
+            .map(|(_, receipt)| receipt.clone()).collect();
+        if !receipts.is_empty() {
+            let gwt::project_runtime::client::ProjectConnectionState::Ready(client) =
+                self.project_clients.state(&context.project_key)
+            else {
+                return self.project_close_error(&context, "Project daemon is unavailable; the project remains open".into());
+            };
+            self.pending_project_closes.insert(tab_id.to_string());
+            let completion_context = context.clone();
+            let proxy = self.proxy.clone();
+            if let Err(error) = self.blocking_tasks.try_spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                    .map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(async {
+                        for receipt in &receipts { client.close(receipt).await?; }
+                        Ok(())
+                    }));
+                proxy.send(UserEvent::ProjectCloseCompleted(Box::new(ProjectCloseCompleted {
+                    context: completion_context, receipts, result,
+                })));
+            }) {
+                self.pending_project_closes.remove(tab_id);
+                return self.project_close_error(&context, error.to_string());
+            }
+            return Vec::new();
+        }
         let closing_project_root = self.tabs[index].project_root.clone();
 
         let window_ids = self
@@ -953,15 +1010,14 @@ impl AppRuntime {
             })
             .unwrap_or_default();
         for window_id in &window_ids {
-            self.queue_accepted_window_close_finalizer(
-                window_id,
-                Some(closing_project_root.clone()),
-                true,
-                None,
-            );
+            // The daemon has acknowledged every captured runtime. Only GUI
+            // projections are removed here; persisted Sessions are read-only.
+            self.active_agent_sessions.remove(window_id);
+            self.forget_window_scoped_state(window_id);
             self.window_lookup.remove(window_id);
         }
 
+        self.remote_continue_panes.retain(|(owner_tab, _), _| owner_tab != tab_id);
         self.tabs.remove(index);
         self.project_log_scopes.remove(tab_id);
         let project_still_open = self

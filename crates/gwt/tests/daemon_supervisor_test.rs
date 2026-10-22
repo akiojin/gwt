@@ -37,11 +37,16 @@ fn spawn_stand_in(program: &str, args: &[&str]) -> std::io::Result<Child> {
         .spawn()
 }
 
-/// A stand-in daemon: a child that stays alive until it is killed, so the
+/// A stand-in daemon: a child that stays alive until the fixture releases stdin, so the
 /// supervisor's "one child per scope" bookkeeping can be exercised without
 /// building or binding a real IPC server.
 fn spawn_long_lived_child(_context: &DaemonSpawnContext<'_>) -> std::io::Result<Child> {
-    spawn_stand_in("sleep", &["30"])
+    resolved_command(ProcessPlanRequest::new("cat"))
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 fn spawn_immediately_exiting_child(_context: &DaemonSpawnContext<'_>) -> std::io::Result<Child> {
@@ -52,9 +57,14 @@ fn counting_supervisor(
     calls: Arc<AtomicUsize>,
     inner: fn(&DaemonSpawnContext<'_>) -> std::io::Result<Child>,
 ) -> DaemonSupervisor {
+    let inputs = std::sync::Mutex::new(Vec::new());
     DaemonSupervisor::with_spawner(move |context| {
         calls.fetch_add(1, Ordering::SeqCst);
-        inner(context)
+        let mut child = inner(context)?;
+        if let Some(stdin) = child.stdin.take() {
+            inputs.lock().unwrap().push(stdin);
+        }
+        Ok(child)
     })
 }
 
@@ -62,9 +72,34 @@ fn always_alive(_pid: u32) -> bool {
     true
 }
 
+#[test]
+fn gui_shutdown_does_not_kill_a_daemon_that_can_serve_another_gui() {
+    let fixture = fixture();
+    let supervisor = counting_supervisor(Arc::new(AtomicUsize::new(0)), spawn_long_lived_child);
+    let outcome = supervisor
+        .ensure_running_with(
+            &fixture.project_root,
+            DaemonEnsureInputs {
+                gwt_home: fixture.gwt_home.clone(),
+                is_process_alive: &always_alive,
+                expected_daemon_version: env!("CARGO_PKG_VERSION"),
+                retire_stale_daemon: &|_| {},
+            },
+        )
+        .unwrap();
+    let DaemonEnsureOutcome::Spawned { pid } = outcome else {
+        panic!("expected new daemon")
+    };
+    supervisor.shutdown();
+    assert!(
+        gwt::process::is_process_alive(pid),
+        "the daemon, not its first GUI, owns the last-presence shutdown decision"
+    );
+}
+
 fn seed_live_endpoint(gwt_home: &Path, project_root: &Path, pid: u32) -> RuntimeScope {
     let scope = RuntimeScope::from_project_root(project_root, RuntimeTarget::Host).expect("scope");
-    let endpoint = DaemonEndpoint::new(
+    let mut endpoint = DaemonEndpoint::new(
         scope.clone(),
         pid,
         gwt_home.join("daemon.sock").display().to_string(),
@@ -73,6 +108,7 @@ fn seed_live_endpoint(gwt_home: &Path, project_root: &Path, pid: u32) -> Runtime
         // reusable fixture endpoint must report this build's version.
         env!("CARGO_PKG_VERSION").to_string(),
     );
+    endpoint.project_transport_url = Some("http://127.0.0.1:12345".into());
     persist_endpoint(&scope.endpoint_path(gwt_home), &endpoint).expect("persist endpoint");
     scope
 }
@@ -183,13 +219,14 @@ fn ensure_running_reuses_the_project_authority_before_its_local_endpoint() {
         RuntimeTarget::Host,
     )
     .expect("owner scope");
-    let owner = DaemonEndpoint::new(
+    let mut owner = DaemonEndpoint::new(
         owner_scope.clone(),
         std::process::id(),
         fixture.gwt_home.join("owner.sock").display().to_string(),
         "owner-token".into(),
         env!("CARGO_PKG_VERSION").into(),
     );
+    owner.project_transport_url = Some("http://127.0.0.1:12345".into());
     persist_endpoint(&owner_scope.endpoint_path(&fixture.gwt_home), &owner).unwrap();
     let prefs_path = fixture
         .gwt_home
@@ -691,6 +728,7 @@ fn daemon_spawn_request_asks_gwtd_for_daemon_start_inside_the_project() {
         serde_json::from_str(request.stdin_envelope.trim()).expect("stdin envelope is JSON");
     assert_eq!(envelope["schema_version"], 1);
     assert_eq!(envelope["operation"], "daemon.start");
+    assert_eq!(envelope["params"]["startup_intent"], "gui_project");
     assert!(
         envelope["params"].is_object(),
         "gwtd rejects an envelope whose params is not an object: {envelope}"
@@ -748,12 +786,15 @@ fn the_spawn_context_anchors_the_daemon_diagnostic_log_next_to_its_endpoint() {
     let fixture = fixture();
     let seen: Arc<std::sync::Mutex<Option<PathBuf>>> = Arc::new(std::sync::Mutex::new(None));
     let recorder = Arc::clone(&seen);
+    let inputs = std::sync::Mutex::new(Vec::new());
     let supervisor = DaemonSupervisor::with_spawner(move |context: &DaemonSpawnContext<'_>| {
         *recorder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(context.endpoint_path.to_path_buf());
-        spawn_stand_in("sleep", &["30"])
+        let mut child = spawn_long_lived_child(context)?;
+        inputs.lock().unwrap().push(child.stdin.take().unwrap());
+        Ok(child)
     });
 
     supervisor

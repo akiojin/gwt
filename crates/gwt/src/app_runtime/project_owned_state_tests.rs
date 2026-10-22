@@ -44,3 +44,99 @@ fn project_owned_caches_and_pending_work_survive_other_project_reopen_and_close(
     assert!(state_b.active_work_projection_cache.borrow().contains_key("tab-b"));
     assert_eq!(state_b.active_work_projection_payload_cache.borrow().get("tab-b").map(AsRef::as_ref), Some("tab-b"));
 }
+
+#[test]
+fn project_close_keeps_remote_pane_and_tab_when_daemon_is_unavailable() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    let mut runtime = sample_runtime(temp.path(), vec![
+        sample_project_tab("tab-a", "A", root, ProjectKind::Git, &[WindowPreset::Shell]),
+    ], Some("tab-a"));
+    let raw_id = runtime.tabs[0].workspace.persisted().windows[0].id.clone();
+    let id = combined_window_id("tab-a", &raw_id);
+    runtime.remote_panes.insert(id.clone(), gwt::project_runtime::owner::CloseExactRequest {
+        pane_id: id.clone(), incarnation: 7, session_id: None, identity: None,
+    });
+    let close = runtime.close_window_outcome(&id);
+    assert!(!close.closed, "unavailable daemon must not accept a pane close");
+    assert!(runtime.window_lookup.contains_key(&id));
+    let events = runtime.close_project_tab_events("tab-a");
+    assert!(runtime.project_context("tab-a").is_some(), "unacknowledged owner close must not detach project presence");
+    assert!(runtime.remote_panes.contains_key(&id));
+    assert!(events.iter().any(|event| matches!(&event.event, BackendEvent::CloseProjectError { .. })));
+}
+
+#[test]
+fn monitor_presentation_ack_cannot_complete_a_replaced_pane() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    let mut runtime = sample_runtime(temp.path(), vec![
+        sample_project_tab("tab-a", "A", root, ProjectKind::Git, &[WindowPreset::Agent]),
+    ], Some("tab-a"));
+    let context = runtime.project_context("tab-a").unwrap();
+    let raw_id = runtime.tabs[0].workspace.persisted().windows[0].id.clone();
+    let id = combined_window_id("tab-a", &raw_id);
+    let target = gwt::project_runtime::owner::CloseExactRequest {
+        pane_id: id.clone(), incarnation: 7, session_id: Some("session".into()), identity: None,
+    };
+    runtime.remote_panes.insert(id.clone(), target.clone());
+    runtime.issue_monitor_launch_deliveries.insert("delivery".into(),
+        super::IssueMonitorLaunchDeliveryState::LaunchedPendingAck { window_id: id.clone() });
+    let mut stale = target.clone(); stale.incarnation -= 1;
+    let completion = |target, result| super::MonitorPresentationCompleted {
+        context: context.clone(), delivery_id: "delivery".into(), target, result,
+    };
+    runtime.handle_monitor_presentation_completed(completion(stale, Ok(())));
+    runtime.handle_monitor_presentation_completed(completion(target.clone(), Err("ACK unavailable".into())));
+    assert!(matches!(runtime.issue_monitor_launch_deliveries["delivery"],
+        super::IssueMonitorLaunchDeliveryState::LaunchedPendingAck { .. }));
+    runtime.handle_monitor_presentation_completed(completion(target, Ok(())));
+    assert_eq!(runtime.issue_monitor_launch_deliveries["delivery"],
+        super::IssueMonitorLaunchDeliveryState::Launched { window_id: id });
+}
+
+#[test]
+fn natural_exit_before_launch_receipt_does_not_restore_a_running_pane() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let tab = sample_project_tab_with_window_at("tab-1", "shell-1", temp.path().into(),
+        WindowPreset::Shell, WindowProcessStatus::Starting);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let id = combined_window_id("tab-1", "shell-1");
+    runtime.pending_project_launches.insert(id.clone());
+    let target = gwt::project_runtime::owner::CloseExactRequest {
+        pane_id:id.clone(), incarnation:9, session_id:None,identity:None,
+    };
+    runtime.handle_remote_pane_completed(super::RemotePaneCompleted {
+        context:runtime.project_context("tab-1").unwrap(),receipt:target.clone(),
+        status:WindowProcessStatus::Error,remove_window:false,result:Ok(()),
+    });
+    let completion = daemon_launch_completion(&runtime, &id, Ok(gwt::project_runtime::owner::LaunchReceipt { started_at_ms: None,
+        pane_id:id.clone(),incarnation:9,session_id:None,identity:None,
+    }));
+    runtime.handle_project_launch_completed(completion);
+    assert_eq!(runtime.window_status(&id), Some(WindowProcessStatus::Error));
+    assert_eq!(runtime.remote_panes.get(&id), Some(&target));
+    assert!(!runtime.pending_project_launches.contains(&id));
+    assert!(!runtime.pending_remote_pane_completions.contains_key(&id));
+}
+
+#[test]
+fn committed_monitor_pre_pty_failure_closes_projection_but_manual_failure_stays() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let tab = sample_project_tab("tab", "Repo", temp.path().into(), ProjectKind::Git, &[WindowPreset::Agent, WindowPreset::Agent]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab"));
+    let ids = runtime.tabs[0].workspace.persisted().windows.iter().map(|window| combined_window_id("tab", &window.id)).collect::<Vec<_>>();
+    let mut committed = daemon_launch_completion(&runtime, &ids[0], Err("owner refused preparation".into()));
+    committed.monitor_failure_committed = true;
+    runtime.handle_project_launch_completed(committed);
+    assert!(!runtime.window_lookup.contains_key(&ids[0]), "Monitor diagnostic moves to its durable failure row after commit");
+    runtime.handle_project_launch_completed(daemon_launch_completion(&runtime, &ids[1], Err("owner refused preparation".into())));
+    assert!(runtime.window_lookup.contains_key(&ids[1]), "manual or uncommitted failure retains its diagnostic pane");
+    assert_eq!(runtime.window_status(&ids[1]), Some(WindowProcessStatus::Error));
+}

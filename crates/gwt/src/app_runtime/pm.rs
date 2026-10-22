@@ -114,7 +114,7 @@ const PM_WINDOW_GEOMETRY: WindowGeometry = WindowGeometry {
 /// Issue #3965: the restore path rebuilds a launch config from structured
 /// `Session` fields, so it re-applies this from here rather than recovering it
 /// out of the persisted `launch_args`.
-pub(super) const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
+pub(super) use gwt::project_runtime::launch::PM_BOOTSTRAP_PROMPT;
 
 /// SPEC-3431 T-093 (FR-012): a wake the monitor-event path decided on — which
 /// pane receives the prompt and what it says. The window id is only ever the
@@ -139,13 +139,6 @@ impl PmWakeDecision {
     }
 }
 
-/// Outcome of attempting to type a wake prompt into the PM pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PmWakeWrite {
-    Injected,
-    Deferred,
-}
-
 /// What one monitor inbox snapshot contributes to the wake decision: every
 /// issue the monitor is holding, plus an extra marker for the rows a human
 /// must look at. A signal string appearing for the first time is "new
@@ -161,101 +154,7 @@ fn pm_wake_signals(inbox: &[gwt::IssueMonitorInboxItem]) -> std::collections::BT
     signals
 }
 
-/// How much of one escalation body reaches the wake prompt.
-///
-/// Enough to tell a fresh-launch request from a spec ruling from a tool bug,
-/// short enough that five of them still fit on the single physical line a pane
-/// injection has to be.
-const ESCALATION_PROMPT_BODY_CHARS: usize = 220;
-
-/// Cap on escalations quoted in one prompt. Beyond this the PM should read
-/// `issue.monitor.status` rather than a wall of text.
-const ESCALATION_PROMPT_MAX_ROWS: usize = 5;
-
-/// Keep unknown subjects visible; retire only proven terminal or replaced sessions.
-fn current_open_escalations(
-    project_root: &Path,
-) -> Vec<gwt_core::board_escalation::BoardEscalation> {
-    let Ok(store) = gwt_core::coordination::load_escalation_store(project_root) else {
-        return Vec::new();
-    };
-    store
-        .open_escalations()
-        .into_iter()
-        .filter(|escalation| {
-            let Some(session_id) = escalation.origin_session_id.as_deref() else {
-                return true;
-            };
-            let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
-            let Ok(session) = gwt_agent::Session::load(&path) else {
-                return true;
-            };
-            if session.id != session_id {
-                return true;
-            }
-            if matches!(
-                session.status,
-                gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
-            ) {
-                return false;
-            }
-            let Some(owner) = session.linked_issue_number else {
-                return true;
-            };
-            if !escalation.owner_issue_numbers().contains(&owner) {
-                return true;
-            }
-            !gwt::cli::execution_state::load(&session.worktree_path)
-                .ok()
-                .flatten()
-                .is_some_and(|record| {
-                    gwt::cli::execution_state::integrity_ok(&record)
-                        && record.owner_number == owner
-                        && record.primary_session_id != session_id
-                })
-        })
-        .collect()
-}
-
-/// Issue #3655 AC-5 / AC-9: every open unblock request, with its body, as a
-/// suffix for a PM wake prompt.
-///
-/// The failure this closes: the Board's own timeline said nothing but
-/// "ready for the next instruction", so a PM reading Board history could not
-/// tell a finished agent from a stuck one, and had to read panes one by one to
-/// find out. The blocker text now travels with the wake itself. It is read
-/// from the escalation index — a file — so it still arrives when `pane.read`
-/// is failing (#3629).
-///
-/// Rendered on one physical line: the prompt is typed into a pane, and an
-/// embedded newline would submit it half-written.
-pub(crate) fn open_escalation_prompt_section(project_root: &Path) -> String {
-    let open = current_open_escalations(project_root);
-    if open.is_empty() {
-        return String::new();
-    }
-    let shown = open.len().min(ESCALATION_PROMPT_MAX_ROWS);
-    let lines = gwt_core::board_escalation::render_open_escalation_lines(
-        &open[..shown],
-        ESCALATION_PROMPT_BODY_CHARS,
-    );
-    let overflow = if open.len() > shown {
-        format!(" (+{} more in issue.monitor.status)", open.len() - shown)
-    } else {
-        String::new()
-    };
-    format!(
-        " UNRESOLVED BLOCKED ESCALATIONS ({count}){overflow} — decide fresh launch / spec ruling / \
-         tool fix for each, then post the resolution with params.resolves: {lines}",
-        count = open.len(),
-        lines = lines.join(" || "),
-    )
-}
-
-/// Whether any agent currently has a standing unblock request.
-pub(crate) fn has_open_board_escalations(project_root: &Path) -> bool {
-    !current_open_escalations(project_root).is_empty()
-}
+pub(crate) use gwt::project_runtime::pm_delivery::{open_escalation_prompt_section, has_open_board_escalations};
 
 /// An actively-looping PM picks new events up in its own next cycle, and a PM
 /// a human just prompted is busy with that conversation — the wake is only
@@ -618,15 +517,7 @@ impl AppRuntime {
     /// picker can still show (and keep) the project's current choice instead of
     /// silently presenting a different agent as the configured one.
     fn pm_agent_options(configured: &str) -> Vec<PmAgentOption> {
-        pm_registry::PM_SUPPORTED_AGENTS
-            .iter()
-            .filter(|id| **id == configured || which::which(id).is_ok())
-            .map(|id| PmAgentOption {
-                id: (*id).to_string(),
-                name: gwt_agent::builtin_agent_descriptor_for_command(id)
-                    .map_or_else(|| (*id).to_string(), |d| d.id.display_name().to_string()),
-            })
-            .collect()
+        gwt::project_runtime::runtime_events::pm_agent_options(configured)
     }
 
     fn pm_project_root(&self, context: &super::ProjectContext) -> Option<PathBuf> {
@@ -986,16 +877,10 @@ impl AppRuntime {
             return Vec::new();
         };
         match self.write_pm_wake_prompt(&decision) {
-            Ok(PmWakeWrite::Injected) => {
+            Ok(()) => {
                 tracing::info!(
                     window_id = %decision.window_id,
-                    "periodic wake re-armed the resident PM from the scheduled snapshot"
-                );
-            }
-            Ok(PmWakeWrite::Deferred) => {
-                tracing::info!(
-                    window_id = %decision.window_id,
-                    "periodic wake deferred until the PM composer is empty"
+                    "queued periodic PM wake for the project owner"
                 );
             }
             Err(error) => {
@@ -1036,16 +921,10 @@ impl AppRuntime {
             return Vec::new();
         };
         match self.write_pm_wake_prompt(&decision) {
-            Ok(PmWakeWrite::Injected) => {
+            Ok(()) => {
                 tracing::info!(
                     window_id = %decision.window_id,
-                    "woke the resident PM for new Issue Monitor activity"
-                );
-            }
-            Ok(PmWakeWrite::Deferred) => {
-                tracing::info!(
-                    window_id = %decision.window_id,
-                    "Issue Monitor wake deferred until the PM composer is empty"
+                    "queued PM wake for new Issue Monitor activity"
                 );
             }
             Err(error) => {
@@ -1719,75 +1598,19 @@ impl AppRuntime {
         Vec::new()
     }
 
-    /// The one PTY write the wake path performs, against the window id the
-    /// decision resolved from the PM registration — mirrors
-    /// `pane_send_input_to_window_events` without a client reply.
-    ///
-    /// Issue #3702: if the PM TUI composer already has unsent keystrokes,
-    /// hold one coalesced prompt instead of splicing `[gwt]` into the line.
-    fn write_pm_wake_prompt(&mut self, decision: &PmWakeDecision) -> Result<PmWakeWrite, String> {
-        let pane = match self.runtimes.get(&decision.window_id) {
-            None => return Err(format!("no live runtime for pane {}", decision.window_id)),
-            Some(runtime) => Arc::clone(&runtime.pane),
+    /// Submit an exact owner receipt; the daemon owns composer deferral and input.
+    fn write_pm_wake_prompt(&mut self, decision: &PmWakeDecision) -> Result<(), String> {
+        let target = self.remote_panes.get(&decision.window_id).cloned().ok_or("PM pane has no owner receipt")?;
+        let context = self.project_context_for_root(&decision.project_root).ok_or("PM project is closed")?;
+        let gwt::project_runtime::client::ProjectConnectionState::Ready(client) = self.project_clients.state(&context.project_key) else {
+            return Err("PM project daemon is not ready".into());
         };
-        let unsent = pane
-            .lock()
-            .map(|pane| pane.has_unsent_user_input())
-            .unwrap_or(false);
-        if unsent {
-            let state = self
-                .project_state_for_root_mut(&decision.project_root)
-                .ok_or_else(|| "PM wake project is closed".to_string())?;
-            state
-                .pending_pm_wakes
-                .insert(decision.window_id.clone(), decision.clone());
-            return Ok(PmWakeWrite::Deferred);
-        }
-        if let Some(state) = self.project_state_for_root_mut(&decision.project_root) {
-            state.pending_pm_wakes.remove(&decision.window_id);
-        }
-        super::pty_io::write_pane_input_then_submit(&pane, &decision.delivery_prompt())?;
-        Ok(PmWakeWrite::Injected)
-    }
-
-    /// Issue #3702 AC-2: deliver a held wake once the composer is submitted
-    /// or cleared. Missing pending entries are a no-op so every pane submit
-    /// can call this cheaply.
-    pub(crate) fn flush_pending_pm_wake(&mut self, window_id: &str) {
-        let Some(decision) = self
-            .project_states
-            .values()
-            .find_map(|state| state.pending_pm_wakes.get(window_id))
-            .cloned()
-        else {
-            return;
-        };
-        if self.pane_has_unsent_user_input(window_id) {
-            return;
-        }
-        match self.write_pm_wake_prompt(&decision) {
-            Ok(PmWakeWrite::Injected) => {
-                tracing::info!(
-                    window_id,
-                    "delivered a PM wake held while the composer was busy"
-                );
-            }
-            Ok(PmWakeWrite::Deferred) => {}
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    window_id,
-                    "held PM wake prompt injection failed"
-                );
-            }
-        }
-    }
-
-    pub(crate) fn pane_has_unsent_user_input(&self, window_id: &str) -> bool {
-        self.runtimes
-            .get(window_id)
-            .and_then(|runtime| runtime.pane.lock().ok())
-            .is_some_and(|pane| pane.has_unsent_user_input())
+        let request = gwt::project_runtime::pm_delivery::PmWakeRequest { target, prompt: decision.prompt.clone() };
+        self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error|error.to_string())
+                .and_then(|runtime|runtime.block_on(client.pm_wake(&request)));
+            if let Err(error) = result { tracing::warn!(%error, "project PM wake delivery failed"); }
+        }).map_err(|error|error.to_string())
     }
 
     /// Authoritative liveness for a stored PM registration (FR-001): the
@@ -1971,35 +1794,7 @@ impl AppRuntime {
         project_root: &Path,
         session_id: &str,
     ) -> (bool, Option<BackendEvent>) {
-        let prefs_path = pm_registry::pm_prefs_path_for_repo_path(project_root);
-        match pm_registry::deregister_pm(&prefs_path, session_id) {
-            Ok((prefs, true)) => {
-                tracing::info!(%session_id, "PM pane closed; registration cleared");
-                Self::cleanup_pm_worktree(project_root);
-                let configured = prefs.settings.launch_profile_or_default();
-                let loop_interval_secs = prefs.settings.loop_interval_secs_clamped();
-                let status = BackendEvent::PmStatus {
-                    available: true,
-                    auto_start: prefs.settings.auto_start,
-                    loop_interval_secs,
-                    loop_interval_secs_decimal: loop_interval_secs.to_string(),
-                    agent_options: Self::pm_agent_options(&configured.agent_id),
-                    configured_agent_id: configured.agent_id,
-                    configured_model: configured.model,
-                    configured_reasoning: configured.reasoning,
-                    running_agent_id: None,
-                    running_model: None,
-                    running_reasoning: None,
-                    is_running: false,
-                };
-                (true, Some(status))
-            }
-            Ok((_, false)) => (false, None),
-            Err(error) => {
-                tracing::warn!(%error, "failed to deregister PM on window close");
-                (false, None)
-            }
-        }
+        gwt::project_runtime::runtime_events::deregister_pm_for_closed_window_in_background(project_root, session_id)
     }
 
     /// T-016: remove the canonical PM worktree when it holds no local work.
@@ -2007,61 +1802,29 @@ impl AppRuntime {
     /// touched — a corrupted registration cannot direct the reaper at an
     /// arbitrary path. Fail-closed: any uncertainty keeps the worktree.
     fn cleanup_pm_worktree(project_root: &Path) {
-        let worktree = pm_registry::pm_worktree_path_for_repo_path(project_root);
-        match pm_registry::cleanup_pm_worktree_for_repo_path(project_root, |worktree, entry| {
-            crate::runtime_support::intake_hook_config_is_disposable(worktree, entry)
-        }) {
-            Ok(pm_registry::PmWorktreeCleanupOutcome::Absent) => {}
-            Ok(pm_registry::PmWorktreeCleanupOutcome::Removed) => {
-                tracing::info!(
-                    worktree = %worktree.display(),
-                    "clean PM worktree removed"
-                );
-            }
-            Ok(pm_registry::PmWorktreeCleanupOutcome::RetainedLocalWork) => {
-                tracing::info!(
-                    worktree = %worktree.display(),
-                    "PM worktree has local work; keeping it for reuse"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    worktree = %worktree.display(),
-                    "PM worktree cleanup failed closed; keeping it"
-                );
-            }
-        }
+        gwt::project_runtime::runtime_events::cleanup_pm_worktree(project_root)
     }
 
     /// FR-003: an unexpected exit of the registered PM records one crash on
     /// the backoff ladder and, when the ladder allows, respawns immediately
     /// by re-running the ensure gate (which resumes the same conversation).
+    pub(crate) fn handle_owner_pm_ensure_requested(&mut self, context:super::ProjectContext, target:gwt::project_runtime::owner::CloseExactRequest) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(&context) || self.remote_panes.get(&target.pane_id) != Some(&target) { return Vec::new(); }
+        let Some(session_id) = target.session_id.as_deref() else { return Vec::new(); };
+        if !self.window_lookup.get(&target.pane_id).is_some_and(|address|address.tab_id == context.tab_id) { return Vec::new(); }
+        let registration = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&context.project_root)).ok().and_then(|prefs|prefs.registration);
+        if registration.as_ref().is_none_or(|registered|registered.session_id != session_id) { return Vec::new(); }
+        self.window_pty_statuses.insert(target.pane_id,WindowProcessStatus::Error);
+        self.ensure_pm_agent_for_tab(&context.tab_id,PmEnsureTrigger::Explicit)
+    }
+
     pub(super) fn handle_pm_crash(
         &mut self,
         tab_id: &str,
         project_root: &Path,
         session_id: &str,
     ) -> Vec<OutboundEvent> {
-        let prefs_path = pm_registry::pm_prefs_path_for_repo_path(project_root);
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let respawn_now = match pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
-            let registration = prefs.registration.as_mut()?;
-            if registration.session_id != session_id {
-                return None;
-            }
-            Some(pm_registry::apply_pm_crash_backoff(registration, &now))
-        }) {
-            Ok((_, Some(respawn_now))) => respawn_now,
-            Ok((_, None)) => return Vec::new(),
-            Err(error) => {
-                tracing::warn!(%error, "failed to record PM crash backoff");
-                return Vec::new();
-            }
-        };
-        if !respawn_now {
-            return Vec::new();
-        }
+        if !gwt::project_runtime::pm_delivery::record_pm_crash(project_root,session_id) { return Vec::new(); }
         self.ensure_pm_agent_for_tab(tab_id, PmEnsureTrigger::Explicit)
     }
 
@@ -2262,7 +2025,7 @@ impl AppRuntime {
         // refresh prunes unbundled `gwt-*` skills right after.
         let config = Self::pm_launch_config(worktree, &profile);
         let before = self.pm_window_ids(tab_id);
-        match self.spawn_agent_window_at_geometry(tab_id, config, PM_WINDOW_GEOMETRY, None) {
+        match self.spawn_pm_agent_window_at_geometry(tab_id, config, PM_WINDOW_GEOMETRY) {
             Ok(events) => {
                 self.mark_new_pm_windows(tab_id, &before, project_root);
                 events

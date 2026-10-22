@@ -1,4 +1,17 @@
-use super::*;
+use std::{collections::HashMap, path::{Path, PathBuf}};
+use crate::project_runtime::paths::same_worktree_path;
+use crate::DockerWizardContext;
+use crate::launch_runtime::{ensure_docker_launch_runtime_ready_for_runtime, install_launch_gwt_bin_env};
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerBundleMounts {
+    pub host_gwt: PathBuf,
+    pub host_gwtd: PathBuf,
+}
+
+pub const DOCKER_GWTD_BIN_PATH: &str = "/usr/local/bin/gwtd";
+const DOCKER_HOST_GWT_BIN_NAME: &str = "gwt-linux";
+const DOCKER_HOST_GWTD_BIN_NAME: &str = "gwtd-linux";
+
 
 const DOCKER_GWT_OVERRIDE_HEADER: &str =
     "# Auto-generated docker-compose override for gwt bundle mounting";
@@ -39,12 +52,12 @@ pub fn detect_wizard_docker_context_and_status(
 
 #[derive(Debug, Clone)]
 pub struct DockerLaunchPlan {
-    pub(crate) compose_files: Vec<PathBuf>,
-    pub(crate) compose_file: PathBuf,
-    pub(crate) user_override_file: PathBuf,
-    pub(crate) managed_override_file: PathBuf,
-    pub(crate) service: String,
-    pub(crate) container_cwd: String,
+    pub compose_files: Vec<PathBuf>,
+    pub compose_file: PathBuf,
+    pub user_override_file: PathBuf,
+    pub managed_override_file: PathBuf,
+    pub service: String,
+    pub container_cwd: String,
 }
 
 /// Immutable Docker identity resolved for one launch. Every operation that
@@ -72,27 +85,27 @@ impl DockerLaunchBinding {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn capture_for_test(
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    pub fn capture_for_test(
         runtime: gwt_docker::detect::ResolvedContainerRuntime,
         launch: DockerLaunchPlan,
     ) -> Self {
         Self::capture(runtime, launch)
     }
 
-    pub(crate) fn runtime(&self) -> &gwt_docker::detect::ResolvedContainerRuntime {
+    pub fn runtime(&self) -> &gwt_docker::detect::ResolvedContainerRuntime {
         &self.runtime
     }
 
-    pub(crate) fn compose_files(&self) -> &[PathBuf] {
+    pub fn compose_files(&self) -> &[PathBuf] {
         &self.compose_files
     }
 
-    pub(crate) fn service(&self) -> &str {
+    pub fn service(&self) -> &str {
         &self.service
     }
 
-    pub(crate) fn container_cwd(&self) -> &str {
+    pub fn container_cwd(&self) -> &str {
         &self.container_cwd
     }
 }
@@ -111,15 +124,15 @@ struct DockerPackageRunnerCandidate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageRunnerProgram {
-    pub(crate) executable: String,
-    pub(crate) args: Vec<String>,
+    pub executable: String,
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DevContainerLaunchDefaults {
-    pub(crate) service: Option<String>,
-    pub(crate) workspace_folder: Option<String>,
-    pub(crate) compose_files: Vec<PathBuf>,
+    pub service: Option<String>,
+    pub workspace_folder: Option<String>,
+    pub compose_files: Vec<PathBuf>,
 }
 
 impl DockerLaunchPlan {
@@ -184,7 +197,7 @@ pub fn resolve_docker_agent_program_with_binding(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-gh-guard"))]
 pub fn resolved_test_docker_runtime(
     directory: &Path,
 ) -> gwt_docker::detect::ResolvedContainerRuntime {
@@ -412,7 +425,7 @@ fn docker_compose_mount_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-gh-guard"))]
 pub fn docker_bundle_override_content(
     service: &str,
     bundle: &DockerBundleMounts,

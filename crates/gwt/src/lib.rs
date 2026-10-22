@@ -1,3 +1,5 @@
+pub mod docker_launch;
+pub mod launch_runtime;
 pub mod agent_backend_dispatch;
 pub mod agent_capability;
 pub(crate) mod agent_project_state;
