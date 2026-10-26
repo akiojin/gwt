@@ -4427,6 +4427,7 @@ mod tests {
         state.pty_writers.write().unwrap().insert(
             "pane-a".into(),
             Arc::new(crate::PtyWriterEntry {
+                current: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 project_key: project_a(),
                 handle: handle.clone(),
                 monitor_runtime: None,
@@ -4542,6 +4543,7 @@ mod tests {
         state.pty_writers.write().expect("writer registry").insert(
             "tab-1::agent-1".to_string(),
             Arc::new(crate::PtyWriterEntry {
+                current: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 project_key: project_a(),
                 handle: stale_generation,
                 monitor_runtime: None,
@@ -4601,6 +4603,7 @@ mod tests {
         state.pty_writers.write().expect("writer registry").insert(
             "tab-1::agent-1".to_string(),
             Arc::new(crate::PtyWriterEntry {
+                current: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 project_key: project_a(),
                 handle: pane.shared_pty(),
                 monitor_runtime: None,
@@ -4671,6 +4674,7 @@ mod tests {
         state.pty_writers.write().expect("writer registry").insert(
             "tab-1::pm-window".to_string(),
             Arc::new(crate::PtyWriterEntry {
+                current: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 project_key: project_a(),
                 handle: pane.shared_pty(),
                 monitor_runtime: None,

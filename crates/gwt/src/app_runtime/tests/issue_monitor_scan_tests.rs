@@ -8,7 +8,7 @@ use super::*;
 /// the wiring — every supervision tick that finds an enabled project must ask
 /// the supervisor to keep a daemon alive — rather than a spawn detail.
 #[test]
-fn the_daemon_supervision_tick_keeps_a_runtime_daemon_alive_for_enabled_projects() {
+fn the_daemon_supervision_tick_keeps_a_runtime_daemon_alive_for_all_open_projects() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -34,11 +34,17 @@ fn the_daemon_supervision_tick_keeps_a_runtime_daemon_alive_for_enabled_projects
         },
     )
     .expect("seed disabled prefs");
-    runtime.ensure_runtime_daemons_for_enabled_projects();
+    runtime.ensure_runtime_daemons_for_open_projects();
     assert_eq!(
         runtime.daemon_supervisor.ensure_attempts(),
         0,
         "a disabled monitor needs no daemon"
+    );
+
+    assert_eq!(
+        tasks.lock().unwrap().len(),
+        1,
+        "disabled Monitor projects still need an owner"
     );
 
     gwt::save_issue_monitor_prefs(
@@ -49,13 +55,13 @@ fn the_daemon_supervision_tick_keeps_a_runtime_daemon_alive_for_enabled_projects
         },
     )
     .expect("seed enabled prefs");
-    runtime.ensure_runtime_daemons_for_enabled_projects();
+    runtime.ensure_runtime_daemons_for_open_projects();
     assert_eq!(
         runtime.daemon_supervisor.ensure_attempts(),
         0,
         "GUI only enqueues ensure"
     );
-    runtime.ensure_runtime_daemons_for_enabled_projects();
+    runtime.ensure_runtime_daemons_for_open_projects();
     assert_eq!(
         tasks.lock().unwrap().len(),
         1,
@@ -71,7 +77,7 @@ fn the_daemon_supervision_tick_keeps_a_runtime_daemon_alive_for_enabled_projects
 
     // AC-2 in the topology: supervision is "the tick keeps asking", so a
     // second tick has to ask again rather than trust the first answer.
-    runtime.ensure_runtime_daemons_for_enabled_projects();
+    runtime.ensure_runtime_daemons_for_open_projects();
     let task = tasks.lock().unwrap().pop().unwrap();
     task();
     assert_eq!(runtime.daemon_supervisor.ensure_attempts(), 2);

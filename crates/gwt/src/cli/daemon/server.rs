@@ -176,6 +176,7 @@ impl DaemonShutdown {
 pub(super) fn serve_blocking<W: std::io::Write + ?Sized>(
     scope: RuntimeScope,
     endpoint_path: PathBuf,
+    startup_intent: gwt_core::daemon::DaemonStartIntent,
     writer: &mut W,
 ) -> Result<i32, SpecOpsError> {
     // The daemon is a separate process from the GUI, so it needs its own
@@ -215,13 +216,14 @@ pub(super) fn serve_blocking<W: std::io::Write + ?Sized>(
     ensure_socket_not_served(&socket_path)?;
 
     let auth_token = uuid::Uuid::new_v4().to_string();
-    let endpoint = DaemonEndpoint::new(
+    let mut endpoint = DaemonEndpoint::new(
         scope,
         std::process::id(),
         socket_path.to_string_lossy().to_string(),
         auth_token,
         env!("CARGO_PKG_VERSION").to_string(),
     );
+    endpoint.startup_intent = startup_intent;
 
     let runtime = Builder::new_multi_thread()
         .enable_all()
@@ -367,6 +369,8 @@ async fn run_server_with_shutdown_and_worker_config(
 }
 
 struct BoundDaemon {
+    endpoint: DaemonEndpoint,
+    project_transport: crate::project_runtime::transport::BoundProjectTransport,
     listener: IpcListener,
     authority_lease: crate::IssueMonitorAuthorityLease,
 }
@@ -399,7 +403,13 @@ fn bind_daemon(
             socket_path.display()
         ))
     })?;
-    if let Err(err) = persist_endpoint(endpoint_path, endpoint) {
+    let project_transport =
+        crate::project_runtime::transport::BoundProjectTransport::bind(endpoint)
+            .map_err(|error| config_error(format!("failed to bind project transport: {error}")))?;
+    let mut endpoint = endpoint.clone();
+    endpoint.project_transport_url = Some(project_transport.private_url.clone());
+    if let Err(err) = persist_endpoint(endpoint_path, &endpoint) {
+        project_transport.owner.stop();
         // This unpublished bind belongs to us and the startup lease is still
         // held. Unlink before dropping it: a concurrent fork can briefly inherit
         // the descriptor and make a liveness probe succeed after our drop.
@@ -410,13 +420,15 @@ fn bind_daemon(
         )));
     }
     Ok(BoundDaemon {
+        endpoint,
+        project_transport,
         listener,
         authority_lease,
     })
 }
 
 async fn run_bound_server(
-    endpoint: DaemonEndpoint,
+    _endpoint: DaemonEndpoint,
     endpoint_path: PathBuf,
     hub: BroadcastHub,
     shutdown: Arc<DaemonShutdown>,
@@ -425,9 +437,15 @@ async fn run_bound_server(
     bound: BoundDaemon,
 ) -> Result<i32, SpecOpsError> {
     let BoundDaemon {
+        endpoint,
+        project_transport,
         mut listener,
         authority_lease,
     } = bound;
+    let project_transport = project_transport
+        .serve()
+        .map_err(|error| config_error(format!("project transport startup failed: {error}")))?;
+    let mut residency = project_transport.residency();
     let _runtime_namespace_gc =
         crate::runtime_gc::RuntimeNamespaceGcTask::start(gwt_core::paths::gwt_sessions_dir())
             .map_err(|error| tracing::warn!(%error, "runtime namespace GC worker could not start"))
@@ -458,10 +476,18 @@ async fn run_bound_server(
         endpoint_path,
         ENDPOINT_DESCRIPTOR_HEAL_INTERVAL,
         Arc::clone(&shutdown),
+        residency.clone(),
     ));
     loop {
+        if residency.borrow().exit_started {
+            shutdown.request();
+            break;
+        }
         tokio::select! {
             biased;
+            changed = residency.changed() => {
+                if changed.is_err() || residency.borrow().exit_started { shutdown.request(); break; }
+            }
             _ = shutdown.notified() => {
                 tracing::info!("gwtd daemon: shutdown signal received");
                 break;
@@ -495,6 +521,7 @@ async fn run_bound_server(
     // registered its waiter.
     shutdown.request();
     heal_task.abort();
+    project_transport.shutdown().await;
 
     // The worker owns authority revocation, durable compensations, and child
     // reaping. Do not let the server return (and drop the Tokio runtime) before
@@ -1087,11 +1114,11 @@ fn spawn_issue_monitor_worker_with_lease(
                                 continue;
                             };
                             if let Some(control) = decode_issue_monitor_control_in_repo(payload, Some(&scope.project_root)) {
-                                let immediate_admission = matches!(&control, IssueMonitorControl::ScanNow);
-                                let review_deferred = matches!(&control, IssueMonitorControl::ReviewDispatchDeferred(_));
-                                let launch_ack = matches!(&control, IssueMonitorControl::Launched { .. });
-                                let window_snapshot = matches!(&control, IssueMonitorControl::WindowSnapshot { .. });
-                                let observation_kind = control.observation_kind();
+                                let strict_scan = matches!(&control, IssueMonitorControl::ScanNowIfIdle);
+                                if strict_scan && (scan_requested || in_flight_scan.is_some()) {
+                                    completion.reject(IssueMonitorControlQueueError::ScanAlreadyInFlight);
+                                    continue;
+                                }
                                 let Some(next_revision) = revision.checked_add(1) else {
                                     tracing::error!("issue monitor revision exhausted; stopping worker");
                                     completion.reject(IssueMonitorControlQueueError::Closed);
@@ -1103,104 +1130,119 @@ fn spawn_issue_monitor_worker_with_lease(
                                     );
                                     break;
                                 };
-                                let previous_policy = monitor.max_active_agents_policy();
-                                monitor.refresh_agent_capacity(&scope.project_root);
-                                #[cfg(test)]
-                                if let Some(refresh) = &test_hooks.capacity_override {
-                                    refresh(&mut monitor);
-                                }
-                                let capacity_policy_changed = previous_policy != monitor.max_active_agents_policy();
-                                let observation_baseline = observation_kind.map(|_| monitor.clone());
-                                let completed_delivery_stage = match &control {
-                                    IssueMonitorControl::LaunchDeliveryMaterialized {
-                                        issue_number, delivery_id, materializer_id, materializer_window_id,
-                                    }
-                                    | IssueMonitorControl::LaunchDeliveryWorkspaceDurable {
-                                        issue_number, delivery_id, materializer_id, materializer_window_id,
-                                    } => monitor.prefs().pending_launch_deliveries.into_iter().find(|delivery| {
-                                        delivery.issue_number == *issue_number
-                                            && delivery.delivery_id == *delivery_id
-                                            && delivery.materializer_id.as_ref() == Some(materializer_id)
-                                            && delivery.materializer_window_id.as_ref() == Some(materializer_window_id)
-                                            && delivery.materialized_window_id.as_ref() == Some(materializer_window_id)
-                                            && (!matches!(&control, IssueMonitorControl::LaunchDeliveryWorkspaceDurable { .. })
-                                                || delivery.workspace_durable_window_id.as_ref() == Some(materializer_window_id))
-                                    }),
-                                    _ => None,
-                                };
-                                let outcome = apply_or_queue_issue_monitor_control(
-                                    &hub,
-                                    &prefs_path,
-                                    &mut monitor,
-                                    control,
-                                    &mut effect_permit,
-                                    &mut pending_authority_controls,
-                                    Some(completion),
-                                );
-                                if window_snapshot {
-                                    if let Some(snapshot) = monitor.fresh_window_snapshot(&chrono::Utc::now().to_rfc3339()) {
-                                        let observed_at = snapshot.observed_at.clone();
-                                        let owners = crate::issue_monitor_worker::verified_live_launch_owners(
-                                            &scope.project_root, snapshot, &chrono::Utc::now().to_rfc3339(),
-                                        );
-                                        monitor.record_verified_live_launch_owners(&owners, &observed_at);
-                                    }
-                                }
-                                // Replayed delivery stages and refused launch ACKs
-                                // change no launch authority (Issue #5783).
-                                // Invalidating its captured scan would let one
-                                // retained delivery starve every other candidate.
-                                let refused_launch_ack = launch_ack && outcome == IssueMonitorControlCommit::Rejected;
-                                let unchanged_delivery_stage = matches!(outcome, IssueMonitorControlCommit::Committed { authority_changed: false, .. })
-                                    && completed_delivery_stage.as_ref().is_some_and(|before| {
-                                        monitor.prefs().pending_launch_deliveries.contains(before)
-                                    });
-                                let coalesced_observation = matches!(outcome, IssueMonitorControlCommit::Committed { authority_changed: false, .. })
-                                    && observation_baseline.as_ref().is_some_and(|before| {
-                                        monitor.scan_observations_compatible_with(before, &chrono::Utc::now().to_rfc3339())
-                                    });
-                                let launch_authority_unchanged = refused_launch_ack || unchanged_delivery_stage || coalesced_observation;
-                                tracing::info!(
-                                    target: "gwt.issue_monitor.scan",
-                                    project_root = %scope.project_root.display(),
-                                    control = observation_kind.unwrap_or("state-control"),
-                                    captured_revision = revision,
-                                    invalidates_scan = !launch_authority_unchanged || capacity_policy_changed,
-                                    capacity_policy_changed,
-                                    "Issue Monitor control scan fence"
-                                );
-                                if !launch_authority_unchanged || capacity_policy_changed {
+                                if strict_scan {
+                                    // The caller already holds the authenticated Session lease.
+                                    // Reserve the canonical scan slot without reacquiring prefs/ECR/Session locks.
+                                    scan_requested = true;
+                                    admission_requested = true;
                                     revision = next_revision;
-                                }
-                                if pending_authority_controls
-                                    .as_ref()
-                                    .is_some_and(PendingIssueMonitorAuthorityControls::is_terminal)
-                                {
-                                    close_issue_monitor_control_lane(
-                                        &hub,
-                                        &mut control_rx,
-                                        &mut pending_authority_controls,
-                                        IssueMonitorControlQueueError::RecoveryBlocked,
-                                    );
-                                    control_open = false;
-                                }
-                                if review_deferred || launch_authority_unchanged {
-                                    // Publish the row diagnostic without immediately
-                                    // redelivering an unchanged launch notification.
-                                    publish_issue_monitor_read_only_payloads(&hub, &monitor, &project_store);
+                                    completion.commit();
+                                    // Fall through to the ordinary scan start below in this same driver pass.
                                 } else {
-                                    publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+                                    let immediate_admission = matches!(&control, IssueMonitorControl::ScanNow);
+                                    let review_deferred = matches!(&control, IssueMonitorControl::ReviewDispatchDeferred(_));
+                                    let launch_ack = matches!(&control, IssueMonitorControl::Launched { .. });
+                                    let window_snapshot = matches!(&control, IssueMonitorControl::WindowSnapshot { .. });
+                                    let observation_kind = control.observation_kind();
+                                    let previous_policy = monitor.max_active_agents_policy();
+                                    monitor.refresh_agent_capacity(&scope.project_root);
+                                    #[cfg(test)]
+                                    if let Some(refresh) = &test_hooks.capacity_override {
+                                        refresh(&mut monitor);
+                                    }
+                                    let capacity_policy_changed = previous_policy != monitor.max_active_agents_policy();
+                                    let observation_baseline = observation_kind.map(|_| monitor.clone());
+                                    let completed_delivery_stage = match &control {
+                                        IssueMonitorControl::LaunchDeliveryMaterialized {
+                                            issue_number, delivery_id, materializer_id, materializer_window_id,
+                                        }
+                                        | IssueMonitorControl::LaunchDeliveryWorkspaceDurable {
+                                            issue_number, delivery_id, materializer_id, materializer_window_id,
+                                        } => monitor.prefs().pending_launch_deliveries.into_iter().find(|delivery| {
+                                            delivery.issue_number == *issue_number
+                                                && delivery.delivery_id == *delivery_id
+                                                && delivery.materializer_id.as_ref() == Some(materializer_id)
+                                                && delivery.materializer_window_id.as_ref() == Some(materializer_window_id)
+                                                && delivery.materialized_window_id.as_ref() == Some(materializer_window_id)
+                                                && (!matches!(&control, IssueMonitorControl::LaunchDeliveryWorkspaceDurable { .. })
+                                                    || delivery.workspace_durable_window_id.as_ref() == Some(materializer_window_id))
+                                        }),
+                                        _ => None,
+                                    };
+                                    let outcome = apply_or_queue_issue_monitor_control(
+                                        &hub,
+                                        &prefs_path,
+                                        &mut monitor,
+                                        control,
+                                        &mut effect_permit,
+                                        &mut pending_authority_controls,
+                                        Some(completion),
+                                    );
+                                    if window_snapshot {
+                                        if let Some(snapshot) = monitor.fresh_window_snapshot(&chrono::Utc::now().to_rfc3339()) {
+                                            let observed_at = snapshot.observed_at.clone();
+                                            let owners = crate::issue_monitor_worker::verified_live_launch_owners(
+                                                &scope.project_root, snapshot, &chrono::Utc::now().to_rfc3339(),
+                                            );
+                                            monitor.record_verified_live_launch_owners(&owners, &observed_at);
+                                        }
+                                    }
+                                    // Replayed delivery stages and refused launch ACKs
+                                    // change no launch authority (Issue #5783).
+                                    // Invalidating its captured scan would let one
+                                    // retained delivery starve every other candidate.
+                                    let refused_launch_ack = launch_ack && outcome == IssueMonitorControlCommit::Rejected;
+                                    let unchanged_delivery_stage = matches!(outcome, IssueMonitorControlCommit::Committed { authority_changed: false, .. })
+                                        && completed_delivery_stage.as_ref().is_some_and(|before| {
+                                            monitor.prefs().pending_launch_deliveries.contains(before)
+                                        });
+                                    let coalesced_observation = matches!(outcome, IssueMonitorControlCommit::Committed { authority_changed: false, .. })
+                                        && observation_baseline.as_ref().is_some_and(|before| {
+                                            monitor.scan_observations_compatible_with(before, &chrono::Utc::now().to_rfc3339())
+                                        });
+                                    let launch_authority_unchanged = refused_launch_ack || unchanged_delivery_stage || coalesced_observation;
+                                    tracing::info!(
+                                        target: "gwt.issue_monitor.scan",
+                                        project_root = %scope.project_root.display(),
+                                        control = observation_kind.unwrap_or("state-control"),
+                                        captured_revision = revision,
+                                        invalidates_scan = !launch_authority_unchanged || capacity_policy_changed,
+                                        capacity_policy_changed,
+                                        "Issue Monitor control scan fence"
+                                    );
+                                    if !launch_authority_unchanged || capacity_policy_changed {
+                                        revision = next_revision;
+                                    }
+                                    if pending_authority_controls
+                                        .as_ref()
+                                        .is_some_and(PendingIssueMonitorAuthorityControls::is_terminal)
+                                    {
+                                        close_issue_monitor_control_lane(
+                                            &hub,
+                                            &mut control_rx,
+                                            &mut pending_authority_controls,
+                                            IssueMonitorControlQueueError::RecoveryBlocked,
+                                        );
+                                        control_open = false;
+                                    }
+                                    if review_deferred || launch_authority_unchanged {
+                                        // Publish the row diagnostic without immediately
+                                        // redelivering an unchanged launch notification.
+                                        publish_issue_monitor_read_only_payloads(&hub, &monitor, &project_store);
+                                    } else {
+                                        publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+                                    }
+                                    effect_execution_requested =
+                                        !monitor.pending_effects().is_empty();
+                                    // Preserve committed scan intent while the
+                                    // authority barrier is active. The launch gate
+                                    // below suppresses only the start, not the
+                                    // request itself, so it runs after the barrier
+                                    // drains.
+                                    let should_scan = outcome.should_scan();
+                                    scan_requested |= should_scan;
+                                    admission_requested |= should_scan && immediate_admission;
                                 }
-                                effect_execution_requested =
-                                    !monitor.pending_effects().is_empty();
-                                // Preserve committed scan intent while the
-                                // authority barrier is active. The launch gate
-                                // below suppresses only the start, not the
-                                // request itself, so it runs after the barrier
-                                // drains.
-                                let should_scan = outcome.should_scan();
-                                scan_requested |= should_scan;
-                                admission_requested |= should_scan && immediate_admission;
                             } else {
                                 completion.reject(IssueMonitorControlQueueError::Rejected);
                             }
@@ -2326,6 +2368,8 @@ enum IssueMonitorControl {
     /// order takes effect now instead of at the next interval tick. The
     /// launch itself still goes through the ordinary claim/slot path.
     ScanNow,
+    /// Internal receipt for a registered PM: only the sole driver can admit it.
+    ScanNowIfIdle,
     /// Issue #3961 AC-4: release one provider's quota hold on the operator's
     /// authority. Applied to the authoritative in-memory state under the
     /// prefs lock, so the daemon's own rebase cannot restore the hold the way
@@ -2449,7 +2493,7 @@ impl IssueMonitorControl {
             Self::WindowSnapshot { .. } => Some("window-snapshot"),
             Self::Heartbeat { .. } => Some("heartbeat"),
             Self::ChildProgress { .. } => Some("child-progress"),
-            Self::ScanNow => Some("scan-request"),
+            Self::ScanNow | Self::ScanNowIfIdle => Some("scan-request"),
             _ => None,
         }
     }
@@ -3086,7 +3130,7 @@ fn apply_routine_issue_monitor_control(
         | IssueMonitorControl::TierSet { .. }
         | IssueMonitorControl::WaitDeclared { .. } => false,
         // SPEC-3431 FR-006: scan-only; mutating nothing is the contract.
-        IssueMonitorControl::ScanNow => true,
+        IssueMonitorControl::ScanNow | IssueMonitorControl::ScanNowIfIdle => true,
         IssueMonitorControl::IssueState {
             issue_number,
             state,
@@ -4482,7 +4526,7 @@ fn decode_issue_monitor_control_in_repo(
         .and_then(serde_json::Value::as_u64)
         .and_then(|pid| u32::try_from(pid).ok());
     match crate::runtime_daemon_events::decode_runtime_daemon_event(
-        crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+        crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_CHANNEL,
         payload,
         std::process::id(),
     )? {
@@ -4491,6 +4535,10 @@ fn decode_issue_monitor_control_in_repo(
                 return None;
             }
             let payload = event.get("payload")?;
+            if let Some(strict) = payload.get("scan_now_if_idle") {
+                return (payload.as_object()?.len() == 1 && strict.as_object()?.is_empty())
+                    .then_some(IssueMonitorControl::ScanNowIfIdle);
+            }
             if let Some(state) = payload.get("issue_state") {
                 let issue_number = state.get("number")?.as_u64()?;
                 if issue_number == 0 {
@@ -7702,7 +7750,9 @@ fn heal_endpoint_descriptor(
             Ok(existing)
                 if existing.pid == endpoint.pid
                     && existing.auth_token == endpoint.auth_token
-                    && existing.bind == endpoint.bind =>
+                    && existing.bind == endpoint.bind
+                    && existing.project_transport_url == endpoint.project_transport_url
+                    && existing.startup_intent == endpoint.startup_intent =>
             {
                 return EndpointDescriptorHeal::Intact;
             }
@@ -7729,13 +7779,15 @@ fn heal_endpoint_descriptor(
             );
         }
     }
-    let refreshed = DaemonEndpoint::new(
+    let mut refreshed = DaemonEndpoint::new(
         endpoint.scope.clone(),
         endpoint.pid,
         endpoint.bind.clone(),
         endpoint.auth_token.clone(),
         endpoint.daemon_version.clone(),
     );
+    refreshed.project_transport_url = endpoint.project_transport_url.clone();
+    refreshed.startup_intent = endpoint.startup_intent;
     match persist_endpoint(endpoint_path, &refreshed) {
         Ok(()) => {
             tracing::warn!(
@@ -7761,30 +7813,26 @@ async fn heal_endpoint_descriptor_loop(
     endpoint_path: PathBuf,
     interval: Duration,
     shutdown: Arc<DaemonShutdown>,
+    mut residency: tokio::sync::watch::Receiver<
+        crate::project_runtime::presence::ResidencySnapshot,
+    >,
 ) {
     loop {
         tokio::select! {
             biased;
             _ = shutdown.notified() => return,
-            _ = tokio::time::sleep(interval) => {
-                // The heal check is synchronous file I/O; keep it off the
-                // 2-worker runtime's async threads.
-                let endpoint = Arc::clone(&endpoint);
-                let endpoint_path = endpoint_path.clone();
-                let heal = tokio::task::spawn_blocking(move || {
-                    heal_endpoint_descriptor(
-                        &endpoint,
-                        &endpoint_path,
-                        &crate::process::is_process_alive,
-                    );
-                })
-                .await;
-                if let Err(error) = heal {
-                    tracing::warn!(
-                        "gwtd daemon: endpoint descriptor heal task failed: {error}"
-                    );
-                }
-            }
+            changed = residency.changed() => if changed.is_err() { return; },
+            _ = tokio::time::sleep(interval) => {},
+        }
+        let mut expected = endpoint.as_ref().clone();
+        expected.startup_intent = residency.borrow().startup_intent;
+        let endpoint_path = endpoint_path.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            heal_endpoint_descriptor(&expected, &endpoint_path, &crate::process::is_process_alive);
+        })
+        .await
+        {
+            tracing::warn!("gwtd daemon: endpoint descriptor heal task failed: {error}");
         }
     }
 }
@@ -8753,7 +8801,15 @@ mod tests {
         let serve_endpoint_path = endpoint_path.clone();
         thread::spawn(move || {
             let mut sink = Vec::new();
-            let _ = tx.send(super::serve_blocking(scope, serve_endpoint_path, &mut sink).is_err());
+            let _ = tx.send(
+                super::serve_blocking(
+                    scope,
+                    serve_endpoint_path,
+                    gwt_core::daemon::DaemonStartIntent::Standalone,
+                    &mut sink,
+                )
+                .is_err(),
+            );
         });
 
         assert_eq!(
@@ -8792,11 +8848,15 @@ mod tests {
         gwt_core::daemon::persist_endpoint(&endpoint_path, &endpoint)
             .expect("persist initial descriptor");
         let shutdown = Arc::new(DaemonShutdown::new());
+        let (_residency, projection) = tokio::sync::watch::channel(
+            crate::project_runtime::presence::ResidencySnapshot::default(),
+        );
         let task = tokio::spawn(super::heal_endpoint_descriptor_loop(
             Arc::new(endpoint.clone()),
             endpoint_path.clone(),
             Duration::from_millis(20),
             Arc::clone(&shutdown),
+            projection,
         ));
 
         fs::remove_file(&endpoint_path).expect("simulate descriptor loss");
@@ -8838,7 +8898,10 @@ mod tests {
         )
         .expect("scope");
         let endpoint_path = temp.path().join("intact.json");
-        let endpoint = sample_endpoint(scope, &temp.path().join("intact.sock"), "intact-secret");
+        let mut endpoint =
+            sample_endpoint(scope, &temp.path().join("intact.sock"), "intact-secret");
+        endpoint.project_transport_url = Some("http://127.0.0.1:43210".into());
+        endpoint.startup_intent = gwt_core::daemon::DaemonStartIntent::GuiManaged;
         gwt_core::daemon::persist_endpoint(&endpoint_path, &endpoint).expect("persist descriptor");
         let payload_before = fs::read(&endpoint_path).expect("descriptor before");
 
@@ -8851,6 +8914,19 @@ mod tests {
             payload_before,
             "an intact descriptor must not be rewritten"
         );
+        let mut legacy = endpoint.clone();
+        legacy.project_transport_url = None;
+        legacy.startup_intent = gwt_core::daemon::DaemonStartIntent::Standalone;
+        gwt_core::daemon::persist_endpoint(&endpoint_path, &legacy)
+            .expect("simulate stale discovery capability");
+        assert_eq!(
+            super::heal_endpoint_descriptor(&endpoint, &endpoint_path, &|_| true),
+            super::EndpointDescriptorHeal::Rewritten
+        );
+        let healed: DaemonEndpoint =
+            serde_json::from_slice(&fs::read(&endpoint_path).unwrap()).unwrap();
+        assert_eq!(healed.project_transport_url, endpoint.project_transport_url);
+        assert_eq!(healed.startup_intent, endpoint.startup_intent);
     }
 
     #[test]
@@ -14208,6 +14284,128 @@ exit 0
             monitor.status_view_at("2026-08-04T00:00:00Z"),
             before,
             "scan_now must not mutate monitor state"
+        );
+    }
+
+    #[test]
+    fn strict_scan_receipt_rejects_the_canonical_in_flight_worker() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("fixture");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("isolated home");
+        let _home = ScopedGwtHome::set(&home);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo,
+            RuntimeTarget::Host,
+        )
+        .expect("scope");
+        crate::save_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(&scope.project_root),
+            &crate::IssueMonitorPrefs {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .expect("prefs");
+        let probe = Arc::new(IssueMonitorScanConcurrencyProbe::default());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let scan_probe = probe.clone();
+        let scan_entered = entered.clone();
+        let scan_release = release.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (started, active, receipt, joined) = runtime.block_on(async {
+            let hub = BroadcastHub::new();
+            let shutdown = Arc::new(DaemonShutdown::new());
+            let worker = super::spawn_issue_monitor_worker_with_config_timeout_and_hooks(
+                scope,
+                hub.clone(),
+                shutdown.clone(),
+                crate::IssueMonitorConfig {
+                    poll_interval_secs: 30,
+                    ..Default::default()
+                },
+                HANG_GUARD,
+                super::IssueMonitorWorkerTestHooks {
+                    scan_override: Some(Arc::new(move |monitor| {
+                        let _active = scan_probe.enter();
+                        scan_entered.notify_one();
+                        let (lock, released) = &*scan_release;
+                        let mut ready = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        while !*ready {
+                            ready = released
+                                .wait(ready)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                        Ok(monitor)
+                    })),
+                    admission_override: Some(Arc::new(Ok)),
+                    ..Default::default()
+                },
+            );
+            let started = tokio::time::timeout(HANG_GUARD, entered.notified())
+                .await
+                .is_ok();
+            let active = probe.active.load(std::sync::atomic::Ordering::Acquire);
+            let receipt = tokio::time::timeout(
+                HANG_GUARD,
+                hub.publish_issue_monitor_control(DaemonFrame::Event {
+                    channel: crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_CHANNEL.into(),
+                    payload: crate::runtime_daemon_events::issue_monitor_payload(
+                        "control",
+                        serde_json::json!({"scan_now_if_idle":{}}),
+                        std::process::id(),
+                    ),
+                }),
+            )
+            .await;
+            // Release/join before any contract assertion, including the expected RED.
+            let (lock, released) = &*release;
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            released.notify_all();
+            shutdown.request();
+            let joined = tokio::time::timeout(HANG_GUARD, worker).await;
+            (started, active, receipt, joined)
+        });
+        drop(runtime);
+        drop(_home);
+        drop(_prefs_budget);
+        drop(_env);
+        assert!(
+            joined.is_ok_and(|joined| joined.is_ok()),
+            "the canonical worker must drain"
+        );
+        assert!(
+            started && active == 1,
+            "the real driver must own one physically blocked scan"
+        );
+        assert_eq!(
+            receipt
+                .expect("bounded receipt")
+                .err()
+                .map(|error| error.message()),
+            Some("issue monitor control rejected: scan_already_in_flight")
+        );
+        assert!(
+            !probe.overlap_observed(),
+            "strict refusal must not create another scan"
         );
     }
 

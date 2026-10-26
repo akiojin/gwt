@@ -302,7 +302,10 @@ fn project_notification_silent_process_install_does_not_infer_agent_running() {
         None,
         None,
     );
-    assert_eq!(runtime.window_status(id), Some(WindowProcessStatus::Starting));
+    assert_eq!(
+        runtime.window_status(id),
+        Some(WindowProcessStatus::Starting)
+    );
     runtime.observe_notification_transition_at(
         id,
         WindowProcessStatus::Stopped,
@@ -311,4 +314,231 @@ fn project_notification_silent_process_install_does_not_infer_agent_running() {
     let intents = runtime.notification_coordinator.drain_intents();
     runtime.stop_window_runtime(id);
     assert!(intents.is_empty(), "PTY liveness is not Agent Running");
+}
+
+#[test]
+fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let a = runtime.project_context("a").unwrap();
+    let b = runtime.project_context("b").unwrap();
+    let health = gwt::protocol::ProjectOwnerHealthView {
+        project_key: a.project_key.to_string(),
+        state: gwt::protocol::ProjectOwnerHealthState::Degraded,
+        detail: Some("Project connection lost".into()),
+    };
+    let events = runtime.handle_project_owner_health(&a, 1, None, health.clone());
+    assert!(events.iter().any(
+        |event| matches!(&event.target, DispatchTarget::Project(key) if key == &a.project_key)
+    ));
+    assert!(!events.iter().any(
+        |event| matches!(&event.target, DispatchTarget::Project(key) if key == &b.project_key)
+    ));
+    let catalog = runtime.hub_state_view();
+    let a_health = &catalog
+        .projects
+        .iter()
+        .find(|p| p.project_key == a.project_key.as_str())
+        .unwrap()
+        .owner_health;
+    assert_eq!(a_health.as_ref(), Some(&health));
+    assert!(catalog
+        .projects
+        .iter()
+        .find(|p| p.project_key == b.project_key.as_str())
+        .unwrap()
+        .owner_health
+        .is_none());
+    let mut stale_health = health.clone();
+    stale_health.detail = Some("Stale connection failure".into());
+    assert!(runtime
+        .handle_project_owner_health(&a, 0, None, stale_health)
+        .is_empty());
+    assert_eq!(
+        runtime
+            .project_state(&a)
+            .unwrap()
+            .project_owner_health
+            .as_ref(),
+        Some(&health)
+    );
+    // Owner events are a remote read model; no physical pane is created in the GUI.
+    let identity = gwt::daemon_subscriber::ProjectOwnerIdentity {
+        pid: 42,
+        host_started_at: 100,
+        host_instance_id: "owner-a".into(),
+    };
+    // Seed an already-authenticated subscriber projection; no background network worker
+    // or physical pane belongs to this read-model regression.
+    let accepted = runtime.project_state_mut(&a).unwrap();
+    accepted.project_owner_connection_id = 2;
+    accepted.project_owner_identity = Some(identity.clone());
+    let mut endpoint = gwt_core::daemon::DaemonEndpoint::new(
+        gwt_core::daemon::RuntimeScope::new(
+            a.project_key.as_str(),
+            "fixture",
+            a.project_root.clone(),
+            gwt_core::daemon::RuntimeTarget::Host,
+        )
+        .unwrap(),
+        identity.pid,
+        "fixture".into(),
+        "private-fixture".into(),
+        "fixture".into(),
+    );
+    endpoint.project_transport_url = Some("http://127.0.0.1:1".into());
+    runtime.runtimes.insert(
+        "a::agent".into(),
+        WindowRuntime::remote(
+            "owner-pane-a".into(),
+            7,
+            100,
+            gwt::project_runtime::client::ProjectRuntimeClient::new(&endpoint).unwrap(),
+            identity.clone(),
+        ),
+    );
+    let output = |incarnation| gwt::project_runtime::events::OwnerEvent::Output {
+        id: "owner-pane-a".into(),
+        incarnation,
+        data: b"owner bytes".to_vec(),
+        seq: 5,
+        screen: "owner screen".into(),
+        screen_ansi: b"owner ANSI".to_vec(),
+        screen_seq: 5,
+    };
+    assert!(
+        runtime
+            .handle_project_owner_event(&a, 1, &identity, output(7))
+            .is_empty(),
+        "old connection"
+    );
+    let mut replaced_identity = identity.clone();
+    replaced_identity.host_instance_id = "replacement".into();
+    assert!(
+        runtime
+            .handle_project_owner_event(&a, 2, &replaced_identity, output(7))
+            .is_empty(),
+        "old owner"
+    );
+    assert!(
+        runtime
+            .handle_project_owner_event(&b, 2, &identity, output(7))
+            .is_empty(),
+        "other project"
+    );
+    assert!(
+        runtime
+            .handle_project_owner_event(&a, 2, &identity, output(6))
+            .is_empty(),
+        "old pane incarnation"
+    );
+    let events = runtime.handle_project_owner_event(&a, 2, &identity, output(7));
+    assert!(events.iter().any(
+        |event| matches!(&event.event, BackendEvent::TerminalOutput { .. })
+            && event.terminal_stream_seq == Some(5)
+    ));
+    assert_eq!(runtime.runtimes["a::agent"].screen, "owner screen");
+    assert_eq!(runtime.runtimes["a::agent"].screen_ansi, b"owner ANSI");
+    assert!(
+        runtime
+            .handle_project_owner_event(&a, 2, &identity, output(7))
+            .is_empty(),
+        "duplicate sequence"
+    );
+    let deadline = runtime
+        .next_runtime_output_deadline()
+        .expect("existing preview batch");
+    assert!(runtime.flush_runtime_output_batches(deadline).iter().any(|event| matches!(&event.event, BackendEvent::TerminalPreview { text, .. } if text == "owner screen")));
+    let status = gwt::project_runtime::events::OwnerEvent::Status {
+        id: "owner-pane-a".into(),
+        incarnation: 7,
+        raw_status: WindowProcessStatus::Stopped,
+        status: WindowProcessStatus::Stopped,
+        detail: Some("owner exit".into()),
+        exit_confirmed: true,
+        exit_code: Some(0),
+    };
+    assert!(!runtime
+        .handle_project_owner_event(&a, 2, &identity, status)
+        .is_empty());
+    assert!(runtime.runtimes["a::agent"].exit_confirmed);
+    assert_eq!(
+        runtime.runtimes["a::agent"].status,
+        WindowProcessStatus::Stopped
+    );
+    assert_eq!(runtime.runtimes["a::agent"].exit_code, Some(0));
+    let snapshot = super::RemoteRuntimeSnapshot {
+        id: "owner-pane-a".into(),
+        incarnation: 7,
+        screen: "new snapshot".into(),
+        screen_ansi: b"new ANSI".to_vec(),
+        screen_seq: 6,
+        child_pid: Some(43),
+        started_at_ms: 100,
+        raw_status: WindowProcessStatus::Running,
+        status: WindowProcessStatus::Running,
+        detail: None,
+        exit_confirmed: false,
+        exit_code: None,
+        session_id: None,
+        agent_id: None,
+        agent_name: None,
+        display_name: None,
+        branch: None,
+        worktree_path: None,
+        closing: false,
+        runtime_target: None,
+    };
+    let repaired = runtime.handle_project_owner_snapshot(super::RemoteOwnerSnapshotCompletion {
+        context: a.clone(),
+        connection_id: 2,
+        identity: identity.clone(),
+        id: "a::agent".into(),
+        incarnation: 7,
+        status_revision: 0,
+        client_id: None,
+        result: Ok(snapshot),
+    });
+    assert!(repaired.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::TerminalSnapshot { .. }
+    ) && event.terminal_stream_seq == Some(6)));
+    assert_eq!(runtime.runtimes["a::agent"].screen, "new snapshot");
+    assert_eq!(
+        runtime.runtimes["a::agent"].status,
+        WindowProcessStatus::Stopped,
+        "an older snapshot request cannot regress newer status evidence"
+    );
+    assert!(runtime.runtimes["a::agent"].exit_confirmed);
+
+    assert!(runtime.handle_project_owner_event(&a, 2, &identity,
+        gwt::project_runtime::events::OwnerEvent::WindowRemoved {
+            id: "owner-pane-a".into(), incarnation: 6,
+        }).is_empty(), "stale removal cannot close the current alias");
+    assert!(runtime.runtimes.contains_key("a::agent"));
+    let removed = runtime.handle_project_owner_event(&a, 2, &identity,
+        gwt::project_runtime::events::OwnerEvent::WindowRemoved {
+            id: "owner-pane-a".into(), incarnation: 7,
+        });
+    assert!(!runtime.runtimes.contains_key("a::agent"));
+    assert!(!runtime.window_lookup.contains_key("a::agent"));
+    assert!(removed.iter().any(|event| matches!(event.event, BackendEvent::WorkspaceState { .. })));
+    assert!(removed.iter().any(|event| matches!(event.event, BackendEvent::ActiveWorkProjectionPatch { .. })));
+
+    runtime
+        .project_tab_incarnations
+        .get_mut("a")
+        .unwrap()
+        .generation += 1;
+    runtime.refresh_project_state("a");
+    assert!(runtime
+        .handle_project_owner_health(&a, 2, None, health)
+        .is_empty());
+    assert!(
+        runtime
+            .handle_project_owner_event(&a, 2, &identity, output(7))
+            .is_empty(),
+        "closed ProjectContext generation"
+    );
 }

@@ -161,6 +161,27 @@ pub fn finalize_exact_close(
     pty: &PtyHandle,
     window_id: &str,
 ) -> std::io::Result<Option<()>> {
+    finalize_exact_close_with_restore_policy(
+        sessions_dir,
+        identity,
+        incarnation,
+        pty,
+        window_id,
+        Some(false),
+        None,
+    )
+}
+
+/// A lifetime stop preserves the latest saved restore decision under the same exact lease.
+pub(crate) fn finalize_exact_close_with_restore_policy(
+    sessions_dir: &Path,
+    identity: &gwt_agent::SessionExecutionIdentity,
+    incarnation: u64,
+    pty: &PtyHandle,
+    window_id: &str,
+    desired_restore_on_startup: Option<bool>,
+    exit_receipt: Option<&gwt_agent::SessionExitReceipt>,
+) -> std::io::Result<Option<()>> {
     let proof = gwt_agent::ManualLaunchRuntimeProof {
         host_pid: std::process::id(),
         runtime_incarnation: incarnation,
@@ -186,14 +207,36 @@ pub fn finalize_exact_close(
                     "holder Session changed before terminal proof persistence",
                 ));
             }
-            if !gwt_agent::persist_session_restore_window_on_startup_if_execution_identity_matches_under_lease(
+            if let Some(restore_on_startup) = desired_restore_on_startup {
+                if !gwt_agent::persist_session_restore_window_on_startup_if_execution_identity_matches_under_lease(
                 sessions_dir,
                 identity,
-                false,
+                restore_on_startup,
             )? {
                 return Err(std::io::Error::other(
                     "holder Session changed before startup-restore persistence",
                 ));
+            }
+            }
+            if let Some(receipt) = exit_receipt {
+                let path = sessions_dir.join(format!("{}.toml", identity.session_id));
+                let expected = gwt_agent::Session::load(&path)?;
+                if gwt_agent::SessionExecutionIdentity::from_session(&expected)
+                    .map_err(std::io::Error::other)?
+                    .as_ref()
+                    != Some(identity)
+                {
+                    return Err(std::io::Error::other(
+                        "holder Session changed before exit receipt persistence",
+                    ));
+                }
+                let mut updated = expected.clone();
+                updated.record_process_exit(receipt);
+                if !updated.save_if_unchanged_under_lease(sessions_dir, &expected)? {
+                    return Err(std::io::Error::other(
+                        "holder Session changed during exit receipt persistence",
+                    ));
+                }
             }
             Ok(())
         },
@@ -485,6 +528,30 @@ impl TerminalPersistence {
                 exit_confirmed, %reason, %error, "terminal persistence failure marker could not be saved"),
         }
     }
+}
+
+/// Commit the existing terminal proof synchronously after a captured worker reaped its child.
+pub(crate) fn persist_exact_terminal_after_exit(
+    pty: &PtyHandle,
+    sessions_dir: &Path,
+    identity: &gwt_agent::SessionExecutionIdentity,
+    incarnation: u64,
+    window_id: &str,
+) -> std::io::Result<bool> {
+    if pty
+        .try_wait()
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    TerminalPersistence {
+        sessions_dir: sessions_dir.into(),
+        identity: identity.clone(),
+        incarnation,
+        window_id: window_id.into(),
+    }
+    .persist()
 }
 
 /// Finalize on a background thread, including an already-exited child: acquiring

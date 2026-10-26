@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt::{save_session_state, save_workspace_state, save_workspace_state_durable};
+use gwt::save_session_state;
 
 use super::BlockingTaskSpawner;
 
@@ -29,7 +29,13 @@ use super::BlockingTaskSpawner;
 pub(crate) struct PersistSnapshot {
     pub(crate) session_path: PathBuf,
     pub(crate) session: gwt::PersistedSessionState,
-    pub(crate) workspaces: Vec<(PathBuf, gwt::PersistedWindowRegistry)>,
+    pub(crate) workspaces: Vec<ProjectLayoutSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProjectLayoutSnapshot {
+    pub(crate) project_root: PathBuf,
+    pub(crate) layout: gwt::PersistedWindowRegistry,
 }
 
 #[derive(Default)]
@@ -55,7 +61,7 @@ struct DispatcherState {
 
 struct DurableWorkspaceRequest {
     generation: u64,
-    path: PathBuf,
+    project_root: PathBuf,
     workspace: gwt::PersistedWindowRegistry,
     completion: mpsc::SyncSender<Result<(), String>>,
     ready: mpsc::Receiver<()>,
@@ -227,7 +233,7 @@ impl PersistDispatcher {
     /// and does not wait; a worker must authorize the durability gate.
     pub(crate) fn reserve_workspace_durable(
         &self,
-        path: PathBuf,
+        project_root: PathBuf,
         workspace: gwt::PersistedWindowRegistry,
     ) -> std::io::Result<DurableWorkspaceBarrier> {
         let (completion, completed) = mpsc::sync_channel(1);
@@ -248,7 +254,7 @@ impl PersistDispatcher {
             let generation = state.enqueued;
             state.durable_workspaces.push_back(DurableWorkspaceRequest {
                 generation,
-                path,
+                project_root,
                 workspace,
                 completion,
                 ready,
@@ -434,7 +440,7 @@ fn worker_loop(inner: Arc<DispatcherInner>) {
                     inner
                         .durable_writes
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let outcome = save_workspace_state_durable(&request.path, &request.workspace)
+                    let outcome = write_project_layout(&request.project_root, &request.workspace)
                         .map_err(|error| error.to_string());
                     (request.generation, outcome, None, Some(request.completion))
                 }
@@ -473,7 +479,7 @@ fn worker_loop(inner: Arc<DispatcherInner>) {
 
 fn write_snapshot(snap: &PersistSnapshot, _inner: &DispatcherInner) -> std::io::Result<()> {
     save_session_state(&snap.session_path, &snap.session)?;
-    for (path, ws) in &snap.workspaces {
+    for workspace in &snap.workspaces {
         #[cfg(test)]
         if let Some(hook) = _inner
             .before_workspace_write
@@ -483,9 +489,25 @@ fn write_snapshot(snap: &PersistSnapshot, _inner: &DispatcherInner) -> std::io::
         {
             hook();
         }
-        save_workspace_state(path, ws)?;
+        write_project_layout(&workspace.project_root, &workspace.layout)?;
     }
     Ok(())
+}
+
+fn write_project_layout(
+    project_root: &std::path::Path,
+    layout: &gwt::PersistedWindowRegistry,
+) -> std::io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(async {
+        let client = gwt::project_runtime::client::ProjectRuntimeClient::from_current_project(
+            project_root, &gwt_core::paths::gwt_home(),
+        ).await.map_err(std::io::Error::other)?;
+        client.command(gwt::project_runtime::events::OwnerCommand::UpdateLayout {
+            layout: layout.clone(),
+        }).await.map_err(std::io::Error::other)?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

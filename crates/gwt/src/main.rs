@@ -16,12 +16,11 @@ use base64::Engine;
 use gwt::{
     cleanup_selected_branches_with_progress, collapse_duplicate_session_tabs, detect_shell_program,
     list_branch_entries_with_active_sessions, load_knowledge_bridge, load_restored_workspace_state,
-    load_session_state, migrate_legacy_workspace_state,
-    refresh_managed_gwt_assets_for_agent_with_codex_hook_discovery_mode, resolve_launch_spec,
-    workspace_state_path, AttachmentProgressPhase, BackendEvent, BranchCleanupOptions,
-    BranchEntriesPhase, BranchListEntry, ContentLimits, DockerWizardContext, FrontendEvent,
-    KnowledgeKind, LaunchWizardState, LiveSessionEntry, ShellLaunchConfig, UiTracePayload,
-    WindowPreset, WindowProcessStatus, WindowRegistry, APP_NAME,
+    load_session_state, migrate_legacy_workspace_state, resolve_launch_spec, workspace_state_path,
+    AttachmentProgressPhase, BackendEvent, BranchCleanupOptions, BranchEntriesPhase,
+    BranchListEntry, ContentLimits, FrontendEvent, KnowledgeKind, LaunchWizardState,
+    LiveSessionEntry, ShellLaunchConfig, UiTracePayload, WindowPreset, WindowProcessStatus,
+    WindowRegistry, APP_NAME,
 };
 use gwt_terminal::{Pane, PtyHandle};
 use tao::{
@@ -38,10 +37,10 @@ use uuid::Uuid;
 mod app_runtime;
 mod attachment_upload;
 mod dispatch_watchdog;
-mod docker_launch;
+use gwt::docker_launch;
 mod embedded_server;
 mod embedded_web;
-mod launch_runtime;
+use gwt::launch_runtime;
 mod project_index_bootstrap;
 mod repo_browser;
 mod runtime_health_poller;
@@ -84,20 +83,15 @@ pub(crate) use app_runtime::{
     ProjectTabRuntime, ScheduledIssueMonitorScanOutcome, WindowAddress, WindowCloseMonitorResult,
 };
 pub(crate) use attachment_upload::{AttachmentUploadStore, UploadedAttachment};
+pub(crate) use docker_launch::detect_wizard_docker_context_and_status;
 #[cfg(test)]
 pub(crate) use docker_launch::{
-    compose_workspace_mount_target, docker_bundle_mounts_for_home, docker_bundle_override_content,
-    docker_compose_file_for_launch, docker_devcontainer_defaults, is_valid_docker_env_key,
-    mount_source_matches_project_root, normalize_docker_launch_action,
-    resolved_test_docker_runtime, DockerLaunchServiceAction,
-};
-pub(crate) use docker_launch::{
-    detect_wizard_docker_context_and_status, docker_binary_for_launch,
-    docker_compose_exec_env_args, ensure_docker_launch_service_ready,
-    finalize_docker_agent_launch_config_with_binding, prepare_docker_runtime_for_launch,
-    register_codex_managed_hook_trust_in_docker, register_codex_managed_project_trust_in_docker,
-    resolve_docker_agent_program_with_binding, resolve_docker_launch_plan,
-    resolve_docker_shell_command, DockerLaunchBinding,
+    compose_workspace_mount_target, docker_binary_for_launch, docker_bundle_mounts_for_home,
+    docker_bundle_override_content, docker_compose_exec_env_args, docker_compose_file_for_launch,
+    docker_devcontainer_defaults, finalize_docker_agent_launch_config_with_binding,
+    is_valid_docker_env_key, mount_source_matches_project_root, normalize_docker_launch_action,
+    resolve_docker_launch_plan, resolved_test_docker_runtime, DockerLaunchBinding,
+    DockerLaunchServiceAction,
 };
 #[cfg(test)]
 use embedded_server::{broadcast_runtime_hook_event, health_handler, hook_forward_authorized};
@@ -107,43 +101,37 @@ pub(crate) use embedded_server::{
     AgentSessionPrincipal,
 };
 use embedded_server::{ClientHub, EmbeddedServer};
+#[cfg(test)]
 pub(crate) use launch_runtime::{
-    apply_windows_host_shell_wrapper, build_shell_process_launch,
-    ensure_docker_launch_runtime_ready_for_runtime, execute_orphan_intake_worktree_prune,
-    install_launch_gwt_bin_env, plan_orphan_intake_worktree_prune,
-    plan_orphan_intake_worktree_prune_from_inventory, resolve_launch_worktree,
+    apply_windows_host_shell_wrapper, command_matches_runner,
+    install_launch_gwt_bin_env_with_lookup, prune_orphan_intake_worktrees,
+    resolve_ephemeral_launch_worktree, resolve_launch_worktree, resolve_launch_worktree_request,
+};
+pub(crate) use launch_runtime::{
+    build_shell_process_launch, execute_orphan_intake_worktree_prune,
+    plan_orphan_intake_worktree_prune, plan_orphan_intake_worktree_prune_from_inventory,
     resolve_shell_launch_worktree, OrphanIntakePrunePlan,
 };
 #[cfg(test)]
-pub(crate) use launch_runtime::{
-    command_matches_runner, install_launch_gwt_bin_env_with_lookup, prune_orphan_intake_worktrees,
-    resolve_ephemeral_launch_worktree, resolve_launch_worktree_request,
-};
-#[cfg(test)]
 pub(crate) use runtime_support::{
-    app_state_view_from_parts, normalize_active_tab_id, parse_github_remote_url, spawn_env,
-    suffixed_worktree_path, worktree_path_is_occupied,
+    app_state_view_from_parts, first_available_worktree_path, normalize_active_tab_id,
+    parse_github_remote_url, spawn_env, suffixed_worktree_path, worktree_path_is_occupied,
 };
 pub(crate) use runtime_support::{
     attach_parent_console_for_cli, close_window_from_workspace, combined_window_id,
-    current_git_branch, dedupe_recent_projects, fallback_project_target,
-    first_available_worktree_path, front_door_route, intake_hook_config_is_disposable,
-    is_ephemeral_worktree_path, knowledge_kind_for_preset, local_branch_exists,
-    normalize_branch_name, normalize_recent_project_path, normalize_recent_projects,
-    origin_remote_ref, prune_missing_recent_projects, resolve_launch_spec_with_fallback,
-    resolve_project_target, run_cli, same_worktree_path, should_auto_close_agent_window,
-    should_auto_start_restored_window, synthetic_branch_entry, usable_worktree_path_for_branch,
-    worktrees_have_stale_branch_entry, EPHEMERAL_WORKTREE_PREFIX,
+    current_git_branch, dedupe_recent_projects, fallback_project_target, front_door_route,
+    intake_hook_config_is_disposable, is_ephemeral_worktree_path, knowledge_kind_for_preset,
+    local_branch_exists, normalize_branch_name, normalize_recent_project_path,
+    normalize_recent_projects, origin_remote_ref, prune_missing_recent_projects,
+    resolve_launch_spec_with_fallback, resolve_project_target, run_cli, same_worktree_path,
+    should_auto_close_agent_window, should_auto_start_restored_window, synthetic_branch_entry,
+    usable_worktree_path_for_branch,
 };
 pub(crate) use update_front_door::spawn_startup_update_check;
 #[cfg(test)]
 pub(crate) use update_front_door::{classify_startup_update_state, StartupUpdateAction};
 
 type ClientId = String;
-const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
-const DOCKER_GWTD_BIN_PATH: &str = "/usr/local/bin/gwtd";
-const DOCKER_HOST_GWT_BIN_NAME: &str = "gwt-linux";
-const DOCKER_HOST_GWTD_BIN_NAME: &str = "gwtd-linux";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GuiFrontDoorLaunchSurface<'a> {
@@ -1592,6 +1580,13 @@ fn spawn_board_projection_refresh(
 /// resolve, so a daemon that comes up later is picked up automatically.
 #[derive(Default)]
 struct BoardDaemonSubscriberRegistry {
+    owner_subscribers: HashMap<
+        gwt_core::repo_hash::ProjectKey,
+        (
+            app_runtime::ProjectContext,
+            gwt::daemon_subscriber::DaemonSubscriber,
+        ),
+    >,
     subscribers: HashMap<
         PathBuf,
         (
@@ -1634,11 +1629,66 @@ impl BoardDaemonSubscriberRegistry {
         }
         self.subscribers
             .retain(|project_root, _| active_roots.contains(project_root));
+        let owner_contexts: HashMap<_, _> = app
+            .project_states
+            .values()
+            .map(|state| state.context.clone())
+            .filter(|context| app.project_context_is_current(context))
+            .filter(|context| {
+                app.tabs
+                    .iter()
+                    .any(|tab| tab.id == context.tab_id && !tab.migration_pending)
+            })
+            .map(|context| (context.project_key.clone(), context))
+            .collect();
+        self.owner_subscribers
+            .retain(|key, (context, _)| owner_contexts.get(key) == Some(context));
+        for (key, context) in owner_contexts {
+            self.owner_subscribers.entry(key).or_insert_with(|| {
+                app.ensure_runtime_daemon_for(&context.project_root);
+                let subscriber = spawn_project_owner_subscriber(context.clone(), proxy.clone());
+                (context, subscriber)
+            });
+        }
     }
 
     fn shutdown(&mut self) {
+        self.owner_subscribers.clear();
         self.subscribers.clear();
     }
+}
+
+fn spawn_project_owner_subscriber(
+    context: app_runtime::ProjectContext,
+    proxy: AppEventProxy,
+) -> gwt::daemon_subscriber::DaemonSubscriber {
+    let project_key = context.project_key.to_string();
+    let project_root = context.project_root.clone();
+    let health_context = context.clone();
+    let health_proxy = proxy.clone();
+    gwt::daemon_subscriber::DaemonSubscriber::spawn_project_owner_with_resolver(
+        project_key,
+        move || {
+            gwt::daemon_publisher::resolve_project_daemon_endpoint(&project_root)?
+                .ok_or_else(|| "Project execution owner is not running".into())
+        },
+        move |connection_id, identity, health| {
+            health_proxy.send(UserEvent::ProjectOwnerHealth {
+                context: health_context.clone(),
+                connection_id,
+                identity,
+                health,
+            })
+        },
+        move |connection_id, identity, event| {
+            proxy.send(UserEvent::ProjectOwnerEvent {
+                context: context.clone(),
+                connection_id,
+                identity,
+                event,
+            })
+        },
+    )
 }
 
 fn spawn_board_daemon_subscriber(
@@ -1875,12 +1925,6 @@ fn issue_monitor_daemon_user_event(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DockerBundleMounts {
-    host_gwt: PathBuf,
-    host_gwtd: PathBuf,
-}
-
 /// Shared lock-free PTY writer registry used by the WebSocket fast-path.
 ///
 /// The WS receiver task (tokio async) looks up the `Arc<PtyHandle>` by window
@@ -1891,28 +1935,14 @@ pub(crate) struct DockerBundleMounts {
 /// the single-threaded tao main loop, and (b) pane mutex held by the reader
 /// thread while parsing vt100 chunks. Reads are hot (every keystroke), writes
 /// are rare (pane create/destroy), so `RwLock` is the natural fit.
-pub(crate) struct PtyWriterEntry {
-    pub(crate) project_key: gwt_core::repo_hash::ProjectKey,
-    pub(crate) handle: Arc<PtyHandle>,
-    pub(crate) monitor_runtime: Option<gwt::monitor_duplicate_runtime::MonitorRuntimeRegistration>,
-    // Only the latest fully written PM prompt in this exact PTY generation
-    // may receive one bounded submit-only recovery. Never restore from disk.
-    pub(crate) pm_delivery_replay: Mutex<Option<PmDeliveryReplayGuard>>,
-}
-
-pub(crate) struct PmDeliveryReplayGuard {
-    operation_id: String,
-    target_session_id: String,
-    ordinary_revision: u64,
-    transaction_revision: u64,
-}
-
-type PtyWriterRegistry = Arc<RwLock<HashMap<String, Arc<PtyWriterEntry>>>>;
+pub(crate) use gwt::project_runtime::agent_dispatch::{PtyWriterEntry, PmDeliveryReplayGuard, PtyWriterRegistry};
 
 fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
     matches!(
         event,
-        FrontendEvent::FrontendReady
+        FrontendEvent::RefreshOrphanDaemons
+            | FrontendEvent::ReapOrphanDaemon { .. }
+            | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
             | FrontendEvent::RefreshUsage
             | FrontendEvent::SetClaudeAccountUsageEnabled { .. }
@@ -1976,6 +2006,27 @@ fn browser_project_input_allowed(
 )]
 #[derive(Debug, Clone)]
 enum UserEvent {
+    RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
+    RemoteOwnerInventoryComplete(Box<app_runtime::RemoteOwnerInventoryComplete>),
+    RemoteRuntimeCommandComplete(Box<app_runtime::RemoteRuntimeCommandCompletion>),
+    ProjectOwnerSnapshot(Box<app_runtime::RemoteOwnerSnapshotCompletion>),
+    OrphanDaemonsObserved {
+        client_id: ClientId,
+        generation: String,
+        result: Result<(), String>,
+    },
+    ProjectOwnerHealth {
+        context: app_runtime::ProjectContext,
+        connection_id: u64,
+        identity: Option<gwt::daemon_subscriber::ProjectOwnerIdentity>,
+        health: gwt::protocol::ProjectOwnerHealthView,
+    },
+    ProjectOwnerEvent {
+        context: app_runtime::ProjectContext,
+        connection_id: u64,
+        identity: gwt::daemon_subscriber::ProjectOwnerIdentity,
+        event: gwt::project_runtime::events::OwnerEvent,
+    },
     SupportedAgentCatalogReady {
         client_id: ClientId,
         generation: u64,
@@ -2344,12 +2395,12 @@ enum UserEvent {
         project_root: String,
         status: Box<gwt::ProjectIndexStatusView>,
     },
+    #[cfg(test)]
     LaunchComplete {
         window_id: String,
         window_generation: Option<u64>,
         result: Box<AgentLaunchResult>,
     },
-    AgentLaunchPrepared(Box<crate::app_runtime::PreparedAgentLaunch>),
     /// Issue #4375: one PM worktree preparation finished on a blocking worker.
     /// The Git work it covers (`git worktree add`, `git fetch`) used to run
     /// inside the canvas-ready restore drain and held the GUI event loop for
@@ -2358,10 +2409,6 @@ enum UserEvent {
     PmWorktreePrepared {
         continuation: Box<crate::app_runtime::pm::PmWorktreeContinuation>,
         result: Result<PathBuf, String>,
-    },
-    ShellLaunchComplete {
-        window_id: String,
-        result: Box<Result<ProcessLaunch, String>>,
     },
     IssueLaunchWizardPrepared(IssueLaunchWizardPrepared),
     ProjectNavigationPrepared(Box<ProjectNavigationPrepared>),
@@ -2754,7 +2801,7 @@ mod tests {
         );
 
         assert!(
-            source.contains("app.ensure_runtime_daemons_for_enabled_projects()"),
+            source.contains("app.ensure_runtime_daemons_for_open_projects()"),
             "the ensure tick must reach the supervisor"
         );
         // Fast scan polling may match or beat supervision. Daemon recovery
@@ -9980,18 +10027,7 @@ fn apply_agent_frontend_dispatch_outcome(
     client_id: &str,
     outcome: AgentFrontendDispatchOutcome,
 ) {
-    match outcome {
-        AgentFrontendDispatchOutcome::Dispatched(events) => clients.dispatch(events),
-        AgentFrontendDispatchOutcome::StaleCapability => clients.unregister_with_close_frame(
-            client_id,
-            Some(crate::embedded_server::AGENT_STALE_BINDING_CLOSE),
-        ),
-        AgentFrontendDispatchOutcome::ExecutionAuthorityUnavailable => clients
-            .unregister_with_close_frame(
-                client_id,
-                Some(crate::embedded_server::AGENT_AUTHORITY_UNAVAILABLE_CLOSE),
-            ),
-    }
+    gwt::project_runtime::agent_dispatch::apply_dispatch_outcome(clients, client_id, outcome);
 }
 
 /// Issue #4145 AC-1: the startup route is measured from the first statement of
@@ -11023,12 +11059,9 @@ fn main() -> std::io::Result<()> {
                         app.stop_all_runtimes();
                         board_projection_watchers.shutdown();
                         workspace_projection_watchers.shutdown();
-                        board_daemon_subscribers.shutdown();
-                        // Issue #3633: stop the daemons this GUI started so an
-                        // update never inherits a previous build's daemon.
-                        // Issue #4038 (AC-6): the supervisor additionally
-                        // refuses to adopt a live daemon of another version.
                         app.daemon_supervisor.shutdown();
+                        board_daemon_subscribers.shutdown();
+                        // Shared owner lifetime follows Rust GUI presence, not parent Child ownership.
                         server.shutdown();
                     },
                 );
@@ -11186,6 +11219,27 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::RuntimeApprovalSettle { id, token }) => {
                 clients.dispatch(app.handle_runtime_approval_settle(&id, token));
+            }
+            Event::UserEvent(UserEvent::OrphanDaemonsObserved { client_id, generation, result }) => {
+                clients.dispatch(app.handle_orphan_daemons_observed(client_id, generation, result));
+            }
+            Event::UserEvent(UserEvent::RemoteOwnerLaunchComplete(completion)) => {
+                clients.dispatch(app.handle_remote_owner_launch_complete(*completion));
+            }
+            Event::UserEvent(UserEvent::RemoteOwnerInventoryComplete(completion)) => {
+                clients.dispatch(app.handle_remote_owner_inventory_complete(*completion));
+            }
+            Event::UserEvent(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
+                clients.dispatch(app.handle_remote_runtime_command_complete(*completion));
+            }
+            Event::UserEvent(UserEvent::ProjectOwnerSnapshot(completion)) => {
+                clients.dispatch(app.handle_project_owner_snapshot(*completion));
+            }
+            Event::UserEvent(UserEvent::ProjectOwnerHealth { context, connection_id, identity, health }) => {
+                clients.dispatch(app.handle_project_owner_health(&context, connection_id, identity, health));
+            }
+            Event::UserEvent(UserEvent::ProjectOwnerEvent { context, connection_id, identity, event }) => {
+                clients.dispatch(app.handle_project_owner_event(&context, connection_id, &identity, event));
             }
             Event::UserEvent(UserEvent::DaemonRuntimeOutput { id, data, preview_text }) => {
                 let events = app.handle_daemon_runtime_output(id, data, preview_text);
@@ -11462,7 +11516,7 @@ fn main() -> std::io::Result<()> {
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
-                app.ensure_runtime_daemons_for_enabled_projects();
+                app.ensure_runtime_daemons_for_open_projects();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
                 let mut events = app.assign_missing_agent_names();
@@ -11665,15 +11719,12 @@ fn main() -> std::io::Result<()> {
                     },
                 )]);
             }
-            Event::UserEvent(UserEvent::LaunchComplete { window_id, window_generation, result }) => {
-                let events = app.handle_launch_complete_for_generation(window_id, window_generation, *result);
-                clients.dispatch(events);
+            #[cfg(test)]
+            Event::UserEvent(UserEvent::LaunchComplete { .. }) => {
+                unreachable!("pure launch preparation fixture has no native GUI event loop")
             }
             Event::UserEvent(UserEvent::FreshExecutionFinalized(completion)) => {
                 clients.dispatch(app.handle_fresh_execution_finalized(*completion));
-            }
-            Event::UserEvent(UserEvent::AgentLaunchPrepared(prepared)) => {
-                clients.dispatch(app.handle_agent_launch_prepared(*prepared));
             }
             Event::UserEvent(UserEvent::IssueMonitorLaunchDeliveryAcknowledged(acknowledged)) => {
                 clients.dispatch(app.handle_issue_monitor_launch_delivery_ack(*acknowledged));
@@ -11687,10 +11738,6 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::IssueMonitorAnswerDeliveryComplete(delivery)) => {
                 clients.dispatch(app.handle_issue_monitor_answer_delivery_complete(delivery));
-            }
-            Event::UserEvent(UserEvent::ShellLaunchComplete { window_id, result }) => {
-                let events = app.handle_shell_launch_complete(window_id, *result);
-                clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::IssueLaunchWizardPrepared(prepared)) => {
                 let events = app.handle_issue_launch_wizard_prepared(prepared);
@@ -12266,8 +12313,8 @@ fn main() -> std::io::Result<()> {
                         app.stop_all_runtimes();
                         board_projection_watchers.shutdown();
                         workspace_projection_watchers.shutdown();
-                        board_daemon_subscribers.shutdown();
                         app.daemon_supervisor.shutdown();
+                        board_daemon_subscribers.shutdown();
                         server.shutdown();
                     },
                 );

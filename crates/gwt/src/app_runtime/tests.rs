@@ -97,29 +97,7 @@ use crate::{
 
 #[test]
 fn pty_start_gate_helper() {
-    if std::env::var_os("GWT_INTERNAL_PTY_GATE_ENDPOINT").is_none() {
-        return;
-    }
-    let outcome = gwt_terminal::pty::run_start_gate_from_env();
-    // Issue #4628: a released helper execs its target, so it only returns
-    // here on an aborted or failed gate — exactly when the owner SIGKILLs the
-    // group without waiting (#3705). Exiting through libtest would run the
-    // coverage runtime's exit handler, and a kill in the middle of that write
-    // leaves a truncated raw profile that fails the whole coverage merge.
-    #[cfg(unix)]
-    {
-        if let Err(error) = &outcome {
-            eprintln!("test PTY start gate failed: {error}");
-        }
-        // SAFETY: `_exit` only ends this helper process; skipping exit
-        // handlers is the point.
-        unsafe { libc::_exit(if matches!(outcome, Ok(0)) { 0 } else { 1 }) }
-    }
-    #[cfg(not(unix))]
-    {
-        let exit_code = outcome.expect("run test PTY start gate");
-        assert_eq!(exit_code, 0, "released PTY target failed");
-    }
+    gwt::project_runtime::test_support::run_pty_start_gate_helper();
 }
 
 fn recovery_center_test_intent(
@@ -6114,6 +6092,18 @@ pub(super) fn queued_agent_completion_fixture(
         temp_root.display().to_string().into(),
     ));
     (runtime, recorded, tasks, window_id, result)
+}
+
+pub(super) fn take_remote_owner_launch_completion(
+    recorded: &Arc<Mutex<Vec<UserEvent>>>,
+) -> super::RemoteOwnerLaunchComplete {
+    let mut events = recorded.lock().expect("event log");
+    let index = events.iter().position(|event| matches!(recorded_project_payload(event),
+        UserEvent::RemoteOwnerLaunchComplete(_))).expect("remote owner launch completion");
+    match into_recorded_project_payload(events.remove(index)) {
+        UserEvent::RemoteOwnerLaunchComplete(completion) => *completion,
+        _ => unreachable!("matched remote owner completion"),
+    }
 }
 
 pub(super) fn take_prepared_agent_launch(

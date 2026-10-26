@@ -11,6 +11,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         subscribeIssueMonitorStatus,
         applyProviderUsage,
         subscribeRuntimeHealth,
+        applyProjectOwnerHealth,
       } from "/operator-shell.js";
       import { createFocusTrap } from "/focus-trap.js";
       import {
@@ -5157,6 +5158,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           }
           case "project_not_found": {
             if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => true);
+            break;
+          }
+          case "project_owner_health": {
+            if (event.health?.project_key === routeProjectKey) applyProjectOwnerHealth(document, event.health);
             break;
           }
           case "project_agent_aggregate": {

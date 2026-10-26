@@ -491,62 +491,7 @@ impl AppRuntime {
     }
 
     pub(super) fn sanitize_launch_log_error(error: &str) -> String {
-        let sensitive_env_keys = [
-            "ANTHROPIC_API_KEY",
-            "OPENAI_API_KEY",
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "GITHUB_TOKEN",
-            "GH_TOKEN",
-            "GWT_HOOK_TOKEN",
-            "HOOK_TOKEN",
-        ];
-        let sensitive_flags = [
-            "--api-key",
-            "--apikey",
-            "--token",
-            "--auth-token",
-            "--hook-token",
-        ];
-
-        let mut tokens = Vec::new();
-        let mut redact_next = false;
-        for token in error.split_whitespace() {
-            if redact_next {
-                tokens.push("[REDACTED]".to_string());
-                redact_next = false;
-                continue;
-            }
-
-            let normalized = token
-                .trim_matches(|ch: char| matches!(ch, '"' | '\'' | ',' | ';'))
-                .to_ascii_lowercase();
-            if sensitive_flags.iter().any(|flag| normalized == *flag) {
-                tokens.push(token.to_string());
-                redact_next = true;
-                continue;
-            }
-            if let Some(flag) = sensitive_flags
-                .iter()
-                .find(|flag| normalized.starts_with(&format!("{flag}=")))
-            {
-                tokens.push(format!("{flag}=[REDACTED]"));
-                continue;
-            }
-            if let Some((key, _value)) = token.split_once('=') {
-                let normalized_key = key.trim_matches(|ch: char| matches!(ch, '"' | '\''));
-                if sensitive_env_keys
-                    .iter()
-                    .any(|candidate| normalized_key.eq_ignore_ascii_case(candidate))
-                {
-                    tokens.push(format!("{normalized_key}=[REDACTED]"));
-                    continue;
-                }
-            }
-
-            tokens.push(token.to_string());
-        }
-        tokens.join(" ")
+        gwt::project_runtime::launch::sanitize_launch_log_error(error)
     }
 
     pub(super) fn capture_launch_error_input(
@@ -1002,16 +947,7 @@ impl AppRuntime {
                 || detail.contains("No such file or directory"))
     }
 
-    pub(super) fn launch_error_terminal_bytes(detail: &str) -> Vec<u8> {
-        let mut message = String::from("\r\n[gwt] Launch failed before PTY started.\r\n");
-        let detail = detail.trim();
-        if !detail.is_empty() {
-            message.push_str("[gwt] ");
-            message.push_str(detail);
-            message.push_str("\r\n");
-        }
-        message.into_bytes()
-    }
+    pub(super) fn launch_error_terminal_bytes(detail: &str) -> Vec<u8> { gwt::project_runtime::agent_dispatch::launch_error_terminal_bytes(detail) }
 
     pub(super) fn launch_error_terminal_output_event(
         &self,

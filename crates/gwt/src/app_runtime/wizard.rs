@@ -25,7 +25,6 @@ use gwt::{
     LaunchWizardContext, LaunchWizardHydration, LaunchWizardLaunchPath, LaunchWizardLaunchRequest,
     LaunchWizardState, LaunchWizardView, LinkedIssueKind,
 };
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// CLI updates are maintenance commands, never launch/profile-save requests.
@@ -173,11 +172,6 @@ fn manual_generation_operation_id(
         operation_id = format!("{base}:retry:{}", attempt.candidate_generation_id);
     }
     operation_id
-}
-
-fn manual_successor_stable_component(prefix: &str, operation_id: &str) -> String {
-    let digest = Sha256::digest(operation_id.as_bytes());
-    format!("{prefix}-{}", hex::encode(digest))
 }
 
 fn manual_holder_operation_id(
@@ -1216,7 +1210,7 @@ use super::{
     build_shell_process_launch, combined_window_id, detect_wizard_docker_context_and_status,
     knowledge_error_event, knowledge_kind_for_preset, linked_issue_workspace_context,
     list_branch_entries_with_active_sessions, normalize_branch_name, preferred_issue_launch_branch,
-    resolve_launch_worktree, resolve_shell_launch_worktree, save_shell_work_projection,
+    resolve_shell_launch_worktree, save_shell_work_projection,
     session_exact_resume_materializable, synthetic_branch_entry,
     workspace_projection_for_current_resume, workspace_resume_branch_exists,
     workspace_resume_branch_from_journal_project_root, workspace_resume_context_for_work_item,
@@ -6404,13 +6398,7 @@ impl AppRuntime {
         // Error alone may be a reader failure: only a local exit receipt proves
         // that child is gone. A busy pane with no readable proof stays reserved.
         self.window_pty_statuses.get(window_id) != Some(&WindowProcessStatus::Stopped)
-            && !self.runtimes.get(window_id).is_some_and(|runtime| {
-                runtime
-                    .pane
-                    .try_lock()
-                    .ok()
-                    .is_some_and(|pane| pane.last_exit().is_some())
-            })
+            && !self.runtimes.get(window_id).is_some_and(|runtime| runtime.exit_confirmed)
             && self.window_status(window_id).is_some_and(|status| {
                 !matches!(
                     status,
@@ -6802,11 +6790,11 @@ impl AppRuntime {
                 Some(gwt_agent::ManualLaunchRuntimeEvidence::Proof(proof))
             }
             gwt::cli::execution_state::ExactSessionRuntimeDisposition::Live => {
-                local_runtime_incarnation.map(|runtime_incarnation| {
+                local_window_id.as_deref().and_then(|id| self.runtimes.get(id)).map(|runtime| {
                     gwt_agent::ManualLaunchRuntimeEvidence::Proof(
                         gwt_agent::ManualLaunchRuntimeProof {
-                            host_pid: std::process::id(),
-                            runtime_incarnation,
+                            host_pid: runtime.owner_identity.pid,
+                            runtime_incarnation: runtime.incarnation,
                         },
                     )
                 })
@@ -7085,78 +7073,8 @@ impl AppRuntime {
                     self.store_launch_wizard(session);
                     return vec![self.launch_wizard_state_outbound(context)];
                 };
-                let Some(runtime_incarnation) = intent.local_runtime_incarnation else {
-                    let error =
-                        "The exact holder runtime incarnation is unavailable; no successor was started."
-                            .to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                };
-                if let Err(error) = self.stop_exact_manual_holder_runtime(
-                    window_id,
-                    runtime_incarnation,
-                    &intent.predecessor,
-                    true,
-                ) {
-                    let error = format!(
-                        "The holder could not be proven stopped; no successor was started: {error}"
-                    );
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                }
-                let stopped = gwt_agent::Session::load(
-                    &self
-                        .sessions_dir
-                        .join(format!("{}.toml", intent.predecessor.session_id)),
-                )
-                .ok()
-                .and_then(|session| {
-                    gwt_agent::SessionExecutionIdentity::from_session(&session).ok()
-                })
-                .flatten()
-                .is_some_and(|identity| {
-                    identity == intent.predecessor
-                        && matches!(
-                            gwt_agent::Session::load(
-                                &self
-                                    .sessions_dir
-                                    .join(format!("{}.toml", identity.session_id))
-                            )
-                            .map(|session| session.status),
-                            Ok(gwt_agent::AgentStatus::Stopped
-                                | gwt_agent::AgentStatus::Interrupted)
-                        )
-                });
-                if !stopped {
-                    let error = "The holder could not be proven stopped; no successor was started."
-                        .to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                }
+                // The expected identity describes the user's choice. The
+                // project owner performs the exact stop, handoff and preflight.
                 fixed_config.execution_intent = gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
                     operation_id: intent.operation_id,
                     expected_binding: intent.predecessor.execution_binding.identity.clone(),
@@ -7498,7 +7416,7 @@ impl AppRuntime {
         &mut self,
         mut session: LaunchWizardSession,
         owns_visible_slot: bool,
-        mut config: Box<gwt_agent::LaunchConfig>,
+        config: Box<gwt_agent::LaunchConfig>,
         spawn: F,
     ) -> Vec<OutboundEvent>
     where
@@ -7511,29 +7429,6 @@ impl AppRuntime {
         let context = session.project_context.clone();
         if !self.project_context_is_current(&context) {
             return Vec::new();
-        }
-        let manual_project_root = self
-            .tab(&session.tab_id)
-            .map(|tab| tab.project_root.clone())
-            .ok_or_else(|| "Project tab not found".to_string());
-        if let Err(error) = manual_project_root.and_then(|project_root| {
-            self.prepare_manual_successor_before_pane(&project_root, &mut config)
-        }) {
-            Self::log_launch_wizard_error(
-                &session,
-                "manual_successor_preflight",
-                "submit",
-                Some(config.agent_id.command()),
-                &error,
-            );
-            session.wizard.clear_launch_materialization_pending();
-            session.wizard.error = Some(error);
-            return if owns_visible_slot {
-                self.store_launch_wizard(session);
-                vec![self.launch_wizard_state_outbound(&context)]
-            } else {
-                Vec::new()
-            };
         }
         let requested_agent_id = config.agent_id.command().to_string();
         let spawn_result = spawn(self, &session, config);
@@ -7588,187 +7483,12 @@ impl AppRuntime {
         project_root: &Path,
         config: &mut Box<gwt_agent::LaunchConfig>,
     ) -> Result<(), String> {
-        let gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
-            operation_id,
-            expected_binding,
-            expected_predecessor,
-            expected_runtime,
-            predecessor_kind,
-        } = config.execution_intent.clone()
-        else {
-            return Ok(());
-        };
-        resolve_launch_worktree(project_root, config.as_mut())?;
-        let worktree = config
-            .working_dir
-            .clone()
-            .ok_or_else(|| "Manual successor preflight did not resolve a worktree".to_string())?;
-        let owner_number = config
-            .linked_issue_number
-            .ok_or_else(|| "Manual successor preflight requires a linked owner".to_string())?;
-        let owner = gwt::cli::execution_state::ExecutionOwnerKey {
-            kind: gwt::cli::execution_state::detect_owner_kind(&worktree, owner_number),
-            number: owner_number,
-        };
-        if expected_predecessor.as_deref().is_some_and(|identity| {
-            identity.execution_binding.owner_kind != owner.kind.as_str()
-                || identity.execution_binding.owner_number != owner.number
-                || identity.execution_binding.identity != expected_binding
-        }) {
-            return Err("Manual successor predecessor changed before preflight".to_string());
-        }
-        let issuer = self.agent_capability_issuer.as_ref().ok_or_else(|| {
-            "Manual successor preflight is missing its Host capability issuer".to_string()
-        })?;
-        let reservation = if predecessor_kind
-            == gwt_agent::ManualLaunchSuccessorPredecessor::ExactTerminalActive
-        {
-            let predecessor = expected_predecessor.as_deref().ok_or_else(|| {
-                "Active manual successor requires an exact predecessor Session".to_string()
-            })?;
-            Some(issuer.reserve_manual_execution_handoff(&predecessor.execution_binding)?)
-        } else {
-            None
-        };
-        let result = (|| {
-            let candidate_session_id =
-                manual_successor_stable_component("manual-successor", &operation_id);
-            let source = match predecessor_kind {
-                gwt_agent::ManualLaunchSuccessorPredecessor::Completed => {
-                    gwt::cli::execution_state::MANUAL_COMPLETED_OWNER_LAUNCH_SOURCE
-                }
-                gwt_agent::ManualLaunchSuccessorPredecessor::Blocked
-                | gwt_agent::ManualLaunchSuccessorPredecessor::ExactTerminalActive => {
-                    gwt::cli::execution_state::FRESH_LINKED_OWNER_LAUNCH_SOURCE
-                }
-            };
-            let predecessor_status = match predecessor_kind {
-                gwt_agent::ManualLaunchSuccessorPredecessor::Completed => {
-                    gwt::cli::execution_state::SuccessorPredecessorStatus::Completed
-                }
-                gwt_agent::ManualLaunchSuccessorPredecessor::Blocked => {
-                    gwt::cli::execution_state::SuccessorPredecessorStatus::Blocked
-                }
-                gwt_agent::ManualLaunchSuccessorPredecessor::ExactTerminalActive => {
-                    gwt::cli::execution_state::SuccessorPredecessorStatus::Active
-                }
-            };
-            let existing = gwt::cli::execution_state::continuation_attempt_for_operation(
-                &worktree,
-                owner,
-                &operation_id,
-            )
-            .map_err(|error| error.to_string())?;
-            let requested_at = gwt::cli::execution_state::load_generation_ledger(&worktree, owner)
-                .map_err(|error| error.to_string())?
-                .and_then(|ledger| {
-                    ledger
-                        .current_generation()
-                        .map(|generation| generation.identity.activated_at)
-                })
-                .ok_or_else(|| {
-                    "Manual successor predecessor generation is unavailable".to_string()
-                })?;
-            let request = existing.map(|attempt| attempt.request).unwrap_or_else(|| {
-                gwt::cli::execution_state::SuccessorRequest {
-                    operation_id: operation_id.clone(),
-                    principal_id: "gwt-host-manual-launch".to_string(),
-                    work_id: None,
-                    source: source.to_string(),
-                    session_binding_id: manual_successor_stable_component(
-                        "manual-binding",
-                        &operation_id,
-                    ),
-                    initial_session_id: candidate_session_id.clone(),
-                    entrypoint: gwt::cli::execution_state::entrypoint_from_launch(
-                        config.entrypoint_args(),
-                        false,
-                    ),
-                    requested_at,
-                }
-            });
-            super::continuation::persist_durable_launch_recovery(
-                &self.sessions_dir,
-                super::continuation::DurableLaunchRecoveryKind::FreshSuccessor {
-                    operation_id: operation_id.clone(),
-                },
-                &request.initial_session_id,
-                project_root,
-                &worktree,
-                owner,
-                None,
-                None,
-            )?;
-            let attempt = gwt::cli::execution_state::prepare_exact_manual_launch_successor(
-                &worktree,
-                owner,
-                &request,
-                gwt::cli::execution_state::ExactManualLaunchPredecessor {
-                    sessions_dir: &self.sessions_dir,
-                    session: expected_predecessor.as_deref(),
-                    runtime: expected_runtime,
-                    binding: &expected_binding,
-                    status: predecessor_status,
-                    terminal_reason:
-                        "exact producing runtime terminated before manual Launch Agent",
-                },
-            );
-            let attempt = match attempt {
-                Ok(attempt) => attempt,
-                Err(error) => {
-                    if gwt::cli::execution_state::continuation_attempt_for_operation(
-                        &worktree,
-                        owner,
-                        &operation_id,
-                    )
-                    .is_ok_and(|attempt| attempt.is_none())
-                    {
-                        let _ = super::continuation::clear_durable_launch_recovery(
-                            &self.sessions_dir,
-                            &request.initial_session_id,
-                        );
-                    }
-                    return Err(error.to_string());
-                }
-            };
-            if attempt.status != gwt::cli::execution_state::ContinuationAttemptStatus::Prepared {
-                return Err(format!(
-                    "Manual successor operation is {:?}; reconcile before retrying",
-                    attempt.status
-                ));
-            }
-            let identity = gwt::cli::execution_state::prepared_successor_execution_binding(
-                &worktree,
-                owner,
-                &attempt.request,
-            )
-            .map_err(|error| error.to_string())?;
-            let repo_hash = gwt_core::repo_hash::detect_repo_hash(&worktree)
-                .ok_or_else(|| "Manual successor repository hash is unavailable".to_string())?;
-            config.execution_intent = gwt_agent::ExecutionLaunchIntent::PreparedManualSuccessor(
-                gwt_agent::SessionExecutionBinding {
-                    schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-                    session_id: attempt.request.initial_session_id,
-                    repo_hash: repo_hash.as_str().to_string(),
-                    owner_kind: owner.kind.as_str().to_string(),
-                    owner_number: owner.number,
-                    identity,
-                    capability_generation: 1,
-                },
-            );
-            Ok(())
-        })();
-        if let Some(reservation) = reservation.as_ref() {
-            let finalized = if result.is_ok() {
-                issuer.commit_manual_execution_handoff(reservation)
-            } else {
-                issuer.rollback_manual_execution_handoff(reservation)
-            };
-            if !finalized && result.is_ok() {
-                return Err("Manual successor handoff reservation was lost".to_string());
-            }
-        }
-        result
+        gwt::project_runtime::continuation::prepare_manual_successor_before_pane(
+            project_root,
+            &self.sessions_dir,
+            self.agent_capability_issuer.as_ref(),
+            config.as_mut(),
+        )
     }
 
     pub(super) fn save_issue_monitor_profile_from_launch_request(
@@ -8047,16 +7767,12 @@ impl AppRuntime {
     ) -> Result<Vec<OutboundEvent>, String> {
         let context = self
             .project_context(tab_id)
-            .ok_or_else(|| "Project tab not found".to_string())?;
-        let tab = self
-            .tab_mut(tab_id)
-            .ok_or_else(|| "Project tab not found".to_string())?;
-        let project_root = tab.project_root.display().to_string();
-        let project_root_path = tab.project_root.clone();
+            .ok_or("Project tab not found")?;
+        let tab = self.tab_mut(tab_id).ok_or("Project tab not found")?;
         let title = format!(
             "{} · {}",
             config.display_name,
-            config.branch.as_ref().unwrap_or(&"work".to_string())
+            config.branch.as_deref().unwrap_or("work")
         );
         let window = tab
             .workspace
@@ -8065,113 +7781,28 @@ impl AppRuntime {
             .set_surface_owner(&window.id, Some(gwt::WindowSurfaceOwner::Agents));
         self.register_window(tab_id, &window.id);
         let window_id = combined_window_id(tab_id, &window.id);
-
+        let generation = self
+            .window_lifecycle_generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&window_id)
+            .copied();
         self.window_pty_statuses
-            .insert(window_id.clone(), WindowProcessStatus::Running);
+            .insert(window_id.clone(), WindowProcessStatus::Starting);
         self.window_hook_states.remove(&window_id);
-
-        // SPEC-2359 US-80 (FR-427): register the Start-Work Shell as a
-        // first-class Work so it appears in the Active Work / Workspace
-        // projection like an agent. `config.branch` is set even for new
-        // branches, so the branch-derived Work id is stable before the worktree
-        // exists; `config.working_dir` is `None` until the async launch creates
-        // a new-branch worktree.
-        let live_session_ids: std::collections::HashSet<String> = self
-            .active_agent_sessions
-            .values()
-            .map(|session| session.session_id.clone())
-            .collect();
-        let shell_work_registered = match save_shell_work_projection(
-            &project_root_path,
-            &window_id,
-            config.working_dir.clone(),
-            config.branch.clone(),
-            &live_session_ids,
-        ) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    project_root = %project_root_path.display(),
-                    window_id = %window_id,
-                    error = %error,
-                    "shell Work projection registration skipped"
-                );
-                false
-            }
-        };
-
         let mut events = vec![self.workspace_state_broadcast(&context)];
-        if shell_work_registered {
-            if let Some(tab) = self.tab(tab_id) {
-                if let Some(projection) = self.active_work_projection_for_tab(tab_id, tab) {
-                    events.push(OutboundEvent::project(
-                        context.project_key.clone(),
-                        BackendEvent::ActiveWorkProjection {
-                            projection: Box::new(projection),
-                        },
-                    ));
-                }
-            }
-        }
         events.extend(self.status_events(
             window_id.clone(),
-            WindowProcessStatus::Running,
-            Some("Launching...".to_string()),
+            WindowProcessStatus::Starting,
+            Some("Launching...".into()),
         ));
-
-        let proxy = self.proxy.for_project(context);
-        let profile_config_path = self.profile_config_path()?;
-        thread::spawn(move || {
-            Self::spawn_wizard_shell_window_async(
-                proxy,
-                project_root,
-                window_id,
-                config,
-                profile_config_path,
-            );
-        });
-
-        Ok(events)
-    }
-
-    pub(crate) fn spawn_wizard_shell_window_async(
-        proxy: AppEventProxy,
-        project_root: String,
-        window_id: String,
-        mut config: ShellLaunchConfig,
-        profile_config_path: PathBuf,
-    ) {
-        let result = (|| {
-            proxy.send(UserEvent::LaunchProgress {
-                window_id: window_id.clone(),
-                message: "Preparing worktree...".to_string(),
-            });
-            resolve_shell_launch_worktree(Path::new(&project_root), &mut config)?;
-            let worktree_path = config
-                .working_dir
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&project_root));
-            gwt_agent::LaunchEnvironment::from_active_profile(
-                &profile_config_path,
-                config.runtime_target,
-            )?
-            .with_project_root(&worktree_path)
-            .apply_to_parts(&mut config.env_vars, &mut config.remove_env);
-
-            if config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker {
-                proxy.send(UserEvent::LaunchProgress {
-                    window_id: window_id.clone(),
-                    message: "Starting Docker service...".to_string(),
-                });
-            }
-
-            build_shell_process_launch(Path::new(&project_root), &mut config)
-        })();
-
-        proxy.send(UserEvent::ShellLaunchComplete {
+        events.extend(self.queue_project_owner_shell(
+            &context,
             window_id,
-            result: Box::new(result),
-        });
+            generation,
+            Box::new(config),
+        )?);
+        Ok(events)
     }
 
     pub(super) fn refresh_open_launch_wizard_from_cache(

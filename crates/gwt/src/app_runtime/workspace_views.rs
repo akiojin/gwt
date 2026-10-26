@@ -36,11 +36,10 @@ use gwt::cli::hook::health::ManagedHookFailureSnapshot;
 use super::{
     active_agent_summary_from_session, current_git_branch, local_branch_exists,
     merge_active_sessions_into_projection, normalize_branch_name, origin_remote_ref,
-    retain_live_workspace_agents, save_workspace_launch_projection,
-    workspace_cleanup_candidate_for_projection, workspace_projection_owner_title,
-    ActiveAgentSession, AppRuntime, BackendEvent, ClientId, IssueBranchLinkStore, OutboundEvent,
-    ProjectContext, ProjectTabRuntime, UserEvent, WindowProcessStatus,
-    WorkspaceLaunchProjectionKind, WorkspaceResumeContext,
+    retain_live_workspace_agents, workspace_cleanup_candidate_for_projection,
+    workspace_projection_owner_title, ActiveAgentSession, AppRuntime, BackendEvent, ClientId,
+    IssueBranchLinkStore, OutboundEvent, ProjectContext, ProjectTabRuntime, UserEvent,
+    WindowProcessStatus, WorkspaceResumeContext,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -2057,13 +2056,6 @@ pub(super) fn workspace_work_event_kind_wire(
     }
 }
 
-pub(super) fn non_empty_workspace_text(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
 pub(super) fn workspace_resume_context_from_projection(
     projection: &gwt_core::workspace_projection::WorkspaceProjection,
 ) -> WorkspaceResumeContext {
@@ -2089,46 +2081,7 @@ pub(super) fn workspace_resume_context_from_journal(
     }
 }
 
-/// #3065: build the Workspace Resume context from the resumed branch's own
-/// Work item. The repo-shared current projection (`current.json`) must NOT be
-/// the source here: it carries the identity of whatever Work last wrote it,
-/// and replaying that identity into a different Work's resume event is how
-/// one Work's owner/title leaked into every other Workspace row. When no
-/// Work item matches the container, the context is neutral — never the
-/// shared identity.
-pub(super) fn workspace_resume_context_for_work_item(
-    project_state_root: &Path,
-    branch: Option<&str>,
-    worktree_path: &Path,
-) -> WorkspaceResumeContext {
-    let item = gwt_core::workspace_projection::load_workspace_work_items(project_state_root)
-        .ok()
-        .flatten()
-        .and_then(|projection| {
-            gwt_core::workspace_projection::find_work_item_for_container(
-                &projection,
-                project_state_root,
-                branch,
-                Some(worktree_path),
-            )
-            .cloned()
-        });
-    match item {
-        Some(item) => WorkspaceResumeContext {
-            title: non_empty_workspace_text(Some(&item.title)),
-            owner: non_empty_workspace_text(item.owner.as_deref()),
-            summary: non_empty_workspace_text(item.summary.as_deref())
-                .or_else(|| non_empty_workspace_text(item.intent.as_deref())),
-            next_action: item.latest_next_action().map(str::to_string),
-        },
-        None => WorkspaceResumeContext {
-            title: None,
-            owner: None,
-            summary: None,
-            next_action: None,
-        },
-    }
-}
+pub(super) use gwt::project_runtime::installation::workspace_resume_context_for_work_item;
 
 pub(super) fn workspace_resume_owner_issue_number(owner: Option<&str>) -> Option<u64> {
     let owner = owner?.trim();
@@ -2856,10 +2809,7 @@ fn active_workspace_child_work(
     session_index: Option<&std::collections::HashMap<&str, &gwt_agent::Session>>,
 ) -> gwt::ActiveWorkspaceWorkView {
     let lifecycle_state = work.lifecycle_state.clone();
-    let manual_close_allowed = lifecycle_state == "paused" && work.active_agents == 0;
-    let close_blocked_reason = (!manual_close_allowed
-        && !matches!(lifecycle_state.as_str(), "done" | "discarded"))
-    .then(|| "live_agent".to_string());
+    let (manual_close_allowed,close_blocked_reason) = gwt::project_runtime::agent_dispatch::manual_work_close_policy(&lifecycle_state,work.active_agents,false);
     gwt::ActiveWorkspaceWorkView {
         id: work.id.clone(),
         title: work.title.clone(),
@@ -2921,8 +2871,7 @@ pub(super) fn mark_remote_only_active_works(
         work.remote_only = matches!(branch_local, Some(false));
         if work.remote_only {
             for child in &mut work.works {
-                child.manual_close_allowed = false;
-                child.close_blocked_reason = Some("remote_environment_unknown".to_string());
+                (child.manual_close_allowed,child.close_blocked_reason)=gwt::project_runtime::agent_dispatch::manual_work_close_policy(&child.lifecycle_state,0,true);
             }
         }
     }
@@ -3131,120 +3080,7 @@ pub(super) fn active_agent_session_matches_work(
     branch_matches || worktree_matches
 }
 
-fn unassigned_agent_summary_from_session(
-    session: &ActiveAgentSession,
-    updated_at: chrono::DateTime<chrono::Utc>,
-) -> gwt_core::workspace_projection::WorkspaceAgentSummary {
-    let mut summary = active_agent_summary_from_session(session, updated_at);
-    summary.affiliation_status =
-        gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Unassigned;
-    summary.workspace_id = None;
-    summary
-}
-
-pub(super) fn agent_launch_purpose_title(
-    project_root: &Path,
-    linked_issue_number: Option<u64>,
-    branch_name: Option<&str>,
-    issue_link_cache_dir: &Path,
-) -> gwt_core::error::Result<Option<String>> {
-    let issue_title = linked_issue_number
-        .and_then(|issue_number| issue_title_from_cache(project_root, issue_number))
-        .or_else(|| {
-            linked_issue_number_for_branch(project_root, branch_name, issue_link_cache_dir)
-                .and_then(|issue_number| issue_title_from_cache(project_root, issue_number))
-        });
-    match issue_title {
-        Some(title) => Ok(Some(title)),
-        None => workspace_projection_owner_title(project_root, branch_name),
-    }
-}
-
-fn issue_title_from_cache(project_root: &Path, issue_number: u64) -> Option<String> {
-    // #3426: use the canonical workspace-home-aware cache resolution (with the
-    // detached fallback) so managed roots read the same cache as execution
-    // owner-kind detection and title sync.
-    let cache_root = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
-    let entry =
-        gwt_github::Cache::new(cache_root).load_entry(gwt_github::IssueNumber(issue_number))?;
-    let title = entry.snapshot.title.trim();
-    (!title.is_empty()).then(|| title.to_string())
-}
-
-fn linked_issue_number_for_branch(
-    project_root: &Path,
-    branch_name: Option<&str>,
-    issue_link_cache_dir: &Path,
-) -> Option<u64> {
-    let branch_name = branch_name?.trim();
-    if branch_name.is_empty() {
-        return None;
-    }
-    let repo_hash = gwt::index_worker::detect_repo_hash(project_root)?;
-    let path = issue_link_cache_dir
-        .join("issue-links")
-        .join(format!("{}.json", repo_hash.as_str()));
-    let bytes = std::fs::read(path).ok()?;
-    let store = serde_json::from_slice::<IssueBranchLinkStore>(&bytes).ok()?;
-    store.branches.get(branch_name).copied()
-}
-
-pub(super) fn save_start_work_workspace_projection(
-    project_root: &Path,
-    session: &ActiveAgentSession,
-    base_branch: &str,
-    linked_issue_number: Option<u64>,
-    canonical_owner: Option<gwt::cli::execution_state::ExecutionOwnerKey>,
-    workspace_resume_context: Option<&WorkspaceResumeContext>,
-    live_session_ids: Option<&std::collections::HashSet<String>>,
-) -> Result<(), String> {
-    if workspace_resume_context.is_none() && linked_issue_number.is_none() {
-        let now = chrono::Utc::now();
-        return gwt_core::workspace_projection::mutate_workspace_projection(
-            project_root,
-            |projection| {
-                projection
-                    .register_unassigned_agent(unassigned_agent_summary_from_session(session, now));
-                projection.updated_at = now;
-                Ok(())
-            },
-        )
-        .map_err(|error| error.to_string());
-    }
-    save_workspace_launch_projection(
-        project_root,
-        session,
-        Some(base_branch),
-        linked_issue_number,
-        canonical_owner,
-        workspace_resume_context,
-        WorkspaceLaunchProjectionKind::StartWork,
-        live_session_ids,
-    )
-}
-
-pub(super) fn save_resumed_workspace_projection(
-    project_root: &Path,
-    session: &ActiveAgentSession,
-    base_branch: Option<&str>,
-    linked_issue_number: Option<u64>,
-    canonical_owner: Option<gwt::cli::execution_state::ExecutionOwnerKey>,
-    workspace_resume_context: &WorkspaceResumeContext,
-    live_session_ids: Option<&std::collections::HashSet<String>>,
-) -> Result<(), String> {
-    save_workspace_launch_projection(
-        project_root,
-        session,
-        base_branch,
-        linked_issue_number,
-        canonical_owner,
-        Some(workspace_resume_context),
-        WorkspaceLaunchProjectionKind::Resume {
-            created_by_start_work: session.branch_name.starts_with("work/"),
-        },
-        live_session_ids,
-    )
-}
+pub(super) use gwt::project_runtime::installation::agent_launch_purpose_title;
 
 fn prepare_active_work_projection(
     input: ActiveWorkProjectionPrepareInput,
@@ -3778,8 +3614,7 @@ fn refresh_cached_workspace_runtime_state(work: &mut gwt::ActiveWorkItemView) {
             } else {
                 format!("{blocked} blocked agents")
             };
-            child.manual_close_allowed = false;
-            child.close_blocked_reason = Some("live_agent".to_string());
+            (child.manual_close_allowed,child.close_blocked_reason)=gwt::project_runtime::agent_dispatch::manual_work_close_policy(&child.lifecycle_state,active+blocked,false);
         } else if active > 0 {
             child.lifecycle_state = "active".to_string();
             child.status_category = "active".to_string();
@@ -3788,16 +3623,12 @@ fn refresh_cached_workspace_runtime_state(work: &mut gwt::ActiveWorkItemView) {
             } else {
                 format!("{active} active agents")
             };
-            child.manual_close_allowed = false;
-            child.close_blocked_reason = Some("live_agent".to_string());
+            (child.manual_close_allowed,child.close_blocked_reason)=gwt::project_runtime::agent_dispatch::manual_work_close_policy(&child.lifecycle_state,active+blocked,false);
         } else if child.lifecycle_state == "active" {
             child.lifecycle_state = "paused".to_string();
             child.status_category = "idle".to_string();
             child.status_text = "Paused".to_string();
-            if child.close_blocked_reason.as_deref() != Some("remote_environment_unknown") {
-                child.manual_close_allowed = true;
-                child.close_blocked_reason = None;
-            }
+            (child.manual_close_allowed,child.close_blocked_reason)=gwt::project_runtime::agent_dispatch::manual_work_close_policy(&child.lifecycle_state,0,child.close_blocked_reason.as_deref()==Some("remote_environment_unknown"));
         }
     }
 
@@ -3851,10 +3682,7 @@ fn merge_fresh_cached_child(
     target.close_blocked_reason = fresh.close_blocked_reason;
     target.execution_diagnosis = retained_diagnosis.or(fresh.execution_diagnosis);
     target.updated_at = fresh.updated_at;
-    if target.manual_close_allowed && retained_remote_guard.is_some() {
-        target.manual_close_allowed = false;
-        target.close_blocked_reason = retained_remote_guard;
-    }
+    (target.manual_close_allowed,target.close_blocked_reason)=gwt::project_runtime::agent_dispatch::retain_remote_work_close_guard(target.manual_close_allowed,target.close_blocked_reason.take(),retained_remote_guard.is_some());
 }
 
 fn merge_fresh_cached_root(
@@ -4680,7 +4508,7 @@ impl AppRuntime {
         ))
     }
 
-    fn in_memory_active_work_projection_for_tab(
+    pub(super) fn in_memory_active_work_projection_for_tab(
         &self,
         tab_id: &str,
         tab: &ProjectTabRuntime,
@@ -5196,32 +5024,9 @@ impl AppRuntime {
                     })
             })
             .flatten();
-        if !fresh
-            || !state
-                .active_work_projection_cache
-                .borrow()
-                .contains_key(&context.tab_id)
-        {
-            self.schedule_active_work_projection_refresh(&context.project_root, None);
-            return Err(("Work close eligibility is unavailable or stale; refresh scheduled, retry after the Active Work view refreshes".into(), true));
-        }
-        let target = target.ok_or_else(|| {
-            (
-                "exact Work is not present in the current project Active Work view".into(),
-                false,
-            )
-        })?;
-        if !target.manual_close_allowed
-            || target.agents.iter().any(|agent| {
-                matches!(
-                    agent.status_category.as_str(),
-                    "active" | "running" | "blocked"
-                )
-            })
-        {
-            return Err((format!("Work close refused: manual_close_allowed must be true and active_agents must be zero ({})", target.close_blocked_reason.as_deref().unwrap_or("not eligible")), false));
-        }
-        Ok(target)
+        let cache_present=state.active_work_projection_cache.borrow().contains_key(&context.tab_id);
+        if !fresh || !cache_present { self.schedule_active_work_projection_refresh(&context.project_root,None); }
+        gwt::project_runtime::agent_dispatch::validate_work_close_target(fresh,cache_present,target)
     }
 
     /// Apply the accepted in-memory stop to the already materialized Work view
@@ -7178,3 +6983,9 @@ mod bounded_cache_merge_tests {
         assert_eq!(history_git_identity_conflict_checks(), 0);
     }
 }
+
+pub(super) use gwt::project_runtime::workspace::non_empty_workspace_text;
+#[cfg(test)]
+pub(super) use gwt::project_runtime::workspace::{
+    save_resumed_workspace_projection, save_start_work_workspace_projection,
+};

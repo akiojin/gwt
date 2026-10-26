@@ -32,7 +32,7 @@ use super::{
     plan_orphan_intake_worktree_prune, plan_orphan_intake_worktree_prune_from_inventory,
     same_worktree_path, should_auto_start_restored_window, workspace_resume_context_for_work_item,
     AgentCapabilityIssuer, AppRuntime, OrphanIntakePrunePlan, OutboundEvent,
-    PendingStartupAutoResumeSession, PreparedProjectWindowRestore, WindowProcessStatus,
+    PendingStartupAutoResumeSession, PreparedProjectWindowRestore, WindowPreset, WindowProcessStatus,
     WorkspaceResumeContext,
 };
 
@@ -714,18 +714,7 @@ pub(super) fn codex_home_for_startup(env_codex_home: Option<std::ffi::OsString>)
     }
 }
 
-pub(super) fn mark_auto_resume_source_completed(sessions_dir: &Path, session_id: &str) {
-    let _ = gwt_agent::update_session_with_wait(
-        sessions_dir,
-        session_id,
-        std::time::Duration::from_secs(2),
-        |session| {
-            session.update_status(gwt_agent::AgentStatus::Stopped);
-            session.restore_window_on_startup = false;
-            Ok(())
-        },
-    );
-}
+pub(super) use gwt::project_runtime::installation::mark_auto_resume_source_completed;
 
 impl AppRuntime {
     pub(crate) fn bootstrap(&mut self) {
@@ -1659,32 +1648,6 @@ impl AppRuntime {
             RestoreAdmissionLog::default().refuse(&session.id, RestoreRefusal::WorktreeMissing);
             return Vec::new();
         }
-        if self.restore_would_resurrect_a_foreign_pm(tab_id, &session) {
-            return Vec::new();
-        }
-        if self.restore_would_resurrect_an_unregistered_pm(tab_id, &session) {
-            self.refuse_unregistered_pm_restore(tab_id, &session.id);
-            return Vec::new();
-        }
-        // Issue #4375: refreshing the resident PM's worktree is Git work whose
-        // cost scales with the repository, and this path runs inside the
-        // surface-ready restore drain. Prepare it off the event loop and resume
-        // the spawn from the completion event.
-        if gwt::pm_registry::is_pm_worktree(&session.worktree_path) {
-            let Some(project_root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
-                return Vec::new();
-            };
-            return self.spawn_pm_worktree_preparation(
-                super::pm::PmWorktreeContinuation::ResumeSession {
-                    tab_id: tab_id.to_string(),
-                    project_root,
-                    session: Box::new(session),
-                    workspace_resume_context,
-                    origin,
-                    register_pm_launch: false,
-                },
-            );
-        }
         self.spawn_prepared_restored_agent_session(
             tab_id,
             session,
@@ -1693,198 +1656,75 @@ impl AppRuntime {
         )
     }
 
-    /// The part of [`Self::spawn_restored_agent_session`] that runs once the PM
-    /// worktree — when the Session lives in one — has been prepared off the
-    /// GUI event loop.
     pub(super) fn spawn_prepared_restored_agent_session(
         &mut self,
         tab_id: &str,
-        mut session: gwt_agent::Session,
+        session: gwt_agent::Session,
         workspace_resume_context: Option<WorkspaceResumeContext>,
         origin: RestoreOrigin,
     ) -> Vec<OutboundEvent> {
-        // Issue #4783 AC-2: re-evaluate the admission immediately before the
-        // spawn. A refusal here is logged like the sweep's, and a terminal
-        // one removes its placeholder the same way; the caller then counts
-        // the missing spawn as `launch_not_started`.
-        if origin == RestoreOrigin::Automatic {
-            if let Some(refusal) = self.late_restore_refusal(tab_id, &session) {
-                RestoreAdmissionLog::default().refuse(&session.id, refusal);
-                if let Some(reason) = refusal.removal_reason() {
-                    self.remove_refused_session_restore(tab_id, &session.id, None, reason);
-                }
-                return Vec::new();
-            }
-        }
-        let member_root = (!gwt::pm_registry::is_canonical_pm_worktree(&session.worktree_path)
-            && !session.review_dispatch)
-            .then(|| self.tab(tab_id).map(|tab| tab.project_root.clone()))
-            .flatten();
-        if let Some(root) = member_root.as_ref() {
-            if session.agent_name.is_none() {
-                // Only a Session already admitted for this restore may migrate.
-                // A saved placeholder is exact Session provenance, not a name join.
-                let previous = session.clone();
-                let existing_name = self.tab(tab_id).and_then(|tab| {
-                    tab.workspace
-                        .persisted()
-                        .windows
-                        .iter()
-                        .find(|window| window.session_id.as_deref() == Some(session.id.as_str()))
-                        .and_then(|window| window.agent_name.clone())
-                });
-                let name = match existing_name {
-                    Some(name) => Ok(name),
-                    None => {
-                        let known = self
-                            .tab(tab_id)
-                            .map(|tab| {
-                                tab.workspace
-                                    .persisted()
-                                    .windows
-                                    .iter()
-                                    .filter_map(|window| window.agent_name.clone())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let language = gwt_config::Settings::load()
-                            .map(|settings| settings.ai.effective_language())
-                            .unwrap_or("en");
-                        let history = gwt_core::paths::gwt_project_dir_for_repo_path(root)
-                            .join("agent-names.jsonl");
-                        gwt::agent_names::allocate(&history, language, &HashSet::new(), &known)
-                    }
-                };
-                let result = name.and_then(|name| {
-                    session.agent_name = Some(name);
-                    session.save_if_unchanged(&self.sessions_dir, &previous).map_err(|error| error.to_string())
-                        .and_then(|saved| saved.then_some(()).ok_or_else(|| "Session changed during restore naming; retry with the current Session".to_string()))
-                });
-                if let Err(error) = result {
-                    return self.restore_launch_error_events(tab_id, &session, origin, error);
-                }
-            }
-            if let Err(error) = gwt::agent_names::adopt_project_member_session(
-                root,
-                &self.sessions_dir,
-                &mut session,
-            ) {
-                return self.restore_launch_error_events(tab_id, &session, origin, error);
-            }
-        }
-        let mut config = launch_config_from_persisted_session(&session);
-        if origin == RestoreOrigin::UserRequested {
-            config.launch_route = gwt_agent::LaunchRoute::Manual;
-        }
-        // Issue #4783 AC-2: tell the launch worker this Resume is a restore
-        // nobody asked for, so a terminal predecessor generation is left
-        // alone instead of being continued into a new Active generation.
-        config.automatic_restore = origin == RestoreOrigin::Automatic;
-        let mut agent_name = self
-            .tab(tab_id)
-            .and_then(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .find(|window| {
-                        crate::runtime_support::window_is_agent_pane(window)
-                            && matches!(
-                                window.status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                            && window.session_id.as_deref() == Some(session.id.as_str())
-                    })
-                    .and_then(|window| window.agent_name.clone())
-            })
-            .or_else(|| session.agent_name.clone());
-        let reserved_member = if let Some(root) = member_root.as_ref() {
-            let token = uuid::Uuid::new_v4().to_string();
-            let member = match gwt::agent_names::reserve_project_member(
-                root,
-                &self.sessions_dir,
-                &token,
-                session.linked_issue_number,
-                session.linked_issue_number.and_then(|number| {
-                    gwt::issue_monitor_worker::cached_agent_member_spec_owner(root, number)
-                }),
-                None,
-                session.agent_member_id.as_deref(),
-            ) {
-                Ok(member) => member,
-                Err(error) => {
-                    return self.restore_launch_error_events(tab_id, &session, origin, error)
-                }
-            };
-            let reservation = member
-                .assignment
-                .as_ref()
-                .expect("reserved restore assignment")
-                .reservation_id
-                .clone();
-            config
-                .env_vars
-                .insert("GWT_AGENT_MEMBER_ID".into(), member.agent_member_id.clone());
-            config
-                .env_vars
-                .insert("GWT_AGENT_RESERVATION_ID".into(), reservation.clone());
-            agent_name = Some(member.name);
-            Some((root.clone(), member.agent_member_id, reservation))
-        } else {
-            None
+        let Some(context) = self.project_context(tab_id) else {
+            return Vec::new();
         };
-        // A member survives a new provider conversation and explicit Issue
-        // restart. Exact member reservation below rejects an occupied identity;
-        // display-name initials never authorize replacing it.
-        self.remove_stale_paused_agent_window(tab_id, &session.id, None);
-        // Snapshot the window registry *after* the paused placeholder is
-        // removed: the freshly spawned window may reuse the placeholder's id
-        // (ids are assigned lowest-free), so a pre-removal snapshot would fail
-        // to detect it and the source session would never be retired.
-        let existing_windows = self
-            .window_lookup
-            .keys()
-            .cloned()
-            .collect::<std::collections::HashSet<_>>();
-        match self.spawn_agent_window_with_identity(
-            tab_id,
-            config,
-            workspace_resume_context,
-            agent_name.clone(),
+        let Some(tab) = self.tab_mut(tab_id) else {
+            return Vec::new();
+        };
+        // Reuse the saved layout alias. The owner alone decides source admission,
+        // member/name migration, native conversation reuse, and retirement.
+        let raw_id = tab
+            .workspace
+            .persisted()
+            .windows
+            .iter()
+            .find(|window| {
+                crate::runtime_support::window_is_agent_pane(window)
+                    && window.session_id.as_deref() == Some(session.id.as_str())
+            })
+            .map(|window| window.id.clone())
+            .unwrap_or_else(|| {
+                tab.workspace
+                    .add_window_with_title(WindowPreset::Agent, session.display_name.clone(), true)
+                    .id
+            });
+        tab.workspace
+            .set_session_id(&raw_id, Some(session.id.clone()));
+        tab.workspace
+            .set_agent_name(&raw_id, session.agent_name.clone());
+        tab.workspace
+            .set_agent_id(&raw_id, session.agent_id.command().to_string());
+        if let Some(purpose) = workspace_resume_context
+            .as_ref()
+            .and_then(WorkspaceResumeContext::purpose_title)
+        {
+            let _ = tab.workspace.set_purpose_title(&raw_id, Some(purpose));
+        }
+        self.register_window(tab_id, &raw_id);
+        let window_id = combined_window_id(tab_id, &raw_id);
+        let generation = self
+            .window_lifecycle_generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&window_id)
+            .copied();
+        if origin == RestoreOrigin::Automatic {
+            gwt::perf::startup::track_terminal(&window_id);
+            self.restore_launch_windows
+                .insert(window_id.clone(), Some(session.id.clone()));
+        }
+        let owner_origin = if origin == RestoreOrigin::Automatic {
+            gwt_agent::SessionLaunchOrigin::AutomaticRestore
+        } else {
+            gwt_agent::SessionLaunchOrigin::UserRestart
+        };
+        match self.queue_project_owner_restore(
+            &context,
+            window_id,
+            generation,
+            Box::new(session.clone()),
+            owner_origin,
         ) {
-            Ok(events) => {
-                if let Some(window_id) = self
-                    .window_lookup
-                    .keys()
-                    .find(|window_id| !existing_windows.contains(*window_id))
-                    .cloned()
-                {
-                    // Issue #4143 (AC-3): mark the in-flight automatic restore
-                    // so a failure before PTY start closes the empty pane
-                    // instead of persisting it into the next generation. A
-                    // restart the operator asked for is deliberately unmarked:
-                    // that pane is the diagnostic they are waiting for.
-                    if origin == RestoreOrigin::Automatic {
-                        gwt::perf::startup::track_terminal(&window_id);
-                        self.restore_launch_windows
-                            .insert(window_id.clone(), Some(session.id.clone()));
-                    }
-                    self.pending_auto_resume_sources
-                        .insert(window_id, session.id);
-                }
-                events
-            }
-            Err(error) => {
-                if let Some((root, member, reservation)) = reserved_member {
-                    let _ = gwt::agent_names::release_project_member(
-                        &root,
-                        &self.sessions_dir,
-                        &member,
-                        &reservation,
-                    );
-                }
-                self.restore_launch_error_events(tab_id, &session, origin, error)
-            }
+            Ok(events) => events,
+            Err(error) => self.restore_launch_error_events(tab_id, &session, origin, error),
         }
     }
 

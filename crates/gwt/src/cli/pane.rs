@@ -2412,13 +2412,14 @@ mod tests {
             assert_eq!(pane["recommended_action"], "none");
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        let owner_id=format!("{}::agent-3",gwt_core::paths::project_scope_hash(&project));
         let command =
-            super::super::json_envelope::parse_operation("pane.health", &json!({"id":"agent-3"}))
+            super::super::json_envelope::parse_operation("pane.health", &json!({"id":owner_id}))
                 .unwrap();
         let (_, output) = super::super::run_collect(&mut env, command).unwrap();
         let result: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(result["panes"].as_array().unwrap().len(), 1);
-        assert_eq!(result["panes"][0]["id"], "agent-3");
+        assert_eq!(result["panes"][0]["id"], owner_id);
     }
 
     #[test]

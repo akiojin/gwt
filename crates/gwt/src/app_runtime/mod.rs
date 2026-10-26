@@ -570,62 +570,194 @@ fn claim_incarnation(counter: &std::sync::atomic::AtomicU64) -> u64 {
 }
 
 pub struct WindowRuntime {
-    /// Removed when this session ends or its launch is torn down.
-    _initial_prompt_file: Option<Arc<tempfile::TempPath>>,
-    /// Process-local identity of this exact PTY runtime. A window id may be
-    /// reused by a successor, so background events must carry this value and
-    /// prove they still belong to the runtime currently stored for the id.
-    incarnation: u64,
-    /// SPEC-3885 T-020: when this runtime started, in milliseconds since the
-    /// Unix epoch. It is the Issue row's elapsed-time source, so it must not
-    /// move when the agent merely changes state.
-    started_at_ms: u64,
-    pane: Arc<Mutex<Pane>>,
-    /// Lock-free process lifecycle handle captured before the reader/status
-    /// workers can contend on `pane`. GUI-thread teardown must never acquire
-    /// the display/parser mutex merely to signal or probe the child.
-    pty: Arc<PtyHandle>,
-    /// Handle to the background reader thread that forwards PTY output.
-    /// Taken and joined during `stop_window_runtime` so the reader releases
-    /// its Arc clone of `pane` before the runtime is fully torn down.
-    output_thread: Option<JoinHandle<()>>,
-    /// Handle to the process status watcher. It is independent from PTY EOF
-    /// because some agent exits can leave the terminal reader waiting even
-    /// after the direct child has finished.
-    status_thread: Option<JoinHandle<()>>,
+    pub(crate) incarnation: u64,
+    pub(crate) owner_pane_id: String,
+    pub(crate) started_at_ms: u64,
+    pub(crate) client: gwt::project_runtime::client::ProjectRuntimeClient,
+    pub(crate) owner_identity: gwt::daemon_subscriber::ProjectOwnerIdentity,
+    pub(crate) screen: String,
+    pub(crate) screen_ansi: Vec<u8>,
+    pub(crate) screen_seq: u64,
+    pub(crate) output_seq: u64,
+    pub(crate) status_revision: u64,
+    pub(crate) raw_status: gwt::WindowProcessStatus,
+    pub(crate) status: gwt::WindowProcessStatus,
+    pub(crate) detail: Option<String>,
+    pub(crate) child_pid: Option<u32>,
+    pub(crate) exit_confirmed: bool,
+    pub(crate) exit_code: Option<u32>,
 }
 
 impl WindowRuntime {
-    fn new(incarnation: u64, pane: Arc<Mutex<Pane>>) -> Self {
-        let pty = pane
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .shared_pty();
+    pub(crate) fn remote(
+        owner_pane_id: String,
+        incarnation: u64,
+        started_at_ms: u64,
+        client: gwt::project_runtime::client::ProjectRuntimeClient,
+        owner_identity: gwt::daemon_subscriber::ProjectOwnerIdentity,
+    ) -> Self {
         Self {
             incarnation,
-            _initial_prompt_file: None,
-            started_at_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|since| since.as_millis() as u64)
-                .unwrap_or_default(),
-            pane,
-            pty,
-            output_thread: None,
-            status_thread: None,
+            owner_pane_id,
+            started_at_ms,
+            client,
+            owner_identity,
+            screen: String::new(),
+            screen_ansi: Vec::new(),
+            screen_seq: 0,
+            output_seq: 0,
+            status_revision: 0,
+            raw_status: gwt::WindowProcessStatus::Running,
+            status: gwt::WindowProcessStatus::Running,
+            detail: None,
+            child_pid: None,
+            exit_confirmed: false,
+            exit_code: None,
         }
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum RemoteRuntimeCommandKind {
+    Input { reply_client: Option<ClientId> },
+    Resize,
+    Stop,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteRuntimeCommandCompletion {
+    pub(crate) context: ProjectContext,
+    pub(crate) connection_id: u64,
+    pub(crate) identity: gwt::daemon_subscriber::ProjectOwnerIdentity,
+    pub(crate) id: String,
+    pub(crate) incarnation: u64,
+    pub(crate) kind: RemoteRuntimeCommandKind,
+    pub(crate) result: Result<(), String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteOwnerSnapshotCompletion {
+    pub(crate) context: ProjectContext,
+    pub(crate) connection_id: u64,
+    pub(crate) identity: gwt::daemon_subscriber::ProjectOwnerIdentity,
+    pub(crate) id: String,
+    pub(crate) incarnation: u64,
+    pub(crate) status_revision: u64,
+    pub(crate) client_id: Option<ClientId>,
+    pub(crate) result: Result<RemoteRuntimeSnapshot, String>,
+}
+
+enum RemoteOwnerLaunchRequest {
+    Agent {
+        config: Box<gwt_agent::LaunchConfig>,
+        metadata: Box<gwt::project_runtime::launch_payload::OwnerLaunchMetadata>,
+    },
+    ConfiguredShell {
+        config: Box<gwt::launch_wizard::ShellLaunchConfig>,
+    },
+    RestoreSavedSession {
+        expected_source: Box<gwt_agent::Session>,
+        origin: gwt_agent::SessionLaunchOrigin,
+    },
+}
+
+pub(crate) type RemoteLaunchClientCell =
+    Arc<Mutex<Option<Result<gwt::project_runtime::client::ProjectRuntimeClient, String>>>>;
+pub(crate) type RemoteLaunchCancelAck = Arc<tokio::sync::Mutex<Option<Result<(), String>>>>;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(crate) struct RemoteRestoreRefusal {
+    pub(crate) message: String,
+    pub(crate) code: String,
+    pub(crate) remove_placeholder: bool,
+    pub(crate) source_session_id: String,
+    pub(crate) retryable: bool,
+}
+
+#[derive(Clone)]
+pub(crate) enum RemoteOwnerLaunchOutcome {
+    Runtime(RemoteRuntimeSnapshot, Option<gwt_agent::Session>),
+    NaturallyClosed { incarnation: u64, session_id: Option<String> },
+}
+
+#[derive(Clone)]
+pub(crate) struct RemoteOwnerLaunchComplete {
+    pub(crate) context: ProjectContext,
+    pub(crate) window_id: String,
+    pub(crate) generation: u64,
+    pub(crate) owner_pane_id: String,
+    pub(crate) operation_id: String,
+    pub(crate) client_cell: RemoteLaunchClientCell,
+    pub(crate) cancel_ack: RemoteLaunchCancelAck,
+    pub(crate) restore_refusal: Option<RemoteRestoreRefusal>,
+    pub(crate) result: Result<RemoteOwnerLaunchOutcome, String>,
+}
+impl std::fmt::Debug for RemoteOwnerLaunchComplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteOwnerLaunchComplete")
+            .field("window_id", &self.window_id)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RemoteOwnerInventoryComplete {
+    pub(crate) context: ProjectContext,
+    pub(crate) connection_id: Option<u64>,
+    pub(crate) client: Option<gwt::project_runtime::client::ProjectRuntimeClient>,
+    pub(crate) focus_owner_pane: Option<String>,
+    pub(crate) status_revisions: Vec<(String, u64, u64, gwt::daemon_subscriber::ProjectOwnerIdentity)>,
+    pub(crate) continue_request: Option<(String, String, String)>,
+    pub(crate) result: Result<Vec<(RemoteRuntimeSnapshot, Option<gwt_agent::Session>)>, String>,
+}
+impl std::fmt::Debug for RemoteOwnerInventoryComplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteOwnerInventoryComplete")
+            .field("context", &self.context)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Immutable owner snapshot; process identity is kept on the Rust runtime cache.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(crate) struct RemoteRuntimeSnapshot {
+    pub(crate) id: String,
+    pub(crate) incarnation: u64,
+    pub(crate) screen: String,
+    pub(crate) screen_ansi: Vec<u8>,
+    pub(crate) screen_seq: u64,
+    pub(crate) child_pid: Option<u32>,
+    pub(crate) started_at_ms: u64,
+    pub(crate) raw_status: WindowProcessStatus,
+    pub(crate) status: WindowProcessStatus,
+    #[serde(default)]
+    pub(crate) detail: Option<String>,
+    pub(crate) exit_confirmed: bool,
+    pub(crate) exit_code: Option<u32>,
+    #[serde(default)]
+    pub(crate) session_id: Option<String>,
+    #[serde(default)]
+    pub(crate) agent_id: Option<String>,
+    #[serde(default)]
+    pub(crate) agent_name: Option<String>,
+    #[serde(default)]
+    pub(crate) display_name: Option<String>,
+    #[serde(default)]
+    pub(crate) branch: Option<String>,
+    #[serde(default)]
+    pub(crate) worktree_path: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) closing: bool,
+    #[serde(default)]
+    pub(crate) runtime_target: Option<gwt_agent::LaunchRuntimeTarget>,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WorktreeFormProjection {
     Resolve,
     Persisted,
 }
 
-struct RuntimeStopThreads {
-    output_thread: Option<JoinHandle<()>>,
-    status_thread: Option<JoinHandle<()>>,
-}
 
 mod issue_monitor_delivery_ack;
 mod issue_monitor_list;
@@ -643,7 +775,6 @@ mod frontend_action_log;
 mod knowledge;
 mod launch;
 mod launch_errors;
-mod launch_output_mirror;
 mod loaders;
 mod migration;
 mod native_project_picker;
@@ -692,7 +823,6 @@ pub use knowledge::{KnowledgeLoadRequest, KnowledgeSearchRequest, ProjectIndexSe
 pub(crate) use launch::AgentLaunchCompletion;
 #[cfg(test)]
 pub(crate) use launch::AgentLaunchRuntimeContext;
-pub(crate) use launch::PreparedAgentLaunch;
 #[cfg(test)]
 use launch::{
     codex_hook_discovery_mode_for_launch_config,
@@ -735,15 +865,16 @@ use startup::mark_auto_resume_source_completed;
 use ui_trace::save_ui_trace_to_log_dir;
 use workspace::{
     active_agent_summary_from_session, merge_active_sessions_into_projection,
-    retain_live_workspace_agents, save_shell_work_projection, save_workspace_launch_projection,
+    retain_live_workspace_agents, save_shell_work_projection,
     workspace_cleanup_candidate_for_projection, workspace_projection_for_current_resume,
-    workspace_projection_owner_title, WorkspaceLaunchProjectionKind,
+    workspace_projection_owner_title,
 };
+#[cfg(test)]
+use workspace::{save_workspace_launch_projection, WorkspaceLaunchProjectionKind};
 use workspace_views::{
     active_agent_session_matches_work, active_work_cleanup_candidate_view_from_candidate,
     active_work_projection_from_saved_with_journal, agent_launch_purpose_title,
     linked_issue_workspace_context, non_empty_workspace_text, resume_branch_refs_snapshot,
-    save_resumed_workspace_projection, save_start_work_workspace_projection,
     session_exact_resume_materializable, work_session_index,
     workspace_journal_entry_view_from_entry, workspace_resume_branch_exists,
     workspace_resume_branch_from_journal_project_root, workspace_resume_context_for_work_item,
@@ -760,6 +891,8 @@ use workspace_views::{
     workspace_execution_diagnosis_view, workspace_work_agent_view_from_ref,
     workspace_work_event_kind_wire,
 };
+#[cfg(test)]
+use workspace_views::{save_resumed_workspace_projection, save_start_work_workspace_projection};
 pub(crate) use workspace_views::{
     ActiveWorkProjectionPrepared, ActiveWorkProjectionRefreshBroker,
     WorkspaceProjectionPatchPrepared,
@@ -776,14 +909,7 @@ pub(crate) use gwt::project_runtime::launch_payload::{
     WorkspaceResumeContext,
 };
 
-#[derive(Debug, Clone)]
-pub(crate) struct CachedContinueWorkOutcome {
-    pub(crate) work_id: String,
-    pub(crate) outcome: gwt::ContinueWorkOutcomeKind,
-    pub(crate) message: Option<String>,
-    pub(crate) error_code: Option<String>,
-    pub(crate) retryable: bool,
-}
+pub(crate) use gwt::project_runtime::continuation::CachedContinueWorkOutcome;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingStartupAutoResumeSession {
@@ -803,47 +929,30 @@ pub(crate) struct RecoveryCenterAction {
     pub(crate) board_entry_id: Option<String>,
 }
 
-#[derive(Debug)]
-pub(crate) enum AgentFrontendDispatchOutcome {
-    Dispatched(Vec<OutboundEvent>),
-    StaleCapability,
-    ExecutionAuthorityUnavailable,
-}
+pub(crate) use gwt::project_runtime::agent_frontend::AgentFrontendDispatchOutcome;
 
 #[cfg(test)]
 type AgentDispatchTestHook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 
 #[cfg(test)]
 std::thread_local! {
-    static AGENT_AFTER_DURABLE_CHECK_TEST_HOOK: AgentDispatchTestHook =
-        const { AgentDispatchTestHook::new(None) };
-    static AGENT_LEASED_MUTATION_TEST_HOOK: AgentDispatchTestHook =
-        const { AgentDispatchTestHook::new(None) };
-    static AGENT_PEER_CLOSE_AFTER_ACCEPTANCE_TEST_HOOK: AgentDispatchTestHook =
-        const { AgentDispatchTestHook::new(None) };
     static RUNTIME_HOOK_AGENT_FAILURE_AFTER_SCAN_TEST_HOOK: AgentDispatchTestHook =
         const { AgentDispatchTestHook::new(None) };
 }
 
 #[cfg(test)]
 fn set_agent_after_durable_check_test_hook(hook: impl FnOnce() + 'static) {
-    AGENT_AFTER_DURABLE_CHECK_TEST_HOOK.with(|slot| {
-        assert!(slot.replace(Some(Box::new(hook))).is_none());
-    });
+    gwt::project_runtime::agent_frontend::set_agent_after_durable_check_test_hook(hook);
 }
 
 #[cfg(test)]
 fn set_agent_leased_mutation_test_hook(hook: impl FnOnce() + 'static) {
-    AGENT_LEASED_MUTATION_TEST_HOOK.with(|slot| {
-        assert!(slot.replace(Some(Box::new(hook))).is_none());
-    });
+    gwt::project_runtime::agent_frontend::set_agent_leased_mutation_test_hook(hook);
 }
 
 #[cfg(test)]
 fn set_agent_peer_close_after_acceptance_test_hook(hook: impl FnOnce() + 'static) {
-    AGENT_PEER_CLOSE_AFTER_ACCEPTANCE_TEST_HOOK.with(|slot| {
-        assert!(slot.replace(Some(Box::new(hook))).is_none());
-    });
+    gwt::project_runtime::agent_frontend::set_agent_peer_close_after_acceptance_test_hook(hook);
 }
 
 #[cfg(test)]
@@ -958,13 +1067,7 @@ pub struct WindowAddress {
     pub(crate) raw_id: String,
 }
 
-pub(crate) struct PendingAgentSelfClose {
-    ticket: AgentSelfCloseCapabilityTicket,
-    window_id: String,
-    address: WindowAddress,
-    session_id: String,
-    window_lifecycle_generation: u64,
-}
+pub(crate) use gwt::project_runtime::agent_dispatch::PendingAgentSelfClose;
 
 #[derive(Debug, Clone)]
 pub struct LaunchWizardSession {
@@ -1179,64 +1282,7 @@ pub(crate) struct IssueMonitorAnswerDelivery {
     pub(crate) result: Result<(), String>,
 }
 
-fn autonomous_handoff_delivery_target_for_session(
-    session: &gwt_agent::Session,
-    issue_number: u64,
-    window_id: &str,
-    delivery_id: Option<&str>,
-    materializer_id: &str,
-) -> Result<gwt::autonomous_handoff::AutonomousHandoffDeliveryTarget, String> {
-    if session.linked_issue_number != Some(issue_number) {
-        return Err(format!(
-            "answered handoff target Session {} is not linked to Issue #{issue_number}",
-            session.id
-        ));
-    }
-    let native_session_id = session
-        .exact_resume_session_id()
-        .filter(|identity| !identity.trim().is_empty())
-        .ok_or_else(|| {
-            format!(
-                "answered handoff target Session {} has no exact native identity",
-                session.id
-            )
-        })?;
-    let repo_hash = session
-        .repo_hash
-        .clone()
-        .filter(|hash| !hash.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "answered handoff target Session {} has no repository identity",
-                session.id
-            )
-        })?;
-    let project_state_root = gwt::validated_project_state_root_for_session_recovery(session)
-        .map_err(|error| {
-            format!(
-                "answered handoff target Session {} has invalid Project State identity: {error}",
-                session.id
-            )
-        })?;
-    let materializer_pid = std::process::id();
-    let materializer_started_at = gwt::process::host_process_start_time(materializer_pid)
-        .ok_or_else(|| {
-            "answered handoff materializer process identity is unavailable".to_string()
-        })?;
-    Ok(gwt::autonomous_handoff::AutonomousHandoffDeliveryTarget {
-        gwt_session_id: session.id.clone(),
-        native_session_id: native_session_id.to_string(),
-        provider: session.agent_id.to_string(),
-        issue_number,
-        repo_hash,
-        project_state_root: project_state_root.to_string_lossy().into_owned(),
-        window_id: window_id.to_string(),
-        materializer_id: materializer_id.to_string(),
-        materializer_pid,
-        materializer_started_at,
-        delivery_id: delivery_id.map(str::to_string),
-    })
-}
+use gwt::project_runtime::installation::autonomous_handoff_delivery_target_for_session;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IssueMonitorLaunchDeliveryState {
@@ -1260,269 +1306,7 @@ pub(crate) enum IssueMonitorLaunchDeliveryState {
 }
 
 /// Immutable GUI observation captured before launch delivery I/O runs on a worker.
-#[derive(Debug, Clone)]
-pub(super) struct IssueMonitorLaunchClaimInput {
-    pub(super) project_root: PathBuf,
-    pub(super) issue_number: u64,
-    pub(super) delivery_id: String,
-    pub(super) materializer_window_id: String,
-    pub(super) materializer_id: String,
-    pub(super) materializer_pid: u32,
-    pub(super) fallback_timeout: std::time::Duration,
-    pub(super) snapshot: Option<gwt::IssueMonitorWindowSnapshot>,
-    pub(super) snapshot_tabs: std::collections::BTreeSet<String>,
-}
-
-impl IssueMonitorLaunchClaimInput {
-    pub(super) fn claim(
-        &self,
-    ) -> Result<bool, gwt::runtime_daemon_events::IssueMonitorControlPublishError> {
-        self.claim_with_publishers(
-            |snapshot, tabs| {
-                gwt::daemon_publisher::publish_issue_monitor_window_snapshot(
-                    &self.project_root,
-                    snapshot,
-                    tabs,
-                )
-            },
-            |payload| {
-                let payload = gwt::runtime_daemon_events::issue_monitor_payload(
-                    "control",
-                    payload,
-                    self.materializer_pid,
-                );
-                gwt::daemon_publisher::publish_issue_monitor_control(&self.project_root, payload)
-            },
-        )
-    }
-
-    /// Claim from a launch-preparation worker. The worker is off the GUI
-    /// event loop, so it waits for the daemon's serialized prefs commit
-    /// instead of the 200ms GUI budget: a busy daemon scan otherwise turns
-    /// every claim into an uncertain outcome and the launch never creates a
-    /// window (Issue #6096).
-    pub(super) fn claim_from_worker(
-        &self,
-    ) -> Result<bool, gwt::runtime_daemon_events::IssueMonitorControlPublishError> {
-        self.claim_with_publishers(
-            |snapshot, tabs| {
-                gwt::daemon_publisher::publish_issue_monitor_window_snapshot(
-                    &self.project_root,
-                    snapshot,
-                    tabs,
-                )
-            },
-            |payload| {
-                let payload = gwt::runtime_daemon_events::issue_monitor_payload(
-                    "control",
-                    payload,
-                    self.materializer_pid,
-                );
-                gwt::daemon_publisher::publish_durable_issue_monitor_control(
-                    &self.project_root,
-                    payload,
-                )
-            },
-        )
-    }
-
-    /// Reuse an exact durable reservation after checking it against the latest
-    /// prefs and this retry's current canvas. Re-publishing an unchanged claim
-    /// would invalidate other launches preparing against the same prefs file.
-    pub(super) fn claim_or_reuse(
-        &self,
-    ) -> Result<bool, gwt::runtime_daemon_events::IssueMonitorControlPublishError> {
-        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-            &self.project_root,
-        ))
-        .map_err(|error| {
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(format!(
-                "launch delivery capacity read failed: {error}"
-            ))
-        })?;
-        if self.matches_durable_claim(&prefs)
-            && self.preflight_claim(
-                prefs,
-                gwt::process::host_process_start_time(self.materializer_pid),
-            )
-        {
-            return Ok(true);
-        }
-        self.claim_from_worker()
-    }
-
-    fn matches_durable_claim(&self, prefs: &gwt::IssueMonitorPrefs) -> bool {
-        prefs.pending_launch_deliveries.iter().any(|delivery| {
-            delivery.issue_number == self.issue_number
-                && delivery.delivery_id == self.delivery_id
-                && delivery.materializer_id.as_deref() == Some(self.materializer_id.as_str())
-                && delivery.materializer_pid == Some(self.materializer_pid)
-                && delivery.materializer_window_id.as_deref()
-                    == Some(self.materializer_window_id.as_str())
-        })
-    }
-
-    fn observe_windows(&self, monitor: &mut gwt::IssueMonitorState, host_started_at: Option<u64>) {
-        if let Some(snapshot) = self.snapshot.as_ref() {
-            if let Some(started) = host_started_at {
-                monitor.record_window_snapshot_from_host(
-                    snapshot.clone(),
-                    self.materializer_pid,
-                    started,
-                    self.snapshot_tabs.clone(),
-                );
-            } else {
-                monitor
-                    .record_window_snapshot_for_tabs(snapshot.clone(), self.snapshot_tabs.clone());
-            }
-        }
-    }
-
-    fn preflight_claim(&self, prefs: gwt::IssueMonitorPrefs, host_started_at: Option<u64>) -> bool {
-        let mut preflight =
-            gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-        gwt::issue_monitor_worker::bind_issue_monitor_source_repository(
-            &mut preflight,
-            &self.project_root,
-        );
-        if let Some(issue) = gwt::issue_cache::issue_cache_root_for_repo_path(&self.project_root)
-            .and_then(|cache_root| {
-                gwt::issue_monitor_worker::load_cached_issue_monitor_candidate(
-                    &cache_root,
-                    self.issue_number,
-                )
-            })
-        {
-            preflight.record_candidate(issue);
-        }
-        self.observe_windows(&mut preflight, host_started_at);
-        preflight.claim_launch_delivery(
-            self.issue_number,
-            &self.delivery_id,
-            &self.materializer_id,
-            self.materializer_pid,
-            &self.materializer_window_id,
-            gwt::process::is_host_process_alive,
-        )
-    }
-
-    fn claim_with_publishers(
-        &self,
-        publish_snapshot: impl FnOnce(
-            &gwt::IssueMonitorWindowSnapshot,
-            &std::collections::BTreeSet<String>,
-        ) -> Result<
-            (),
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError,
-        >,
-        publish_claim: impl FnOnce(
-            serde_json::Value,
-        ) -> Result<
-            (),
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError,
-        >,
-    ) -> Result<bool, gwt::runtime_daemon_events::IssueMonitorControlPublishError> {
-        let project_root = &self.project_root;
-        let issue_number = self.issue_number;
-        let delivery_id = self.delivery_id.as_str();
-        let materializer_window_id = self.materializer_window_id.as_str();
-        let materializer_id = self.materializer_id.clone();
-        let materializer_pid = self.materializer_pid;
-        let snapshot = self.snapshot.clone();
-        let snapshot_tabs = self.snapshot_tabs.clone();
-        let host_started_at = gwt::process::host_process_start_time(materializer_pid);
-        // A rejected idempotent claim can still be present in prefs. Validate
-        // against the current canvas before trusting the daemon readback.
-        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-            project_root,
-        ))
-        .map_err(|error| {
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(format!(
-                "launch delivery capacity read failed: {error}"
-            ))
-        })?;
-        if !self.preflight_claim(prefs, host_started_at) {
-            return Ok(false);
-        }
-        // The daemon must judge this claim against the same current canvas.
-        // Waiting for its periodic scan can strand an existing-pane adoption
-        // at capacity even though this GUI's preflight accepted it.
-        if let Some(snapshot) = snapshot.as_ref() {
-            match publish_snapshot(snapshot, &snapshot_tabs) {
-                Ok(()) => {}
-                Err(error) if error.allows_local_fallback() => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let publication = publish_claim(serde_json::json!({
-            "claim_launch_delivery": {
-                "issue_number": issue_number,
-                "delivery_id": delivery_id,
-                "materializer_id": materializer_id.clone(),
-                "materializer_pid": materializer_pid,
-                "materializer_window_id": materializer_window_id,
-            }
-        }));
-        match publication {
-            outcome @ (Ok(())
-            | Err(
-                gwt::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(_),
-            )) => {
-                let prefs = gwt::load_issue_monitor_prefs(
-                    &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
-                )
-                .map_err(|error| {
-                    gwt::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(
-                        format!("launch delivery claim readback failed: {error}"),
-                    )
-                })?;
-                // A receipt timeout can follow a durable claim. Only the
-                // exact tuple proves ownership; absence remains uncertain.
-                if self.matches_durable_claim(&prefs) {
-                    Ok(true)
-                } else {
-                    outcome.map(|()| false)
-                }
-            }
-            Err(error) if error.allows_local_fallback() => {
-                let source = gwt::issue_cache::issue_cache_root_for_repo_path(project_root)
-                    .and_then(|cache_root| {
-                        gwt::issue_monitor_worker::load_cached_issue_monitor_candidate(
-                            &cache_root,
-                            issue_number,
-                        )
-                    });
-                AppRuntime::commit_local_issue_monitor_control_with_timeout(
-                    project_root,
-                    self.fallback_timeout,
-                    |monitor| {
-                        if let Some(source) = source {
-                            monitor.record_candidate(source);
-                        }
-                        self.observe_windows(monitor, host_started_at);
-                        monitor.claim_launch_delivery(
-                            issue_number,
-                            delivery_id,
-                            &materializer_id,
-                            materializer_pid,
-                            materializer_window_id,
-                            gwt::process::is_host_process_alive,
-                        )
-                    },
-                )
-                .map(|(monitor, accepted)| {
-                    accepted
-                        && monitor.pending_launch_delivery_id(issue_number).as_deref()
-                            == Some(delivery_id)
-                })
-            }
-            Err(gwt::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(_)) => {
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
-    }
-}
+pub(super) use gwt::project_runtime::installation::IssueMonitorLaunchClaimInput;
 
 /// Issue #4378 AC-2: one Issue Monitor launch delivery held until the startup
 /// generation reaper reports back.
@@ -1620,6 +1404,9 @@ pub(crate) struct PreparedIssueMonitorMaxActive {
 
 pub(crate) struct ProjectRuntimeState {
     pub(crate) workspace_state_notice: Option<gwt::WorkspaceStateNoticeView>,
+    pub(crate) project_owner_health: Option<gwt::protocol::ProjectOwnerHealthView>,
+    pub(crate) project_owner_connection_id: u64,
+    pub(crate) project_owner_identity: Option<gwt::daemon_subscriber::ProjectOwnerIdentity>,
     /// Latest close preview nonce for each requesting connection; never persisted.
     pub(crate) close_project_nonces: HashMap<ClientId, String>,
     /// Single-use launch requests keyed by the exact wizard that produced
@@ -1731,6 +1518,9 @@ pub(crate) fn initial_project_states(
                 context.project_key.clone(),
                 ProjectRuntimeState {
                     workspace_state_notice: None,
+                    project_owner_health: None,
+                    project_owner_connection_id: 0,
+                    project_owner_identity: None,
                     close_project_nonces: HashMap::new(),
                     pending_pm_launches: Default::default(),
                     pending_pm_closes: Default::default(),
@@ -2377,18 +2167,7 @@ enum IssueMonitorScanPolicy {
     CacheOnly,
 }
 
-fn local_issue_monitor_fallback_projection_timeout() -> std::time::Duration {
-    #[cfg(test)]
-    if let Some(timeout) = std::env::var_os("GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS")
-        .and_then(|value| value.to_string_lossy().parse::<u64>().ok())
-        .filter(|timeout| *timeout <= 60_000)
-    {
-        return std::time::Duration::from_millis(timeout);
-    }
-    // Functional launch tests share the fallback commit's allowance for native
-    // Git/fsync latency. Explicit budget tests keep the override above.
-    std::time::Duration::from_secs(if cfg!(test) { 10 } else { 1 })
-}
+use gwt::project_runtime::installation::local_issue_monitor_fallback_projection_timeout;
 
 /// Wall-clock budget for one GUI-thread local fallback commit of the Issue
 /// Monitor prefs: lock wait, authority fence check, read, mutate and the
@@ -2465,9 +2244,6 @@ fn local_issue_monitor_prefs_timeout() -> std::time::Duration {
 
 #[cfg(test)]
 thread_local! {
-    static LOCAL_ISSUE_MONITOR_FALLBACK_COMMITS: std::cell::Cell<usize> = const {
-        std::cell::Cell::new(0)
-    };
     static LOCAL_ISSUE_MONITOR_REMOTE_SCANS: std::cell::Cell<usize> = const {
         std::cell::Cell::new(0)
     };
@@ -2548,12 +2324,12 @@ fn set_local_completion_probe_test_hook(
 
 #[cfg(test)]
 fn reset_local_issue_monitor_fallback_commit_count() {
-    LOCAL_ISSUE_MONITOR_FALLBACK_COMMITS.set(0);
+    gwt::project_runtime::installation::reset_local_issue_monitor_fallback_commit_count();
 }
 
 #[cfg(test)]
 fn local_issue_monitor_fallback_commit_count() -> usize {
-    LOCAL_ISSUE_MONITOR_FALLBACK_COMMITS.get()
+    gwt::project_runtime::installation::local_issue_monitor_fallback_commit_count()
 }
 
 #[cfg(test)]
@@ -3709,183 +3485,7 @@ fn issue_monitor_prefs_metadata_stamp(path: &Path) -> Option<(u64, std::time::Sy
     Some((metadata.len(), metadata.modified().ok()?))
 }
 
-/// Issue #6096: top-level prefs keys that only record observations (control
-/// receipt dedupe, scan heartbeat/driver). Launch admission, capacity and the
-/// update drain never read them, yet the daemon rewrites them every few
-/// seconds, so a metadata fence over them kept every prepared launch stale.
-const ISSUE_MONITOR_PREFS_OBSERVATIONAL_KEYS: [&str; 4] = [
-    "last_control_receipt",
-    "last_scan_at",
-    "last_scan_driver",
-    // Claim readback evidence; never an arbitration input.
-    "claim_diagnostics",
-];
-
-/// Issue #6096: per-record fields that every scan re-stamps without a
-/// lifecycle change. `closure_records[].generation` advances on each
-/// same-state re-observation; state and revision floor still fence.
-const ISSUE_MONITOR_PREFS_OBSERVATIONAL_RECORD_FIELDS: [(&str, &str); 2] = [
-    ("closure_records", "generation"),
-    ("autonomous_records", "last_heartbeat"),
-];
-
-/// Content digest of Issue Monitor prefs bytes that ignores observation-only
-/// churn. `open_pr_observations` keeps only each Issue's non-null `hold`
-/// (launch admission reads the hold; `observed_at` only orders merges).
-/// Unparsable bytes hash raw so any byte change still invalidates.
-pub(super) fn issue_monitor_prefs_content_digest(bytes: &[u8]) -> [u8; 32] {
-    issue_monitor_prefs_digests(bytes).0
-}
-
-/// The content digest plus per top-level key digests of the admission
-/// projection. The key digests only name, in diagnostics, which keys a stale
-/// launch saw rewritten; the content digest is derived from them in one pass.
-fn issue_monitor_prefs_digests(
-    bytes: &[u8],
-) -> ([u8; 32], std::collections::BTreeMap<String, [u8; 32]>) {
-    use sha2::{Digest as _, Sha256};
-    let mut hasher = Sha256::new();
-    let mut keys = std::collections::BTreeMap::new();
-    match issue_monitor_prefs_admission_map(bytes) {
-        Some(map) => {
-            hasher.update(b"json:");
-            for (key, value) in map {
-                let digest: [u8; 32] =
-                    Sha256::digest(serde_json::to_vec(&value).unwrap_or_default()).into();
-                hasher.update(serde_json::to_vec(&key).unwrap_or_default());
-                hasher.update(digest);
-                keys.insert(key, digest);
-            }
-        }
-        None => {
-            hasher.update(b"raw:");
-            hasher.update(bytes);
-        }
-    }
-    (hasher.finalize().into(), keys)
-}
-
-/// The prefs object without observation-only churn, or `None` when the bytes
-/// are not a JSON object.
-fn issue_monitor_prefs_admission_map(
-    bytes: &[u8],
-) -> Option<serde_json::Map<String, serde_json::Value>> {
-    match serde_json::from_slice::<serde_json::Value>(bytes) {
-        Ok(serde_json::Value::Object(mut map)) => {
-            for key in ISSUE_MONITOR_PREFS_OBSERVATIONAL_KEYS {
-                map.remove(key);
-            }
-            for (key, field) in ISSUE_MONITOR_PREFS_OBSERVATIONAL_RECORD_FIELDS {
-                if let Some(serde_json::Value::Array(records)) = map.get_mut(key) {
-                    for record in records.iter_mut() {
-                        if let serde_json::Value::Object(record) = record {
-                            record.remove(field);
-                        }
-                    }
-                }
-            }
-            if let Some(serde_json::Value::Object(reclaim)) = map.get_mut("generation_reclaim") {
-                reclaim.remove("recorded_at");
-            }
-            match map.remove("open_pr_observations") {
-                Some(serde_json::Value::Object(observations)) => {
-                    let holds = observations
-                        .into_iter()
-                        .filter_map(|(issue, observation)| {
-                            observation
-                                .get("hold")
-                                .filter(|hold| !hold.is_null())
-                                .cloned()
-                                .map(|hold| (issue, hold))
-                        })
-                        .collect::<serde_json::Map<_, _>>();
-                    if !holds.is_empty() {
-                        map.insert(
-                            "open_pr_observations".to_string(),
-                            serde_json::Value::Object(holds),
-                        );
-                    }
-                }
-                Some(other) => {
-                    map.insert("open_pr_observations".to_string(), other);
-                }
-                None => {}
-            }
-            Some(map)
-        }
-        _ => None,
-    }
-}
-
-/// Freshness fence for Issue Monitor prefs consumed by launch preparation.
-/// Metadata is read before the content, so an unchanged metadata pair always
-/// still describes the digested bytes; a metadata change falls back to the
-/// content digest so observation-only rewrites keep prepared facts current.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IssueMonitorPrefsStamp {
-    metadata: (u64, std::time::SystemTime),
-    content: [u8; 32],
-    keys: std::collections::BTreeMap<String, [u8; 32]>,
-}
-
-impl IssueMonitorPrefsStamp {
-    pub(super) fn read(path: &Path) -> std::io::Result<Option<Self>> {
-        let metadata = match std::fs::metadata(path) {
-            Ok(metadata) => (metadata.len(), metadata.modified()?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let (content, keys) = issue_monitor_prefs_digests(&bytes);
-        Ok(Some(Self {
-            metadata,
-            content,
-            keys,
-        }))
-    }
-
-    /// Issue #6096 diagnostics: the admission-relevant top-level keys whose
-    /// content differs between `expected` and the current file.
-    pub(super) fn changed_keys(expected: Option<&Self>, path: &Path) -> Vec<String> {
-        let current = std::fs::read(path)
-            .map(|bytes| issue_monitor_prefs_digests(&bytes).1)
-            .unwrap_or_default();
-        let empty = std::collections::BTreeMap::new();
-        let expected = expected.map_or(&empty, |stamp| &stamp.keys);
-        expected
-            .keys()
-            .chain(current.keys())
-            .filter(|key| expected.get(*key) != current.get(*key))
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
-    /// True when `path` still carries the same admission-relevant content.
-    /// Unchanged metadata needs no read; otherwise compare the digest.
-    pub(super) fn matches_current(expected: Option<&Self>, path: &Path) -> bool {
-        let metadata = std::fs::metadata(path);
-        let Some(expected) = expected else {
-            return matches!(
-                metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            );
-        };
-        let unchanged_metadata = metadata.is_ok_and(|metadata| {
-            metadata
-                .modified()
-                .is_ok_and(|modified| (metadata.len(), modified) == expected.metadata)
-        });
-        unchanged_metadata
-            || std::fs::read(path)
-                .is_ok_and(|bytes| issue_monitor_prefs_content_digest(&bytes) == expected.content)
-    }
-}
+pub(crate) use gwt::project_runtime::installation::{issue_monitor_prefs_content_digest, IssueMonitorPrefsStamp};
 
 fn issue_monitor_prefs_stamp(path: &Path) -> Option<IssueMonitorPrefsStamp> {
     IssueMonitorPrefsStamp::read(path).ok().flatten()
@@ -3913,18 +3513,6 @@ impl IssueMonitorScanEnqueueError {
     }
 }
 
-fn constant_time_issue_monitor_scope_eq(left: &str, right: &str) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.as_bytes()
-        .iter()
-        .zip(right.as_bytes())
-        .fold(0_u8, |difference, (left, right)| {
-            difference | (left ^ right)
-        })
-        == 0
-}
 
 /// Issue #3528: probe merged-PR completion only as far as the claim planner
 /// will walk. Each probe spawns `gh`, so the scan pays for the slots it can
@@ -4004,12 +3592,7 @@ type LocalClaimObservation = (
     std::collections::BTreeMap<u64, gwt::issue_monitor::IssueMonitorDependencyObservation>,
 );
 
-type LocalIssueMonitorFallbackProjection = (
-    Vec<gwt::IssueMonitorIssue>,
-    Option<String>,
-    String,
-    Option<(String, String)>,
-);
+use gwt::project_runtime::installation::LocalIssueMonitorFallbackProjection;
 
 /// Issue #3528 (SPEC #3200 FR-057..FR-059): observe merged-PR completion for
 /// the claim frontier of one GUI-local scan. Shared by the scheduled fallback
@@ -4826,75 +4409,14 @@ impl AppRuntime {
         Ok(name)
     }
 
-    fn ensure_window_agent_name(
-        &mut self,
-        tab_id: &str,
-        raw_id: &str,
-    ) -> Result<Option<String>, String> {
-        let tab = self.tab(tab_id).ok_or("Project is closed")?;
-        let window = tab
-            .workspace
-            .window(raw_id)
-            .ok_or("Agent window is missing")?;
-        if !window.preset.is_agent_terminal() {
-            return Ok(None);
-        }
-        let is_pm = window.is_pm
-            || self
-                .pm_session_for_root(&tab.project_root)
-                .is_some_and(|id| window.session_id.as_ref() == Some(id));
-        let existing_name = window.agent_name.clone();
-        let root = tab.project_root.clone();
-        let session_path = window
-            .session_id
-            .as_ref()
-            .map(|id| self.sessions_dir.join(format!("{id}.toml")));
-        let mut session = session_path
-            .as_ref()
-            .and_then(|path| gwt_agent::Session::load(path).ok());
-        let is_pm = is_pm
-            || session.as_ref().is_some_and(|session| {
-                gwt::pm_registry::is_canonical_pm_worktree(&session.worktree_path)
-            });
-        let inherited_name = session
-            .as_ref()
-            .and_then(|session| session.agent_name.clone());
-        let name = match existing_name {
-            Some(name) => name,
-            None if is_pm => self.allocate_pm_display_name(&root, inherited_name)?,
-            None => self.allocate_agent_name(&root, inherited_name)?,
-        };
-        if let Some(session) = &mut session {
-            if !is_pm
-                && !matches!(
-                    session.status,
-                    gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
-                )
-                && !session.review_dispatch
-                && !gwt::session_inventory::observe_session(session, &self.sessions_dir)
-                    .sessions
-                    .is_empty()
-            {
-                gwt::agent_names::adopt_project_member_session(&root, &self.sessions_dir, session)?;
-            }
-            if session.agent_name.is_none() {
-                let previous = session.clone();
-                session.agent_name = Some(name.clone());
-                if !session
-                    .save_if_unchanged(&self.sessions_dir, &previous)
-                    .map_err(|error| error.to_string())?
-                {
-                    return Err(
-                        "Session changed during Agent naming; retry on the next tick".into(),
-                    );
-                }
-            }
-        }
-        self.tab_mut(tab_id)
-            .ok_or("Project is closed")?
-            .workspace
-            .set_agent_name(raw_id, Some(name.clone()));
-        Ok(Some(name))
+    fn ensure_window_agent_name(&mut self, tab_id:&str, raw_id:&str)->Result<Option<String>,String> {
+        let window=self.tab(tab_id).ok_or("Project is closed")?.workspace.window(raw_id).ok_or("Agent window is missing")?;
+        if !window.preset.is_agent_terminal() { return Ok(None); }
+        let panes=self.agent_dispatch_pane_projection();
+        let prepared=gwt::project_runtime::agent_dispatch::prepare_legacy_pane_name(&panes,combined_window_id(tab_id,raw_id),&self.sessions_dir)?;
+        let assigned=gwt::project_runtime::agent_dispatch::assign_legacy_pane_name(&panes,&self.sessions_dir,&prepared)?;
+        self.tab_mut(tab_id).ok_or("Project is closed")?.workspace.set_agent_name(raw_id,Some(assigned.name.clone()));
+        Ok(Some(assigned.name))
     }
 
     /// Backfill restored/legacy windows even when their provider never calls pane.name.
@@ -4998,6 +4520,9 @@ impl AppRuntime {
                 .entry(context.project_key.clone())
                 .or_insert_with(|| ProjectRuntimeState {
                     workspace_state_notice: None,
+                    project_owner_health: None,
+                    project_owner_connection_id: 0,
+                    project_owner_identity: None,
                     close_project_nonces: HashMap::new(),
                     pending_pm_launches: Default::default(),
                     pending_pm_closes: Default::default(),
@@ -6925,14 +6450,7 @@ impl AppRuntime {
         materializer_id: Option<&str>,
         session_mode: gwt_agent::SessionMode,
     ) -> serde_json::Value {
-        Self::issue_monitor_launch_failed_payload_with_retryability(
-            issue_number,
-            message,
-            delivery_id,
-            materializer_id,
-            session_mode,
-            true,
-        )
+        gwt::project_runtime::runtime_events::issue_monitor_launch_failed_payload(issue_number, message, delivery_id, materializer_id, session_mode)
     }
 
     pub(super) fn issue_monitor_launch_failed_payload_with_retryability(
@@ -6943,27 +6461,7 @@ impl AppRuntime {
         session_mode: gwt_agent::SessionMode,
         retryable: bool,
     ) -> serde_json::Value {
-        let mut launch_failed = serde_json::json!({
-            "issue_number": issue_number,
-            "message": message,
-        });
-        if let Some(delivery_id) = delivery_id {
-            launch_failed["delivery_id"] = serde_json::json!(delivery_id);
-        }
-        if let Some(materializer_id) = materializer_id {
-            launch_failed["materializer_id"] = serde_json::json!(materializer_id);
-        }
-        if !retryable {
-            launch_failed["retryable"] = serde_json::json!(false);
-        }
-        if let Some(failure) = retryable
-            .then(|| runtime_events::classify_issue_monitor_failure(message, session_mode))
-            .flatten()
-        {
-            launch_failed["failure"] =
-                serde_json::to_value(failure).expect("Issue Monitor failure serializes");
-        }
-        serde_json::json!({ "launch_failed": launch_failed })
+        gwt::project_runtime::runtime_events::issue_monitor_launch_failed_payload_with_retryability(issue_number, message, delivery_id, materializer_id, session_mode, retryable)
     }
 
     #[cfg(test)]
@@ -7506,7 +7004,7 @@ impl AppRuntime {
         let classification = (|| {
             let active = self.active_agent_sessions.get(window_id)?;
             let runtime = self.runtimes.get(window_id)?;
-            let has_exit = runtime.pane.try_lock().ok()?.last_exit().is_some();
+            let has_exit = runtime.exit_confirmed;
             Some(Self::classify_issue_monitor_termination(
                 &self.sessions_dir,
                 &active.session_id,
@@ -7910,13 +7408,7 @@ impl AppRuntime {
         issue_number_hint: Option<u64>,
         session_mode: gwt_agent::SessionMode,
     ) -> serde_json::Value {
-        let failure = runtime_events::classify_issue_monitor_failure(message, session_mode);
-        Self::issue_monitor_agent_failed_payload_with_failure(
-            window_id,
-            message,
-            issue_number_hint,
-            failure.as_ref(),
-        )
+        gwt::project_runtime::runtime_events::issue_monitor_agent_failed_payload(window_id, message, issue_number_hint, session_mode)
     }
 
     fn issue_monitor_agent_failed_from_launch_payload(
@@ -7925,13 +7417,7 @@ impl AppRuntime {
         source: &gwt::runtime_daemon_events::IssueMonitorAgentFailureSource,
         failure: Option<&gwt::IssueMonitorFailure>,
     ) -> serde_json::Value {
-        let mut legacy = Self::issue_monitor_agent_failed_payload_with_failure(
-            window_id, message, None, failure,
-        );
-        let mut agent_failed = legacy["agent_failed"].take();
-        agent_failed["source"] =
-            serde_json::to_value(source).expect("captured agent failure source serializes");
-        serde_json::json!({ "agent_failed_from_launch": agent_failed })
+        gwt::project_runtime::runtime_events::issue_monitor_agent_failed_from_launch_payload(window_id, message, source, failure)
     }
 
     fn issue_monitor_agent_failed_payload_with_failure(
@@ -7940,18 +7426,7 @@ impl AppRuntime {
         issue_number_hint: Option<u64>,
         failure: Option<&gwt::IssueMonitorFailure>,
     ) -> serde_json::Value {
-        let mut agent_failed = serde_json::json!({
-            "window_id": window_id,
-            "message": message,
-        });
-        if let Some(issue_number) = issue_number_hint {
-            agent_failed["issue_number"] = serde_json::json!(issue_number);
-        }
-        if let Some(failure) = failure {
-            agent_failed["failure"] =
-                serde_json::to_value(failure).expect("Issue Monitor failure serializes");
-        }
-        serde_json::json!({ "agent_failed": agent_failed })
+        gwt::project_runtime::runtime_events::issue_monitor_agent_failed_payload_with_failure(window_id, message, issue_number_hint, failure)
     }
 
     #[cfg(test)]
@@ -9415,11 +8890,7 @@ impl AppRuntime {
         (gwt::IssueMonitorState, T),
         gwt::runtime_daemon_events::IssueMonitorControlPublishError,
     > {
-        Self::try_commit_local_issue_monitor_control_with_timeout(
-            project_root,
-            fallback_timeout,
-            |monitor| Ok(mutation(monitor)),
-        )
+        gwt::project_runtime::installation::commit_local_issue_monitor_control_with_timeout(project_root, fallback_timeout, mutation)
     }
 
     fn try_commit_local_issue_monitor_control_with_timeout<T>(
@@ -9430,45 +8901,7 @@ impl AppRuntime {
         (gwt::IssueMonitorState, T),
         gwt::runtime_daemon_events::IssueMonitorControlPublishError,
     > {
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-        let (cached_issues, projection_error, now, source_repository) =
-            Self::load_local_issue_monitor_fallback_projection(project_root);
-        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            std::time::Instant::now() + fallback_timeout,
-        );
-        gwt::try_mutate_issue_monitor_prefs_without_authority_fence(&prefs_path, |prefs| {
-            let mut monitor = gwt::IssueMonitorState::with_prefs(
-                gwt::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
-            monitor.set_source_repository(
-                source_repository
-                    .as_ref()
-                    .map(|(owner, repo)| (owner.as_str(), repo.as_str())),
-            );
-            monitor.refresh_agent_capacity(project_root);
-            let result = mutation(&mut monitor)?;
-            Self::apply_local_issue_monitor_fallback_projection(
-                &mut monitor,
-                &cached_issues,
-                projection_error.as_deref(),
-                &now,
-            );
-            monitor.synchronize_agent_roster_capacity(&prefs_path)?;
-            *prefs = monitor.prefs();
-            Ok((monitor, result))
-        })
-        .map(|(_, committed)| {
-            #[cfg(test)]
-            LOCAL_ISSUE_MONITOR_FALLBACK_COMMITS
-                .set(LOCAL_ISSUE_MONITOR_FALLBACK_COMMITS.get() + 1);
-            committed
-        })
-        .map_err(|error| {
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(format!(
-                "local fallback control commit failed: {error}"
-            ))
-        })
+        gwt::project_runtime::installation::try_commit_local_issue_monitor_control_with_timeout(project_root, fallback_timeout, mutation)
     }
 
     fn commit_local_issue_monitor_authorizing_control<T>(
@@ -9531,24 +8964,7 @@ impl AppRuntime {
     fn load_local_issue_monitor_fallback_projection(
         project_root: &Path,
     ) -> LocalIssueMonitorFallbackProjection {
-        let _cache_deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            std::time::Instant::now() + local_issue_monitor_fallback_projection_timeout(),
-        );
-        let cache_root = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
-        let (cached_issues, cache_error) =
-            match gwt::issue_monitor_worker::load_cached_issue_monitor_candidates(&cache_root) {
-                Ok(issues) => (issues, None),
-                Err(error) => (Vec::new(), Some(format!("issue cache failed: {error}"))),
-            };
-        let source_repository =
-            gwt::issue_monitor_worker::github_remote_owner_and_repo(project_root);
-        let origin_error = source_repository.as_ref().err().map(ToString::to_string);
-        (
-            cached_issues,
-            cache_error.or(origin_error),
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            source_repository.ok(),
-        )
+        gwt::project_runtime::installation::load_local_issue_monitor_fallback_projection(project_root)
     }
 
     fn apply_local_issue_monitor_fallback_projection(
@@ -9557,14 +8973,7 @@ impl AppRuntime {
         projection_error: Option<&str>,
         now: &str,
     ) {
-        monitor.expire_stale_unbound_launches(now);
-        gwt::scan_issue_monitor_candidates(monitor, cached_issues, now);
-        if monitor.config.enabled {
-            monitor.set_gui_connected(true);
-        }
-        if let Some(error) = projection_error {
-            monitor.record_scan_error(now, error);
-        }
+        gwt::project_runtime::installation::apply_local_issue_monitor_fallback_projection(monitor, cached_issues, projection_error, now)
     }
 
     fn issue_monitor_control_error_events(
@@ -10262,36 +9671,29 @@ impl AppRuntime {
     /// topology used to start one. Because the check is idempotent, "start it"
     /// and "restart the one that died" are the same call; the caller only has
     /// to keep calling.
-    pub(crate) fn ensure_runtime_daemons_for_enabled_projects(&mut self) {
-        let mut seen_prefs_paths = HashSet::new();
-        let project_roots: Vec<PathBuf> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.kind == gwt::ProjectKind::Git && !tab.migration_pending)
-            .filter_map(|tab| {
-                let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&tab.project_root);
-                seen_prefs_paths
-                    .insert(prefs_path.clone())
-                    .then(|| (tab.project_root.clone(), prefs_path))
+    pub(crate) fn ensure_runtime_daemons_for_open_projects(&mut self) {
+        self.sync_orphan_context();
+        self.daemon_supervisor.reap_finished_children();
+        let mut seen = HashSet::new();
+        let roots: Vec<_> = self
+            .project_contexts()
+            .into_iter()
+            .filter(|context| {
+                self.tab(&context.tab_id)
+                    .is_some_and(|tab| !tab.migration_pending)
             })
-            .filter(|(_, prefs_path)| {
-                gwt::load_issue_monitor_prefs(prefs_path)
-                    .map(|prefs| prefs.enabled)
-                    .unwrap_or(false)
-            })
-            .map(|(project_root, _)| project_root)
+            .filter(|context| seen.insert(context.project_key.clone()))
+            .map(|context| context.project_root)
             .collect();
-        for project_root in project_roots {
-            self.ensure_runtime_daemon_for(&project_root);
+        for root in roots {
+            self.ensure_runtime_daemon_for(&root);
         }
     }
 
     /// Make sure a runtime daemon serves `project_root`.
     ///
-    /// A failure here is logged rather than surfaced as a toast: the GUI
-    /// fallback still scans, so a daemon that cannot start degrades the
-    /// control lane instead of stopping the monitor. AC-5's staleness
-    /// projection is what makes the degraded state visible to a reader.
+    /// Every admitted project needs an execution owner regardless of Monitor settings.
+    /// The private owner subscriber projects startup/connection failure to that project.
     pub(crate) fn ensure_runtime_daemon_for(&self, project_root: &Path) {
         let reservation = match self.daemon_supervisor.reserve_ensure(project_root) {
             Ok(Some(reservation)) => reservation,
@@ -10306,20 +9708,20 @@ impl AppRuntime {
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let _reservation = reservation;
             match supervisor.ensure_running(&project_root) {
-            Ok(gwt::daemon_supervisor::DaemonEnsureOutcome::Spawned { pid }) => {
-                tracing::info!(
-                    pid,
+                Ok(gwt::daemon_supervisor::DaemonEnsureOutcome::Spawned { pid }) => {
+                    tracing::info!(
+                        pid,
+                        project_root = %project_root.display(),
+                        "started the runtime daemon for the Issue Monitor"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    %error,
                     project_root = %project_root.display(),
-                    "started the runtime daemon for the Issue Monitor"
-                );
+                    "could not start the project execution owner"
+                ),
             }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(
-                %error,
-                project_root = %project_root.display(),
-                "could not start the runtime daemon; the Issue Monitor stays on the local fallback"
-            ),
-        }
         }) {
             tracing::warn!(%error, "could not enqueue daemon supervision");
         }
@@ -10598,46 +10000,14 @@ impl AppRuntime {
             )]
         };
         let project_root = principal.canonical_project_root().to_path_buf();
-        let principal_scope = gwt_core::paths::project_scope_hash(&project_root);
-        if !constant_time_issue_monitor_scope_eq(expected_project_scope, principal_scope.as_str()) {
-            return reply(false, Some("project_scope_mismatch"));
+        let selected=self.tabs.iter().find(|tab|tab.kind==gwt::ProjectKind::Git
+            && !tab.migration_pending && principal.authorizes_project_root(&tab.project_root))
+            .map(|tab|(tab.project_root.clone(),gwt::issue_monitor_prefs_path_for_repo_path(&tab.project_root),tab.id.clone()));
+        if let Err(reason)=gwt::project_runtime::agent_dispatch::issue_monitor_scan_permission(
+            &project_root,&self.agent_dispatch_pane_projection(),selected.is_some(),principal,expected_project_scope) {
+            return reply(false,Some(reason));
         }
-        let pm_prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&project_root);
-        let registered_pm = gwt::pm_registry::load_pm_prefs(&pm_prefs_path)
-            .ok()
-            .and_then(|prefs| prefs.registration)
-            .filter(|registration| registration.session_id == principal.session_id())
-            .is_some_and(|registration| self.pm_registration_is_live(&registration));
-        if !registered_pm {
-            return reply(false, Some("caller_not_registered_pm"));
-        }
-
-        let Some((worker_project_root, prefs_path, expected_project_tab_id)) = self
-            .tabs
-            .iter()
-            .find(|tab| {
-                tab.kind == gwt::ProjectKind::Git
-                    && !tab.migration_pending
-                    && principal.authorizes_project_root(&tab.project_root)
-            })
-            .map(|tab| {
-                (
-                    tab.project_root.clone(),
-                    gwt::issue_monitor_prefs_path_for_repo_path(&tab.project_root),
-                    tab.id.clone(),
-                )
-            })
-        else {
-            return reply(false, Some("project_not_open"));
-        };
-        match gwt::load_issue_monitor_prefs(&prefs_path) {
-            Ok(prefs) if prefs.enabled => {}
-            Ok(_) => return reply(false, Some("monitor_disabled")),
-            Err(error) => {
-                tracing::warn!(%error, "Issue Monitor scan request could not load prefs");
-                return reply(false, Some("monitor_state_unavailable"));
-            }
-        }
+        let (worker_project_root,prefs_path,expected_project_tab_id)=selected.expect("permission requires selected project");
         let now = chrono::Utc::now().to_rfc3339();
         // Issue #4084: an on-demand scan classifies idle windows too, so the
         // PM's `scan_now` frees a slot the same way the periodic tick does.
@@ -12677,12 +12047,16 @@ impl AppRuntime {
         });
         log_frontend_user_action(&client_id, &event);
         match event {
+            FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
+            FrontendEvent::ReapOrphanDaemon { observation_token } => self.start_orphan_observation(client_id, Some(observation_token)),
             FrontendEvent::SaveUiTrace { trace } => {
                 self.save_ui_trace_events(None, client_id, trace)
             }
             FrontendEvent::FrontendReady => {
                 self.ensure_recent_project_keys();
-                self.frontend_sync_events(&client_id)
+                let mut events = self.frontend_sync_events(&client_id);
+                events.extend(self.start_orphan_observation(client_id, None));
+                events
             }
             FrontendEvent::SetClaudeAccountUsageEnabled { enabled } => {
                 self.set_claude_account_usage_enabled_events(enabled)
@@ -13021,6 +12395,7 @@ impl AppRuntime {
             }
         }
         match event {
+            FrontendEvent::RefreshOrphanDaemons | FrontendEvent::ReapOrphanDaemon { .. } => vec![OutboundEvent::reply(client_id, BackendEvent::OrphanDaemonResult { message: "Hub から再確認してください。".into() })],
             FrontendEvent::ProjectAggregateAck {
                 revision,
                 visible,
@@ -14040,179 +13415,37 @@ impl AppRuntime {
         grant: AgentCapabilityGrant,
         request: AgentFrontendRequest,
     ) -> AgentFrontendDispatchOutcome {
-        let Some(issuer) = self.agent_capability_issuer.clone() else {
-            return AgentFrontendDispatchOutcome::StaleCapability;
-        };
-        if !issuer.grant_is_current(&grant) {
-            tracing::warn!(
-                target: "gwt_security",
-                "queued agent pane request rejected after capability rotation or revoke"
-            );
-            return AgentFrontendDispatchOutcome::StaleCapability;
-        }
-        if request.requires_producing_authority()
-            && !grant.principal().authorizes_producing_mutation()
-        {
-            tracing::warn!(
-                target: "gwt_security",
-                "observation-only agent pane request rejected before runtime mutation"
-            );
-            return AgentFrontendDispatchOutcome::StaleCapability;
-        }
-        let durable_mutation =
-            grant.principal().authorizes_producing_mutation() && request.mutates_host_state();
-        if durable_mutation {
-            match issuer.durable_authority(&grant) {
-                AgentDurableAuthority::Current => {}
-                AgentDurableAuthority::Stale | AgentDurableAuthority::ObservationOnly => {
-                    tracing::warn!(
-                        target: "gwt_security",
-                        "queued agent pane request rejected by durable execution binding fence"
-                    );
-                    return AgentFrontendDispatchOutcome::StaleCapability;
+        use gwt::project_runtime::agent_frontend::{dispatch_if_current, AcceptedAgentRequest};
+        let issuer = self.agent_capability_issuer.clone();
+        let sessions_dir = self.sessions_dir.clone();
+        let prepared_name=matches!(&request,AgentFrontendRequest::Name {..}).then(|| {
+            gwt::project_runtime::agent_dispatch::prepare_pane_name(
+                &self.agent_dispatch_pane_projection(),grant.principal(),&sessions_dir)
+        });
+        dispatch_if_current(
+            issuer.as_ref(),
+            &sessions_dir,
+            client_id,
+            grant,
+            request,
+            |client_id, accepted| match accepted {
+                AcceptedAgentRequest::Principal { principal, request } => {
+                    self.handle_agent_frontend_event_with_name(client_id, principal, request,prepared_name)
                 }
-                AgentDurableAuthority::PendingActivation | AgentDurableAuthority::Unavailable => {
-                    tracing::warn!(
-                        target: "gwt_security",
-                        "queued agent pane request rejected because execution authority is unavailable"
-                    );
-                    return AgentFrontendDispatchOutcome::ExecutionAuthorityUnavailable;
-                }
-            }
-            #[cfg(test)]
-            run_agent_dispatch_test_hook(&AGENT_AFTER_DURABLE_CHECK_TEST_HOOK);
-            if request.requires_producing_authority() {
-                let binding = grant
-                    .principal()
-                    .active_execution_binding()
-                    .expect("producing principal carries an active binding")
-                    .clone();
-                return match gwt::cli::execution_state::with_current_active_execution_binding_lease_wait(
-                    &gwt_core::paths::gwt_sessions_dir(),
-                    &binding,
-                    std::time::Duration::ZERO,
-                    || {
-                        #[cfg(test)]
-                        run_agent_dispatch_test_hook(&AGENT_LEASED_MUTATION_TEST_HOOK);
-                        self.dispatch_agent_frontend_event_with_current_grant(
-                            &issuer, client_id, grant, request,
-                        )
-                    },
-                ) {
-                    Ok(Some(outcome)) => outcome,
-                    Ok(None) => {
-                        tracing::warn!(
-                            target: "gwt_security",
-                            "queued agent pane request rejected after leased execution authority changed"
-                        );
-                        AgentFrontendDispatchOutcome::StaleCapability
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            target: "gwt_security",
-                            "queued agent pane request rejected because leased execution authority is unavailable"
-                        );
-                        AgentFrontendDispatchOutcome::ExecutionAuthorityUnavailable
-                    }
-                };
-            }
-        }
-
-        self.dispatch_agent_frontend_event_with_current_grant(&issuer, client_id, grant, request)
-    }
-
-    fn dispatch_agent_frontend_event_with_current_grant(
-        &mut self,
-        issuer: &AgentCapabilityIssuer,
-        client_id: ClientId,
-        grant: AgentCapabilityGrant,
-        request: AgentFrontendRequest,
-    ) -> AgentFrontendDispatchOutcome {
-        match request {
-            AgentFrontendRequest::CloseWindow {
-                id,
-                request_id: Some(request_id),
-                responder: Some(responder),
-            } => AgentFrontendDispatchOutcome::Dispatched(
-                self.accept_agent_self_close(grant, id, request_id, responder),
-            ),
-            AgentFrontendRequest::CloseWindow {
-                id,
-                request_id: Some(_),
-                ..
-            }
-            | AgentFrontendRequest::CloseWindow {
-                id,
-                responder: Some(_),
-                ..
-            } => {
-                tracing::warn!(
-                    target: "gwt_security",
-                    "correlated agent self-close rejected without an origin response channel"
-                );
-                // Issue #3629 AC-12: even this should-never-happen refusal
-                // answers explicitly instead of silently producing no events.
-                AgentFrontendDispatchOutcome::Dispatched(vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::PaneCloseResult {
-                        ok: false,
-                        window_id: id,
-                        reason: Some(
-                            "a correlated self-close was not routed with its response channel"
-                                .to_string(),
-                        ),
-                    },
-                )])
-            }
-            AgentFrontendRequest::CloseWindow {
-                id,
-                request_id: None,
-                responder: None,
-            } => {
-                // Issue #3816: peer close may fence the target capability in
-                // `queue_window_close_finalizer`. Accept the caller generation
-                // first, then release the registry read lock before target
-                // teardown needs the same registry's write lock.
-                let Some(principal) = issuer.accept_current_grant(&grant) else {
-                    return AgentFrontendDispatchOutcome::StaleCapability;
-                };
-                #[cfg(test)]
-                run_agent_dispatch_test_hook(&AGENT_PEER_CLOSE_AFTER_ACCEPTANCE_TEST_HOOK);
-                tracing::debug!(
-                    target: "gwt.pane.teardown",
-                    stage = "peer_close_grant_accepted",
-                    window_id = %id,
-                    "accepted peer pane close before target capability handoff"
-                );
-                AgentFrontendDispatchOutcome::Dispatched(self.handle_agent_frontend_event(
-                    client_id,
-                    principal,
-                    AgentFrontendRequest::CloseWindow {
-                        id,
-                        request_id: None,
-                        responder: None,
-                    },
-                ))
-            }
-            request @ (AgentFrontendRequest::RecoverRestoredWindow { .. }
-            | AgentFrontendRequest::CloseFleetPane { .. }) => {
-                // Recovery uses peer teardown too: release the capability
-                // registry read lock before closing the target window.
-                let Some(principal) = issuer.accept_current_grant(&grant) else {
-                    return AgentFrontendDispatchOutcome::StaleCapability;
-                };
-                AgentFrontendDispatchOutcome::Dispatched(
-                    self.handle_agent_frontend_event(client_id, principal, request),
-                )
-            }
-            AgentFrontendRequest::PmSendInput {
-                operation_id,
-                window_id,
-                text,
-                responder,
-            } => AgentFrontendDispatchOutcome::Dispatched(
-                self.authenticated_pm_pane_send_input_events(
-                    issuer,
+                AcceptedAgentRequest::SelfClose {
+                    grant,
+                    id,
+                    request_id,
+                    responder,
+                } => self.accept_agent_self_close(grant, id, request_id, responder),
+                AcceptedAgentRequest::PmSend {
+                    grant,
+                    operation_id,
+                    window_id,
+                    text,
+                    responder,
+                } => self.authenticated_pm_pane_send_input_events(
+                    issuer.as_ref().expect("accepted request has an issuer"),
                     client_id,
                     grant,
                     &operation_id,
@@ -14220,18 +13453,8 @@ impl AppRuntime {
                     &text,
                     responder,
                 ),
-            ),
-            request => {
-                let principal = grant.principal().clone();
-                issuer
-                    .with_current_grant(&grant, || {
-                        self.handle_agent_frontend_event(client_id, principal, request)
-                    })
-                    .map_or(AgentFrontendDispatchOutcome::StaleCapability, |events| {
-                        AgentFrontendDispatchOutcome::Dispatched(events)
-                    })
-            }
-        }
+            },
+        )
     }
 
     pub(crate) fn handle_agent_frontend_event(
@@ -14240,6 +13463,12 @@ impl AppRuntime {
         principal: AgentSessionPrincipal,
         request: AgentFrontendRequest,
     ) -> Vec<OutboundEvent> {
+        self.handle_agent_frontend_event_with_name(client_id,principal,request,None)
+    }
+    fn handle_agent_frontend_event_with_name(
+        &mut self,client_id:ClientId,principal:AgentSessionPrincipal,request:AgentFrontendRequest,
+        prepared_name:Option<Result<gwt::project_runtime::agent_dispatch::PreparedPaneName,String>>,
+    )->Vec<OutboundEvent> {
         match request {
             AgentFrontendRequest::Ready => self.agent_frontend_sync_events(&client_id, &principal),
             AgentFrontendRequest::ListWindows => {
@@ -14304,32 +13533,9 @@ impl AppRuntime {
                         "a correlated self-close was not routed with its response channel",
                     );
                 }
-                if !self.agent_principal_authorizes_window(&principal, &id) {
-                    tracing::warn!(
-                        target: "gwt_security",
-                        "cross-project pane lifecycle request denied"
-                    );
-                    return refusal("window is outside the authenticated project scope");
-                }
-                let closes_own_session = self
-                    .window_lookup
-                    .get(&id)
-                    .and_then(|address| self.tab(&address.tab_id).map(|tab| (tab, address)))
-                    .and_then(|(tab, address)| tab.workspace.window(&address.raw_id))
-                    .and_then(|window| window.session_id.as_deref())
-                    == Some(principal.session_id());
-                if closes_own_session {
-                    tracing::warn!(
-                        target: "gwt_security",
-                        "uncorrelated agent self-close rejected"
-                    );
-                    return refusal(
-                        "closing the calling session requires a correlated acceptance (request_id)",
-                    );
-                }
-                if let Some(reason) = self.agent_close_board_check(&principal, &id) {
-                    return refusal(&reason);
-                }
+                let panes=self.agent_dispatch_pane_projection();
+                if let Err(reason)=gwt::project_runtime::agent_dispatch::peer_close_precondition(
+                    &panes,&self.sessions_dir,&principal,&id) {return refusal(&reason);}
                 let outcome = self.close_peer_window_outcome(&id, client_id.clone());
                 let reason = (!outcome.closed)
                     .then(|| "the backend did not remove the window record".to_string());
@@ -14347,233 +13553,36 @@ impl AppRuntime {
                 events.extend(outcome.events);
                 events
             }
-            AgentFrontendRequest::CloseFleetPane {
-                request_id,
-                id,
-                session_id,
-                child_pid,
-                child_started_at,
-            } => {
-                let refusal = |reason: &str| {
-                    vec![OutboundEvent::reply(
-                        client_id.clone(),
-                        BackendEvent::FleetPaneCloseResult {
-                            request_id: request_id.clone(),
-                            ok: false,
-                            window_id: id.clone(),
-                            reason: Some(reason.to_string()),
-                        },
-                    )]
-                };
-                if !self.agent_principal_authorizes_window(&principal, &id) {
-                    return refusal("window is outside the authenticated project scope");
+            AgentFrontendRequest::CloseFleetPane {request_id,id,session_id,child_pid,child_started_at} => {
+                let panes=self.agent_dispatch_pane_projection();
+                let actual=gwt::project_runtime::agent_dispatch::FleetPhysicalProof {runtime_present:self.runtimes.contains_key(&id),child_pid:self.runtimes.get(&id).and_then(|runtime|runtime.child_pid),child_started_at:self.runtimes.get(&id).and_then(|runtime|runtime.child_pid).and_then(gwt::process::host_process_start_time)};
+                let result=gwt::project_runtime::agent_dispatch::close_fleet_pane(&panes,&self.sessions_dir.clone(),&principal,&id,&session_id,child_pid,child_started_at,actual,||self.close_window_outcome(&id));
+                match result {
+                    Err(reason)=>vec![OutboundEvent::reply(client_id,BackendEvent::FleetPaneCloseResult {request_id,ok:false,window_id:id,reason:Some(reason)})],
+                    Ok(outcome)=>{let mut events=vec![OutboundEvent::reply(client_id,BackendEvent::FleetPaneCloseResult {request_id,ok:outcome.closed,window_id:id,reason:(!outcome.closed).then(||"the backend did not remove the window record".into())})];events.extend(outcome.events);events}
                 }
-                let prefs = gwt::pm_registry::load_pm_prefs(
-                    &gwt::pm_registry::pm_prefs_path_for_repo_path(
-                        principal.canonical_project_root(),
-                    ),
-                );
-                let registered_pm = prefs.is_ok_and(|prefs| {
-                    prefs.registration.is_some_and(|registration| {
-                        registration.session_id == principal.session_id()
-                            && self.live_pm_window_id(principal.session_id()).is_some()
-                    })
-                });
-                if !registered_pm {
-                    return refusal("fleet close requires the live registered PM");
-                }
-                let actual_session = self
-                    .window_lookup
-                    .get(&id)
-                    .and_then(|address| self.tab(&address.tab_id).map(|tab| (tab, address)))
-                    .and_then(|(tab, address)| tab.workspace.window(&address.raw_id))
-                    .and_then(|window| window.session_id.as_deref());
-                if session_id.is_empty() || actual_session != Some(session_id.as_str()) {
-                    return refusal("window session changed since fleet planning");
-                }
-                let runtime_matches = match (self.runtimes.get(&id), child_pid, child_started_at) {
-                    (None, None, None) => true,
-                    (Some(runtime), Some(pid), Some(started_at)) => {
-                        runtime.pty.process_id() == Some(pid)
-                            && gwt::process::host_process_start_time(pid) == Some(started_at)
-                    }
-                    _ => false,
-                };
-                if !runtime_matches {
-                    return refusal(
-                        "window runtime changed or is unavailable; refresh fleet inventory",
-                    );
-                }
-                if session_id == principal.session_id() {
-                    return refusal("fleet close cannot close the calling PM session");
-                }
-                if let Some(reason) = self.agent_close_board_check(&principal, &id) {
-                    return refusal(&reason);
-                }
-                let worktree = self
-                    .active_agent_sessions
-                    .get(&id)
-                    .filter(|active| active.session_id == session_id)
-                    .map(|active| active.worktree_path.clone())
-                    .or_else(|| {
-                        gwt_agent::Session::load(
-                            &self.sessions_dir.join(format!("{session_id}.toml")),
-                        )
-                        .ok()
-                        .map(|session| session.worktree_path)
-                    })
-                    .unwrap_or_else(|| principal.canonical_project_root().to_path_buf());
-                let sessions_dir = self.sessions_dir.clone();
-                let prefs_path =
-                    gwt::issue_monitor_prefs_path_for_repo_path(principal.canonical_project_root());
-                // Session/runtime replacement is serialized by this event loop.
-                // External lifecycle and claim writers share these disk fences.
-                let outcome = gwt::cli::execution_state::with_fleet_cleanup_lease(
-                    &worktree,
-                    &sessions_dir,
-                    Some(&session_id),
-                    || {
-                        let _claim_fence =
-                            gwt_core::operation_deadline::NamedFileLock::try_acquire(
-                                &prefs_path.with_extension("lock"),
-                                "fleet.close",
-                            )?;
-                        let prefs = gwt::load_issue_monitor_prefs(&prefs_path)?;
-                        let same_window = |candidate: &str| {
-                            candidate == id
-                                || (!candidate.contains("::")
-                                    && id.split_once("::").is_some_and(|(_, raw)| raw == candidate))
-                        };
-                        if prefs
-                            .launched_issues
-                            .iter()
-                            .any(|row| same_window(&row.window_id))
-                            || prefs
-                                .launch_confirmations
-                                .iter()
-                                .any(|(owner, confirmation)| {
-                                    same_window(&confirmation.window_id)
-                                        && confirmation.claim_id.as_ref().is_some_and(|claim| {
-                                            prefs.launched_claims.get(owner) == Some(claim)
-                                        })
-                                })
-                        {
-                            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-                                "current claim holder is protected; use its owner lifecycle operation"));
-                        }
-                        Ok(self.close_window_outcome(&id))
-                    },
-                );
-                let outcome = match outcome {
-                    Ok(outcome) => outcome,
-                    Err(error) => return refusal(&format!("fleet close retained target: {error}; refresh fleet inventory before retry")),
-                };
-                let mut events = vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::FleetPaneCloseResult {
-                        request_id,
-                        ok: outcome.closed,
-                        window_id: id,
-                        reason: (!outcome.closed)
-                            .then(|| "the backend did not remove the window record".to_string()),
-                    },
-                )];
-                events.extend(outcome.events);
-                events
             }
-            AgentFrontendRequest::RecoverRestoredWindow {
-                id,
-                session_id,
-                child_pid,
-                child_started_at,
-            } => {
-                let refusal = |reason: &str| {
-                    vec![OutboundEvent::reply(
-                        client_id.clone(),
-                        BackendEvent::PaneCloseResult {
-                            ok: false,
-                            window_id: id.clone(),
-                            reason: Some(reason.to_string()),
-                        },
-                    )]
-                };
-                if !self.agent_principal_authorizes_window(&principal, &id) {
-                    return refusal("window is outside the authenticated project scope");
+            AgentFrontendRequest::RecoverRestoredWindow {id,session_id,child_pid,child_started_at} => {
+                let panes=self.agent_dispatch_pane_projection();
+                let actual_pid=self.runtimes.get(&id).and_then(|runtime|runtime.child_pid);
+                if let Err(reason)=gwt::project_runtime::agent_dispatch::validate_restored_recovery(&panes,&self.sessions_dir,&principal,&id,&session_id,child_pid,child_started_at,actual_pid) {
+                    return vec![OutboundEvent::reply(client_id,BackendEvent::PaneCloseResult {ok:false,window_id:id,reason:Some(reason)})];
                 }
-                let actual_session_id = self
-                    .window_lookup
-                    .get(&id)
-                    .and_then(|address| self.tab(&address.tab_id).map(|tab| (tab, address)))
-                    .and_then(|(tab, address)| tab.workspace.window(&address.raw_id))
-                    .and_then(|window| window.session_id.as_deref());
-                if actual_session_id != Some(session_id.as_str()) {
-                    return refusal("window session changed since recovery was planned");
-                }
-                let path = self.sessions_dir.join(format!("{session_id}.toml"));
-                let automatic_restore = gwt_agent::Session::load(&path).is_ok_and(|session| {
-                    session.id == session_id
-                        && session.launch_origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
-                        && session
-                            .restore_source_session_id
-                            .as_deref()
-                            .is_some_and(|id| !id.is_empty())
-                });
-                if !automatic_restore {
-                    return refusal("window session is not a proven automatic restore");
-                }
-                let actual_pid = self
-                    .runtimes
-                    .get(&id)
-                    .and_then(|runtime| runtime.pty.process_id());
-                if actual_pid != Some(child_pid)
-                    || gwt::process::host_process_start_time(child_pid) != Some(child_started_at)
-                {
-                    return refusal(
-                        "window process changed or is unavailable; refresh recovery candidates",
-                    );
-                }
-                // No event-loop turn intervenes between matching the live
-                // target and the ordinary scoped peer-close/self-close checks.
-                self.handle_agent_frontend_event(
-                    client_id,
-                    principal,
-                    AgentFrontendRequest::CloseWindow {
-                        id,
-                        request_id: None,
-                        responder: None,
-                    },
-                )
+                self.handle_agent_frontend_event(client_id,principal,AgentFrontendRequest::CloseWindow {id,request_id:None,responder:None})
             }
             AgentFrontendRequest::Name {
                 candidate: _,
                 request_id,
             } => {
-                let assignment = (|| {
-                    let window_id = self.agent_principal_session_window(&principal)?;
-                    let address = self
-                        .window_lookup
-                        .get(&window_id)
-                        .cloned()
-                        .ok_or_else(|| "Agent window is missing".to_string())?;
-                    let tab = self
-                        .tab(&address.tab_id)
-                        .ok_or_else(|| "Project is closed".to_string())?;
-                    let window = tab
-                        .workspace
-                        .window(&address.raw_id)
-                        .ok_or_else(|| "Agent window is missing".to_string())?;
-                    if self
-                        .pm_session_for_root(&tab.project_root)
-                        .is_some_and(|pm| pm == principal.session_id())
-                        || window.is_pm
-                    {
-                        return Err("PM windows keep their fixed identity".to_string());
+                let panes=self.agent_dispatch_pane_projection();
+                let assignment:Result<(String,String,bool),String>=(|| {
+                    let prepared=prepared_name.unwrap_or_else(||gwt::project_runtime::agent_dispatch::prepare_pane_name(&panes,&principal,&self.sessions_dir))?;
+                    let assigned=gwt::project_runtime::agent_dispatch::assign_prepared_pane_name(&panes,&self.sessions_dir,&prepared)?;
+                    let address=self.window_lookup.get(&assigned.window_id).cloned().ok_or("Agent window is missing")?;
+                    if let Some(tab)=self.tab_mut(&address.tab_id) {
+                        tab.workspace.set_agent_name(&address.raw_id,Some(assigned.name.clone()));
                     }
-                    let already_named = window.agent_name.is_some();
-                    let assigned = self
-                        .ensure_window_agent_name(&address.tab_id, &address.raw_id)?
-                        .ok_or_else(|| "PM windows keep their fixed identity".to_string())?;
-                    Ok((assigned, address.tab_id, already_named))
+                    Ok((assigned.name,address.tab_id,assigned.already_named))
                 })();
                 match assignment {
                     Ok((assigned, tab_id, already_named)) => {
@@ -14641,108 +13650,18 @@ impl AppRuntime {
         }
     }
 
-    fn accept_agent_self_close(
-        &mut self,
-        grant: AgentCapabilityGrant,
-        requested_window_id: String,
-        request_id: String,
-        responder: AgentSelfCloseResponder,
-    ) -> Vec<OutboundEvent> {
-        let canonical_request_id = Uuid::parse_str(&request_id)
-            .ok()
-            .is_some_and(|parsed| parsed.hyphenated().to_string() == request_id);
-        if !canonical_request_id {
-            tracing::warn!(
-                target: "gwt_security",
-                "agent self-close rejected an invalid correlation id"
-            );
-            return Vec::new();
-        }
-
-        let own_window_id = match self.agent_principal_session_window(grant.principal()) {
-            Ok(window_id) => window_id,
-            Err(error) => {
-                tracing::warn!(
-                    target: "gwt_security",
-                    reason = %error,
-                    "agent self-close could not resolve one exact Session window"
-                );
-                return Vec::new();
-            }
+    fn accept_agent_self_close(&mut self,grant:AgentCapabilityGrant,requested_window_id:String,request_id:String,responder:AgentSelfCloseResponder)->Vec<OutboundEvent> {
+        let Some(issuer)=self.agent_capability_issuer.clone() else{return Vec::new()};
+        let panes=self.agent_dispatch_pane_projection();
+        let generation=self.window_lookup.get(&requested_window_id).and_then(|_|self.window_lifecycle_generations.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&requested_window_id).copied());
+        let pending=match gwt::project_runtime::agent_dispatch::begin_self_close(&panes,&self.sessions_dir,&issuer,&grant,&requested_window_id,&request_id,generation) {
+            Ok(pending)=>pending,
+            Err(reason)=>{tracing::warn!(target:"gwt_security",%reason,"agent self-close refused before acceptance");responder.refuse(requested_window_id,reason);return Vec::new();}
         };
-        if requested_window_id != own_window_id {
-            tracing::warn!(
-                target: "gwt_security",
-                "correlated agent self-close targeted a peer or foreign window"
-            );
-            return Vec::new();
-        }
-
-        let Some(address) = self.window_lookup.get(&own_window_id).cloned() else {
-            return Vec::new();
-        };
-        let captured_session_id = self
-            .tab(&address.tab_id)
-            .and_then(|tab| tab.workspace.window(&address.raw_id))
-            .and_then(|window| window.session_id.clone());
-        if captured_session_id.as_deref() != Some(grant.principal().session_id()) {
-            tracing::warn!(
-                target: "gwt_security",
-                "agent self-close Session changed before acceptance"
-            );
-            return Vec::new();
-        }
-        if let Some(reason) = self.agent_close_board_check(grant.principal(), &own_window_id) {
-            responder.refuse(own_window_id, reason);
-            return Vec::new();
-        }
-        let Some(window_lifecycle_generation) = self
-            .window_lifecycle_generations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&own_window_id)
-            .copied()
-        else {
-            tracing::warn!(
-                target: "gwt_security",
-                "agent self-close window generation was unavailable at acceptance"
-            );
-            return Vec::new();
-        };
-        let Some(issuer) = self.agent_capability_issuer.clone() else {
-            return Vec::new();
-        };
-        let Some(ticket) = issuer.begin_self_close_if_current(&grant) else {
-            tracing::warn!(
-                target: "gwt_security",
-                "agent self-close capability changed before acceptance"
-            );
-            return Vec::new();
-        };
-
-        let pending = PendingAgentSelfClose {
-            ticket: ticket.clone(),
-            window_id: own_window_id.clone(),
-            address,
-            session_id: captured_session_id.expect("validated Session id"),
-            window_lifecycle_generation,
-        };
-        self.pending_agent_self_closes
-            .insert(ticket.id().to_string(), pending);
-        let acceptance = AgentSelfCloseDirectAcceptance::new(
-            request_id,
-            own_window_id,
-            ticket,
-            Arc::new({
-                let proxy = self.proxy.clone();
-                move |ticket| proxy.send(UserEvent::CommitAgentSelfClose { ticket })
-            }),
-        );
-        if let Err(acceptance) = responder.send(acceptance) {
-            let ticket = acceptance.disarm();
-            self.pending_agent_self_closes.remove(ticket.id());
-            issuer.rollback_self_close(&ticket);
-        }
+        let ticket=pending.ticket.clone();self.pending_agent_self_closes.insert(ticket.id().to_string(),pending);
+        let proxy=self.proxy.clone();
+        let acceptance=AgentSelfCloseDirectAcceptance::new(request_id,requested_window_id,ticket,Arc::new(move|ticket|proxy.send(UserEvent::CommitAgentSelfClose {ticket})));
+        if let Err(acceptance)=responder.send(acceptance) {let ticket=acceptance.disarm();self.pending_agent_self_closes.remove(ticket.id());issuer.rollback_self_close(&ticket);}
         Vec::new()
     }
 
@@ -14765,12 +13684,12 @@ impl AppRuntime {
                 .window_lookup
                 .get(&pending.window_id)
                 .is_some_and(|current| {
-                    current.tab_id == pending.address.tab_id
-                        && current.raw_id == pending.address.raw_id
+                    current.tab_id == pending.tab_id
+                        && current.raw_id == pending.raw_id
                 })
             && self
-                .tab(&pending.address.tab_id)
-                .and_then(|tab| tab.workspace.window(&pending.address.raw_id))
+                .tab(&pending.tab_id)
+                .and_then(|tab| tab.workspace.window(&pending.raw_id))
                 .and_then(|window| window.session_id.as_deref())
                 == Some(pending.session_id.as_str());
 
@@ -14822,207 +13741,35 @@ impl AppRuntime {
     /// Resolve the authenticated Session only inside its capability project.
     /// More than one match in that project fails closed instead of restoring
     /// the old process-global first-match behavior.
-    fn agent_principal_session_window(
-        &self,
-        principal: &AgentSessionPrincipal,
-    ) -> Result<String, String> {
-        let mut matches = self
-            .tabs
-            .iter()
-            .filter(|tab| principal.authorizes_project_root(&tab.project_root))
-            .flat_map(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .filter(|window| window.session_id.as_deref() == Some(principal.session_id()))
-                    .map(|window| combined_window_id(&tab.id, &window.id))
-            });
-        let Some(window_id) = matches.next() else {
-            return Err("authenticated session is not bound to this project".to_string());
-        };
-        if matches.next().is_some() {
-            return Err("authenticated session has multiple panes in this project".to_string());
-        }
-        Ok(window_id)
+    fn agent_principal_session_window(&self, principal: &AgentSessionPrincipal) -> Result<String,String> {
+        gwt::project_runtime::agent_dispatch::principal_session_window(&self.agent_dispatch_pane_projection(),principal)
     }
 
-    fn agent_frontend_sync_events(
-        &self,
-        client_id: &str,
-        principal: &AgentSessionPrincipal,
-    ) -> Vec<OutboundEvent> {
-        let workspace_state =
-            self.agent_workspace_state_reply(client_id, principal, WorktreeFormProjection::Resolve);
-        let allowed_window_ids = self
-            .tabs
-            .iter()
-            .filter(|tab| principal.authorizes_project_root(&tab.project_root))
-            .flat_map(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .map(|window| combined_window_id(&tab.id, &window.id))
-            })
-            .collect::<std::collections::HashSet<_>>();
-        let mut events = vec![workspace_state];
-        let mut empty_window_ids = Vec::new();
-        let mut busy_window_ids = Vec::new();
-        let mut unavailable_window_ids = Vec::new();
-        let mut failed_window_ids = Vec::new();
-        let mut ordered_window_ids = allowed_window_ids.into_iter().collect::<Vec<_>>();
-        ordered_window_ids.sort();
-        for id in ordered_window_ids {
-            let lock_started = Instant::now();
-            let launch_error = self
-                .launch_error_terminal_details
-                .get(&id)
-                .filter(|_| self.window_status(&id) == Some(WindowProcessStatus::Error));
-            let mut stream_seq = None;
-            let snapshot = match self.runtimes.get(&id) {
-                Some(runtime) => match runtime.pane.try_lock() {
-                    Ok(pane) => {
-                        let snapshot_started = Instant::now();
-                        let snapshot = pane.snapshot_bytes();
-                        stream_seq = Some(pane.output_seq());
-                        let snapshot_elapsed_ms =
-                            u64::try_from(snapshot_started.elapsed().as_millis())
-                                .unwrap_or(u64::MAX);
-                        if snapshot_elapsed_ms >= 500 {
-                            tracing::warn!(
-                                target: "gwt.pane.sync",
-                                window_id = %id,
-                                stage = "pane_snapshot_serialize",
-                                elapsed_ms = snapshot_elapsed_ms,
-                                outcome = "slow",
-                                "pane snapshot serialization exceeded the GUI-loop budget"
-                            );
-                        }
-                        if snapshot.is_empty() {
-                            launch_error.map(|detail| Self::launch_error_terminal_bytes(detail))
-                        } else {
-                            Some(snapshot)
-                        }
-                    }
-                    Err(std::sync::TryLockError::WouldBlock) => {
-                        let elapsed_ms =
-                            u64::try_from(lock_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                        tracing::warn!(
-                            target: "gwt.pane.sync",
-                            window_id = %id,
-                            stage = "pane_snapshot_try_lock",
-                            elapsed_ms,
-                            outcome = "busy",
-                            "pane snapshot skipped a contended runtime"
-                        );
-                        busy_window_ids.push(id.clone());
-                        None
-                    }
-                    Err(std::sync::TryLockError::Poisoned(_)) => {
-                        let elapsed_ms =
-                            u64::try_from(lock_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                        tracing::error!(
-                            target: "gwt.pane.sync",
-                            window_id = %id,
-                            stage = "pane_snapshot_try_lock",
-                            elapsed_ms,
-                            outcome = "poisoned",
-                            "pane snapshot skipped a poisoned runtime"
-                        );
-                        failed_window_ids.push(id.clone());
-                        None
-                    }
-                },
-                None => launch_error.map(|detail| Self::launch_error_terminal_bytes(detail)),
-            };
-            if let Some(snapshot) = snapshot {
-                events.push(
-                    OutboundEvent::reply(
-                        client_id,
-                        BackendEvent::TerminalSnapshot {
-                            id,
-                            data_base64: base64::engine::general_purpose::STANDARD.encode(snapshot),
-                        },
-                    )
-                    .with_terminal_stream_seq(stream_seq),
-                );
-            } else if !busy_window_ids.contains(&id) && !failed_window_ids.contains(&id) {
-                if self.runtimes.contains_key(&id) {
-                    empty_window_ids.push(id);
-                } else {
-                    unavailable_window_ids.push(id);
-                }
-            }
-        }
-        events.push(OutboundEvent::reply(
-            client_id,
-            BackendEvent::PaneSyncComplete {
-                empty_window_ids,
-                busy_window_ids,
-                unavailable_window_ids,
-                failed_window_ids,
-            },
-        ));
-        events
+    pub(super) fn agent_dispatch_pane_projection(&self) -> Vec<gwt::project_runtime::agent_dispatch::PaneProjection> {
+        self.tabs.iter().flat_map(|tab| tab.workspace.persisted().windows.iter().map(|window| {
+            let mut window = window.clone(); window.id = combined_window_id(&tab.id, &window.id);
+            if let Some(status) = self.window_status(&window.id) { window.status = status; }
+            if window.linked_issue_number.is_none() {window.linked_issue_number=window.session_id.as_deref().and_then(|id|self.launch_wizard_cache.session_by_id(id)).and_then(|session|session.linked_issue_number).or_else(||self.issue_monitor_issue_number_for_window(&tab.project_root,&window.id));}
+            let active = self.active_agent_sessions.get(&window.id).cloned();
+            gwt::project_runtime::agent_dispatch::PaneProjection { project_root: tab.project_root.clone(), tab_id: tab.id.clone(), window, active }
+        })).collect()
     }
 
-    fn agent_fleet_pane_inventory(
-        &self,
-        principal: &AgentSessionPrincipal,
-    ) -> Vec<gwt::protocol::FleetPaneView> {
-        self.tabs
-            .iter()
-            .filter(|tab| principal.authorizes_project_root(&tab.project_root))
-            .flat_map(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .filter(|window| window.preset.requires_process())
-                    .map(move |window| {
-                        let window_id = combined_window_id(&tab.id, &window.id);
-                        let child_pid = self
-                            .runtimes
-                            .get(&window_id)
-                            .and_then(|runtime| runtime.pty.process_id());
-                        let child_started_at =
-                            child_pid.and_then(gwt::process::host_process_start_time);
-                        let session = window
-                            .session_id
-                            .as_deref()
-                            .and_then(|id| self.launch_wizard_cache.session_by_id(id));
-                        let worktree_path = self
-                            .active_agent_sessions
-                            .get(&window_id)
-                            .filter(|active| {
-                                Some(active.session_id.as_str()) == window.session_id.as_deref()
-                            })
-                            .map(|active| &active.worktree_path)
-                            .or_else(|| session.map(|session| &session.worktree_path))
-                            .unwrap_or(&tab.project_root);
-                        gwt::protocol::FleetPaneView {
-                            project_root: tab.project_root.display().to_string(),
-                            runtime_present: self.runtimes.contains_key(&window_id),
-                            child_pid,
-                            child_started_at,
-                            title: window.title.clone(),
-                            state: self.window_status(&window_id).unwrap_or(window.status),
-                            agent_name: window.agent_name.clone(),
-                            preset: window.preset,
-                            worktree_path: worktree_path.display().to_string(),
-                            linked_issue_number: window.linked_issue_number.or_else(|| {
-                                session.and_then(|session| session.linked_issue_number)
-                            }),
-                            is_pm: self
-                                .pm_session_for_root(&tab.project_root)
-                                .is_some_and(|pm| window.session_id.as_ref() == Some(pm)),
-                            session_id: window.session_id.clone(),
-                            window_id,
-                        }
-                    })
-            })
-            .collect()
+    fn agent_frontend_sync_events(&self, client_id: &str, principal: &AgentSessionPrincipal) -> Vec<OutboundEvent> {
+        let workspace = self.agent_workspace_state_reply(client_id, principal, WorktreeFormProjection::Resolve);
+        let snapshots = self.tabs.iter().filter(|tab| principal.authorizes_project_root(&tab.project_root)).flat_map(|tab| tab.workspace.persisted().windows.iter().map(|window| combined_window_id(&tab.id, &window.id))).map(|id| {
+            let launch_error_snapshot = self.launch_error_terminal_details.get(&id).filter(|_| self.window_status(&id) == Some(WindowProcessStatus::Error)).map(|detail| Self::launch_error_terminal_bytes(detail));
+            let cached_snapshot = self.runtimes.get(&id).map(|runtime| (runtime.screen_ansi.clone(), runtime.screen_seq));
+            gwt::project_runtime::agent_dispatch::PaneSnapshotInput { id, pane: None, cached_snapshot, launch_error_snapshot }
+        }).collect();
+        gwt::project_runtime::agent_dispatch::frontend_sync_events(client_id, workspace, snapshots)
+    }
+
+    fn agent_fleet_pane_inventory(&self,principal:&AgentSessionPrincipal)->Vec<gwt::protocol::FleetPaneView> {
+        let panes=self.agent_dispatch_pane_projection();
+        let physical=self.runtimes.iter().map(|(id,runtime)|(id.clone(),gwt::project_runtime::agent_dispatch::FleetPhysicalProof {runtime_present:true,child_pid:runtime.child_pid,child_started_at:runtime.child_pid.and_then(gwt::process::host_process_start_time)})).collect();
+        let sessions=panes.iter().filter_map(|pane|pane.window.session_id.as_ref()).filter_map(|id|self.launch_wizard_cache.session_by_id(id).cloned().map(|session|(id.clone(),session))).collect();
+        gwt::project_runtime::agent_dispatch::fleet_pane_inventory(principal,&panes,&physical,&sessions)
     }
 
     fn agent_workspace_state_reply(
@@ -15031,22 +13778,13 @@ impl AppRuntime {
         principal: &AgentSessionPrincipal,
         worktree_form_projection: WorktreeFormProjection,
     ) -> OutboundEvent {
-        let tabs = self
-            .tabs
-            .iter()
-            .filter(|tab| principal.authorizes_project_root(&tab.project_root))
-            .map(|tab| self.project_tab_view(tab, worktree_form_projection))
-            .collect::<Vec<_>>();
-        let active_tab_id = tabs.first().map(|tab| tab.id.clone());
-        let workspace = gwt::AppStateView {
-            app_version: crate::runtime_support::current_app_version().to_string(),
+        let tabs = self.tabs.iter().map(|tab| (tab.project_root.clone(), self.project_tab_view(tab, worktree_form_projection))).collect();
+        gwt::project_runtime::agent_dispatch::workspace_state_reply(
+            client_id,
+            principal,
+            crate::runtime_support::current_app_version().to_string(),
             tabs,
-            active_tab_id,
-            // Recent-project history is process-global and is not required by
-            // pane.list/read. Never expose it on the agent capability route.
-            recent_projects: Vec::new(),
-        };
-        OutboundEvent::reply(client_id, BackendEvent::WorkspaceState { workspace })
+        )
     }
 
     pub(crate) fn frontend_sync_events(&mut self, client_id: &str) -> Vec<OutboundEvent> {
@@ -15219,6 +13957,15 @@ impl AppRuntime {
                     .and_then(|state| state.workspace_state_notice.clone()),
             },
         ));
+        if let Some(health) = self
+            .project_state(context)
+            .and_then(|state| state.project_owner_health.clone())
+        {
+            events.push(OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectOwnerHealth { health },
+            ));
+        }
         // SPEC-3431 FR-026: hydrate the PM settings panel on connect. Without
         // this a freshly loaded page shows the panel's built-in defaults until
         // some unrelated PM transition happens to broadcast.
@@ -15429,14 +14176,97 @@ impl AppRuntime {
         TraySnapshot::new(open, recent)
     }
 
+    /// A reopened project has a new ProjectContext generation even when its key is unchanged.
+    fn sync_orphan_context(&self) -> String {
+        let mut contexts = self
+            .project_contexts()
+            .into_iter()
+            .map(|context| {
+                (
+                    context.project_key.to_string(),
+                    context.generation,
+                    context.tab_id,
+                )
+            })
+            .collect::<Vec<_>>();
+        contexts.sort();
+        let generation = format!("{contexts:?}");
+        self.daemon_supervisor.update_orphan_context(
+            generation.clone(),
+            contexts.into_iter().map(|context| context.0).collect(),
+        );
+        generation
+    }
+
+    fn start_orphan_observation(
+        &self,
+        client_id: ClientId,
+        token: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let generation = self.sync_orphan_context();
+        let roots = self
+            .recent_projects
+            .iter()
+            .map(|project| project.path.clone())
+            .collect::<Vec<_>>();
+        let supervisor = Arc::clone(&self.daemon_supervisor);
+        let proxy = self.proxy.clone();
+        let failure_client = client_id.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = if let Some(token) = token {
+                supervisor
+                    .reap_orphan(&generation, &token)
+                    .and_then(|()| supervisor.observe_orphans(&generation, roots))
+            } else {
+                supervisor.observe_orphans(&generation, roots)
+            };
+            proxy.send(UserEvent::OrphanDaemonsObserved {
+                client_id,
+                generation,
+                result,
+            });
+        }) {
+            return vec![OutboundEvent::reply(
+                failure_client,
+                BackendEvent::OrphanDaemonResult {
+                    message: format!("再確認を開始できません: {error}"),
+                },
+            )];
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn handle_orphan_daemons_observed(
+        &self,
+        client_id: ClientId,
+        generation: String,
+        result: Result<(), String>,
+    ) -> Vec<OutboundEvent> {
+        let current = self.sync_orphan_context();
+        let message = if current != generation {
+            "観測が古くなりました。再確認してください。".to_string()
+        } else {
+            result.err().unwrap_or_default()
+        };
+        vec![
+            OutboundEvent::reply(client_id, BackendEvent::OrphanDaemonResult { message }),
+            self.hub_state_broadcast(),
+        ]
+    }
+
     pub(crate) fn hub_state_view(&self) -> gwt::HubStateView {
+        self.sync_orphan_context();
         gwt::HubStateView {
+            orphan_daemons: self.daemon_supervisor.orphan_views(),
             app_version: crate::runtime_support::current_app_version().to_string(),
             projects: self
                 .tabs
                 .iter()
                 .filter_map(|tab| {
                     Some(gwt::HubProjectView {
+                        owner_health: self
+                            .project_state_for_tab(&tab.id)
+                            .and_then(|state| state.project_owner_health.clone()),
                         id: tab.id.clone(),
                         project_key: self.project_key_for_tab(&tab.id)?.to_string(),
                         title: tab.title.clone(),
@@ -15553,8 +14383,7 @@ impl AppRuntime {
                 .iter()
                 .cloned()
                 .map(|mut window| {
-                    let raw_id = window.id.clone();
-                    window.id = combined_window_id(&tab.id, &raw_id);
+                    gwt::project_runtime::agent_dispatch::qualify_window_projection(&mut window,&tab.id);
                     // SPEC-3431 FR-020: mark the resident PM window so the
                     // frontend can give it distinct chrome and target it from
                     // the PM launcher.
@@ -15582,35 +14411,6 @@ impl AppRuntime {
                                 }
                             })
                             .unwrap_or(gwt::WindowWorktreeForm::Unknown);
-                    }
-                    // Placements reference sibling windows by raw id on disk; the
-                    // frontend only ever sees combined ids, so every window
-                    // reference inside a placement is combined here too.
-                    match window.placement {
-                        gwt::WindowPlacement::AgentKanban {
-                            board_id,
-                            lane_id,
-                            order,
-                            collapsed,
-                        } => {
-                            window.placement = gwt::WindowPlacement::AgentKanban {
-                                board_id: combined_window_id(&tab.id, &board_id),
-                                lane_id,
-                                order,
-                                collapsed,
-                            };
-                        }
-                        // SPEC-3671 FR-007.
-                        gwt::WindowPlacement::IssuePreview {
-                            issue_window_id,
-                            issue_number,
-                        } => {
-                            window.placement = gwt::WindowPlacement::IssuePreview {
-                                issue_window_id: combined_window_id(&tab.id, &issue_window_id),
-                                issue_number,
-                            };
-                        }
-                        gwt::WindowPlacement::Surface => {}
                     }
                     if let Some(status) = self.window_status(&window.id) {
                         window.status = status;
@@ -15647,6 +14447,7 @@ impl AppRuntime {
     }
 
     pub(crate) fn window_status(&self, window_id: &str) -> Option<WindowProcessStatus> {
+        if let Some(runtime) = self.runtimes.get(window_id) { return Some(runtime.status); }
         let base = self.base_window_status(window_id)?;
         let preset = self.window_preset(window_id)?;
         Some(
@@ -15717,6 +14518,22 @@ impl AppRuntime {
             }
         }
         state
+    }
+
+    fn persistable_owner_layout_state(&self, tab: &ProjectTabRuntime) -> gwt::PersistedWindowRegistry {
+        let mut layout = self.persistable_workspace_state(tab);
+        let Some(prefix) = self.project_key_for_tab(&tab.id).map(|key| format!("{key}::")) else {
+            return layout;
+        };
+        for window in &mut layout.windows {
+            let alias = combined_window_id(&tab.id, &window.id);
+            let owner_id = self.runtimes.get(&alias).map(|runtime| runtime.owner_pane_id.as_str())
+                .or_else(|| self.pending_launch_completions.get(&alias).map(|pending| pending.owner_pane_id.as_str()));
+            if let Some(raw) = owner_id.and_then(|id| id.strip_prefix(&prefix)) {
+                window.id = raw.to_string();
+            }
+        }
+        layout
     }
 
     pub(crate) fn register_window(&mut self, tab_id: &str, raw_id: &str) {
@@ -16097,15 +14914,10 @@ impl AppRuntime {
                 .tabs
                 .iter()
                 .map(|tab| {
-                    let workspace_path = self
-                        .project_tab_incarnations
-                        .get(&tab.id)
-                        .map(|incarnation| {
-                            gwt_core::paths::gwt_project_dir(&incarnation.project_key)
-                                .join("workspace.json")
-                        })
-                        .unwrap_or_else(|| workspace_state_path(&tab.project_root));
-                    (workspace_path, self.persistable_workspace_state(tab))
+                    persist_dispatcher::ProjectLayoutSnapshot {
+                        project_root: tab.project_root.clone(),
+                        layout: self.persistable_owner_layout_state(tab),
+                    }
                 })
                 .collect(),
         };
@@ -16396,3 +15208,1214 @@ fn work_branches_with_live_processes(targets: &[WorkBranchScanTarget]) -> HashSe
 
 #[cfg(test)]
 mod tests;
+
+impl AppRuntime {
+    pub(crate) fn handle_project_owner_health(
+        &mut self,
+        context: &ProjectContext,
+        connection_id: u64,
+        identity: Option<gwt::daemon_subscriber::ProjectOwnerIdentity>,
+        health: gwt::protocol::ProjectOwnerHealthView,
+    ) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(context)
+            || health.project_key != context.project_key.as_str()
+        {
+            return Vec::new();
+        }
+        let Some(state) = self.project_state_mut(context) else {
+            return Vec::new();
+        };
+        if connection_id < state.project_owner_connection_id
+            || (health.state == gwt::protocol::ProjectOwnerHealthState::Healthy
+                && identity.is_none())
+        {
+            return Vec::new();
+        }
+        let changed = state.project_owner_health.as_ref() != Some(&health)
+            || state.project_owner_connection_id != connection_id
+            || state.project_owner_identity != identity;
+        state.project_owner_connection_id = connection_id;
+        state.project_owner_identity =
+            if health.state == gwt::protocol::ProjectOwnerHealthState::Healthy {
+                identity
+            } else {
+                None
+            };
+        state.project_owner_health = Some(health.clone());
+        if !changed {
+            return Vec::new();
+        }
+        let mut events = vec![
+            OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::ProjectOwnerHealth {
+                    health: health.clone(),
+                },
+            ),
+            self.hub_state_broadcast(),
+        ];
+        if health.state == gwt::protocol::ProjectOwnerHealthState::Healthy {
+            events.extend(self.queue_owner_inventory(context, Some(connection_id), None, None));
+        }
+        events
+    }
+
+    fn project_owner_event_is_current(
+        &self,
+        context: &ProjectContext,
+        connection_id: u64,
+        identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+    ) -> bool {
+        self.project_context_is_current(context)
+            && self.project_state(context).is_some_and(|state| {
+                state.project_owner_connection_id == connection_id
+                    && state.project_owner_identity.as_ref() == Some(identity)
+            })
+    }
+
+    fn remote_runtime_is_current(
+        &self,
+        context: &ProjectContext,
+        identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+        id: &str,
+        incarnation: u64,
+    ) -> bool {
+        self.project_key_for_window(id) == Some(&context.project_key)
+            && self.runtimes.get(id).is_some_and(|runtime| {
+                runtime.incarnation == incarnation && &runtime.owner_identity == identity
+            })
+    }
+
+    fn window_id_for_owner_pane(
+        &self,
+        context: &ProjectContext,
+        identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+        owner_pane_id: &str,
+        incarnation: u64,
+    ) -> Option<String> {
+        self.runtimes
+            .iter()
+            .find(|(id, runtime)| {
+                runtime.owner_pane_id == owner_pane_id
+                    && self.remote_runtime_is_current(context, identity, id, incarnation)
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    pub(crate) fn request_owner_snapshot(
+        &self,
+        id: &str,
+        client_id: Option<ClientId>,
+    ) -> Vec<OutboundEvent> {
+        let Some(runtime) = self.runtimes.get(id) else {
+            return Vec::new();
+        };
+        let Some(context) = self
+            .window_lookup
+            .get(id)
+            .and_then(|address| self.project_context(&address.tab_id))
+        else {
+            return Vec::new();
+        };
+        let Some(state) = self.project_state(&context) else {
+            return Vec::new();
+        };
+        if state.project_owner_identity.as_ref() != Some(&runtime.owner_identity) {
+            return Vec::new();
+        }
+        let connection_id = state.project_owner_connection_id;
+        let identity = runtime.owner_identity.clone();
+        let incarnation = runtime.incarnation;
+        let status_revision = runtime.status_revision;
+        let client = runtime.client.clone();
+        let owner_pane_id = runtime.owner_pane_id.clone();
+        if owner_pane_id.is_empty() {
+            return Vec::new();
+        }
+        let id = id.to_string();
+        let proxy = self.proxy.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        let value = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            client.command(gwt::project_runtime::events::OwnerCommand::Snapshot {
+                                id: owner_pane_id,
+                                incarnation,
+                            }),
+                        )
+                        .await
+                        .map_err(|_| "project snapshot timed out".to_string())??;
+                        serde_json::from_value(value).map_err(|error| error.to_string())
+                    })
+                });
+            proxy.send(UserEvent::ProjectOwnerSnapshot(Box::new(RemoteOwnerSnapshotCompletion { context, connection_id, identity, id, incarnation, status_revision, client_id, result })));
+        }) {
+            tracing::warn!(%error, "could not enqueue project snapshot");
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn handle_project_owner_snapshot(&mut self, completion: RemoteOwnerSnapshotCompletion) -> Vec<OutboundEvent> {
+        let RemoteOwnerSnapshotCompletion { context, connection_id, identity, id, incarnation, status_revision, client_id, result } = completion;
+        let context = &context;
+        let identity = &identity;
+        let id = id.as_str();
+        if !self.project_owner_event_is_current(context, connection_id, identity)
+            || !self.remote_runtime_is_current(context, identity, id, incarnation)
+        {
+            return Vec::new();
+        }
+        let snapshot = match result {
+            Ok(snapshot)
+                if self
+                    .runtimes
+                    .get(id)
+                    .is_some_and(|runtime| runtime.owner_pane_id == snapshot.id)
+                    && snapshot.incarnation == incarnation =>
+            {
+                snapshot
+            }
+            _ => return Vec::new(),
+        };
+        let runtime = self.runtimes.get_mut(id).expect("fenced remote runtime");
+        if snapshot.screen_seq < runtime.screen_seq {
+            return Vec::new();
+        }
+        runtime.screen = snapshot.screen;
+        runtime.screen_ansi = snapshot.screen_ansi;
+        runtime.screen_seq = snapshot.screen_seq;
+        runtime.output_seq = runtime.output_seq.max(snapshot.screen_seq);
+        runtime.started_at_ms = snapshot.started_at_ms;
+        runtime.child_pid = snapshot.child_pid;
+        if runtime.status_revision == status_revision {
+            runtime.raw_status = snapshot.raw_status;
+            runtime.status = snapshot.status;
+            runtime.detail = snapshot.detail;
+            runtime.exit_confirmed = snapshot.exit_confirmed;
+            runtime.exit_code = snapshot.exit_code;
+        }
+        let data_base64 = base64::engine::general_purpose::STANDARD.encode(&runtime.screen_ansi);
+        let status = runtime.status;
+        let detail = runtime.detail.clone();
+        let event = BackendEvent::TerminalSnapshot {
+            id: id.to_string(),
+            data_base64,
+        };
+        let event = if let Some(client_id) = client_id {
+            OutboundEvent::reply(client_id, event)
+        } else {
+            OutboundEvent::project(context.project_key.clone(), event)
+        };
+        let mut events = vec![event.with_terminal_stream_seq(Some(snapshot.screen_seq))];
+        events.extend(self.apply_owner_status_projection(id, status, detail));
+        events
+    }
+
+    fn apply_owner_status_projection(
+        &mut self,
+        id: &str,
+        status: WindowProcessStatus,
+        detail: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let Some(address) = self.window_lookup.get(id).cloned() else {
+            return Vec::new();
+        };
+        self.set_window_status(&address.tab_id, &address.raw_id, status);
+        match detail.as_ref() {
+            Some(detail) => {
+                self.window_details.insert(id.to_string(), detail.clone());
+            }
+            None => {
+                self.window_details.remove(id);
+            }
+        }
+        // All durable Session/Work/Monitor mutations have already happened in the owner.
+        self.status_events(id.to_string(), status, detail)
+    }
+
+    fn apply_owner_window_removed_projection(&mut self, context: &ProjectContext, id: &str) -> Vec<OutboundEvent> {
+                let mut events = self.flush_runtime_output_batch(id);
+                if !close_window_from_workspace(&mut self.tabs, &mut self.window_lookup,
+                    &mut self.window_details, id) {
+                    return events;
+                }
+                if let Some(session) = self.active_agent_sessions.get(id) {
+                    // Installed owner projections have already resolved this ledger off-thread.
+                    self.launch_wizard_cache.forget_session(&session.session_id);
+                }
+                self.record_restore_window_outcome(id, Err(startup::RestoreRefusal::WindowClosed));
+                self.remove_window_state_tracking(id);
+                self.forget_window_scoped_state(id);
+                self.inflight_launches.retain(|_, (window, _)| window != id);
+                self.window_lifecycle_generations.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+                self.invalidate_workspace_projection_patch(&context.tab_id);
+                events.push(self.workspace_state_broadcast(context));
+                if let Some(tab) = self.tab(&context.tab_id) {
+                    events.push(OutboundEvent::project(context.project_key.clone(),
+                        BackendEvent::ActiveWorkProjectionPatch {
+                            projection: Box::new(self.in_memory_active_work_projection_for_tab(&context.tab_id, tab)),
+                        }));
+                }
+                events
+    }
+
+    pub(crate) fn handle_project_owner_event(
+        &mut self,
+        context: &ProjectContext,
+        connection_id: u64,
+        identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+        event: gwt::project_runtime::events::OwnerEvent,
+    ) -> Vec<OutboundEvent> {
+        use gwt::project_runtime::events::OwnerEvent;
+        if !self.project_owner_event_is_current(context, connection_id, identity) {
+            return Vec::new();
+        }
+        let pending_alias = |owner_id: &str| {
+            self.pending_launch_completions
+                .iter()
+                .find(|(_, pending)| {
+                    pending.owner_pane_id == owner_id
+                        && pending.context.as_ref() == Some(context)
+                        && pending.current.load(std::sync::atomic::Ordering::Acquire)
+                })
+                .map(|(id, _)| id.clone())
+        };
+        match event {
+            OwnerEvent::Output {
+                id,
+                incarnation,
+                data,
+                seq,
+                screen,
+                screen_ansi,
+                screen_seq,
+            } => {
+                let Some(id) = self.window_id_for_owner_pane(context, identity, &id, incarnation)
+                else {
+                    return Vec::new();
+                };
+                let runtime = self.runtimes.get_mut(&id).expect("fenced remote runtime");
+                if seq <= runtime.output_seq {
+                    return Vec::new();
+                }
+                runtime.output_seq = seq;
+                if screen_seq >= runtime.screen_seq {
+                    runtime.screen = screen;
+                    runtime.screen_ansi = screen_ansi;
+                    runtime.screen_seq = screen_seq;
+                }
+                let screen = runtime.screen.clone();
+                self.handle_owner_runtime_output(id, data, seq, screen)
+            }
+            OwnerEvent::Status {
+                id,
+                incarnation,
+                raw_status,
+                status,
+                detail,
+                exit_confirmed,
+                exit_code,
+            } => {
+                let Some(id) = self.window_id_for_owner_pane(context, identity, &id, incarnation)
+                else {
+                    return Vec::new();
+                };
+                let runtime = self.runtimes.get_mut(&id).expect("fenced remote runtime");
+                runtime.status_revision = runtime.status_revision.saturating_add(1);
+                runtime.raw_status = raw_status;
+                runtime.status = status;
+                runtime.detail = detail.clone();
+                runtime.exit_confirmed = exit_confirmed;
+                runtime.exit_code = exit_code;
+                let mut events = self.flush_runtime_output_batch(&id);
+                events.extend(self.apply_owner_status_projection(&id, status, detail));
+                events
+            }
+            OwnerEvent::WindowRemoved { id, incarnation } => {
+                let Some(id) = self.window_id_for_owner_pane(context, identity, &id, incarnation) else {
+                    return Vec::new();
+                };
+                self.apply_owner_window_removed_projection(context, &id)
+            }
+            OwnerEvent::Closed {
+                id,
+                incarnation,
+                error,
+            } => {
+                let Some(id) = self.window_id_for_owner_pane(context, identity, &id, incarnation)
+                else {
+                    return Vec::new();
+                };
+                if let Some(error) = error {
+                    return self.status_events(id, WindowProcessStatus::Error, Some(error));
+                }
+                let runtime = self.runtimes.get_mut(&id).expect("fenced remote runtime");
+                runtime.status_revision = runtime.status_revision.saturating_add(1);
+                runtime.exit_confirmed = true;
+                runtime.status = WindowProcessStatus::Stopped;
+                self.apply_owner_status_projection(&id, WindowProcessStatus::Stopped, None)
+            }
+            OwnerEvent::LaunchProgress {
+                id,
+                incarnation,
+                message,
+            } => {
+                let Some(id) = self
+                    .window_id_for_owner_pane(context, identity, &id, incarnation)
+                    .or_else(|| pending_alias(&id))
+                else {
+                    return Vec::new();
+                };
+                vec![OutboundEvent::project(
+                    context.project_key.clone(),
+                    BackendEvent::LaunchProgress { id, message },
+                )]
+            }
+            OwnerEvent::PreparationOutput {
+                id,
+                incarnation,
+                data,
+            } => {
+                let Some(id) = self
+                    .window_id_for_owner_pane(context, identity, &id, incarnation)
+                    .or_else(|| pending_alias(&id))
+                else {
+                    return Vec::new();
+                };
+                vec![OutboundEvent::project(
+                    context.project_key.clone(),
+                    BackendEvent::TerminalOutput {
+                        id,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(data),
+                    },
+                )]
+            }
+            OwnerEvent::LaunchFailed {
+                id,
+                incarnation,
+                detail,
+            } => {
+                let Some(id) = self
+                    .window_id_for_owner_pane(context, identity, &id, incarnation)
+                    .or_else(|| pending_alias(&id))
+                else {
+                    return Vec::new();
+                };
+                self.status_events(id, WindowProcessStatus::Error, Some(detail))
+            }
+            OwnerEvent::Notice {
+                level,
+                message,
+                issue_number,
+            } => vec![OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::IssueMonitorToast {
+                    level,
+                    message,
+                    issue_number,
+                },
+            )],
+            OwnerEvent::FocusExisting { id, incarnation } => {
+                if let Some(window_id) =
+                    self.window_id_for_owner_pane(context, identity, &id, incarnation)
+                {
+                    self.focus_window_events(&window_id)
+                } else {
+                    self.queue_owner_inventory(context, Some(connection_id), Some(id), None)
+                }
+            }
+            OwnerEvent::ContinueWorkOutcome {
+                client_id,
+                operation_id,
+                work_id,
+                outcome,
+                message,
+                error_code,
+                retryable,
+            } => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ContinueWorkOutcome {
+                    operation_id,
+                    work_id,
+                    outcome,
+                    message,
+                    error_code,
+                    retryable,
+                },
+            )],
+            OwnerEvent::Invalidated | OwnerEvent::AgentStarted { .. } => {
+                self.invalidate_project_caches(&context.project_root);
+                self.queue_owner_inventory(context, Some(connection_id), None, None)
+            }
+            OwnerEvent::Hook { .. } => {
+                self.invalidate_project_caches(&context.project_root);
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// One captured launch has one cancellation result, even when close races setup.
+async fn cancel_remote_owner_launch(
+    owner_pane_id: &str,
+    operation_id: &str,
+    client_cell: &RemoteLaunchClientCell,
+    cancel_ack: &RemoteLaunchCancelAck,
+) -> Result<(), String> {
+    // This per-operation lock is acquired only in background workers. Holding it
+    // through the RPC makes concurrent close/setup paths share the same exact ACK.
+    let mut acknowledgement = cancel_ack.lock().await;
+    if let Some(result) = acknowledgement.as_ref() {
+        return result.clone();
+    }
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let captured = client_cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            match captured {
+                Some(Ok(client)) => {
+                    return client
+                        .command(gwt::project_runtime::events::OwnerCommand::PendingCancel {
+                            id: owner_pane_id.to_string(),
+                            operation_id: operation_id.to_string(),
+                        })
+                        .await
+                        .map(|_| ())
+                }
+                Some(Err(error)) => return Err(error),
+                None => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await
+    .map_err(|_| "project launch cancellation timed out".to_string())
+    .and_then(|result| result);
+    *acknowledgement = Some(result.clone());
+    result
+}
+
+fn read_owner_session(
+    snapshot: &RemoteRuntimeSnapshot,
+    sessions_dir: &Path,
+) -> Option<gwt_agent::Session> {
+    let id = snapshot.session_id.as_ref()?;
+    if gwt::session_launch::durable_launch_recovery_exists(sessions_dir, id) {
+        return None;
+    }
+    let session = gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml"))).ok()?;
+    (session.id == *id).then_some(session)
+}
+
+impl AppRuntime {
+    pub(crate) fn queue_project_owner_launch(
+        &mut self,
+        context: &ProjectContext,
+        window_id: String,
+        window_generation: Option<u64>,
+        config: Box<gwt_agent::LaunchConfig>,
+        metadata: Box<gwt::project_runtime::launch_payload::OwnerLaunchMetadata>,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        let operation_id = metadata
+            .manual_successor
+            .as_ref()
+            .map(|choice| choice.operation_id.clone())
+            .or_else(|| {
+                metadata
+                    .launch_feedback_context
+                    .as_ref()
+                    .and_then(|feedback| feedback.issue_monitor_delivery_id.as_ref())
+                    .map(|id| format!("monitor-delivery:{id}"))
+            })
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        self.queue_project_owner_launch_request(
+            context,
+            window_id,
+            window_generation,
+            operation_id,
+            RemoteOwnerLaunchRequest::Agent { config, metadata },
+        )
+    }
+
+    pub(crate) fn queue_project_owner_shell(
+        &mut self,
+        context: &ProjectContext,
+        window_id: String,
+        window_generation: Option<u64>,
+        config: Box<gwt::launch_wizard::ShellLaunchConfig>,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        self.queue_project_owner_launch_request(
+            context,
+            window_id,
+            window_generation,
+            uuid::Uuid::new_v4().to_string(),
+            RemoteOwnerLaunchRequest::ConfiguredShell { config },
+        )
+    }
+
+    pub(crate) fn queue_project_owner_restore(
+        &mut self,
+        context: &ProjectContext,
+        window_id: String,
+        window_generation: Option<u64>,
+        expected_source: Box<gwt_agent::Session>,
+        origin: gwt_agent::SessionLaunchOrigin,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        self.queue_project_owner_launch_request(
+            context,
+            window_id,
+            window_generation,
+            uuid::Uuid::new_v4().to_string(),
+            RemoteOwnerLaunchRequest::RestoreSavedSession {
+                expected_source,
+                origin,
+            },
+        )
+    }
+
+    fn queue_project_owner_launch_request(
+        &mut self,
+        context: &ProjectContext,
+        window_id: String,
+        window_generation: Option<u64>,
+        operation_id: String,
+        request: RemoteOwnerLaunchRequest,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        if !self.project_context_is_current(context) {
+            return Err("Project is closed".into());
+        }
+        let generation = window_generation.ok_or("window generation is unavailable")?;
+        let owner_pane_id = format!(
+            "{}::{}",
+            context.project_key,
+            gwt::project_runtime::continuation::manual_successor_stable_component(
+                "project-pane",
+                &operation_id
+            )
+        );
+        if self.pending_launch_completions.contains_key(&window_id) {
+            return Err("window already has a pending owner launch".into());
+        }
+        let current = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let client_cell: RemoteLaunchClientCell = Arc::new(Mutex::new(None));
+        let cancel_ack: RemoteLaunchCancelAck = Arc::new(tokio::sync::Mutex::new(None));
+        self.pending_launch_completions.insert(
+            window_id.clone(),
+            launch::PendingLaunchCompletion {
+                generation,
+                context: Some(context.clone()),
+                current: current.clone(),
+                operation_id: operation_id.clone(),
+                owner_pane_id: owner_pane_id.clone(),
+                client_cell: client_cell.clone(),
+                cancel_ack: cancel_ack.clone(),
+            },
+        );
+        let restore_source = match &request {
+            RemoteOwnerLaunchRequest::RestoreSavedSession {
+                expected_source, ..
+            } => Some(expected_source.id.clone()),
+            _ => None,
+        };
+        let context = context.clone();
+        let supervisor = Arc::clone(&self.daemon_supervisor);
+        let sessions_dir = self.sessions_dir.clone();
+        let session_cache = self.launch_wizard_cache.clone();
+        let proxy = self.proxy.clone();
+        let failed_window = window_id.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let _ = session_cache.sessions();
+            let mut restore_refusal = None;
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string()).and_then(|executor| executor.block_on(async {
+                let attempt = async {
+                let connected = gwt::project_runtime::client::ProjectRuntimeClient::connect_for_gui(context.project_root.clone(), supervisor).await;
+                *client_cell.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(connected.clone());
+                let client = connected?;
+                if !current.load(std::sync::atomic::Ordering::Acquire) {
+                    cancel_remote_owner_launch(&owner_pane_id, &operation_id, &client_cell, &cancel_ack).await?;
+                    return Err("launch cancelled".into());
+                }
+                let command = match request {
+                    RemoteOwnerLaunchRequest::Agent { config, metadata } => gwt::project_runtime::events::OwnerCommand::LaunchAgent { id: owner_pane_id.clone(), operation_id: operation_id.clone(), tab_id: context.project_key.to_string(), config, metadata, cols: 120, rows: 32 },
+                    RemoteOwnerLaunchRequest::ConfiguredShell { config } => gwt::project_runtime::events::OwnerCommand::LaunchConfiguredShell { id: owner_pane_id.clone(), operation_id: operation_id.clone(), config, cols: 120, rows: 32 },
+                    RemoteOwnerLaunchRequest::RestoreSavedSession { expected_source, origin } => gwt::project_runtime::events::OwnerCommand::RestoreSavedSession { id: owner_pane_id.clone(), operation_id: operation_id.clone(), source_session_id: expected_source.id.clone(), expected_source, origin, cols: 120, rows: 32 },
+                };
+                let replay_command = serde_json::to_value(&command).map_err(|error| error.to_string())?;
+                let receipt = client.command(command).await?;
+                if let Some(refusal) = receipt.get("restore_refusal") {
+                    let refusal: RemoteRestoreRefusal = serde_json::from_value(refusal.clone()).map_err(|error| error.to_string())?;
+                    if restore_source.as_deref() != Some(refusal.source_session_id.as_str()) {
+                        return Err("owner restore refusal source identity changed".into());
+                    }
+                    let message = refusal.message.clone();
+                    restore_refusal = Some(refusal);
+                    return Err(message);
+                }
+                let identity = client.identity().ok_or("authenticated owner identity is unavailable")?;
+                let incarnation = receipt["incarnation"].as_u64().filter(|value| *value > 0).ok_or("owner launch returned no exact incarnation")?;
+                if receipt["id"].as_str() != Some(owner_pane_id.as_str()) || receipt["host_pid"].as_u64() != Some(u64::from(identity.pid)) || receipt["host_instance_id"].as_str() != Some(identity.host_instance_id.as_str()) {
+                    return Err("owner launch identity changed".into());
+                }
+                if receipt["closed"] == true && receipt["natural_exit"] == true {
+                    return Ok(RemoteOwnerLaunchOutcome::NaturallyClosed {
+                        incarnation, session_id: receipt["session_id"].as_str().map(str::to_string),
+                    });
+                }
+                if !current.load(std::sync::atomic::Ordering::Acquire) {
+                    cancel_remote_owner_launch(&owner_pane_id, &operation_id, &client_cell, &cancel_ack).await?;
+                    return Err("launch cancelled".into());
+                }
+                let value = match client.command(gwt::project_runtime::events::OwnerCommand::Snapshot { id: owner_pane_id.clone(), incarnation }).await {
+                    Ok(value) => value,
+                    Err(snapshot_error) => {
+                        let replay = client.command(serde_json::from_value(replay_command).map_err(|error| error.to_string())?).await?;
+                        if replay["closed"] == true && replay["natural_exit"] == true
+                            && replay["id"].as_str() == Some(owner_pane_id.as_str())
+                            && replay["incarnation"].as_u64() == Some(incarnation)
+                            && replay["host_pid"].as_u64() == Some(u64::from(identity.pid))
+                            && replay["host_instance_id"].as_str() == Some(identity.host_instance_id.as_str()) {
+                            return Ok(RemoteOwnerLaunchOutcome::NaturallyClosed {
+                                incarnation, session_id: replay["session_id"].as_str().map(str::to_string),
+                            });
+                        }
+                        return Err(snapshot_error);
+                    }
+                };
+                let snapshot: RemoteRuntimeSnapshot = serde_json::from_value(value).map_err(|error| error.to_string())?;
+                if snapshot.id != owner_pane_id || snapshot.incarnation != incarnation || snapshot.session_id.as_deref() != receipt["session_id"].as_str() { return Err("owner launch snapshot identity changed".into()); }
+                let session = read_owner_session(&snapshot, &sessions_dir);
+                Ok(RemoteOwnerLaunchOutcome::Runtime(snapshot, session))
+                }.await;
+                if attempt.is_err() || !current.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Err(cleanup) = cancel_remote_owner_launch(&owner_pane_id, &operation_id, &client_cell, &cancel_ack).await {
+                        return Err(format!("{}; exact owner cleanup remains pending: {cleanup}", attempt.as_ref().err().map(String::as_str).unwrap_or("launch cancelled")));
+                    }
+                    if !current.load(std::sync::atomic::Ordering::Acquire) { return Err("launch cancelled".to_string()); }
+                }
+                attempt
+            }));
+            proxy.send(UserEvent::RemoteOwnerLaunchComplete(Box::new(RemoteOwnerLaunchComplete { context, window_id, generation, owner_pane_id, operation_id, client_cell, cancel_ack, restore_refusal, result })));
+        }) {
+            self.pending_launch_completions.remove(&failed_window);
+            return Err(error.to_string());
+        }
+        Ok(Vec::new())
+    }
+
+    pub(crate) fn handle_remote_owner_launch_complete(
+        &mut self,
+        completion: RemoteOwnerLaunchComplete,
+    ) -> Vec<OutboundEvent> {
+        let RemoteOwnerLaunchComplete {
+            context,
+            window_id,
+            generation,
+            owner_pane_id,
+            operation_id,
+            client_cell,
+            cancel_ack,
+            restore_refusal,
+            result,
+        } = completion;
+        let current = self.project_context_is_current(&context)
+            && self
+                .window_lifecycle_generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&window_id)
+                .copied()
+                == Some(generation)
+            && self
+                .pending_launch_completions
+                .get(&window_id)
+                .is_some_and(|pending| {
+                    pending.generation == generation
+                        && pending.operation_id == operation_id
+                        && pending.owner_pane_id == owner_pane_id
+                        && pending.current.load(std::sync::atomic::Ordering::Acquire)
+                });
+        if !current {
+            let _ = self.blocking_tasks.try_spawn(move || {
+                if let Ok(executor) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    let _ = executor.block_on(cancel_remote_owner_launch(
+                        &owner_pane_id,
+                        &operation_id,
+                        &client_cell,
+                        &cancel_ack,
+                    ));
+                }
+            });
+            return Vec::new();
+        }
+        self.pending_launch_completions.remove(&window_id);
+        self.inflight_launches.retain(|_, (id, _)| id != &window_id);
+        match result {
+            Ok(RemoteOwnerLaunchOutcome::NaturallyClosed { incarnation, session_id }) => {
+                tracing::debug!(%owner_pane_id, incarnation, ?session_id, "owner already finalized natural exit before GUI install");
+                self.apply_owner_window_removed_projection(&context, &window_id)
+            }
+            Ok(RemoteOwnerLaunchOutcome::Runtime(snapshot, session)) => {
+                let client = client_cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(|value| value.as_ref().ok())
+                    .cloned();
+                let Some(client) = client else {
+                    return self.status_events(
+                        window_id,
+                        WindowProcessStatus::Error,
+                        Some("owner connection is unavailable".into()),
+                    );
+                };
+                if self.runtimes.get(&window_id).is_some_and(|runtime| {
+                    runtime.owner_pane_id == snapshot.id
+                        && runtime.incarnation == snapshot.incarnation
+                        && client.identity() == Some(&runtime.owner_identity)
+                }) {
+                    // Inventory may have installed this same owner before the HTTP launch reply.
+                    // A fresh post-install snapshot repairs it without replaying older status/data.
+                    return self.request_owner_snapshot(&window_id, None);
+                }
+                self.record_restore_window_outcome(&window_id, Ok(()));
+                self.restore_launch_windows.remove(&window_id);
+                self.install_remote_owner_projection(
+                    &context, &window_id, client, snapshot, session,
+                )
+            }
+            Err(error) => {
+                self.record_restore_window_outcome(
+                    &window_id,
+                    Err(startup::RestoreRefusal::LaunchNotStarted),
+                );
+                self.restore_launch_windows.remove(&window_id);
+                if let Some(refusal) = restore_refusal.filter(|refusal| refusal.remove_placeholder)
+                {
+                    // The authenticated owner has already committed the exact source CAS.
+                    // Only this current-generation local layout is removed here.
+                    if let Some(address) = self.window_lookup.get(&window_id).cloned() {
+                        if let Some(tab) = self.tab_mut(&address.tab_id) {
+                            tab.workspace.close_window(&address.raw_id);
+                        }
+                        self.window_lookup.remove(&window_id);
+                        self.window_details.remove(&window_id);
+                        self.window_pty_statuses.remove(&window_id);
+                        tracing::info!(source_session_id = %refusal.source_session_id,
+                            code = %refusal.code, retryable = refusal.retryable,
+                            "owner refused saved Session restore");
+                        return vec![self.workspace_state_broadcast(&context)];
+                    }
+                }
+                self.set_window_status(
+                    &context.tab_id,
+                    self.window_lookup
+                        .get(&window_id)
+                        .map(|address| address.raw_id.clone())
+                        .unwrap_or_default()
+                        .as_str(),
+                    WindowProcessStatus::Error,
+                );
+                self.launch_error_terminal_details
+                    .insert(window_id.clone(), error.clone());
+                self.status_events(window_id, WindowProcessStatus::Error, Some(error))
+            }
+        }
+    }
+
+    fn install_remote_owner_projection(
+        &mut self,
+        context: &ProjectContext,
+        window_id: &str,
+        client: gwt::project_runtime::client::ProjectRuntimeClient,
+        snapshot: RemoteRuntimeSnapshot,
+        session: Option<gwt_agent::Session>,
+    ) -> Vec<OutboundEvent> {
+        let Some(identity) = client.identity().cloned() else {
+            return Vec::new();
+        };
+        if !self.project_context_is_current(context)
+            || self.project_key_for_window(window_id) != Some(&context.project_key)
+        {
+            return Vec::new();
+        }
+        if self
+            .project_state(context)
+            .and_then(|state| state.project_owner_identity.as_ref())
+            .is_some_and(|accepted| accepted != &identity)
+        {
+            return Vec::new();
+        }
+        if snapshot.agent_id.is_some()
+            && (snapshot.session_id.is_none()
+                || snapshot
+                    .agent_name
+                    .as_deref()
+                    .is_none_or(|name| name.trim().is_empty()))
+        {
+            return self.status_events(
+                window_id.to_string(),
+                WindowProcessStatus::Error,
+                Some("owner agent identity metadata is incomplete".into()),
+            );
+        }
+        let Some(address) = self.window_lookup.get(window_id).cloned() else {
+            return Vec::new();
+        };
+        if let Some(tab) = self.tab_mut(&address.tab_id) {
+            tab.workspace
+                .set_session_id(&address.raw_id, snapshot.session_id.clone());
+            tab.workspace
+                .set_agent_name(&address.raw_id, snapshot.agent_name.clone());
+            if let Some(agent_id) = &snapshot.agent_id {
+                tab.workspace
+                    .set_agent_id(&address.raw_id, agent_id.clone());
+            }
+        }
+        if let (Some(session_id), Some(agent_id), Some(worktree_path)) = (
+            &snapshot.session_id,
+            &snapshot.agent_id,
+            &snapshot.worktree_path,
+        ) {
+            self.active_agent_sessions.insert(
+                window_id.to_string(),
+                ActiveAgentSession {
+                    window_id: window_id.to_string(),
+                    session_id: session_id.clone(),
+                    agent_id: agent_id.clone(),
+                    branch_name: snapshot.branch.clone().unwrap_or_default(),
+                    display_name: snapshot
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| agent_id.clone()),
+                    worktree_path: worktree_path.clone(),
+                    agent_project_root: context.project_root.to_string_lossy().into_owned(),
+                    runtime_target: snapshot
+                        .runtime_target
+                        .clone()
+                        .or_else(|| {
+                            session
+                                .as_ref()
+                                .map(|session| session.runtime_target)
+                        })
+                        .unwrap_or(gwt_agent::LaunchRuntimeTarget::Host),
+                    tab_id: context.tab_id.clone(),
+                },
+            );
+        }
+        if let Some(session_id) = snapshot.session_id.as_ref() {
+            self.launch_wizard_cache
+                .record_prepared_session(session_id, session);
+        }
+        let status_revision = self
+            .runtimes
+            .get(window_id)
+            .map(|runtime| runtime.status_revision)
+            .unwrap_or_default();
+        let mut runtime = WindowRuntime::remote(
+            snapshot.id.clone(),
+            snapshot.incarnation,
+            snapshot.started_at_ms,
+            client,
+            identity,
+        );
+        runtime.status_revision = status_revision;
+        runtime.child_pid = snapshot.child_pid;
+        runtime.screen = snapshot.screen;
+        runtime.screen_ansi = snapshot.screen_ansi;
+        runtime.screen_seq = snapshot.screen_seq;
+        runtime.output_seq = snapshot.screen_seq;
+        runtime.raw_status = snapshot.raw_status;
+        runtime.status = snapshot.status;
+        runtime.detail = snapshot
+            .detail
+            .clone()
+            .or_else(|| snapshot.closing.then(|| "終了処理中です".into()));
+        runtime.exit_confirmed = snapshot.exit_confirmed;
+        runtime.exit_code = snapshot.exit_code;
+        let terminal = BackendEvent::TerminalSnapshot {
+            id: window_id.to_string(),
+            data_base64: base64::engine::general_purpose::STANDARD.encode(&runtime.screen_ansi),
+        };
+        let detail = runtime.detail.clone();
+        self.runtimes.insert(window_id.to_string(), runtime);
+        let status_events = self.apply_owner_status_projection(window_id, snapshot.status, detail);
+        self.invalidate_project_caches(&context.project_root);
+        let mut events = vec![
+            self.workspace_state_broadcast(context),
+            OutboundEvent::project(context.project_key.clone(), terminal)
+                .with_terminal_stream_seq(Some(snapshot.screen_seq)),
+        ];
+        events.extend(status_events);
+        events.extend(self.request_owner_snapshot(window_id, None));
+        events
+    }
+
+    fn queue_owner_inventory(
+        &self,
+        context: &ProjectContext,
+        connection_id: Option<u64>,
+        focus_owner_pane: Option<String>,
+        continue_request: Option<(String, String, String)>,
+    ) -> Vec<OutboundEvent> {
+        let status_revisions = self
+            .runtimes
+            .values()
+            .map(|runtime| {
+                (
+                    runtime.owner_pane_id.clone(),
+                    runtime.incarnation,
+                    runtime.status_revision,
+                    runtime.owner_identity.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let context = context.clone();
+        let supervisor = Arc::clone(&self.daemon_supervisor);
+        let sessions_dir = self.sessions_dir.clone();
+        let session_cache = self.launch_wizard_cache.clone();
+        let proxy = self.proxy.clone();
+        let failure_context = context.clone();
+        let failure_request = continue_request.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let _ = session_cache.sessions();
+            let mut captured_client = None;
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+                .and_then(|executor| {
+                    executor.block_on(async {
+                        let client =
+                            gwt::project_runtime::client::ProjectRuntimeClient::connect_for_gui(
+                                context.project_root.clone(),
+                                supervisor,
+                            )
+                            .await?;
+                        captured_client = Some(client.clone());
+                        if let Some((client_id, operation_id, work_id)) = &continue_request {
+                            client
+                                .command(gwt::project_runtime::events::OwnerCommand::ContinueWork {
+                                    client_id: client_id.clone(),
+                                    operation_id: operation_id.clone(),
+                                    work_id: work_id.clone(),
+                                })
+                                .await?;
+                        }
+                        let inventory = client
+                            .command(gwt::project_runtime::events::OwnerCommand::ListPanes)
+                            .await?;
+                        let panes = inventory["panes"]
+                            .as_array()
+                            .ok_or("owner pane inventory is unavailable")?;
+                        panes
+                            .iter()
+                            .map(|value| {
+                                let snapshot: RemoteRuntimeSnapshot =
+                                    serde_json::from_value(value.clone())
+                                        .map_err(|error| error.to_string())?;
+                                let session = read_owner_session(&snapshot, &sessions_dir);
+                                Ok((snapshot, session))
+                            })
+                            .collect::<Result<Vec<_>, String>>()
+                    })
+                });
+            proxy.send(UserEvent::RemoteOwnerInventoryComplete(Box::new(
+                RemoteOwnerInventoryComplete {
+                    context,
+                    connection_id,
+                    client: captured_client,
+                    focus_owner_pane,
+                    status_revisions,
+                    continue_request,
+                    result,
+                },
+            )));
+        }) {
+            if let Some((client_id, operation_id, work_id)) = failure_request {
+                return vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::ContinueWorkOutcome {
+                        operation_id,
+                        work_id,
+                        outcome: gwt::ContinueWorkOutcomeKind::Failed,
+                        message: Some(error.to_string()),
+                        error_code: Some("project_owner_unavailable".into()),
+                        retryable: true,
+                    },
+                )];
+            }
+            tracing::warn!(%error, project_key = %failure_context.project_key, "could not enqueue owner inventory");
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn queue_project_owner_continue(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &str,
+        operation_id: String,
+        work_id: String,
+    ) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(context) {
+            return Vec::new();
+        }
+        self.queue_owner_inventory(
+            context,
+            None,
+            None,
+            Some((client_id.to_string(), operation_id, work_id)),
+        )
+    }
+
+    pub(crate) fn handle_remote_owner_inventory_complete(
+        &mut self,
+        completion: RemoteOwnerInventoryComplete,
+    ) -> Vec<OutboundEvent> {
+        let RemoteOwnerInventoryComplete {
+            context,
+            connection_id,
+            client,
+            focus_owner_pane,
+            status_revisions,
+            continue_request,
+            result,
+        } = completion;
+        if !self.project_context_is_current(&context) {
+            return Vec::new();
+        }
+        let panes = match result {
+            Ok(panes) => panes,
+            Err(error) => {
+                return continue_request
+                    .map(|(client_id, operation_id, work_id)| {
+                        OutboundEvent::reply(
+                            client_id,
+                            BackendEvent::ContinueWorkOutcome {
+                                operation_id,
+                                work_id,
+                                outcome: gwt::ContinueWorkOutcomeKind::Failed,
+                                message: Some(error),
+                                error_code: Some("project_owner_unavailable".into()),
+                                retryable: true,
+                            },
+                        )
+                    })
+                    .into_iter()
+                    .collect()
+            }
+        };
+        let Some(client) = client else {
+            return Vec::new();
+        };
+        let Some(identity) = client.identity() else {
+            return Vec::new();
+        };
+        if let Some(connection_id) = connection_id {
+            if !self.project_owner_event_is_current(&context, connection_id, identity) {
+                return Vec::new();
+            }
+        } else if self
+            .project_state(&context)
+            .and_then(|state| state.project_owner_identity.as_ref())
+            .is_some_and(|accepted| accepted != identity)
+        {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for (mut snapshot, session) in panes {
+            let captured = status_revisions.iter().any(|(id, incarnation, _, owner)|
+                id == &snapshot.id && *incarnation == snapshot.incarnation && owner == identity);
+            if captured && !self.runtimes.values().any(|runtime|
+                runtime.owner_pane_id == snapshot.id && runtime.incarnation == snapshot.incarnation
+                    && &runtime.owner_identity == identity) {
+                // This exact owner projection was removed after the inventory request began.
+                continue;
+            }
+            if snapshot.agent_id.is_some()
+                && (snapshot.session_id.is_none()
+                    || snapshot
+                        .agent_name
+                        .as_deref()
+                        .is_none_or(|name| name.trim().is_empty()))
+            {
+                continue;
+            }
+            let owner_id = snapshot.id.clone();
+            let window_id = self
+                .runtimes
+                .iter()
+                .find(|(id, runtime)| {
+                    runtime.owner_pane_id == owner_id
+                        && self.project_key_for_window(id) == Some(&context.project_key)
+                })
+                .map(|(id, _)| id.clone());
+            let window_id = window_id.or_else(|| self.pending_launch_completions.iter().find(|(_, pending)| pending.owner_pane_id == owner_id && pending.context.as_ref() == Some(&context) && pending.current.load(std::sync::atomic::Ordering::Acquire)).map(|(id, _)| id.clone())).or_else(|| {
+                let session_id = snapshot.session_id.as_ref()?;
+                self.tab(&context.tab_id)?.workspace.persisted().windows.iter().find(|window| window.session_id.as_ref() == Some(session_id)).map(|window| combined_window_id(&context.tab_id, &window.id))
+            });
+            let window_id = match window_id {
+                Some(id) => id,
+                None => {
+                    let preset = if snapshot.agent_id.is_some() {
+                        WindowPreset::Agent
+                    } else {
+                        WindowPreset::Shell
+                    };
+                    let Some(tab) = self.tab_mut(&context.tab_id) else {
+                        continue;
+                    };
+                    let window = match snapshot.display_name.as_ref() {
+                        Some(title) => {
+                            tab.workspace
+                                .add_window_with_title(preset, title.clone(), true)
+                        }
+                        None => tab.workspace.add_window(preset),
+                    };
+                    self.register_window(&context.tab_id, &window.id);
+                    combined_window_id(&context.tab_id, &window.id)
+                }
+            };
+            if let Some(runtime) = self.runtimes.get(&window_id).filter(|runtime| {
+                runtime.owner_identity == *identity && runtime.incarnation == snapshot.incarnation
+            }) {
+                if snapshot.screen_seq < runtime.screen_seq {
+                    continue;
+                }
+                let captured = status_revisions
+                    .iter()
+                    .find(|(id, incarnation, _, owner)| {
+                        id == &owner_id && *incarnation == snapshot.incarnation && owner == identity
+                    })
+                    .map(|(_, _, revision, _)| *revision);
+                if captured != Some(runtime.status_revision) {
+                    snapshot.raw_status = runtime.raw_status;
+                    snapshot.status = runtime.status;
+                    snapshot.detail = runtime.detail.clone();
+                    snapshot.exit_confirmed = runtime.exit_confirmed;
+                    snapshot.exit_code = runtime.exit_code;
+                }
+            }
+            events.extend(self.install_remote_owner_projection(
+                &context,
+                &window_id,
+                client.clone(),
+                snapshot,
+                session,
+            ));
+            if focus_owner_pane.as_deref() == Some(owner_id.as_str()) {
+                events.extend(self.focus_window_events(&window_id));
+            }
+        }
+        events
+    }
+}

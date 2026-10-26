@@ -2986,7 +2986,7 @@ fn queued_agent_pane_request_rechecks_generation_before_runtime_dispatch() {
         .expect("rotate capability before tao dispatch");
     let stale_outcome = runtime.handle_agent_frontend_event_if_current(
         "pane-client".to_string(),
-        queued_grant,
+        queued_grant.clone(),
         AgentFrontendRequest::Ready,
     );
     assert!(
@@ -2996,6 +2996,19 @@ fn queued_agent_pane_request_rechecks_generation_before_runtime_dispatch() {
         ),
         "a queued request whose generation was revoked must be rejected as stale"
     );
+
+    let shared_stale = gwt::project_runtime::agent_frontend::dispatch_if_current(
+        Some(&issuer),
+        &runtime.sessions_dir,
+        "pane-client".to_string(),
+        queued_grant,
+        AgentFrontendRequest::Ready,
+        |_, _| panic!("shared gate dispatched a revoked queued grant"),
+    );
+    assert!(matches!(
+        shared_stale,
+        gwt::project_runtime::agent_frontend::AgentFrontendDispatchOutcome::StaleCapability
+    ));
 
     let current_grant = issuer
         .grant_for_test(&current.token)
@@ -3818,6 +3831,15 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
         gwt::WindowWorktreeForm::Unknown,
         "pane list must use the persisted no-I/O projection instead of resolving Git worktree form"
     );
+
+    let shared = gwt::project_runtime::agent_dispatch::workspace_state_reply(
+        "pane-client",
+        &AgentSessionPrincipal::for_test(&authenticated_project, "session-authenticated").unwrap(),
+        workspace.app_version.clone(),
+        runtime.tabs.iter().map(|tab| (tab.project_root.clone(), runtime.project_tab_view(tab, super::super::WorktreeFormProjection::Persisted))).collect(),
+    );
+    let BackendEvent::WorkspaceState { workspace: shared_workspace } = &shared.event else { panic!("shared pane projection must return workspace_state"); };
+    assert_eq!(serde_json::to_value(shared_workspace).unwrap(), serde_json::to_value(workspace).unwrap());
 
     let ready_events = runtime.handle_agent_frontend_event(
         "pane-client".to_string(),

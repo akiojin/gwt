@@ -776,7 +776,7 @@ fn prepared_manual_successor_loser_is_rejected_before_pane_creation() {
         .build();
     config.execution_intent =
         gwt_agent::ExecutionLaunchIntent::PreparedManualSuccessor(fixture.binding.clone());
-    let winner = super::super::launch::claim_prepared_manual_successor_launch(
+    let winner = gwt::project_runtime::continuation::claim_prepared_manual_successor_launch(
         &fixture.runtime.sessions_dir,
         &fixture.repo,
         &config,

@@ -1140,11 +1140,11 @@ fn host_codex_launch_writes_worktree_local_hooks_into_a_new_linked_worktree() {
 
 #[test]
 fn codex_hook_discovery_has_no_standalone_process_probe() {
-    let source = include_str!("../launch.rs");
+    let source = include_str!("../../project_runtime/launch.rs");
     let discovery = source
-        .split("pub(super) fn codex_hook_discovery_mode_for_launch_config")
+        .split("pub fn codex_hook_discovery_mode_for_launch_config")
         .nth(1)
-        .and_then(|tail| tail.split("pub(super) fn maybe_register_codex").next())
+        .and_then(|tail| tail.split("pub fn maybe_register_codex").next())
         .expect("Codex hook discovery implementation");
 
     assert!(!discovery.contains("detect_installed_codex_hook_discovery_mode"));
@@ -2062,9 +2062,9 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
 
 #[test]
 fn issue_monitor_codex_project_trust_precedes_runner_probe_and_session_creation() {
-    let source = include_str!("../launch.rs");
+    let source = include_str!("../../project_runtime/launch.rs");
     let worker = source
-        .split("fn spawn_agent_window_async_with_claim")
+        .split("fn prepare_agent_launch")
         .nth(1)
         .expect("launch worker source");
     let validate = worker
@@ -2083,8 +2083,15 @@ fn issue_monitor_codex_project_trust_precedes_runner_probe_and_session_creation(
         .find("resolve_host_runner_health_checked")
         .expect("host runner probe");
     let session = worker
-        .find("gwt_agent::Session::new")
+        .find("initialize_launch_session(")
         .expect("durable Session creation");
+    let initializer_source = include_str!("../../session_launch.rs");
+    let initializer = initializer_source
+        .split("pub fn initialize_launch_session(")
+        .nth(1)
+        .and_then(|tail| tail.split("pub fn apply_resume_identity_to_session(").next())
+        .expect("shared Session initializer");
+    assert!(initializer.contains("Session::new("));
 
     assert!(
         validate < register,

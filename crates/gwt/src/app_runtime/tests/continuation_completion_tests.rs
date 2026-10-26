@@ -915,32 +915,6 @@ fn launch_complete_workers_preserve_other_launches_when_finishing_out_of_order()
 }
 
 #[test]
-fn launch_complete_dropped_prepared_handoff_defers_exact_cleanup() {
-    let temp = tempdir().expect("tempdir");
-    let _gwt_home = ScopedGwtHome::set(temp.path());
-    let (mut runtime, recorded, tasks, window_id, result) =
-        queued_agent_completion_fixture(temp.path());
-    let session_id = result.as_ref().unwrap().1.clone();
-    runtime.handle_launch_complete(window_id, result);
-    drain_queued_blocking_tasks(&tasks);
-    // An already accepted event can be discarded when its delivery queue closes.
-    // Its one-shot owner must still settle the uninstalled pane off the GUI thread.
-    drop(take_prepared_agent_launch(&recorded));
-    assert_eq!(
-        tasks.lock().unwrap().len(),
-        1,
-        "lost handoff queues cleanup"
-    );
-    assert!(runtime.runtimes.is_empty());
-    drain_queued_blocking_tasks(&tasks);
-    let session =
-        gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{session_id}.toml")))
-            .expect("settled uninstalled Session");
-    assert_eq!(session.status, gwt_agent::AgentStatus::Stopped);
-    assert!(!session.restore_window_on_startup);
-}
-
-#[test]
 fn stale_prepared_cleanup_preserves_same_id_replacement_and_inflight_key() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());

@@ -161,23 +161,7 @@ impl AppRuntime {
                         .and_then(|session| session.linked_issue_number)
                 })
             });
-        match gwt::board_read_receipts::recent_owner_unread(
-            &tab.project_root,
-            principal.session_id(),
-            target_session,
-            target_owner,
-            chrono::Utc::now(),
-        ) {
-            Ok(entries) if !entries.is_empty() => Some(
-                gwt::board_read_receipts::read_required_message("pane.close", &entries),
-            ),
-            Ok(_) => None,
-            Err(error) => {
-                let warning = gwt::board_read_receipts::warning(error);
-                tracing::warn!(%warning, window_id = id, "agent pane close Board observation failed open");
-                None
-            }
-        }
+        gwt::project_runtime::agent_dispatch::agent_close_board_check(&tab.project_root,principal,target_session,target_owner,id)
     }
 
     pub(crate) fn create_window_events(
@@ -443,19 +427,9 @@ impl AppRuntime {
         self.activate_tab_for_window_events(address.tab_id)
     }
 
-    pub(crate) fn update_terminal_grid_events(
-        &mut self,
-        id: &str,
-        cols: u16,
-        rows: u16,
-    ) -> Vec<OutboundEvent> {
-        let Some(runtime) = self.runtimes.get(id) else {
-            return Vec::new();
-        };
-        if let Ok(mut pane) = runtime.pane.lock() {
-            let _ = pane.resize(cols.max(20), rows.max(6));
-        }
-        Vec::new()
+    pub(crate) fn update_terminal_grid_events(&mut self, id: &str, cols: u16, rows: u16) -> Vec<OutboundEvent> {
+        let Some(runtime) = self.runtimes.get(id) else { return Vec::new(); };
+        self.queue_remote_runtime_command(id, gwt::project_runtime::events::OwnerCommand::Resize { id: runtime.owner_pane_id.clone(), incarnation: runtime.incarnation, cols: cols.max(20), rows: rows.max(6) }, super::RemoteRuntimeCommandKind::Resize)
     }
 
     pub(crate) fn close_window_events(&mut self, id: &str) -> Vec<OutboundEvent> {
@@ -483,7 +457,7 @@ impl AppRuntime {
     /// Window ids are reassigned lowest-free, so a surviving entry is not only
     /// retained memory — it is state a future window with the same id would
     /// read as its own.
-    fn forget_window_scoped_state(&mut self, id: &str) {
+    pub(super) fn forget_window_scoped_state(&mut self, id: &str) {
         macro_rules! forget {
             ($runtime:ident, $id:ident, $field:ident) => {
                 WindowScopedEntries::forget(&mut $runtime.$field, $id);
@@ -741,35 +715,8 @@ impl AppRuntime {
     /// [`Self::restart_window_events`]. Idempotent: stopping an already-stopped
     /// window simply re-broadcasts the authoritative `Stopped` status.
     pub(crate) fn stop_window_events(&mut self, id: &str) -> Vec<OutboundEvent> {
-        let Some(address) = self.window_lookup.get(id).cloned() else {
-            return Vec::new();
-        };
-        let Some(context) = self.project_context(&address.tab_id) else {
-            return Vec::new();
-        };
-        // Tear down the live runtime (kills the PTY + joins reader/status
-        // threads + deregisters the writer). This reuses the exact same stop
-        // primitive that `close_window_events` uses, so no PTY management is
-        // reimplemented. `stop_window_runtime` also persists the Paused Work
-        // marker for an agent session via `mark_agent_session_stopped`.
-        // Qualify the transition while its exact runtime incarnation still exists.
-        self.observe_notification_transition_at(id, WindowProcessStatus::Stopped, Instant::now());
-        self.stop_window_runtime(id);
-        // Render the surviving window as Stopped. `stop_window_runtime` already
-        // removed the pty/hook tracking, so the workspace record is the source
-        // of truth for the post-stop status.
-        self.set_window_status(
-            &address.tab_id,
-            &address.raw_id,
-            WindowProcessStatus::Stopped,
-        );
-        let _ = self.persist();
-        let mut events = vec![self.workspace_state_broadcast(&context)];
-        events.extend(self.status_events(id.to_string(), WindowProcessStatus::Stopped, None));
-        if let Some(event) = self.active_work_projection_broadcast_for_tab(&context.tab_id) {
-            events.push(event);
-        }
-        events
+        let Some(runtime) = self.runtimes.get(id) else { return Vec::new(); };
+        self.queue_remote_runtime_command(id, gwt::project_runtime::events::OwnerCommand::Close { id: runtime.owner_pane_id.clone(), incarnation: runtime.incarnation }, super::RemoteRuntimeCommandKind::Stop)
     }
 
     /// SPEC-2356 安心 Addendum (FR-042): stop every running agent window's

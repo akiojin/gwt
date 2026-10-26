@@ -30,6 +30,7 @@ pub(super) fn terminal_preview_text(contents: &str) -> String {
 pub(super) const RUNTIME_OUTPUT_BATCH_INTERVAL: Duration = Duration::from_millis(150);
 
 pub(crate) struct PendingRuntimeOutput {
+    authoritative_owner: bool,
     incarnation: Option<u64>,
     deadline: Instant,
     pub(super) data: Vec<u8>,
@@ -39,7 +40,6 @@ pub(crate) struct PendingRuntimeOutput {
 /// Issue #3274: how many trailing non-empty screen lines survive into the
 /// persistent window detail when an agent process errors out.
 const AGENT_ERROR_TAIL_LINES: usize = 3;
-const AGENT_ERROR_TAIL_MAX_CHARS: usize = 240;
 
 /// Issue #3616: how long a quota notice must sit on a *live* pane's screen,
 /// with no agent activity at all, before it is treated as a block.
@@ -69,12 +69,6 @@ const APPROVAL_SETTLE_DELAY: Duration = Duration::from_millis(100);
 /// longer exists in the agent's store, this is the only explanation the user
 /// ever gets — promote it to an explicit diagnostic (SPEC-1921 exact session
 /// restore amendment: stale provider ids keep a visible diagnostic).
-const EXACT_RESUME_FAILURE_SIGNATURE: &str = "No conversation found with session ID";
-const PROVIDER_ERROR_PREFIX: &str = "Error: ";
-const RESUME_WRITER_CONFLICT_OUTER_PREFIX: &str = "Failed to resume session from ";
-const RESUME_WRITER_CONFLICT_PREFIX: &str = "thread/resume failed during TUI bootstrap:";
-const RESUME_WRITER_CONFLICT_SUFFIX: &str = "already has an active writer";
-const RESUME_WRITER_CONFLICT_CODE: &str = "(code -32600)";
 use gwt_core::pane_health::CODEX_DIRECTORY_TRUST_PROMPT_REASON;
 
 fn runtime_hook_source_event_profile_label(source_event: Option<&str>) -> &'static str {
@@ -280,196 +274,10 @@ mod runtime_hook_stage_timing_tests {
     }
 }
 
-fn marker_is_inside_double_quotes(line: &str, marker_offset: usize) -> bool {
-    let mut quoted = false;
-    let mut escaped = false;
-    for byte in line[..marker_offset].bytes() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match byte {
-            b'\\' => escaped = true,
-            b'"' => quoted = !quoted,
-            _ => {}
-        }
-    }
-    quoted
-}
-
-fn resume_writer_conflict_outer_offset(line: &str) -> Option<usize> {
-    let anchored_provider_output = |offset: usize| {
-        let output = &line[offset..];
-        if output.starts_with(RESUME_WRITER_CONFLICT_OUTER_PREFIX) {
-            Some(offset)
-        } else {
-            output
-                .strip_prefix(PROVIDER_ERROR_PREFIX)
-                .filter(|detail| detail.starts_with(RESUME_WRITER_CONFLICT_OUTER_PREFIX))
-                .map(|_| offset + PROVIDER_ERROR_PREFIX.len())
-        }
-    };
-
-    let trimmed = line.trim_start();
-    let leading_whitespace = line.len() - trimmed.len();
-    anchored_provider_output(leading_whitespace).or_else(|| {
-        let last_output = " — last output: ";
-        let output_offset = line.find(last_output)? + last_output.len();
-        anchored_provider_output(output_offset)
-    })
-}
-
-/// Classify a typed failure out of an agent's exit detail.
-///
-/// The two exit-detail causes are checked in this order because they answer
-/// different questions. A provider quota block is a property of the account
-/// and applies to any session mode, so it is tested first; the late-resume
-/// writer race can only happen while resuming. Screen-only onboarding prompts
-/// are classified separately from this exit-detail path.
-pub(super) fn classify_issue_monitor_failure(
-    detail: &str,
-    session_mode: gwt_agent::SessionMode,
-) -> Option<gwt::IssueMonitorFailure> {
-    if let Some(failure) = classify_provider_usage_limit(detail) {
-        return Some(failure);
-    }
-    classify_resume_writer_conflict(detail, session_mode)
-}
-
-/// Issue #3616: the provider stated it is out of quota.
-///
-/// Detection lives in `gwt_core::usage` because the message formats and their
-/// reset clauses are provider domain knowledge, not runtime-event knowledge.
-/// `Local::now()` is the reference zone on purpose: both providers print a
-/// local wall clock with no offset, so the machine running the agent is the
-/// only anchor available.
-pub(super) fn classify_provider_usage_limit(detail: &str) -> Option<gwt::IssueMonitorFailure> {
-    let notice = gwt_core::usage::detect_provider_limit_notice(detail, &chrono::Local::now())?;
-    Some(provider_usage_limit_failure(&notice, None, None))
-}
-
-/// `pane_agent_id` is the agent the pane is actually running, and it wins over
-/// the notice's own wording: Claude's weekly-limit text names no provider at
-/// all, and mis-attributing the block would tell the PM the wrong account is
-/// out.
-pub(super) fn provider_usage_limit_failure(
-    notice: &gwt_core::usage::ProviderLimitNotice,
-    pane_agent_id: Option<&str>,
-    evidence: Option<gwt::IssueMonitorProviderQuotaHoldEvidence>,
-) -> gwt::IssueMonitorFailure {
-    gwt::IssueMonitorFailure::ProviderUsageLimit {
-        provider: provider_label(notice, pane_agent_id),
-        resets_at: notice
-            .resets_at
-            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        evidence: evidence.map(Box::new),
-    }
-}
-
-/// The agent id to report as the exhausted account, falling back to the
-/// notice's hint and finally to `unknown` — never to a guess.
-pub(super) fn provider_label(
-    notice: &gwt_core::usage::ProviderLimitNotice,
-    pane_agent_id: Option<&str>,
-) -> String {
-    if let Some(agent_id) = pane_agent_id
-        .map(str::trim)
-        .filter(|agent_id| !agent_id.is_empty())
-    {
-        return agent_id.to_string();
-    }
-    match notice.provider {
-        Some(gwt_core::usage::UsageProvider::Codex) => "codex".to_string(),
-        Some(gwt_core::usage::UsageProvider::ClaudeCode) => "claude".to_string(),
-        None => "unknown".to_string(),
-    }
-}
-
-/// Classify the provider's exact late-resume writer race without promoting
-/// unrelated launch failures that happen to mention a writer.
-fn classify_resume_writer_conflict(
-    detail: &str,
-    session_mode: gwt_agent::SessionMode,
-) -> Option<gwt::IssueMonitorFailure> {
-    if session_mode != gwt_agent::SessionMode::Resume {
-        return None;
-    }
-    detail.lines().find_map(|line| {
-        let outer_offset = resume_writer_conflict_outer_offset(line)?;
-        let prefix_offset =
-            outer_offset + line[outer_offset..].find(RESUME_WRITER_CONFLICT_PREFIX)?;
-        if marker_is_inside_double_quotes(line, prefix_offset) {
-            return None;
-        }
-        let after_prefix = prefix_offset + RESUME_WRITER_CONFLICT_PREFIX.len();
-        let writer_offset =
-            after_prefix + line[after_prefix..].find(RESUME_WRITER_CONFLICT_SUFFIX)?;
-        if marker_is_inside_double_quotes(line, writer_offset) {
-            return None;
-        }
-        let after_writer = writer_offset + RESUME_WRITER_CONFLICT_SUFFIX.len();
-        let code_offset = after_writer + line[after_writer..].find(RESUME_WRITER_CONFLICT_CODE)?;
-        if marker_is_inside_double_quotes(line, code_offset) {
-            return None;
-        }
-        Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
-            holder_window_id: None,
-        })
-    })
-}
-
-/// Compose the persistent window detail for an errored agent process from the
-/// plain exit detail and the final screen tail. Pure so the classification is
-/// unit-testable without a PTY.
-fn compose_agent_error_detail(base: Option<String>, tail: Option<&str>) -> Option<String> {
-    let tail = tail.map(str::trim).filter(|tail| !tail.is_empty());
-    let Some(tail) = tail else {
-        return base;
-    };
-    // Issue #3490: several Codex agents initializing the shared `~/.codex`
-    // state directory at once lose the SQLite race, and the provider's answer
-    // is a nested stack trace that tells the operator nothing actionable.
-    // Checked before truncation because the lock refusal is the tail of a long
-    // path-heavy message and would be cut off. The replacement carries the
-    // transient-retry hint, so the Issue Monitor requeues without spending an
-    // attempt on host contention.
-    if gwt_agent::is_codex_shared_state_lock_failure(tail) {
-        return Some(gwt_agent::codex_shared_state_lock_detail());
-    }
-    let sandbox_error =
-        "Could not read Windows sandbox configuration and requirements from the app server.";
-    if tail.contains(sandbox_error) {
-        return Some(format!(
-            "Agent startup failed: {sandbox_error}; {}",
-            gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT
-        ));
-    }
-    // Issue #4445: an npm shim whose target executable was renamed away by the
-    // provider's auto-update reports a localized shell message and a bare exit
-    // status. The path it could not find is the whole diagnosis, and it is at
-    // the head of the tail, so it is named before truncation can drop it.
-    if let Some(named) = gwt_agent::missing_launcher_binary_detail(tail) {
-        return Some(named);
-    }
-    let tail: String = if tail.chars().count() > AGENT_ERROR_TAIL_MAX_CHARS {
-        let mut truncated: String = tail.chars().take(AGENT_ERROR_TAIL_MAX_CHARS).collect();
-        truncated.push('…');
-        truncated
-    } else {
-        tail.to_string()
-    };
-    if tail.contains(EXACT_RESUME_FAILURE_SIGNATURE) {
-        return Some(
-            "Exact session restore failed. The agent no longer has this conversation; \
-             use Continue work to start a new conversation with handoff context."
-                .to_string(),
-        );
-    }
-    match base {
-        Some(base) if !base.is_empty() => Some(format!("{base} — last output: {tail}")),
-        _ => Some(format!("Agent exited — last output: {tail}")),
-    }
-}
+pub(super) use gwt::project_runtime::runtime_events::{
+    classify_issue_monitor_failure, classify_provider_usage_limit, provider_usage_limit_failure,
+    provider_label, compose_agent_error_detail, screen_tail_text,
+};
 
 impl AppRuntime {
     fn provider_capacity_target(
@@ -755,14 +563,8 @@ impl AppRuntime {
         id: String,
         data: Vec<u8>,
     ) -> Vec<OutboundEvent> {
-        let screen = self.runtimes.get(&id).and_then(|runtime| {
-            runtime
-                .pane
-                .lock()
-                .ok()
-                .map(|pane| pane.screen().contents())
-        });
-        let mut events = self.handle_runtime_output_inner(id.clone(), data, true, None, screen);
+        let screen = self.runtimes.get(&id).map(|runtime| runtime.screen.clone());
+        let mut events = self.handle_runtime_output_inner(id.clone(), data, true, false, None, screen);
         events.extend(self.flush_runtime_output_batch(&id));
         events
     }
@@ -781,7 +583,7 @@ impl AppRuntime {
         if !self.runtime_incarnation_is_current(&id, incarnation) {
             return Vec::new();
         }
-        self.handle_runtime_output_inner(id, data, true, Some(seq), screen)
+        self.handle_runtime_output_inner(id, data, true, false, Some(seq), screen)
     }
 
     pub(crate) fn handle_daemon_runtime_output(
@@ -805,9 +607,14 @@ impl AppRuntime {
         // Daemon publications describe another process; a local PTY
         // incarnation is neither
         // available nor authoritative for this path.
-        let mut events = self.handle_runtime_output_inner(id, data, false, None, None);
+        let mut events = self.handle_runtime_output_inner(id, data, false, false, None, None);
         events.extend(preview);
         events
+    }
+
+    /// Authoritative bytes and screen supplied by the daemon, with the existing preview batching.
+    pub(crate) fn handle_owner_runtime_output(&mut self, id: String, data: Vec<u8>, seq: u64, screen: String) -> Vec<OutboundEvent> {
+        self.handle_runtime_output_inner(id, data, true, true, Some(seq), Some(screen))
     }
 
     fn handle_runtime_output_inner(
@@ -815,6 +622,7 @@ impl AppRuntime {
         id: String,
         data: Vec<u8>,
         publish_to_daemon: bool,
+        authoritative_owner: bool,
         stream_seq: Option<u64>,
         screen: Option<String>,
     ) -> Vec<OutboundEvent> {
@@ -842,13 +650,15 @@ impl AppRuntime {
                 .pending_runtime_outputs
                 .entry(id.clone())
                 .or_insert_with(|| PendingRuntimeOutput {
+                    authoritative_owner,
                     incarnation,
                     deadline: Instant::now() + RUNTIME_OUTPUT_BATCH_INTERVAL,
                     data: Vec::new(),
                     screen: None,
                 });
-            if pending.incarnation != incarnation {
+            if pending.incarnation != incarnation || pending.authoritative_owner != authoritative_owner {
                 *pending = PendingRuntimeOutput {
+                    authoritative_owner,
                     incarnation,
                     deadline: Instant::now() + RUNTIME_OUTPUT_BATCH_INTERVAL,
                     data: Vec::new(),
@@ -897,7 +707,7 @@ impl AppRuntime {
         events
     }
 
-    fn flush_runtime_output_batch(&mut self, id: &str) -> Vec<OutboundEvent> {
+    pub(super) fn flush_runtime_output_batch(&mut self, id: &str) -> Vec<OutboundEvent> {
         let Some(pending) = self.pending_runtime_outputs.remove(id) else {
             return Vec::new();
         };
@@ -918,6 +728,9 @@ impl AppRuntime {
         let screen = pending.screen;
         let preview = screen.as_deref().map(terminal_preview_text);
         let preview_elapsed = batch_started.elapsed();
+        if pending.authoritative_owner {
+            return preview.into_iter().map(|text| OutboundEvent::project(project_key.clone(), BackendEvent::TerminalPreview { id: id.to_string(), text })).collect();
+        }
         if let Some(tab) = self.tab(&address.tab_id) {
             publish_runtime_output_change(&tab.project_root, id, &pending.data, preview.clone());
         }
@@ -1087,8 +900,7 @@ impl AppRuntime {
             return None;
         }
         let runtime = self.runtimes.get(id)?;
-        let pane = runtime.pane.lock().ok()?;
-        Some((provider, pane.screen().contents()))
+        Some((provider, runtime.screen.clone()))
     }
 
     fn approval_prompt_provider(
@@ -1768,8 +1580,7 @@ impl AppRuntime {
 
     fn screen_tail(&self, id: &str, lines: usize, separator: &str) -> Option<String> {
         let runtime = self.runtimes.get(id)?;
-        let pane = runtime.pane.lock().ok()?;
-        screen_tail_text(&pane.screen().contents(), lines, separator)
+        screen_tail_text(&runtime.screen, lines, separator)
     }
 
     /// Copy this window's PTY exit receipt onto its durable Session
@@ -2512,15 +2323,7 @@ impl AppRuntime {
         event.kind != gwt::RuntimeHookEventKind::RuntimeState
     }
 }
-fn screen_tail_text(contents: &str, lines: usize, separator: &str) -> Option<String> {
-    let screen_lines: Vec<&str> = contents
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let tail = screen_lines[screen_lines.len().saturating_sub(lines)..].join(separator);
-    (!tail.is_empty()).then_some(tail)
-}
+
 const RUNTIME_DAEMON_PUBLISH_QUEUE_CAPACITY: usize = 4096;
 enum RuntimeDaemonPublish {
     Output {
@@ -2839,219 +2642,21 @@ mod tests {
     /// operator gets `Process exited with status 1` plus a localized shell
     /// message, and the path that was missing is only readable by inspecting
     /// the cache directory. Name it in the detail instead.
-    #[test]
-    fn a_missing_launcher_binary_is_named_in_the_pane_detail() {
-        let missing = r"C:\Users\dev\AppData\Local\npm-cache\_npx\2842f47953679de1\node_modules\.bin\..\@anthropic-ai\claude-code\bin\claude.exe";
 
-        // The shim prints the path first, so a raw tail loses it to truncation
-        // exactly when the screen carries anything else.
-        let scrollback = "x".repeat(super::AGENT_ERROR_TAIL_MAX_CHARS);
-        let detail = super::compose_agent_error_detail(
-            Some("Process exited with status 1".to_string()),
-            Some(&format!(
-                "'\"{missing}\"' \u{306f}\u{3001}\u{5185}\u{90e8}\u{30b3}\u{30de}\u{30f3}\u{30c9}\u{307e}\u{305f}\u{306f}\u{5916}\u{90e8}\u{30b3}\u{30de}\u{30f3}\u{30c9}\u{3068}\u{3057}\u{3066}\u{8a8d}\u{8b58}\u{3055}\u{308c}\u{3066}\u{3044}\u{307e}\u{305b}\u{3093}\u{3002}\n{scrollback}"
-            )),
-        )
-        .expect("an errored agent pane always carries a detail");
-
-        assert!(
-            detail.contains(missing),
-            "the pane must name the executable that was not found: {detail}"
-        );
-        assert!(
-            !detail.starts_with("Process exited with status 1"),
-            "a bare exit status is what the operator could not diagnose: {detail}"
-        );
-    }
 
     /// SQLite race must not show the raw provider stack. The same string is the
     /// message the Issue Monitor receives, so it also has to classify as a
     /// transient launch failure — the contention is about the host, not the
     /// work.
-    #[test]
-    fn codex_shared_state_lock_replaces_the_raw_stack_in_the_pane_detail() {
-        let observed_stack = "/Users/akiojin/.codex/state_5.sqlite: failed to initialize state \
-             runtime at /Users/akiojin/.codex: failed to open log DB at \
-             /Users/akiojin/.codex/logs_2.sqlite: error returned from database: (code: 5) \
-             database is locked";
 
-        let detail = super::compose_agent_error_detail(
-            Some("Agent exited with status 1".to_string()),
-            Some(observed_stack),
-        )
-        .expect("an errored agent pane always carries a detail");
 
-        assert!(
-            !detail.contains("state_5.sqlite"),
-            "the raw Codex stack must not reach the pane: {detail}"
-        );
-        assert!(
-            detail.contains("~/.codex"),
-            "the pane must name the shared state directory as the cause: {detail}"
-        );
-        assert!(
-            detail.contains("max_active"),
-            "the pane must name what the operator can do about it: {detail}"
-        );
-        assert!(
-            gwt_agent::is_transient_launch_failure(&detail),
-            "the Issue Monitor must requeue this without spending an attempt: {detail}"
-        );
-    }
 
-    #[test]
-    fn issue_5415_codex_sandbox_startup_error_retries_without_spending_an_attempt() {
-        let error =
-            "Could not read Windows sandbox configuration and requirements from the app server.";
-        let detail = super::compose_agent_error_detail(None, Some(error)).unwrap();
-        assert!(detail.contains(error), "keep the provider's diagnostic");
-        assert!(gwt_agent::is_transient_launch_failure(&detail));
-    }
 
-    #[test]
-    fn late_provider_active_writer_error_is_classified_as_resume_writer_conflict() {
-        let detail = "Failed to resume session from ~/.codex/sessions/rollout.jsonl: \
-            thread/resume failed during TUI bootstrap: thread 019 already has an active writer \
-            (code -32600)";
 
-        assert_eq!(
-            super::classify_issue_monitor_failure(detail, gwt_agent::SessionMode::Resume),
-            Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
-                holder_window_id: None,
-            }),
-            "a late provider race is typed immediately even when the external holder is unknown"
-        );
-        for prefixed_detail in [
-            "Error: Failed to resume session from ~/.codex/sessions/rollout.jsonl: thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32600)",
-            "Agent exited — last output: Error: Failed to resume session from ~/.codex/sessions/rollout.jsonl: thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32600)",
-        ] {
-            assert_eq!(
-                super::classify_issue_monitor_failure(
-                    prefixed_detail,
-                    gwt_agent::SessionMode::Resume,
-                ),
-                Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
-                    holder_window_id: None,
-                }),
-                "the provider's observed Error: prefix must preserve typed recovery"
-            );
-        }
-        assert_eq!(
-            super::classify_issue_monitor_failure(
-                "thread/resume failed during TUI bootstrap: provider temporarily unavailable",
-                gwt_agent::SessionMode::Resume,
-            ),
-            None,
-            "generic provider failures must stay on the existing failure path"
-        );
 
-        for (case, unrelated_detail) in [
-            (
-                "reversed markers",
-                "thread/resume failed during TUI bootstrap: (code -32600) thread 019 already has an active writer",
-            ),
-            (
-                "markers split across lines",
-                "thread/resume failed during TUI bootstrap:\nthread 019 already has an active writer (code -32600)",
-            ),
-            (
-                "different provider code",
-                "thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32601)",
-            ),
-            (
-                "quoted compound diagnostic",
-                "provider wrapper repeated \"thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32600)\"",
-            ),
-            (
-                "unanchored Error prefix",
-                "provider wrapper: Error: Failed to resume session from ~/.codex/sessions/rollout.jsonl: thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32600)",
-            ),
-            (
-                "nested last-output prefix",
-                "Agent exited — last output: Warning: Error: Failed to resume session from ~/.codex/sessions/rollout.jsonl: thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32600)",
-            ),
-        ] {
-            assert_eq!(
-                super::classify_issue_monitor_failure(
-                    unrelated_detail,
-                    gwt_agent::SessionMode::Resume,
-                ),
-                None,
-                "{case} must not be promoted to a typed writer conflict"
-            );
-        }
-    }
 
-    #[test]
-    fn agent_failed_payload_carries_classified_resume_writer_conflict_to_daemon() {
-        let detail = "Failed to resume session from ~/.codex/sessions/rollout.jsonl: \
-            thread/resume failed during TUI bootstrap: thread 019 already has an active writer \
-            (code -32600)";
 
-        assert_eq!(
-            super::super::AppRuntime::issue_monitor_agent_failed_payload(
-                "tab-1::agent-42",
-                detail,
-                Some(42),
-                gwt_agent::SessionMode::Resume,
-            ),
-            serde_json::json!({
-                "agent_failed": {
-                    "issue_number": 42,
-                    "window_id": "tab-1::agent-42",
-                    "message": detail,
-                    "failure": {
-                        "kind": "resume_writer_conflict",
-                    },
-                }
-            }),
-            "the payload helper used by issue_monitor_agent_failed_events must bridge the classifier into the daemon envelope"
-        );
-        assert_eq!(
-            super::super::AppRuntime::issue_monitor_agent_failed_payload(
-                "tab-1::agent-42",
-                "provider temporarily unavailable",
-                Some(42),
-                gwt_agent::SessionMode::Resume,
-            ),
-            serde_json::json!({
-                "agent_failed": {
-                    "issue_number": 42,
-                    "window_id": "tab-1::agent-42",
-                    "message": "provider temporarily unavailable",
-                }
-            }),
-            "generic failures must keep the legacy message-only envelope"
-        );
-    }
 
-    #[test]
-    fn launch_failed_payload_carries_classified_resume_writer_conflict_and_source_identity() {
-        let detail = "Failed to resume session from ~/.codex/sessions/rollout.jsonl: \
-            thread/resume failed during TUI bootstrap: thread 019 already has an active writer \
-            (code -32600)";
-
-        assert_eq!(
-            super::super::AppRuntime::issue_monitor_launch_failed_payload(
-                42,
-                detail,
-                Some("launch:effect-42"),
-                Some("gui-42"),
-                gwt_agent::SessionMode::Resume,
-            ),
-            serde_json::json!({
-                "launch_failed": {
-                    "issue_number": 42,
-                    "message": detail,
-                    "delivery_id": "launch:effect-42",
-                    "materializer_id": "gui-42",
-                    "failure": {
-                        "kind": "resume_writer_conflict",
-                    },
-                }
-            })
-        );
-    }
     #[test]
     fn runtime_daemon_publish_enqueue_is_bounded_and_nonblocking() {
         let (sender, _receiver) = mpsc::sync_channel(1);
@@ -3144,102 +2749,5 @@ mod tests {
         .is_some());
     }
 
-    #[test]
-    fn resume_writer_conflict_classification_and_payload_require_resume_session_origin() {
-        let detail = "Failed to resume session from ~/.codex/sessions/rollout.jsonl: \
-            thread/resume failed during TUI bootstrap: thread 019 already has an active writer \
-            (code -32600)";
-        let classify: fn(&str, gwt_agent::SessionMode) -> Option<gwt::IssueMonitorFailure> =
-            super::classify_issue_monitor_failure;
-        let agent_payload: fn(
-            &str,
-            &str,
-            Option<u64>,
-            gwt_agent::SessionMode,
-        ) -> serde_json::Value = super::super::AppRuntime::issue_monitor_agent_failed_payload;
-        let launch_payload: fn(
-            u64,
-            &str,
-            Option<&str>,
-            Option<&str>,
-            gwt_agent::SessionMode,
-        ) -> serde_json::Value = super::super::AppRuntime::issue_monitor_launch_failed_payload;
 
-        assert_eq!(
-            classify(detail, gwt_agent::SessionMode::Resume),
-            Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
-                holder_window_id: None,
-            }),
-            "the exact provider diagnostic is typed only for an actual Resume launch"
-        );
-        let composed = format!("Process exited with status 1 — last output: {detail}");
-        assert_eq!(
-            classify(&composed, gwt_agent::SessionMode::Resume),
-            Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
-                holder_window_id: None,
-            }),
-            "the runtime-composed error detail retains the anchored provider diagnostic",
-        );
-        for (case, echoed_detail) in [
-            ("raw normal output", detail),
-            (
-                "single-quoted fresh output echo",
-                "launcher echoed 'thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32600)'",
-            ),
-        ] {
-            assert_eq!(
-                classify(echoed_detail, gwt_agent::SessionMode::Normal),
-                None,
-                "{case} is generic because a Normal/fresh launch cannot encounter a real Resume writer race"
-            );
-        }
-
-        let resume_agent = agent_payload(
-            "tab-1::agent-42",
-            detail,
-            Some(42),
-            gwt_agent::SessionMode::Resume,
-        );
-        assert_eq!(
-            resume_agent
-                .pointer("/agent_failed/failure/kind")
-                .and_then(serde_json::Value::as_str),
-            Some("resume_writer_conflict")
-        );
-        let fresh_agent = agent_payload(
-            "tab-1::agent-42",
-            detail,
-            Some(42),
-            gwt_agent::SessionMode::Normal,
-        );
-        assert!(
-            fresh_agent.pointer("/agent_failed/failure").is_none(),
-            "a fresh AgentFailed payload keeps the marker as a generic message"
-        );
-
-        let resume_launch = launch_payload(
-            42,
-            detail,
-            Some("launch:effect-42"),
-            Some("gui-42"),
-            gwt_agent::SessionMode::Resume,
-        );
-        assert_eq!(
-            resume_launch
-                .pointer("/launch_failed/failure/kind")
-                .and_then(serde_json::Value::as_str),
-            Some("resume_writer_conflict")
-        );
-        let fresh_launch = launch_payload(
-            42,
-            detail,
-            Some("launch:effect-42"),
-            Some("gui-42"),
-            gwt_agent::SessionMode::Normal,
-        );
-        assert!(
-            fresh_launch.pointer("/launch_failed/failure").is_none(),
-            "a FreshRequired/Normal LaunchFailed payload cannot synthesize a Resume conflict"
-        );
-    }
 }

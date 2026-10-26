@@ -886,3 +886,19 @@ test("Issue #3884 AC-3: RUNNING cell breaks out inline-terminal agents", async (
   applyTelemetryCounts(document, { running: 2 });
   assert.equal(inline()?.hidden, true);
 });
+
+// AC-5: the project owner lane is independent of the browser connection.
+test("project health renders in its own Operator cell without changing ONLINE", async () => {
+  const { applyProjectOwnerHealth } = await importOperatorShell();
+  assert.equal(typeof applyProjectOwnerHealth, "function");
+  const { document } = parseHTML(html);
+  applyProjectOwnerHealth(document, { state: "degraded", detail: "Project connection lost" });
+  const cell = document.querySelector("[data-project-owner-health]");
+  assert.equal(cell?.dataset.state, "degraded");
+  assert.match(cell.textContent, /unavailable/i);
+  assert.equal(cell.title, "Project connection lost");
+  assert.equal(document.querySelector('[data-role="connection-label"]').textContent, "ONLINE");
+  applyProjectOwnerHealth(document, { state: "healthy", detail: null });
+  assert.equal(cell.dataset.state, "healthy");
+  assert.match(cell.textContent, /ready/i);
+});
