@@ -2735,8 +2735,11 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
     let temp = tempdir().expect("tempdir");
     let _home = ScopedEnvVar::set("HOME", temp.path());
     let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let _gwt_home = ScopedGwtHome::set(temp.path());
     let runner_bin = write_fixture_runners(temp.path(), &["codex", "npx", "bunx"]);
+
+    #[cfg(not(windows))]
+    fs::write(runner_bin.join("codex"), "#!/bin/sh\ncase \"$*\" in *--version*) printf '1.2.3\\n'; exit 0;; *'features list'*) exit 0;; esac\nexec /bin/cat\n").expect("keep the actual restored provider alive through projection");
 
     for (origin, expected_route) in [
         (
@@ -2751,9 +2754,10 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
         let case_root = temp.path().join(format!("{origin:?}"));
         let repo = case_root.join("repo");
         fs::create_dir_all(&repo).expect("create repo");
-        init_repo(&repo);
+        init_repo_with_initial_commit(&repo);
+        run_git(&repo, &["branch", "-M", "main"]);
         let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-        let (mut runtime, recorded_events) =
+        let (mut runtime, _recorded_events) =
             sample_runtime_with_events(&case_root, vec![tab], Some("tab-1"));
         let mut settings = Settings::default();
         pin_launch_agents(&mut settings, &runner_bin);
@@ -2766,17 +2770,15 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
             )
             .expect("isolate Codex state and shared spawn pacing");
         write_profile_config(runtime.profile_config_path.as_deref().unwrap(), &settings);
-        runtime.agent_capability_issuer =
-            Some(crate::embedded_server::AgentCapabilityIssuer::for_test(
-                "http://127.0.0.1:43123/internal/hook-live",
-                "ws://127.0.0.1:43124/ws",
-                "ws://127.0.0.1:43123/internal/pane-ws",
-            ));
+        write_profile_config(&gwt_core::paths::gwt_config_path(), &settings);
+        runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let mut source = gwt_agent::Session::new(&repo, "main", gwt_agent::AgentId::Codex);
         source.agent_session_id = Some("conversation-4217-restart".to_string());
         source.linked_issue_number = Some(3824);
         source.agent_name = Some("Flora".into());
         source.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        source.status = gwt_agent::AgentStatus::Stopped;
+        source.restore_window_on_startup = true;
         source.save(&runtime.sessions_dir).expect("save source");
         let source_session_id = source.id.clone();
         let placeholder = runtime
@@ -2804,7 +2806,18 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
         );
         runtime.register_window("tab-1", &placeholder.id);
 
-        runtime.spawn_restored_agent_session("tab-1", source, None, origin);
+        let window_id = combined_window_id("tab-1", &placeholder.id);
+        let (executor, owner, _events, error, pane_id) = drive_owner_restore_fixture(
+            &mut runtime,
+            &window_id,
+            source,
+            if origin == super::super::startup::RestoreOrigin::Automatic {
+                gwt_agent::SessionLaunchOrigin::AutomaticRestore
+            } else {
+                gwt_agent::SessionLaunchOrigin::UserRestart
+            },
+        );
+        assert!(error.is_none(), "actual restore ACK: {error:?}");
         let source_member_id = gwt_agent::Session::load(
             &runtime
                 .sessions_dir
@@ -2840,29 +2853,9 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
             1,
             "restart replaces its old pane"
         );
-        wait_for_recorded_event("restore launch preparation", &recorded_events, |events| {
-            events.iter().any(|event| {
-                matches!(
-                    recorded_project_payload(event),
-                    UserEvent::LaunchComplete { .. }
-                )
-            })
-        });
-        let recorded = recorded_events.lock().expect("event log");
-        let (window_id, result) = recorded
-            .iter()
-            .find_map(|event| match recorded_project_payload(event) {
-                UserEvent::LaunchComplete {
-                    window_id, result, ..
-                } => Some((window_id.clone(), result.as_ref().clone())),
-                _ => None,
-            })
-            .expect("launch completion");
-        let completion = result.as_ref().expect("successful restore preparation");
-        // Preparation preserves launch authority; completion records the
-        // distinct window origin before publishing the running Session.
+        let successor_id = runtime.active_agent_sessions[&window_id].session_id.clone();
         let successor =
-            gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{}.toml", completion.1)))
+            gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{successor_id}.toml")))
                 .expect("load restored Session");
         assert_eq!(successor.launch_route, expected_route, "{origin:?}");
         assert_eq!(
@@ -2874,8 +2867,6 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
             successor.agent_name.as_deref(),
             Some(assigned_name.as_str())
         );
-        drop(recorded);
-        runtime.handle_launch_complete_and_drain(window_id, result);
         let successor =
             gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{}.toml", successor.id)))
                 .expect("load completed restore provenance");
@@ -2889,6 +2880,16 @@ fn restored_autonomous_session_uses_manual_route_only_for_user_requested_restart
                 super::super::startup::RestoreOrigin::UserRequested => "user_restart",
             }
         );
+        let incarnation = runtime.runtimes[&window_id].incarnation;
+        executor
+            .block_on(
+                owner.command(gwt::project_runtime::events::OwnerCommand::Close {
+                    id: pane_id,
+                    incarnation,
+                }),
+            )
+            .expect("exact restored physical cleanup");
+        executor.block_on(owner.shutdown());
     }
 }
 

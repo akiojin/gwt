@@ -130,7 +130,7 @@ fn daemon_subscription_stays_observer_until_startup_canvas_is_ready() {
         std::process::id(),
         socket.to_string_lossy().to_string(),
         "canvas-readiness-test".to_string(),
-        "test-daemon".to_string(),
+        env!("CARGO_PKG_VERSION").to_string(),
     );
     persist_endpoint(
         &scope.endpoint_path(&gwt_core::paths::gwt_home()),
