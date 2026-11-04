@@ -185,6 +185,341 @@ fn open_project_restore_resumes_paused_agent_even_after_stopped_drift() {
     executor.block_on(owner.shutdown());
 }
 
+#[test]
+fn open_project_restore_reuses_active_session_without_ambiguous_name() {
+    use gwt::cli::execution_state::{
+        current_execution_binding, diagnose_owner, ExecutionControlStatus, ExecutionOwnerKey,
+        ExecutionOwnerKind,
+    };
+    use gwt::project_runtime::events::OwnerCommand;
+
+    eprintln!("restore-prefix entry/envlock enter");
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    eprintln!("restore-prefix entry/envlock return");
+    eprintln!("restore-prefix fixture/git-setup enter");
+    let temp = tempdir().unwrap();
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    eprintln!("restore-prefix fixture/git-setup return");
+    eprintln!("restore-prefix git-commit enter");
+    run_git(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "unlanded active restore fixture",
+        ],
+    );
+    eprintln!("restore-prefix git-commit return");
+    eprintln!("restore-prefix roster enter");
+    seed_owner_fixture_roster(&repo, 8);
+    eprintln!("restore-prefix roster return");
+    eprintln!("restore-prefix config enter");
+    let allocated = pane_control_tests::control_launch_config(&repo, 42);
+    let mut custom = pane_control_tests::control_custom_agent();
+    custom.id = "fixture".into();
+    eprintln!("restore-prefix config return");
+    eprintln!("restore-prefix persist enter");
+    persist_owner_fixture_agent(custom.command.clone(), custom.default_args.clone());
+    eprintln!("restore-prefix persist return");
+    eprintln!("restore-prefix launch-config enter");
+    let worktree = allocated.working_dir.unwrap();
+    let mut config =
+        gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Custom(custom.id.clone()))
+            .custom_agent(custom)
+            .working_dir(&worktree)
+            .branch(allocated.branch.unwrap())
+            .base_branch(allocated.base_branch.unwrap())
+            .build();
+    config.linked_issue_number = Some(42);
+    config.explicit_follow_up = true;
+    eprintln!("restore-prefix launch-config return");
+    eprintln!("restore-prefix executor enter");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    eprintln!("restore-prefix executor return");
+    eprintln!("restore-prefix owner-bind enter");
+    let owner = executor.block_on(production_owner_fixture(&repo));
+    eprintln!("restore-prefix owner-bind return");
+    eprintln!("restore-prefix control-launch enter");
+    let source_pane = pane_control_tests::control_owner_launch(&owner, "saved-source", config);
+    eprintln!("restore-prefix control-launch return");
+    let source_id = source_pane.session.as_ref().unwrap().id.clone();
+    let native_id = format!("native-restore-{source_id}");
+    let hook = serde_json::json!({
+        "hook_event_name":"SessionStart", "session_id":native_id, "cwd":worktree,
+    })
+    .to_string();
+    let mut progress = owner.subscribe();
+    source_pane.with_agent_environment(|| {
+        let _nonce = source_pane.pending_fresh_execution.as_ref().map(|pending| {
+            ScopedEnvVar::set(
+                gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
+                &pending.readiness_nonce,
+            )
+        });
+        eprintln!("restore-prefix runtime-state-hook enter");
+        gwt::daemon_runtime::handle_runtime_state("SessionStart", &hook).unwrap();
+        eprintln!("restore-prefix runtime-state-hook return");
+        eprintln!("restore-prefix forward-hook enter");
+        gwt::daemon_runtime::handle_forward_for_event("SessionStart", &hook).unwrap();
+        eprintln!("restore-prefix forward-hook return");
+    });
+    // Join owner readiness only; its cached Session need not reflect native
+    // metadata. Check the SessionStart durable result separately below.
+    eprintln!("restore-prefix owner-readiness enter");
+    let active = executor.block_on(async {
+        // test-hygiene: allow-wall-clock-deadline Bounds genuine owner readiness; exact state, not elapsed time, establishes completion.
+        tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            loop {
+                let active = owner
+                    .probe(&source_pane.id, source_pane.incarnation)
+                    .await
+                    .unwrap();
+                assert!(active.current.load(Ordering::Acquire));
+                let session = active.session.as_ref().unwrap();
+                assert_eq!(session.id, source_id);
+                if active.readiness_watch.is_none()
+                    && !active.readiness_inflight
+                    && active.pending_fresh_execution.is_none()
+                {
+                    let grant = active.grant.as_ref().unwrap();
+                    assert!(active.issuer.grant_is_current(grant));
+                    assert_eq!(
+                        grant.principal().active_execution_binding(),
+                        session.execution_binding.as_ref()
+                    );
+                    return active;
+                }
+                progress
+                    .recv()
+                    .await
+                    .expect("actual owner readiness progress");
+            }
+        })
+        .await
+        .expect("source must become genuinely Active")
+    });
+    eprintln!("restore-prefix owner-readiness return");
+    eprintln!("restore-prefix durable/current/registry enter");
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let session_path = sessions_dir.join(format!("{source_id}.toml"));
+    let source = gwt_agent::Session::load(&session_path).unwrap();
+    assert_eq!(source.id, source_id);
+    assert_eq!(source.exact_resume_session_id(), Some(native_id.as_str()));
+    let binding = source.execution_binding.as_ref().unwrap();
+    assert_eq!(
+        active.session.as_ref().unwrap().execution_binding.as_ref(),
+        Some(binding)
+    );
+    assert_eq!(
+        active
+            .grant
+            .as_ref()
+            .unwrap()
+            .principal()
+            .active_execution_binding(),
+        Some(binding)
+    );
+    let authority = ExecutionOwnerKey {
+        kind: ExecutionOwnerKind::Issue,
+        number: 42,
+    };
+    let assert_current = || {
+        assert_eq!(
+            current_execution_binding(&worktree, authority).unwrap(),
+            Some(binding.identity.clone())
+        );
+        let diagnosis = diagnose_owner(&worktree, authority);
+        assert_eq!(diagnosis.ecr_status, Some(ExecutionControlStatus::Active));
+        assert_eq!(
+            diagnosis.holder_session_id.as_deref(),
+            Some(source_id.as_str())
+        );
+    };
+    assert_current();
+    let registry_path = gwt::persistence::workspace_state_path(&repo);
+    let published = load_workspace_state(&registry_path).unwrap();
+    assert_eq!(
+        published.windows.len(),
+        1,
+        "only the real source publication may seed the registry"
+    );
+    assert_eq!(published.windows[0].id, "saved-source");
+    assert_eq!(
+        published.windows[0].session_id.as_deref(),
+        Some(source_id.as_str())
+    );
+    eprintln!("restore-prefix durable/current/registry return");
+    eprintln!("restore-prefix source-published enter");
+    eprintln!(
+        "restore-producer source-published: sid={source_id} pane={}",
+        source_pane.id
+    );
+    eprintln!("restore-prefix source-published return");
+    executor.block_on(owner.shutdown());
+    assert!(
+        active.pty.tree_exit_confirmed(),
+        "the original physical tree must be stopped"
+    );
+    let stopped = gwt_agent::Session::load(&session_path).unwrap();
+    assert_eq!(stopped.status, gwt_agent::AgentStatus::Stopped);
+    assert!(stopped.restore_window_on_startup);
+    assert_eq!(stopped.exact_resume_session_id(), Some(native_id.as_str()));
+    assert_current();
+    let before = load_workspace_state(&registry_path).unwrap();
+    assert_eq!(
+        before.windows.len(),
+        1,
+        "normal source shutdown must retain one placeholder"
+    );
+    assert_eq!(before.windows[0].id, published.windows[0].id);
+    eprintln!(
+        "restore-producer source-drained: sid={source_id} old={} current=Active tree_exit=true",
+        before.windows[0].id
+    );
+    drop(active);
+    drop(source_pane);
+
+    let owner = executor.block_on(production_owner_fixture(&repo));
+    assert_current();
+    let tab = ProjectTabRuntime {
+        id: "tab-active-restore".into(),
+        title: "Active restore".into(),
+        project_root: worktree.clone(),
+        kind: ProjectKind::Git,
+        workspace: WindowRegistry::from_persisted(
+            gwt::persistence::load_restored_workspace_state(&repo).unwrap(),
+        ),
+        migration_pending: false,
+        main_worktree_root_cache: Arc::new(std::sync::OnceLock::new()),
+    };
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-active-restore"));
+    runtime.sessions_dir = sessions_dir;
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut events = runtime.restore_open_project_windows("tab-active-restore");
+    assert_eq!(runtime.pending_auto_resume_sources.len(), 1);
+    drain_queued_blocking_tasks(&tasks);
+    let completion = take_remote_owner_launch_completion(match &runtime.proxy {
+        AppEventProxy::Stub(events) => events,
+        _ => unreachable!(),
+    });
+    let restored = match completion
+        .result
+        .as_ref()
+        .expect("actual restore must succeed")
+    {
+        super::super::RemoteOwnerLaunchOutcome::Runtime(_, Some(session)) => session,
+        _ => panic!("controlled input requires a successful actual Runtime with a Session"),
+    };
+    assert_eq!(
+        restored.id, source_id,
+        "native Resume alone must not substitute a new internal SID"
+    );
+    let restored_pane_id = completion.owner_pane_id.clone();
+    assert_ne!(
+        restored_pane_id,
+        format!(
+            "{}::saved-source",
+            gwt_core::paths::project_scope_hash(&repo)
+        )
+    );
+    // The worker has completed publication; the GUI has not applied its alias.
+    let after_worker = load_workspace_state(&registry_path).unwrap();
+    eprintln!(
+        "restore-producer worker-published-before-GUI: {}",
+        serde_json::json!({
+        "source_session_id":source_id, "new_pane_id":restored_pane_id,
+        "operation_id":completion.operation_id,
+            "rows":after_worker.windows.iter().map(|row| serde_json::json!({"id":row.id,"session_id":row.session_id,"status":row.status})).collect::<Vec<_>>(),
+        })
+    );
+    events.extend(runtime.handle_remote_owner_launch_complete(completion));
+    assert!(!events.is_empty());
+    let window_id = combined_window_id("tab-active-restore", "saved-source");
+    let projection = &runtime.runtimes[&window_id];
+    let pane = executor
+        .block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
+        .unwrap();
+    assert_eq!(pane.id, restored_pane_id);
+    assert!(pane.current.load(Ordering::Acquire));
+    assert!(pane.pty.try_wait().unwrap().is_none());
+    assert_eq!(pane.session.as_ref().unwrap().id, source_id);
+    assert_current();
+    let inventory = executor
+        .block_on(owner.command(OwnerCommand::ListPanes))
+        .unwrap();
+    assert_eq!(inventory["panes"].as_array().unwrap().len(), 1);
+    let (listed, named) = executor.block_on(async {
+        let (mut socket, _) = connect_async(pane.agent_pane_request().unwrap())
+            .await
+            .unwrap();
+        socket
+            .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
+            .await
+            .unwrap();
+        let listed = next_test_agent_websocket_event(
+            &mut socket,
+            "workspace_state",
+            gwt_core::deadline_budget::HANG_GUARD,
+        )
+        .await;
+        socket
+            .send(WebSocketMessage::Text(
+                r#"{"kind":"pane_name","candidate":"ignored","request_id":"restored-name"}"#.into(),
+            ))
+            .await
+            .unwrap();
+        let named = next_test_agent_websocket_event(
+            &mut socket,
+            "pane_name_result",
+            gwt_core::deadline_budget::HANG_GUARD,
+        )
+        .await;
+        let _ = socket.close(None).await;
+        (listed, named)
+    });
+    let observed_rows = |rows: &serde_json::Value| {
+        rows.as_array()
+            .expect("actual canonical/projected windows array")
+            .iter()
+            .map(|row| serde_json::json!({"id":row["id"],"session_id":row["session_id"],"status":row["status"]}))
+            .collect::<Vec<_>>()
+    };
+    eprintln!(
+        "restore-producer authenticated-observation: {}",
+        serde_json::json!({
+            "physical_panes":inventory["panes"].as_array().unwrap().len(),
+            "canonical_rows":observed_rows(&inventory["canonical_rows"]["windows"]),
+            "listed_windows":observed_rows(&listed["workspace"]["tabs"][0]["workspace"]["windows"]),
+            "name_result":named,
+        })
+    );
+    close_test_owner_runtime(&mut runtime, &window_id);
+    assert!(pane.pty.tree_exit_confirmed());
+    drop(runtime);
+    executor.block_on(owner.shutdown());
+    // Keep the behavioral oracle after exact physical cleanup, including RED.
+    assert_eq!(named["request_id"], "restored-name");
+    assert_eq!(
+        named["ok"], true,
+        "restored source must have one unambiguous canonical pane: {named}"
+    );
+    assert_eq!(
+        after_worker
+            .windows
+            .iter()
+            .filter(|row| row.session_id.as_deref() == Some(source_id.as_str()))
+            .count(),
+        1
+    );
+}
+
 // SPEC-1921 Phase 65 (T335): restored Agent-family windows with exact
 // provider session ids are startup auto-resumed and their stopped
 // placeholders are removed across the legacy `Agent`, `Claude`, and `Codex`
