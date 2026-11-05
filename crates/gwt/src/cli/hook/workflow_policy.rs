@@ -915,6 +915,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "pm.capabilities"
             | "pm.plan.status"
             | "pm.status"
+            | "project.execution.status"
             | "pm.report.list"
             | "search"
     )

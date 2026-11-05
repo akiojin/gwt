@@ -1,11 +1,9 @@
 /* Run against the browser-check isolated checkout, never a resident server.
  * A custom shell Agent supplies a real runtime/PTY without contacting an
  * external provider. The detach test requires the /bin/sh -i fixture. */
-import { execFileSync } from "node:child_process";
-import { dirname } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
-  gotoLiveGwt, liveGwtProjectUrl, openLiveLaunchWizardForBranch,
+  focusLiveWindow, gotoLiveGwt, liveGwtProjectUrl, openLiveLaunchWizardForBranch,
   readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
 
@@ -79,14 +77,19 @@ async function shell(page: Page) {
   return (await created())[0];
 }
 async function terminalReady(page: Page, id: string) {
+  await page.bringToFront();
+  if (!await page.locator(`.workspace-window[data-id="${id}"]`).isVisible()) await focusLiveWindow(page, id);
   await expect.poll(() => page.evaluate((id) => (window as any).__gwtTerminalTestApi?.bufferText(id)?.trim() ?? "", id), { timeout: 30_000 }).toMatch(/[^\n]+[>$#%]$/);
 }
 async function command(page: Page, id: string, command: string, expected: string) {
+  await page.bringToFront();
+  if (!await page.locator(`.workspace-window[data-id="${id}"]`).isVisible()) await focusLiveWindow(page, id);
   await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: `${command}\r` });
   await expect.poll(() => page.evaluate((id) => (window as any).__gwtTerminalTestApi.bufferText(id), id), { timeout: 15_000 }).toContain(expected);
 }
 
-test("live detach preserves the Agent; explicit close reaches all A tabs and leaves B running", async ({ page, context }, testInfo) => {
+// PW1 acceptance uses the real isolated backend, real PTY, and real choices.
+test("live Project view close, Continue, ACK reconciliation and Stop preserve the other project", async ({ page, context }, testInfo) => {
   test.setTimeout(180_000);
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
   const agentId = process.env.GWT_PLAYWRIGHT_CLOSE_AGENT_ID;
@@ -95,215 +98,121 @@ test("live detach preserves the Agent; explicit close reaches all A tabs and lea
   await withLiveGwtBackendLock(base!, testInfo, async () => {
     const catalog = await readLiveHubCatalog(page, base!);
     expect(catalog.projects.length).toBeGreaterThanOrEqual(2);
-    const projectRoot = dirname(execFileSync("git", ["-C", process.env.GWT_PLAYWRIGHT_PROJECT_ROOT!,
-      "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim());
-    const aKey = catalog.recent_projects.find((entry) => entry.path === projectRoot)?.project_key;
-    const a = catalog.projects.find((entry) => entry.project_key === aKey);
+    const a = catalog.projects.find(entry => entry.project_key === process.env.GWT_PLAYWRIGHT_PROJECT_KEY)!;
     expect(a, "the launch checkout must be present in the isolated catalog").toBeTruthy();
-    const b = catalog.projects.find((entry) => entry.project_key !== a!.project_key)!;
-    const mirror = await context.newPage();
-    const other = await context.newPage();
-    const hub = await context.newPage();
+    const b = catalog.projects.find(entry => entry.project_key !== a.project_key)!;
+    const mirror = await context.newPage(), other = await context.newPage(), hub = await context.newPage();
     const observations = [page, mirror, other, hub].map(capture);
-    let agent = "";
-    let bShell = "";
-    let detached = false;
-    let reopened: Page | undefined;
+    let agent = "", bShell = "", reopened: Page | undefined;
     try {
-      await gotoLiveGwt(page, base!, { projectKey: a!.project_key, enableTestBridge: true });
-      await gotoLiveGwt(mirror, base!, { projectKey: a!.project_key, enableTestBridge: true });
-      await gotoLiveGwt(other, base!, { projectKey: b.project_key, enableTestBridge: true });
+      for (const [current, key] of [[page, a.project_key], [mirror, a.project_key], [other, b.project_key]] as const) {
+        await current.bringToFront();
+        await gotoLiveGwt(current, base!, { projectKey: key, enableTestBridge: true });
+        await expect.poll(() => current.evaluate(() => {
+          const observations = (window as any).__gwtPlaywrightMessages?.filter((entry: any) => entry.payload.kind === 'project_execution_status') || [];
+          return observations.length >= 2 && observations.at(-1).payload.status.view_state === 'open'
+            && observations.at(-1).payload.status.view_set_revision > observations[0].payload.status.view_set_revision;
+        })).toBe(true);
+      }
       await gotoLiveGwt(hub, base!, { hub: true });
-      for (const current of [page, mirror, other, hub]) {
-        await expect(current.locator("html")).toHaveAttribute("data-theme", theme);
-      }
-      agent = await launchAgent(page, agentId!);
-      await terminalReady(page, agent);
-      await command(page, agent, "GWT_DETACH_4539=$$; printf 'GWT_%s\\n' 'AGENT_READY'", "GWT_AGENT_READY");
-      await expect(mirror.locator(`.workspace-window[data-id="${agent}"]`)).toBeVisible();
-      bShell = await shell(other);
-      await terminalReady(other, bShell);
-      await command(other, bShell, "GWT_B_4539=$$; printf 'GWT_%s\\n' 'B_READY'", "GWT_B_READY");
-      await expect(page.locator('.project-tab-close')).toHaveCount(0);
-      await expect(page.locator('#close-project-button')).toBeVisible();
+      for (const current of [page, mirror, other, hub]) await expect(current.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.bringToFront();
+      agent = await launchAgent(page, agentId!); await terminalReady(page, agent);
+      await command(page, agent, "GWT_PW1=$$; printf 'GWT_%s\\n' 'AGENT_READY'", "GWT_AGENT_READY");
+      await other.bringToFront();
+      bShell = await shell(other); await terminalReady(other, bShell);
+      await command(other, bShell, "GWT_PW1_B=$$; printf 'GWT_%s\\n' 'B_READY'", "GWT_B_READY");
 
-      // The removed app shortcut cannot send a destructive action.
-      const before = observations[0].sent.length;
-      const modifier = process.platform === "darwin" ? "Meta" : "Control";
-      for (const key of ["ArrowUp", "ArrowDown", "p"]) {
-        await page.keyboard.press(`${modifier}+Shift+${key}`);
-      }
-      expect(observations[0].sent.slice(before).filter((event) => /close.*project|select_project_tab/.test(event.kind))).toEqual([]);
+      // A normal close with another actual view detaches only this client.
+      await page.bringToFront();
+      await page.locator('#close-project-button').click();
+      await expect(page.locator('[data-hub]')).toBeVisible();
       await expect(page.locator('#close-project-modal')).toBeHidden();
-      let dialogs = 0;
-      page.on("dialog", async (dialog) => { dialogs += 1; await dialog.dismiss(); });
-      await page.close({ runBeforeUnload: true });
-      detached = true;
-      expect(dialogs).toBe(0);
-      await expect(mirror.locator(`.workspace-window[data-id="${agent}"]`)).toBeVisible();
-      await command(mirror, agent, "test \"$GWT_DETACH_4539\" = \"$$\" && printf 'GWT_%s\\n' 'SAME_AGENT'", "GWT_SAME_AGENT");
-      reopened = await context.newPage();
-      observations.push(capture(reopened));
-      await gotoLiveGwt(reopened, base!, { projectKey: a!.project_key, enableTestBridge: true });
-      await expect(reopened.locator("html")).toHaveAttribute("data-theme", theme);
-      await expect(reopened.locator(`.workspace-window[data-id="${agent}"]`)).toBeVisible();
-      await command(reopened, agent, "test \"$GWT_DETACH_4539\" = \"$$\" && printf 'GWT_%s\\n' 'REOPEN_SAME_AGENT'", "GWT_REOPEN_SAME_AGENT");
+      await command(mirror, agent, "test \"$GWT_PW1\" = \"$$\" && printf 'GWT_%s\\n' 'SAME_AGENT'", "GWT_SAME_AGENT");
+      let dialogs = 0; mirror.on('dialog', async dialog => { dialogs += 1; await dialog.dismiss(); });
+      await mirror.close({ runBeforeUnload: true }); expect(dialogs).toBe(0);
+      await expect(hub.locator(`[data-project-execution="${a.project_key}"]`).first()).toContainText(/Selection pending|Unknown/);
 
-      const close = reopened.locator('#close-project-button');
-      await close.click();
-      const dialog = reopened.getByRole('dialog', { name: 'Close Project?' });
-      await expect(dialog).toBeVisible();
-      await expect(dialog).toHaveAttribute('aria-modal', 'true');
-      await expect(dialog.locator('li')).toHaveCount(1);
-      await expect(dialog.locator('li')).toContainText('Close detach fixture');
-      const cancel = dialog.locator('[data-role="close-project-cancel"]');
-      const confirm = dialog.locator('[data-role="close-project-confirm"]');
-      await expect(cancel).toBeFocused();
-      await reopened.keyboard.press('Shift+Tab');
-      await expect(confirm).toBeFocused();
-      await reopened.keyboard.press('Tab');
-      await expect(cancel).toBeFocused();
-      await reopened.keyboard.press('Escape');
-      await expect(dialog).toBeHidden();
-      await expect(close).toBeFocused();
-      await command(reopened, agent, "printf 'GWT_%s\\n' 'AFTER_CANCEL'", "GWT_AFTER_CANCEL");
-      await close.click();
-      await expect(dialog).toBeVisible();
-      await reopened.screenshot({ path: testInfo.outputPath('running-agent-warning.png') });
-      await confirm.click();
-      for (const current of [reopened, mirror]) {
-        await expect(current.locator('[data-hub]')).toBeVisible();
-        await expect(current).toHaveURL(new URL('/', base!).toString());
-      }
-      await expect(hub.locator(`[data-hub-list="open"] a[href="/p/${a!.project_key}"]`)).toHaveCount(0);
-      await command(other, bShell, "test \"$GWT_B_4539\" = \"$$\" && printf 'GWT_%s\\n' 'B_UNCHANGED'", "GWT_B_UNCHANGED");
-      expect(other.url()).toBe(liveGwtProjectUrl(base!, b.project_key));
-      await reopened.close();
-
-      // A has no running Agent after reopening: no confirmation dialog.
-      await gotoLiveGwt(mirror, base!, { projectKey: a!.project_key, enableTestBridge: true });
-      await mirror.waitForFunction((key) => (window as any).__gwtPlaywrightMessages?.some((entry: any) =>
-        entry.payload.kind === "workspace_state"
-        && entry.payload.workspace.tabs.some((tab: any) => tab.project_key === key)), a!.project_key);
-      await mirror.locator('#close-project-button').click();
-      await expect(mirror.locator('[data-hub]')).toBeVisible({ timeout: 15_000 });
-      expect(observations[1].sent.filter((event) => event.kind === 'confirm_close_project').length).toBeGreaterThan(0);
-      await expect(mirror.locator('#close-project-modal')).toBeHidden();
-    } catch (error) {
-      const diagnosticPage = page.isClosed() ? mirror : page;
-      if (!diagnosticPage.isClosed()) {
-        await testInfo.attach("live-backend-messages", {
-          body: JSON.stringify(await diagnosticPage.evaluate(() => (window as any).__gwtPlaywrightMessages)),
-          contentType: "application/json",
+      reopened = await context.newPage(); observations.push(capture(reopened));
+      let dropAck = false, dropped = 0;
+      const confirmations: any[] = [];
+      await reopened.routeWebSocket(url => url.pathname === '/ws' && url.searchParams.get('repo_hash') === a.project_key, ws => {
+        const server = ws.connectToServer();
+        ws.onMessage(message => {
+          try { const event = JSON.parse(String(message)); if (event.kind === 'confirm_close_project') confirmations.push(event); } catch { /* binary forwarding */ }
+          server.send(message);
         });
-      }
+        server.onMessage(message => {
+          let event: any; try { event = JSON.parse(String(message)); } catch { /* binary forwarding */ }
+          if (dropAck && ['project_view_closed', 'project_closed', 'project_execution_status'].includes(event?.kind)) { dropped += 1; return; }
+          ws.send(message);
+        });
+      });
+      await reopened.bringToFront();
+      await gotoLiveGwt(reopened, base!, { projectKey: a.project_key, enableTestBridge: true });
+      await command(reopened, agent, "test \"$GWT_PW1\" = \"$$\" && printf 'GWT_%s\\n' 'REOPEN_SAME_AGENT'", "GWT_REOPEN_SAME_AGENT");
+      const dialog = reopened.getByRole('dialog', { name: 'Close Project?' });
+      const close = reopened.locator('#close-project-button');
+      await close.click(); await expect(dialog).toBeVisible();
+      const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+      const stop = dialog.getByRole('button', { name: 'Stop', exact: true });
+      await expect(cancel).toBeFocused(); await reopened.keyboard.press('Shift+Tab'); await expect(stop).toBeFocused();
+      await reopened.keyboard.press('Tab'); await expect(cancel).toBeFocused();
+      await reopened.keyboard.press('Escape'); await expect(dialog).toBeHidden(); await expect(close).toBeFocused();
+      await command(reopened, agent, "printf 'GWT_%s\\n' 'AFTER_CANCEL'", "GWT_AFTER_CANCEL");
+      await reopened.setViewportSize({ width: 400, height: 820 });
+      await close.click(); await expect(dialog).toBeVisible();
+      expect(await dialog.evaluate(element => element.getBoundingClientRect().width)).toBeLessThanOrEqual(400);
+      await reopened.screenshot({ path: testInfo.outputPath(`project-choice-400-${theme}.png`) });
+      dropAck = true;
+      await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
+      await expect.poll(() => dropped).toBeGreaterThan(0);
+      // The server committed the exact intent. Reload drops the ACK and
+      // restores only its read-only status reconciliation, never a new choice.
+      dropAck = false; await reopened.reload();
+      await expect(reopened.locator('[data-hub]')).toBeVisible({ timeout: 30_000 });
+      expect(confirmations).toHaveLength(1); expect(confirmations[0].choice).toBe('continue');
+      await expect(hub.locator(`[data-project-execution="${a.project_key}"]`).first()).toContainText(/Saved choice: Continue/);
+
+      await reopened.bringToFront();
+      await gotoLiveGwt(reopened, base!, { projectKey: a.project_key, enableTestBridge: true });
+      await command(reopened, agent, "test \"$GWT_PW1\" = \"$$\" && printf 'GWT_%s\\n' 'AFTER_CONTINUE'", "GWT_AFTER_CONTINUE");
+      await reopened.setViewportSize({ width: 1440, height: 900 });
+      await reopened.locator('.op-rail__surface[data-surface="agents"]').click();
+      await expect(reopened.locator('.agents-surface [data-project-execution-status]')).toContainText('Saved choice: Continue');
+      await reopened.getByRole('button', { name: 'Project Manager settings', exact: true }).click();
+      await expect(reopened.locator('[data-settings-panel="project-manager"] [data-project-execution-status]').first()).toContainText('Saved choice: Continue');
+      await reopened.screenshot({ path: testInfo.outputPath(`project-execution-settings-${theme}.png`) });
+
+      // Hub close is explicitly project-wide, even with an actual view left.
+      await hub.bringToFront();
+      await hub.locator(`[data-close-project="${a.project_key}"]`).click();
+      const hubDialog = hub.getByRole('dialog', { name: 'Close Project?' });
+      await expect(hubDialog).toBeVisible(); await hubDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await command(reopened, agent, "printf 'GWT_%s\\n' 'AFTER_HUB_CANCEL'", "GWT_AFTER_HUB_CANCEL");
+      await hub.bringToFront();
+      await hub.locator(`[data-close-project="${a.project_key}"]`).click();
+      await hubDialog.getByRole('button', { name: 'Stop', exact: true }).click();
+      await expect(reopened.locator('[data-hub]')).toBeVisible({ timeout: 30_000 });
+      await expect(hub.locator(`[data-project-execution="${a.project_key}"]`).first()).toContainText(/Stopped.*Saved choice: Stop/);
+      await command(other, bShell, "test \"$GWT_PW1_B\" = \"$$\" && printf 'GWT_%s\\n' 'B_UNCHANGED'", "GWT_B_UNCHANGED");
+      expect(other.url()).toBe(liveGwtProjectUrl(base!, b.project_key));
+      await hub.screenshot({ path: testInfo.outputPath(`project-stopped-${theme}.png`) });
+    } catch (error) {
+      const diagnosticPage = reopened && !reopened.isClosed() ? reopened : !page.isClosed() ? page : other;
+      await diagnosticPage.screenshot({ path: testInfo.outputPath('failure.png') }).catch(() => {});
+      await testInfo.attach('live-backend-messages', { body: JSON.stringify(await diagnosticPage.evaluate(() => (window as any).__gwtPlaywrightMessages) ?? []), contentType: 'application/json' });
       throw error;
     } finally {
       if (bShell) await sendLiveGwtEvent(other, { kind: 'close_window', id: bShell }).catch(() => {});
-      // Restore the catalog for the next theme/spec without relaunching agents.
-      await gotoLiveGwt(mirror, base!, { projectKey: a!.project_key, enableTestBridge: true }).catch(() => {});
-      if (agent) await sendLiveGwtEvent(mirror, { kind: 'close_window', id: agent }).catch(() => {});
+      // Restore only this test's custom Agent and views for the next theme.
+      if (agent) {
+        const cleanup = reopened && !reopened.isClosed() ? reopened : page;
+        await gotoLiveGwt(cleanup, base!, { projectKey: a.project_key, enableTestBridge: true }).catch(() => {});
+        await sendLiveGwtEvent(cleanup, { kind: 'close_window', id: agent }).catch(() => {});
+      }
       await Promise.all([mirror.close(), other.close(), hub.close(), reopened?.close()]);
-      if (!detached) await page.close();
     }
-    expect(observations.flatMap((entry) => entry.errors)).toEqual([]);
+    expect(observations.flatMap(entry => entry.errors)).toEqual([]);
   });
-});
-
-
-// Test the shared controller with binary-served JS/CSS and local protocol data.
-// Confirm/cancel are captured here so no real project or Agent is closed.
-test("shared close preview renders immutable state and preserves authority and focus", async ({ page }, testInfo) => {
-  const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
-  test.skip(!base, "requires browser-check isolated checkout server");
-  const theme = testInfo.project.name.includes("light") ? "light" : "dark";
-  const { errors } = capture(page);
-  await gotoLiveGwt(page, base!, { enableTestBridge: true });
-  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  await expect(page.locator("#close-project-button")).toBeVisible();
-  const fixturePath = "/__close-project-model-fixture";
-  await page.route(`**${fixturePath}`, route => route.fulfill({ contentType: "text/html", body: `
-    <html data-theme="${theme}"><head>
-      <link rel="stylesheet" href="/styles/tokens.css">
-      <link rel="stylesheet" href="/styles/typography.css">
-      <link rel="stylesheet" href="/styles/components.css">
-      <link rel="stylesheet" href="/styles/app.css">
-    </head><body><button id="origin" class="text-button">Close Project</button></body></html>` }));
-  await page.goto(new URL(fixturePath, base!).toString());
-  await page.evaluate(async () => {
-    const modulePath = '/close-project-confirm-modal.js';
-    const { createCloseProjectController } = await import(modulePath);
-    const sent: any[] = [], closed: string[] = [], failures: string[] = [];
-    const controller = createCloseProjectController({ document,
-      send: (message: any) => sent.push(message), onClosed: (key: string) => closed.push(key),
-      onError: (message: string) => failures.push(message) });
-    document.body.append(controller.modal);
-    document.querySelector<HTMLButtonElement>('#origin')!.onclick = () => controller.request('alpha');
-    const preview = () => controller.receive({ kind: 'close_project_preview',
-      token: { project_key: 'alpha', generation: 7, nonce: 'runtime-token' }, title: 'Alpha',
-      running_agents: [{ display_name: 'Local fixture', branch: 'work/alpha' }] });
-    (window as any).__closeModelFixture = { controller, sent, closed, failures, preview };
-  });
-  const origin = page.locator('#origin');
-  const modal = page.getByRole('dialog', { name: 'Close Project?' });
-  const cancel = modal.getByRole('button', { name: 'Cancel', exact: true });
-  const confirm = modal.getByRole('button', { name: 'Close Project', exact: true });
-  await origin.click();
-  await origin.click();
-  expect(await page.evaluate(() => (window as any).__closeModelFixture.sent)).toEqual([
-    { kind: 'preview_close_project', project_key: 'alpha' },
-  ]);
-  await page.evaluate(() => (window as any).__closeModelFixture.preview());
-  await expect(modal).toBeVisible();
-  await expect(modal).toHaveAttribute('aria-modal', 'true');
-  for (const primitive of ['modal-header', 'modal-body', 'modal-footer']) await expect(modal.locator(`.${primitive}`)).toBeVisible();
-  await expect(modal.locator('li')).toHaveText('Local fixture (work/alpha)');
-  await expect(cancel).toBeFocused();
-  await page.keyboard.press('Shift+Tab');
-  await expect(confirm).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(cancel).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(modal).toBeHidden();
-  await expect(origin).toBeFocused();
-  await page.evaluate(() => {
-    const fixture = (window as any).__closeModelFixture;
-    const event = { kind: 'close_project_preview', title: 'Alpha',
-      token: { project_key: 'alpha', generation: 7, nonce: 'runtime-token' },
-      running_agents: [{ display_name: 'Local fixture', branch: 'work/alpha' }] };
-    fixture.controller.receive(event);
-    event.token.nonce = 'mutated';
-    fixture.controller.receive({ kind: 'project_closed', project_key: 'other' });
-  });
-  await expect(modal).toBeVisible();
-  await expect(cancel).toBeFocused();
-  await page.screenshot({ path: testInfo.outputPath('shared-close-preview.png') });
-  await confirm.click();
-  await expect(modal).toBeHidden();
-  await expect(origin).toBeFocused();
-  expect(await page.evaluate(() => (window as any).__closeModelFixture.sent.slice(1))).toEqual([
-    { kind: 'cancel_close_project', token: { project_key: 'alpha', generation: 7, nonce: 'runtime-token' } },
-    { kind: 'confirm_close_project', token: { project_key: 'alpha', generation: 7, nonce: 'runtime-token' } },
-  ]);
-  await page.evaluate(() => {
-    const { controller, preview } = (window as any).__closeModelFixture;
-    preview(); controller.receive({ kind: 'project_closed', project_key: 'alpha' });
-    preview(); controller.receive({ kind: 'close_project_error', message: 'Close failed' });
-    preview(); controller.connectionLost();
-  });
-  await expect(modal).toBeHidden();
-  await expect(origin).toBeFocused();
-  expect(await page.evaluate(() => {
-    const { sent, closed, failures } = (window as any).__closeModelFixture;
-    return { sent: sent.length, closed, failures };
-  })).toEqual({ sent: 3, closed: ['other', 'alpha'], failures: ['Close failed'] });
-  await page.evaluate(() => (window as any).__closeModelFixture.controller.receive({
-    kind: 'close_project_preview', title: 'Alpha', running_agents: [],
-    token: { project_key: 'alpha', generation: 8, nonce: 'idle-token' },
-  }));
-  await expect(modal).toBeHidden();
-  expect(await page.evaluate(() => (window as any).__closeModelFixture.sent.at(-1))).toEqual({
-    kind: 'confirm_close_project', token: { project_key: 'alpha', generation: 8, nonce: 'idle-token' },
-  });
-  expect(errors).toEqual([]);
 });

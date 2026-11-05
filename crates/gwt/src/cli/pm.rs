@@ -29,6 +29,9 @@ use crate::pm_registry;
 /// Parsed `pm.*` command surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PmCommand {
+    ProjectExecutionStatus {
+        operation_id: Option<String>,
+    },
     /// Read the canonical project's durable planning snapshot.
     PlanStatus,
     /// Apply one planning-only update as the ambient registered PM.
@@ -56,7 +59,9 @@ pub enum PmCommand {
         submission: Box<pm_report::Submission>,
     },
     /// Read the project's reports in posting order.
-    ReportList { project_root: Option<String> },
+    ReportList {
+        project_root: Option<String>,
+    },
     /// Replace the displayed PM status while retaining its authored history.
     StatusSet {
         project_root: Option<String>,
@@ -65,7 +70,9 @@ pub enum PmCommand {
     /// `pm.status` — optional explicit `project_root`; defaults to the
     /// current repository path (container/bare setups must pass it
     /// explicitly, same convention as the Issue Monitor queue operations).
-    Status { project_root: Option<String> },
+    Status {
+        project_root: Option<String>,
+    },
     /// Persistently pause or resume the autonomous resident loop.
     SetPaused {
         project_root: Option<String>,
@@ -124,6 +131,10 @@ pub struct CapabilitiesReport {
 /// executable row comes from the dispatch catalog, and the test fails when a
 /// missing operation lands or a permission row names an unknown operation.
 const CAPABILITY_GAPS: &[(&str, &str, CapabilityGapReason, &str)] = &[
+    (
+        "project.execution.choose", r#"{}"#, CapabilityGapReason::Permission,
+        "Use project.execution.status, then a scoped instruction_id or pm.approval.request bound to this operation_id, revision, generation and choice",
+    ),
     (
         "discussion.create",
         r#"{}"#,
@@ -239,6 +250,14 @@ pub(super) fn run<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     match command {
+        PmCommand::ProjectExecutionStatus { operation_id } => {
+            let status =
+                super::project_execution_policy::status(env.repo_path(), operation_id.as_deref())
+                    .map_err(super::io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&status).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::PlanStatus => {
             let state = crate::pm_planning::load_planning_state(
                 &peer_project_dir(env.repo_path()).join("project-state/pm-planning.json"),

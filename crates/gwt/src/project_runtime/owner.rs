@@ -1129,7 +1129,12 @@ impl OwnerState {
     }
     fn run(mut self, receiver: mpsc::Receiver<OwnerMessage>) -> Vec<oneshot::Sender<()>> {
         loop {
-            if !self.stopping && self.gui_presence.expired(std::time::Instant::now()) {
+            self.reconcile_project_execution_stop();
+            let continue_active = self.has_unfinished_project_continue();
+            if !self.stopping
+                && !continue_active
+                && self.gui_presence.expired(std::time::Instant::now())
+            {
                 self.begin_shutdown(None);
             }
             if self.finish_shutdown_if_drained() {
@@ -1144,7 +1149,7 @@ impl OwnerState {
                 .chain(self.next_policy_deadline())
                 .chain(self.next_monitor_deadline())
                 .chain(
-                    (!self.stopping)
+                    (!self.stopping && !continue_active)
                         .then(|| self.gui_presence.deadline())
                         .flatten(),
                 )
@@ -2235,10 +2240,456 @@ impl OwnerState {
         });
     }
 
+    fn project_execution_status(
+        &self,
+        operation_id: Option<&str>,
+    ) -> crate::protocol::ProjectExecutionStatusView {
+        let mut status = crate::project_execution_policy::local_status(&self.root, operation_id);
+        if status.generation == 0 {
+            status.generation = gwt_core::project_execution_policy::load(&self.root)
+                .ok()
+                .and_then(|policy| policy.last_operation().map(|receipt| receipt.generation))
+                .unwrap_or(0);
+        }
+        let observed_continue = status.choice
+            == Some(gwt_core::project_execution_policy::Choice::Continue)
+            && status.start_reason == "runtime_observation_unavailable";
+        if !self.runtimes.is_empty()
+            && (observed_continue
+                || (status.effective_state != "stopping"
+                    && status.effective_state != "unknown"
+                    && status.effective_state != "selection_pending"))
+        {
+            status.effective_state = "running".into();
+            if status.choice == Some(gwt_core::project_execution_policy::Choice::Continue) {
+                status.start_reason = "authorized_resume".into();
+                status.degraded = false;
+            }
+        } else if status.choice == Some(gwt_core::project_execution_policy::Choice::Continue)
+            && self.runtimes.is_empty()
+            && self.pending.is_empty()
+            && status.start_reason != "policy_unreadable"
+            && status.start_reason != "runtime_observation_unreadable"
+        {
+            status.effective_state = "waiting".into();
+            status.start_reason = "user_continue".into();
+            status.degraded = false;
+        }
+        status
+    }
+
+    fn choose_project_execution(
+        &mut self,
+        mut request: gwt_core::project_execution_policy::ChoiceRequest,
+        caller: Option<&str>,
+        expected_view_revision: Option<u64>,
+    ) -> OwnerReply {
+        use gwt_core::project_execution_policy::{self as store, Choice, EffectState};
+        self.reconcile_project_execution_stop();
+        let corruption_digest =
+            crate::project_execution_policy::policy_corruption_digest(&self.root);
+        let policy = match store::load(&self.root) {
+            Ok(policy) => policy,
+            Err(error) if corruption_digest.is_some() => {
+                tracing::warn!(%error, "Project policy needs explicit digest-bound recovery");
+                store::Policy {
+                    schema_version: 1,
+                    project_key: self.project_key.clone(),
+                    revision: 0,
+                    choice: None,
+                    consent_source_id: None,
+                    actor: None,
+                    decided_at: None,
+                    authorized_work_lineage: Vec::new(),
+                    receipts: Vec::new(),
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut pm_attempt = None;
+        if let Some(existing) = policy.operation(&request.operation_id) {
+            if existing.before_revision != request.expected_revision
+                || existing.generation != request.generation
+                || existing.choice != request.choice
+                || existing.actor != request.actor
+                || existing.consent_source_id != request.consent_source_id
+            {
+                return Err("operation_id is already bound to a different Project choice".into());
+            }
+            self.reconcile_project_execution_stop();
+            let status = self.project_execution_status(Some(&request.operation_id));
+            return Ok(json!({"receipt":status.operation_outcome,"status":status}));
+        }
+        if request.choice == Choice::Continue
+            && policy.choice == Some(Choice::Stop)
+            && (policy
+                .last_operation()
+                .is_none_or(|receipt| receipt.effect_state != EffectState::Confirmed)
+                || !self.pending.is_empty()
+                || !self.closing.is_empty()
+                || !self.retirements.is_empty()
+                || self.retiring != 0)
+        {
+            return Err("Project Stop is still draining or unknown; reconcile the existing operation before Continue".into());
+        }
+        if let Some(caller) = caller {
+            let local = crate::pm_registry::load_pm_prefs(
+                &crate::pm_registry::pm_prefs_path_for_repo_path(&self.root),
+            )
+            .ok()
+            .and_then(|prefs| prefs.registration);
+            let registered = local
+                .as_ref()
+                .is_some_and(|registration| registration.session_id == caller)
+                || crate::pm_registry::pm_repository_key(&self.root).is_some_and(|repository| {
+                    crate::pm_registry::pm_registrations_for_repository(&repository)
+                        .iter()
+                        .any(|registration| registration.registration.session_id == caller)
+                });
+            if !registered || request.actor != caller {
+                return Err("Project choice requires the currently registered PM session".into());
+            }
+            let intent = gwt_core::pm_authorization::OperationIntent {
+                operation: "project.execution.choose".into(),
+                params: json!({
+                    "operation_id": request.operation_id, "expected_revision": request.expected_revision,
+                    "expected_generation": request.generation, "choice": request.choice,
+                }),
+            };
+            pm_attempt = Some(
+                gwt_core::pm_authorization::validate_project_choice_attempt(
+                    &self.root,
+                    &intent,
+                    caller,
+                    &request.consent_source_id,
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        let observation_lock = crate::project_execution_policy::lock_observation(&self.root)
+            .map_err(|error| error.to_string())?;
+        let observed = crate::project_execution_policy::observation(&self.root)?;
+        if observed
+            .as_ref()
+            .is_some_and(crate::project_execution_policy::observation_is_revoked)
+        {
+            return Err("Project view observation is invalidated; reconcile a fresh actual view before choosing".into());
+        }
+        if let Some(attempt) = pm_attempt.as_ref() {
+            let owner_identity = json!({"pid":std::process::id(),"host_started_at":crate::process::host_process_start_time(std::process::id()),"host_instance_id":self.host_instance_id});
+            if attempt.before.get("execution_owner") != Some(&owner_identity) {
+                return Err("Project execution owner changed after PM choice authorization".into());
+            }
+            let host_observation = observed.as_ref().map(|observation| json!({"host_pid":observation.host_pid,"host_started_at":observation.host_started_at,"generation":observation.generation,"view_set_revision":observation.view_set_revision})).unwrap_or(serde_json::Value::Null);
+            if attempt.before.get("host_observation") != Some(&host_observation) {
+                return Err(
+                    "Project GUI host incarnation changed after PM choice authorization".into(),
+                );
+            }
+            if attempt
+                .before
+                .get("view_set_revision")
+                .and_then(serde_json::Value::as_u64)
+                != Some(
+                    observed
+                        .as_ref()
+                        .map_or(0, |observation| observation.view_set_revision),
+                )
+            {
+                return Err("Project view set changed after PM choice authorization".into());
+            }
+            let approved_digest = attempt
+                .before
+                .get("policy_corruption_digest")
+                .and_then(serde_json::Value::as_str);
+            if approved_digest != corruption_digest.as_deref() {
+                return Err("Project policy readset changed after PM choice authorization".into());
+            }
+        }
+        if caller.is_none() {
+            let valid = observed
+                .as_ref()
+                .and_then(|observation| observation.close_intents.get(&request.operation_id))
+                .is_some_and(|intent| {
+                    intent.request == request
+                        && Some(intent.view_set_revision) == expected_view_revision
+                        && intent.policy_corruption_digest == corruption_digest
+                });
+            if !valid {
+                return Err("Project choice has no accepted client-bound Close intent".into());
+            }
+        }
+        let current_generation = observed
+            .as_ref()
+            .map(|observed| observed.generation)
+            .or_else(|| policy.last_operation().map(|receipt| receipt.generation));
+        if current_generation != Some(request.generation) {
+            return Err("Project generation changed; reconcile project.execution.status".into());
+        }
+        if let Some(revision) = expected_view_revision {
+            if observed.as_ref().map(|observed| observed.view_set_revision) != Some(revision) {
+                return Err("Project view set changed; preview Close again".into());
+            }
+        }
+        if request.choice == Choice::Continue
+            && !observed
+                .as_ref()
+                .is_some_and(|observed| observed.last_open_receipt.is_some())
+            && policy.choice != Some(Choice::Continue)
+        {
+            return Err("Continue requires a previously admitted actual Project view; it cannot cold start a Project".into());
+        }
+        let mut lineage = policy.authorized_work_lineage.clone();
+        for (pane_id, runtime) in &self.runtimes {
+            lineage.push(format!("pane:{pane_id}"));
+            if let Some(agent) = runtime.agent.as_ref() {
+                lineage.push(format!("session:{}", agent.snapshot.id));
+                lineage.extend(
+                    agent
+                        .snapshot
+                        .linked_issue_number
+                        .map(|issue| format!("issue:{issue}")),
+                );
+                if crate::pm_registry::load_pm_prefs(
+                    &crate::pm_registry::pm_prefs_path_for_repo_path(&self.root),
+                )
+                .ok()
+                .and_then(|prefs| prefs.registration)
+                .is_some_and(|registration| registration.session_id == agent.snapshot.id)
+                {
+                    lineage.push("pm".into());
+                }
+            }
+        }
+        let prefs = crate::load_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(&self.root),
+        )
+        .map_err(|error| error.to_string())?;
+        let monitor =
+            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        lineage.extend(
+            monitor
+                .local_terminal_queue_numbers()
+                .into_iter()
+                .chain(monitor.active_issue_numbers())
+                .map(|issue| format!("issue:{issue}")),
+        );
+        if let Ok(Some(works)) =
+            gwt_core::workspace_projection::load_workspace_work_items(&self.root)
+        {
+            for work in works.work_items {
+                if work
+                    .agents
+                    .iter()
+                    .any(|agent| lineage.contains(&format!("session:{}", agent.session_id)))
+                {
+                    lineage.push(format!("work:{}", work.id));
+                }
+            }
+        }
+        lineage.sort();
+        lineage.dedup();
+        request.authorized_work_lineage = lineage;
+        let receipt = match corruption_digest {
+            Some(digest) => store::choose_recovering(&self.root, &request, &digest),
+            None => store::choose(&self.root, &request),
+        }
+        .map_err(|error| error.to_string())?;
+        drop(observation_lock);
+        if request.choice == Choice::Continue {
+            store::record_effect(
+                &self.root,
+                &receipt.operation_id,
+                EffectState::Confirmed,
+                None,
+            )
+            .map_err(|error| error.to_string())?;
+        } else {
+            for operation in self.agent_operations.values() {
+                operation.current.store(false, Ordering::Release);
+            }
+            let runtimes = self.runtimes.drain().collect::<Vec<_>>();
+            for (id, runtime) in runtimes {
+                let (reply, _) = oneshot::channel();
+                self.start_close(id, runtime, CloseCause::GuiLifetime, reply);
+            }
+            self.reconcile_project_execution_stop();
+        }
+        let status = self.project_execution_status(Some(&request.operation_id));
+        let _ = self.events.send(OwnerEvent::ProjectExecutionStatus {
+            status: status.clone(),
+        });
+        Ok(json!({"receipt":status.operation_outcome,"status":status}))
+    }
+
+    fn reconcile_project_execution_stop(&mut self) {
+        use gwt_core::project_execution_policy::{self as store, Choice, EffectState};
+        let Ok(policy) = store::load(&self.root) else {
+            return;
+        };
+        if policy.choice != Some(Choice::Stop) {
+            return;
+        }
+        let Some(receipt) = policy.last_operation() else {
+            return;
+        };
+        if receipt.effect_state == EffectState::Confirmed {
+            return;
+        }
+        // A producer admitted before the Stop may finish materializing later.
+        // Drain that exact new runtime once through the existing finalizer too.
+        let admitted = self.runtimes.drain().collect::<Vec<_>>();
+        for (id, runtime) in admitted {
+            let (reply, _) = oneshot::channel();
+            self.start_close(id, runtime, CloseCause::GuiLifetime, reply);
+        }
+        if !self.retirements.is_empty() {
+            if receipt.effect_state != EffectState::Unknown {
+                let _ = store::record_effect(
+                    &self.root,
+                    &receipt.operation_id,
+                    EffectState::Unknown,
+                    Some("runtime drain requires reconciliation"),
+                );
+            }
+        } else if self.runtimes.is_empty()
+            && self.pending.is_empty()
+            && self.closing.is_empty()
+            && self.retiring == 0
+            && self.input_jobs == 0
+            && self.agent_dispatch_jobs == 0
+            && self.readiness.is_empty()
+            && self.pending_agent_self_closes.is_empty()
+        {
+            if store::record_effect(
+                &self.root,
+                &receipt.operation_id,
+                EffectState::Confirmed,
+                None,
+            )
+            .is_ok()
+            {
+                let _ = self.events.send(OwnerEvent::ProjectExecutionStatus {
+                    status: self.project_execution_status(Some(&receipt.operation_id)),
+                });
+            }
+        }
+    }
+
+    fn has_unfinished_project_continue(&self) -> bool {
+        use gwt_core::project_execution_policy::{self as store, Choice};
+        let Ok(policy) = store::load(&self.root) else {
+            return false;
+        };
+        if policy.choice != Some(Choice::Continue) {
+            return false;
+        }
+        if crate::project_execution_policy::has_queued_continue_work(&self.root) {
+            return true;
+        }
+        if !self.pending.is_empty() || !self.closing.is_empty() {
+            return true;
+        }
+        let pm_session = crate::pm_registry::load_pm_prefs(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&self.root),
+        )
+        .ok()
+        .and_then(|prefs| prefs.registration)
+        .map(|registration| registration.session_id);
+        self.runtimes
+            .iter()
+            .any(|(pane, runtime)| match runtime.agent.as_ref() {
+                Some(agent) => {
+                    pm_session.as_deref() != Some(agent.snapshot.id.as_str())
+                        && crate::project_execution_policy::session_work_is_unfinished(
+                            &agent.snapshot,
+                        )
+                        && crate::project_execution_policy::admission_without_actual_view(
+                            &self.root,
+                            &crate::project_execution_policy::session_lineage(
+                                &self.root,
+                                &agent.snapshot,
+                            ),
+                        )
+                        .is_ok()
+                }
+                None => policy
+                    .authorized_work_lineage
+                    .contains(&format!("pane:{pane}")),
+            })
+    }
+
     fn request(&mut self, request: OwnerRequest, reply: oneshot::Sender<OwnerReply>) {
         if request.project_key != self.project_key {
             let _ = reply.send(Err("project key mismatch".into()));
             return;
+        }
+        if let OwnerCommand::InvalidateProjectObservation {
+            host_pid,
+            host_started_at,
+            generation,
+            view_set_revision,
+            last_open_receipt_id,
+        } = request.command
+        {
+            crate::project_execution_policy::invalidate_observation(
+                &self.root,
+                crate::project_execution_policy::ObservationInvalidation {
+                    host_pid,
+                    host_started_at,
+                    generation,
+                    view_set_revision,
+                    last_open_receipt_id,
+                },
+            );
+            let _ = reply.send(Ok(json!({"invalidated":true})));
+            return;
+        }
+        if let OwnerCommand::ProjectExecutionChoose {
+            request,
+            caller_session_id,
+            expected_view_set_revision,
+        } = request.command
+        {
+            let result = self.choose_project_execution(
+                request,
+                caller_session_id.as_deref(),
+                expected_view_set_revision,
+            );
+            let _ = reply.send(result);
+            return;
+        }
+        if let OwnerCommand::ProjectExecutionStatus { operation_id } = request.command {
+            self.reconcile_project_execution_stop();
+            let _ = reply.send(Ok(serde_json::to_value(
+                self.project_execution_status(operation_id.as_deref()),
+            )
+            .expect("status serializes")));
+            return;
+        }
+        let lineage = match &request.command {
+            OwnerCommand::LaunchAgent { config, .. } => {
+                crate::project_execution_policy::agent_lineage(&self.root, config)
+            }
+            OwnerCommand::RestoreSavedSession {
+                expected_source, ..
+            } => crate::project_execution_policy::session_lineage(&self.root, expected_source),
+            OwnerCommand::ContinueWork { work_id, .. } => vec![format!("work:{work_id}")],
+            _ => Vec::new(),
+        };
+        if matches!(
+            &request.command,
+            OwnerCommand::LaunchAgent { .. }
+                | OwnerCommand::LaunchShell { .. }
+                | OwnerCommand::LaunchConfiguredShell { .. }
+                | OwnerCommand::RestoreSavedSession { .. }
+                | OwnerCommand::ContinueWork { .. }
+        ) {
+            let admission = crate::project_execution_policy::admission(&self.root, &lineage);
+            if let Err(reason) = admission {
+                let _ = reply.send(Err(reason));
+                return;
+            }
         }
         if matches!(
             request.command,
@@ -2744,7 +3195,10 @@ impl OwnerState {
                 .map(|_| json!({"ok":true})),
             OwnerCommand::Snapshot { id, incarnation } => self.pane_snapshot(&id, incarnation),
 
-            OwnerCommand::AgentSwitch { .. }
+            OwnerCommand::InvalidateProjectObservation { .. }
+            | OwnerCommand::ProjectExecutionChoose { .. }
+            | OwnerCommand::ProjectExecutionStatus { .. }
+            | OwnerCommand::AgentSwitch { .. }
             | OwnerCommand::DriveAgentSwitch
             | OwnerCommand::DeliverAutonomousAnswer { .. }
             | OwnerCommand::RejectMonitorLaunch { .. }
@@ -7649,6 +8103,9 @@ impl OwnerState {
                 },
                 running_agent_count: running_agents.len() as u32,
                 running_agents,
+                execution: Some(crate::project_execution_policy::local_status(
+                    &self.root, None,
+                )),
             },
             physical,
             generations,
@@ -8281,6 +8738,7 @@ impl OwnerState {
 
     fn handle_transport_event(&mut self, event: TransportEvent) {
         match event {
+            TransportEvent::BrowserDisconnected { .. } => {}
             TransportEvent::AgentFrontend {
                 client_id,
                 grant,
@@ -10844,6 +11302,372 @@ mod tests {
             project_key: "0123456789abcdef".into(),
             command,
         }
+    }
+
+    fn issue6682_request(
+        choice: gwt_core::project_execution_policy::Choice,
+    ) -> gwt_core::project_execution_policy::ChoiceRequest {
+        gwt_core::project_execution_policy::ChoiceRequest {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: 0,
+            generation: 7,
+            choice,
+            consent_source_id: uuid::Uuid::new_v4().to_string(),
+            actor: "browser:fixture".into(),
+            authorized_work_lineage: Vec::new(),
+        }
+    }
+
+    fn issue6682_accept_choice(
+        root: &Path,
+        request: &gwt_core::project_execution_policy::ChoiceRequest,
+    ) {
+        use crate::project_execution_policy::{
+            AcceptedCloseIntent, ActualViewReceipt, RuntimeObservation,
+        };
+        let receipt = ActualViewReceipt {
+            receipt_id: uuid::Uuid::new_v4().to_string(),
+            accepted_at: chrono::Utc::now(),
+            admitted_policy_revision: gwt_core::project_execution_policy::load(root)
+                .map_or(0, |policy| policy.revision),
+        };
+        crate::project_execution_policy::write_observation(
+            root,
+            &RuntimeObservation {
+                schema_version: 1,
+                project_key: gwt_core::paths::resolve_project_scope(root)
+                    .hash
+                    .to_string(),
+                project_root: root.into(),
+                generation: 7,
+                host_pid: std::process::id(),
+                host_started_at: crate::process::host_process_start_time(std::process::id())
+                    .unwrap(),
+                view_set_revision: 3,
+                views: std::collections::BTreeMap::from([("actual-view".into(), receipt.clone())]),
+                last_open_receipt: Some(receipt),
+                close_intents: std::collections::BTreeMap::from([(
+                    request.operation_id.clone(),
+                    AcceptedCloseIntent {
+                        request: request.clone(),
+                        view_set_revision: 3,
+                        policy_corruption_digest:
+                            crate::project_execution_policy::policy_corruption_digest(root),
+                    },
+                )]),
+                observed_at: chrono::Utc::now(),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn issue6682_owner_requires_exact_accepted_choice_and_current_view_revision() {
+        use gwt_core::project_execution_policy::{self as store, Choice};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut state, _, _) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let request = issue6682_request(Choice::Continue);
+        assert!(state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .is_err());
+        issue6682_accept_choice(&root, &request);
+        let mut foreign = request.clone();
+        foreign.actor = "browser:another-client".into();
+        assert!(state
+            .choose_project_execution(foreign, None, Some(3))
+            .is_err());
+        assert!(state
+            .choose_project_execution(request.clone(), None, Some(2))
+            .is_err());
+        assert_eq!(store::load(&root).unwrap().revision, 0);
+        assert!(state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .is_ok());
+        let policy = store::load(&root).unwrap();
+        assert_eq!(policy.revision, 1);
+        assert_eq!(policy.choice, Some(Choice::Continue));
+        assert!(
+            state
+                .choose_project_execution(request, None, Some(3))
+                .is_ok(),
+            "lost ACK reconciliation returns one receipt"
+        );
+        assert_eq!(store::load(&root).unwrap().revision, 1);
+    }
+
+    #[test]
+    fn issue6682_stop_waits_for_admitted_producers_and_retains_unknown_cleanup() {
+        use gwt_core::project_execution_policy::{self as store, Choice, EffectState};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut state, _, _) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let request = issue6682_request(Choice::Stop);
+        issue6682_accept_choice(&root, &request);
+        state.pending.insert("admitted-before-stop".into(), 1);
+        let first = state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .unwrap();
+        assert_eq!(first["status"]["effective_state"], "stopping");
+        state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .unwrap();
+        assert_eq!(store::load(&root).unwrap().revision, 1);
+        state.retirements.insert(("failed-cleanup".into(), 1), None);
+        state.reconcile_project_execution_stop();
+        assert_eq!(
+            store::load(&root)
+                .unwrap()
+                .last_operation()
+                .unwrap()
+                .effect_state,
+            EffectState::Unknown
+        );
+        assert_eq!(
+            state.project_execution_status(None).effective_state,
+            "unknown"
+        );
+        state.pending.clear();
+        state.retirements.clear();
+        state.reconcile_project_execution_stop();
+        assert_eq!(
+            state.project_execution_status(None).effective_state,
+            "stopped"
+        );
+    }
+
+    #[test]
+    fn issue6682_choice_failure_before_save_keeps_exact_intent_retryable() {
+        use gwt_core::project_execution_policy::{self as store, Choice};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut state, _, _) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let request = issue6682_request(Choice::Stop);
+        issue6682_accept_choice(&root, &request);
+        std::fs::create_dir(store::policy_path(&root)).unwrap();
+        assert!(state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .is_err());
+        assert!(crate::project_execution_policy::observation(&root)
+            .unwrap()
+            .unwrap()
+            .close_intents
+            .contains_key(&request.operation_id));
+        assert!(state.closing.is_empty());
+        std::fs::remove_dir(store::policy_path(&root)).unwrap();
+        assert!(state
+            .choose_project_execution(request, None, Some(3))
+            .is_ok());
+        assert_eq!(store::load(&root).unwrap().revision, 1);
+    }
+
+    #[test]
+    fn issue6682_continue_keeps_queued_work_between_generations_and_expires_when_done() {
+        use gwt_core::project_execution_policy::Choice;
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut state, _, _) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let request = issue6682_request(Choice::Continue);
+        issue6682_accept_choice(&root, &request);
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        monitor.terminal_queue_push(&[100], "operator", "2026-11-03T00:00:00Z");
+        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        state
+            .choose_project_execution(request, None, Some(3))
+            .unwrap();
+        assert!(
+            state.has_unfinished_project_continue(),
+            "queue intent survives a quiet gap without a PTY"
+        );
+        monitor.terminal_queue_remove(&[100], "2026-11-03T00:00:00Z");
+        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        assert!(
+            !state.has_unfinished_project_continue(),
+            "Continue must not permanently promote an idle daemon"
+        );
+    }
+
+    #[test]
+    fn issue6682_continue_cannot_override_an_unfinished_stop_but_old_receipt_replays() {
+        use gwt_core::project_execution_policy::{self as store, Choice};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut state, _, _) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let original = issue6682_request(Choice::Continue);
+        issue6682_accept_choice(&root, &original);
+        state
+            .choose_project_execution(original.clone(), None, Some(3))
+            .unwrap();
+        let mut stop = issue6682_request(Choice::Stop);
+        stop.expected_revision = 1;
+        issue6682_accept_choice(&root, &stop);
+        state.pending.insert("admitted-producer".into(), 1);
+        state.choose_project_execution(stop, None, Some(3)).unwrap();
+        let replay = state
+            .choose_project_execution(original, None, Some(3))
+            .unwrap();
+        assert_eq!(replay["status"]["effective_state"], "stopping");
+        let mut fresh = issue6682_request(Choice::Continue);
+        fresh.expected_revision = 2;
+        issue6682_accept_choice(&root, &fresh);
+        assert!(state
+            .choose_project_execution(fresh.clone(), None, Some(3))
+            .is_err());
+        assert_eq!(store::load(&root).unwrap().choice, Some(Choice::Stop));
+        assert_eq!(store::load(&root).unwrap().revision, 2);
+        state.pending.clear();
+        state.reconcile_project_execution_stop();
+        issue6682_accept_choice(&root, &fresh);
+        assert!(state.choose_project_execution(fresh, None, Some(3)).is_ok());
+        assert_eq!(store::load(&root).unwrap().choice, Some(Choice::Continue));
+    }
+
+    #[test]
+    fn issue6682_corrupt_policy_recovers_only_with_an_exact_explicit_choice_readset() {
+        use gwt_core::project_execution_policy::{self as store, Choice};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut state, _, _) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let path = store::policy_path(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let corrupt = b"{ interrupted policy";
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(crate::project_execution_policy::admission(&root, &["issue:100".into()]).is_err());
+        let request = issue6682_request(Choice::Continue);
+        assert!(state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+        issue6682_accept_choice(&root, &request);
+        state
+            .choose_project_execution(request, None, Some(3))
+            .unwrap();
+        assert_eq!(store::load(&root).unwrap().choice, Some(Choice::Continue));
+        let digest = gwt_core::pm_authorization::digest(corrupt);
+        assert_eq!(
+            std::fs::read(
+                path.parent()
+                    .unwrap()
+                    .join(format!("project-window-policy.corrupt-{digest}.json"))
+            )
+            .unwrap(),
+            corrupt
+        );
+    }
+
+    #[tokio::test]
+    async fn issue6682_migration_continue_preserves_actual_live_work_without_granting_saved_only_cold_start() {
+        use gwt_core::project_execution_policy::{self as store,Choice};
+        let temp=tempfile::tempdir().unwrap();let _home=gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root=temp.path().join("repo");std::fs::create_dir_all(&root).unwrap();
+        let (mut state,receiver,handle)=owner_fixture(&root);state.project_key=gwt_core::paths::resolve_project_scope(&root).hash.to_string();
+        let key=state.project_key.clone();let request=issue6682_request(Choice::Continue);issue6682_accept_choice(&root,&request);
+        let mut observed=crate::project_execution_policy::observation(&root).unwrap().unwrap();observed.views.clear();observed.last_open_receipt=None;
+        crate::project_execution_policy::write_observation(&root,&observed).unwrap();
+        let (session,pane)=unbound_fixture(&root);
+        assert!(state.choose_project_execution(request.clone(),None,Some(3)).is_err(),"saved Session presence alone cannot grant Continue to a cold project");
+        assert_eq!(store::load(&root).unwrap().revision,0);
+        state.install_pane("previously-admitted-live-pane".into(),1,pane,Arc::new(AtomicBool::new(true))).unwrap();
+        assert!(state.choose_project_execution(request,None,Some(3)).is_ok(),"explicit migration choice must preserve actually observed old live Work");
+        assert_eq!(store::load(&root).unwrap().choice,Some(Choice::Continue));
+        assert!(gwt_agent::Session::load(&gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml",session.id))).is_ok());
+        let actor=std::thread::spawn(move||run_fixture_owner(state,receiver));
+        let health=handle.request(OwnerRequest { project_key:key,command:OwnerCommand::Health }).await.unwrap();assert_eq!(health["panes"],1);
+        handle.shutdown().await;actor.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn issue6682_stop_confirms_only_after_real_pty_drain_and_preserves_saved_session() {
+        use gwt_core::project_execution_policy::{self as store, Choice};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut state, receiver, handle) = owner_fixture(&root);
+        state.project_key = gwt_core::paths::resolve_project_scope(&root)
+            .hash
+            .to_string();
+        let key = state.project_key.clone();
+        let (session, pane) = unbound_fixture(&root);
+        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", session.id));
+        let saved = std::fs::read(&session_path).unwrap();
+        state
+            .install_pane("pane".into(), 1, pane, Arc::new(AtomicBool::new(true)))
+            .unwrap();
+        let request = issue6682_request(Choice::Stop);
+        issue6682_accept_choice(&root, &request);
+        let result = state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .unwrap();
+        assert_eq!(result["status"]["effective_state"], "stopping");
+        assert_eq!(state.closing.len(), 1);
+        state
+            .choose_project_execution(request.clone(), None, Some(3))
+            .unwrap();
+        assert_eq!(
+            state.closing.len(),
+            1,
+            "an ACK replay never submits a second stop"
+        );
+        let actor = std::thread::spawn(move || run_fixture_owner(state, receiver));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let status = handle
+                    .request(OwnerRequest {
+                        project_key: key.clone(),
+                        command: OwnerCommand::ProjectExecutionStatus {
+                            operation_id: Some(request.operation_id.clone()),
+                        },
+                    })
+                    .await
+                    .unwrap();
+                if status["effective_state"] == "stopped" {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("real PTY drain confirmation");
+        assert_eq!(store::load(&root).unwrap().revision, 1);
+        assert_eq!(
+            std::fs::read(session_path).unwrap(),
+            saved,
+            "a project Stop preserves saved session/history data"
+        );
+        handle.shutdown().await;
+        actor.join().unwrap();
     }
 
     #[tokio::test]

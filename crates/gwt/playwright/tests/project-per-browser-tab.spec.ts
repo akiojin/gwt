@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  focusLiveWindow,
   gotoLiveGwt,
   liveGwtProjectUrl,
   readLiveHubCatalog,
@@ -258,8 +259,8 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         });
         recentProjectKey = openEntry.projects.find((entry) => entry.project_key === recent.project_key)!.project_key;
         await readLiveHubCatalog(page, base!, {
-          send: { kind: "preview_close_project", project_key: recentProjectKey },
-          until: (catalog, key) => !catalog.projects.some((entry) => entry.project_key === key), arg: recent.project_key,
+          send: { kind: "preview_close_project", project_key: recentProjectKey, project_wide: true },
+          until: (catalog, key) => catalog.projects.some((entry) => entry.project_key === key && entry.execution?.effective_state === "stopped"), arg: recent.project_key,
         });
         recentProjectKey = undefined;
         await page.goto(liveGwtProjectUrl(base!, recent.project_key!));
@@ -271,7 +272,7 @@ test.describe("Project-per-Browser-Tab (live)", () => {
       } finally {
         if (recentProjectKey) {
           await readLiveHubCatalog(page, base!, {
-            send: { kind: "preview_close_project", project_key: recentProjectKey },
+            send: { kind: "preview_close_project", project_key: recentProjectKey, project_wide: true },
           }).catch(() => {});
         }
         await rm(recentRoot, { recursive: true, force: true });
@@ -282,17 +283,5 @@ test.describe("Project-per-Browser-Tab (live)", () => {
 });
 
 async function showShell(page: Page, id: string) {
-  const windows = await page.evaluate(() => {
-    const workspace = (window as any).__gwtPlaywrightMessages.findLast((entry: any) => entry.payload.kind === "workspace_state").payload.workspace;
-    return workspace.tabs.flatMap((tab: any) => tab.workspace.windows);
-  });
-  const index = windows.findIndex((window: any) => window.id === id);
-  expect(index, "the exact Shell belongs to this project").toBeGreaterThanOrEqual(0);
-  await sendLiveGwtEvent(page, { kind: "focus_window", id });
-  await expect.poll(() => page.evaluate(() => {
-    const state = (window as any).__gwtPlaywrightMessages.findLast((entry: any) => entry.payload.kind === "workspace_state").payload.workspace;
-    return state.tabs.flatMap((tab: any) => tab.workspace.windows).reduce((top: any, window: any) => !top || (window.z_index || 0) > (top.z_index || 0) ? window : top, null)?.id;
-  })).toBe(id);
-  await page.reload();
-  await expect(page.locator(`.split-pane .workspace-window[data-id="${id}"]`)).toBeVisible();
+  await focusLiveWindow(page, id);
 }
