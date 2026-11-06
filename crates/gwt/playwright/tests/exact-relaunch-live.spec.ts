@@ -1182,8 +1182,33 @@ for (const [index, age] of [60000, 0].entries()) fs.appendFileSync(rollout, JSON
         } else if (surface === "agents") {
           await expect(main.locator(".roster-pm-identity .roster-pm-name")).toHaveText(pmName);
           await expect(main.locator(".roster-pm-identity .window-role-badge")).toHaveText("PM");
-          await expect(main.locator(".roster-list .roster-row")).toHaveCount(4);
-          await expect(main.locator(".roster-count")).toHaveText("4");
+          const expectedMembers = await Promise.all(live.map(async (window: any) => {
+            const memberId = tomlString(await sessionRecord(fixture.home, window.session_id), "agent_member_id");
+            expect(memberId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+            return { memberId: memberId!, isPm: window.is_pm };
+          }));
+          const expectedMemberIds = expectedMembers.map(member => member.memberId).sort();
+          expect(new Set(expectedMemberIds).size).toBe(5);
+          expect(expectedMembers.filter(member => member.isPm)).toHaveLength(1);
+          expect(expectedMembers.filter(member => !member.isPm)).toHaveLength(4);
+          const roster = await readRoster(page);
+          expect(roster.project_key).toBe(activity.project_key);
+          expect(roster.error).toBeNull();
+          expect(roster.members.map(member => member.agent_member_id).sort()).toEqual(expectedMemberIds);
+          for (const expected of expectedMembers) {
+            const member = roster.members.find(member => member.agent_member_id === expected.memberId)!;
+            expect(member).toMatchObject({ agent_id: expected.isPm ? "claude" : "codex", enabled: true });
+            if (expected.isPm) {
+              expect(member).toMatchObject({ pm_eligible: true, pm_project_key: roster.project_key });
+              await expect(main.locator(`.roster-list .roster-row[data-member-id="${expected.memberId}"] .roster-purpose`)).toHaveText("Project Manager");
+            } else expect(member).not.toHaveProperty("pm_project_key");
+            if (member.assignment) expect(member.assignment).toMatchObject({ role: expected.isPm ? "pm" : "implementation" });
+          }
+          const teamRows = main.locator(".roster-list .roster-row");
+          await expect(teamRows).toHaveCount(5);
+          expect((await teamRows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId))).sort())
+            .toEqual(expectedMemberIds);
+          await expect(main.locator(".roster-count")).toHaveText("5");
         } else {
           await expect(rows).toHaveCount(5);
           await expect(rows.first().locator(".work-name")).toHaveText(pmName);
@@ -1220,11 +1245,16 @@ for (const [index, age] of [60000, 0].entries()) fs.appendFileSync(rollout, JSON
   });
 
   test("window restart and app restart rebind the exact provider session", async ({ page }, testInfo) => {
-    const fixture = await startExactRelaunchFixture(testInfo);
+    const fixture = await startExactRelaunchFixture(testInfo, {
+      async prepare({ env }) {
+        env.RUST_LOG = [env.RUST_LOG, "gwt.restart.diagnostic=info", "gwt_ui_action=info"].filter(Boolean).join(",");
+      },
+    });
     const theme = testInfo.project.name.includes("light") ? "light" : "dark";
     let errors = capture(page);
     const browserContext = page.context();
     let restored: Page | undefined;
+    let restartWindowId: string | undefined, restartAfter = 0;
     const launchAt = async (count: number): Promise<ExactRelaunchInvocation> => {
       await expect.poll(async () => (await fixture.launches()).length,
         { timeout: 90_000, message: `provider launch #${count}` }).toBeGreaterThanOrEqual(count);
@@ -1249,6 +1279,7 @@ for (const [index, age] of [60000, 0].entries()) fs.appendFileSync(rollout, JSON
       expect(first.gwt_session_id).toBeTruthy();
       const native = first.provider_session_id;
       const firstWindow = await liveCodexWindow(page, first.gwt_session_id!);
+      restartWindowId = firstWindow.id;
       const firstRecord = await syncedResumeId(first.gwt_session_id!);
       expect(tomlString(firstRecord, "agent_session_id")).toBe(native);
       const memberId = tomlString(firstRecord, "agent_member_id")!;
@@ -1363,6 +1394,7 @@ for (const [index, age] of [60000, 0].entries()) fs.appendFileSync(rollout, JSON
       await expect(page.locator("#wizard-modal")).toBeVisible();
       await attachScreenshot(page, testInfo, `quick-start-${theme}`);
       await wizardAction(page, { kind: "cancel" });
+      restartAfter = await cursor(page);
       await sendLiveGwtEvent(page, { kind: "restart_window", id: firstWindow.id });
       const second = await launchAt(2);
       expect(second.argv.slice(second.argv.indexOf("resume"))).toContain(native);
@@ -1430,6 +1462,45 @@ for (const [index, age] of [60000, 0].entries()) fs.appendFileSync(rollout, JSON
       expect(errors, "console/page errors after app restart").toEqual([]);
     } finally {
       try {
+        try {
+          const browserReceipts = page.isClosed() ? null : await page.evaluate(({ id, after }) =>
+            ((window as any).__gwtPlaywrightMessages ?? []).filter((entry: any) => entry.sequence > after
+              && entry.payload.id === id && ["terminal_status", "window_state", "launch_progress"].includes(entry.payload.kind))
+              .map(({ sequence, payload }: any) => ({ sequence, kind: payload.kind, id: payload.id,
+                status: payload.status, state: payload.state, detail_present: !!payload.detail, message_present: !!payload.message })),
+          { id: restartWindowId, after: restartAfter });
+          const logRoot = join(fixture.home, ".gwt");
+          const logDirs = ["logs", ...(await readdir(join(logRoot, "projects"), { withFileTypes: true }))
+            .filter(entry => entry.isDirectory() && /^[0-9a-f]{16}$/.test(entry.name))
+            .map(entry => join("projects", entry.name, "logs"))];
+          const logNames: string[] = [];
+          for (const directory of logDirs) {
+            let names: string[];
+            try { names = await readdir(join(logRoot, directory)); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+            logNames.push(...names.filter(name => name.startsWith("gwt.log.")).map(name => join(directory, name)));
+          }
+          const records: any[] = [];
+          let invalidLines = 0;
+          for (const name of logNames) {
+            for (const line of (await readFile(join(logRoot, name), "utf8")).split("\n").filter(Boolean)) {
+              let record: any;
+              try { record = JSON.parse(line); } catch { invalidLines += 1; continue; }
+              if (record.target === "gwt.restart.diagnostic") records.push({ file: name,
+                timestamp: record.timestamp, target: record.target, fields: record.fields });
+              else if (record.target === "gwt_ui_action" && record.fields?.action === "restart_window")
+                records.push({ file: name, timestamp: record.timestamp, target: record.target,
+                  fields: { action: record.fields.action, window_id: record.fields.window_id } });
+            }
+          }
+          await testInfo.attach("exact-restart-routing-diagnostics", { contentType: "application/json",
+            body: JSON.stringify({ restart_window_id: restartWindowId, restart_after: restartAfter,
+              browser_receipts: browserReceipts, canonical_logs: { files: logNames, invalid_lines: invalidLines, records } }) });
+        } catch (error) {
+          await testInfo.attach("exact-restart-routing-diagnostics", { contentType: "application/json",
+            body: JSON.stringify({ status: "unknown", reason: "diagnostic capture unavailable",
+              error_name: error instanceof Error ? error.name : "unknown", code: (error as NodeJS.ErrnoException)?.code }) });
+        }
         for (const current of [page, restored]) if (current && !current.isClosed()) {
           await testInfo.attach("local-agent-observations", { body: JSON.stringify(await current.evaluate(() =>
             ((window as any).__gwtPlaywrightMessages ?? [])

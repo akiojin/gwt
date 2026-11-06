@@ -649,6 +649,23 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     dispose() { surface.dispose(); activity.model.dispose(); catalog.dispose(); } };
 }
 
+test("Works owned native preserves its input mode when another host requests the same Session", async () => {
+  const f = await nativeLifetimeFixture();
+  const root = f.runtime.terminalContainer, terminal = f.runtime.terminal;
+  try {
+    assert.ok(f.api.create("one", f.original) === f.runtime);
+    assert.ok(f.runtime.terminalContainer === root && f.runtime.terminal === terminal);
+    assert.equal(f.runtime.readOnly, false, "another host cannot downgrade the current interactive owner");
+    assert.equal(terminal.options.disableStdin, false);
+    f.activity.clearAgentActivity();
+    assert.equal(f.runtime.readOnly, true);
+    assert.ok(f.api.create("one", f.original) === f.runtime);
+    assert.ok(f.runtime.terminalContainer === root && f.runtime.terminal === terminal);
+    assert.equal(f.runtime.readOnly, true, "another host cannot enable an owner after authority loss");
+    assert.equal(terminal.options.disableStdin, true);
+  } finally { f.dispose(); }
+});
+
 test("Works actual native helpers retain an omitted owner and release it on measured removal without a later workspace", async () => {
   const f = await nativeLifetimeFixture();
   const root = f.runtime.terminalContainer;

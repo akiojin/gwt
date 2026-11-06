@@ -118,6 +118,11 @@ export function createAgentsSurface({ document, rosterModel, activityModel, wind
   }
   function openPmSettings(memberId) {
     if (disposed) return;
+    if (memberId && !rosterReady(rosterModel.read())) {
+      if (memberId !== selectedId && nameFields.has(selectedId)) nameFields.get(selectedId).composing = false;
+      selectedId = memberId; tab = "team"; sync();
+      return;
+    }
     if (memberId && memberId !== selectedId && rosterModel.read().members.some(member => member.member_id === memberId)) {
       selectMember(memberId);
       return;
@@ -449,7 +454,7 @@ export function createAgentsSurface({ document, rosterModel, activityModel, wind
     const enabledMembers = (roster.members || []).filter(member => member.enabled);
     const members = roster.members || [];
     const enabledCount = enabledMembers.length;
-    if (!members.some(member => member.member_id === selectedId)) {
+    if (rosterReady(roster) && !members.some(member => member.member_id === selectedId)) {
       if (nameFields.has(selectedId)) nameFields.get(selectedId).composing = false;
       selectedId = members[0]?.member_id || null;
     }

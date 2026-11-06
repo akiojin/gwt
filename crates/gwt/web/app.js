@@ -3229,7 +3229,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const owned = worksSurface?.nativeIdentity(windowId, runtime.terminalContainer);
           if (owned && !options.nativeHost && runtime.terminalContainer !== terminalContainer) {
             recordWorksPreviousHost(windowId, runtime, runtime.terminalContainer, terminalContainer, options.readOnly === true, owned);
-            reparentTerminalRuntime(windowId, runtime, runtime.terminalContainer, { readOnly: true });
             return runtime;
           }
           if (options.identity?.hostId) runtime.nativeIdentity = nativeIdentity;

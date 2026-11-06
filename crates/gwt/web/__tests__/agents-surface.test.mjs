@@ -780,6 +780,25 @@ test("Agents owns a stable project operations host and readonly preview", async 
   f.surface.dispose(); assert.equal(unmount, host);
 });
 
+test("PM navigation retains its member through initial roster hydration and respects explicit selection", async () => {
+  const f = await fixture(), loaded = f.rosterModel.read();
+  f.rosterModel.update(state => ({ ...state, revision: null, members: [] })); f.flush();
+  f.surface.element.querySelector('[data-tab="past"]').click();
+  f.surface.openPmSettings("m2");
+  f.windowCatalogModel.update(state => ({ catalog: { ...state.catalog, version: 2 } })); f.flush();
+  f.rosterModel.update(() => loaded); f.flush();
+  assert.equal(f.surface.element.querySelector(".roster-team").hidden, false);
+  assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "Two");
+  f.rosterModel.update(state => ({ ...state, revision: null, members: [state.members[0]] })); f.flush();
+  f.surface.openPmSettings("m2");
+  assert.equal(f.surface.selectMember("m1"), true);
+  f.rosterModel.update(() => loaded); f.flush();
+  assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "One");
+  f.surface.openPmSettings("missing");
+  assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "One");
+  f.surface.dispose();
+});
+
 test("PM entries reveal Team from Past with known and unknown members", async () => {
   const f = await fixture(), sent = [];
   const gear = f.document.createElement("button"); gear.id = "op-pm-settings-button"; f.document.body.append(gear);

@@ -14619,8 +14619,17 @@ impl AppRuntime {
                 error,
                 final_screen,
             } => {
-                let Some(id) = self.window_id_for_owner_pane(context, identity, &id, incarnation)
-                else {
+                let alias = self.window_id_for_owner_pane(context, identity, &id, incarnation);
+                tracing::info!(target: "gwt.restart.diagnostic", stage = "owner_closed",
+                    gwt_project_scope = context.project_key.as_str(), project_key = %context.project_key,
+                    connection_id, owner_pid = identity.pid, owner_started_at = identity.host_started_at,
+                    owner_pane_id = %id, incarnation, alias_matched = alias.is_some(),
+                    window_id = ?alias.as_deref(), cleanup_ok = error.is_none(),
+                    final_screen_present = final_screen.is_some(),
+                    active_source_session_id = ?alias.as_ref().and_then(|alias| self.active_agent_sessions.get(alias)).map(|active| active.session_id.as_str()),
+                    pending_operation_id = ?alias.as_ref().and_then(|alias| self.pending_launch_completions.get(alias)).filter(|pending| pending.owner_pane_id == id).map(|pending| pending.operation_id.as_str()),
+                    "exact owner close observed by GUI");
+                let Some(id) = alias else {
                     return Vec::new();
                 };
                 if let Some(error) = error {
