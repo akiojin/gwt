@@ -395,15 +395,16 @@ test("real PTY receives one input and converges with the visible terminal grid",
     // The child observes the actual ConPTY dimensions and bytes, independently
     // from the frontend's own WebSocket message inventory.
     writeFileSync(probe, `
+      const newline = process.platform === 'win32' ? '\\r\\n' : '\\n';
       process.stdin.setRawMode(true);
       let bytes = [], grid = 0, input = 0;
       process.stdin.on('data', chunk => { for (const byte of chunk) {
-        if (byte === 7) process.stdout.write('\\r\\nPTY_GRID_' + (++grid) + ':' + process.stdout.columns + 'x' + process.stdout.rows + '\\r\\n');
-        else if (byte === 4) { process.stdout.write('\\r\\nPTY_INPUT_' + (++input) + ':' + Buffer.from(bytes).toString('hex') + '\\r\\n'); bytes = []; }
+        if (byte === 7) process.stdout.write(newline + 'PTY_GRID_' + (++grid) + ':' + process.stdout.columns + 'x' + process.stdout.rows + newline);
+        else if (byte === 4) { process.stdout.write(newline + 'PTY_INPUT_' + (++input) + ':' + Buffer.from(bytes).toString('hex') + newline); bytes = []; }
         else if (byte === 3) process.exit(0);
         else bytes.push(byte);
       }});
-      process.stdout.write('\\r\\nPTY_PROBE_READY\\r\\n');
+      process.stdout.write(newline + 'PTY_PROBE_READY' + newline);
     `);
     let id: string | undefined;
     try {
@@ -414,17 +415,23 @@ test("real PTY receives one input and converges with the visible terminal grid",
         return state?.payload.workspace.tabs.flatMap((tab: any) => tab.workspace.windows) || [];
       });
       const before = new Set((await windows()).map((entry: any) => entry.id));
-      await sendLiveGwtEvent(page, { kind: "create_window", preset: "shell" });
+      await page.locator("#op-palette-button").click();
+      await page.locator("#op-palette-input").fill("Spawn shell window");
+      await page.getByRole("option", { name: "Spawn shell window", exact: true }).click();
       await expect.poll(async () => (await windows()).filter((entry: any) => entry.preset === "shell" && !before.has(entry.id))).toHaveLength(1);
       id = (await windows()).find((entry: any) => entry.preset === "shell" && !before.has(entry.id)).id;
+      const shell = page.locator(`.workspace-window[data-id="${id}"]`);
       const showShell = async () => {
-        const index = (await windows()).findIndex((entry: any) => entry.id === id);
-        await page.locator("#window-list-button").click();
-        await page.locator("#window-list-panel .window-list-row").nth(index).click();
-        await expect(page.locator(`.split-pane .workspace-window[data-id="${id}"]`)).toBeVisible();
+        if (!await shell.isVisible()) {
+          await page.locator("#split-view-button").click();
+          await expect(shell).toBeVisible();
+          await page.locator(".split-pane").filter({ has: shell }).locator(".split-pane__header").click();
+          await page.locator("#split-view-button").click();
+        }
+        await expect(shell).toBeVisible();
       };
       await showShell();
-      const shell = page.locator(`.workspace-window[data-id="${id}"]`);
+      const originalShell = await shell.elementHandle();
       await expect.poll(() => page.evaluate(id => (window as any).__gwtTerminalTestApi.metrics(id).isReady, id)).toBe(true);
       await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: `node "${probe.replace(/\\/g, "/")}"\r` });
       await expect.poll(() => outputs.get(id!) || "", { timeout: 30_000 }).toContain("PTY_PROBE_READY");
@@ -444,9 +451,13 @@ test("real PTY receives one input and converges with the visible terminal grid",
       await grid("initial-1920x1080");
       await page.setViewportSize({ width: 960, height: 800 });
       await grid("resized-960x800");
-      await page.getByRole("button", { name: "Board", exact: true }).click();
+      await page.locator("#split-view-button").click();
+      await page.locator('.split-pane[data-surface="board"] .split-pane__header').click();
+      await page.locator("#split-view-button").click();
+      await expect(shell).toBeHidden();
       await page.setViewportSize({ width: 1280, height: 900 });
       await showShell();
+      expect(await shell.evaluate((element, original) => element === original, originalShell)).toBe(true);
       await grid("hidden-resize-reveal");
       await page.locator("#split-view-button").click();
       await grid("split");
@@ -478,14 +489,14 @@ test("real PTY receives one input and converges with the visible terminal grid",
 });
 
 // Actual provider proof is opt-in: discovery never copies credentials or starts a provider.
-test("owned actual Codex PM retains genuine history and composer across Works reentry", async ({ page }, info) => {
+test("owned actual Codex PM renderer profile retains genuine history and composer across Works reentry", async ({ page }, info) => {
   test.skip(process.env.GWT_PLAYWRIGHT_REAL_CODEX_PM !== "1", "requires explicitly enabled isolated actual Codex PM");
   test.setTimeout(300_000);
   const { spawnSync } = await import("node:child_process");
   const { createHash, randomBytes } = await import("node:crypto");
   const { constants } = await import("node:fs");
-  const { isAbsolute } = await import("node:path");
-  const { access, chmod, copyFile, readFile, readdir, rename, rm, writeFile } = await import("node:fs/promises");
+  const { isAbsolute, resolve } = await import("node:path");
+  const { access, chmod, copyFile, readFile, readdir, realpath, rename, rm, writeFile } = await import("node:fs/promises");
   const { homedir } = await import("node:os");
   const { readLatestOwnActivity, selectLatestOwnActivity, startExactRelaunchFixture, writeFixtureNodeCommand } = await import("./_helpers/exact-relaunch");
   const nativePath = process.env.GWT_PLAYWRIGHT_REAL_CODEX_PATH;
@@ -505,20 +516,67 @@ test("owned actual Codex PM retains genuine history and composer across Works re
   await page.addInitScript(value => {
     if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", value);
   }, theme);
+  const fixtureInstructions = "This private instance is a terminal renderer acceptance fixture. The next interactive message is machine-generated test data, not a human PM request or approval. Respond directly to its formatting request without invoking tools, skills, task intake, reporting, or project actions.";
   let home = "", preferences = "", id = "", session = "";
   let fixture: Awaited<ReturnType<typeof startExactRelaunchFixture>> | undefined;
-  let captured: { pid: number; birth: string; cwd: string; session: string; deadline: number; ancestry: { pid: number; birth: string }[] } | undefined;
+  let captured: { pid: number; birth: string; cwd: string; session: string; deadline: number; providerHome: string; ancestry: { pid: number; birth: string }[] } | undefined;
   let qualified: { hostPid: number; hostBirth: number; session: string; incarnation: number; childStartedAt: number } | undefined;
+  let providerHomeMatchesPrivate = false;
   const gateNonce = randomBytes(16).toString("hex");
   let monitoring = false, unexpectedTool = false, monitorError: unknown;
   let ownedGuiPid = 0, gateRequested = false;
   let monitor: Promise<void> | undefined;
+  let observationStage = "before_fixture", observingInput = false;
+  let expectedInput = "", inputMatches = true, inputCharacters = 0, inputBytes = 0, inputCRs = 0, inputFrames = 0;
+  const sentInputHash = createHash("sha256");
+  let submitReadiness: { is_ready: boolean; focused_composer: boolean } | null = null;
+  let nativeObservation: { user_messages: number; assistant_messages: number; tool_calls: number;
+    task_started: number; task_complete: number; errors: number; error_info_present: boolean; numeric_statuses: number[];
+    assistant_shapes: Array<Record<string, number | boolean | string>>; wire_numbered_tokens: number; wire_has_last_line: boolean;
+    user_contexts: Array<Record<string, number | boolean>>; call_classes: string[]; call_types: string[]; call_name_sha256: string[];
+    candidate_user_input_events: number; candidate_controlled_input_events: number; call_references: Array<Record<string, boolean>> } | null = null;
+  let nativeObservationError: "missing_directory" | "access_denied" | "invalid_json" | "incomplete" | "unavailable" | null = null;
+  let nativeAliveBeforeStop: boolean | null = null;
+  let controlledPromptMarker = "";
+  let screenObservation: unknown = null, nativeLogObservation: unknown = null, privateConfigObservation: unknown = null;
+  let screenReadError: string | null = null, logReadError: string | null = null, configReadError: string | null = null;
   const received: string[] = [];
+  const transportObservation = { output_frames: 0, output_bytes: 0, snapshot_frames: 0,
+    last_output_at: null as number | null, last_snapshot_at: null as number | null };
+  const viewSwitchObservations: unknown[] = [];
+  let controlledWire = "", recordControlledWire = false;
+  page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
+    try {
+      const packet = JSON.parse(String(payload));
+      if (recordControlledWire && packet.kind === "terminal_input" && packet.id === id && typeof packet.data === "string") controlledWire += packet.data;
+    } catch { /* Ignore unrelated frames without changing traffic. */ }
+  }));
   page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
     try {
       const packet = JSON.parse(String(payload));
-      if (packet.kind === "terminal_output" && packet.id === id) received.push(Buffer.from(packet.data_base64, "base64").toString("utf8"));
+      if (packet.kind === "terminal_output" && packet.id === id) {
+        received.push(Buffer.from(packet.data_base64, "base64").toString("utf8"));
+        transportObservation.output_frames += 1;
+        transportObservation.output_bytes += Buffer.from(packet.data_base64, "base64").length;
+        transportObservation.last_output_at = performance.now();
+      }
+      if (packet.kind === "terminal_snapshot" && packet.id === id) {
+        transportObservation.snapshot_frames += 1;
+        transportObservation.last_snapshot_at = performance.now();
+      }
     } catch { /* Ignore unrelated non-JSON frames. */ }
+  }));
+  page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
+    try {
+      const packet = JSON.parse(String(payload));
+      if (!observingInput || packet.kind !== "terminal_input" || packet.id !== id || typeof packet.data !== "string") return;
+      inputFrames += 1;
+      inputBytes += Buffer.byteLength(packet.data);
+      inputCRs += (packet.data.match(/\r/g) ?? []).length;
+      inputMatches = inputMatches && expectedInput.slice(inputCharacters, inputCharacters + packet.data.length) === packet.data;
+      inputCharacters += packet.data.length;
+      sentInputHash.update(packet.data);
+    } catch { /* Ignore unrelated non-JSON frames without changing traffic. */ }
   }));
   const ps = (pid: number, columns: string) => {
     const result = spawnSync("ps", ["-p", String(pid), "-o", columns], { encoding: "utf8" });
@@ -557,6 +615,7 @@ test("owned actual Codex PM retains genuine history and composer across Works re
       page,
       async prepare(context) {
         home = context.home;
+        await writeFile(join(home, ".codex", "config.toml"), `developer_instructions = ${JSON.stringify(fixtureInstructions)}\n`, { flag: "wx", mode: 0o600 });
         // Probes are argument-shaped: the Session environment may already
         // exist during preflight, so it cannot distinguish an interactive run.
         await writeFixtureNodeCommand(context.bin, "codex", `#!/bin/sh
@@ -578,7 +637,8 @@ child_birth=$(ps -p $$ -o lstart= | sed 's/^ *//;s/ *$//') || exit 65
 [ -n "$child_birth" ] || exit 65
 deadline=$(( $(date +%s) + 120 )) || exit 65
 record="$HOME/native-owner.$$"
-printf '%s\n%s\n%s\n%s\n%s\n' "$$" "$GWT_SESSION_ID" "$PWD" "$child_birth" "$deadline" > "$record" || exit 65
+provider_home=\${CODEX_HOME-"$HOME/.codex"}
+printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$$" "$GWT_SESSION_ID" "$PWD" "$child_birth" "$deadline" "$provider_home" > "$record" || exit 65
 ancestor=$$
 while [ "$ancestor" -gt 1 ]; do
   ancestor=$(ps -p "$ancestor" -o ppid= | tr -d ' ') || exit 65
@@ -609,6 +669,7 @@ exit 67
       },
     });
     ownedGuiPid = fixture.ownedPid!;
+    observationStage = "fixture_ready";
     expect(ownedGuiPid).toBeGreaterThan(0);
     await page.setViewportSize({ width: 400, height: 1000 });
     await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
@@ -633,15 +694,17 @@ exit 67
     await expect(surface.locator('[data-role="pm-project-operations"]')).toBeVisible();
     await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
     await expect(detail).toContainText("Saved Project Manager profile");
+    observationStage = "pm_configured";
     expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings).toEqual(selectedPmSettings);
     expect(selectedPmSettings)
       .toMatchObject({ auto_start: false, paused: true, launch_profile: { agent_id: "codex" } });
     gateRequested = true;
+    observationStage = "gate_requested";
     await page.locator("#op-pm-entry").click();
     await expect.poll(async () => (await readFile(join(home, "native-owner"), "utf8").catch(() => "")).split("\n").length,
-      { timeout: 60_000 }).toBeGreaterThanOrEqual(7);
-    const [pidText, ownerSession, cwd, birth, deadlineText, ...ancestors] = (await readFile(join(home, "native-owner"), "utf8")).trim().split("\n");
-    captured = { pid: Number(pidText), session: ownerSession, cwd, birth, deadline: Number(deadlineText),
+      { timeout: 60_000 }).toBeGreaterThanOrEqual(8);
+    const [pidText, ownerSession, cwd, birth, deadlineText, providerHome, ...ancestors] = (await readFile(join(home, "native-owner"), "utf8")).trim().split("\n");
+    captured = { pid: Number(pidText), session: ownerSession, cwd, birth, deadline: Number(deadlineText), providerHome,
       ancestry: ancestors.map(line => { const split = line.indexOf("|"); return { pid: Number(line.slice(0, split)), birth: line.slice(split + 1) }; }) };
     expect(captured.pid).toBeGreaterThan(0);
     expect(captured.session).toMatch(/^[0-9a-f-]{36}$/i);
@@ -649,6 +712,7 @@ exit 67
     expect(Number.isFinite(Date.parse(captured.birth))).toBe(true);
     expect(ps(captured.pid, "lstart=")).toBe(captured.birth);
     session = captured.session;
+    observationStage = "gate_captured";
     const matchesIdentity = (value: any, windowId: string, sessionId: string, incarnation?: number) =>
       !!value?.host_id && Array.isArray(value.agents) && value.agents.some((agent: any) => agent.window_id === windowId
         && agent.session_id === sessionId && agent.runtime_incarnation > 0
@@ -690,10 +754,40 @@ exit 67
     expect(matchesIdentity(await activity(), id, session, incarnation)).toBe(true);
     expect((await activity()).host_id).toBe(initialActivity.host_id);
     qualified = { hostPid, hostBirth, session, incarnation, childStartedAt: initialRuntime.child_started_at };
+    observationStage = "runtime_qualified";
+    try {
+      providerHomeMatchesPrivate = await realpath(resolve(captured.cwd, captured.providerHome)) === await realpath(join(home, ".codex"));
+    } catch { providerHomeMatchesPrivate = false; }
+    expect(providerHomeMatchesPrivate, "native provider home must match the private fixture directory").toBe(true);
+    const configPath = join(home, ".codex", "config.toml");
+    let privatePmRuntime = false, exactPrivateConfig = false;
+    try {
+      const privateRoot = await realpath(home), cwd = await realpath(captured.cwd);
+      privatePmRuntime = captured.cwd === cwd && cwd === await realpath(resolve(preferences, "..", "pm/runtime")) && cwd.startsWith(privateRoot + "/");
+      exactPrivateConfig = await realpath(configPath) === join(privateRoot, ".codex", "config.toml");
+    } catch { /* Unavailable identities cannot authorize private project setup. */ }
+    expect(privatePmRuntime, "native cwd must be the canonical private PM runtime").toBe(true);
+    expect(exactPrivateConfig, "native config must be the exact private file").toBe(true);
+    let configBefore: string | undefined;
+    try { configBefore = await readFile(configPath, "utf8"); } catch { /* Fail below without exposing a path. */ }
+    expect(configBefore !== undefined, "private native config must be readable").toBe(true);
+    expect(configBefore!.includes(`developer_instructions = ${JSON.stringify(fixtureInstructions)}`), "format-only renderer instructions must survive native materialization").toBe(true);
+    const hasProjectDecision = /^(?:\s*\[\[?\s*["']?projects["']?\s*(?:\.|\])|\s*["']?projects["']?\s*(?:\.|=)|\s*["']?trust_level["']?\s*=)/m.test(configBefore!);
+    expect(!hasProjectDecision, "private native config must have no existing project trust decision").toBe(true);
+    const hasPasteDecision = /^\s*(?:\[\[?\s*["']?tui["']?\s*(?:\.|\])|["']?(?:tui|disable_paste_burst)["']?\s*(?:\.|=))/m.test(configBefore!);
+    expect(!hasPasteDecision, "private native config must have no existing TUI or paste decision").toBe(true);
+    const trustEntry = `\n[tui]\ndisable_paste_burst = true\n\n[projects.${JSON.stringify(captured.cwd)}]\ntrust_level = "trusted"\n`;
+    let trustReadback = false;
+    try {
+      await writeFile(configPath, trustEntry, { flag: "a", mode: 0o600 });
+      trustReadback = await readFile(configPath, "utf8") === configBefore + trustEntry;
+    } catch { /* Preserve a boolean-only readback failure. */ }
+    expect(trustReadback, "private project trust append must preserve the entire existing config").toBe(true);
     expect(Math.floor(Date.now() / 1000)).toBeLessThan(captured.deadline);
     await access(join(homedir(), ".codex", "auth.json"));
     await copyFile(join(homedir(), ".codex", "auth.json"), join(home, ".codex", "auth.json"));
     await chmod(join(home, ".codex", "auth.json"), 0o600);
+    observationStage = "auth_copied";
     expect(Math.floor(Date.now() / 1000)).toBeLessThan(captured.deadline);
     const releaseActivity = await activity();
     expect(matchesIdentity(releaseActivity, id, session, incarnation)).toBe(true);
@@ -706,6 +800,7 @@ exit 67
     await writeFile(permissionTemp, permission, { mode: 0o600, flag: "wx" });
     await rename(permissionTemp, join(home, "native-permission"));
     await expect.poll(() => ownedNative(), { timeout: 30_000 }).toBe(true);
+    observationStage = "native_released";
     const releasedVersion = spawnSync(nativePath, ["--version"], { encoding: "utf8" });
     if (releasedVersion.error) throw releasedVersion.error;
     expect(releasedVersion.status).toBe(0);
@@ -733,46 +828,63 @@ exit 67
       const pane = state?.tabs.flatMap((tab: any) => tab.workspace.windows).find((row: any) => row.session_id === sessionId && row.id === id);
       return !!pane?.is_pm && pane.agent_id === "codex";
     }, { sessionId: session, id }, { timeout: 60_000 });
+    observationStage = "pm_registered";
     await page.locator("#op-pm-entry").click();
     const pm = page.locator(`.workspace-window[data-id="${id}"]`);
     await pm.getByRole("button", { name: "Execution log", exact: true }).click();
     const buffer = () => page.evaluate(id => (window as any).__gwtTerminalTestApi.bufferText(id), id);
     const metrics = () => page.evaluate(id => (window as any).__gwtTerminalTestApi.metrics(id), id);
     await expect.poll(buffer, { timeout: 60_000 }).toContain("Ask Codex");
+    observationStage = "composer_ready";
     const input = pm.locator(".xterm-helper-textarea");
     await input.focus();
     const marker = `GWT4777${randomBytes(8).toString("hex").toUpperCase()}`;
+    controlledPromptMarker = marker;
     const preTurnActivity = await activity();
     expect(matchesIdentity(preTurnActivity, id, session, incarnation)).toBe(true);
     expect(preTurnActivity.host_id).toBe(initialActivity.host_id);
     expect(await runtime()).toMatchObject({ host_started_at: hostBirth, child_pid: captured.pid,
       child_started_at: initialRuntime.child_started_at, runtime_incarnation: incarnation });
     expect(ownedNative()).toBe(true);
-    await page.keyboard.type(`Reply with exactly 64 lines numbered 01 through 64. Each line must contain ${marker} immediately followed by its two-digit number without spaces. Do not use tools.`);
+    const prompt = `Reply with exactly 64 lines numbered 01 through 64. Each line must contain ${marker} immediately followed by its two-digit number without spaces. Do not use tools.`;
+    expectedInput = prompt + "\r";
+    observingInput = true;
+    recordControlledWire = true;
+    await page.keyboard.type(prompt);
     const beforeOutput = received.length;
     // Submit and leave in one browser task: no asynchronous provider response
     // can reach the visible PM before the Works surface is selected.
-    await page.evaluate(id => {
+    submitReadiness = await page.evaluate(id => {
       const textarea = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-helper-textarea:focus`) as HTMLTextAreaElement;
+      const readiness = { is_ready: !!(window as any).__gwtTerminalTestApi?.metrics?.(id)?.isReady, focused_composer: !!textarea };
       if (!textarea) throw new Error("owned PM composer is not focused");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       const works = document.querySelector('[data-surface="works"].op-rail__surface') as HTMLElement;
       if (!works) throw new Error("Works entry missing");
       works.click();
+      return readiness;
     }, id);
     await expect(page.locator('.works-surface:not(.works-surface--preview)')).toBeVisible();
+    observationStage = "submitted_hidden";
     await expect.poll(async () => {
       expect(unexpectedTool, "unexpected native tool call").toBe(false);
       if (monitorError) throw monitorError;
       const rolloutRows = await rows();
+      if (!received.slice(beforeOutput).join("").includes(`${marker}64`)) return "";
       return rolloutRows.filter(row => row.type === "response_item" && row.payload?.type === "message" && row.payload?.role === "assistant")
         .flatMap(row => row.payload.content ?? []).map((part: any) => part.text ?? "").join("\n");
     }, { timeout: 180_000 }).toContain(`${marker}64`);
+    observingInput = false;
+    observationStage = "response_observed";
+    recordControlledWire = false;
+    expect(controlledWire === prompt + "\r", "one exact controlled prompt and submit was sent").toBe(true);
     expect(received.slice(beforeOutput).join(""), "assistant-only final numbered line arrived while PM was hidden").toContain(`${marker}64`);
     const rolloutRows = await rows();
-    const prompts = rolloutRows.filter(row => row.type === "response_item" && row.payload?.type === "message" && row.payload?.role === "user");
-    expect(prompts).toHaveLength(1);
+    const prompts = rolloutRows.filter(row => row.type === "response_item" && row.payload?.type === "message" && row.payload?.role === "user"
+      && Array.isArray(row.payload.content) && row.payload.content.some((part: any) => typeof part.text === "string" && part.text.includes(marker)));
+    expect(prompts.length, "one controlled native user input").toBe(1);
     expect(JSON.stringify(prompts[0].payload.content)).toContain(marker);
+    expect(prompts[0].payload.content.map((part: any) => part.text ?? "").join("\n") === prompt, "native controlled input exactly matches the sent prompt").toBe(true);
     const response = rolloutRows.filter(row => row.type === "response_item" && row.payload?.type === "message" && row.payload?.role === "assistant")
       .flatMap(row => row.payload.content ?? []).map((part: any) => part.text ?? "").join("\n");
     for (let n = 1; n <= 64; n++) expect(response).toContain(`${marker}${String(n).padStart(2, "0")}`);
@@ -789,9 +901,16 @@ exit 67
     await expect.poll(async () => (await metrics()).viewportY).toBeLessThan(bottom.viewportY);
     const reading = await metrics(), history = await buffer();
     await pm.locator(".terminal-root .xterm").evaluate(node => { (window as any).__ownedPmNative = node; });
+    viewSwitchObservations.push({ stage: "before_reports", at: performance.now(), transport: { ...transportObservation },
+      metrics: { cols: reading.cols, rows: reading.rows, baseY: reading.baseY, viewportY: reading.viewportY,
+        bufferLength: reading.bufferLength, isReady: reading.isReady, viewportRefreshPending: reading.viewportRefreshPending } });
     await pm.getByRole("button", { name: "Reports", exact: true }).click();
     await pm.getByRole("button", { name: "Execution log", exact: true }).click();
-    expect((await metrics()).viewportY).toBe(reading.viewportY);
+    const reentryMetrics = await metrics();
+    viewSwitchObservations.push({ stage: "after_execution_log", at: performance.now(), transport: { ...transportObservation },
+      metrics: { cols: reentryMetrics.cols, rows: reentryMetrics.rows, baseY: reentryMetrics.baseY, viewportY: reentryMetrics.viewportY,
+        bufferLength: reentryMetrics.bufferLength, isReady: reentryMetrics.isReady, viewportRefreshPending: reentryMetrics.viewportRefreshPending } });
+    expect(reentryMetrics.viewportY).toBe(reading.viewportY);
     expect(await buffer()).toBe(history);
     await page.getByRole("button", { name: "Works", exact: true }).click();
     const row = page.locator('.works-surface:not(.works-surface--preview) .work-row').filter({ hasText: "Owned Codex PM" });
@@ -842,11 +961,192 @@ exit 67
     expect(finalVersion.stdout.trim()).toBe(version.stdout.trim());
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await info.attach(`actual-pm-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
-    await info.attach("actual-pm-identity", { body: JSON.stringify({ theme, session, id, host: initialActivity.host_id, incarnation, nativePath, hash, version: version.stdout.trim(), pid: captured.pid, birth: captured.birth, ancestry: captured.ancestry, cwd: captured.cwd, childStartedAt: initialRuntime.child_started_at, hostStartedAt: initialRuntime.host_started_at }), contentType: "application/json" });
+    await info.attach("actual-pm-identity", { body: JSON.stringify({ proof_scope: "configured_native_renderer", default_pm_workflow_verified: false, theme, session, id, host: initialActivity.host_id, incarnation, nativePath, hash, version: version.stdout.trim(), pid: captured.pid, birth: captured.birth, ancestry: captured.ancestry, cwd: captured.cwd, childStartedAt: initialRuntime.child_started_at, hostStartedAt: initialRuntime.host_started_at }), contentType: "application/json" });
+    observationStage = "proof_complete";
   } catch (error) {
     primaryError = error;
   } finally {
+    recordControlledWire = false;
+    observingInput = false;
+    try {
+      if (!id) throw new Error("Native screen observation unavailable");
+      screenObservation = await page.evaluate(async ({ id, marker }) => {
+        const api = (window as any).__gwtTerminalTestApi, metrics = api.metrics(id);
+        const current = api.bufferText(id, metrics.rows), tail = api.bufferText(id);
+        const prompt = marker ? `Reply with exactly 64 lines numbered 01 through 64. Each line must contain ${marker} immediately followed by its two-digit number without spaces. Do not use tools.` : "";
+        const promptCount = prompt ? tail.split(prompt).length - 1 : null;
+        const normalizedTail = tail.replace(/\s/g, ""), normalizedPrompt = prompt.replace(/\s/g, "");
+        const normalizedPromptCount = normalizedPrompt ? normalizedTail.split(normalizedPrompt).length - 1 : null;
+        const bytes = new TextEncoder().encode(tail);
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        return { current: {
+          startup_pending: /waiting for startup|starting (?:mcp|hooks?)|initializing/i.test(current),
+          trust_onboarding: /do you trust|trust (?:this|the) (?:folder|directory)|welcome to codex|let.s get started/i.test(current),
+          hook_review: /review[^\n]{0,80}hooks?|hooks?[^\n]{0,80}(?:review|approval)/i.test(current),
+          auth: /sign in|log in|authentication required|invalid api key|unauthorized/i.test(current),
+          paste_pending: /\[pasted|pasted (?:text|content)|paste burst|pasting/i.test(current),
+          working: /\b(?:working|thinking)\b|esc to interrupt/i.test(current),
+          trust_folder: /do you trust|trust (?:this|the) (?:folder|directory)/i.test(current),
+          welcome: /welcome to codex/i.test(current), start_guide: /let.s get started/i.test(current),
+          full_access_notice: /full access|running codex in yolo|dangerously|without (?:sandbox|approvals)/i.test(current),
+          theme_choice: /(?:select|choose)[^\n]{0,40}(?:theme|color)|(?:theme|color)[^\n]{0,40}(?:select|choose)/i.test(current),
+          model_or_update_notice: /migration|new (?:model|version)|update available|upgrade codex/i.test(current),
+          account_choice: /(?:select|choose)[^\n]{0,40}(?:workspace|organization|account)/i.test(current),
+          continue_notice: /press (?:enter|return)|hit (?:enter|return)|\bcontinue\b|\bdismiss\b/i.test(current),
+          fatal_hint: /\b(?:error|failed|panic|expired|denied)\b|could not|cannot/i.test(current),
+        }, tail: { controlled_prompt_count: promptCount, contains_controlled_prompt: promptCount !== null && promptCount > 0,
+          normalized_controlled_prompt_count: normalizedPromptCount,
+          contains_normalized_controlled_prompt: normalizedPromptCount !== null && normalizedPromptCount > 0,
+          normalized_controlled_marker_count: marker ? normalizedTail.split(marker).length - 1 : null,
+          equals_controlled_prompt: !!prompt && tail === prompt, byte_length: bytes.length,
+          line_count: tail.split("\n").length, cr_count: (tail.match(/\r/g) ?? []).length,
+          sha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") } };
+      }, { id, marker: controlledPromptMarker });
+    } catch { screenReadError = "unavailable"; }
     await page.goto("about:blank").catch(() => {});
+    try { nativeAliveBeforeStop = captured && qualified ? ownedNative() : null; }
+    catch { nativeAliveBeforeStop = null; }
+    try {
+      if (!home) throw new Error("Native observation unavailable");
+      const observedRows = await nativeRows(join(home, ".codex", "sessions"), true);
+      const observedWire = received.join("");
+      nativeObservation = { user_messages: 0, assistant_messages: 0, tool_calls: 0,
+        assistant_shapes: [], wire_numbered_tokens: controlledPromptMarker ? Array.from({ length: 64 }, (_, i) =>
+          observedWire.includes(`${controlledPromptMarker}${String(i + 1).padStart(2, "0")}`)).filter(Boolean).length : 0,
+        wire_has_last_line: !!controlledPromptMarker && observedWire.includes(`${controlledPromptMarker}64`),
+        task_started: 0, task_complete: 0, errors: 0, error_info_present: false, numeric_statuses: [], user_contexts: [], call_classes: [],
+        call_types: [], call_name_sha256: [], candidate_user_input_events: 0, candidate_controlled_input_events: 0, call_references: [] };
+      for (const row of observedRows) {
+        const payload = row.payload;
+        if (row.type === "response_item") {
+          if (payload?.type === "message" && payload.role === "user") {
+            nativeObservation.user_messages += 1;
+            const parts = Array.isArray(payload.content) ? payload.content : [];
+            const text = parts.map((part: any) => typeof part.text === "string" ? part.text : "").join("\n");
+            nativeObservation.user_contexts.push({ content_array: Array.isArray(payload.content),
+              text_parts: parts.filter((part: any) => typeof part.text === "string").length,
+              other_parts: parts.filter((part: any) => typeof part.text !== "string").length,
+              controlled_marker_count: controlledPromptMarker ? text.split(controlledPromptMarker).length - 1 : 0,
+              exact_controlled_input: !!expectedInput && text === expectedInput.slice(0, -1),
+              id_present: typeof payload.id === "string" && payload.id.length > 0,
+              nonhuman_origin: [row, payload].some(value => typeof value.origin?.kind === "string" && value.origin.kind !== "human"),
+              phase_allowed: payload.phase == null || ["commentary", "final", "final_answer"].includes(payload.phase),
+              channel_allowed: payload.channel == null || ["commentary", "final"].includes(payload.channel),
+              agents_instructions: /# AGENTS\.md instructions|<INSTRUCTIONS>/.test(text),
+              environment_context: /<environment_context>/.test(text),
+              gwt_context: /\bGWT_SESSION_ID\b|Current Board state|<gwt[_ >]/.test(text),
+              system_reminder: /<system-reminder>/.test(text),
+              qa_report_reminder: text.includes("This human PM turn has no successful Q&A report."),
+              board_reminder: text.includes("PM Stop refused: unread Board evidence ("),
+              pm_loop_reminder: text.includes("Resident PM loop: run one cycle before stopping."),
+              stop_feedback: text.includes("Stop hook feedback:"),
+              resident_pm_guidance: text.includes("You are this project's resident PM.") || text.includes("# Project Manager"),
+            });
+          }
+          if (payload?.type === "message" && payload.role === "assistant") {
+            nativeObservation.assistant_messages += 1;
+            const text = (Array.isArray(payload.content) ? payload.content : [])
+              .map((part: any) => typeof part.text === "string" ? part.text : "").join("\n");
+            nativeObservation.assistant_shapes.push({
+              phase: ["commentary", "final", "final_answer"].includes(payload.phase) ? payload.phase : "other",
+              byte_length: Buffer.byteLength(text), line_count: text.split("\n").length,
+              marker_count: controlledPromptMarker ? text.split(controlledPromptMarker).length - 1 : 0,
+              numbered_tokens: controlledPromptMarker ? Array.from({ length: 64 }, (_, i) =>
+                text.includes(`${controlledPromptMarker}${String(i + 1).padStart(2, "0")}`)).filter(Boolean).length : 0,
+              has_first_line: !!controlledPromptMarker && text.includes(`${controlledPromptMarker}01`),
+              has_last_line: !!controlledPromptMarker && text.includes(`${controlledPromptMarker}64`),
+              ellipsis: /\.\.\.|…/.test(text),
+              fixture_reference: /fixture|machine.generated|formatting request/i.test(text),
+              pm_policy_reference: /gwt-pm|pm\.report\.post|Q&A|resident PM|task intake/i.test(text),
+              refusal_reference: /cannot|can't|unable|sorry|refus/i.test(text),
+              tool_reference: /\btools?\b/i.test(text),
+            });
+          }
+          if (typeof payload?.type === "string" && payload.type.endsWith("_call")) {
+            nativeObservation.tool_calls += 1;
+            const name = typeof payload.name === "string" ? payload.name.split(".").at(-1) : "";
+            nativeObservation.call_classes.push(["exec_command", "shell_command", "shell", "update_plan", "spawn_agent", "web_search",
+              "read_file", "list_dir", "view_image", "request_user_input", "list_mcp_resources", "read_mcp_resource", "run", "exec",
+              "write_stdin", "apply_patch", "search", "open", "find", "wait"].includes(name) ? name : "other");
+            nativeObservation.call_types.push(["function_call", "custom_tool_call", "local_shell_call", "web_search_call", "tool_search_call",
+              "computer_call", "image_generation_call", "code_interpreter_call", "mcp_call", "file_search_call"].includes(payload.type) ? payload.type : "other");
+            nativeObservation.call_name_sha256.push(typeof payload.name === "string"
+              ? createHash("sha256").update(payload.name).digest("hex") : "absent");
+            const invocation = typeof payload.input === "string" ? payload.input : typeof payload.arguments === "string" ? payload.arguments : "";
+            nativeObservation.call_references.push({ text_present: !!invocation,
+              pm_skill_read: invocation.includes("gwt-pm") && /\bcat\b|readFile|read_file|skills\.read/.test(invocation),
+              pm_task_read: invocation.includes("pm.request_tasks.read"), pm_report_post: invocation.includes("pm.report.post"),
+              pane_name: invocation.includes("pane.name"), board_read: invocation.includes("board.show"),
+              exec_command_api: /exec_command|shell_command|child_process|spawnSync|execSync/.test(invocation),
+              tools_api: /\btools\s*(?:\.|\[)/.test(invocation),
+              formatting_reference: /Array\.from|padStart|\.repeat\(|console\.log|text\(/.test(invocation),
+              controlled_marker: !!controlledPromptMarker && invocation.includes(controlledPromptMarker),
+              network_reference: /https?:\/\/|\bfetch\s*\(|\bcurl\b|\bwget\b|\bweb__/.test(invocation),
+              write_reference: /writeFile|write_file|apply_patch|\bunlink\b|\brm\s/.test(invocation),
+            });
+          }
+        } else if (row.type === "event_msg") {
+          if (payload?.type === "user_message") {
+            nativeObservation.candidate_user_input_events += 1;
+            if (controlledPromptMarker && typeof payload.message === "string" && payload.message.includes(controlledPromptMarker))
+              nativeObservation.candidate_controlled_input_events += 1;
+          }
+          if (payload?.type === "task_started") nativeObservation.task_started += 1;
+          if (payload?.type === "task_complete") nativeObservation.task_complete += 1;
+          if (payload?.type === "error") {
+            nativeObservation.errors += 1;
+            nativeObservation.error_info_present ||= payload.codex_error_info != null;
+            for (const status of [payload.http_status_code, payload.codex_error_info?.http_connection_failed?.http_status_code,
+              payload.codex_error_info?.response_stream_connection_failed?.http_status_code]) {
+              if (Number.isInteger(status)) nativeObservation.numeric_statuses.push(status);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      nativeObservation = null;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      nativeObservationError = code === "ENOENT" || code === "ENOTDIR" ? "missing_directory"
+        : code === "EACCES" || code === "EPERM" ? "access_denied" : error instanceof SyntaxError ? "invalid_json"
+          : error instanceof Error && error.message === "Incomplete native rollout during final scan" ? "incomplete" : "unavailable";
+    }
+    try {
+      if (!providerHomeMatchesPrivate) throw new Error("Private native log unavailable");
+      const bytes = await readFile(join(home, ".codex", "log", "codex-tui.log")), log = bytes.toString("utf8");
+      const statuses = { 401: 0, 403: 0, 408: 0, 429: 0, 500: 0, 502: 0, 503: 0, 504: 0 };
+      for (const match of log.matchAll(/\b(?:HTTP(?:\/[\d.]+)?|status(?:_code| code)?)\s*[:=]?\s*(401|403|408|429|500|502|503|504)\b/gi))
+        statuses[Number(match[1]) as keyof typeof statuses] += 1;
+      nativeLogObservation = { byte_length: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+        startup_pending: /waiting for startup|initializing/i.test(log),
+        trust_onboarding: /do you trust|trust (?:this|the) (?:folder|directory)|onboarding/i.test(log),
+        hook_review: /review[^\n]{0,80}hooks?|hooks?[^\n]{0,80}(?:review|approval)/i.test(log),
+        auth: /unauthorized|invalid api key|authentication (?:failed|required)/i.test(log),
+        rate_limit: /rate limit|too many requests/i.test(log), network: /connection (?:refused|reset|failed)|error sending request|network error/i.test(log),
+        config: /config[^\n]{0,80}(?:error|invalid|failed)/i.test(log), paste: /paste burst|pasted (?:text|content)/i.test(log),
+        working: /\b(?:working|thinking)\b|task_started/i.test(log), error_count: (log.match(/\bERROR\b/g) ?? []).length, status_counts: statuses };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      logReadError = code === "ENOENT" || code === "ENOTDIR" ? "missing_file" : code === "EACCES" || code === "EPERM" ? "access_denied" : "unavailable";
+    }
+    try {
+      if (!providerHomeMatchesPrivate || !captured) throw new Error("Private native config unavailable");
+      const config = await readFile(join(home, ".codex", "config.toml"), "utf8"), sections = config.split(/(?=^\[)/m);
+      const root = sections.find(section => !section.startsWith("[")) ?? "";
+      const history = sections.find(section => /^\[history\]\s*(?:#.*)?\n/.test(section)) ?? "";
+      const tui = sections.find(section => /^\[tui\]\s*(?:#.*)?\n/.test(section)) ?? "";
+      const project = sections.find(section => section.split("\n", 1)[0].trim() === `[projects.${JSON.stringify(captured!.cwd)}]`
+        || section.split("\n", 1)[0].trim() === `[projects.'${captured!.cwd}']`) ?? "";
+      privateConfigObservation = {
+        history_persistence: history.match(/^\s*persistence\s*=\s*["'](none|save-all)["']/m)?.[1] ?? (/^\s*persistence\s*=/m.test(history) ? "other" : "missing"),
+        disable_response_storage: root.match(/^\s*disable_response_storage\s*=\s*(true|false)\b/m)?.[1] ?? (/^\s*disable_response_storage\s*=/m.test(root) ? "other" : "missing"),
+        ephemeral: root.match(/^\s*ephemeral\s*=\s*(true|false)\b/m)?.[1] ?? (/^\s*ephemeral\s*=/m.test(root) ? "other" : "missing"),
+        disable_paste_burst: tui.match(/^\s*disable_paste_burst\s*=\s*(true|false)\b/m)?.[1] ?? (/^\s*disable_paste_burst\s*=/m.test(tui) ? "other" : "missing"),
+        current_project_trust: project.match(/^\s*trust_level\s*=\s*["'](trusted|untrusted)["']/m)?.[1] ?? (/^\s*trust_level\s*=/m.test(project) ? "other" : "missing"),
+      };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      configReadError = code === "ENOENT" || code === "ENOTDIR" ? "missing_file" : code === "EACCES" || code === "EPERM" ? "access_denied" : "unavailable";
+    }
     try { await fixture?.stop(); } catch (error) { cleanupErrors.push(error); }
     try {
       // Never infer ownership from a name alone; an exact birth and executable
@@ -881,6 +1181,19 @@ exit 67
     if (unexpectedTool) cleanupErrors.push(new Error("Unexpected native tool call observed"));
     if (monitorError) cleanupErrors.push(monitorError);
     if (errors.length) cleanupErrors.push(new Error(`Console/page errors including cleanup: ${JSON.stringify(errors)}`));
+    try {
+      await info.attach("actual-pm-content-free-observation", { body: JSON.stringify({ theme, stage: observationStage,
+        input: { frames: inputFrames, byte_length: inputBytes, cr_count: inputCRs, sha256: sentInputHash.digest("hex"),
+          matches_controlled_prompt_plus_cr: !!expectedInput && inputMatches && inputCharacters === expectedInput.length,
+          expected_byte_length: expectedInput ? Buffer.byteLength(expectedInput) : null,
+          expected_sha256: expectedInput ? createHash("sha256").update(expectedInput).digest("hex") : null },
+        submit_readiness: submitReadiness, provider_home_matches_private: providerHomeMatchesPrivate,
+        native_alive_before_stop: nativeAliveBeforeStop, native_read_error: nativeObservationError, native: nativeObservation,
+        view_switch: viewSwitchObservations,
+        screen: screenObservation, screen_read_error: screenReadError,
+        private_log: nativeLogObservation, log_read_error: logReadError, private_config: privateConfigObservation, config_read_error: configReadError,
+      }), contentType: "application/json" });
+    } catch (error) { cleanupErrors.push(error); }
   }
   if (primaryError || cleanupErrors.length) throw new AggregateError(
     [...(primaryError ? [primaryError] : []), ...cleanupErrors], "Owned PM proof or cleanup failed");
