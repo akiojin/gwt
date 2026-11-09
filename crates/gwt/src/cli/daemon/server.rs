@@ -4419,6 +4419,7 @@ fn try_apply_issue_monitor_control_with_disk_migration_observed(
         &mut AcceptedIssueMonitorControl::new(control),
         prefs_timeout,
         on_first_contention,
+        || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     )
 }
 
@@ -4433,6 +4434,7 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration(
         accepted,
         issue_monitor_prefs_timeout(),
         || {},
+        || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     )
 }
 
@@ -4442,6 +4444,7 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
     accepted: &mut AcceptedIssueMonitorControl,
     prefs_timeout: Duration,
     on_first_contention: impl FnMut(),
+    current_time: impl FnOnce() -> String,
 ) -> IssueMonitorControlCommit {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + prefs_timeout,
@@ -4576,7 +4579,17 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                         _ => try_apply_issue_monitor_control(
                             &mut converged,
                             accepted.control.clone(),
-                            &accepted.processed_at,
+                            receipt
+                                .window_close_applied_at
+                                .as_deref()
+                                .filter(|_| {
+                                    matches!(
+                                        &accepted.control,
+                                        IssueMonitorControl::WindowClosed { .. }
+                                            | IssueMonitorControl::WindowClosedFromLaunch { .. }
+                                    )
+                                })
+                                .unwrap_or(&accepted.processed_at),
                         ),
                     };
                     if source_consuming_control {
@@ -4760,6 +4773,15 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                 }
                 control => control.clone(),
             };
+            // A failed pre-commit attempt must not freeze a retry deadline. Sample
+            // only after acquiring the transaction locks; a committed receipt owns
+            // this timestamp for every later replay.
+            let window_close_applied_at = matches!(
+                &control,
+                IssueMonitorControl::WindowClosed { .. }
+                    | IssueMonitorControl::WindowClosedFromLaunch { .. }
+            )
+            .then(current_time);
             let authority_epoch_before = candidate.effect_authority_epoch();
             applied = Some(
                 if let IssueMonitorControl::TierSet {
@@ -4791,7 +4813,13 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                         }
                     }
                 } else {
-                    try_apply_issue_monitor_control(&mut candidate, control, &accepted.processed_at)
+                    try_apply_issue_monitor_control(
+                        &mut candidate,
+                        control,
+                        window_close_applied_at
+                            .as_deref()
+                            .unwrap_or(&accepted.processed_at),
+                    )
                 },
             );
             if let IssueMonitorControl::TerminalDelivered { target } = &accepted.control {
@@ -4896,6 +4924,7 @@ fn try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
                     control_id: accepted.control_id.clone(),
                     should_scan: applied.flatten().unwrap_or(false),
                     authority_changed,
+                    window_close_applied_at,
                 });
                 *disk = candidate.prefs();
             }
@@ -10058,7 +10087,8 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn consumed_launch_source_receipt_replay_converges_stale_volatile_state() {
-        for window_close in [false, true] {
+        for close_kind in ["agent_failure", "launch_close", "exact_close"] {
+            let window_close = close_kind != "agent_failure";
             let temp = TempDir::new().expect("tempdir");
             let _home = ScopedGwtHome::set(temp.path());
             let _clock = ScopedOperationClock::set(Instant::now());
@@ -10070,14 +10100,23 @@ mod agent_failure_source_contract_tests {
                 issue_number: 42,
                 identity: monitor.launch_identity(42),
             };
-            let control = if window_close {
-                IssueMonitorControl::WindowClosedFromLaunch {
+            let control = match close_kind {
+                "launch_close" => IssueMonitorControl::WindowClosedFromLaunch {
                     window_id: window_id.to_string(),
                     source,
                     classification: crate::IssueMonitorFailureClass::Agent,
-                }
-            } else {
-                IssueMonitorControl::AgentFailed {
+                },
+                "exact_close" => IssueMonitorControl::WindowClosed {
+                    window_id: window_id.to_string(),
+                    target: Some(crate::IssueMonitorStopTarget {
+                        issue_number: 42,
+                        claim_id: monitor.live_claim_id(42),
+                        delivery_id: monitor.pending_launch_delivery_id(42),
+                        window_id: Some(window_id.to_string()),
+                    }),
+                    classification: Some(crate::IssueMonitorFailureClass::Agent),
+                },
+                _ => IssueMonitorControl::AgentFailed {
                     issue_number: Some(42),
                     window_id: window_id.to_string(),
                     message: "active writer".to_string(),
@@ -10085,7 +10124,7 @@ mod agent_failure_source_contract_tests {
                         holder_window_id: None,
                     }),
                     source: Some(source),
-                }
+                },
             };
             let mut accepted = AcceptedIssueMonitorControl::new(control);
             if window_close {
@@ -10093,11 +10132,21 @@ mod agent_failure_source_contract_tests {
             }
             crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("seed source");
 
-            let first = try_apply_accepted_issue_monitor_control_with_disk_migration(
-                &prefs_path,
-                &mut monitor,
-                &mut accepted.clone(),
-            );
+            let first =
+                super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
+                    &prefs_path,
+                    &mut monitor,
+                    &mut accepted.clone(),
+                    std::time::Duration::from_secs(30),
+                    || {},
+                    || {
+                        assert!(
+                            window_close,
+                            "other controls retain their admission timestamp"
+                        );
+                        "2026-09-01T00:03:00Z".into()
+                    },
+                );
             assert!(matches!(first, IssueMonitorControlCommit::Committed { .. }));
             assert!(
                 !monitor.launch_identity(42).active,
@@ -10108,16 +10157,32 @@ mod agent_failure_source_contract_tests {
                     monitor
                         .autonomous_record(42)
                         .and_then(|record| record.retry_not_before.as_deref()),
-                    Some("2000-01-01T00:01:00Z"),
-                    "close backoff uses the frozen accepted processing time",
+                    Some("2026-09-01T00:04:00Z"),
+                    "a delayed close receives its full backoff after application",
                 );
+                assert!(!monitor.retry_ready(42, "2026-09-01T00:03:59Z"));
+                assert!(monitor.retry_ready(42, "2026-09-01T00:04:00Z"));
             }
             let committed = monitor.prefs();
-            let replay = try_apply_accepted_issue_monitor_control_with_disk_migration(
-                &prefs_path,
-                &mut stale_volatile,
-                &mut accepted,
+            assert_eq!(
+                committed
+                    .last_control_receipt
+                    .as_ref()
+                    .unwrap()
+                    .window_close_applied_at
+                    .as_deref(),
+                window_close.then_some("2026-09-01T00:03:00Z"),
             );
+            let mut legacy_volatile = stale_volatile.clone();
+            let replay =
+                super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
+                    &prefs_path,
+                    &mut stale_volatile,
+                    &mut accepted,
+                    std::time::Duration::from_secs(30),
+                    || {},
+                    || panic!("receipt replay must not read the current time"),
+                );
             assert_eq!(
                     replay, first,
                     "a durable receipt remains committed after consuming its source: window_close={window_close}"
@@ -10127,6 +10192,37 @@ mod agent_failure_source_contract_tests {
                 crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
                 committed
             );
+            if window_close {
+                let mut legacy = committed;
+                legacy
+                    .last_control_receipt
+                    .as_mut()
+                    .unwrap()
+                    .window_close_applied_at = None;
+                legacy
+                    .autonomous_records
+                    .iter_mut()
+                    .find(|record| record.issue_number == 42)
+                    .unwrap()
+                    .retry_not_before = Some("2000-01-01T00:01:00Z".into());
+                crate::save_issue_monitor_prefs(&prefs_path, &legacy).unwrap();
+                assert_eq!(
+                    super::try_apply_accepted_issue_monitor_control_with_disk_migration_observed(
+                        &prefs_path,
+                        &mut legacy_volatile,
+                        &mut accepted,
+                        std::time::Duration::from_secs(30),
+                        || {},
+                        || panic!("legacy receipt replay must retain its admission timestamp"),
+                    ),
+                    first,
+                );
+                assert_eq!(legacy_volatile.prefs(), legacy);
+                assert_eq!(
+                    crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+                    legacy
+                );
+            }
         }
     }
 
@@ -14276,6 +14372,7 @@ exit 0
                 &mut accepted.clone(),
                 Duration::from_secs(30),
                 || {},
+                || panic!("a non-close control must retain its admission timestamp"),
             ),
             super::IssueMonitorControlCommit::RetryableFailure
         );
@@ -14299,6 +14396,7 @@ exit 0
             &mut accepted,
             Duration::from_secs(30),
             || {},
+            || panic!("receipt replay must not read the current time"),
         );
         assert!(
             matches!(retry, super::IssueMonitorControlCommit::Committed { .. }),

@@ -841,6 +841,8 @@ pub struct IssueMonitorControlReceipt {
     pub should_scan: bool,
     #[serde(default)]
     pub authority_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_close_applied_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40563,11 +40565,24 @@ mod tests {
         assert_eq!(legacy.last_control_receipt, None);
         assert_eq!(IssueMonitorPrefs::default().last_control_receipt, None);
 
+        let legacy_receipt: IssueMonitorControlReceipt =
+            serde_json::from_value(serde_json::json!({
+                "control_id": "legacy-control", "should_scan": true,
+            }))
+            .expect("pre-application-time receipt deserializes");
+        assert_eq!(legacy_receipt.window_close_applied_at, None);
+        assert!(serde_json::to_value(legacy_receipt)
+            .unwrap()
+            .get("window_close_applied_at")
+            .is_none());
         let receipt = IssueMonitorControlReceipt {
             control_id: uuid::Uuid::new_v4().to_string(),
             should_scan: true,
             authority_changed: false,
+            window_close_applied_at: Some("2026-09-01T00:03:00Z".into()),
         };
+        let receipt: IssueMonitorControlReceipt =
+            serde_json::from_value(serde_json::to_value(receipt).unwrap()).unwrap();
         let restored = test_monitor_with_prefs(
             IssueMonitorConfig::default(),
             IssueMonitorPrefs {
