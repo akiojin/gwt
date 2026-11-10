@@ -3438,6 +3438,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             } finally {
               terminalOutputBatcher.schedulePending(windowId);
             }
+            if (window.__gwtPlaywrightTestBridge === true) {
+              runtime.playwrightSnapshotApplied = runtime.playwrightSnapshotAccepted ?? 0;
+            }
           },
           onError: (error, stage) => {
             console.warn(`terminal snapshot ${stage} failed for ${windowId}`, error);
@@ -3542,6 +3545,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       function replaceTerminalSnapshot(windowId, base64) {
         const runtime = terminalMap.get(windowId);
+        if (runtime && window.__gwtPlaywrightTestBridge === true) {
+          runtime.playwrightSnapshotAccepted = (runtime.playwrightSnapshotAccepted ?? 0) + 1;
+        }
         terminalOutputBatcher.beginSnapshot(windowId);
         pendingSnapshotMap.set(windowId, base64);
         if (base64 && runtime) {
@@ -6269,6 +6275,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               isReady: runtime?.isReady ?? null,
               readOnly: runtime?.readOnly ?? null,
               viewportRefreshPending: runtime?.viewportRefreshPending === true,
+              snapshotAccepted: runtime?.playwrightSnapshotAccepted ?? 0,
+              snapshotApplied: runtime?.playwrightSnapshotApplied ?? 0,
+              snapshotPending: runtime?.snapshotWriteCoordinator?.shouldDeferOutput() ?? false,
               cols: terminal?.cols ?? 0,
               rows: terminal?.rows ?? 0,
               baseY: buffer?.baseY ?? 0,
@@ -6302,6 +6311,27 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               }
             }
             return lines.join("\n");
+          },
+          logicalBufferLines(windowId) {
+            const buffer = terminalMap.get(windowId)?.terminal?.buffer?.active;
+            if (!buffer) return { lines: [], scrollbackLineCount: 0 };
+            const lines = [];
+            const ends = [];
+            for (let index = 0; index < buffer.length; index += 1) {
+              const line = buffer.getLine(index);
+              if (!line) continue;
+              const text = line.translateToString(true);
+              if (line.isWrapped && lines.length) {
+                lines[lines.length - 1] += text;
+              } else {
+                lines.push(text);
+              }
+              ends[lines.length - 1] = index;
+            }
+            return {
+              lines,
+              scrollbackLineCount: ends.filter((end) => end < buffer.baseY).length,
+            };
           },
         });
       }
