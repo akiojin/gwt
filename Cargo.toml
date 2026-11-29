@@ -117,7 +117,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # File system watcher (gwt-spec issue)
 notify = "8"
-notify-debouncer-mini = "0.7"
+notify-debouncer-mini = "0.8"
 
 # .gitignore filtering for the watcher
 ignore = "0.4"
