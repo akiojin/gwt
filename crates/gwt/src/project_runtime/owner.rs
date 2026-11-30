@@ -15943,12 +15943,13 @@ mod tests {
 
     /// Issue #8128: serialize the descriptor-counting tests in this module
     /// so their panes cannot pollute each other's process-wide fd table.
+    /// A tokio mutex is used because the guard is held across awaits.
     #[cfg(unix)]
-    fn tty_fd_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    async fn tty_fd_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .await
     }
 
     #[cfg(unix)]
@@ -16006,7 +16007,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn failed_pane_retirement_releases_descriptors_while_retained() {
-        let _fd_guard = tty_fd_test_lock();
+        let _fd_guard = tty_fd_test_lock().await;
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         let (state, receiver, handle) = owner_fixture(root.path());
@@ -16157,7 +16158,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn failed_agent_retirement_releases_descriptors_while_retained() {
-        let _fd_guard = tty_fd_test_lock();
+        let _fd_guard = tty_fd_test_lock().await;
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -16296,7 +16297,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_handoff_records_unproven_pane_retirement_without_reallocating_on_restart() {
-        let _fd_guard = tty_fd_test_lock();
+        let _fd_guard = tty_fd_test_lock().await;
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         settle_tty_fds();
