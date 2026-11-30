@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.181.1] - 2026-11-30
+
+### Bug Fixes
+
+- **owner:** Release PTY descriptors when a pane retirement fails
+
 ## [9.181.0] - 2026-11-30
 
 ### Bug Fixes
