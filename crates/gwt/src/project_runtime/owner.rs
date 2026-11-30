@@ -2230,9 +2230,17 @@ impl OwnerState {
                         // retry can never succeed while nobody drains its
                         // output (Issue #8121). Release the descriptors now;
                         // the child handle and exit status stay available
-                        // for the retry.
-                        if let Retirement::Pane { pane, .. } = &captured {
-                            pane.pty().release_descriptors();
+                        // for the retry. Agent captures hold their prepared
+                        // pane the same way, so they release it too
+                        // (Issue #8128).
+                        match &captured {
+                            Retirement::Pane { pane, .. } => {
+                                pane.pty().release_descriptors();
+                            }
+                            Retirement::Agent { success, .. } => {
+                                success.pane.pty().release_descriptors();
+                            }
+                            _ => {}
                         }
                         self.retirements
                             .insert((id.clone(), incarnation), Some(captured));
