@@ -15974,13 +15974,10 @@ mod tests {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
             }
         }
-        // test-hygiene: allow-wall-clock-deadline Bounds reaping the killed fixture child; the exit status is the completion proof.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while pty.try_wait().unwrap().is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "disarmed fixture child was not reaped"
-            );
+            // test-hygiene: allow-wall-clock-deadline Bounds reaping the killed fixture child; the exit status is the completion proof.
+            assert!(std::time::Instant::now() < deadline, "disarmed child not reaped");
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
@@ -16139,6 +16136,9 @@ mod tests {
             0,
             "a successful retirement is not retained"
         );
+        // The success path releases descriptors by dropping the handle;
+        // this test's own Arc is the last reference keeping them open.
+        drop(ok_pty);
         settle_tty_fds();
         assert_eq!(
             open_tty_fds(),

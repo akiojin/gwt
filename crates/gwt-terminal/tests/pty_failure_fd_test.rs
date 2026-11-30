@@ -186,6 +186,10 @@ fn emfile_helper_process() {
 /// Issue #8128: with the descriptor table exhausted, PTY spawn degrades to
 /// a surfaced error: attempts keep failing, the tty count does not grow,
 /// and freeing the held PTYs restores the baseline.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the EMFILE harness must re-execute this exact integration-test binary under a lowered RLIMIT_NOFILE"
+)]
 #[test]
 fn emfile_exhaustion_fails_cleanly_without_fd_growth() {
     let _guard = pty_test_lock();
