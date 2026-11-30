@@ -6948,6 +6948,21 @@ fn autonomous_liveness_anchor_elapsed_secs(
     }
 }
 
+/// Whether two autonomous failure messages describe the same failure.
+///
+/// Issue #8121: descriptor-exhaustion refusals embed the live open-FD count
+/// in the descriptor-budget annotation, which moves between attempts while
+/// the underlying refusal stays identical, so the comparison strips that
+/// annotation. Windowless launch timeouts likewise differ only in delivery
+/// IDs and elapsed time, which describe the same timeout rather than new
+/// information that resets the retry ladder.
+fn autonomous_failure_messages_match(previous: &str, message: &str) -> bool {
+    gwt_core::fd_limit::strip_fd_budget_suffix(previous)
+        == gwt_core::fd_limit::strip_fd_budget_suffix(message)
+        || (previous.starts_with(WINDOWLESS_LAUNCH_TIMEOUT_MESSAGE)
+            && message.starts_with(WINDOWLESS_LAUNCH_TIMEOUT_MESSAGE))
+}
+
 /// SPEC #3200 T-043/FR-029: bounded exponential backoff (seconds) for the
 /// `attempt`-th transient retry. attempt 1 ⇒ `base_secs`, doubling each
 /// subsequent attempt, clamped to `cap_secs`. Saturating arithmetic so large
@@ -7153,6 +7168,10 @@ pub enum AutonomousFailureOutcome {
     /// The launch is alive and stays in place: no slot reclaimed, no attempt
     /// consumed; the PM is asked to steer it (`count` requests so far).
     SteeringRequested { count: u32 },
+    /// Issue #8121: the attempts are spent and the failure is unchanged, so
+    /// the row is parked for a human instead of re-queued. Carries the final
+    /// attempt count.
+    NeedsHuman { attempt: u32 },
 }
 
 impl AutonomousIssueRecord {
@@ -10625,13 +10644,7 @@ impl IssueMonitorState {
         }
         self.autonomous_record(issue_number)
             .and_then(|record| record.last_failure_message.as_deref())
-            .is_some_and(|previous| {
-                previous == message
-                    // Delivery IDs and elapsed time describe the same timeout,
-                    // rather than new information that resets the retry ladder.
-                    || (previous.starts_with(WINDOWLESS_LAUNCH_TIMEOUT_MESSAGE)
-                        && message.starts_with(WINDOWLESS_LAUNCH_TIMEOUT_MESSAGE))
-            })
+            .is_some_and(|previous| autonomous_failure_messages_match(previous, message))
     }
 
     /// SPEC #3200 T-022: set the lifecycle phase of an issue's current attempt.
@@ -10768,8 +10781,27 @@ impl IssueMonitorState {
         now: &str,
     ) -> AutonomousFailureOutcome {
         let message = message.into();
+        // Issue #8121: capture the previous failure before this attempt
+        // overwrites it; the park decision below compares against it.
+        let previous_failure = self
+            .autonomous_record(issue_number)
+            .and_then(|record| record.last_failure_message.clone());
         let attempt = self.record_classified_attempt(issue_number, classification);
         let max = self.autonomous_tuning.max_attempts;
+        // Issue #8121: an unchanging failure recorded past the attempt cap
+        // is deterministic — no later scan can resolve it on its own — so
+        // park the row for a human instead of requeueing it forever. The
+        // #4161 AC-6 check reaches only failures routed through the
+        // in-flight funnel; failures recorded straight into this ladder
+        // (the daemon's launch-binding path) bypassed it, and the fleet
+        // retried `attempts exhausted (59/3)` until the host ran out of
+        // PTYs. The boundary matches AC-6: the ladder still owns the row
+        // at the cap itself, and the first failure past it parks. A
+        // failure that keeps changing stays in the ladder (#3944 AC-2).
+        let park_for_human = attempt > max
+            && previous_failure
+                .as_deref()
+                .is_some_and(|previous| autonomous_failure_messages_match(previous, &message));
         let backoff = autonomous_retry_backoff_secs(
             attempt,
             self.autonomous_tuning.retry_backoff_base_secs,
@@ -10840,6 +10872,20 @@ impl IssueMonitorState {
         self.released_failures.insert(issue_number, release.clone());
         self.merge_requeue_audit(std::iter::once(release));
         self.apply_failure_release(issue_number, true);
+        if park_for_human {
+            let reason_message = self
+                .autonomous_record(issue_number)
+                .and_then(|record| record.last_failure_message.clone())
+                .unwrap_or_default();
+            self.escalate_to_needs_human(
+                issue_number,
+                NeedsHumanKind::UserChoiceRequired,
+                format!(
+                    "autonomous attempts exhausted ({attempt}/{max}) with an unchanging failure: {reason_message}"
+                ),
+            );
+            return AutonomousFailureOutcome::NeedsHuman { attempt };
+        }
         AutonomousFailureOutcome::Retry { attempt }
     }
 
@@ -50546,6 +50592,103 @@ mod tests {
             monitor.inbox_item(42).map(|item| item.state),
             Some(MonitorInboxState::Queued)
         );
+    }
+
+    /// Issue #8121: while a descriptor leak drains the host, every launch
+    /// fails with the same `EMFILE` refusal, but the descriptor-budget
+    /// annotation embedded in the message reports the live open-FD count, so
+    /// no two messages are ever byte-identical. The sameness test must ignore
+    /// that annotation, and the ladder itself must park the row past the cap:
+    /// failures recorded straight into the ladder (the daemon's launch
+    /// binding path) never pass the routed check that #4161 AC-6 added, so
+    /// the fleet retried `attempts exhausted (59/3)` forever.
+    #[test]
+    fn unchanging_fd_exhaustion_failure_parks_at_the_attempt_cap() {
+        let mut monitor = launched_monitor(42, "tab-1::agent-1");
+        monitor.autonomous_tuning.max_attempts = 3;
+        let failure = |open_fds: usize| {
+            format!(
+                "PTY creation failed: failed to openpty: Too many open files (os error 24) \
+                 [open fds {open_fds}, soft RLIMIT_NOFILE 8192, hard 65536]"
+            )
+        };
+
+        assert_eq!(
+            monitor.record_autonomous_failure(42, failure(401), "2026-11-30T00:00:00Z"),
+            AutonomousFailureOutcome::Retry { attempt: 1 }
+        );
+        assert_eq!(
+            monitor.record_autonomous_failure(42, failure(455), "2026-11-30T00:01:00Z"),
+            AutonomousFailureOutcome::Retry { attempt: 2 }
+        );
+        assert_eq!(
+            monitor.record_autonomous_failure(42, failure(512), "2026-11-30T00:02:00Z"),
+            AutonomousFailureOutcome::Retry { attempt: 3 },
+            "the ladder still owns the row at the cap itself (#4161 AC-6)"
+        );
+        assert_eq!(
+            monitor.inbox_item(42).map(|item| item.state),
+            Some(MonitorInboxState::Queued)
+        );
+        assert_eq!(
+            monitor.record_autonomous_failure(42, failure(512), "2026-11-30T00:03:00Z"),
+            AutonomousFailureOutcome::NeedsHuman { attempt: 4 },
+            "the same refusal past the cap parks the row instead of requeueing it"
+        );
+        assert_eq!(
+            monitor.autonomous_record(42).map(|record| record.phase),
+            Some(AutonomousPhase::NeedsHuman)
+        );
+        assert_eq!(
+            monitor.inbox_item(42).map(|item| item.state),
+            Some(MonitorInboxState::NeedsHuman)
+        );
+        assert!(
+            !monitor.queue.contains(&42),
+            "a parked row must not be retried by the next scan"
+        );
+        // A later identical refusal (for example a stale failure report from
+        // the attempt that was in flight when the row parked) must not
+        // resurrect the row into the ladder.
+        monitor.record_autonomous_failure(42, failure(512), "2026-11-30T00:04:00Z");
+        assert_eq!(
+            monitor.autonomous_record(42).map(|record| record.phase),
+            Some(AutonomousPhase::NeedsHuman)
+        );
+        assert!(!monitor.queue.contains(&42));
+    }
+
+    /// Issue #8121: the routed launch-failure check from #4161 AC-6 compares
+    /// the same descriptor-budget-annotated messages, so it must apply the
+    /// same normalization — otherwise an FD-exhaustion refusal whose count
+    /// annotation moves between attempts never reads as unchanging there
+    /// either.
+    #[test]
+    fn routed_fd_exhaustion_failure_with_moving_fd_count_needs_a_human() {
+        let mut monitor = launched_monitor(42, "tab-1::agent-1");
+        monitor.set_autonomous_mode(true);
+        monitor.autonomous_tuning.max_attempts = 2;
+        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+        let failure = |open_fds: usize| {
+            format!(
+                "PTY creation failed: bind PTY start gate: Too many open files (os error 24) \
+                 [open fds {open_fds}, soft RLIMIT_NOFILE 8192, hard 65536]"
+            )
+        };
+
+        monitor.record_agent_issue_failed(42, failure(233));
+        monitor.complete_active_launch(42, "tab-1::agent-1b");
+        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+        monitor.record_agent_issue_failed(42, failure(240));
+        monitor.complete_active_launch(42, "tab-1::agent-1c");
+        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+        monitor.record_agent_issue_failed(42, failure(251));
+
+        assert_eq!(
+            monitor.autonomous_record(42).map(|record| record.phase),
+            Some(AutonomousPhase::NeedsHuman)
+        );
+        assert!(!monitor.queue.contains(&42));
     }
 
     /// Issue #4161 AC-9: a row that has failed to launch on every pass and a
