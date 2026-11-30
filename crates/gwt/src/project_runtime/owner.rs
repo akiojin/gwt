@@ -15977,7 +15977,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while pty.try_wait().unwrap().is_none() {
             // test-hygiene: allow-wall-clock-deadline Bounds reaping the killed fixture child; the exit status is the completion proof.
-            assert!(std::time::Instant::now() < deadline, "disarmed child not reaped");
+            assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
