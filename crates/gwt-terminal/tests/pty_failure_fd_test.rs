@@ -118,3 +118,91 @@ fn pending_pty_drop_cycles_do_not_leak_fds() {
         "dropping an unreleased pending PTY leaked descriptors"
     );
 }
+
+const EMFILE_HELPER_ENV: &str = "GWT_TERMINAL_FD_TEST_EMFILE_HELPER";
+
+fn sleep_config() -> SpawnConfig {
+    SpawnConfig {
+        command: "/bin/sh".to_string(),
+        args: vec!["-c".to_string(), "sleep 30".to_string()],
+        cols: 80,
+        rows: 24,
+        env: HashMap::new(),
+        remove_env: Vec::new(),
+        cwd: None,
+    }
+}
+
+/// Runs only as the re-executed child of
+/// [`emfile_exhaustion_fails_cleanly_without_fd_growth`], under a tiny
+/// RLIMIT_NOFILE imposed by the parent's shell. The verdict is based on
+/// attempt counts, never on elapsed time.
+#[test]
+fn emfile_helper_process() {
+    if std::env::var(EMFILE_HELPER_ENV).ok().as_deref() != Some("1") {
+        return;
+    }
+    let baseline = open_tty_fds();
+    let mut held: Vec<PtyHandle> = Vec::new();
+    let mut exhausted = false;
+    for _ in 0..128 {
+        match PtyHandle::spawn(sleep_config()) {
+            Ok(handle) => held.push(handle),
+            Err(_) => {
+                exhausted = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        exhausted && !held.is_empty(),
+        "spawning must eventually fail once the descriptor table is full"
+    );
+    let at_exhaustion = open_tty_fds();
+    // Every further attempt must surface the failure instead of spinning
+    // or leaking a partially opened PTY.
+    for _ in 0..10 {
+        assert!(
+            PtyHandle::spawn(sleep_config()).is_err(),
+            "spawn under exhaustion must keep failing"
+        );
+    }
+    assert_eq!(
+        open_tty_fds(),
+        at_exhaustion,
+        "failed spawns under exhaustion leaked descriptors"
+    );
+    drop(held);
+    settle();
+    assert_eq!(
+        open_tty_fds(),
+        baseline,
+        "dropping the held PTYs must return the fd table to baseline"
+    );
+    let recovered = PtyHandle::spawn(sleep_config()).expect("spawn recovers once fds are freed");
+    drop(recovered);
+}
+
+/// Issue #8128: with the descriptor table exhausted, PTY spawn degrades to
+/// a surfaced error: attempts keep failing, the tty count does not grow,
+/// and freeing the held PTYs restores the baseline.
+#[test]
+fn emfile_exhaustion_fails_cleanly_without_fd_growth() {
+    let _guard = pty_test_lock();
+    let exe = std::env::current_exe().expect("test exe");
+    let script = format!(
+        "ulimit -n 96; exec '{}' --exact emfile_helper_process --nocapture",
+        exe.display()
+    );
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .env(EMFILE_HELPER_ENV, "1")
+        .output()
+        .expect("run the emfile helper process");
+    assert!(
+        output.status.success(),
+        "emfile helper failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
