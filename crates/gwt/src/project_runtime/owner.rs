@@ -2224,6 +2224,16 @@ impl OwnerState {
                     if result.is_err() {
                         tracing::warn!(target: "gwt.owner.recovery", project_key = %self.project_key,
                             window_id = %id, incarnation, error = ?result.as_ref().err(), "exact owner retirement failed");
+                        // A failed retirement is kept for reconcile retries,
+                        // but an unreaped pane would otherwise hold its master
+                        // and writer /dev/ptmx descriptors forever, and the
+                        // retry can never succeed while nobody drains its
+                        // output (Issue #8121). Release the descriptors now;
+                        // the child handle and exit status stay available
+                        // for the retry.
+                        if let Retirement::Pane { pane, .. } = &captured {
+                            pane.pty().release_descriptors();
+                        }
                         self.retirements
                             .insert((id.clone(), incarnation), Some(captured));
                     } else {
