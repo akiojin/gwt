@@ -4960,6 +4960,29 @@ impl AppRuntime {
             })
     }
 
+    /// Issue #8121: the identity half of
+    /// `retain_current_local_agent_activity`'s validation — the project key
+    /// plus the owner host id. An observation whose owner start time could
+    /// not be read carries a `<pid>:unknown` host id and can never satisfy
+    /// this while that owner stays registered, so a rejection on identity
+    /// grounds repeats identically on every recapture.
+    fn local_agent_activity_identity_is_current(
+        &self,
+        tab_id: &str,
+        activity: &gwt::LocalAgentActivityView,
+    ) -> bool {
+        self.project_key_for_tab(tab_id)
+            .is_some_and(|key| key.as_str() == activity.project_key)
+            && self.local_agent_activity_owner(tab_id).map_or_else(
+                || {
+                    activity
+                        .host_id
+                        .starts_with(&format!("{}:", std::process::id()))
+                },
+                |owner| activity.host_id == format!("{}:{}", owner.pid, owner.host_started_at),
+            )
+    }
+
     /// Cache replay may subtract retired/replaced runtimes, but must never
     /// promote a candidate or refresh the timestamp of earlier process proof.
     pub(crate) fn retain_current_local_agent_activity(
@@ -5506,7 +5529,32 @@ impl AppRuntime {
                         // Reject the serialized predecessor and recapture on
                         // the worker, keeping process I/O off the GUI thread.
                         close_cache_current = false;
-                        self.schedule_active_work_projection_refresh(&key, None);
+                        if prepared_projection
+                            .projection
+                            .local_agent_activity
+                            .as_ref()
+                            .is_some_and(|activity| {
+                                !self.local_agent_activity_identity_is_current(
+                                    &prepared.tab_id,
+                                    activity,
+                                )
+                            })
+                        {
+                            // Issue #8121: the observation's owner identity
+                            // cannot be verified (its host id carries
+                            // `unknown` for the owner start time). The same
+                            // observation would be rejected identically
+                            // forever, so neither publish it nor chain an
+                            // immediate full rebuild; it is recaptured on
+                            // the next owner/pane state change or by the
+                            // interval observation path instead.
+                            tracing::debug!(
+                                tab_id = %prepared.tab_id,
+                                "Active Work projection activity identity unverifiable; preserving last-good cache without immediate recapture"
+                            );
+                        } else {
+                            self.schedule_active_work_projection_refresh(&key, None);
+                        }
                     } else {
                         if let Some(project) = self
                             .active_work_projection_refresh
