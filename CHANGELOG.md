@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.181.3] - 2026-12-01
+
+### Bug Fixes
+
+- **core:** Make latest_agents single-pass to remove quadratic session scan
+
 ## [9.181.2] - 2026-12-01
 
 ### Bug Fixes
