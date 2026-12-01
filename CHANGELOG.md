@@ -1,6 +1,14 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.181.2] - 2026-12-01
+
+### Bug Fixes
+
+- **app:** Skip context comparison for non-output events in queue coalescing
+- **app:** Coalesce owner inventory requests per project
+- **app:** Stop active work projection recapture loop on unverifiable identity
+
 ## [9.181.1] - 2026-11-30
 
 ### Bug Fixes
