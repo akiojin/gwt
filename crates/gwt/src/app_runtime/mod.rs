@@ -208,11 +208,28 @@ fn terminal_grid_coalescing_order(
     }
 }
 
+/// Issue #8121: whether the event, unwrapping project-completion layers,
+/// is an owner output observation — the only shape
+/// `owner_output_coalescing_order` can coalesce. Checking this first keeps
+/// the background queue scan from paying a full `ProjectContext`
+/// comparison for every pending non-output event.
+fn is_owner_output_event(event: &UserEvent) -> bool {
+    use gwt::project_runtime::events::OwnerEvent;
+    match event {
+        UserEvent::ProjectCompletion { event, .. } => is_owner_output_event(event),
+        UserEvent::ProjectOwnerEvent { event, .. } => matches!(event, OwnerEvent::Output { .. }),
+        _ => false,
+    }
+}
+
 fn owner_output_coalescing_order(
     incoming: &UserEvent,
     pending: &UserEvent,
 ) -> Option<std::cmp::Ordering> {
     use gwt::project_runtime::events::OwnerEvent;
+    if !is_owner_output_event(incoming) || !is_owner_output_event(pending) {
+        return None;
+    }
     match (incoming, pending) {
         (
             UserEvent::ProjectCompletion { context, event },
