@@ -208,11 +208,28 @@ fn terminal_grid_coalescing_order(
     }
 }
 
+/// Issue #8121: whether the event, unwrapping project-completion layers,
+/// is an owner output observation — the only shape
+/// `owner_output_coalescing_order` can coalesce. Checking this first keeps
+/// the background queue scan from paying a full `ProjectContext`
+/// comparison for every pending non-output event.
+fn is_owner_output_event(event: &UserEvent) -> bool {
+    use gwt::project_runtime::events::OwnerEvent;
+    match event {
+        UserEvent::ProjectCompletion { event, .. } => is_owner_output_event(event),
+        UserEvent::ProjectOwnerEvent { event, .. } => matches!(event, OwnerEvent::Output { .. }),
+        _ => false,
+    }
+}
+
 fn owner_output_coalescing_order(
     incoming: &UserEvent,
     pending: &UserEvent,
 ) -> Option<std::cmp::Ordering> {
     use gwt::project_runtime::events::OwnerEvent;
+    if !is_owner_output_event(incoming) || !is_owner_output_event(pending) {
+        return None;
+    }
     match (incoming, pending) {
         (
             UserEvent::ProjectCompletion { context, event },
@@ -1764,6 +1781,14 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) project_owner_connection_id: u64,
     pub(crate) project_owner_identity: Option<gwt::daemon_subscriber::ProjectOwnerIdentity>,
     pub(crate) project_owner_execution_status: Option<gwt::protocol::ProjectExecutionStatusView>,
+    /// Issue #8121: an owner inventory (ListPanes) is currently running for
+    /// this project. Plain inventory requests arriving while one is in
+    /// flight are coalesced into `owner_inventory_rerun` instead of each
+    /// spawning their own runtime, connection, and full pane listing.
+    pub(crate) owner_inventory_inflight: std::cell::Cell<bool>,
+    /// Issue #8121: a plain inventory request arrived while one was in
+    /// flight; the completion handler re-runs exactly one inventory.
+    pub(crate) owner_inventory_rerun: std::cell::Cell<bool>,
     /// Latest close preview nonce for each requesting connection; never persisted.
     pub(crate) close_project_nonces: HashMap<ClientId, String>,
     pub(crate) project_views: project_execution_policy::ProjectViewState,
@@ -1881,6 +1906,8 @@ pub(crate) fn initial_project_states(
                     project_owner_connection_id: 0,
                     project_owner_identity: None,
                     project_owner_execution_status: None,
+                    owner_inventory_inflight: Default::default(),
+                    owner_inventory_rerun: Default::default(),
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
@@ -4953,6 +4980,8 @@ impl AppRuntime {
                     project_owner_connection_id: 0,
                     project_owner_identity: None,
                     project_owner_execution_status: None,
+                    owner_inventory_inflight: Default::default(),
+                    owner_inventory_rerun: Default::default(),
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
@@ -17664,6 +17693,21 @@ impl AppRuntime {
         focus_owner_pane: Option<String>,
         continue_request: Option<(String, String, String)>,
     ) -> Vec<OutboundEvent> {
+        // Issue #8121: coalesce plain inventory requests per project.
+        // Focus and continue requests carry caller-visible work and always
+        // run; plain refresh requests collapse into at most one re-run, so
+        // an Invalidated storm cannot fan out into one runtime, connection,
+        // and full pane listing per event.
+        let coalesce = focus_owner_pane.is_none() && continue_request.is_none();
+        if coalesce {
+            if let Some(state) = self.project_state(context) {
+                if state.owner_inventory_inflight.get() {
+                    state.owner_inventory_rerun.set(true);
+                    return Vec::new();
+                }
+                state.owner_inventory_inflight.set(true);
+            }
+        }
         let status_revisions = self
             .runtimes
             .values()
@@ -17753,6 +17797,15 @@ impl AppRuntime {
                 },
             )));
         }) {
+            if coalesce {
+                // No completion will arrive for a job that never spawned;
+                // release the gate so later requests are not coalesced
+                // into a re-run that never fires.
+                if let Some(state) = self.project_state(&failure_context) {
+                    state.owner_inventory_inflight.set(false);
+                    state.owner_inventory_rerun.set(false);
+                }
+            }
             if let Some((client_id, operation_id, work_id)) = failure_request {
                 return vec![OutboundEvent::reply(
                     client_id,
@@ -17860,6 +17913,42 @@ impl AppRuntime {
             }
     }
 
+    /// Issue #8121: mark the project's owner inventory as finished and, if
+    /// a plain request was coalesced while it ran, re-run exactly one
+    /// inventory. Called on every terminal path of the completion handler
+    /// except the GuiSlice re-send, which continues the same inventory.
+    fn finish_owner_inventory(
+        &mut self,
+        context: &ProjectContext,
+        connection_id: Option<u64>,
+    ) -> Vec<OutboundEvent> {
+        let (rerun, current_connection_id) = match self.project_state_mut(context) {
+            Some(state) => {
+                state.owner_inventory_inflight.set(false);
+                (
+                    state.owner_inventory_rerun.replace(false),
+                    state.project_owner_connection_id,
+                )
+            }
+            None => (false, 0),
+        };
+        if rerun {
+            // The coalesced request may have named a newer owner connection
+            // than the run that just finished (e.g. health recovery arrived
+            // while an inventory for the stale connection was in flight).
+            // Re-run against the connection the project currently accepts;
+            // reusing the finished run's connection id would make the
+            // re-run's completion fail the currency check and be discarded,
+            // losing the refresh entirely.
+            let rerun_connection = Some(current_connection_id)
+                .filter(|id| *id > 0)
+                .or(connection_id);
+            self.queue_owner_inventory(context, rerun_connection, None, None)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(crate) fn handle_remote_owner_inventory_complete(
         &mut self,
         completion: RemoteOwnerInventoryComplete,
@@ -17875,12 +17964,12 @@ impl AppRuntime {
             pm_prefs,
         } = completion;
         if !self.project_context_is_current(&context) {
-            return Vec::new();
+            return self.finish_owner_inventory(&context, connection_id);
         }
         let mut panes = match result {
             Ok(panes) => panes,
             Err(error) => {
-                return continue_request
+                let mut events: Vec<OutboundEvent> = continue_request
                     .map(|(client_id, operation_id, work_id)| {
                         OutboundEvent::reply(
                             client_id,
@@ -17895,25 +17984,27 @@ impl AppRuntime {
                         )
                     })
                     .into_iter()
-                    .collect()
+                    .collect();
+                events.extend(self.finish_owner_inventory(&context, connection_id));
+                return events;
             }
         };
         let Some(client) = client else {
-            return Vec::new();
+            return self.finish_owner_inventory(&context, connection_id);
         };
         let Some(identity) = client.identity().cloned() else {
-            return Vec::new();
+            return self.finish_owner_inventory(&context, connection_id);
         };
         if let Some(connection_id) = connection_id {
             if !self.project_owner_event_is_current(&context, connection_id, &identity) {
-                return Vec::new();
+                return self.finish_owner_inventory(&context, Some(connection_id));
             }
         } else if self
             .project_state(&context)
             .and_then(|state| state.project_owner_identity.as_ref())
             .is_some_and(|accepted| accepted != &identity)
         {
-            return Vec::new();
+            return self.finish_owner_inventory(&context, connection_id);
         }
         let mut events = Vec::new();
         let mut budget = GuiSliceBudget::production();
@@ -18097,6 +18188,7 @@ impl AppRuntime {
                 events.extend(self.focus_window_events(&window_id));
             }
         }
+        events.extend(self.finish_owner_inventory(&context, connection_id));
         events
     }
 }
