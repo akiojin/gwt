@@ -1593,7 +1593,7 @@ fn worktree_group_scans<'a>(
                 } else {
                     let groups = local_group_scans(std::mem::take(&mut scan.sources));
                     if let Some(facts) = &scan.facts {
-                        if facts.settled && facts.bucket_count > 0 {
+                        if facts.settled && (facts.bucket_count > 0 || facts.flat_count > 0) {
                             if let Some(group) =
                                 groups.iter().find(|group| group.name == scan.group)
                             {
@@ -1657,11 +1657,17 @@ struct GroupScanFacts {
     legacy: Option<String>,
     events_dir: Option<ShardDirIdentity>,
     buckets_digest: String,
-    /// Digest buckets the scan encountered. A group record is written
-    /// only for a store that has at least one (#8121 keeps the short
-    /// circuit bucket-side; legacy-only and flat-only stores keep their
-    /// previous sidecar behavior exactly).
+    /// Digest buckets the scan encountered.
     bucket_count: usize,
+    /// Legacy flat shards listed directly in the events directory.
+    /// A group record is written for a store that has buckets or flat
+    /// shards: the events directory's identity covers the flat set
+    /// exactly as it covers the bucket set (the same trust the flat
+    /// scan memo already places in it), so a flat-only store can be
+    /// short-circuited by directory stamps alone instead of stat-ing
+    /// every shard on every cold start (#8121 round 10). Legacy-only
+    /// stores (no events directory) keep their previous behavior.
+    flat_count: usize,
     /// Every stamp behind the facts stood still past the settle window,
     /// so a record written from them cannot bless a same-tick publish.
     settled: bool,
@@ -1787,6 +1793,7 @@ fn scan_worktree_entry(
         events_dir: None,
         buckets_digest: shard_buckets_digest(&BTreeMap::new()),
         bucket_count: 0,
+        flat_count: 0,
         settled: true,
     };
     match std::fs::symlink_metadata(&legacy_path) {
@@ -1821,6 +1828,7 @@ fn scan_worktree_entry(
                 if is_work_event_writer_temp_residue(&store_entry.path()) {
                     continue;
                 }
+                facts.flat_count += 1;
                 match &flat_memo {
                     Some(memo) => {
                         let name = store_entry.file_name();
