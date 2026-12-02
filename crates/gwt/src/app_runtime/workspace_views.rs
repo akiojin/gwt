@@ -338,13 +338,22 @@ impl ActiveWorkProjectionFingerprint {
             "summaries": input.work_ai_summaries,
             "local": sorted(&input.local_worktree_branches),
         });
-        let works =
-            gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&input.project_root);
+        // Issue #8121: resolve each path's repository identity at most once
+        // per capture. The store paths, the hook-health discussion log, and
+        // the trusted directory all derive from that one resolution. The memo
+        // is local: every capture resolves afresh.
+        let mut scopes: HashMap<&Path, gwt_core::paths::ProjectScope> = HashMap::new();
+        let project_hash = scopes
+            .entry(input.project_root.as_path())
+            .or_insert_with(|| gwt_core::paths::resolve_project_scope(&input.project_root))
+            .hash
+            .clone();
+        let works = gwt_core::paths::gwt_workspace_work_items_path(&project_hash);
         let mut paths = vec![
             works.with_extension("detachments.json"),
             works,
-            gwt_core::paths::gwt_workspace_projection_path_for_repo_path(&input.project_root),
-            gwt_core::paths::gwt_workspace_journal_path_for_repo_path(&input.project_root),
+            gwt_core::paths::gwt_workspace_projection_path(&project_hash),
+            gwt_core::paths::gwt_workspace_journal_path(&project_hash),
         ];
         // Enumerate only projection dependencies, never the whole HOME. Missing
         // directories are inputs too; any other I/O error disables memoization.
@@ -375,8 +384,25 @@ impl ActiveWorkProjectionFingerprint {
             .collect::<HashSet<_>>();
         for root in roots {
             projection_dependency_files(&root.join(".gwt/skill-state"), 2, &mut paths).ok()?;
-            paths.extend(gwt::cli::hook::health::managed_hook_health_dependency_paths(root));
-            if let Some(trusted) = gwt::cli::trusted_store::trusted_dir_for_worktree(root) {
+            let scope = scopes
+                .entry(root)
+                .or_insert_with(|| gwt_core::paths::resolve_project_scope(root));
+            paths.extend(
+                gwt::cli::hook::health::managed_hook_health_dependency_paths(root, &scope.hash),
+            );
+            // The trusted store keys on the strict identity `detect_repo_hash`
+            // returns: the path's own repository origin, never a nested bare
+            // repository or a path fallback.
+            if matches!(
+                scope.source,
+                gwt_core::paths::ProjectScopeSource::Repository(
+                    gwt_core::repo_hash::RepoIdentitySource::Origin
+                )
+            ) {
+                let trusted = gwt::cli::trusted_store::trusted_dir_for_worktree_with_repo_hash(
+                    root,
+                    &scope.hash,
+                );
                 projection_dependency_files(&trusted, 2, &mut paths).ok()?;
             }
         }
@@ -1817,7 +1843,7 @@ fn append_paused_work_items(
             // Keep the closed Work as history inside its physical Workspace.
             // Removing the parent owner keeps this materialization out of an
             // active Issue row; its child retains the original close metadata.
-            let child = active_workspace_child_work(&row, None);
+            let child = active_workspace_child_work(&row, None, None);
             row.works.push(child);
             row.owner = None;
             row.linked_issue_numbers.clear();
@@ -1953,6 +1979,23 @@ pub(crate) fn workspace_work_item_view_from_item(
     session_index: &std::collections::HashMap<&str, &gwt_agent::Session>,
     resume_branches: ResumeBranchIndex<'_>,
 ) -> gwt::WorkspaceHistoryView {
+    workspace_work_item_view_from_item_with_owner_ledgers(
+        item,
+        session_index,
+        resume_branches,
+        None,
+    )
+}
+
+/// [`workspace_work_item_view_from_item`] for one projection build: every row's
+/// diagnosis shares `owner_ledgers` instead of decoding the owner ledger store
+/// again (Issue #8121).
+fn workspace_work_item_view_from_item_with_owner_ledgers(
+    item: &gwt_core::workspace_projection::WorkItem,
+    session_index: &std::collections::HashMap<&str, &gwt_agent::Session>,
+    resume_branches: ResumeBranchIndex<'_>,
+    owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
+) -> gwt::WorkspaceHistoryView {
     gwt::WorkspaceHistoryView {
         id: item.id.clone(),
         title: item.title.clone(),
@@ -1984,6 +2027,7 @@ pub(crate) fn workspace_work_item_view_from_item(
                     container,
                     item.agents.first().map(|agent| agent.session_id.as_str()),
                     session_index,
+                    owner_ledgers,
                 )
             })
             .collect(),
@@ -2082,6 +2126,7 @@ fn workspace_execution_container_view_from_ref(
     container: &gwt_core::workspace_projection::WorkspaceExecutionContainerRef,
     session_id: Option<&str>,
     session_index: &std::collections::HashMap<&str, &gwt_agent::Session>,
+    owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
 ) -> gwt::WorkspaceExecutionContainerView {
     gwt::WorkspaceExecutionContainerView {
         branch: container.branch.clone(),
@@ -2095,8 +2140,11 @@ fn workspace_execution_container_view_from_ref(
         diagnosis: container.worktree_path.as_deref().map(|worktree| {
             let session = session_id.and_then(|id| session_index.get(id.trim()).copied());
             workspace_execution_diagnosis_view(
-                gwt::cli::execution_state::diagnose_for_projection_with_session(
-                    worktree, session_id, session,
+                gwt::cli::execution_state::diagnose_for_projection_with_owner_ledgers(
+                    worktree,
+                    session_id,
+                    session,
+                    owner_ledgers,
                 ),
             )
         }),
@@ -2828,19 +2876,23 @@ pub(super) fn attach_registry_sessions_to_active_works<'a>(
 /// and missing PR metadata is filled from another row in the same branch
 /// group. Old branchless ids keep their own key, so legacy rows never vanish
 /// or fuse.
+///
+/// Projection builds call the `_impl` directly so every row of one build
+/// shares its owner ledger decode; this entry reads the store per row.
+#[cfg(test)]
 pub(super) fn assign_and_merge_workspace_groups(
     active_works: &mut Vec<gwt::ActiveWorkItemView>,
     project_root: &Path,
     session_index: &std::collections::HashMap<&str, &gwt_agent::Session>,
 ) {
-    assign_and_merge_workspace_groups_impl(active_works, project_root, Some(session_index));
+    assign_and_merge_workspace_groups_impl(active_works, project_root, Some(session_index), None);
 }
 
 fn assign_and_merge_workspace_groups_cache_only(
     active_works: &mut Vec<gwt::ActiveWorkItemView>,
     project_root: &Path,
 ) {
-    assign_and_merge_workspace_groups_impl(active_works, project_root, None);
+    assign_and_merge_workspace_groups_impl(active_works, project_root, None, None);
 }
 
 /// Rows mix second-precision `...Z` and fractional `...+00:00` stamps, so
@@ -2857,10 +2909,11 @@ fn assign_and_merge_workspace_groups_impl(
     active_works: &mut Vec<gwt::ActiveWorkItemView>,
     project_root: &Path,
     session_index: Option<&std::collections::HashMap<&str, &gwt_agent::Session>>,
+    owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
 ) {
     for work in active_works.iter_mut() {
         if work.works.is_empty() {
-            let child = active_workspace_child_work(work, session_index);
+            let child = active_workspace_child_work(work, session_index, owner_ledgers);
             work.works.push(child);
         }
         let branch = work
@@ -2964,6 +3017,7 @@ fn assign_and_merge_workspace_groups_impl(
 fn active_workspace_child_work(
     work: &gwt::ActiveWorkItemView,
     session_index: Option<&std::collections::HashMap<&str, &gwt_agent::Session>>,
+    owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
 ) -> gwt::ActiveWorkspaceWorkView {
     let lifecycle_state = work.lifecycle_state.clone();
     let (manual_close_allowed, close_blocked_reason) =
@@ -2989,10 +3043,11 @@ fn active_workspace_child_work(
                 let session_id = work.agents.first().map(|agent| agent.session_id.as_str());
                 let session = session_id.and_then(|id| session_index.get(id.trim()).copied());
                 workspace_execution_diagnosis_view(
-                    gwt::cli::execution_state::diagnose_for_projection_with_session(
+                    gwt::cli::execution_state::diagnose_for_projection_with_owner_ledgers(
                         Path::new(worktree),
                         session_id,
                         session,
+                        owner_ledgers,
                     ),
                 )
             })
@@ -3348,10 +3403,20 @@ fn prepare_active_work_projection(
             .collect::<Vec<_>>();
         let session_index = work_session_index(agent_sessions.iter().map(Arc::as_ref));
         let resume_branches = ResumeBranchIndex::scanned(input.work_known_branch_refs.as_ref());
+        // Issue #8121: one decode of the owner ledger store for every row
+        // diagnosed by this build. Dropped with the build, never reused.
+        let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::default();
         let workspaces = work_items
             .work_items
             .iter()
-            .map(|item| workspace_work_item_view_from_item(item, &session_index, resume_branches))
+            .map(|item| {
+                workspace_work_item_view_from_item_with_owner_ledgers(
+                    item,
+                    &session_index,
+                    resume_branches,
+                    Some(&owner_ledgers),
+                )
+            })
             .collect::<Vec<_>>();
         let mut view = active_work_projection_from_saved_with_journal(
             projection,
@@ -3368,10 +3433,11 @@ fn prepare_active_work_projection(
             &sessions,
             &hook_failures,
         );
-        assign_and_merge_workspace_groups(
+        assign_and_merge_workspace_groups_impl(
             &mut view.active_works,
             &input.project_root,
-            &session_index,
+            Some(&session_index),
+            Some(&owner_ledgers),
         );
         attach_registry_sessions_to_active_works(
             &mut view.active_works,
@@ -6487,6 +6553,9 @@ fn build_active_work_projection(
         // scan's branch snapshot. Probing branches here would spawn Git
         // once per Session on the event-loop thread.
         let resume_branches = ResumeBranchIndex::scanned(job.known_branch_refs.as_ref());
+        // Issue #8121: one decode of the owner ledger store for every row
+        // diagnosed by this build. Dropped with the build, never reused.
+        let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::default();
         // Current and WorkItems share the stable Project State identity.
         // The exact worktree is an event destination, never a second
         // WorkItems discovery root.
@@ -6497,7 +6566,14 @@ fn build_active_work_projection(
             .0
             .work_items
             .iter()
-            .map(|item| workspace_work_item_view_from_item(item, &session_index, resume_branches))
+            .map(|item| {
+                workspace_work_item_view_from_item_with_owner_ledgers(
+                    item,
+                    &session_index,
+                    resume_branches,
+                    Some(&owner_ledgers),
+                )
+            })
             .collect::<Vec<_>>();
         let mut view = active_work_projection_from_saved_with_journal(
             projection,
@@ -6519,10 +6595,11 @@ fn build_active_work_projection(
         // SPEC-2359 W16-2 (FR-389): group Works sharing a canonical
         // branch into one Workspace row before the ledger attach, so the
         // attach / identity-collapse / cap run once per Workspace.
-        assign_and_merge_workspace_groups(
+        assign_and_merge_workspace_groups_impl(
             &mut view.active_works,
             &job.project_root,
-            &session_index,
+            Some(&session_index),
+            Some(&owner_ledgers),
         );
         // SPEC-2359 Phase W-16 (FR-402): attach the machine-local session
         // ledger to each Workspace (branch) row so sessions surface even
