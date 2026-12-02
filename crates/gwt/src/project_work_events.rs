@@ -1732,6 +1732,9 @@ fn verified_group_record(
 /// with the size/mtime identity the directory listing already returned. On
 /// Windows `DirEntry::metadata` costs no extra system call; stat-ing every
 /// file again was most of a scan over a few hundred worktrees (#4397).
+/// Production scans go through `scan_worktree_entry` (via
+/// `worktree_group_scans`); this wrapper remains for tests.
+#[cfg(test)]
 fn worktree_event_sources(
     entries: &[crate::worktree_inventory::WorktreeEntry],
     shard_snapshots_dir: Option<&Path>,
