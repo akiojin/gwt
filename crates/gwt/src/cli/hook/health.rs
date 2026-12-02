@@ -1003,6 +1003,13 @@ const SURFACE_AUDIT_ENV: &[&str] = &["PATH", "GWT_BIN_PATH", "HOME", "USERPROFIL
 /// picked up the next time any watched file changes.
 static SURFACE_AUDITS: OnceLock<Mutex<HashMap<SurfaceAuditKey, CachedSurfaceAudit>>> =
     OnceLock::new();
+static SURFACE_AUDIT_DEPENDENCY_REVISION: AtomicUsize = AtomicUsize::new(0);
+
+/// Changes when an audit discovers a different dependency path list.
+#[doc(hidden)]
+pub fn managed_hook_health_dependency_revision() -> usize {
+    SURFACE_AUDIT_DEPENDENCY_REVISION.load(Ordering::Acquire)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SurfaceAuditKey {
@@ -1099,7 +1106,12 @@ fn cached_surface_audit(
         external_skill_conflicts: scratch.external_skill_conflicts,
     };
     counters.refreshed.fetch_add(1, Ordering::Relaxed);
-    cache.lock().unwrap_or_else(PoisonError::into_inner).insert(
+    let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let dependencies_changed = match cache.get(&key) {
+        Some(previous) => previous.dependencies != dependencies,
+        None => !dependencies.is_empty(),
+    };
+    cache.insert(
         key,
         CachedSurfaceAudit {
             fingerprint,
@@ -1107,6 +1119,9 @@ fn cached_surface_audit(
             audit: audit.clone(),
         },
     );
+    if dependencies_changed {
+        SURFACE_AUDIT_DEPENDENCY_REVISION.fetch_add(1, Ordering::Release);
+    }
     audit
 }
 

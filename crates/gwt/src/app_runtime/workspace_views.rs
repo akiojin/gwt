@@ -300,15 +300,17 @@ struct ActiveWorkProjectionMemo {
 #[derive(Debug, PartialEq, Eq)]
 struct ActiveWorkProjectionFingerprint {
     runtime: serde_json::Value,
-    files: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
+    files: Vec<ProjectionDependencyStamp>,
 }
+
+type ProjectionDependencyStamp = (PathBuf, Option<(SystemTime, u64)>);
 
 impl ActiveWorkProjectionFingerprint {
     fn capture(
         input: &ActiveWorkProjectionPrepareInput,
         items: &gwt_core::workspace_projection::WorkItemsProjection,
         local_activity: Option<&gwt::LocalAgentActivityView>,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Vec<ProjectionDependencyStamp>)> {
         fn sorted(values: &Option<HashSet<String>>) -> Option<std::collections::BTreeSet<&str>> {
             values
                 .as_ref()
@@ -338,40 +340,40 @@ impl ActiveWorkProjectionFingerprint {
             "summaries": input.work_ai_summaries,
             "local": sorted(&input.local_worktree_branches),
         });
-        // Issue #8121: resolve each path's repository identity at most once
-        // per capture. The store paths, the hook-health discussion log, and
-        // the trusted directory all derive from that one resolution. The memo
-        // is local: every capture resolves afresh.
-        let mut scopes: HashMap<&Path, gwt_core::paths::ProjectScope> = HashMap::new();
-        let project_hash = scopes
-            .entry(input.project_root.as_path())
-            .or_insert_with(|| gwt_core::paths::resolve_project_scope(&input.project_root))
-            .hash
-            .clone();
-        let works = gwt_core::paths::gwt_workspace_work_items_path(&project_hash);
+        let project_scope = gwt_core::paths::resolve_project_scope(&input.project_root);
+        let project_hash = &project_scope.hash;
+        let works = gwt_core::paths::gwt_workspace_work_items_path(project_hash);
         let mut paths = vec![
             works.with_extension("detachments.json"),
             works,
-            gwt_core::paths::gwt_workspace_projection_path(&project_hash),
-            gwt_core::paths::gwt_workspace_journal_path(&project_hash),
+            gwt_core::paths::gwt_workspace_projection_path(project_hash),
+            gwt_core::paths::gwt_workspace_journal_path(project_hash),
         ];
         // Enumerate only projection dependencies, never the whole HOME. Missing
         // directories are inputs too; any other I/O error disables memoization.
-        projection_dependency_files(&input.sessions_dir, 0, &mut paths).ok()?;
+        let mut directories = Vec::new();
+        projection_dependency_files(&input.sessions_dir, 0, &mut paths, &mut directories).ok()?;
         projection_dependency_files(
             &gwt_agent::session::runtime_state_dir_for_pid(&input.sessions_dir, std::process::id()),
             0,
             &mut paths,
+            &mut directories,
         )
         .ok()?;
         projection_dependency_files(
             &input.issue_link_cache_dir.join("issue-links"),
             0,
             &mut paths,
+            &mut directories,
         )
         .ok()?;
-        projection_dependency_files(&gwt_core::paths::gwt_error_ledger_dir(), 0, &mut paths)
-            .ok()?;
+        projection_dependency_files(
+            &gwt_core::paths::gwt_error_ledger_dir(),
+            0,
+            &mut paths,
+            &mut directories,
+        )
+        .ok()?;
         let roots = std::iter::once(input.project_root.as_path())
             .chain(input.sessions.iter().map(|s| s.worktree_path.as_path()))
             .chain(
@@ -383,10 +385,18 @@ impl ActiveWorkProjectionFingerprint {
             )
             .collect::<HashSet<_>>();
         for root in roots {
-            projection_dependency_files(&root.join(".gwt/skill-state"), 2, &mut paths).ok()?;
-            let scope = scopes
-                .entry(root)
-                .or_insert_with(|| gwt_core::paths::resolve_project_scope(root));
+            projection_dependency_files(
+                &root.join(".gwt/skill-state"),
+                2,
+                &mut paths,
+                &mut directories,
+            )
+            .ok()?;
+            let scope = if root == input.project_root {
+                project_scope.clone()
+            } else {
+                gwt_core::paths::resolve_project_scope(root)
+            };
             paths.extend(
                 gwt::cli::hook::health::managed_hook_health_dependency_paths(root, &scope.hash),
             );
@@ -403,7 +413,7 @@ impl ActiveWorkProjectionFingerprint {
                     root,
                     &scope.hash,
                 );
-                projection_dependency_files(&trusted, 2, &mut paths).ok()?;
+                projection_dependency_files(&trusted, 2, &mut paths, &mut directories).ok()?;
             }
         }
         paths.sort();
@@ -416,7 +426,7 @@ impl ActiveWorkProjectionFingerprint {
             })
             .collect::<std::io::Result<Vec<_>>>()
             .ok()?;
-        Some(Self { runtime, files })
+        Some((Self { runtime, files }, directories))
     }
 }
 
@@ -426,6 +436,12 @@ fn projection_dependency_stamp(path: &Path) -> std::io::Result<Option<(SystemTim
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn projection_dependencies_unchanged(stamps: &[ProjectionDependencyStamp]) -> bool {
+    stamps
+        .iter()
+        .all(|(path, before)| projection_dependency_stamp(path).is_ok_and(|after| after == *before))
 }
 
 fn projection_work_items_stamp(project_root: &Path) -> Option<[Option<(SystemTime, u64)>; 2]> {
@@ -440,7 +456,11 @@ fn projection_dependency_files(
     path: &Path,
     depth: usize,
     files: &mut Vec<PathBuf>,
+    directories: &mut Vec<ProjectionDependencyStamp>,
 ) -> std::io::Result<()> {
+    // A directory stamp from before enumeration detects additions and
+    // removals without enumerating the directory again after the build.
+    directories.push((path.to_path_buf(), projection_dependency_stamp(path)?));
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -454,7 +474,7 @@ fn projection_dependency_files(
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() && depth > 0 {
-            projection_dependency_files(&path, depth - 1, files)?;
+            projection_dependency_files(&path, depth - 1, files, directories)?;
         } else if kind.is_file()
             && matches!(
                 path.extension().and_then(|ext| ext.to_str()),
@@ -3310,6 +3330,16 @@ fn prepare_active_work_projection(
     input: ActiveWorkProjectionPrepareInput,
     local_activity: Option<gwt::LocalAgentActivityView>,
 ) -> gwt_core::error::Result<Option<PreparedActiveWorkProjection>> {
+    gwt_core::repo_hash::with_repo_identity_memo(|repo_identities| {
+        prepare_active_work_projection_with_identities(input, local_activity, repo_identities)
+    })
+}
+
+fn prepare_active_work_projection_with_identities(
+    input: ActiveWorkProjectionPrepareInput,
+    local_activity: Option<gwt::LocalAgentActivityView>,
+    repo_identities: &gwt_core::repo_hash::RepoIdentityMemo,
+) -> gwt_core::error::Result<Option<PreparedActiveWorkProjection>> {
     let sessions = input.sessions.iter().collect::<Vec<_>>();
     // The stability window includes the load, including synthesized empty
     // Work state whose Arc identity can legitimately change on every read.
@@ -3328,13 +3358,17 @@ fn prepare_active_work_projection(
         .lock_wait_micros
         .saturating_add(cache_lock_wait_micros);
     drop(work_items_cache);
-    let fingerprint =
+    let hook_dependencies = gwt::cli::hook::health::managed_hook_health_dependency_revision();
+    let dependencies =
         ActiveWorkProjectionFingerprint::capture(&input, &work_items, local_activity.as_ref());
     if input.memo.as_ref().is_some_and(|memo| {
         memo.computed_at.elapsed() < ACTIVE_WORK_PROJECTION_MEMO_MAX_AGE
             && work_items_stamp.is_some()
             && work_items_stamp == projection_work_items_stamp(&input.project_root)
-            && fingerprint.as_ref() == Some(&memo.fingerprint)
+            && dependencies
+                .as_ref()
+                .is_some_and(|(fingerprint, _)| fingerprint == &memo.fingerprint)
+            && repo_identities.dependencies_unchanged()
     }) {
         return Ok(None);
     }
@@ -3369,6 +3403,7 @@ fn prepare_active_work_projection(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .load_shared(&input.sessions_dir);
+    let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::default();
     let mut view = if let Some(mut projection) = loaded_projection {
         let had_saved_agents = !projection.agents.is_empty();
         let cleanup_candidate = workspace_cleanup_candidate_for_projection(&projection, &sessions);
@@ -3403,9 +3438,6 @@ fn prepare_active_work_projection(
             .collect::<Vec<_>>();
         let session_index = work_session_index(agent_sessions.iter().map(Arc::as_ref));
         let resume_branches = ResumeBranchIndex::scanned(input.work_known_branch_refs.as_ref());
-        // Issue #8121: one decode of the owner ledger store for every row
-        // diagnosed by this build. Dropped with the build, never reused.
-        let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::default();
         let workspaces = work_items
             .work_items
             .iter()
@@ -3540,19 +3572,26 @@ fn prepare_active_work_projection(
     Ok(Some(PreparedActiveWorkProjection {
         // A concurrent writer may have changed a dependency while we built.
         // Keep the normal refresh behavior, but never memoize that mixed read.
-        memo: fingerprint
-            .filter(|before| {
+        memo: dependencies
+            .filter(|(fingerprint, directories)| {
                 work_items_stamp.is_some()
                     && work_items_stamp == projection_work_items_stamp(&input.project_root)
-                    && ActiveWorkProjectionFingerprint::capture(
-                        &input,
-                        &work_items,
-                        local_activity.as_ref(),
-                    )
-                    .as_ref()
-                        == Some(before)
+                    && projection_dependencies_unchanged(directories)
+                    && projection_dependencies_unchanged(&fingerprint.files)
+                    && repo_identities.dependencies_unchanged()
+                    && owner_ledgers.dependencies_unchanged()
+                    // A hook audit can discover paths outside the original
+                    // manifest. Re-enumerate only when that list may have changed.
+                    && (hook_dependencies
+                        == gwt::cli::hook::health::managed_hook_health_dependency_revision()
+                        || ActiveWorkProjectionFingerprint::capture(
+                            &input,
+                            &work_items,
+                            local_activity.as_ref(),
+                        )
+                        .is_some_and(|(after, _)| after == *fingerprint))
             })
-            .map(|fingerprint| {
+            .map(|(fingerprint, _)| {
                 Arc::new(ActiveWorkProjectionMemo {
                     fingerprint,
                     computed_at: Instant::now(),

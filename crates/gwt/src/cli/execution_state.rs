@@ -30,10 +30,13 @@
 //!   writer gets an explicit-retry refusal instead of last-writer-wins.
 
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    time::Duration,
+    rc::Rc,
+    time::{Duration, SystemTime},
 };
 
 use gwt_core::{
@@ -3595,6 +3598,12 @@ fn owner_generation_ledger_exists(worktree: &Path, owner: ExecutionOwnerKey) -> 
         // readable/writable. Only generation authority refuses this fallback.
         return Ok(false);
     };
+    if let Some(memo) = PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone) {
+        if memo.decoded.borrow().contains_key(&context.owner_dir) {
+            return Ok(true);
+        }
+        memo.observe(context.owner_dir.join(GENERATION_LEDGER_FILE));
+    }
     Ok(read_owner_ledger_from_dir(&context.owner_dir)?.is_some())
 }
 
@@ -4398,13 +4407,25 @@ fn validate_generation_pointer(
 fn load_owner_generation_ledger_from_context(
     context: &GenerationTransactionContext,
 ) -> io::Result<Option<ExecutionGenerationLedger>> {
-    let Some(contents) = read_owner_ledger_from_dir(&context.owner_dir)? else {
+    Ok(read_validated_owner_ledger(context)?.map(Rc::unwrap_or_clone))
+}
+
+fn read_validated_owner_ledger(
+    context: &GenerationTransactionContext,
+) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+    let Some(ledger) = read_decoded_owner_ledger(&context.owner_dir)? else {
         return Ok(None);
     };
-    let ledger = serde_json::from_str::<ExecutionGenerationLedger>(&contents).map_err(|error| {
-        invalid_generation_data(format!("malformed generation ledger: {error}"))
-    })?;
-    validate_generation_ledger(&ledger, context.owner)?;
+    let memo = PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone);
+    if let Some(memo) = memo {
+        let mut validated = memo.validated.borrow_mut();
+        if validated.get(&context.owner_dir) != Some(&context.owner) {
+            validate_generation_ledger(&ledger, context.owner)?;
+            validated.insert(context.owner_dir.clone(), context.owner);
+        }
+    } else {
+        validate_generation_ledger(&ledger, context.owner)?;
+    }
     Ok(Some(ledger))
 }
 
@@ -4461,7 +4482,13 @@ pub(crate) fn session_generation_is_terminal(
 fn load_generation_ledger_from_context(
     context: &GenerationTransactionContext,
 ) -> io::Result<Option<ExecutionGenerationLedger>> {
-    let Some(ledger) = load_owner_generation_ledger_from_context(context)? else {
+    Ok(read_strict_generation_ledger(context)?.map(Rc::unwrap_or_clone))
+}
+
+fn read_strict_generation_ledger(
+    context: &GenerationTransactionContext,
+) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+    let Some(ledger) = read_validated_owner_ledger(context)? else {
         return Ok(None);
     };
     let pointer_contents = crate::cli::trusted_store::read_from_resolved_dir(
@@ -4494,12 +4521,19 @@ pub fn load_generation_ledger(
     worktree: &Path,
     owner: ExecutionOwnerKey,
 ) -> io::Result<Option<ExecutionGenerationLedger>> {
+    Ok(load_generation_ledger_shared(worktree, owner)?.map(Rc::unwrap_or_clone))
+}
+
+fn load_generation_ledger_shared(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
     let context = match GenerationTransactionContext::resolve(worktree, owner) {
         Ok(context) => context,
         Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
         Err(error) => return Err(error),
     };
-    load_generation_ledger_from_context(&context)
+    read_strict_generation_ledger(&context)
 }
 
 /// Return the owner named by the worktree's integrity-valid global
@@ -7016,49 +7050,118 @@ struct GenerationAuthorityHint {
     strictly_validated_owner: Option<ExecutionOwnerKey>,
 }
 
-/// Owner ledgers decoded for one projection build (Issue #8121).
-///
-/// The authority fallback below lists and decodes every owner ledger under an
-/// `execution-owners` root. A projection diagnoses each Work row, so without
-/// this the whole store is decoded once per row. The cache belongs to a single
-/// build and is dropped with it: ledger freshness is unchanged across builds.
+/// Owner ledgers decoded for one projection build (Issue #8121). The strict
+/// path and authority fallback share the decoded bytes. Each strict read still
+/// checks its own worktree's pointer and flat projection.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ProjectionOwnerLedgerCache {
-    owners: std::cell::RefCell<
-        std::collections::HashMap<PathBuf, std::rc::Rc<[ExecutionGenerationLedger]>>,
-    >,
+    memo: Rc<ProjectionOwnerLedgerMemo>,
+}
+
+type SharedOwnerLedgers = Rc<[Rc<ExecutionGenerationLedger>]>;
+type OwnerLedgerFileStamp = Option<(SystemTime, u64)>;
+
+#[derive(Default)]
+struct ProjectionOwnerLedgerMemo {
+    owners: RefCell<HashMap<PathBuf, SharedOwnerLedgers>>,
+    decoded: RefCell<HashMap<PathBuf, Rc<ExecutionGenerationLedger>>>,
+    validated: RefCell<HashMap<PathBuf, ExecutionOwnerKey>>,
+    observed: RefCell<HashMap<PathBuf, io::Result<OwnerLedgerFileStamp>>>,
+}
+
+thread_local! {
+    static PROJECTION_OWNER_LEDGERS: RefCell<Option<Rc<ProjectionOwnerLedgerMemo>>> =
+        const { RefCell::new(None) };
 }
 
 impl ProjectionOwnerLedgerCache {
+    fn scope<T>(&self, diagnose: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Rc<ProjectionOwnerLedgerMemo>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PROJECTION_OWNER_LEDGERS.replace(self.0.take());
+            }
+        }
+        let _restore = Restore(PROJECTION_OWNER_LEDGERS.replace(Some(Rc::clone(&self.memo))));
+        diagnose()
+    }
+
+    /// Do not publish a reusable projection memo for a concurrent ledger write.
+    #[doc(hidden)]
+    pub fn dependencies_unchanged(&self) -> bool {
+        self.memo.observed.borrow().iter().all(|(path, before)| {
+            before.as_ref().is_ok_and(|before| {
+                owner_ledger_dependency_stamp(path).is_ok_and(|after| after == *before)
+            })
+        })
+    }
+}
+
+impl ProjectionOwnerLedgerMemo {
+    fn observe(&self, path: PathBuf) {
+        self.observed
+            .borrow_mut()
+            .entry(path)
+            .or_insert_with_key(|path| owner_ledger_dependency_stamp(path));
+    }
+
     /// Every readable, decodable owner ledger under `owners_root`, in directory
     /// order. A missing root is an empty store; any other listing error is
     /// returned uncached so each caller applies its own pointer rule.
-    fn ledgers(&self, owners_root: &Path) -> io::Result<std::rc::Rc<[ExecutionGenerationLedger]>> {
+    fn ledgers(&self, owners_root: &Path) -> io::Result<SharedOwnerLedgers> {
         if let Some(ledgers) = self.owners.borrow().get(owners_root) {
-            return Ok(std::rc::Rc::clone(ledgers));
+            return Ok(Rc::clone(ledgers));
         }
-        let ledgers: Vec<ExecutionGenerationLedger> = match fs::read_dir(owners_root) {
+        self.observe(owners_root.to_path_buf());
+        let ledgers: Vec<_> = match fs::read_dir(owners_root) {
             Ok(entries) => entries
                 .flatten()
-                .filter_map(|entry| read_owner_ledger_for_authority_hint(&entry.path()))
+                .filter_map(|entry| read_decoded_owner_ledger(&entry.path()).ok().flatten())
                 .collect(),
             Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
-        let ledgers: std::rc::Rc<[ExecutionGenerationLedger]> = ledgers.into();
+        let ledgers: SharedOwnerLedgers = ledgers.into();
         self.owners
             .borrow_mut()
-            .insert(owners_root.to_path_buf(), std::rc::Rc::clone(&ledgers));
+            .insert(owners_root.to_path_buf(), Rc::clone(&ledgers));
         Ok(ledgers)
     }
 }
 
-/// One owner directory's ledger for the authority fallback. Unreadable or
-/// malformed ledgers are skipped, never reported.
-fn read_owner_ledger_for_authority_hint(owner_dir: &Path) -> Option<ExecutionGenerationLedger> {
-    let contents = fs::read_to_string(owner_dir.join(GENERATION_LEDGER_FILE)).ok()?;
-    serde_json::from_str::<ExecutionGenerationLedger>(&contents).ok()
+fn owner_ledger_dependency_stamp(path: &Path) -> io::Result<OwnerLedgerFileStamp> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(Some((metadata.modified()?, metadata.len()))),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn read_decoded_owner_ledger(
+    owner_dir: &Path,
+) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+    let memo = PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone);
+    if let Some(memo) = &memo {
+        if let Some(ledger) = memo.decoded.borrow().get(owner_dir) {
+            return Ok(Some(Rc::clone(ledger)));
+        }
+        memo.observe(owner_dir.join(GENERATION_LEDGER_FILE));
+    }
+    let Some(contents) = read_owner_ledger_from_dir(owner_dir)? else {
+        return Ok(None);
+    };
+    let ledger = Rc::new(serde_json::from_str(&contents).map_err(|error| {
+        invalid_generation_data(format!("malformed generation ledger: {error}"))
+    })?);
+    if let Some(memo) = memo {
+        memo.decoded
+            .borrow_mut()
+            .insert(owner_dir.to_path_buf(), Rc::clone(&ledger));
+    }
+    Ok(Some(ledger))
 }
 
 /// The owner and projection `ledger` contributes to the authority fallback
@@ -7081,10 +7184,7 @@ fn owner_ledger_authority_for_binding(
     Some((ledger.owner, projection))
 }
 
-fn generation_authority_hint(
-    worktree: &Path,
-    owner_ledgers: Option<&ProjectionOwnerLedgerCache>,
-) -> io::Result<Option<GenerationAuthorityHint>> {
+fn generation_authority_hint(worktree: &Path) -> io::Result<Option<GenerationAuthorityHint>> {
     let worktree_binding = worktree_binding_hash(worktree);
     let trusted_dir = crate::cli::trusted_store::trusted_dir_for_worktree(worktree);
     let mut pointer_present = false;
@@ -7115,7 +7215,7 @@ fn generation_authority_hint(
     }
 
     if let Some(owner) = pointer_owner {
-        if let Ok(Some(ledger)) = load_generation_ledger(worktree, owner) {
+        if let Ok(Some(ledger)) = load_generation_ledger_shared(worktree, owner) {
             let current = ledger.current_generation();
             if current.is_some_and(|generation| {
                 generation.identity.worktree_binding_hash == worktree_binding
@@ -7144,7 +7244,7 @@ fn generation_authority_hint(
             // The first ledger in directory order whose valid current
             // generation is bound to this worktree wins. A build-scoped cache
             // only replaces the listing and decoding, never this match.
-            let matched = match owner_ledgers {
+            let matched = match PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone) {
                 Some(cache) => cache.ledgers(&owners_root).map(|ledgers| {
                     ledgers.iter().find_map(|ledger| {
                         owner_ledger_authority_for_binding(ledger, &worktree_binding)
@@ -7153,7 +7253,7 @@ fn generation_authority_hint(
                 None => fs::read_dir(&owners_root).map(|entries| {
                     entries
                         .flatten()
-                        .filter_map(|entry| read_owner_ledger_for_authority_hint(&entry.path()))
+                        .filter_map(|entry| read_decoded_owner_ledger(&entry.path()).ok().flatten())
                         .find_map(|ledger| {
                             owner_ledger_authority_for_binding(&ledger, &worktree_binding)
                         })
@@ -7217,16 +7317,7 @@ fn invalid_generation_authority_record(hint: &GenerationAuthorityHint) -> Execut
 }
 
 pub fn load(worktree: &Path) -> io::Result<Option<ExecutionControlRecord>> {
-    load_with_owner_ledgers(worktree, None)
-}
-
-/// [`load`], with the authority fallback's owner ledgers supplied by one
-/// projection build instead of being listed and decoded again.
-fn load_with_owner_ledgers(
-    worktree: &Path,
-    owner_ledgers: Option<&ProjectionOwnerLedgerCache>,
-) -> io::Result<Option<ExecutionControlRecord>> {
-    let authority = generation_authority_hint(worktree, owner_ledgers)?;
+    let authority = generation_authority_hint(worktree)?;
     let contents = match read_record_contents(worktree) {
         Ok(Some(contents)) => contents,
         Ok(None) if authority.is_some() => {
@@ -7257,7 +7348,7 @@ fn load_with_owner_ledgers(
     let owner_ledger_exists =
         strictly_validated || owner_generation_ledger_exists(worktree, owner)?;
     if !strictly_validated && (authority.is_some() || owner_ledger_exists) {
-        match load_generation_ledger(worktree, owner) {
+        match load_generation_ledger_shared(worktree, owner) {
             Ok(Some(_)) => {}
             Ok(None) | Err(_) => {
                 // Existing authority readers historically treat malformed I/O
@@ -14180,7 +14271,6 @@ pub fn diagnose(worktree: &Path, session_id: Option<&str>) -> ExecutionDiagnosis
         session_id,
         ExecutionDiagnosisMode::OperationLocal,
         None,
-        None,
     )
 }
 
@@ -14204,7 +14294,6 @@ pub fn diagnose_for_projection(
         session_id,
         ExecutionDiagnosisMode::Projection,
         session.as_ref(),
-        None,
     )
 }
 
@@ -14233,13 +14322,18 @@ pub fn diagnose_for_projection_with_owner_ledgers(
 ) -> ExecutionDiagnosisSnapshot {
     let session_id = session_id.map(str::trim).filter(|value| !value.is_empty());
     let session = session.filter(|session| Some(session.id.as_str()) == session_id);
-    diagnose_with_mode(
-        worktree,
-        session_id,
-        ExecutionDiagnosisMode::Projection,
-        session,
-        owner_ledgers,
-    )
+    let diagnose = || {
+        diagnose_with_mode(
+            worktree,
+            session_id,
+            ExecutionDiagnosisMode::Projection,
+            session,
+        )
+    };
+    match owner_ledgers {
+        Some(cache) => cache.scope(diagnose),
+        None => diagnose(),
+    }
 }
 
 fn diagnose_with_mode(
@@ -14247,7 +14341,6 @@ fn diagnose_with_mode(
     session_id: Option<&str>,
     mode: ExecutionDiagnosisMode,
     projection_session: Option<&gwt_agent::Session>,
-    owner_ledgers: Option<&ProjectionOwnerLedgerCache>,
 ) -> ExecutionDiagnosisSnapshot {
     let session_id = session_id.map(str::trim).filter(|value| !value.is_empty());
     let recovery_context = (mode == ExecutionDiagnosisMode::OperationLocal)
@@ -14322,7 +14415,7 @@ fn diagnose_with_mode(
             .flatten(),
     };
 
-    let record = match load_with_owner_ledgers(worktree, owner_ledgers) {
+    let record = match load(worktree) {
         Ok(Some(record)) => record,
         Ok(None) => {
             return finalize_diagnosis(
@@ -14386,7 +14479,7 @@ fn diagnose_with_mode(
         kind: record.owner_kind,
         number: record.owner_number,
     };
-    match load_generation_ledger(worktree, owner) {
+    match load_generation_ledger_shared(worktree, owner) {
         // The strict loader has already validated this immutable ledger and
         // its worktree pointer/projection. Revalidating adds no fresh facts.
         Ok(Some(ledger)) => {
@@ -32106,9 +32199,15 @@ exit 1
                 diagnose_in_build(active_repo.path(), "projection-active"),
                 active
             );
+            GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
             assert_eq!(
                 diagnose_in_build(blocked_repo.path(), "projection-blocked"),
                 blocked
+            );
+            assert_eq!(
+                GENERATION_LEDGER_VALIDATION_COUNT.with(std::cell::Cell::get),
+                1,
+                "pointer discovery and strict diagnosis share the validated owner ledger"
             );
             assert_eq!(
                 diagnose_in_build(corrupt_repo.path(), "projection-corrupt"),
