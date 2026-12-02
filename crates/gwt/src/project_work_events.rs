@@ -12,10 +12,10 @@
 //! metadata to avoid payload I/O on the 30-second unchanged poll; metadata
 //! changes force revalidation. A shard directory whose own mtime is unchanged
 //! is not listed again: its previous scan is reused from a process-wide memo
-//! (#8121). The cache is kept per source group — one per
-//! worktree, one per origin ref — so a group whose snapshot (worktree
-//! metadata digest, ref commit) is unchanged is neither re-derived nor
-//! rewritten (#4397).
+//! or a per-worktree bucket snapshot on disk (#8121). The intake cache is
+//! kept per source group — one per worktree, one per origin ref — so a group
+//! whose snapshot (worktree metadata digest, ref commit) is unchanged is
+//! neither re-derived nor rewritten (#4397).
 //!
 //! Git blob contents are OID-deduplicated and read in one `cat-file --batch`;
 //! tree enumeration is checkout-free and unique-commit deduplicated. Callers
@@ -182,6 +182,7 @@ thread_local! {
     /// so a test can prove a rebuild does not re-read unchanged sources.
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static WORK_EVENT_SHARD_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn read_work_event_source(path: &Path, kind: WorkEventsSourceKind) -> gwt_core::Result<Arc<str>> {
@@ -376,6 +377,7 @@ fn work_event_source_kind_for_ref_path(path: &str) -> gwt_core::Result<WorkEvent
 fn load_pending_sources_for_rebuild(
     pending_sources: Vec<PendingWorkEventsSource>,
     worktree_entries: &[crate::worktree_inventory::WorktreeEntry],
+    shard_snapshots_dir: Option<&Path>,
     source_key_parts: &mut HashSet<Arc<str>>,
 ) -> gwt_core::Result<ReloadedWorkEventsSources> {
     let mut contents = Vec::with_capacity(pending_sources.len());
@@ -406,7 +408,7 @@ fn load_pending_sources_for_rebuild(
     // snapshot is captured. This catches an immutable shard published between
     // the initial source scan and intake without paying for a second
     // `git worktree list` process.
-    for group in worktree_group_scans(worktree_entries) {
+    for group in worktree_group_scans(worktree_entries, shard_snapshots_dir) {
         for (source, _) in group?.sources {
             // The scan took metadata before this content read: a write racing
             // the read leaves the older fingerprint behind, so the next pass
@@ -710,10 +712,11 @@ where
         }
     };
     phases.mark("worktree_list");
+    let shard_snapshots_dir = state_path.with_extension("").join("shard-scans");
     let mut shared_local_content = HashMap::new();
     // Keep only one worktree's descriptors alive. A fleet checkout can expose
     // the same thousands of shards through hundreds of worktrees.
-    for group in worktree_group_scans(worktree_entries) {
+    for group in worktree_group_scans(worktree_entries, Some(&shard_snapshots_dir)) {
         let group = match group {
             Ok(group) => group,
             Err(error) => {
@@ -800,6 +803,9 @@ where
         .map(str::to_owned)
         .collect::<Vec<_>>();
     for name in vanished_local {
+        if !source_discovery_failed {
+            let _ = std::fs::remove_file(shard_snapshot_path(&shard_snapshots_dir, &name));
+        }
         rebuild_required |= store.group(&name).is_some_and(|group| group.sources > 0);
         vanished_groups.push(name);
     }
@@ -1089,6 +1095,7 @@ where
             let loaded = load_pending_sources_for_rebuild(
                 std::mem::take(&mut pending_sources),
                 worktree_entries,
+                Some(&shard_snapshots_dir),
                 &mut source_key_parts,
             )?;
             if let Some(expected_sources) = expected_sources.as_ref() {
@@ -1514,15 +1521,16 @@ fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
         .collect()
 }
 
-fn worktree_group_scans(
-    entries: &[crate::worktree_inventory::WorktreeEntry],
-) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + '_ {
-    entries.iter().flat_map(
-        |entry| match worktree_event_sources(std::slice::from_ref(entry)) {
+fn worktree_group_scans<'a>(
+    entries: &'a [crate::worktree_inventory::WorktreeEntry],
+    shard_snapshots_dir: Option<&'a Path>,
+) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + 'a {
+    entries.iter().flat_map(move |entry| {
+        match worktree_event_sources(std::slice::from_ref(entry), shard_snapshots_dir) {
             Ok(sources) => local_group_scans(sources).into_iter().map(Ok).collect(),
             Err(error) => vec![Err(error)],
-        },
-    )
+        }
+    })
 }
 
 fn validate_work_event_store_path(events_dir: &Path) -> gwt_core::Result<bool> {
@@ -1550,6 +1558,7 @@ fn validate_work_event_store_path(events_dir: &Path) -> gwt_core::Result<bool> {
 /// file again was most of a scan over a few hundred worktrees (#4397).
 fn worktree_event_sources(
     entries: &[crate::worktree_inventory::WorktreeEntry],
+    shard_snapshots_dir: Option<&Path>,
 ) -> gwt_core::Result<Vec<WorkEventsSource>> {
     let mut sources = Vec::new();
     for entry in entries {
@@ -1574,6 +1583,11 @@ fn worktree_event_sources(
         let events_dir = entry.path.join(EVENTS_TREE_DIR);
         if !validate_work_event_store_path(&events_dir)? {
             continue;
+        }
+        let mut snapshots = ShardBucketSnapshots::default();
+        if let Some(dir) = shard_snapshots_dir {
+            let key = format!("{SOURCE_WORKTREE}{}", events_dir.display());
+            snapshots.path = Some(shard_snapshot_path(dir, source_group(&key)));
         }
         // The events directory is always listed to find its buckets; its memo
         // only spares the stat of each legacy flat shard. The stamp is taken
@@ -1622,11 +1636,12 @@ fn worktree_event_sources(
                     store_entry.path().display()
                 )));
             }
-            push_bucket_shards(&mut sources, &store_entry, &container)?;
+            push_bucket_shards(&mut sources, &store_entry, &container, &mut snapshots)?;
         }
         if flat_memo.is_none() {
             memoize_shard_dir(&events_dir, flat_stamp, flat_scanned);
         }
+        snapshots.save();
     }
     Ok(sources)
 }
@@ -1637,14 +1652,21 @@ fn push_bucket_shards(
     sources: &mut Vec<WorkEventsSource>,
     bucket: &std::fs::DirEntry,
     container: &Option<Arc<WorkspaceExecutionContainerRef>>,
+    snapshots: &mut ShardBucketSnapshots,
 ) -> gwt_core::Result<()> {
     let bucket_dir = bucket.path();
+    let bucket_name = bucket.file_name().to_string_lossy().into_owned();
     // Taken before the listing so a shard published meanwhile moves past it.
     // Stat the bucket itself: on Windows the parent listing's copy of a
     // directory's timestamps can lag behind.
     let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(&bucket_dir)?)?;
-    let shards = match memoized_shard_dir(&bucket_dir, stamp) {
-        Some(shards) => shards,
+    let known = memoized_shard_dir(&bucket_dir, stamp).or_else(|| {
+        snapshots
+            .take_bucket(&bucket_name, stamp)
+            .map(|cached| memoize_shard_dir(&bucket_dir, stamp, cached))
+    });
+    let (shards, scanned_now) = match known {
+        Some(shards) => (shards, false),
         None => {
             let mut bucket_entries =
                 std::fs::read_dir(&bucket_dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -1664,9 +1686,10 @@ fn push_bucket_shards(
                     scanned.push(shard);
                 }
             }
-            memoize_shard_dir(&bucket_dir, stamp, scanned)
+            (memoize_shard_dir(&bucket_dir, stamp, scanned), true)
         }
     };
+    snapshots.record(bucket_name, stamp, &shards, scanned_now);
     sources.extend(
         shards
             .iter()
@@ -1677,6 +1700,8 @@ fn push_bucket_shards(
 
 /// Stats one listed shard; `None` when it was removed since the listing.
 fn scanned_shard(entry: &std::fs::DirEntry) -> gwt_core::Result<Option<ScannedShard>> {
+    #[cfg(test)]
+    WORK_EVENT_SHARD_STATS.with(|stats| stats.set(stats.get() + 1));
     let metadata = match entry.metadata() {
         Ok(metadata) => metadata,
         // Unix stats here; a shard removed since the listing is simply gone.
@@ -1728,19 +1753,57 @@ impl ScannedShard {
 /// a scan started at that moment may be memoised under it.
 #[derive(Clone, Copy)]
 struct ShardDirStamp {
-    modified: std::time::SystemTime,
+    identity: ShardDirIdentity,
     settled: bool,
+}
+
+/// The directory must still be the same directory, including after an atomic
+/// replacement that preserves the old mtime.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ShardDirIdentity {
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
 }
 
 impl ShardDirStamp {
     fn of(metadata: &std::fs::Metadata) -> std::io::Result<Self> {
+        if !metadata.file_type().is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "work event shard directory was replaced while scanning",
+            ));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
         let modified = metadata.modified()?;
         let settled = std::time::SystemTime::now()
             .duration_since(modified)
             .is_ok_and(|age| age >= SHARD_DIR_MEMO_SETTLE);
-        Ok(Self { modified, settled })
+        Ok(Self {
+            identity: ShardDirIdentity {
+                modified,
+                #[cfg(unix)]
+                device: metadata.dev(),
+                #[cfg(unix)]
+                inode: metadata.ino(),
+                #[cfg(unix)]
+                changed: (metadata.ctime(), metadata.ctime_nsec()),
+                #[cfg(not(unix))]
+                created: metadata.created().ok(),
+            },
+            settled,
+        })
     }
 }
+
+type ShardDirScan = (ShardDirIdentity, Arc<[ScannedShard]>);
 
 /// Process-wide memo of shard directory scans (#8121). Shards are immutable:
 /// publishing one creates a file, which moves its directory's mtime, so an
@@ -1748,7 +1811,7 @@ impl ShardDirStamp {
 /// an earlier validated scan exactly as an unchanged group snapshot does.
 #[derive(Default)]
 struct ShardDirMemo {
-    dirs: HashMap<PathBuf, (std::time::SystemTime, Arc<[ScannedShard]>)>,
+    dirs: HashMap<PathBuf, ShardDirScan>,
     /// Shard file names, shared by every worktree that holds the same shard.
     names: HashSet<Arc<std::ffi::OsStr>>,
 }
@@ -1762,8 +1825,8 @@ fn shard_dir_memo() -> std::sync::MutexGuard<'static, ShardDirMemo> {
 
 fn memoized_shard_dir(dir: &Path, stamp: ShardDirStamp) -> Option<Arc<[ScannedShard]>> {
     let memo = shard_dir_memo();
-    let (modified, shards) = memo.dirs.get(dir)?;
-    (*modified == stamp.modified).then(|| Arc::clone(shards))
+    let (identity, shards) = memo.dirs.get(dir)?;
+    (*identity == stamp.identity).then(|| Arc::clone(shards))
 }
 
 fn memoize_shard_dir(
@@ -1789,8 +1852,122 @@ fn memoize_shard_dir(
     }
     let shards: Arc<[ScannedShard]> = shards.into();
     memo.dirs
-        .insert(dir.to_path_buf(), (stamp.modified, Arc::clone(&shards)));
+        .insert(dir.to_path_buf(), (stamp.identity, Arc::clone(&shards)));
     shards
+}
+
+const SHARD_BUCKET_SNAPSHOT_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ShardBucketSnapshotFile<Name> {
+    version: u32,
+    buckets: BTreeMap<String, ShardBucketSnapshot<Name>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ShardBucketSnapshot<Name> {
+    identity: ShardDirIdentity,
+    /// Basename, size, and mtime in nanoseconds since the Unix epoch.
+    shards: Vec<(Name, u64, u128)>,
+}
+
+/// Cache one worktree at a time. The existing process memo remains the first
+/// lookup, so a warm scan need not read or decode the sidecar.
+#[derive(Default)]
+struct ShardBucketSnapshots {
+    path: Option<PathBuf>,
+    loaded: Option<BTreeMap<String, ShardBucketSnapshot<String>>>,
+    scanned: BTreeMap<String, ShardDirScan>,
+    changed: bool,
+}
+
+fn shard_snapshot_path(dir: &Path, group: &str) -> PathBuf {
+    dir.join(format!("{}.json", content_fingerprint(group)))
+}
+
+impl ShardBucketSnapshots {
+    fn take_bucket(&mut self, bucket: &str, stamp: ShardDirStamp) -> Option<Vec<ScannedShard>> {
+        let path = self.path.as_ref().filter(|_| stamp.settled)?;
+        let saved = self.loaded.get_or_insert_with(|| {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<ShardBucketSnapshotFile<String>>(&bytes).ok()
+                })
+                .filter(|snapshot| snapshot.version == SHARD_BUCKET_SNAPSHOT_VERSION)
+                .map_or_else(BTreeMap::new, |snapshot| snapshot.buckets)
+        });
+        let bucket = saved.remove(bucket)?;
+        if bucket.identity != stamp.identity
+            || bucket.shards.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        {
+            return None;
+        }
+        bucket
+            .shards
+            .into_iter()
+            .map(|(name, len, nanos)| {
+                let name = std::ffi::OsString::from(name);
+                if Path::new(&name).file_name() != Some(name.as_os_str()) {
+                    return None;
+                }
+                let seconds = u64::try_from(nanos / 1_000_000_000).ok()?;
+                Some(ScannedShard {
+                    name: name.into(),
+                    len,
+                    modified: std::time::Duration::new(seconds, (nanos % 1_000_000_000) as u32),
+                })
+            })
+            .collect()
+    }
+
+    fn record(
+        &mut self,
+        bucket: String,
+        stamp: ShardDirStamp,
+        shards: &Arc<[ScannedShard]>,
+        scanned_now: bool,
+    ) {
+        if self.path.is_some() && stamp.settled {
+            self.changed |= scanned_now;
+            self.scanned
+                .insert(bucket, (stamp.identity, Arc::clone(shards)));
+        }
+    }
+
+    fn save(self) {
+        let Some(path) = self.path.filter(|_| self.changed) else {
+            return;
+        };
+        let buckets = self
+            .scanned
+            .iter()
+            .filter_map(|(name, (identity, shards))| {
+                let shards = shards
+                    .iter()
+                    .map(|shard| Some((shard.name.to_str()?, shard.len, shard.modified.as_nanos())))
+                    .collect::<Option<Vec<_>>>()?;
+                Some((
+                    name.clone(),
+                    ShardBucketSnapshot {
+                        identity: *identity,
+                        shards,
+                    },
+                ))
+            })
+            .collect();
+        if let Ok(bytes) = serde_json::to_vec(&ShardBucketSnapshotFile {
+            version: SHARD_BUCKET_SNAPSHOT_VERSION,
+            buckets,
+        }) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(error) = gwt_core::atomic_file::write_atomic(&path, &bytes) {
+                tracing::debug!(%error, path = %path.display(), "work event bucket snapshot write failed");
+            }
+        }
+    }
 }
 
 fn is_work_event_bucket_name(name: &std::ffi::OsStr) -> bool {
@@ -1968,7 +2145,7 @@ mod tests {
         }];
 
         let (contents, fingerprints) =
-            load_pending_sources_for_rebuild(pending, &[], &mut parts).unwrap();
+            load_pending_sources_for_rebuild(pending, &[], None, &mut parts).unwrap();
 
         assert_eq!(contents.len(), 1);
         assert_eq!(fingerprints.len(), 1);
@@ -2053,7 +2230,7 @@ mod tests {
         });
         std::fs::create_dir_all(entries[0].path.join(".gwt/work")).unwrap();
         std::fs::write(entries[0].path.join(EVENTS_TREE_PATH), "first payload").unwrap();
-        let mut scans = worktree_group_scans(&entries);
+        let mut scans = worktree_group_scans(&entries, None);
         // The iterator must not inspect the later worktree while retaining the first.
         std::fs::create_dir_all(entries[1].path.join(".gwt")).unwrap();
         std::fs::write(entries[1].path.join(".gwt/work"), "invalid managed parent").unwrap();
@@ -2080,7 +2257,7 @@ mod tests {
         };
         write_shard(&entry.path, "evt-shared-first", "work-shared-first");
         write_shard(&entry.path, "evt-shared-second", "work-shared-second");
-        let sources = worktree_event_sources(&[entry]).unwrap();
+        let sources = worktree_event_sources(&[entry], None).unwrap();
         assert_eq!(sources.len(), 2);
         let first = sources[0].container.as_ref().unwrap();
         let second = sources[1].container.as_ref().unwrap();
@@ -2113,7 +2290,7 @@ mod tests {
                 .expect("backdate shard directory");
         }
         let scan = || {
-            worktree_event_sources(&entries)
+            worktree_event_sources(&entries, None)
                 .unwrap()
                 .into_iter()
                 .map(|source| (source.events_path, source.metadata))
@@ -2128,6 +2305,62 @@ mod tests {
 
         std::fs::write(bucket.join(format!("{}.jsonl", "f".repeat(64))), "{}\n").unwrap();
         assert_eq!(scan().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settled_shard_bucket_snapshots_survive_the_process_memo() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let entries = [crate::worktree_inventory::WorktreeEntry {
+            id: "snapshot".into(),
+            kind: crate::worktree_inventory::WorktreeEntryKind::Workspace,
+            path: temp.path().join("worktree"),
+            label: "snapshot".into(),
+            branch: Some("work/snapshot".into()),
+            is_active: false,
+        }];
+        let snapshots_dir = temp.path().join("shard-scans");
+        let first = write_shard(&entries[0].path, "evt-memo-first", "work-first");
+        let second = write_shard(&entries[0].path, "evt-memo-second", "work-second");
+        let first_bucket = first.parent().unwrap();
+        let second_bucket = second.parent().unwrap();
+        assert_ne!(first_bucket, second_bucket);
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for bucket in [first_bucket, second_bucket] {
+            std::fs::File::open(bucket)
+                .unwrap()
+                .set_modified(settled)
+                .unwrap();
+        }
+        let scan = || {
+            WORK_EVENT_SHARD_STATS.with(|stats| stats.set(0));
+            let sources = worktree_event_sources(&entries, Some(&snapshots_dir))
+                .unwrap()
+                .into_iter()
+                .map(|source| (source.events_path, source.metadata))
+                .collect::<Vec<_>>();
+            (sources, WORK_EVENT_SHARD_STATS.with(std::cell::Cell::get))
+        };
+        let clear_process_memo = || {
+            let mut memo = shard_dir_memo();
+            for bucket in [first_bucket, second_bucket] {
+                memo.dirs.remove(bucket);
+            }
+        };
+
+        let (sources, stat_count) = scan();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(stat_count, 2);
+        clear_process_memo();
+        assert_eq!(scan(), (sources, 0));
+
+        std::fs::remove_file(&first).unwrap();
+        clear_process_memo();
+        let (sources, stat_count) = scan();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].0, second);
+        assert_eq!(stat_count, 0, "the unchanged sibling bucket stays cached");
     }
 
     #[test]
