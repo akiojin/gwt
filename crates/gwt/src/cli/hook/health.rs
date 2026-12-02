@@ -1112,11 +1112,18 @@ fn cached_surface_audit(
 
 /// File inputs for the Work projection's hook health snapshot. Runtime state
 /// and the error ledger are fingerprinted separately by the projection.
-pub fn managed_hook_health_dependency_paths(worktree: &Path) -> Vec<PathBuf> {
+///
+/// `scope_hash` is `worktree`'s project scope hash
+/// ([`gwt_core::paths::project_scope_hash`]). The projection resolves it once
+/// per worktree and shares it, instead of resolving the identity again here.
+pub fn managed_hook_health_dependency_paths(
+    worktree: &Path,
+    scope_hash: &gwt_core::repo_hash::RepoHash,
+) -> Vec<PathBuf> {
     let mut paths = watched_surface_paths(worktree);
     paths.extend([
         worktree.join(SELF_HEALED_MARKER),
-        gwt_core::paths::gwt_work_notes_discussions_path(worktree),
+        gwt_core::paths::gwt_work_notes_discussions_path_for_hash(scope_hash),
         worktree.join(crate::discussion_resume::CANONICAL_DISCUSSIONS_DISPLAY_PATH),
         worktree.join(crate::discussion_resume::DISCUSSION_RELATIVE_PATH),
     ]);
