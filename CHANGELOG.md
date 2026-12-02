@@ -1,6 +1,14 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.181.4] - 2026-12-02
+
+### Bug Fixes
+
+- **git:** Stop remeasuring merge scan verdicts on every launch (#8121)
+- **core:** Reuse settled work-event shard directory scans (#8121)
+- **core:** Share identity resolution and ledger decode across one projection build (#8121)
+
 ## [9.181.3] - 2026-12-01
 
 ### Bug Fixes
