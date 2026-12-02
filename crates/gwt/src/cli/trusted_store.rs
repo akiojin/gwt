@@ -41,12 +41,23 @@ pub fn trusted_dir_for_worktree(worktree: &Path) -> Option<PathBuf> {
     // `.git` / config files directly and returns `None` for those rows,
     // preserving the documented mirror-only degenerate mode.
     let repo_hash = gwt_core::repo_hash::detect_repo_hash(worktree)?;
-    Some(
-        gwt_core::paths::gwt_projects_dir()
-            .join(repo_hash.as_str())
-            .join("trusted")
-            .join(worktree_key(worktree)),
-    )
+    Some(trusted_dir_for_worktree_with_repo_hash(
+        worktree, &repo_hash,
+    ))
+}
+
+/// [`trusted_dir_for_worktree`] for a caller that already holds the hash
+/// [`gwt_core::repo_hash::detect_repo_hash`] returns for `worktree`, so the
+/// repository identity is not resolved again.
+#[must_use]
+pub fn trusted_dir_for_worktree_with_repo_hash(
+    worktree: &Path,
+    repo_hash: &gwt_core::repo_hash::RepoHash,
+) -> PathBuf {
+    gwt_core::paths::gwt_projects_dir()
+        .join(repo_hash.as_str())
+        .join("trusted")
+        .join(worktree_key(worktree))
 }
 
 /// Stable key for one worktree: sha256 of the canonicalized, normalized
