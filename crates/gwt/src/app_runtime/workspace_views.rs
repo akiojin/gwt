@@ -284,6 +284,10 @@ struct ActiveWorkProjectionPrepareInput {
     local_worktree_branches: Option<HashSet<String>>,
     profile_context: Option<RuntimeHookProjectionProfileContext>,
     memo: Option<Arc<ActiveWorkProjectionMemo>>,
+    /// The dependency manifest the previous capture left behind (#8121).
+    /// Shared with the project's refresh state so it survives across
+    /// prepares; a capture replaces it with the manifest it produced.
+    dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
 }
 
 // Diagnosis also observes live processes/Git and health has time-based expiry.
@@ -305,12 +309,119 @@ struct ActiveWorkProjectionFingerprint {
 
 type ProjectionDependencyStamp = (PathBuf, Option<(SystemTime, u64)>);
 
+/// One enumerated dependency tree from a fingerprint capture: the files it
+/// contributed and the pre-enumeration stamp of every directory it visited.
+#[derive(Debug, Clone)]
+struct ProjectionDependencyScanUnit {
+    directory: PathBuf,
+    depth: usize,
+    files: Vec<PathBuf>,
+    directories: Vec<ProjectionDependencyStamp>,
+}
+
+/// The dependency manifest a capture leaves behind (#8121). The next
+/// capture re-enumerates only the trees whose directory stamps moved;
+/// every other tree's file list is reused verbatim. Verification is the
+/// same (mtime, len) stamp comparison [`projection_dependencies_unchanged`]
+/// already trusts after a build, so reuse never weakens the freshness
+/// check: a reused tree is one whose directories provably did not change
+/// since the enumeration that produced it, and every file in it is still
+/// re-stamped for the fingerprint itself.
+#[derive(Debug)]
+struct ActiveWorkProjectionDependencyManifest {
+    sessions_dir: PathBuf,
+    runtime_state_dir: PathBuf,
+    issue_link_cache_dir: PathBuf,
+    hook_revision: usize,
+    /// Roots with their resolved scopes, sorted by root.
+    roots: Vec<(PathBuf, gwt_core::paths::ProjectScope)>,
+    units: Vec<ProjectionDependencyScanUnit>,
+}
+
+/// Enumerates projection dependency trees, reusing the units of a previous
+/// manifest whose directories are unchanged.
+struct ProjectionDependencyScan<'a> {
+    previous: Option<&'a [ProjectionDependencyScanUnit]>,
+    built: Vec<ProjectionDependencyScanUnit>,
+}
+
+impl<'a> ProjectionDependencyScan<'a> {
+    fn new(previous: Option<&'a ActiveWorkProjectionDependencyManifest>, reusable: bool) -> Self {
+        Self {
+            previous: if reusable {
+                previous.map(|manifest| manifest.units.as_slice())
+            } else {
+                None
+            },
+            built: Vec::new(),
+        }
+    }
+
+    fn scan(
+        &mut self,
+        path: &Path,
+        depth: usize,
+    ) -> std::io::Result<(Vec<PathBuf>, Vec<ProjectionDependencyStamp>)> {
+        if let Some(unit) = self
+            .built
+            .iter()
+            .find(|unit| unit.directory == path && unit.depth == depth)
+        {
+            return Ok((unit.files.clone(), unit.directories.clone()));
+        }
+        if let Some(unit) = self.previous.and_then(|units| {
+            units
+                .iter()
+                .find(|unit| unit.directory == path && unit.depth == depth)
+        }) {
+            if projection_dependencies_unchanged(&unit.directories) {
+                let unit = unit.clone();
+                let reused = (unit.files.clone(), unit.directories.clone());
+                self.built.push(unit);
+                return Ok(reused);
+            }
+        }
+        #[cfg(test)]
+        PROJECTION_DEPENDENCY_ENUMERATIONS.with(|count| count.set(count.get() + 1));
+        let mut files = Vec::new();
+        let mut directories = Vec::new();
+        projection_dependency_files(path, depth, &mut files, &mut directories)?;
+        self.built.push(ProjectionDependencyScanUnit {
+            directory: path.to_path_buf(),
+            depth,
+            files: files.clone(),
+            directories: directories.clone(),
+        });
+        Ok((files, directories))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROJECTION_DEPENDENCY_ENUMERATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 impl ActiveWorkProjectionFingerprint {
     fn capture(
         input: &ActiveWorkProjectionPrepareInput,
         items: &gwt_core::workspace_projection::WorkItemsProjection,
         local_activity: Option<&gwt::LocalAgentActivityView>,
     ) -> Option<(Self, Vec<ProjectionDependencyStamp>)> {
+        Self::capture_with_manifest(input, items, local_activity, None)
+            .map(|(fingerprint, directories, _)| (fingerprint, directories))
+    }
+
+    fn capture_with_manifest(
+        input: &ActiveWorkProjectionPrepareInput,
+        items: &gwt_core::workspace_projection::WorkItemsProjection,
+        local_activity: Option<&gwt::LocalAgentActivityView>,
+        previous: Option<&ActiveWorkProjectionDependencyManifest>,
+    ) -> Option<(
+        Self,
+        Vec<ProjectionDependencyStamp>,
+        Arc<ActiveWorkProjectionDependencyManifest>,
+    )> {
         fn sorted(values: &Option<HashSet<String>>) -> Option<std::collections::BTreeSet<&str>> {
             values
                 .as_ref()
@@ -351,30 +462,10 @@ impl ActiveWorkProjectionFingerprint {
         ];
         // Enumerate only projection dependencies, never the whole HOME. Missing
         // directories are inputs too; any other I/O error disables memoization.
-        let mut directories = Vec::new();
-        projection_dependency_files(&input.sessions_dir, 0, &mut paths, &mut directories).ok()?;
-        projection_dependency_files(
-            &gwt_agent::session::runtime_state_dir_for_pid(&input.sessions_dir, std::process::id()),
-            0,
-            &mut paths,
-            &mut directories,
-        )
-        .ok()?;
-        projection_dependency_files(
-            &input.issue_link_cache_dir.join("issue-links"),
-            0,
-            &mut paths,
-            &mut directories,
-        )
-        .ok()?;
-        projection_dependency_files(
-            &gwt_core::paths::gwt_error_ledger_dir(),
-            0,
-            &mut paths,
-            &mut directories,
-        )
-        .ok()?;
-        let roots = std::iter::once(input.project_root.as_path())
+        let runtime_state_dir =
+            gwt_agent::session::runtime_state_dir_for_pid(&input.sessions_dir, std::process::id());
+        let hook_revision = gwt::cli::hook::health::managed_hook_health_dependency_revision();
+        let root_paths = std::iter::once(input.project_root.as_path())
             .chain(input.sessions.iter().map(|s| s.worktree_path.as_path()))
             .chain(
                 items
@@ -384,19 +475,47 @@ impl ActiveWorkProjectionFingerprint {
                     .filter_map(|container| container.worktree_path.as_deref()),
             )
             .collect::<HashSet<_>>();
-        for root in roots {
-            projection_dependency_files(
-                &root.join(".gwt/skill-state"),
-                2,
-                &mut paths,
-                &mut directories,
-            )
-            .ok()?;
-            let scope = if root == input.project_root {
-                project_scope.clone()
-            } else {
-                gwt_core::paths::resolve_project_scope(root)
-            };
+        let mut roots = root_paths
+            .iter()
+            .map(|root| {
+                let scope = if *root == input.project_root {
+                    project_scope.clone()
+                } else {
+                    gwt_core::paths::resolve_project_scope(root)
+                };
+                (root.to_path_buf(), scope)
+            })
+            .collect::<Vec<_>>();
+        roots.sort_by(|left, right| left.0.cmp(&right.0));
+        // The previous manifest is reusable only when everything that
+        // decides the enumeration structure is unchanged: the fixed scan
+        // roots, the root set with its resolved scopes, and the hook
+        // dependency revision. A hook audit that discovered new dependency
+        // paths bumps the revision, so those paths are re-enumerated in
+        // full, exactly as before this differencing.
+        let reusable = previous.is_some_and(|manifest| {
+            manifest.sessions_dir == input.sessions_dir
+                && manifest.runtime_state_dir == runtime_state_dir
+                && manifest.issue_link_cache_dir == input.issue_link_cache_dir
+                && manifest.hook_revision == hook_revision
+                && manifest.roots == roots
+        });
+        let mut scan = ProjectionDependencyScan::new(previous, reusable);
+        let mut directories = Vec::new();
+        for (directory, depth) in [
+            (input.sessions_dir.clone(), 0),
+            (runtime_state_dir.clone(), 0),
+            (input.issue_link_cache_dir.join("issue-links"), 0),
+            (gwt_core::paths::gwt_error_ledger_dir(), 0),
+        ] {
+            let (files, stamps) = scan.scan(&directory, depth).ok()?;
+            paths.extend(files);
+            directories.extend(stamps);
+        }
+        for (root, scope) in &roots {
+            let (files, stamps) = scan.scan(&root.join(".gwt/skill-state"), 2).ok()?;
+            paths.extend(files);
+            directories.extend(stamps);
             paths.extend(
                 gwt::cli::hook::health::managed_hook_health_dependency_paths(root, &scope.hash),
             );
@@ -413,7 +532,9 @@ impl ActiveWorkProjectionFingerprint {
                     root,
                     &scope.hash,
                 );
-                projection_dependency_files(&trusted, 2, &mut paths, &mut directories).ok()?;
+                let (files, stamps) = scan.scan(&trusted, 2).ok()?;
+                paths.extend(files);
+                directories.extend(stamps);
             }
         }
         paths.sort();
@@ -426,7 +547,15 @@ impl ActiveWorkProjectionFingerprint {
             })
             .collect::<std::io::Result<Vec<_>>>()
             .ok()?;
-        Some((Self { runtime, files }, directories))
+        let manifest = Arc::new(ActiveWorkProjectionDependencyManifest {
+            sessions_dir: input.sessions_dir.clone(),
+            runtime_state_dir,
+            issue_link_cache_dir: input.issue_link_cache_dir.clone(),
+            hook_revision,
+            roots,
+            units: scan.built,
+        });
+        Some((Self { runtime, files }, directories, manifest))
     }
 }
 
@@ -495,6 +624,7 @@ struct ActiveWorkProjectionProjectRefresh {
     memo: Option<Arc<ActiveWorkProjectionMemo>>,
     close_cache_current: bool,
     local_activity_refresh: Arc<Mutex<LocalAgentActivityRefresh>>,
+    dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
 }
 
 #[derive(Default)]
@@ -3359,8 +3489,17 @@ fn prepare_active_work_projection_with_identities(
         .saturating_add(cache_lock_wait_micros);
     drop(work_items_cache);
     let hook_dependencies = gwt::cli::hook::health::managed_hook_health_dependency_revision();
-    let dependencies =
-        ActiveWorkProjectionFingerprint::capture(&input, &work_items, local_activity.as_ref());
+    let previous_manifest = lock_recover(&input.dependency_manifest).clone();
+    let captured = ActiveWorkProjectionFingerprint::capture_with_manifest(
+        &input,
+        &work_items,
+        local_activity.as_ref(),
+        previous_manifest.as_deref(),
+    );
+    if let Some((_, _, manifest)) = &captured {
+        *lock_recover(&input.dependency_manifest) = Some(Arc::clone(manifest));
+    }
+    let dependencies = captured.map(|(fingerprint, directories, _)| (fingerprint, directories));
     if input.memo.as_ref().is_some_and(|memo| {
         memo.computed_at.elapsed() < ACTIVE_WORK_PROJECTION_MEMO_MAX_AGE
             && work_items_stamp.is_some()
@@ -5314,14 +5453,14 @@ impl AppRuntime {
         profile_context: Option<RuntimeHookProjectionProfileContext>,
     ) -> ActiveWorkProjectionPrepareInput {
         let project_root = tab.project_root.clone();
-        let local_activity_refresh = self
-            .active_work_projection_refresh
-            .borrow_mut()
-            .projects
-            .entry(project_root.clone())
-            .or_default()
-            .local_activity_refresh
-            .clone();
+        let (local_activity_refresh, dependency_manifest) = {
+            let mut broker = self.active_work_projection_refresh.borrow_mut();
+            let project = broker.projects.entry(project_root.clone()).or_default();
+            (
+                project.local_activity_refresh.clone(),
+                project.dependency_manifest.clone(),
+            )
+        };
         ActiveWorkProjectionPrepareInput {
             context: self.project_context(&tab.id).expect("open project context"),
             project_root: project_root.clone(),
@@ -5337,6 +5476,7 @@ impl AppRuntime {
             local_agent_candidates: self.local_agent_activity_candidates(&tab.id),
             local_agent_owner: self.local_agent_activity_owner(&tab.id),
             local_activity_refresh,
+            dependency_manifest,
             sessions_dir: self.sessions_dir.clone(),
             issue_link_cache_dir: self.issue_link_cache_dir.clone(),
             session_ledger_cache: self.active_work_session_ledger_cache.clone(),
@@ -8256,5 +8396,131 @@ mod bounded_cache_merge_tests {
                     .any(|agent| agent.session_id == "session-add")));
         assert_eq!(cached.works, history_before);
         assert_eq!(history_git_identity_conflict_checks(), 0);
+    }
+}
+
+#[cfg(test)]
+mod projection_fingerprint_manifest_tests {
+    use super::*;
+
+    fn prepare_input(temp: &Path) -> ActiveWorkProjectionPrepareInput {
+        let project_root = temp.join("project");
+        std::fs::create_dir_all(&project_root).unwrap();
+        let sessions_dir = temp.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        ActiveWorkProjectionPrepareInput {
+            context: ProjectContext {
+                tab_id: "tab-1".into(),
+                project_key: gwt_core::paths::project_scope_hash(&project_root),
+                generation: 1,
+                project_root: project_root.clone(),
+            },
+            project_root: project_root.clone(),
+            tab_id: "tab-1".into(),
+            tab: ProjectTabRuntime {
+                id: "tab-1".into(),
+                title: "Repo".into(),
+                project_root,
+                kind: gwt::ProjectKind::Git,
+                workspace: gwt::WindowRegistry::from_persisted(gwt::empty_workspace_state()),
+                migration_pending: false,
+                main_worktree_root_cache: Arc::new(std::sync::OnceLock::new()),
+            },
+            sessions: Vec::new(),
+            window_pty_statuses: HashMap::new(),
+            local_agent_candidates: Vec::new(),
+            local_agent_owner: None,
+            local_activity_refresh: Arc::new(Mutex::new(LocalAgentActivityRefresh::default())),
+            sessions_dir,
+            issue_link_cache_dir: temp.join("issue-cache"),
+            session_ledger_cache: Arc::new(Mutex::new(
+                crate::session_ledger_cache::SessionLedgerCache::new(),
+            )),
+            work_items_cache: Arc::new(Mutex::new(
+                gwt_core::workspace_projection::WorkItemsCache::default(),
+            )),
+            work_known_branch_refs: None,
+            work_merged_branches: None,
+            work_dirty_branches: None,
+            work_live_process_branches: None,
+            work_cleanup_ready_branches: None,
+            work_tip_subjects: None,
+            work_pr_titles: None,
+            work_ai_summaries: None,
+            local_worktree_branches: None,
+            profile_context: None,
+            memo: None,
+            dependency_manifest: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn enumerations() -> usize {
+        PROJECTION_DEPENDENCY_ENUMERATIONS.with(std::cell::Cell::get)
+    }
+
+    fn reset_enumerations() {
+        PROJECTION_DEPENDENCY_ENUMERATIONS.with(|count| count.set(0));
+    }
+
+    /// Issue #8121: a capture leaves a dependency manifest behind; the next
+    /// capture reuses every tree whose directory stamps stand, and a new
+    /// dependency file re-enumerates only the tree that holds it.
+    #[test]
+    fn dependency_manifest_reuse_skips_enumeration_until_a_dependency_appears() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let input = prepare_input(temp.path());
+        std::fs::write(input.sessions_dir.join("one.json"), "{}").unwrap();
+        let items = gwt_core::workspace_projection::WorkItemsProjection {
+            updated_at: gwt_core::timestamp::UtcTimestamp::now(),
+            work_items: Vec::new(),
+        };
+
+        reset_enumerations();
+        let (first, _, manifest) =
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                .expect("first capture");
+        assert!(enumerations() > 0, "the first capture enumerates");
+
+        // Another test's hook audit may bump the global dependency revision
+        // and legitimately force a full re-enumeration; the strict counts
+        // below only hold while the revision stands.
+        let revision_stable = gwt::cli::hook::health::managed_hook_health_dependency_revision()
+            == manifest.hook_revision;
+        reset_enumerations();
+        let (second, _, _) = ActiveWorkProjectionFingerprint::capture_with_manifest(
+            &input,
+            &items,
+            None,
+            Some(&manifest),
+        )
+        .expect("second capture");
+        assert_eq!(second, first, "reuse must not change the fingerprint");
+        if revision_stable {
+            assert_eq!(
+                enumerations(),
+                0,
+                "unchanged trees must be reused, not re-enumerated"
+            );
+        }
+
+        std::fs::write(input.sessions_dir.join("two.json"), "{}").unwrap();
+        let revision_stable = gwt::cli::hook::health::managed_hook_health_dependency_revision()
+            == manifest.hook_revision;
+        reset_enumerations();
+        let (third, _, _) = ActiveWorkProjectionFingerprint::capture_with_manifest(
+            &input,
+            &items,
+            None,
+            Some(&manifest),
+        )
+        .expect("third capture");
+        assert_ne!(
+            third, first,
+            "a new dependency file changes the fingerprint"
+        );
+        if revision_stable {
+            assert_eq!(enumerations(), 1, "only the sessions tree changed");
+        }
     }
 }
