@@ -13,7 +13,7 @@
 //! still-unmatched patch ids. `git cherry` runs again only when the branch tip
 //! itself changed (or the base was rewritten).
 //!
-//! The same file also keeps the positive cleanup-readiness verdicts of
+//! The same file also keeps the cleanup-readiness verdicts of
 //! [`crate::branch::CleanupReadinessCache`], keyed by the exact
 //! `(branch tip, base tip)` pair, so a restart does not measure them again
 //! (Issue #8121).
@@ -29,7 +29,7 @@ use gwt_core::{GwtError, Result};
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILE_NAME: &str = "branch-merge-verdicts.json";
-/// Entries kept per project, in each of the verdict and readiness maps, before
+/// Entries kept per project, in each verdict map, before
 /// the least recently computed are evicted.
 const MAX_ENTRIES: usize = 8192;
 /// Decoded cache files (one per project) kept in memory before the memo resets.
@@ -51,6 +51,10 @@ struct CacheFile {
     /// tips (Issue #8121). Absent in files written before the field existed.
     #[serde(default)]
     readiness: BTreeMap<String, Vec<ReadinessVerdict>>,
+    /// Branch tip SHA → exact base tips with a confirmed diff. Older binaries
+    /// can still read the positive verdicts because this is a separate field.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    not_ready: BTreeMap<String, Vec<NotReadyVerdict>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,8 +68,7 @@ struct Verdict {
     computed_at: i64,
 }
 
-/// Why an exact `(branch tip, base tip)` pair is ready for cleanup. Only these
-/// positive verdicts are persisted; "not ready" stays in process memory.
+/// Why an exact `(branch tip, base tip)` pair is ready for cleanup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReadinessReason {
@@ -79,6 +82,12 @@ struct ReadinessVerdict {
     base_sha: String,
     reason: ReadinessReason,
     /// Unix seconds of the computation, for eviction only.
+    computed_at: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct NotReadyVerdict {
+    base_sha: String,
     computed_at: i64,
 }
 
@@ -137,35 +146,64 @@ pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &st
 /// The persisted cleanup-readiness verdict for the exact `(branch_sha,
 /// base_sha)` pair, if one was stored (Issue #8121). Tips are immutable, so a
 /// stored verdict answers after a restart without running git again.
+/// `Some(None)` is a confirmed negative verdict.
 pub(crate) fn cached_readiness(
     repo_path: &Path,
     branch_sha: &str,
     base_sha: &str,
-) -> Option<ReadinessReason> {
+) -> Option<Option<ReadinessReason>> {
     let mut memo = file_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = cache_path(repo_path);
     let file = memoized(&mut memo, &path);
-    let verdicts = file.cache.readiness.get(branch_sha)?;
-    verdicts
+    if let Some(verdict) = file
+        .cache
+        .readiness
+        .get(branch_sha)
+        .and_then(|verdicts| verdicts.iter().find(|verdict| verdict.base_sha == base_sha))
+    {
+        return Some(Some(verdict.reason));
+    }
+    file.cache
+        .not_ready
+        .get(branch_sha)?
         .iter()
-        .find(|verdict| verdict.base_sha == base_sha)
-        .map(|verdict| verdict.reason)
+        .any(|verdict| verdict.base_sha == base_sha)
+        .then_some(None)
 }
 
-/// Persist a positive cleanup-readiness verdict for `(branch_sha, base_sha)`.
+/// Persist a completed cleanup-readiness verdict for `(branch_sha, base_sha)`.
 pub(crate) fn store_readiness(
     repo_path: &Path,
     branch_sha: &str,
     base_sha: &str,
-    reason: ReadinessReason,
+    reason: Option<ReadinessReason>,
 ) {
     let mut memo = file_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = cache_path(repo_path);
     let file = memoized(&mut memo, &path);
+    let Some(reason) = reason else {
+        let verdicts = file
+            .cache
+            .not_ready
+            .entry(branch_sha.to_string())
+            .or_default();
+        verdicts.retain(|verdict| verdict.base_sha != base_sha);
+        verdicts.insert(
+            0,
+            NotReadyVerdict {
+                base_sha: base_sha.to_string(),
+                computed_at: now_secs(),
+            },
+        );
+        verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
+        evict(&mut file.cache.not_ready, |verdict| verdict.computed_at);
+        save_memoized(&path, file);
+        return;
+    };
     let verdicts = file
         .cache
         .readiness
@@ -490,8 +528,7 @@ fn load(path: &Path) -> CacheFile {
         .filter(|cache| cache.version == 1)
         .unwrap_or(CacheFile {
             version: 1,
-            entries: BTreeMap::new(),
-            readiness: BTreeMap::new(),
+            ..CacheFile::default()
         })
 }
 
@@ -527,6 +564,14 @@ fn now_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(crate) fn forget_memoized_file(repo_path: &Path) {
+    file_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&cache_path(repo_path));
 }
 
 #[cfg(test)]
