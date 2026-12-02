@@ -408,7 +408,7 @@ fn load_pending_sources_for_rebuild(
     // snapshot is captured. This catches an immutable shard published between
     // the initial source scan and intake without paying for a second
     // `git worktree list` process.
-    for group in worktree_group_scans(worktree_entries, shard_snapshots_dir) {
+    for group in worktree_group_scans(worktree_entries, shard_snapshots_dir, None) {
         for (source, _) in group?.sources {
             // The scan took metadata before this content read: a write racing
             // the read leaves the older fingerprint behind, so the next pass
@@ -714,9 +714,32 @@ where
     phases.mark("worktree_list");
     let shard_snapshots_dir = state_path.with_extension("").join("shard-scans");
     let mut shared_local_content = HashMap::new();
+    // Issue #8121: offer the scan the snapshots the store already holds, so
+    // a worktree whose sidecar group record proves it unchanged is skipped
+    // by stamp checks alone. The offer is withdrawn the moment a rebuild
+    // becomes necessary, so a group scanned after that point is always
+    // materialized in full for the rebuild.
+    let stored_group_snapshots = store
+        .group_names()
+        .filter_map(|name| {
+            store
+                .group(name)
+                .and_then(|stored| stored.snapshot.clone())
+                .map(|snapshot| (name.to_owned(), snapshot))
+        })
+        .collect::<HashMap<_, _>>();
+    let short_circuit = std::cell::Cell::new(!rebuild_required);
+    let verified_lookup = VerifiedGroupLookup {
+        stored_snapshots: &stored_group_snapshots,
+        enabled: &short_circuit,
+    };
     // Keep only one worktree's descriptors alive. A fleet checkout can expose
     // the same thousands of shards through hundreds of worktrees.
-    for group in worktree_group_scans(worktree_entries, Some(&shard_snapshots_dir)) {
+    for group in worktree_group_scans(
+        worktree_entries,
+        Some(&shard_snapshots_dir),
+        Some(&verified_lookup),
+    ) {
         let group = match group {
             Ok(group) => group,
             Err(error) => {
@@ -726,6 +749,11 @@ where
             }
         };
         discovered_groups.insert(group.name.clone(), (group.snapshot.clone(), true));
+        if group.verified_snapshot {
+            debug_assert!(!rebuild_required);
+            summary.sources_skipped += group.source_count;
+            continue;
+        }
         let verified = store
             .group(&group.name)
             .and_then(|stored| stored.snapshot.as_deref())
@@ -752,7 +780,10 @@ where
                     summary.sources_skipped += discovered.len() - keys.len();
                     new_local_keys.extend(keys.into_iter().map(str::to_owned));
                 }
-                None => rebuild_required = true,
+                None => {
+                    rebuild_required = true;
+                    short_circuit.set(false);
+                }
             }
         }
         for (source, key) in &group.sources {
@@ -1488,6 +1519,13 @@ struct LocalGroupScan {
     snapshot: String,
     /// Each source with its intake key, in scan order.
     sources: Vec<(WorkEventsSource, String)>,
+    /// True when `sources` was not materialized because a sidecar group
+    /// record proved the snapshot unchanged (#8121). Only the intake skip
+    /// path may consume such a group; derivation needs real sources.
+    verified_snapshot: bool,
+    /// Sources this scan stands for: `sources.len()`, or the recorded
+    /// count for a verified group.
+    source_count: usize,
 }
 
 fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
@@ -1502,6 +1540,8 @@ fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
                 context: container_context(source.container.as_deref()),
                 snapshot: String::new(),
                 sources: Vec::new(),
+                verified_snapshot: false,
+                source_count: 0,
             });
         group.sources.push((source, key));
     }
@@ -1516,18 +1556,62 @@ fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
                     .iter()
                     .map(|(source, key)| (key.as_str(), source.metadata.as_str())),
             );
+            group.source_count = group.sources.len();
             group
         })
         .collect()
 }
 
+/// Stored group snapshots the intake loop offers a worktree scan (#8121).
+/// When the sidecar group record proves a worktree's sources still match
+/// the snapshot the intake store holds, the scan is short-circuited and
+/// the group is skipped without materializing a single source.
+struct VerifiedGroupLookup<'a> {
+    stored_snapshots: &'a HashMap<String, String>,
+    /// Turned off the moment a rebuild becomes necessary mid-scan, so a
+    /// group scanned afterwards is always materialized in full.
+    enabled: &'a std::cell::Cell<bool>,
+}
+
 fn worktree_group_scans<'a>(
     entries: &'a [crate::worktree_inventory::WorktreeEntry],
     shard_snapshots_dir: Option<&'a Path>,
+    verified: Option<&'a VerifiedGroupLookup<'a>>,
 ) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + 'a {
     entries.iter().flat_map(move |entry| {
-        match worktree_event_sources(std::slice::from_ref(entry), shard_snapshots_dir) {
-            Ok(sources) => local_group_scans(sources).into_iter().map(Ok).collect(),
+        match scan_worktree_entry(entry, shard_snapshots_dir, verified) {
+            Ok(mut scan) => {
+                let groups = if let Some(record) = &scan.verified {
+                    vec![LocalGroupScan {
+                        name: scan.group.clone(),
+                        context: scan.context.clone(),
+                        snapshot: record.snapshot.clone(),
+                        sources: Vec::new(),
+                        verified_snapshot: true,
+                        source_count: record.source_count,
+                    }]
+                } else {
+                    let groups = local_group_scans(std::mem::take(&mut scan.sources));
+                    if let Some(facts) = &scan.facts {
+                        if facts.settled && facts.bucket_count > 0 {
+                            if let Some(group) =
+                                groups.iter().find(|group| group.name == scan.group)
+                            {
+                                scan.snapshots.record_group(GroupScanRecord {
+                                    snapshot: group.snapshot.clone(),
+                                    source_count: group.sources.len(),
+                                    legacy: facts.legacy.clone(),
+                                    events_dir: facts.events_dir,
+                                    buckets_digest: facts.buckets_digest.clone(),
+                                });
+                            }
+                        }
+                    }
+                    groups
+                };
+                scan.snapshots.save();
+                groups.into_iter().map(Ok).collect()
+            }
             Err(error) => vec![Err(error)],
         }
     })
@@ -1552,6 +1636,98 @@ fn validate_work_event_store_path(events_dir: &Path) -> gwt_core::Result<bool> {
     Ok(true)
 }
 
+/// The outcome of scanning one worktree's event store (#8121).
+struct WorktreeEventScan {
+    sources: Vec<WorkEventsSource>,
+    /// Set when a sidecar group record short-circuited the scan: the
+    /// group's sources are unchanged, so none were materialized.
+    verified: Option<GroupScanRecord>,
+    /// The intake group this worktree's sources belong to.
+    group: String,
+    /// The container context a group scan derives from its sources.
+    context: String,
+    /// Inputs a fresh group record is written from after a full scan.
+    facts: Option<GroupScanFacts>,
+    snapshots: ShardBucketSnapshots,
+}
+
+/// What a full scan observed, for the group record written beside the
+/// bucket snapshots (#8121).
+struct GroupScanFacts {
+    legacy: Option<String>,
+    events_dir: Option<ShardDirIdentity>,
+    buckets_digest: String,
+    /// Digest buckets the scan encountered. A group record is written
+    /// only for a store that has at least one (#8121 keeps the short
+    /// circuit bucket-side; legacy-only and flat-only stores keep their
+    /// previous sidecar behavior exactly).
+    bucket_count: usize,
+    /// Every stamp behind the facts stood still past the settle window,
+    /// so a record written from them cannot bless a same-tick publish.
+    settled: bool,
+}
+
+/// Validates a sidecar group record against the live store with directory
+/// stamps alone (#8121). Any doubt — a stamp that moved, an entry a full
+/// scan would reject, a read error — returns None and the full scan runs
+/// (and surfaces the error) instead.
+fn verified_group_record(
+    legacy_path: &Path,
+    events_dir: &Path,
+    group: &str,
+    verified: Option<&VerifiedGroupLookup>,
+    snapshots: &mut ShardBucketSnapshots,
+) -> Option<GroupScanRecord> {
+    let lookup = verified?;
+    if !lookup.enabled.get() {
+        return None;
+    }
+    let stored = lookup.stored_snapshots.get(group)?;
+    let record = snapshots.group_record()?.clone();
+    if record.snapshot != *stored || record.source_count == 0 {
+        return None;
+    }
+    let legacy = match std::fs::symlink_metadata(legacy_path) {
+        Ok(metadata) => Some(immutable_metadata_fingerprint(legacy_path, &metadata).ok()?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    if legacy != record.legacy {
+        return None;
+    }
+    if !validate_work_event_store_path(events_dir).ok()? {
+        return (record.events_dir.is_none()
+            && record.buckets_digest == shard_buckets_digest(&BTreeMap::new()))
+        .then_some(record);
+    }
+    let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(events_dir).ok()?).ok()?;
+    if !stamp.settled || Some(stamp.identity) != record.events_dir {
+        return None;
+    }
+    let mut buckets = BTreeMap::new();
+    for entry in std::fs::read_dir(events_dir).ok()? {
+        let entry = entry.ok()?;
+        let kind = entry.file_type().ok()?;
+        if kind.is_dir() {
+            if !is_work_event_bucket_name(&entry.file_name()) {
+                return None;
+            }
+            let bucket_stamp =
+                ShardDirStamp::of(&std::fs::symlink_metadata(entry.path()).ok()?).ok()?;
+            if !bucket_stamp.settled {
+                return None;
+            }
+            buckets.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                bucket_stamp.identity,
+            );
+        } else if !kind.is_file() {
+            return None;
+        }
+    }
+    (shard_buckets_digest(&buckets) == record.buckets_digest).then_some(record)
+}
+
 /// The legacy log and every canonical event shard in each local worktree,
 /// with the size/mtime identity the directory listing already returned. On
 /// Windows `DirEntry::metadata` costs no extra system call; stat-ing every
@@ -1562,39 +1738,78 @@ fn worktree_event_sources(
 ) -> gwt_core::Result<Vec<WorkEventsSource>> {
     let mut sources = Vec::new();
     for entry in entries {
-        let container = Some(Arc::new(WorkspaceExecutionContainerRef {
-            branch: entry.branch.clone(),
-            worktree_path: Some(entry.path.clone()),
-            pr_number: None,
-            pr_url: None,
-            pr_state: None,
-        }));
-        let legacy_path = entry.path.join(EVENTS_TREE_PATH);
-        match std::fs::symlink_metadata(&legacy_path) {
-            Ok(metadata) => sources.push(WorkEventsSource {
-                metadata: immutable_metadata_fingerprint(&legacy_path, &metadata)?,
+        let mut scan = scan_worktree_entry(entry, shard_snapshots_dir, None)?;
+        sources.append(&mut scan.sources);
+        scan.snapshots.save();
+    }
+    Ok(sources)
+}
+
+fn scan_worktree_entry(
+    entry: &crate::worktree_inventory::WorktreeEntry,
+    shard_snapshots_dir: Option<&Path>,
+    verified: Option<&VerifiedGroupLookup>,
+) -> gwt_core::Result<WorktreeEventScan> {
+    let container = Some(Arc::new(WorkspaceExecutionContainerRef {
+        branch: entry.branch.clone(),
+        worktree_path: Some(entry.path.clone()),
+        pr_number: None,
+        pr_url: None,
+        pr_state: None,
+    }));
+    let context = container_context(container.as_deref());
+    let legacy_path = entry.path.join(EVENTS_TREE_PATH);
+    let events_dir = entry.path.join(EVENTS_TREE_DIR);
+    let group_key = format!("{SOURCE_WORKTREE}{}", events_dir.display());
+    let group = source_group(&group_key).to_owned();
+    let mut snapshots = ShardBucketSnapshots::default();
+    if let Some(dir) = shard_snapshots_dir {
+        snapshots.path = Some(shard_snapshot_path(dir, &group));
+    }
+    if let Some(record) =
+        verified_group_record(&legacy_path, &events_dir, &group, verified, &mut snapshots)
+    {
+        return Ok(WorktreeEventScan {
+            sources: Vec::new(),
+            verified: Some(record),
+            group,
+            context,
+            facts: None,
+            snapshots,
+        });
+    }
+    let mut sources = Vec::new();
+    let mut facts = GroupScanFacts {
+        legacy: None,
+        events_dir: None,
+        buckets_digest: shard_buckets_digest(&BTreeMap::new()),
+        bucket_count: 0,
+        settled: true,
+    };
+    match std::fs::symlink_metadata(&legacy_path) {
+        Ok(metadata) => {
+            let fingerprint = immutable_metadata_fingerprint(&legacy_path, &metadata)?;
+            facts.legacy = Some(fingerprint.clone());
+            sources.push(WorkEventsSource {
+                metadata: fingerprint,
                 events_path: legacy_path,
                 kind: WorkEventsSourceKind::Legacy,
                 container: container.clone(),
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            });
         }
-        let events_dir = entry.path.join(EVENTS_TREE_DIR);
-        if !validate_work_event_store_path(&events_dir)? {
-            continue;
-        }
-        let mut snapshots = ShardBucketSnapshots::default();
-        if let Some(dir) = shard_snapshots_dir {
-            let key = format!("{SOURCE_WORKTREE}{}", events_dir.display());
-            snapshots.path = Some(shard_snapshot_path(dir, source_group(&key)));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if validate_work_event_store_path(&events_dir)? {
         // The events directory is always listed to find its buckets; its memo
         // only spares the stat of each legacy flat shard. The stamp is taken
         // before the listing so a shard published meanwhile moves past it.
         let flat_stamp = ShardDirStamp::of(&std::fs::symlink_metadata(&events_dir)?)?;
+        facts.events_dir = Some(flat_stamp.identity);
+        facts.settled = flat_stamp.settled;
         let flat_memo = memoized_shard_dir(&events_dir, flat_stamp);
         let mut flat_scanned = Vec::new();
+        let mut buckets = BTreeMap::new();
         let mut store_entries = std::fs::read_dir(&events_dir)?.collect::<Result<Vec<_>, _>>()?;
         store_entries.sort_by_key(std::fs::DirEntry::file_name);
         for store_entry in store_entries {
@@ -1636,14 +1851,28 @@ fn worktree_event_sources(
                     store_entry.path().display()
                 )));
             }
-            push_bucket_shards(&mut sources, &store_entry, &container, &mut snapshots)?;
+            let bucket_stamp =
+                push_bucket_shards(&mut sources, &store_entry, &container, &mut snapshots)?;
+            facts.settled &= bucket_stamp.settled;
+            buckets.insert(
+                store_entry.file_name().to_string_lossy().into_owned(),
+                bucket_stamp.identity,
+            );
         }
         if flat_memo.is_none() {
             memoize_shard_dir(&events_dir, flat_stamp, flat_scanned);
         }
-        snapshots.save();
+        facts.bucket_count = buckets.len();
+        facts.buckets_digest = shard_buckets_digest(&buckets);
     }
-    Ok(sources)
+    Ok(WorktreeEventScan {
+        sources,
+        verified: None,
+        group,
+        context,
+        facts: Some(facts),
+        snapshots,
+    })
 }
 
 /// Appends one digest bucket's shards. While the bucket's mtime is unchanged
@@ -1653,7 +1882,7 @@ fn push_bucket_shards(
     bucket: &std::fs::DirEntry,
     container: &Option<Arc<WorkspaceExecutionContainerRef>>,
     snapshots: &mut ShardBucketSnapshots,
-) -> gwt_core::Result<()> {
+) -> gwt_core::Result<ShardDirStamp> {
     let bucket_dir = bucket.path();
     let bucket_name = bucket.file_name().to_string_lossy().into_owned();
     // Taken before the listing so a shard published meanwhile moves past it.
@@ -1695,7 +1924,7 @@ fn push_bucket_shards(
             .iter()
             .map(|shard| shard.source(&bucket_dir, container.clone())),
     );
-    Ok(())
+    Ok(stamp)
 }
 
 /// Stats one listed shard; `None` when it was removed since the listing.
@@ -1856,12 +2085,46 @@ fn memoize_shard_dir(
     shards
 }
 
-const SHARD_BUCKET_SNAPSHOT_VERSION: u32 = 1;
+const SHARD_BUCKET_SNAPSHOT_VERSION: u32 = 2;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ShardBucketSnapshotFile<Name> {
     version: u32,
     buckets: BTreeMap<String, ShardBucketSnapshot<Name>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<GroupScanRecord>,
+}
+
+/// The scan of one worktree's whole group, recorded beside its bucket
+/// snapshots (#8121): the group snapshot the scan produced, and the stamps
+/// that prove it again next time — the legacy log's metadata fingerprint,
+/// the events directory's identity (which covers the flat shards and the
+/// bucket set, the same trust the flat scan memo already places in it),
+/// and a digest of every bucket's identity (which covers each bucket's
+/// shards). When every stamp still matches, the group's sources are known
+/// to be unchanged without decoding a single shard descriptor.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct GroupScanRecord {
+    snapshot: String,
+    source_count: usize,
+    legacy: Option<String>,
+    events_dir: Option<ShardDirIdentity>,
+    buckets_digest: String,
+}
+
+fn shard_buckets_digest(buckets: &BTreeMap<String, ShardDirIdentity>) -> String {
+    content_fingerprint(
+        &buckets
+            .iter()
+            .map(|(name, identity)| {
+                format!(
+                    "{name}\0{}",
+                    serde_json::to_string(identity).unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1877,6 +2140,8 @@ struct ShardBucketSnapshot<Name> {
 struct ShardBucketSnapshots {
     path: Option<PathBuf>,
     loaded: Option<BTreeMap<String, ShardBucketSnapshot<String>>>,
+    loaded_group: Option<GroupScanRecord>,
+    pending_group: Option<GroupScanRecord>,
     scanned: BTreeMap<String, ShardDirScan>,
     changed: bool,
 }
@@ -1886,17 +2151,51 @@ fn shard_snapshot_path(dir: &Path, group: &str) -> PathBuf {
 }
 
 impl ShardBucketSnapshots {
-    fn take_bucket(&mut self, bucket: &str, stamp: ShardDirStamp) -> Option<Vec<ScannedShard>> {
-        let path = self.path.as_ref().filter(|_| stamp.settled)?;
-        let saved = self.loaded.get_or_insert_with(|| {
-            std::fs::read(path)
+    fn ensure_loaded(&mut self) {
+        if self.loaded.is_some() {
+            return;
+        }
+        let mut buckets = BTreeMap::new();
+        let mut group = None;
+        if let Some(path) = self.path.as_ref() {
+            if let Some(file) = std::fs::read(path)
                 .ok()
                 .and_then(|bytes| {
                     serde_json::from_slice::<ShardBucketSnapshotFile<String>>(&bytes).ok()
                 })
                 .filter(|snapshot| snapshot.version == SHARD_BUCKET_SNAPSHOT_VERSION)
-                .map_or_else(BTreeMap::new, |snapshot| snapshot.buckets)
-        });
+            {
+                buckets = file.buckets;
+                group = file.group;
+            }
+        }
+        self.loaded = Some(buckets);
+        self.loaded_group = group;
+    }
+
+    /// The group record the sidecar holds, if it holds a current-version one.
+    fn group_record(&mut self) -> Option<&GroupScanRecord> {
+        self.path.as_ref()?;
+        self.ensure_loaded();
+        self.loaded_group.as_ref()
+    }
+
+    fn record_group(&mut self, record: GroupScanRecord) {
+        if self.path.is_none() {
+            return;
+        }
+        if self.loaded_group.as_ref() != Some(&record)
+            && self.pending_group.as_ref() != Some(&record)
+        {
+            self.changed = true;
+        }
+        self.pending_group = Some(record);
+    }
+
+    fn take_bucket(&mut self, bucket: &str, stamp: ShardDirStamp) -> Option<Vec<ScannedShard>> {
+        self.path.as_ref().filter(|_| stamp.settled)?;
+        self.ensure_loaded();
+        let saved = self.loaded.as_mut()?;
         let bucket = saved.remove(bucket)?;
         if bucket.identity != stamp.identity
             || bucket.shards.windows(2).any(|pair| pair[0].0 >= pair[1].0)
@@ -1959,6 +2258,7 @@ impl ShardBucketSnapshots {
         if let Ok(bytes) = serde_json::to_vec(&ShardBucketSnapshotFile {
             version: SHARD_BUCKET_SNAPSHOT_VERSION,
             buckets,
+            group: self.pending_group.clone().or(self.loaded_group),
         }) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -2230,7 +2530,7 @@ mod tests {
         });
         std::fs::create_dir_all(entries[0].path.join(".gwt/work")).unwrap();
         std::fs::write(entries[0].path.join(EVENTS_TREE_PATH), "first payload").unwrap();
-        let mut scans = worktree_group_scans(&entries, None);
+        let mut scans = worktree_group_scans(&entries, None, None);
         // The iterator must not inspect the later worktree while retaining the first.
         std::fs::create_dir_all(entries[1].path.join(".gwt")).unwrap();
         std::fs::write(entries[1].path.join(".gwt/work"), "invalid managed parent").unwrap();
@@ -2361,6 +2661,59 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].0, second);
         assert_eq!(stat_count, 0, "the unchanged sibling bucket stays cached");
+    }
+
+    /// Issue #8121: once a full scan records the group in the sidecar, the
+    /// next ingest skips the group on directory stamps alone — no shard is
+    /// stat-ed even with the process memo cleared — and a shard added to
+    /// the store breaks the proof and is ingested.
+    #[test]
+    fn group_record_short_circuits_an_unchanged_bucketed_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let shard = write_shard(&repo, "evt-group-first", "work-group-first");
+        let bucket = shard.parent().unwrap().to_path_buf();
+        let events_dir = repo.join(EVENTS_TREE_DIR);
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for dir in [&events_dir, &bucket] {
+            std::fs::File::open(dir)
+                .unwrap()
+                .set_modified(settled)
+                .unwrap();
+        }
+        let works = temp.path().join("state/works.json");
+        let state = temp.path().join("state/work-events-intake.json");
+        std::fs::create_dir_all(works.parent().unwrap()).unwrap();
+
+        let first = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(first.projection_rebuilt, "{first:?}");
+        let works_first = std::fs::read(&works).unwrap();
+
+        let clear_process_memo = || {
+            let mut memo = shard_dir_memo();
+            memo.dirs.remove(&events_dir);
+            memo.dirs.remove(&bucket);
+        };
+        clear_process_memo();
+        WORK_EVENT_SHARD_STATS.with(|stats| stats.set(0));
+        let second = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!second.projection_rebuilt, "{second:?}");
+        assert_eq!(
+            WORK_EVENT_SHARD_STATS.with(std::cell::Cell::get),
+            0,
+            "a verified group must not stat a single shard"
+        );
+        assert_eq!(std::fs::read(&works).unwrap(), works_first);
+
+        write_shard(&repo, "evt-group-added", "work-group-added");
+        clear_process_memo();
+        let third = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(third.load_error.is_none(), "{third:?}");
+        let works_third = String::from_utf8(std::fs::read(&works).unwrap()).unwrap();
+        assert!(works_third.contains("work-group-added"), "{works_third}");
     }
 
     #[test]
