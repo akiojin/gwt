@@ -8634,7 +8634,33 @@ fn recover_unprojected_workspace_work_events_locked(
         }
         durable_events.push(event);
     }
-    if durable_events.is_empty() {
+    let predates_compaction = |event: &WorkEvent| {
+        compacted_through
+            .get(event.work_item_id.as_str())
+            .is_some_and(|through| event.updated_at <= *through)
+    };
+    // Pause and terminal events can arrive before the compaction boundary.
+    // Only proof bound to the current Works bytes can rule out recovery.
+    // If any event needs recovery, replay the entire original candidate set:
+    // the chronological fold also needs earlier compacted lifecycle events.
+    if durable_events.is_empty()
+        || (durable_events.iter().all(predates_compaction)
+            && load_matching_close_projection_snapshot(work_items_path)
+                .ok()
+                .flatten()
+                .is_some_and(|snapshot| {
+                    durable_events.iter().all(|event| {
+                        snapshot
+                            .events
+                            .get(&event.work_item_id)
+                            .and_then(|events| events.get(&event.id))
+                            .is_some_and(|digest| {
+                                close_event_projection_digest(event)
+                                    .is_ok_and(|actual| actual == *digest)
+                            })
+                    })
+                }))
+    {
         return Ok(false);
     }
 
@@ -9829,6 +9855,16 @@ fn matching_close_projection_snapshot(
     Ok(found)
 }
 
+fn load_matching_close_projection_snapshot(
+    works_path: &Path,
+) -> Result<Option<CloseProjectionSnapshot>> {
+    let proofs_path = workspace_close_projection_proofs_path(works_path);
+    validate_workspace_local_close_path(&proofs_path)?;
+    let bytes = read_intake_snapshot_file(works_path)?;
+    let proofs = read_intake_snapshot_file(&proofs_path)?;
+    matching_close_projection_snapshot(bytes.as_deref(), proofs.as_deref())
+}
+
 fn collect_projected_close_events(
     projection: &WorkItemsProjection,
     accepted: &mut ProjectedCloseEvents,
@@ -10001,14 +10037,7 @@ fn validate_exact_work_machine_local_close_events_read_only(
         }
         let Some(projected_event) = projected_event else {
             if compacted_proof.is_none() {
-                let proofs_path = workspace_close_projection_proofs_path(works_path);
-                validate_workspace_local_close_path(&proofs_path)?;
-                let bytes = read_intake_snapshot_file(works_path)?;
-                let proofs = read_intake_snapshot_file(&proofs_path)?;
-                compacted_proof = Some(matching_close_projection_snapshot(
-                    bytes.as_deref(),
-                    proofs.as_deref(),
-                )?);
+                compacted_proof = Some(load_matching_close_projection_snapshot(works_path)?);
             }
             let accepted = compacted_proof
                 .as_ref()

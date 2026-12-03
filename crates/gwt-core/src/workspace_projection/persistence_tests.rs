@@ -224,6 +224,7 @@ fn external_commit_syncs_receipt_before_committed_markers_and_fold() {
 fn issue_5313_recovery_does_not_replay_compacted_local_history() {
     for first_kind in [
         WorkEventKind::Update,
+        WorkEventKind::Pause,
         WorkEventKind::Done,
         WorkEventKind::Discard,
     ] {
@@ -263,7 +264,7 @@ fn issue_5313_recovery_does_not_replay_compacted_local_history() {
             compacted, before,
             "recovery must preserve the compacted state"
         );
-        if first_kind == WorkEventKind::Update {
+        if matches!(first_kind, WorkEventKind::Update | WorkEventKind::Pause) {
             // A pending lifecycle event can predate the compacted boundary.
             let pause = WorkEvent::new(WorkEventKind::Pause, "compacted-work", at);
             append_workspace_work_event_to_path(&ledger, &pause).unwrap();
@@ -277,6 +278,12 @@ fn issue_5313_recovery_does_not_replay_compacted_local_history() {
                 .events
                 .iter()
                 .any(|event| event.id == pause.id));
+            if first_kind == WorkEventKind::Pause {
+                assert!(compacted.work_items[0]
+                    .events
+                    .iter()
+                    .any(|event| event.id == "local-update-0"));
+            }
         }
     }
 }

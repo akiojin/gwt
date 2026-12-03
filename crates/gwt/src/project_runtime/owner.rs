@@ -1606,18 +1606,20 @@ impl OwnerState {
     }
     fn run(mut self, receiver: mpsc::Receiver<OwnerMessage>) -> Vec<oneshot::Sender<()>> {
         self.resume_shutdown_reconciliation();
-        let mut continue_active = false;
+        let mut continue_active = None;
         let mut next_project_policy_check = std::time::Instant::now();
         loop {
             let now = std::time::Instant::now();
             if now >= next_project_policy_check {
                 self.reconcile_project_execution_stop();
-                continue_active = self.has_unfinished_project_continue();
+                continue_active = None;
                 next_project_policy_check = now + std::time::Duration::from_secs(1);
             }
             if !self.stopping
                 && (self.gui_presence.quit_requested()
-                    || (!continue_active && self.gui_presence.expired(std::time::Instant::now())))
+                    || (self.gui_presence.expired(now)
+                        && !*continue_active
+                            .get_or_insert_with(|| self.has_unfinished_project_continue())))
             {
                 self.begin_shutdown(None);
             }
@@ -1641,7 +1643,7 @@ impl OwnerState {
                         .then(|| self.gui_presence.deadline())
                         .flatten()
                         .map(|deadline| {
-                            if continue_active {
+                            if continue_active == Some(true) {
                                 // Queue and execution receipts can finish without a mailbox event.
                                 next_project_policy_check
                             } else {

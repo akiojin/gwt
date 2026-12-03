@@ -670,6 +670,17 @@ fn workspace_status_category_wire(
     }
 }
 
+pub(super) fn workspace_work_status_category(
+    item: &gwt_core::workspace_projection::WorkItem,
+) -> &'static str {
+    // SPEC-2359 W-12 FR-352: discarded is a terminal state distinct from Done.
+    if item.discarded {
+        "discarded"
+    } else {
+        workspace_status_category_wire(item.status_category)
+    }
+}
+
 /// SPEC-2359 Phase W-12 (FR-349): map the agent-session Work lifecycle state
 /// to its snake_case wire string for [`gwt::ActiveWorkItemView::lifecycle_state`].
 fn work_active_lifecycle_state_wire(
@@ -1181,7 +1192,7 @@ fn workspace_agent_summary_work_id(
 fn active_work_agent_work_id(
     project_root: &Path,
     agent: &gwt::ActiveWorkAgentView,
-    works: &[gwt::WorkspaceHistoryView],
+    history_by_id: &HashMap<&str, &gwt::WorkspaceHistoryView>,
     legacy_fallback: Option<&str>,
 ) -> Option<String> {
     if let Some(workspace_id) = agent
@@ -1189,7 +1200,7 @@ fn active_work_agent_work_id(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .filter(|workspace_id| works.iter().any(|work| work.id == *workspace_id))
+        .filter(|workspace_id| history_by_id.contains_key(workspace_id))
     {
         return Some(workspace_id.to_string());
     }
@@ -1212,24 +1223,6 @@ fn active_work_agent_work_id(
             .map(str::to_string)
     })
     .or_else(|| legacy_fallback.map(str::to_string))
-}
-
-fn projection_matches_active_work(
-    projection: &gwt_core::workspace_projection::WorkspaceProjection,
-    work_id: &str,
-) -> bool {
-    projection
-        .git_details
-        .as_ref()
-        .and_then(|details| {
-            gwt_core::workspace_projection::canonical_work_id(
-                &projection.project_root,
-                details.branch.as_deref(),
-                details.worktree_path.as_deref(),
-            )
-        })
-        .as_deref()
-        == Some(work_id)
 }
 
 /// SPEC-2359 Phase W-12 Slice 2 (FR-348): with `agent_session_id` as the
@@ -1318,26 +1311,6 @@ pub(super) fn reset_history_git_identity_conflict_checks() {
 #[cfg(test)]
 pub(super) fn history_git_identity_conflict_checks() -> usize {
     HISTORY_GIT_IDENTITY_CONFLICT_CHECKS.with(std::cell::Cell::get)
-}
-
-fn find_active_work_history<'a>(
-    work_id: &str,
-    session_id: Option<&str>,
-    branch: Option<&str>,
-    worktree: Option<&str>,
-    works: &'a [gwt::WorkspaceHistoryView],
-) -> Option<&'a gwt::WorkspaceHistoryView> {
-    works.iter().find(|item| item.id == work_id).or_else(|| {
-        let session_id = session_id?.trim();
-        works.iter().find(|item| {
-            if session_id.is_empty() || history_git_identity_conflicts(branch, worktree, item) {
-                return false;
-            }
-            item.agents
-                .iter()
-                .any(|history_agent| history_agent.session_id == session_id)
-        })
-    })
 }
 
 /// SPEC-3075: title shapes that are identifiers, not a declared work purpose.
@@ -1597,11 +1570,28 @@ fn active_work_items_from_projection(
     works: &[gwt::WorkspaceHistoryView],
     journal_title_by_session: &std::collections::HashMap<String, String>,
 ) -> Vec<gwt::ActiveWorkItemView> {
+    let mut history_by_id = HashMap::with_capacity(works.len());
+    let mut history_by_session: HashMap<&str, Vec<_>> = HashMap::new();
+    for work in works {
+        history_by_id.entry(work.id.as_str()).or_insert(work);
+        for agent in &work.agents {
+            if !agent.session_id.is_empty() {
+                history_by_session
+                    .entry(agent.session_id.as_str())
+                    .or_default()
+                    .push(work);
+            }
+        }
+    }
     let mut grouped: Vec<(String, Vec<gwt::ActiveWorkAgentView>)> = Vec::new();
     for agent in agents {
-        let work_id =
-            active_work_agent_work_id(&projection.project_root, agent, works, Some(&projection.id))
-                .unwrap_or_else(|| projection.id.clone());
+        let work_id = active_work_agent_work_id(
+            &projection.project_root,
+            agent,
+            &history_by_id,
+            Some(&projection.id),
+        )
+        .unwrap_or_else(|| projection.id.clone());
         if let Some((_, group_agents)) = grouped.iter_mut().find(|(id, _)| id == &work_id) {
             group_agents.push(agent.clone());
         } else {
@@ -1609,12 +1599,20 @@ fn active_work_items_from_projection(
         }
     }
 
+    let projection_work_id = projection.git_details.as_ref().and_then(|details| {
+        gwt_core::workspace_projection::canonical_work_id(
+            &projection.project_root,
+            details.branch.as_deref(),
+            details.worktree_path.as_deref(),
+        )
+    });
+    let fallback_status = std::cell::OnceCell::new();
     let mut active_works = grouped
         .into_iter()
         .map(|(work_id, agents)| {
             let first_agent = agents.first();
             let is_current_projection = work_id == projection.id
-                || projection_matches_active_work(projection, &work_id)
+                || projection_work_id.as_deref() == Some(work_id.as_str())
                 || first_agent
                     .is_some_and(|agent| agent_matches_projection_git_details(projection, agent));
             // Effective live identity is the Agent value plus current
@@ -1647,13 +1645,19 @@ fn active_work_items_from_projection(
                         None
                     }
                 });
-            let history = find_active_work_history(
-                &work_id,
-                first_agent.map(|agent| agent.session_id.as_str()),
-                live_branch_value.as_deref(),
-                live_worktree_value.as_deref(),
-                works,
-            );
+            let history = history_by_id.get(work_id.as_str()).copied().or_else(|| {
+                history_by_session
+                    .get(first_agent?.session_id.trim())?
+                    .iter()
+                    .copied()
+                    .find(|item| {
+                        !history_git_identity_conflicts(
+                            live_branch_value.as_deref(),
+                            live_worktree_value.as_deref(),
+                            item,
+                        )
+                    })
+            });
             let container = history.and_then(|item| item.execution_containers.first());
             let active_agents = agents
                 .iter()
@@ -1676,7 +1680,11 @@ fn active_work_items_from_projection(
             } else if let Some(history) = history {
                 history.status_category.clone()
             } else {
-                workspace_status_category_wire(projection.effective_status_category()).to_string()
+                fallback_status
+                    .get_or_init(|| {
+                        workspace_status_category_wire(projection.effective_status_category())
+                    })
+                    .to_string()
             };
             let status_text = if is_current_projection {
                 projection.status_text.clone()
@@ -1876,21 +1884,7 @@ fn append_paused_work_items(
         let branch = container.and_then(|value| value.branch.clone());
         let worktree_path = container.and_then(|value| value.worktree_path.clone());
         if terminal
-            && active_works.iter().any(|row| {
-                row.branch
-                    .as_deref()
-                    .zip(branch.as_deref())
-                    .is_some_and(|(left, right)| {
-                        normalize_branch_name(left) == normalize_branch_name(right)
-                    })
-                    || row
-                        .worktree_path
-                        .as_deref()
-                        .zip(worktree_path.as_deref())
-                        .is_some_and(|(left, right)| {
-                            projection_worktree_paths_match(Path::new(left), Path::new(right))
-                        })
-            })
+            && presence.contains_materialization(branch.as_deref(), worktree_path.as_deref())
         {
             continue;
         }
@@ -1998,12 +1992,8 @@ fn append_paused_work_items(
             row.owner = None;
             row.linked_issue_numbers.clear();
         }
+        presence.register(&row);
         active_works.push(row);
-        presence.register(
-            active_works
-                .last()
-                .expect("a paused Work was appended immediately before indexing"),
-        );
     }
 }
 
@@ -2026,6 +2016,8 @@ struct ActiveWorkGitIdentity {
 struct ActiveWorkPresenceIndex {
     ids: HashSet<String>,
     git_identities_by_session: HashMap<String, Vec<ActiveWorkGitIdentity>>,
+    branches: HashSet<String>,
+    worktree_paths: HashSet<PathBuf>,
 }
 
 impl ActiveWorkPresenceIndex {
@@ -2039,6 +2031,13 @@ impl ActiveWorkPresenceIndex {
 
     fn register(&mut self, work: &gwt::ActiveWorkItemView) {
         self.ids.insert(work.id.clone());
+        if let Some(branch) = work.branch.as_deref() {
+            self.branches.insert(normalize_branch_name(branch));
+        }
+        if let Some(path) = work.worktree_path.as_deref() {
+            self.worktree_paths
+                .insert(projection_worktree_path_key(Path::new(path)));
+        }
         let identity = ActiveWorkGitIdentity {
             branch: work.branch.clone(),
             worktree_path: work.worktree_path.clone(),
@@ -2054,6 +2053,14 @@ impl ActiveWorkPresenceIndex {
                 .or_default()
                 .push(identity.clone());
         }
+    }
+
+    fn contains_materialization(&self, branch: Option<&str>, worktree: Option<&str>) -> bool {
+        branch.is_some_and(|branch| self.branches.contains(&normalize_branch_name(branch)))
+            || worktree.is_some_and(|path| {
+                self.worktree_paths
+                    .contains(&projection_worktree_path_key(Path::new(path)))
+            })
     }
 
     fn contains_history(&self, work: &gwt::WorkspaceHistoryView) -> bool {
@@ -2152,14 +2159,7 @@ fn workspace_work_item_view_from_item_with_owner_ledgers(
         intent: item.intent.clone(),
         summary: item.summary.clone(),
         progress_summary: item.progress_summary.clone(),
-        // SPEC-2359 Phase W-12 Slice 4 (FR-352): a discarded Work surfaces as the
-        // dedicated `"discarded"` status so the Work surface and the Paused
-        // exclusion treat it as a terminal close distinct from Done.
-        status_category: if item.discarded {
-            "discarded".to_string()
-        } else {
-            workspace_status_category_wire(item.status_category).to_string()
-        },
+        status_category: workspace_work_status_category(item).into(),
         owner: item.owner.clone(),
         created_at: item.created_at.to_rfc3339_seconds(),
         updated_at: item.updated_at.to_rfc3339_seconds(),
@@ -3080,28 +3080,26 @@ fn assign_and_merge_workspace_groups_impl(
         work.workspace_key = Some(key);
     }
 
-    let mut merged: Vec<gwt::ActiveWorkItemView> = Vec::with_capacity(active_works.len());
+    let mut merged: Vec<(gwt::ActiveWorkItemView, bool)> = Vec::with_capacity(active_works.len());
     let mut index_by_key: HashMap<String, usize> = HashMap::new();
-    for work in active_works.drain(..) {
+    for mut work in active_works.drain(..) {
         let key = work
             .workspace_key
             .clone()
             .unwrap_or_else(|| work.id.clone());
         match index_by_key.get(&key) {
             Some(&slot) => {
-                let target = &mut merged[slot];
+                let (target, has_merged_children) = &mut merged[slot];
+                *has_merged_children = true;
                 let mut linked_issue_numbers = target.linked_issue_numbers.clone();
                 linked_issue_numbers.extend(&work.linked_issue_numbers);
                 linked_issue_numbers.sort_unstable();
                 linked_issue_numbers.dedup();
                 let newer = updated_at_is_newer(&work.updated_at, &target.updated_at);
                 let mut agents = std::mem::take(&mut target.agents);
-                agents.extend(work.agents.iter().cloned());
+                agents.append(&mut work.agents);
                 let mut child_works = std::mem::take(&mut target.works);
-                child_works.extend(work.works.iter().cloned());
-                child_works.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-                let mut seen_work_ids = HashSet::new();
-                child_works.retain(|child| seen_work_ids.insert(child.id.clone()));
+                child_works.append(&mut work.works);
                 let active_agents = target.active_agents + work.active_agents;
                 let blocked_agents = target.blocked_agents + work.blocked_agents;
                 let session_agent_total = target.session_agent_total + work.session_agent_total;
@@ -3157,11 +3155,20 @@ fn assign_and_merge_workspace_groups_impl(
             }
             None => {
                 index_by_key.insert(key, merged.len());
-                merged.push(work);
+                merged.push((work, false));
             }
         }
     }
-    *active_works = merged;
+    active_works.extend(merged.into_iter().map(|(mut work, has_merged_children)| {
+        if has_merged_children {
+            work.works
+                .sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+            let mut seen_work_ids = HashSet::new();
+            work.works
+                .retain(|child| seen_work_ids.insert(child.id.clone()));
+        }
+        work
+    }));
 }
 
 fn active_workspace_child_work(
@@ -3692,16 +3699,17 @@ fn prepare_active_work_projection_with_identities(
     attach_agent_names(&mut view, &agent_names_for_tab(&input.tab));
     view.local_agent_activity = local_activity.clone();
     let projection_ms = projection_started.elapsed().as_millis() as u64;
-    let clone_started = Instant::now();
     let event = BackendEvent::ActiveWorkProjection {
-        projection: Box::new(view.clone()),
+        projection: Box::new(view),
     };
-    let clone_ms = clone_started.elapsed().as_millis() as u64;
     let (payload, serialization_ms) =
         serialize_active_work_projection_event_with(&event, |event| {
             serde_json::to_string(event).map_err(|error| error.to_string())
         })
         .map_err(gwt_core::error::GwtError::Other)?;
+    let BackendEvent::ActiveWorkProjection { projection } = event else {
+        unreachable!("serialized an Active Work projection");
+    };
     let context = input
         .profile_context
         .unwrap_or(RuntimeHookProjectionProfileContext {
@@ -3736,7 +3744,7 @@ fn prepare_active_work_projection_with_identities(
                     computed_at: Instant::now(),
                 })
             }),
-        projection: view,
+        projection: *projection,
         dispatch: PreparedActiveWorkDispatch {
             context: input.context.clone(),
             payload,
@@ -3746,7 +3754,7 @@ fn prepare_active_work_projection_with_identities(
                 cache_hit: load_profile.cache_hit,
                 lock_wait_ms: load_profile.lock_wait_micros / 1_000,
                 parse_ms: load_profile.parse_micros / 1_000,
-                clone_ms,
+                clone_ms: 0,
                 serialization_ms,
                 projection_ms,
             },
@@ -4478,11 +4486,30 @@ fn agent_roster_view_from_snapshot(
             Ok((session.id.clone(), resolved))
         })
         .collect::<std::io::Result<_>>()?;
+    let sessions_by_id: HashMap<_, _> = sessions
+        .iter()
+        .map(|&session| (session.id.as_str(), session))
+        .collect();
+    let mut posts_by_session: HashMap<_, Vec<_>> = HashMap::new();
+    for entry in entries {
+        if let Some(session_id) = entry.origin_session_id.as_deref() {
+            posts_by_session.entry(session_id).or_default().push(entry);
+        }
+    }
     let posts_for = |session_id: &str| {
-        entries
-            .iter()
-            .filter(|entry| entry.origin_session_id.as_deref() == Some(session_id))
-            .collect::<Vec<_>>()
+        posts_by_session
+            .get(session_id)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let registered_pm = gwt::pm_registry::load_pm_prefs(
+        &gwt::pm_registry::pm_prefs_path_for_repo_path(&context.project_root),
+    )
+    .ok()
+    .and_then(|prefs| prefs.registration)
+    .map(|registration| registration.session_id);
+    let is_pm = |session_id: &str, worktree: Option<&Path>| {
+        worktree.is_some_and(gwt::pm_registry::is_canonical_pm_worktree)
+            || (!session_id.is_empty() && registered_pm.as_deref() == Some(session_id))
     };
     // Issue #7649: history names the execution environment a row's tool runs
     // on. Unreadable definitions leave it unknown without failing the roster.
@@ -4603,11 +4630,10 @@ fn agent_roster_view_from_snapshot(
         else {
             continue;
         };
-        let session = sessions.iter().find(|session| session.id == *session_id);
-        if gwt::pm_registry::pane_is_pm(
-            &context.project_root,
+        let session = sessions_by_id.get(session_id.as_str()).copied();
+        if is_pm(
+            session_id,
             session.map(|session| session.worktree_path.as_path()),
-            Some(session_id),
         ) {
             continue;
         }
@@ -4670,11 +4696,7 @@ fn agent_roster_view_from_snapshot(
         let Some(name) = session.agent_name.as_ref() else {
             continue;
         };
-        if gwt::pm_registry::pane_is_pm(
-            &context.project_root,
-            Some(&session.worktree_path),
-            Some(&session.id),
-        ) {
+        if is_pm(&session.id, Some(&session.worktree_path)) {
             continue;
         }
         let key = member_ids
@@ -4708,10 +4730,7 @@ fn agent_roster_view_from_snapshot(
     let inventory = gwt::session_inventory::observe_sessions(&context.project_root, sessions_dir);
     let mut by_session = BTreeMap::new();
     for observed in inventory.sessions {
-        let Some(session) = sessions
-            .iter()
-            .find(|session| session.id == observed.session_id)
-        else {
+        let Some(session) = sessions_by_id.get(observed.session_id.as_str()) else {
             continue;
         };
         let posts = posts_for(&session.id);

@@ -384,11 +384,16 @@ fn load_pending_sources_for_rebuild(
     let mut fingerprints = Vec::with_capacity(pending_sources.len());
     let mut prelock_reads = HashMap::new();
     let mut shared_content = HashMap::new();
+    let mut seeded_allocations = HashSet::new();
     for source in pending_sources {
-        // Reserve by distinct payloads, not the many source aliases in a fleet.
-        shared_content
-            .entry(content_fingerprint(&source.content))
-            .or_insert_with(|| Arc::clone(&source.content));
+        // Discovery already shares validated Git blobs across refs. Hash each
+        // existing allocation once; distinct allocations still use the digest
+        // and the reload path still compares bytes before sharing.
+        if seeded_allocations.insert(Arc::as_ptr(&source.content).cast::<u8>()) {
+            shared_content
+                .entry(content_fingerprint(&source.content))
+                .or_insert_with(|| Arc::clone(&source.content));
+        }
         if source.reload_from_worktree {
             prelock_reads.insert(source.key, (source.fingerprint, source.content));
             continue;

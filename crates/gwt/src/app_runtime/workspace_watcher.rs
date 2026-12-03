@@ -175,6 +175,14 @@ fn history_routes(
 pub(crate) fn prepare_workspace_projection_patch(
     input: WorkspaceProjectionPatchInput,
 ) -> Result<WorkspaceProjectionPatchPrepared, String> {
+    gwt_core::repo_hash::with_repo_identity_memo(|_| {
+        prepare_workspace_projection_patch_inner(input)
+    })
+}
+
+fn prepare_workspace_projection_patch_inner(
+    input: WorkspaceProjectionPatchInput,
+) -> Result<WorkspaceProjectionPatchPrepared, String> {
     let mut seen_windows = HashSet::new();
     let mut title_updates = resolve_workspace_projection_title_updates(
         &input.context.project_root,
@@ -240,17 +248,22 @@ pub(crate) fn prepare_workspace_projection_patch(
     // Input is a bounded snapshot. Always use the existing bounded wire mapper
     // so journal/Work/Session histories cannot enter a watcher patch.
     let board_refs = std::mem::take(&mut projection.board_refs);
-    projection = super::bounded_active_work_projection_snapshot(&projection, board_refs);
     let event = BackendEvent::ActiveWorkProjectionPatch {
-        projection: Box::new(projection.clone()),
+        projection: Box::new(super::bounded_active_work_projection_snapshot(
+            &projection,
+            board_refs,
+        )),
     };
     let (payload, _) = super::serialize_active_work_projection_event_with(&event, |event| {
         serde_json::to_string(event).map_err(|error| error.to_string())
     })?;
+    let BackendEvent::ActiveWorkProjectionPatch { projection } = event else {
+        unreachable!("serialized an Active Work projection patch");
+    };
     Ok(WorkspaceProjectionPatchPrepared {
         context: input.context,
         revision: input.revision,
-        projection,
+        projection: *projection,
         title_updates,
         title_baselines,
         window_generations,

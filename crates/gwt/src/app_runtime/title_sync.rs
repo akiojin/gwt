@@ -54,12 +54,33 @@ pub(crate) fn resolve_workspace_projection_title_updates(
             .first()
             .and_then(|issue| issue.title.as_deref()),
     );
+    let mut by_session_id = HashMap::with_capacity(sessions.len());
+    for session in sessions {
+        by_session_id
+            .entry(session.session_id.as_str())
+            .or_insert(session);
+    }
+    let mut project_worktrees = HashMap::new();
+    let mut belongs_to_project = |worktree: &Path| {
+        if let Some(matches) = project_worktrees.get(worktree) {
+            return *matches;
+        }
+        let matches = same_worktree_path(worktree, project_root);
+        project_worktrees.insert(worktree.to_path_buf(), matches);
+        matches
+    };
     let mut current_titles = windows.clone();
     projection
         .agents
         .iter()
         .filter_map(|agent| {
-            let window_id = resolve_title_sync_window_id(agent, project_root, sessions, windows)?;
+            let window_id = resolve_title_sync_window_id(
+                agent,
+                &by_session_id,
+                sessions,
+                windows,
+                &mut belongs_to_project,
+            )?;
             let title = normalized(agent.title_summary.as_deref()).or_else(|| issue_title.clone());
             let detail = normalized(agent.current_focus.as_deref());
             let current = current_titles.get_mut(&window_id)?;
@@ -74,20 +95,18 @@ pub(crate) fn resolve_workspace_projection_title_updates(
 
 fn resolve_title_sync_window_id(
     agent: &gwt_core::workspace_projection::WorkspaceAgentSummary,
-    project_root: &Path,
+    by_session_id: &HashMap<&str, &ActiveAgentSession>,
     sessions: &[ActiveAgentSession],
     windows: &WorkspaceWindowTitles,
+    belongs_to_project: &mut impl FnMut(&Path) -> bool,
 ) -> Option<String> {
     // Session identity resolves across tabs; the worktree-only fallbacks must
     // belong to this project and must not choose between multiple sessions.
-    if let Some(session) = sessions
-        .iter()
-        .find(|session| session.session_id == agent.session_id)
-    {
+    if let Some(session) = by_session_id.get(agent.session_id.as_str()) {
         return Some(session.window_id.clone());
     }
     let worktree = agent.worktree_path.as_deref()?;
-    if !same_worktree_path(worktree, project_root) {
+    if !belongs_to_project(worktree) {
         return None;
     }
     if let Some(window_id) = agent
@@ -98,7 +117,7 @@ fn resolve_title_sync_window_id(
         return Some(window_id.clone());
     }
     let mut matches = sessions.iter().filter(|session| {
-        same_worktree_path(&session.worktree_path, worktree) && session.agent_id == agent.agent_id
+        session.agent_id == agent.agent_id && belongs_to_project(&session.worktree_path)
     });
     let window_id = matches.next()?.window_id.clone();
     matches.next().is_none().then_some(window_id)
