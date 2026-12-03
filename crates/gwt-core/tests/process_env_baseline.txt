@@ -59,9 +59,6 @@ process-env-write|crates/gwt/src/app_runtime/tests.rs|set
 process-env-write|crates/gwt/src/app_runtime/tests.rs|unset
 process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_knowledge_load_joins_latest_project_monitor_snapshot
 process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_knowledge_search_replies_through_async_dispatch
-process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_load_board_defaults_to_current_workspace_audience
-process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_load_board_history_replies_with_older_page
-process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_load_board_replies_with_repo_scoped_snapshot
 process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_load_knowledge_bridge_collapses_related_issue_session_actions_to_live_latest
 process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_load_knowledge_bridge_dedupes_related_issue_sessions_by_conversation
 process-env-write|crates/gwt/src/app_runtime/tests/board_tests.rs|app_runtime_load_knowledge_bridge_ignores_ambiguous_branch_only_related_work
