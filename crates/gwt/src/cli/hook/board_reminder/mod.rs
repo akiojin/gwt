@@ -1849,6 +1849,7 @@ mod tests {
         let outcome = load_user_prompt_board_read_with(move || {
             // The decoder can finish only after the caller observes the timeout.
             // The watchdog lets a broken implementation fail without hanging.
+            // test-hygiene: allow-wall-clock-deadline Watchdog only if the parent incorrectly joins; the release send determines the assertion.
             let _ = busy.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             Ok(PromptBoardRead::default())
         });
