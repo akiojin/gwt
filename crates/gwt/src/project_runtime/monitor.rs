@@ -577,9 +577,10 @@ impl MonitorLaunch {
             "window_publish"
         });
         let before = self.read_monitor()?;
+        let before_prefs = before.prefs();
         // OFF revokes existing reservations, not the materialized owner. Auto
         // may already be OFF while a valid manual reservation awaits its ACK.
-        if !before.prefs().enabled && !before.launch_identity(issue).active {
+        if !before_prefs.enabled && !before.launch_identity(issue).active {
             self.check_current()?;
             return Ok(None);
         }
@@ -616,25 +617,11 @@ impl MonitorLaunch {
         }
         let expected_claim = before.live_claim_id(issue);
         if let Some(delivery) = self.feedback.issue_monitor_delivery_id.as_deref() {
-            for durable in [false, true] {
+            let committed = self.launch_markers_still_committed(&before_prefs, issue, delivery)?;
+            let stages: &[bool] = if committed { &[] } else { &[false, true] };
+            for &durable in stages {
                 if durable {
-                    let registry = crate::persistence::load_workspace_state(
-                        &crate::persistence::workspace_state_path(&self.root),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    let raw = self
-                        .id
-                        .split_once("::")
-                        .map(|(_, raw)| raw)
-                        .ok_or("invalid owner pane ID")?;
-                    if !registry.windows.iter().any(|row| {
-                        row.id == raw && row.session_id.as_deref() == Some(&self.session_id)
-                    }) {
-                        return Err(
-                            "owner launch registry commit does not contain its exact Session"
-                                .into(),
-                        );
-                    }
+                    self.verify_launch_registry()?;
                 }
                 self.check_current()?;
                 let key = if durable {
@@ -1047,6 +1034,56 @@ impl MonitorLaunch {
             .is_none())
     }
 
+    fn launch_markers_still_committed(
+        &self,
+        before: &crate::IssueMonitorPrefs,
+        issue: u64,
+        delivery: &str,
+    ) -> Result<bool, String> {
+        let matches = |prefs: &crate::IssueMonitorPrefs| {
+            super::installation::issue_monitor_delivery_marker_matches(
+                prefs,
+                issue,
+                delivery,
+                &self.materializer_id,
+                &self.id,
+                true,
+            )
+        };
+        if !matches(before) {
+            return Ok(false);
+        }
+        // A replay of both durable stages is already complete. Recheck the
+        // exact Session barrier and current ownership before reusing it.
+        self.verify_launch_registry()?;
+        self.check_current()?;
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&self.root);
+        let committed =
+            crate::load_issue_monitor_prefs(&prefs_path).is_ok_and(|prefs| matches(&prefs));
+        self.check_current()?;
+        Ok(committed)
+    }
+
+    fn verify_launch_registry(&self) -> Result<(), String> {
+        let registry = crate::persistence::load_workspace_state(
+            &crate::persistence::workspace_state_path(&self.root),
+        )
+        .map_err(|error| error.to_string())?;
+        let raw = self
+            .id
+            .split_once("::")
+            .map(|(_, raw)| raw)
+            .ok_or("invalid owner pane ID")?;
+        if !registry
+            .windows
+            .iter()
+            .any(|row| row.id == raw && row.session_id.as_deref() == Some(&self.session_id))
+        {
+            return Err("owner launch registry commit does not contain its exact Session".into());
+        }
+        Ok(())
+    }
+
     fn read_monitor(&self) -> Result<crate::IssueMonitorState, String> {
         let prefs = crate::load_issue_monitor_prefs(
             &crate::issue_monitor_prefs_path_for_repo_path(&self.root),
@@ -1231,6 +1268,91 @@ fn automatic_retry_committed(
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    #[test]
+    fn replay_reuses_only_current_registry_and_both_exact_delivery_markers() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let launch = MonitorLaunch {
+            root,
+            id: "tab::pane".into(),
+            incarnation: 1,
+            session_id: "session".into(),
+            agent_id: "codex".into(),
+            materializer_id: "owner".into(),
+            feedback: LaunchFeedbackContext {
+                client_id: "__issue_monitor__".into(),
+                title: "Issue 42".into(),
+                issue_monitor_issue_number: Some(42),
+                issue_monitor_delivery_id: Some("delivery".into()),
+                issue_monitor_project_root: None,
+                issue_monitor_session_mode: None,
+                issue_monitor_autonomous_handoff: None,
+                issue_monitor_autonomous_submit_started: false,
+                issue_monitor_review_dispatch: false,
+            },
+            current: Arc::new(AtomicBool::new(true)),
+            source: None,
+        };
+        let mut prefs = crate::IssueMonitorPrefs {
+            enabled: true,
+            ..Default::default()
+        };
+        prefs.pending_launch_deliveries.push(
+            serde_json::from_value(json!({
+                "issue_number": 42,
+                "delivery_id": "delivery",
+                "branch_name": "work/issue-42",
+                "linked_issue_kind": "issue",
+                "claim_id": "claim",
+                "materializer_id": "owner",
+                "materializer_pid": std::process::id(),
+                "materializer_window_id": "tab::pane",
+                "materialized_window_id": "tab::pane",
+                "workspace_durable_window_id": "tab::pane",
+                "created_at": "2026-12-03T12:00:00Z"
+            }))
+            .unwrap(),
+        );
+        let workspace_path = crate::persistence::workspace_state_path(&launch.root);
+        let mut workspace: crate::persistence::PersistedWindowRegistry =
+            serde_json::from_value(json!({"next_z_index": 1, "windows": [{
+                "id": "pane", "title": "Issue 42", "preset": "agent",
+                "z_index": 0, "status": "stopped", "session_id": "session",
+            }]}))
+            .unwrap();
+        crate::persistence::save_workspace_state(&workspace_path, &workspace).unwrap();
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&launch.root);
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let before = prefs.clone();
+
+        assert!(launch
+            .launch_markers_still_committed(&before, 42, "delivery")
+            .unwrap());
+
+        // The ready=false replay uses the existing receipts without sending
+        // the owner any new stage controls.
+        assert!(launch.commit_launch(false).unwrap().is_none());
+
+        // No fresh marker under this owner: the normal two-stage path must run.
+        prefs.pending_launch_deliveries[0].workspace_durable_window_id = None;
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        assert!(!launch
+            .launch_markers_still_committed(&before, 42, "delivery")
+            .unwrap());
+        assert!(!launch
+            .launch_markers_still_committed(&before, 42, "replacement")
+            .unwrap());
+
+        crate::save_issue_monitor_prefs(&prefs_path, &before).unwrap();
+        workspace.windows[0].session_id = Some("different-session".into());
+        crate::persistence::save_workspace_state(&workspace_path, &workspace).unwrap();
+        assert!(launch
+            .launch_markers_still_committed(&before, 42, "delivery")
+            .is_err());
+    }
 
     #[test]
     fn terminal_retry_close_requires_a_new_matching_automatic_audit() {

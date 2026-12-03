@@ -4839,7 +4839,31 @@ pub fn issue_monitor_delivery_marker_result(
                 )
             })
         })?;
-    let committed = prefs.pending_launch_deliveries.iter().any(|delivery| {
+    let committed = issue_monitor_delivery_marker_matches(
+        &prefs,
+        issue_number,
+        delivery_id,
+        materializer_id,
+        window_id,
+        workspace_durable,
+    );
+    // Only exact committed ownership resolves an ambiguous response. Keep
+    // an unproven outcome unknown so the ACK handler cannot close the pane.
+    match (committed, unknown) {
+        (false, Some(error)) => Err(error),
+        _ => Ok(committed),
+    }
+}
+
+pub(super) fn issue_monitor_delivery_marker_matches(
+    prefs: &crate::IssueMonitorPrefs,
+    issue_number: u64,
+    delivery_id: &str,
+    materializer_id: &str,
+    window_id: &str,
+    workspace_durable: bool,
+) -> bool {
+    prefs.pending_launch_deliveries.iter().any(|delivery| {
         let marker = if workspace_durable {
             delivery.workspace_durable_window_id.as_deref()
         } else {
@@ -4852,13 +4876,7 @@ pub fn issue_monitor_delivery_marker_result(
             && delivery.materializer_window_id.as_deref() == Some(window_id)
             && delivery.materialized_window_id.as_deref() == Some(window_id)
             && marker == Some(window_id)
-    });
-    // Only exact committed ownership resolves an ambiguous response. Keep
-    // an unproven outcome unknown so the ACK handler cannot close the pane.
-    match (committed, unknown) {
-        (false, Some(error)) => Err(error),
-        _ => Ok(committed),
-    }
+    })
 }
 
 #[cfg(test)]
