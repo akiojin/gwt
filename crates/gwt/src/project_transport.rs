@@ -2821,6 +2821,7 @@ async fn agent_pane_client_session(
         socket,
         state,
         ClientSessionScope::Agent(AgentPaneSessionScope::new(grant)),
+        false,
     )
     .await;
 }
