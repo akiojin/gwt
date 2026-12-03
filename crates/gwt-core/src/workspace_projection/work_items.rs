@@ -858,16 +858,16 @@ impl WorkItemsProjection {
     }
 
     pub(crate) fn would_reject_session_attach(&self, event: &WorkEvent) -> bool {
-        let existing_index = self
-            .work_items
-            .iter()
-            .position(|item| item.id == event.work_item_id);
         event
             .agent_session_id
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .is_some_and(|session_id| {
+                let existing_index = self
+                    .work_items
+                    .iter()
+                    .position(|item| item.id == event.work_item_id);
                 work_session_attach_conflicts(
                     &self.work_items,
                     existing_index,
