@@ -16346,14 +16346,23 @@ impl AppRuntime {
         };
         self.project_execution_admission(context, &lineage)?;
         let generation = window_generation.ok_or("window generation is unavailable")?;
-        let owner_pane_id = format!(
-            "{}::{}",
-            context.project_key,
+        let stable_shell_id = matches!(&request, RemoteOwnerLaunchRequest::ConfiguredShell { .. })
+            .then(|| {
+                let address = self.window_lookup.get(&window_id)?;
+                self.tab(&context.tab_id)?
+                    .workspace
+                    .window(&address.raw_id)
+                    .filter(|window| window.persist)
+                    .map(|window| window.id.clone())
+            })
+            .flatten();
+        let raw_owner_id = stable_shell_id.unwrap_or_else(|| {
             gwt::project_runtime::continuation::manual_successor_stable_component(
-                "project-pane",
-                &operation_id
+                gwt::persistence::OWNER_OPERATION_PANE_PREFIX,
+                &operation_id,
             )
-        );
+        });
+        let owner_pane_id = format!("{}::{raw_owner_id}", context.project_key);
         if self.pending_launch_completions.contains_key(&window_id) {
             return Err("window already has a pending owner launch".into());
         }

@@ -392,11 +392,29 @@ pub fn pause_process_windows_for_restore(state: &mut PersistedWindowRegistry) {
     }
 }
 
+pub const OWNER_OPERATION_PANE_PREFIX: &str = "project-pane";
+
+pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
+    id.strip_prefix(OWNER_OPERATION_PANE_PREFIX)
+        .and_then(|suffix| suffix.strip_prefix('-'))
+        .is_some_and(|digest| {
+            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
 fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
     state
         .windows
         .retain(|window| {
-            if window.preset.is_removed_legacy() {
+            if window.preset == WindowPreset::Shell
+                && window.status == WindowState::Stopped
+                && window.session_id.is_none()
+                && window.agent_id.is_none()
+                && is_owner_operation_pane_id(&window.id)
+            {
+                // Older owners retained their launch-scoped Shell rows after exit.
+                false
+            } else if window.preset.is_removed_legacy() {
                 tracing::info!(id = %window.id, preset = ?window.preset, "Dropping retired legacy surface during workspace restore");
                 false
             } else {
@@ -709,6 +727,40 @@ mod tests {
         let state = empty_workspace_state();
         assert!(state.windows.is_empty());
         assert_eq!(state.next_z_index, 1);
+    }
+
+    #[test]
+    fn workspace_load_discards_stopped_operation_shells_only() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut registry = crate::WindowRegistry::from_persisted(empty_workspace_state());
+        let ordinary = registry.add_window(WindowPreset::Shell);
+        let mut stopped = ordinary.clone();
+        stopped.id = format!("project-pane-{}", "a".repeat(64));
+        stopped.status = WindowState::Stopped;
+        let mut running = stopped.clone();
+        running.id = format!("project-pane-{}", "b".repeat(64));
+        running.status = WindowState::Running;
+        let mut agent = stopped.clone();
+        agent.id = format!("project-pane-{}", "c".repeat(64));
+        agent.preset = WindowPreset::Agent;
+        agent.session_id = Some("resumable-session".into());
+        registry.set_status(&ordinary.id, WindowState::Stopped);
+        let mut workspace = registry.persistable_state();
+        workspace
+            .windows
+            .extend([stopped, running.clone(), agent.clone()]);
+        save_workspace_state(&path, &workspace).unwrap();
+
+        let restored = load_workspace_state(&path).unwrap();
+        assert_eq!(
+            restored
+                .windows
+                .iter()
+                .map(|window| window.id.as_str())
+                .collect::<Vec<_>>(),
+            [ordinary.id.as_str(), running.id.as_str(), agent.id.as_str()]
+        );
     }
 
     #[test]
