@@ -3482,6 +3482,14 @@ pub(crate) fn prepare_owner_agent_admission(
             ));
         }
         if !review_dispatch {
+            if let Some(worktree) = config.working_dir.as_deref() {
+                crate::cli::execution_state::recover_missing_monitor_holder(
+                    worktree,
+                    input.sessions_dir,
+                    issue_number,
+                    &input.snapshot,
+                )?;
+            }
             if let Some(delivery_id) = launch_feedback_context
                 .as_ref()
                 .and_then(|feedback| feedback.issue_monitor_delivery_id.as_ref())

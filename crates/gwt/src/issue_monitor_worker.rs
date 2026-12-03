@@ -913,6 +913,14 @@ pub fn read_execution_observations(
     project_root: &Path,
     issue_numbers: &[u64],
 ) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
+    read_execution_observations_with_panes(project_root, issue_numbers, None)
+}
+
+fn read_execution_observations_with_panes(
+    project_root: &Path,
+    issue_numbers: &[u64],
+    panes: Option<&crate::IssueMonitorWindowSnapshot>,
+) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
     let _timing = IssueMonitorScanTiming::start("execution-observation");
     if issue_numbers.is_empty() {
         return BTreeMap::new();
@@ -930,7 +938,7 @@ pub fn read_execution_observations(
         let _deadline = deadline.map(gwt_core::operation_deadline::ScopedOperationDeadline::enter);
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let inventory = crate::session_inventory::observe_sessions(project_root, &sessions_dir);
-        read_execution_observations_from_inventory(project_root, issue_numbers, &inventory)
+        project_execution_observations(project_root, issue_numbers, &inventory, panes)
     };
     if tokio::runtime::Handle::try_current().is_ok() {
         // Deadline-aware Git uses a synchronous runtime. Keep that work off
@@ -1007,10 +1015,20 @@ fn dead_holder_hosts(
     dead
 }
 
+#[cfg(test)]
 pub(crate) fn read_execution_observations_from_inventory(
     project_root: &Path,
     issue_numbers: &[u64],
     inventory: &crate::session_inventory::SessionInventory,
+) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
+    project_execution_observations(project_root, issue_numbers, inventory, None)
+}
+
+fn project_execution_observations(
+    project_root: &Path,
+    issue_numbers: &[u64],
+    inventory: &crate::session_inventory::SessionInventory,
+    panes: Option<&crate::IssueMonitorWindowSnapshot>,
 ) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
     use crate::cli::execution_state::{
         diagnose_owner, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
@@ -1038,13 +1056,11 @@ pub(crate) fn read_execution_observations_from_inventory(
                     },
                 );
             }
-            let diagnosis = diagnose_owner(
-                project_root,
-                ExecutionOwnerKey {
-                    kind: ExecutionOwnerKind::Issue,
-                    number: *issue_number,
-                },
-            );
+            let owner = ExecutionOwnerKey {
+                kind: ExecutionOwnerKind::Issue,
+                number: *issue_number,
+            };
+            let mut diagnosis = diagnose_owner(project_root, owner);
             // The holder is not necessarily the only agent in this worktree:
             // an unbound/manual Session can already have a live exact PTY.
             let worktree = diagnosis
@@ -1060,6 +1076,32 @@ pub(crate) fn read_execution_observations_from_inventory(
                         })
                         .map(|worktree| worktree.path.as_path())
                 });
+            // A bound row can retain its slot before launch admission runs.
+            // Use only the native owner's pane census to recover it here.
+            if diagnosis.ecr_status == Some(ExecutionControlStatus::Active)
+                && diagnosis.holder_session_state.as_deref() == Some("missing")
+                && worktree.zip(panes).is_some_and(|(worktree, panes)| {
+                    matches!(
+                        crate::cli::execution_state::recover_missing_monitor_holder(
+                            worktree,
+                            &sessions_dir,
+                            *issue_number,
+                            panes,
+                        ),
+                        Ok(true)
+                    )
+                })
+            {
+                let recovered = diagnose_owner(project_root, owner);
+                if recovered.ecr_status == Some(ExecutionControlStatus::Blocked)
+                    && recovered.generation_id == diagnosis.generation_id
+                {
+                    diagnosis.ecr_status = recovered.ecr_status;
+                    diagnosis.holder_runtime = recovered.holder_runtime;
+                    diagnosis.ecr_settled_by_host_reaper = recovered.ecr_settled_by_host_reaper;
+                    diagnosis.reaped_at = recovered.reaped_at;
+                }
+            }
             let belongs_here = |path: &Path, owner: Option<u64>| {
                 worktree.map_or(owner == Some(*issue_number), |target| {
                     normalized(target) == normalized(path)
@@ -1070,8 +1112,15 @@ pub(crate) fn read_execution_observations_from_inventory(
                 .iter()
                 .any(|session| belongs_here(&session.worktree_path, session.issue_number))
                 || diagnosis.holder_runtime.as_deref() == Some("live");
+            let uncertain_runtimes = inventory.uncertainties.iter().filter(|uncertainty| {
+                !(diagnosis.holder_session_state.as_deref() == Some("missing")
+                    && diagnosis.holder_runtime.as_deref() == Some("child_exited")
+                    && diagnosis.holder_session_id.is_some()
+                    && uncertainty.session_id == diagnosis.holder_session_id
+                    && uncertainty.reason.starts_with("session_unreadable:"))
+            });
             let process_held = process_hold_proven
-                || inventory.uncertainties.iter().any(|uncertainty| {
+                || uncertain_runtimes.clone().any(|uncertainty| {
                     uncertainty
                         .session_id
                         .as_deref()
@@ -1167,7 +1216,7 @@ pub(crate) fn read_execution_observations_from_inventory(
                             .sessions
                             .iter()
                             .any(|session| &session.session_id == holder)
-                            || inventory.uncertainties.iter().any(|uncertainty| {
+                            || uncertain_runtimes.clone().any(|uncertainty| {
                                 uncertainty
                                     .session_id
                                     .as_ref()
@@ -1185,8 +1234,19 @@ pub fn refresh_issue_monitor_execution_observations(
     monitor: &mut IssueMonitorState,
     project_root: &Path,
 ) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
-    let settlements =
-        read_execution_observations(project_root, &monitor.execution_settlement_issue_numbers());
+    refresh_issue_monitor_execution_observations_with_panes(monitor, project_root, None)
+}
+
+pub(crate) fn refresh_issue_monitor_execution_observations_with_panes(
+    monitor: &mut IssueMonitorState,
+    project_root: &Path,
+    panes: Option<&crate::IssueMonitorWindowSnapshot>,
+) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
+    let settlements = read_execution_observations_with_panes(
+        project_root,
+        &monitor.execution_settlement_issue_numbers(),
+        panes,
+    );
     apply_process_holds(monitor, &settlements);
     settlements
 }

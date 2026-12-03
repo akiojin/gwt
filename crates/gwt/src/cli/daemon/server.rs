@@ -9817,17 +9817,24 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     timing.next("execution-observation");
     // With a native owner, the GUI is only a projection. An automatic
     // restore has no new Monitor launch delivery to publish its pane ID.
-    if let Some(snapshot) = native_owner.and_then(|owner| owner.monitor_window_snapshot()) {
+    let native_panes = native_owner.and_then(|owner| owner.monitor_window_snapshot());
+    if let Some(snapshot) = &native_panes {
         let pid = std::process::id();
         if let Some(started) = crate::process::host_process_start_time(pid) {
-            monitor.record_window_snapshot_from_host(snapshot, pid, started, Default::default());
+            monitor.record_window_snapshot_from_host(
+                snapshot.clone(),
+                pid,
+                started,
+                Default::default(),
+            );
         }
     }
     let window_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let execution_observations =
-        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations(
+        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations_with_panes(
             &mut monitor,
             &scope.project_root,
+            native_panes.as_ref(),
         );
     crate::issue_monitor_worker::refresh_issue_monitor_child_activity(
         &mut monitor,
