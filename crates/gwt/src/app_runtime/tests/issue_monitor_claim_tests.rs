@@ -2702,6 +2702,35 @@ fn daemon_monitor_frames_update_each_owner_project() {
         .issue_monitor_daemon_inbox_events(&active_root, Vec::new())
         .iter()
         .any(|event| matches!(event.event, BackendEvent::IssueMonitorInbox { .. })));
+    let has_inbox = |events: Vec<OutboundEvent>| {
+        events
+            .iter()
+            .any(|event| matches!(event.event, BackendEvent::IssueMonitorInbox { .. }))
+    };
+    assert!(!has_inbox(
+        runtime.issue_monitor_daemon_inbox_events(&active_root, Vec::new())
+    ));
+    active.record_candidate(owner_monitor_issue(42));
+    assert!(has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    assert!(!has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    let context = runtime.project_context("active").expect("active context");
+    let _ = runtime.frontend_project_sync_events("new-client", &context);
+    assert!(has_inbox(runtime.issue_monitor_daemon_inbox_events(
+        &active_root,
+        active.inbox.clone()
+    )));
+    // A client-specific list updates the shared cache without broadcasting.
+    active.inbox[0].error_message = Some("launch is pending".into());
+    runtime.remember_issue_monitor_inbox(&active_root, &active.inbox);
+    assert!(has_inbox(
+        runtime.issue_monitor_daemon_inbox_events(&active_root, active.inbox)
+    ));
 }
 
 #[test]

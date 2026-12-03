@@ -1807,6 +1807,7 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) issue_monitor_list_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_status_revision: std::cell::Cell<u64>,
     pub(crate) issue_monitor_inbox_revision: std::cell::Cell<u64>,
+    issue_monitor_inbox_broadcast_revision: std::cell::Cell<Option<u64>>,
     pub(crate) issue_monitor_inbox_cache:
         std::cell::RefCell<Option<Vec<gwt::IssueMonitorInboxItem>>>,
     pub(crate) issue_monitor_list_requests: HashMap<ClientId, Arc<()>>,
@@ -1926,6 +1927,7 @@ pub(crate) fn initial_project_states(
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
+                    issue_monitor_inbox_broadcast_revision: Default::default(),
                     issue_monitor_inbox_cache: Default::default(),
                     issue_monitor_list_requests: Default::default(),
                     project_attention_notice: Default::default(),
@@ -5000,6 +5002,7 @@ impl AppRuntime {
                     issue_monitor_list_revision: Default::default(),
                     issue_monitor_status_revision: Default::default(),
                     issue_monitor_inbox_revision: Default::default(),
+                    issue_monitor_inbox_broadcast_revision: Default::default(),
                     issue_monitor_inbox_cache: Default::default(),
                     issue_monitor_list_requests: Default::default(),
                     project_attention_notice: Default::default(),
@@ -10266,15 +10269,28 @@ impl AppRuntime {
         project_root: &Path,
         items: Vec<gwt::IssueMonitorInboxItem>,
     ) -> Vec<OutboundEvent> {
-        // Every project's knowledge and PM wake state still follows its daemon.
-        // Only the active project's inbox may update the shared frontend view.
-        self.replace_knowledge_monitor_snapshot(project_root, &items);
+        let already_broadcast = self
+            .project_state_for_root(project_root)
+            .is_some_and(|state| {
+                state.issue_monitor_inbox_broadcast_revision.get()
+                    == Some(state.issue_monitor_inbox_revision.get())
+                    && state.issue_monitor_inbox_cache.borrow().as_deref() == Some(items.as_slice())
+            });
+        if !already_broadcast {
+            self.replace_knowledge_monitor_snapshot(project_root, &items);
+        }
+        // PM delivery can retry on an external observation even when the inbox is unchanged.
         let mut events = self.pm_wake_events(project_root, &items);
-        if let Some(context) = self.project_context_for_root(project_root) {
-            events.push(OutboundEvent::project(
-                context.project_key.clone(),
-                BackendEvent::IssueMonitorInbox { items },
-            ));
+        if !already_broadcast {
+            if let Some(state) = self.project_state_for_root(project_root) {
+                state
+                    .issue_monitor_inbox_broadcast_revision
+                    .set(Some(state.issue_monitor_inbox_revision.get()));
+                events.push(OutboundEvent::project(
+                    state.context.project_key.clone(),
+                    BackendEvent::IssueMonitorInbox { items },
+                ));
+            }
         }
         events
     }
@@ -13769,6 +13785,10 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         if !self.project_context_is_current(context) {
             return Vec::new();
+        }
+        if let Some(state) = self.project_state(context) {
+            // A new client has not seen the previous project broadcast.
+            state.issue_monitor_inbox_broadcast_revision.set(None);
         }
         // Issue #7702: the sync view below is one slice. Snapshot requests
         // that do not fit continue on a fresh budget.

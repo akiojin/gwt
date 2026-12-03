@@ -2041,15 +2041,14 @@ fn daemon_broadcast_user_event(
 }
 
 fn issue_monitor_daemon_user_event(
-    event: serde_json::Value,
+    mut event: serde_json::Value,
     project_root: &Path,
 ) -> Option<UserEvent> {
-    let event_name = event.get("event")?.as_str()?;
     let payload = event
-        .get("payload")
-        .cloned()
+        .as_object_mut()?
+        .remove("payload")
         .unwrap_or(serde_json::Value::Null);
-    match event_name {
+    match event.get("event")?.as_str()? {
         "status" => {
             let status: gwt::IssueMonitorStatusView = serde_json::from_value(payload).ok()?;
             Some(UserEvent::IssueMonitorDaemonStatus {
