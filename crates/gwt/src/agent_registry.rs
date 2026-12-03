@@ -610,7 +610,7 @@ fn records_dir() -> PathBuf {
     gwt_core::paths::gwt_home().join("machine-state/agent-registry-sources")
 }
 
-fn record_path(key: &str) -> PathBuf {
+pub(crate) fn record_path(key: &str) -> PathBuf {
     records_dir().join(format!("{key}.json"))
 }
 

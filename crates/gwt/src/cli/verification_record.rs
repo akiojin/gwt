@@ -6578,18 +6578,25 @@ fn snapshot_verification_caller_authority(
     worktree: &Path,
     session_id: &str,
 ) -> io::Result<VerificationCallerAuthority> {
-    snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        || {
+            let session_path =
+                gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 fn snapshot_verification_caller_authority_with_session_loader(
     worktree: &Path,
     session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce() -> io::Result<gwt_agent::Session>,
 ) -> io::Result<VerificationCallerAuthority> {
-    verify_runtime_not_revoked(worktree, session_id)?;
+    verify_runtime_not_revoked(worktree, session_id, load_stop_requests)?;
     let Some(execution) =
         execution_state::load(worktree).map_err(|_| verification_caller_authority_error())?
     else {
@@ -6700,9 +6707,20 @@ fn snapshot_verification_caller_authority_with_session_loader(
     })
 }
 
+type RuntimeStopRequests = Vec<crate::issue_monitor::IssueMonitorRuntimeStopRequest>;
+type RuntimeStopRequestLoader = fn(&Path) -> io::Result<RuntimeStopRequests>;
+
+pub(super) fn load_runtime_stop_requests(prefs_path: &Path) -> io::Result<RuntimeStopRequests> {
+    crate::load_issue_monitor_prefs(prefs_path).map(|prefs| prefs.monitor_runtime_stop_requests)
+}
+
 /// A stopped runtime cannot borrow a resumed Session's sidecar to regain a slot.
 /// Requests remain scoped to the captured process incarnation, not the ECR.
-fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<()> {
+fn verify_runtime_not_revoked(
+    worktree: &Path,
+    session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
+) -> io::Result<()> {
     let denied = || {
         io::Error::new(
             ErrorKind::PermissionDenied,
@@ -6713,9 +6731,8 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
             ),
         )
     };
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
-            .map_err(|_| {
+    let requests = load_stop_requests(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
+        .map_err(|_| {
             io::Error::new(
                 ErrorKind::PermissionDenied,
                 concat!(
@@ -6725,8 +6742,7 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
                 ),
             )
         })?;
-    let requests = prefs
-        .monitor_runtime_stop_requests
+    let requests = requests
         .iter()
         .filter(|request| request.session_id == session_id)
         .collect::<Vec<_>>();
@@ -7137,10 +7153,15 @@ pub(crate) fn snapshot_current_generation_caller_binding(
     worktree: &Path,
     session_id: Option<&str>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |id| {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        |id| {
+            let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 /// Read-only projection diagnosis uses its already parsed Session snapshot.
@@ -7150,16 +7171,22 @@ pub(crate) fn snapshot_current_generation_caller_binding_for_projection(
     session_id: Option<&str>,
     session: Option<&gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |_| {
-        session
-            .cloned()
-            .ok_or_else(verification_caller_authority_error)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        execution_state::projection_runtime_stop_requests,
+        |_| {
+            session
+                .cloned()
+                .ok_or_else(verification_caller_authority_error)
+        },
+    )
 }
 
 fn snapshot_current_generation_caller_binding_with_session_loader(
     worktree: &Path,
     session_id: Option<&str>,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce(&str) -> io::Result<gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
     let (_, current_binding) =
@@ -7171,10 +7198,12 @@ fn snapshot_current_generation_caller_binding_with_session_loader(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(verification_caller_authority_error)?;
-    let authority =
-        snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-            load_session(session_id)
-        })?;
+    let authority = snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_stop_requests,
+        || load_session(session_id),
+    )?;
     if authority.execution_binding != current_binding {
         return Err(verification_caller_authority_error());
     }

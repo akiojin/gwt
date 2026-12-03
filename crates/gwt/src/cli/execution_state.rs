@@ -49,7 +49,7 @@ use gwt_core::{
 use gwt_github::{client::ApiError, SpecOpsError};
 use serde::{Deserialize, Serialize};
 
-use crate::issue_monitor::IssueMonitorWaitSubject;
+use crate::issue_monitor::{IssueMonitorRuntimeStopRequest, IssueMonitorWaitSubject};
 
 use super::CliEnv;
 
@@ -7078,6 +7078,29 @@ struct ProjectionOwnerLedgerMemo {
     decoded: RefCell<HashMap<PathBuf, Rc<ExecutionGenerationLedger>>>,
     validated: RefCell<HashMap<PathBuf, ExecutionOwnerKey>>,
     observed: RefCell<HashMap<PathBuf, io::Result<OwnerLedgerFileStamp>>>,
+    runtime_stops: RefCell<ProjectionRuntimeStopMemo>,
+}
+
+#[derive(Default)]
+struct ProjectionRuntimeStopMemo {
+    requests: HashMap<PathBuf, Vec<IssueMonitorRuntimeStopRequest>>,
+    observed: HashMap<PathBuf, io::Result<OwnerLedgerFileStamp>>,
+    read_failed: bool,
+}
+
+/// Stop-state input stamps retained with an existing display projection memo.
+/// The stop requests themselves never leave their projection build.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ProjectionRuntimeStopDependencies(HashMap<PathBuf, OwnerLedgerFileStamp>);
+
+impl ProjectionRuntimeStopDependencies {
+    #[doc(hidden)]
+    pub fn unchanged(&self) -> bool {
+        self.0.iter().all(|(path, before)| {
+            owner_ledger_dependency_stamp(path).is_ok_and(|after| after == *before)
+        })
+    }
 }
 
 thread_local! {
@@ -7097,6 +7120,21 @@ impl ProjectionOwnerLedgerCache {
         diagnose()
     }
 
+    #[doc(hidden)]
+    pub fn runtime_stop_dependencies(&self) -> Option<ProjectionRuntimeStopDependencies> {
+        let memo = self.memo.runtime_stops.borrow();
+        if memo.read_failed {
+            return None;
+        }
+        let stamps = memo
+            .observed
+            .iter()
+            .map(|(path, stamp)| Some((path.clone(), *stamp.as_ref().ok()?)))
+            .collect::<Option<_>>()?;
+        let dependencies = ProjectionRuntimeStopDependencies(stamps);
+        dependencies.unchanged().then_some(dependencies)
+    }
+
     /// Do not publish a reusable projection memo for a concurrent ledger write.
     #[doc(hidden)]
     pub fn dependencies_unchanged(&self) -> bool {
@@ -7105,6 +7143,50 @@ impl ProjectionOwnerLedgerCache {
                 owner_ledger_dependency_stamp(path).is_ok_and(|after| after == *before)
             })
         })
+    }
+}
+
+pub(super) fn projection_runtime_stop_requests(
+    prefs_path: &Path,
+) -> io::Result<Vec<IssueMonitorRuntimeStopRequest>> {
+    use crate::cli::verification_record::load_runtime_stop_requests;
+    let memo = PROJECTION_OWNER_LEDGERS.with(|slot| slot.borrow().clone());
+    let Some(memo) = memo else {
+        return load_runtime_stop_requests(prefs_path);
+    };
+    let mut stops = memo.runtime_stops.borrow_mut();
+    if let Some(requests) = stops.requests.get(prefs_path) {
+        return Ok(requests.clone());
+    }
+
+    let mut paths = vec![prefs_path.to_path_buf()];
+    if let Some(key) = crate::agent_registry::source_key(prefs_path) {
+        paths.extend([
+            crate::agent_registry::path(),
+            crate::agent_registry::record_path(&key),
+            prefs_path.with_extension("committed.json"),
+        ]);
+    }
+    if crate::issue_monitor::machine_managed_monitor_prefs(prefs_path) {
+        paths.push(crate::machine_agent_settings::path());
+    }
+    for path in paths {
+        stops
+            .observed
+            .entry(path)
+            .or_insert_with_key(|path| owner_ledger_dependency_stamp(path));
+    }
+    match load_runtime_stop_requests(prefs_path) {
+        Ok(requests) => {
+            stops
+                .requests
+                .insert(prefs_path.to_path_buf(), requests.clone());
+            Ok(requests)
+        }
+        Err(error) => {
+            stops.read_failed = true;
+            Err(error)
+        }
     }
 }
 
@@ -29945,6 +30027,36 @@ mod tests {
             detect_owner_kind(dir.path(), 1921),
             ExecutionOwnerKind::Spec
         );
+    }
+
+    #[test]
+    fn projection_stop_requests_are_shared_only_in_one_build() {
+        let temp = tempfile::tempdir().expect("temporary prefs");
+        let path = temp.path().join("issue-monitor.json");
+        let build = ProjectionOwnerLedgerCache::default();
+        assert!(build
+            .scope(|| projection_runtime_stop_requests(&path))
+            .unwrap()
+            .is_empty());
+        let dependencies = build.runtime_stop_dependencies().unwrap();
+        assert!(dependencies.unchanged());
+
+        fs::write(&path, "{").unwrap();
+        assert!(build
+            .scope(|| projection_runtime_stop_requests(&path))
+            .unwrap()
+            .is_empty());
+        assert!(build
+            .scope(|| crate::cli::verification_record::load_runtime_stop_requests(&path))
+            .is_err());
+        assert!(build.runtime_stop_dependencies().is_none());
+        assert!(!dependencies.unchanged());
+
+        let next = ProjectionOwnerLedgerCache::default();
+        assert!(next
+            .scope(|| projection_runtime_stop_requests(&path))
+            .is_err());
+        assert!(next.runtime_stop_dependencies().is_none());
     }
 
     // #3426: absent/unreadable cache evidence must be distinguishable from a
