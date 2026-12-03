@@ -83,11 +83,31 @@ impl ProjectRuntimeClient {
         project_root: &std::path::Path,
         gwt_home: &std::path::Path,
     ) -> Result<Self, String> {
+        Self::from_current_project_within(
+            project_root,
+            gwt_home,
+            crate::daemon_subscriber::OWNER_REQUEST_TIMEOUT,
+        )
+        .await
+    }
+
+    /// As [`Self::from_current_project`], with the caller's health deadline.
+    pub(crate) async fn from_current_project_within(
+        project_root: &std::path::Path,
+        gwt_home: &std::path::Path,
+        health_deadline: std::time::Duration,
+    ) -> Result<Self, String> {
         let endpoint = Self::resolve_endpoint(project_root, gwt_home)?;
         let mut client = Self::new(&endpoint)?;
         client.gwt_home = gwt_home.to_path_buf();
-        client.identity =
-            Some(crate::daemon_subscriber::inspect_project_owner(&client, &endpoint).await?);
+        client.identity = Some(
+            crate::daemon_subscriber::inspect_project_owner_within(
+                &client,
+                &endpoint,
+                health_deadline,
+            )
+            .await?,
+        );
         Ok(client)
     }
 
