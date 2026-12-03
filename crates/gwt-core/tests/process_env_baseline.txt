@@ -16,11 +16,6 @@ process-env-write|crates/gwt-agent/src/environment.rs|host_process_env_lossily_d
 process-env-write|crates/gwt-agent/src/prepare.rs|codex_config_preflight_redacts_inherited_environment_values
 process-env-write|crates/gwt-agent/src/prepare.rs|ensure_docker_launch_runtime_ready_emits_preflight_started_and_failure_when_docker_missing
 process-env-write|crates/gwt-core/src/coordination.rs|startup_common_dir_coordination_fallback_is_logged_and_scrubs_env
-process-env-write|crates/gwt-core/src/deadline_budget.rs|env_pin_reaches_other_threads_and_wins_over_load_mode
-process-env-write|crates/gwt-core/src/deadline_budget.rs|load_mode_shrinks_an_unpinned_budget
-process-env-write|crates/gwt-core/src/deadline_budget.rs|thread_pin_does_not_leak_to_other_threads
-process-env-write|crates/gwt-core/src/deadline_budget.rs|thread_pin_wins_over_load_mode_and_is_released_on_drop
-process-env-write|crates/gwt-core/src/deadline_budget.rs|unpinned_budget_resolves_the_production_default
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
 process-env-write|crates/gwt-core/src/process.rs|fixture_git_init_cannot_reinitialize_an_inherited_bare_repository
 process-env-write|crates/gwt-core/src/process.rs|gwt_git_scans_do_not_take_the_optional_index_lock
