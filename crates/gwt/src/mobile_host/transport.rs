@@ -24,6 +24,8 @@ pub enum HostWebRtcError {
     ConnectionId,
     #[error("mobile WebRTC transport failed")]
     Transport,
+    #[error("unusable mobile WebRTC candidate")]
+    Candidate,
 }
 
 /// Owns the RTC so callers cannot change its certificate verification policy.
@@ -32,6 +34,8 @@ pub struct HostWebRtcPeer {
     host: HostBinding,
     connection_id: Uuid,
     offered_fingerprint: Fingerprint,
+    offered_mid: String,
+    remote_candidates: usize,
     dtls_connected: bool,
 }
 
@@ -57,17 +61,16 @@ impl HostWebRtcPeer {
             return Err(HostWebRtcError::Offer);
         };
         // Negotiation can read the media ID before str0m checks consistency.
-        if media.check_consistent().is_some()
-            || offer
-                .session
-                .ice_candidates()
-                .chain(media.ice_candidates())
-                .take(MAX_CANDIDATES + 1)
-                .count()
-                > MAX_CANDIDATES
-        {
+        let remote_candidates = offer
+            .session
+            .ice_candidates()
+            .chain(media.ice_candidates())
+            .take(MAX_CANDIDATES + 1)
+            .count();
+        if media.check_consistent().is_some() || remote_candidates > MAX_CANDIDATES {
             return Err(HostWebRtcError::Offer);
         }
+        let offered_mid = media.mid().to_string();
         let offered_fingerprint = media
             .fingerprint()
             .or_else(|| offer.session.fingerprint())
@@ -89,10 +92,36 @@ impl HostWebRtcPeer {
                 host,
                 connection_id,
                 offered_fingerprint,
+                offered_mid,
+                remote_candidates,
                 dtls_connected: false,
             },
             answer.to_sdp_string(),
         ))
+    }
+
+    /// Add one candidate the browser trickled after its offer. Only the
+    /// offered media line may be named. The limit includes candidates in
+    /// the offer. A rejection leaves the peer unchanged so the browser can
+    /// keep sending candidates after an unsupported one, such as mDNS.
+    pub fn add_remote_candidate(
+        &mut self,
+        candidate: &str,
+        sdp_mid: Option<&str>,
+        sdp_m_line_index: Option<u16>,
+    ) -> Result<(), HostWebRtcError> {
+        if !self.rtc.is_alive()
+            || self.remote_candidates >= MAX_CANDIDATES
+            || sdp_mid.is_some_and(|mid| mid != self.offered_mid)
+            || sdp_m_line_index.is_some_and(|index| index != 0)
+        {
+            return Err(HostWebRtcError::Candidate);
+        }
+        let candidate =
+            Candidate::from_sdp_string(candidate).map_err(|_| HostWebRtcError::Candidate)?;
+        self.remote_candidates += 1;
+        self.rtc.add_remote_candidate(candidate);
+        Ok(())
     }
 
     pub fn handle_input(&mut self, input: Input<'_>) -> Result<(), HostWebRtcError> {
@@ -177,7 +206,7 @@ fn sha256_fingerprint(fingerprint: &Fingerprint) -> Option<[u8; 32]> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use str0m::{
         change::SdpAnswer,
@@ -187,7 +216,7 @@ mod tests {
     };
     use uuid::Uuid;
 
-    use super::{HostWebRtcError, HostWebRtcPeer};
+    use super::{HostWebRtcError, HostWebRtcPeer, MAX_CANDIDATES};
     use crate::mobile_connection::{HostBinding, PeerBinding};
 
     fn host_identity() -> HostBinding {
@@ -219,12 +248,24 @@ mod tests {
     fn handshake(
         host: &mut HostWebRtcPeer,
         browser: &mut Rtc,
-        mut now: Instant,
+        now: Instant,
     ) -> Result<PeerBinding, HostWebRtcError> {
+        Ok(try_handshake(host, browser, now)?.expect("the DTLS handshake did not finish"))
+    }
+
+    fn try_handshake(
+        host: &mut HostWebRtcPeer,
+        browser: &mut Rtc,
+        mut now: Instant,
+    ) -> Result<Option<PeerBinding>, HostWebRtcError> {
+        let observation_end = now + Duration::from_secs(5);
+        // Initialize both ICE clocks before choosing the next deadline.
+        host.handle_input(Input::Timeout(now))?;
+        browser.handle_input(Input::Timeout(now)).unwrap();
         for _ in 0..256 {
             if browser.direct_api().remote_dtls_fingerprint().is_some() {
                 if let Some(binding) = host.peer_binding() {
-                    return Ok(binding);
+                    return Ok(Some(binding));
                 }
             }
             let host_deadline = match host.poll_output()? {
@@ -240,6 +281,9 @@ mod tests {
                 Output::Event(_) => {}
                 Output::Timeout(browser_deadline) => {
                     now = now.max(host_deadline.min(browser_deadline));
+                    if now > observation_end {
+                        return Ok(None);
+                    }
                     if host_deadline <= browser_deadline {
                         host.handle_input(Input::Timeout(now))?;
                     } else {
@@ -248,7 +292,105 @@ mod tests {
                 }
             }
         }
-        panic!("the DTLS handshake did not finish");
+        panic!("the RTC stacks did not reach the end of the observation window");
+    }
+
+    fn offer_without_host_candidate(
+        now: Instant,
+        offered_candidate: Option<Candidate>,
+    ) -> (Rtc, HostWebRtcPeer, String) {
+        let mut browser = Rtc::new(now);
+        if let Some(candidate) = offered_candidate {
+            browser.add_local_candidate(candidate).unwrap();
+        }
+        let mut changes = browser.sdp_api();
+        changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let mid = offer.media_lines[0].mid().to_string();
+        let (host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            candidate(40001),
+            now,
+        )
+        .unwrap();
+        let answer = answer
+            .split_inclusive("\r\n")
+            .filter(|line| !line.starts_with("a=candidate:"))
+            .collect::<String>();
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+        (browser, host, mid)
+    }
+
+    #[test]
+    fn a_trickled_candidate_of_the_offered_media_starts_connectivity() {
+        let now = Instant::now();
+        for trickle in [false, true] {
+            let (mut browser, mut host, mid) = offer_without_host_candidate(now, None);
+            let trickled = browser
+                .add_local_candidate(candidate(40000))
+                .unwrap()
+                .to_sdp_string();
+            if trickle {
+                host.add_remote_candidate(&trickled, Some(&mid), Some(0))
+                    .unwrap();
+            }
+            let binding = try_handshake(&mut host, &mut browser, now);
+            assert_eq!(binding.unwrap().is_some(), trickle);
+        }
+    }
+
+    #[test]
+    fn rejects_unusable_candidates_and_keeps_the_peer() {
+        let now = Instant::now();
+        let (mut browser, mut host, mid) = offer_without_host_candidate(now, None);
+        let trickled = browser
+            .add_local_candidate(candidate(40000))
+            .unwrap()
+            .to_sdp_string();
+        for (candidate, sdp_mid, index) in [
+            ("not a candidate", Some(mid.as_str()), Some(0)),
+            // Browsers hide host addresses behind mDNS names the Host cannot use.
+            (
+                "candidate:1 1 udp 2113937151 0f2c9a4e-6d1b-4c7a-9e55-0a1b2c3d4e5f.local 40000 typ host",
+                Some(mid.as_str()),
+                Some(0),
+            ),
+            (trickled.as_str(), Some("other"), Some(0)),
+            (trickled.as_str(), Some(mid.as_str()), Some(1)),
+        ] {
+            assert_eq!(
+                host.add_remote_candidate(candidate, sdp_mid, index),
+                Err(HostWebRtcError::Candidate)
+            );
+        }
+        // Neither field is required, and a rejection leaves the peer usable.
+        host.add_remote_candidate(&trickled, None, None).unwrap();
+        assert!(try_handshake(&mut host, &mut browser, now)
+            .unwrap()
+            .is_some());
+
+        host.close();
+        assert_eq!(
+            host.add_remote_candidate(&trickled, Some(&mid), Some(0)),
+            Err(HostWebRtcError::Candidate)
+        );
+    }
+
+    #[test]
+    fn bounds_the_candidates_of_one_connection() {
+        let now = Instant::now();
+        let (_, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        for port in 0..(MAX_CANDIDATES - 1) as u16 {
+            host.add_remote_candidate(&candidate(41000 + port).to_sdp_string(), None, None)
+                .unwrap();
+        }
+        assert_eq!(
+            host.add_remote_candidate(&candidate(42000).to_sdp_string(), None, None),
+            Err(HostWebRtcError::Candidate)
+        );
     }
 
     #[test]
