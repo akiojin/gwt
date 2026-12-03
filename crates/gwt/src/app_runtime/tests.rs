@@ -11420,7 +11420,7 @@ fn issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue() {
         "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
     ]
     .map(|key| {
-        ScopedEnvVar::set(
+        gwt_core::test_support::ScopedEnvOverride::set(
             key,
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
@@ -11438,14 +11438,14 @@ fn issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue() {
     let home =
         gwt_core::paths::normalize_windows_child_process_path(&temp.path().canonicalize().unwrap());
     let _home = ScopedGwtHome::set(&home);
-    let _native_home = ScopedEnvVar::set("HOME", &home);
-    let _native_userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _native_userprofile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &home);
     let result = temp.path().join("pm-hook-result.json");
-    let _runner = ScopedEnvVar::set(
+    let _runner = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_TEST_PM_HOOK_RUNNER",
         gwt_core::paths::normalize_windows_child_process_path(&std::env::current_exe().unwrap()),
     );
-    let _result = ScopedEnvVar::set("GWT_TEST_PM_HOOK_RESULT", &result);
+    let _result =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_PM_HOOK_RESULT", &result);
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
@@ -11475,7 +11475,7 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
         "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
     ]
     .map(|key| {
-        ScopedEnvVar::set(
+        gwt_core::test_support::ScopedEnvOverride::set(
             key,
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
@@ -11493,14 +11493,14 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
     let home =
         gwt_core::paths::normalize_windows_child_process_path(&temp.path().canonicalize().unwrap());
     let _home = ScopedGwtHome::set(&home);
-    let _native_home = ScopedEnvVar::set("HOME", &home);
-    let _native_userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _native_userprofile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &home);
     let result = temp.path().join("pm-hook-result.json");
-    let _runner = ScopedEnvVar::set(
+    let _runner = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_TEST_PM_HOOK_RUNNER",
         gwt_core::paths::normalize_windows_child_process_path(&std::env::current_exe().unwrap()),
     );
-    let _result = ScopedEnvVar::set("GWT_TEST_PM_HOOK_RESULT", &result);
+    let _result =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_PM_HOOK_RESULT", &result);
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     let _pane = attach_live_pm_pane(&mut runtime, &window_id);
     let pm = owner_runtime_probe(&runtime, &window_id);
@@ -12102,7 +12102,8 @@ pub(crate) fn drain_pm_wake_delivery_tasks(runtime: &mut AppRuntime) {
         for event in completed {
             match runtime.accept_project_completion(event) {
                 Some(UserEvent::PmWakeDeliveryComplete(delivery)) => {
-                    let native_provider = std::env::var_os("GWT_TEST_PM_HOOK_RUNNER").is_some();
+                    let native_provider =
+                        gwt_core::env::var_os("GWT_TEST_PM_HOOK_RUNNER").is_some();
                     if native_provider {
                         eprintln!("native PM fixture completion: result={:?}", delivery.result);
                         assert!(matches!(delivery.result,
@@ -12370,8 +12371,24 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
         "pm-session-live",
     )
     .expect("retire metadata-only PM wake registration");
-    let config = AppRuntime::pm_new_launch_config(&root, &worktree)
+    let mut config = AppRuntime::pm_new_launch_config(&root, &worktree)
         .expect("the same readonly NEW draft as the PM launcher");
+    if gwt_core::env::override_for("GWT_TEST_PM_HOOK_RUNNER")
+        .flatten()
+        .is_some()
+    {
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "GWT_TEST_PM_HOOK_RUNNER",
+            "GWT_TEST_PM_HOOK_RESULT",
+            "GWT_TEST_BUDGET_HOOK_LIVE_ATTEMPT_MS",
+            "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
+        ] {
+            let value = gwt_core::env::var(key).expect("native PM child fixture environment");
+            config.env_vars.insert(key.to_string(), value);
+        }
+    }
     let owner = project_owner_fixture(runtime, window_id);
     let owner_id = owner.pane_id(window_id);
     let receipt = owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
