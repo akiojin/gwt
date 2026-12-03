@@ -18358,27 +18358,45 @@ impl IssueMonitorState {
             {
                 continue;
             }
-            let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
-                item.issue.body.as_deref().unwrap_or(""),
-            );
-            let (state, reason) = match self
+            let (state, reason, verification_ids) = match self
                 .merged_issue_settlements
                 .get(&item.issue.number)
                 .map(|settlement| &settlement.action)
             {
-                Some(MergedIssueSettlementAction::AwaitMeasurement { .. })
-                    if criteria.only_measurement_remaining() => (
-                        MonitorInboxState::AwaitingMeasurement,
-                        "Only measurement evidence remains; update acceptance after measurement or explicitly return to queue.",
-                    ),
-                Some(MergedIssueSettlementAction::AwaitVerification { unmet })
-                    if criteria.unchecked == *unmet
-                        && criteria.only_external_verification_remaining() => (
-                        MonitorInboxState::AwaitingVerification,
-                        "Implementation delivered; only release or other-host verification remains. Update acceptance after verification or explicitly return to queue.",
-                    ),
+                Some(MergedIssueSettlementAction::AwaitMeasurement { .. }) => (
+                    MonitorInboxState::AwaitingMeasurement,
+                    "Only measurement evidence remains; update acceptance after measurement or explicitly return to queue.",
+                    None,
+                ),
+                Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
+                    MonitorInboxState::AwaitingVerification,
+                    "Implementation delivered; only release or other-host verification remains. Update acceptance after verification or explicitly return to queue.",
+                    Some(unmet),
+                ),
                 _ => continue,
             };
+            // Recording each candidate and rebasing preferences both revisit
+            // the inbox. Classification can only park this row; if all four
+            // effects already hold, either classification leaves it unchanged.
+            if item.state == state
+                && item.error_message.is_none()
+                && item.exclusion_reason.as_deref() == Some(reason)
+                && !self.queue.contains(&item.issue.number)
+            {
+                continue;
+            }
+            let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
+                item.issue.body.as_deref().unwrap_or(""),
+            );
+            let should_wait = match verification_ids {
+                Some(unmet) => {
+                    criteria.unchecked == *unmet && criteria.only_external_verification_remaining()
+                }
+                None => criteria.only_measurement_remaining(),
+            };
+            if !should_wait {
+                continue;
+            }
             item.state = state;
             item.error_message = None;
             item.exclusion_reason = Some(reason.into());
