@@ -190,6 +190,8 @@ type ReloadedWorkEventsSources = (Vec<SharedWorkEventsSource>, SourceFingerprint
 
 #[cfg(test)]
 thread_local! {
+    static AFTER_REBUILD_SOURCES_LOADED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     /// Issue #5208: every payload read of a work event source on this thread,
     /// so a test can prove a rebuild does not re-read unchanged sources.
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
@@ -1339,6 +1341,12 @@ where
                     }
                 }
             }
+            #[cfg(test)]
+            AFTER_REBUILD_SOURCES_LOADED.with(|slot| {
+                if let Some(writer) = slot.take() {
+                    writer();
+                }
+            });
             Ok(loaded)
         };
         if let Some(repair) = repair {
@@ -1438,6 +1446,16 @@ where
             phases.mark("state_save");
         }
         Err(error) => {
+            // A publication conflict follows complete input validation. Keep
+            // only those disposable bytes for a later identity-checked pass.
+            // The winning Works and the intake index remain authoritative.
+            if may_reuse_local_payloads
+                && matches!(error, gwt_core::GwtError::WorkEventsIntakeSnapshotChanged)
+            {
+                if let Some(new_corpus) = new_corpus {
+                    new_corpus.save(&local_payload_file);
+                }
+            }
             tracing::warn!(%error, "work events ingest: globally ordered intake failed");
             if let Some(repair) = repair {
                 repair.failure.replace(Some(error.to_string()));
@@ -4686,6 +4704,121 @@ mod tests {
                 "seeded={seeded}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validated_payloads_survive_a_conflict_and_are_rechecked_on_restart() {
+        const CHILD: &str = "GWT_TEST_WORK_EVENTS_CONFLICT_RESTART";
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let _home = gwt_core::test_support::ScopedGwtHome::set(&root);
+            let works = root.join("state/works.json");
+            let state = works.with_file_name("work-events-intake.json");
+            let result = ingest_project_work_events_paths(&root.join("repo"), &works, &state);
+            assert!(result.projection_rebuilt, "{result:?}");
+            let projection =
+                gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                    .unwrap()
+                    .unwrap();
+            assert!(projection
+                .work_items
+                .iter()
+                .any(|item| item.id == "work-group-edit"));
+            assert!(!projection
+                .work_items
+                .iter()
+                .any(|item| matches!(item.id.as_str(), "work-group-main" | "work-gone")));
+            let linked = root.join("linked").canonicalize().unwrap();
+            let reads = WORK_EVENT_SOURCE_READS.with(|r| r.take());
+            assert_eq!(
+                reads.iter().filter(|p| p.starts_with(&linked)).count(),
+                0,
+                "{} total raw reads on restart",
+                reads.len()
+            );
+            assert_eq!(
+                reads.len(),
+                1,
+                "only the externally edited source must be read"
+            );
+            assert!(
+                reads
+                    .iter()
+                    .any(|p| p.starts_with(root.join("repo").canonicalize().unwrap())),
+                "the externally edited group was not read from disk"
+            );
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let source = write_shard(&repo, "evt-group-main", "work-group-main");
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        for i in 0..4 {
+            write_shard(
+                &linked,
+                &format!("evt-stable-{i}"),
+                &format!("work-stable-{i}"),
+            );
+        }
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let prior = load_work_events_intake_state(&state);
+        let original_bytes = std::fs::read(&source).unwrap();
+        let cache = state.with_extension("").join("local-payloads-v1");
+        std::fs::remove_file(&cache).unwrap(); // Existing index from an older executable.
+        std::fs::remove_file(&removed).unwrap();
+        let mut winning_bytes = std::fs::read(&works).unwrap();
+        winning_bytes.push(b'\n');
+        let writer_bytes = winning_bytes.clone();
+        let writer_path = works.clone();
+        AFTER_REBUILD_SOURCES_LOADED.with(|slot| {
+            slot.replace(Some(Box::new(move || {
+                gwt_core::atomic_file::write_atomic(&writer_path, &writer_bytes).unwrap();
+            })))
+        });
+        WORK_EVENT_SOURCE_READS.with(|r| r.borrow_mut().clear());
+        let conflicted = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(
+            !conflicted.projection_rebuilt && conflicted.state_bytes_written == 0,
+            "{conflicted:?}"
+        );
+        assert_eq!(std::fs::read(&works).unwrap(), winning_bytes);
+        assert_eq!(load_work_events_intake_state(&state), prior);
+        assert_eq!(WORK_EVENT_SOURCE_READS.with(|r| r.borrow().len()), 6);
+        assert_eq!(std::fs::read(&source).unwrap(), original_bytes);
+        assert!(!removed.exists());
+        let cached_before_restart = cache.is_file();
+        let old = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let bytes = std::fs::read_to_string(&source).unwrap();
+        std::fs::write(&source, bytes.replace("work-group-main", "work-group-edit")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let test = concat!(
+            "project_work_events::tests::",
+            "validated_payloads_survive_a_conflict_and_are_rechecked_on_restart"
+        );
+        let child = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, temp.path())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(
+            cached_before_restart,
+            "the conflicting pass must publish its validated inputs"
+        );
     }
 
     #[test]

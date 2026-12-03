@@ -4949,9 +4949,7 @@ impl WorkItemsIntakeSnapshot {
         }
         for (path, expected) in &self.files {
             if read_intake_snapshot_file(path)? != *expected {
-                return Err(GwtError::Other(
-                    "work events intake snapshot changed; retry on the next poll".into(),
-                ));
+                return Err(GwtError::WorkEventsIntakeSnapshotChanged);
             }
         }
         Ok(())
@@ -5136,9 +5134,7 @@ impl WorkItemsIntakeSnapshot {
         with_workspace_work_items_lock(works_path, || {
             for (path, expected) in &self.files {
                 if read_intake_snapshot_file(path)? != *expected {
-                    return Err(GwtError::Other(
-                        "work events intake snapshot changed; retry on the next poll".into(),
-                    ));
+                    return Err(GwtError::WorkEventsIntakeSnapshotChanged);
                 }
             }
             if let Some(prepared) = prepared {
