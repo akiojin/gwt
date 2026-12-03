@@ -54,6 +54,7 @@ pub mod issue_monitor_ci;
 pub mod issue_monitor_design_phase;
 pub mod issue_monitor_gate;
 pub mod issue_monitor_review;
+pub mod issue_monitor_review_check;
 pub mod issue_monitor_settlement;
 pub mod issue_monitor_worker;
 pub mod knowledge_bridge;

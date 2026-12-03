@@ -2499,6 +2499,19 @@ fn rebuild_event_manifest_from_segments(coordination_root: &Path) -> Result<Even
     })
 }
 
+fn coordination_git_command() -> std::process::Command {
+    let mut command = crate::process::hidden_command("git");
+    crate::process::scrub_git_env(&mut command);
+
+    // A test's thread-local HOME is not inherited by the Git child.
+    #[cfg(test)]
+    if let Some(home) = crate::test_support::gwt_home_override() {
+        command.env("HOME", &home).env("USERPROFILE", &home);
+    }
+
+    command
+}
+
 fn discover_legacy_coordination_dirs(worktree_root: &Path) -> Vec<PathBuf> {
     let repo_root = coordination_repo_root(worktree_root);
     discover_legacy_coordination_dirs_with_repo_root(worktree_root, repo_root.as_deref())
@@ -2515,10 +2528,9 @@ fn discover_legacy_coordination_dirs_with_repo_root(
 
     let list_root = repo_root.unwrap_or(worktree_root);
     note_coordination_git_spawn();
-    let mut cmd = crate::process::hidden_command("git");
+    let mut cmd = coordination_git_command();
     cmd.args(["worktree", "list", "--porcelain"])
         .current_dir(list_root);
-    crate::process::scrub_git_env(&mut cmd);
     let output = cmd.output();
     let mut dirs = match output {
         Ok(output) if output.status.success() => {
@@ -4579,7 +4591,7 @@ mod tests {
 
     use super::*;
     use crate::paths::gwt_project_dir_for_repo_path;
-    use crate::test_support::{env_lock, ScopedEnvVar};
+    use crate::test_support::{env_lock, ScopedEnvVar, ScopedGwtHome};
 
     #[test]
     fn discussion_sync_kind_allowlist_is_fixed() {
@@ -6985,24 +6997,12 @@ mod tests {
 
     #[test]
     fn git_repo_without_origin_uses_project_scoped_coordination_dir() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let mut init_cmd = crate::process::hidden_command("git");
-        init_cmd.args(["init", "--quiet"]).current_dir(&repo);
-        crate::process::scrub_git_env(&mut init_cmd);
-        let output = init_cmd.output().unwrap();
-        assert!(
-            output.status.success(),
-            "git init failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        run_git(&repo, &["init", "--quiet"]);
 
         let before = COORDINATION_GIT_SPAWNS.with(std::cell::Cell::get);
         assert_eq!(
@@ -7172,13 +7172,9 @@ mod tests {
 
     #[test]
     fn workspace_home_with_child_bare_repo_shares_board_storage_with_worktree() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let workspace = tempfile::tempdir().unwrap();
         let gwt_home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", gwt_home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", gwt_home.path());
+        let _home_guard = ScopedGwtHome::set(gwt_home.path());
         let (_bare_repo, worktree) =
             make_workspace_home_with_child_bare_and_worktree(workspace.path());
 
@@ -7214,13 +7210,9 @@ mod tests {
 
     #[test]
     fn workspace_home_legacy_coordination_is_migrated_to_project_scoped_board() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let workspace = tempfile::tempdir().unwrap();
         let gwt_home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", gwt_home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", gwt_home.path());
+        let _home_guard = ScopedGwtHome::set(gwt_home.path());
         let (_bare_repo, worktree) =
             make_workspace_home_with_child_bare_and_worktree(workspace.path());
 
@@ -7304,9 +7296,8 @@ mod tests {
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {
-        let mut cmd = crate::process::hidden_command("git");
+        let mut cmd = coordination_git_command();
         cmd.args(args).current_dir(cwd);
-        crate::process::scrub_git_env(&mut cmd);
         let output = cmd.output().expect("git command");
         assert!(
             output.status.success(),
@@ -7683,12 +7674,8 @@ mod tests {
 
     #[test]
     fn prompt_board_read_uses_one_prepared_root_and_skips_migrated_git_discovery() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7720,12 +7707,8 @@ mod tests {
 
     #[test]
     fn prompt_board_read_uses_session_repo_hash_without_git_root_resolution() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7761,12 +7744,8 @@ mod tests {
 
     #[test]
     fn prompt_reminder_state_uses_session_repo_hash_without_git_root_resolution() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7796,12 +7775,8 @@ mod tests {
 
     #[test]
     fn prompt_reminder_stale_repo_hash_keeps_board_and_sidecar_in_current_scope() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -7997,12 +7972,8 @@ mod tests {
 
     #[test]
     fn coordination_root_cache_board_mutation_git_spawn_measurement() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
@@ -8021,12 +7992,8 @@ mod tests {
         // Issue #4406: every GUI Board refresh used to run `git rev-parse`
         // per path helper plus `git worktree list` over every worktree, even
         // after the legacy migration had completed.
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);

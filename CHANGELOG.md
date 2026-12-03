@@ -1,6 +1,104 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.181.4] - 2026-12-02
+
+### Bug Fixes
+
+- **git:** Stop remeasuring merge scan verdicts on every launch (#8121)
+- **core:** Reuse settled work-event shard directory scans (#8121)
+- **core:** Share identity resolution and ledger decode across one projection build (#8121)
+
+## [9.181.3] - 2026-12-01
+
+### Bug Fixes
+
+- **core:** Make latest_agents single-pass to remove quadratic session scan
+
+## [9.181.2] - 2026-12-01
+
+### Bug Fixes
+
+- **app:** Skip context comparison for non-output events in queue coalescing
+- **app:** Coalesce owner inventory requests per project
+- **app:** Stop active work projection recapture loop on unverifiable identity
+
+## [9.181.1] - 2026-11-30
+
+### Bug Fixes
+
+- **owner:** Release PTY descriptors when a pane retirement fails
+
+## [9.181.0] - 2026-11-30
+
+### Bug Fixes
+
+- **pane:** Discard expired queued snapshot syncs
+- **issue-monitor:** 起動前の claim 拒否を再試行する
+- **env:** Production の HOME 直読みを thread-local override 経由の seam に寄せる (#4072)
+- **env:** キーを転送する env ヘルパー経由の HOME 間接読みも seam に寄せる (#4072)
+- **launch:** 自律起動で消滅した holder の世代を回収してから起動する
+- **monitor:** Park unchanging autonomous failures past the attempt cap
+- **terminal:** Log PTY creation failures and cover gated spawn FD release
+- **deps:** Update curve25519-dalek to 5.1.0 for RUSTSEC-2026-0620
+
+### Documentation
+
+- **perf:** P10 Issues scan を読み取り専用 GitHub 再生で計測して記録する (#3820)
+- **perf:** 横断原因の認定条件と起票・紐づけ手順を追加する (#3820)
+
+### Features
+
+- **mobile:** Bind host WebRTC peers after DTLS verification
+
+### Miscellaneous Tasks
+
+- **work:** Record the P12 evidence pull request
+- **work:** SPEC #3820 T-006f スライス精算の Work event を記録する
+- **work:** SPEC #3820 T-006g の Work event を記録する
+- **work:** SPEC #3820 PR #8101 の Work event を記録する
+- **work:** Record delivery handoff for pr 8073
+- **work:** #8086 の再評価と精算完了を記録する
+- **work:** #8086 の後継スライス再評価を記録する
+- **work:** #8086 の後継スライス完了を記録する
+- **work:** SPEC #4072 の Work 記録を更新
+- **work:** Record mobile WebRTC adapter pull request
+- **work:** #3590 AC-8 の develop 配送確認を記録する
+- **work:** #3590 AC-8 の受け入れ確認を記録する
+- **work:** SPEC #3820 T-006g / T-007 スライス精算の Work event を記録する
+- **work:** SPEC #3820 Phase 3 の Work event を記録する
+- **work:** CLEANUP-CAP の Work イベントを記録する (#4740)
+
+### Testing
+
+- **process:** 仮想時計の cleanup 上限テストを理由付き例外へ移す (#4740)
+- **hygiene:** Production の HOME 直読みを検出する RED テストを追加 (#4072)
+- **process:** ProcessConsoleHub の時刻順テストを明示時刻へ移す (#4740)
+
+## [9.180.1] - 2026-11-28
+
+### Bug Fixes
+
+- **issue-monitor:** Reject acceptance criteria stored in tasks
+- **pm:** PM 操作の承認ダイアログを撤去し、監査・Reports・Decide で事後確認にする
+- **feedback:** Gwt-feedback の送信可否を Decide の判断待ちで扱う
+- **pm:** 昇格スコープの PM 操作をオーナーへ回さず、feedback 送信は利用者の回答だけで決める
+- **pm:** 未マージのビルドキャッシュ掃除でオーナーへ許可を求めるガイダンスを撤去する
+- **feedback:** 長い報告の全文プレビューを示し、セッション外 CLI の回答を同意として扱わない
+
+### Miscellaneous Tasks
+
+- **work:** #8086 の配信確認と精算記録を保存する
+
+### Testing
+
+- **decision:** テスト衛生の台帳キーに合わせて既存テスト名を維持する
+
+### Ci
+
+- Feedback 同意テスト削除に合わせて Windows feedback スライスの期待件数を 40 にする
+- Feedback 回帰テスト追加に合わせて Windows feedback スライスの期待件数を 41 にする
+
 ## [9.180.0] - 2026-11-28
 
 ### Bug Fixes

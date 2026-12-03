@@ -12,19 +12,28 @@
 //! branch's patches, so their patch ids are compared against the branch's
 //! still-unmatched patch ids. `git cherry` runs again only when the branch tip
 //! itself changed (or the base was rewritten).
+//!
+//! The same file also keeps the positive cleanup-readiness verdicts of
+//! [`crate::branch::CleanupReadinessCache`], keyed by the exact
+//! `(branch tip, base tip)` pair, so a restart does not measure them again
+//! (Issue #8121).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 
 use gwt_core::{GwtError, Result};
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILE_NAME: &str = "branch-merge-verdicts.json";
-/// Entries kept per project before the least recently computed are evicted.
+/// Entries kept per project, in each of the verdict and readiness maps, before
+/// the least recently computed are evicted.
 const MAX_ENTRIES: usize = 8192;
+/// Decoded cache files (one per project) kept in memory before the memo resets.
+const MAX_MEMOIZED_FILES: usize = 16;
 /// Base lineages remembered per branch tip (`origin/develop`, `origin/main`, ...).
 const MAX_LINEAGES_PER_BRANCH: usize = 4;
 /// A base that advanced by more commits than this is recomputed from scratch;
@@ -38,6 +47,10 @@ struct CacheFile {
     /// Branch tip SHA → verdicts against each known base lineage.
     #[serde(default)]
     entries: BTreeMap<String, Vec<Verdict>>,
+    /// Branch tip SHA → positive cleanup-readiness verdicts against exact base
+    /// tips (Issue #8121). Absent in files written before the field existed.
+    #[serde(default)]
+    readiness: BTreeMap<String, Vec<ReadinessVerdict>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,44 +64,125 @@ struct Verdict {
     computed_at: i64,
 }
 
+/// Why an exact `(branch tip, base tip)` pair is ready for cleanup. Only these
+/// positive verdicts are persisted; "not ready" stays in process memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReadinessReason {
+    Merged,
+    NoChanges,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReadinessVerdict {
+    /// Tip of the base this verdict was computed against.
+    base_sha: String,
+    reason: ReadinessReason,
+    /// Unix seconds of the computation, for eviction only.
+    computed_at: i64,
+}
+
 /// Whether `branch_sha` is fully merged into `base_sha`, consulting and
 /// updating the persistent verdict cache. A cached or advanced lineage answers
 /// before any per-branch `merge-base`: the gained commits of a base advance
 /// include a merge-commit landing's own patches, so it is still detected.
 pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result<bool> {
-    let _guard = file_lock()
+    let mut memo = file_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = cache_path(repo_path);
-    let mut cache = load(&path);
-    let verdicts = cache.entries.entry(branch_sha.to_string()).or_default();
+    let file = memoized(&mut memo, &path);
+    // The memoised file outlives this call, so it is only modified once a
+    // verdict exists: a failed computation must not leave an empty entry.
+    let known = file
+        .cache
+        .entries
+        .get(branch_sha)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
 
-    if let Some(verdict) = verdicts.iter().find(|verdict| verdict.base_sha == base_sha) {
+    if let Some(verdict) = known.iter().find(|verdict| verdict.base_sha == base_sha) {
         return Ok(verdict.unmatched_patch_ids.is_empty());
     }
 
     // Keep the lineage being advanced: after a release `main` contains the old
     // `develop` tip, and consuming that lineage for `main` would force a full
     // `git cherry` on the next `develop` check.
-    let advanced = verdicts.iter().position(|verdict| {
-        base_is_ancestor_memoized(repo_path, &verdict.base_sha, base_sha).unwrap_or(false)
-    });
+    let advanced = known
+        .iter()
+        .find(|verdict| {
+            base_is_ancestor_memoized(repo_path, &verdict.base_sha, base_sha).unwrap_or(false)
+        })
+        .cloned();
     let refreshed = match advanced {
-        Some(index) => {
-            let previous = verdicts[index].clone();
-            match advance_verdict(repo_path, previous, base_sha)? {
-                Some(verdict) => verdict,
-                None => compute_verdict(repo_path, branch_sha, base_sha)?,
-            }
-        }
+        Some(previous) => match advance_verdict(repo_path, previous, base_sha)? {
+            Some(verdict) => verdict,
+            None => compute_verdict(repo_path, branch_sha, base_sha)?,
+        },
         None => compute_verdict(repo_path, branch_sha, base_sha)?,
     };
     let merged = refreshed.unmatched_patch_ids.is_empty();
+    let verdicts = file
+        .cache
+        .entries
+        .entry(branch_sha.to_string())
+        .or_default();
     verdicts.insert(0, refreshed);
     verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
-    evict(&mut cache);
-    save(&path, &cache);
+    evict(&mut file.cache.entries, |verdict| verdict.computed_at);
+    save_memoized(&path, file);
     Ok(merged)
+}
+
+/// The persisted cleanup-readiness verdict for the exact `(branch_sha,
+/// base_sha)` pair, if one was stored (Issue #8121). Tips are immutable, so a
+/// stored verdict answers after a restart without running git again.
+pub(crate) fn cached_readiness(
+    repo_path: &Path,
+    branch_sha: &str,
+    base_sha: &str,
+) -> Option<ReadinessReason> {
+    let mut memo = file_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = cache_path(repo_path);
+    let file = memoized(&mut memo, &path);
+    let verdicts = file.cache.readiness.get(branch_sha)?;
+    verdicts
+        .iter()
+        .find(|verdict| verdict.base_sha == base_sha)
+        .map(|verdict| verdict.reason)
+}
+
+/// Persist a positive cleanup-readiness verdict for `(branch_sha, base_sha)`.
+pub(crate) fn store_readiness(
+    repo_path: &Path,
+    branch_sha: &str,
+    base_sha: &str,
+    reason: ReadinessReason,
+) {
+    let mut memo = file_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = cache_path(repo_path);
+    let file = memoized(&mut memo, &path);
+    let verdicts = file
+        .cache
+        .readiness
+        .entry(branch_sha.to_string())
+        .or_default();
+    verdicts.retain(|verdict| verdict.base_sha != base_sha);
+    verdicts.insert(
+        0,
+        ReadinessVerdict {
+            base_sha: base_sha.to_string(),
+            reason,
+            computed_at: now_secs(),
+        },
+    );
+    verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
+    evict(&mut file.cache.readiness, |verdict| verdict.computed_at);
+    save_memoized(&path, file);
 }
 
 /// Carry `previous` forward to `base_sha`: only the commits the base gained can
@@ -323,9 +417,65 @@ fn run_git_with_stdin(repo_path: &Path, args: &[&str], stdin: &[u8]) -> Result<S
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn file_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+/// `(mtime, len)` of a cache file; `None` while the file does not exist.
+type FileStamp = Option<(SystemTime, u64)>;
+
+/// A decoded cache file and the stamp it had when this process last read or
+/// wrote it.
+#[derive(Debug)]
+struct MemoizedFile {
+    stamp: FileStamp,
+    cache: CacheFile,
+}
+
+/// Decoded cache files by path. Lives inside [`file_lock`], so the lock that
+/// serialises file access also guards the memo.
+type CacheMemo = HashMap<PathBuf, MemoizedFile>;
+
+fn file_lock() -> &'static Mutex<CacheMemo> {
+    static LOCK: OnceLock<Mutex<CacheMemo>> = OnceLock::new();
     LOCK.get_or_init(Default::default)
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+/// The decoded cache for `path` (Issue #8121). The file is read and decoded
+/// again only when its stamp differs from the one recorded at the last load or
+/// save, which is how a write by another process is noticed.
+fn memoized<'memo>(memo: &'memo mut CacheMemo, path: &Path) -> &'memo mut MemoizedFile {
+    // Stamp before reading: a write racing the read is then seen as a change
+    // on the next call instead of being missed.
+    let stamp = file_stamp(path);
+    if memo.len() >= MAX_MEMOIZED_FILES && !memo.contains_key(path) {
+        memo.clear();
+    }
+    match memo.entry(path.to_path_buf()) {
+        Entry::Occupied(entry) => {
+            let file = entry.into_mut();
+            if file.stamp != stamp {
+                *file = MemoizedFile {
+                    stamp,
+                    cache: load(path),
+                };
+            }
+            file
+        }
+        Entry::Vacant(entry) => entry.insert(MemoizedFile {
+            stamp,
+            cache: load(path),
+        }),
+    }
+}
+
+/// Write the memoised cache and record the resulting stamp, so the next call
+/// does not re-read what this process just wrote.
+fn save_memoized(path: &Path, file: &mut MemoizedFile) {
+    if save(path, &file.cache) {
+        file.stamp = file_stamp(path);
+    }
 }
 
 /// `~/.gwt/projects/<hash>/branch-merge-verdicts.json` for the repository.
@@ -341,37 +491,35 @@ fn load(path: &Path) -> CacheFile {
         .unwrap_or(CacheFile {
             version: 1,
             entries: BTreeMap::new(),
+            readiness: BTreeMap::new(),
         })
 }
 
-fn save(path: &Path, cache: &CacheFile) {
+/// Whether the cache reached the disk.
+fn save(path: &Path, cache: &CacheFile) -> bool {
     // A lost cache only costs a recomputation; never fail the verdict on it.
     let Ok(bytes) = serde_json::to_vec(cache) else {
-        return;
+        return false;
     };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = gwt_core::atomic_file::write_atomic(path, &bytes);
+    gwt_core::atomic_file::write_atomic(path, &bytes).is_ok()
 }
 
-fn evict(cache: &mut CacheFile) {
-    let total: usize = cache.entries.values().map(Vec::len).sum();
+/// Drop the older half of `entries` once it holds more than [`MAX_ENTRIES`].
+fn evict<T>(entries: &mut BTreeMap<String, Vec<T>>, computed_at: impl Fn(&T) -> i64) {
+    let total: usize = entries.values().map(Vec::len).sum();
     if total <= MAX_ENTRIES {
         return;
     }
-    let mut ages: Vec<i64> = cache
-        .entries
-        .values()
-        .flatten()
-        .map(|verdict| verdict.computed_at)
-        .collect();
+    let mut ages: Vec<i64> = entries.values().flatten().map(&computed_at).collect();
     ages.sort_unstable();
     let cutoff = ages[total - MAX_ENTRIES / 2];
-    for verdicts in cache.entries.values_mut() {
-        verdicts.retain(|verdict| verdict.computed_at >= cutoff);
+    for verdicts in entries.values_mut() {
+        verdicts.retain(|verdict| computed_at(verdict) >= cutoff);
     }
-    cache.entries.retain(|_, verdicts| !verdicts.is_empty());
+    entries.retain(|_, verdicts| !verdicts.is_empty());
 }
 
 fn now_secs() -> i64 {

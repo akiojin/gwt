@@ -10487,6 +10487,85 @@ exit 1
     /// Issue #7697 AC-1: a scan disarms an auto-merge that something else
     /// requested on a PR whose review has not passed — before the review is
     /// dispatched and while it runs — and leaves a passed or unarmed PR alone.
+    /// Issue #8041 AC-3: the check each open PR shows follows this Monitor's
+    /// own review of it, and a PR it does not review is never passed for it.
+    #[test]
+    fn issue_8041_review_check_follows_the_accepted_verdict_of_each_open_pr() {
+        use crate::issue_monitor_review_check::{desired_review_checks, ReviewCheckState};
+        use crate::{
+            AutonomousPhase, IssueMonitorConfig, IssueMonitorIssue, IssueMonitorIssueState,
+            IssueMonitorPrefs,
+        };
+        let mut monitor = test_monitor_with_prefs(
+            IssueMonitorConfig::default(),
+            IssueMonitorPrefs {
+                autonomous_mode: true,
+                ..IssueMonitorPrefs::default()
+            },
+        );
+        let issue = |number: u64, labels: &[&str]| IssueMonitorIssue {
+            author_login: None,
+            number,
+            title: "t".to_string(),
+            labels: labels.iter().map(|label| label.to_string()).collect(),
+            state: IssueMonitorIssueState::Open,
+            body: None,
+            url: None,
+            readiness: IssueMonitorReadiness::NotApplicable,
+            updated_at: None,
+        };
+        // 50: implementing, PR not bound. 51: under review. 52: passed.
+        // 53: failed. 54: passed an older head. 60: reviewed elsewhere.
+        // 61: outside the review.
+        monitor.record_claimed(issue(50, &["auto-merge"]), "claim-50");
+        monitor.set_autonomous_phase(50, AutonomousPhase::Implementing);
+        monitor.begin_review(51, 510, "sha51");
+        monitor.begin_review(52, 520, "sha52");
+        monitor.record_review_verdict(52, true);
+        monitor.begin_review(53, 530, "sha53");
+        monitor.record_review_verdict(53, false);
+        monitor.begin_review(54, 540, "old54");
+        monitor.record_review_verdict(54, true);
+        let issues = [issue(60, &["Auto-Merge"]), issue(61, &["bug"])];
+        let head = |number: u64, head_ref: &str, head_sha: &str| gwt_git::pr_status::OpenPrHead {
+            number,
+            head_ref: head_ref.to_string(),
+            head_sha: head_sha.to_string(),
+        };
+        let heads = [
+            head(500, "work/issue-50", "sha50"),
+            head(510, "work/issue-51", "sha51"),
+            head(520, "work/issue-52", "sha52"),
+            head(530, "work/issue-53", "sha53"),
+            head(540, "work/issue-54", "new54"),
+            head(600, "work/issue-60", "sha60"),
+            head(610, "work/issue-61", "sha61"),
+            head(620, "work/issue-62", "sha62"),
+            head(700, "dependabot/cargo/serde", "sha70"),
+        ];
+
+        let desired: Vec<_> = desired_review_checks(&monitor, &issues, &heads)
+            .into_iter()
+            .map(|check| (check.pr_number, check.head_sha, check.state))
+            .collect();
+
+        let expect = |pr: u64, sha: &str, state| (pr, sha.to_string(), state);
+        assert_eq!(
+            desired,
+            [
+                expect(500, "sha50", ReviewCheckState::Pending),
+                expect(510, "sha51", ReviewCheckState::Pending),
+                expect(520, "sha52", ReviewCheckState::Passed),
+                expect(530, "sha53", ReviewCheckState::Failed),
+                expect(540, "new54", ReviewCheckState::Pending),
+                // 600 (another host's review) and 620 (unreadable Issue) get
+                // no check from this host.
+                expect(610, "sha61", ReviewCheckState::NotApplicable),
+                expect(700, "sha70", ReviewCheckState::NotApplicable),
+            ]
+        );
+    }
+
     #[test]
     fn issue_7697_scan_holds_auto_merge_requested_before_a_pass_verdict() {
         use crate::{
@@ -10523,6 +10602,7 @@ exit 1
         let inventory = gwt_git::pr_status::OpenPrInventory {
             numbers_by_branch: [(branch, 500)].into_iter().collect(),
             auto_merge_requested: [500, 510, 520].into_iter().collect(),
+            heads: Vec::new(),
         };
 
         hold_unreviewed_auto_merges(&mut monitor, &inventory);
