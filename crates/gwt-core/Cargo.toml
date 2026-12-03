@@ -37,6 +37,10 @@ libc = { workspace = true }
 sysinfo = { workspace = true }
 tempfile = { workspace = true }
 
+# sha2 0.10 enables ARM SHA instructions through this feature.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFString"] }
