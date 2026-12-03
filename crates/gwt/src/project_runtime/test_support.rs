@@ -402,11 +402,12 @@ impl ProjectOwnerHarness {
         let home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
+        let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
         let mut fixture = tokio::task::spawn_blocking(move || {
             let _dispatch = tracing::dispatcher::set_default(&dispatch);
             let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
             let _clock = clock.map(gwt_core::operation_deadline::ScopedOperationClock::set);
-            Self::bind(&fixture_root, with_monitor, control_budget)
+            Self::bind(&fixture_root, with_monitor, control_budget, wake_budget)
         })
         .await
         .map_err(|error| error.to_string())??;
@@ -433,6 +434,7 @@ impl ProjectOwnerHarness {
         root: &std::path::Path,
         with_monitor: bool,
         control_budget: std::time::Duration,
+        wake_budget: std::time::Duration,
     ) -> Result<Self, String> {
         // Pin before spawning the actor so cleanup workers inherit the
         // fixture's explicit outcome or deadline-contract budget.
@@ -464,10 +466,14 @@ impl ProjectOwnerHarness {
                 // Initialize the override's TLS dependencies before the TLS
                 // slot owning its guard, so that guard drops before them.
                 let home = gwt_core::test_support::ScopedGwtHome::set(&fixture_home);
-                FIXTURE_HOME.with(|guard| *guard.borrow_mut() = Some(home));
+                let wake = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                    &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+                    wake_budget,
+                );
+                FIXTURE_THREAD_GUARDS.with(|guard| *guard.borrow_mut() = Some((home, wake)));
             })
             .on_thread_stop(|| {
-                FIXTURE_HOME.with(|guard| {
+                FIXTURE_THREAD_GUARDS.with(|guard| {
                     guard.borrow_mut().take();
                 });
             })
@@ -690,8 +696,14 @@ impl ProjectOwnerHarness {
     }
 }
 
+type FixtureThreadGuards = (
+    gwt_core::test_support::ScopedGwtHome,
+    gwt_core::deadline_budget::ScopedDeadlineBudget,
+);
+
 thread_local! {
-    static FIXTURE_HOME: std::cell::RefCell<Option<gwt_core::test_support::ScopedGwtHome>> = const { std::cell::RefCell::new(None) };
+    static FIXTURE_THREAD_GUARDS: std::cell::RefCell<Option<FixtureThreadGuards>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl Drop for ProjectOwnerHarness {

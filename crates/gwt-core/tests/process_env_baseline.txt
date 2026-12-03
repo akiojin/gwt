@@ -90,8 +90,6 @@ process-env-write|crates/gwt/src/app_runtime/pty_io.rs|same_operation_recovery_w
 process-env-write|crates/gwt/src/app_runtime/tests.rs|assert_ack_preserves_failed_window_replacement
 process-env-write|crates/gwt/src/app_runtime/tests.rs|continue_work_heal_session_start_events
 process-env-write|crates/gwt/src/app_runtime/tests.rs|drop
-process-env-write|crates/gwt/src/app_runtime/tests.rs|issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval
-process-env-write|crates/gwt/src/app_runtime/tests.rs|issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue
 process-env-write|crates/gwt/src/app_runtime/tests.rs|owner_monitor_git_auth_failure
 process-env-write|crates/gwt/src/app_runtime/tests.rs|prepend_tool_parent_to_path
 process-env-write|crates/gwt/src/app_runtime/tests.rs|set

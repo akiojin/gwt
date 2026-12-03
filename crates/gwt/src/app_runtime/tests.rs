@@ -8760,14 +8760,9 @@ fn assert_ack_preserves_failed_window_replacement(test_root: &Path, restart_exis
     use gwt::project_runtime::events::OwnerCommand;
     // This fixture verifies the committed ACK and replacement identity, not
     // whether the serialized daemon can persist it in five wall-clock seconds.
-    let _control_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
     );
-    let _home = ScopedEnvVar::set("HOME", test_root);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", test_root);
     let _codex_home = ScopedEnvVar::set("CODEX_HOME", test_root.join(".codex"));
     let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
@@ -11428,11 +11423,8 @@ fn issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue() {
         )
     });
     // This fixture asserts the native ACK, not the owner's two-second latency.
-    let _delivery_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _delivery_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
     );
     let temp = tempdir().unwrap();
     let home =
@@ -11483,11 +11475,8 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
         )
     });
     // This fixture asserts the native ACK, not the owner's two-second latency.
-    let _delivery_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _delivery_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
     );
     let temp = tempdir().unwrap();
     let home =
