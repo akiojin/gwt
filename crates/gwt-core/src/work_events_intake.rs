@@ -2057,12 +2057,18 @@ impl WorkEventsIntakeStore {
                 sources,
             })
             .map_err(|error| GwtError::Other(format!("work events intake group: {error}")))?;
-            crate::workspace_projection::write_atomic(&self.group_path(&group), &body)?;
+            let path = self.group_path(&group);
+            let identical = std::fs::symlink_metadata(&path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == body.len() as u64)
+                && std::fs::read(&path).is_ok_and(|current| current == body);
+            if !identical {
+                crate::workspace_projection::write_atomic(&path, &body)?;
+                report.groups_written += 1;
+                report.bytes_written += body.len() as u64;
+            }
             if let Some(entry) = self.index.groups.get_mut(&group) {
                 entry.bytes = body.len() as u64;
             }
-            report.groups_written += 1;
-            report.bytes_written += body.len() as u64;
             // Persisted sources can be reloaded; do not retain every saved
             // group while later groups and the index are serialized.
             self.loaded.remove(&group);
@@ -4466,12 +4472,24 @@ mod tests {
             Some("snapshot")
         );
         let mut expected = grouped_state();
-        expected.record(added, "fp-new");
+        expected.record(added.clone(), "fp-new");
         assert_eq!(load_work_events_intake_state(&path), expected);
 
         let mut unchanged = WorkEventsIntakeStore::open(&path);
         assert!(!unchanged.is_dirty());
         assert_eq!(unchanged.save().expect("noop save").groups_written, 0);
+
+        // A full rebuild replaces all groups. The snapshot lives in the index.
+        let mut rebuilt = unchanged.group_sources(group).unwrap().clone();
+        unchanged.clear();
+        unchanged.set_group(group, Some("rebuilt".into()), rebuilt.clone());
+        assert_eq!(unchanged.save().unwrap().groups_written, 0);
+        rebuilt.insert(added.clone(), "fp-NEW".into());
+        unchanged.set_group(group, None, rebuilt);
+        assert_eq!(unchanged.save().unwrap().groups_written, 1);
+        assert!(WorkEventsIntakeStore::open(&path)
+            .group_sources(group)
+            .is_some_and(|rows| rows[&added] == "fp-NEW"));
     }
 
     /// Issue #4397 AC-5: the legacy flat file migrates verbatim, and the
