@@ -1115,25 +1115,35 @@ fn collect_shared_work_event_sources_with_decoder<F>(
 where
     F: FnMut(&[u8]) -> Result<DecodedWorkspaceWorkEvent>,
 {
-    // A shard can be offered by hundreds of refs. Keep one raw source and
-    // its multiplicity instead of retaining every decoded event in a cache.
-    // Retaining the Arc also keeps its pointer identity valid while grouping.
-    let mut grouped = Vec::<(SharedWorkEventsSource, usize)>::new();
-    let mut group_by_identity = HashMap::<_, usize>::new();
+    // A shard offered by many worktrees or refs still has one immutable payload.
+    // Retain its first source for diagnostics. Only rooted contexts can change
+    // the meaning of a portable "." in that payload.
+    struct Shard {
+        content: Arc<str>,
+        first_context: Option<Arc<WorkspaceExecutionContainerRef>>,
+        rooted_contexts: Vec<Arc<WorkspaceExecutionContainerRef>>,
+        copies: usize,
+    }
+    let mut grouped = Vec::<Shard>::new();
+    let mut group_by_identity = HashMap::new();
     for source in sources {
-        let context = source.source_execution_container.as_deref();
-        let root = context.and_then(|context| context.worktree_path.as_ref());
-        let branch = root.and_then(|_| context.and_then(|context| context.branch.clone()));
-        let identity = (
-            Arc::as_ptr(&source.content) as *const () as usize,
-            root.cloned(),
-            branch,
-        );
-        if let Some(&index) = group_by_identity.get(&identity) {
-            grouped[index].1 += 1;
-        } else {
-            group_by_identity.insert(identity, grouped.len());
-            grouped.push((source, 1));
+        let identity = Arc::as_ptr(&source.content) as *const ();
+        let index = *group_by_identity.entry(identity).or_insert_with(|| {
+            grouped.push(Shard {
+                content: source.content,
+                first_context: source.source_execution_container.clone(),
+                rooted_contexts: Vec::new(),
+                copies: 0,
+            });
+            grouped.len() - 1
+        });
+        let shard = &mut grouped[index];
+        shard.copies += 1;
+        if let Some(context) = source
+            .source_execution_container
+            .filter(|c| c.worktree_path.is_some())
+        {
+            shard.rooted_contexts.push(context);
         }
     }
     drop(group_by_identity);
@@ -1144,8 +1154,9 @@ where
     // event, and the first identical duplicate records its provenance; any
     // further identical copy is a no-op it would only count as a duplicate.
     let mut copies_by_stable_key = HashMap::<String, u8>::new();
-    for (source, multiplicity) in grouped {
-        for line in source
+    for shard in grouped {
+        let multiplicity = shard.copies;
+        for line in shard
             .content
             .lines()
             .map(str::trim)
@@ -1163,36 +1174,93 @@ where
                     continue;
                 }
             };
-            let context = source.source_execution_container.as_deref();
-            resolve_workspace_work_event_container(
-                &mut event,
-                context.and_then(|context| context.worktree_path.as_deref()),
-                context.and_then(|context| context.branch.as_deref()),
-            );
-            if is_close_kind(&event) {
-                report.skipped_close_kind += multiplicity;
+            let mut collect = |event: WorkEvent, count| {
+                // A legacy supersession id can be bound to the resolved path.
+                if is_close_kind(&event) {
+                    report.skipped_close_kind += count;
+                    return Ok(());
+                }
+                if event.execution_container.is_none() {
+                    warn_containerless_event_once(&event, shard.first_context.as_deref());
+                }
+                collect_shared_work_event_copies(
+                    event,
+                    count,
+                    &mut copies_by_stable_key,
+                    &mut incoming,
+                    report,
+                )
+            };
+            if multiplicity == 1 {
+                let context = shard.first_context.as_deref();
+                resolve_workspace_work_event_container(
+                    &mut event,
+                    context.and_then(|context| context.worktree_path.as_deref()),
+                    context.and_then(|context| context.branch.as_deref()),
+                );
+                collect(event, 1)?;
                 continue;
             }
-            if event.execution_container.is_none() {
-                warn_containerless_event_once(&event, source.source_execution_container.as_deref());
-            }
-            let stable_key = serde_json::to_string(&event).map_err(|error| {
-                GwtError::Other(format!("work events intake stable key: {error}"))
-            })?;
-            let copies = copies_by_stable_key.get(&stable_key).copied().unwrap_or(0);
-            let accepted = multiplicity.min(usize::from(2 - copies));
-            report.skipped_duplicate += multiplicity - accepted;
-            if accepted == 0 {
+            let Some(portable) = event
+                .execution_container
+                .as_ref()
+                .filter(|container| container.worktree_path.as_deref() == Some(Path::new(".")))
+            else {
+                collect(event, multiplicity)?;
                 continue;
+            };
+            // Group by the spelling that reaches the JSON wire. Mismatched
+            // checkouts and rootless refs all resolve the marker to no path.
+            // The fold orders the resulting variants by their stable JSON keys.
+            let mut by_root = BTreeMap::new();
+            if multiplicity > shard.rooted_contexts.len() {
+                by_root.insert(None, multiplicity - shard.rooted_contexts.len());
             }
-            copies_by_stable_key.insert(stable_key.clone(), copies + accepted as u8);
-            if accepted == 2 {
-                incoming.push((event.clone(), stable_key.clone()));
+            for context in &shard.rooted_contexts {
+                let root = portable.work_event_source_root(
+                    context.worktree_path.as_deref(),
+                    context.branch.as_deref(),
+                );
+                *by_root.entry(root.map(Path::as_os_str)).or_default() += 1;
             }
-            incoming.push((event, stable_key));
+            let mut roots = by_root.into_iter().peekable();
+            while let Some((root, count)) = roots.next() {
+                event
+                    .execution_container
+                    .as_mut()
+                    .expect("portable container")
+                    .worktree_path = root.map(PathBuf::from);
+                if roots.peek().is_none() {
+                    collect(event, count)?;
+                    break;
+                }
+                collect(event.clone(), count)?;
+            }
         }
     }
     Ok(incoming)
+}
+
+fn collect_shared_work_event_copies(
+    event: WorkEvent,
+    multiplicity: usize,
+    copies_by_stable_key: &mut HashMap<String, u8>,
+    incoming: &mut Vec<(WorkEvent, String)>,
+    report: &mut WorkEventsIntakeReport,
+) -> Result<()> {
+    let stable_key = serde_json::to_string(&event)
+        .map_err(|error| GwtError::Other(format!("work events intake stable key: {error}")))?;
+    let copies = copies_by_stable_key.get(&stable_key).copied().unwrap_or(0);
+    let accepted = multiplicity.min(usize::from(2 - copies));
+    report.skipped_duplicate += multiplicity - accepted;
+    if accepted > 0 {
+        copies_by_stable_key.insert(stable_key.clone(), copies + accepted as u8);
+        if accepted == 2 {
+            incoming.push((event.clone(), stable_key.clone()));
+        }
+        incoming.push((event, stable_key));
+    }
+    Ok(())
 }
 
 /// Reader aliases, retries and rebuilds may decode the same historical event.
@@ -2411,6 +2479,9 @@ mod tests {
 
     #[test]
     fn issue_5380_containerless_warning_is_once_per_event_across_sources_and_rebuilds() {
+        // A subscriber-free sibling can register the warning callsite first.
+        // Keep its interest dynamic for this thread's scoped subscriber.
+        let _interest_guard = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let tmp = tempfile::tempdir().unwrap();
         let _home = crate::test_support::ScopedGwtHome::set(tmp.path());
         let works = tmp.path().join("works.json");
@@ -2539,10 +2610,12 @@ mod tests {
             ]
             .join("\n"),
         );
-        let sources = vec![
-            SharedWorkEventsSource::new(Arc::clone(&content), Some(source_container("work/one"))),
-            SharedWorkEventsSource::new(Arc::clone(&content), Some(source_container("work/two"))),
-        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let sources = ["work/one", "work/two"].map(|branch| {
+            let mut context = source_container(branch);
+            context.worktree_path = Some(tmp.path().join(branch));
+            SharedWorkEventsSource::new(Arc::clone(&content), Some(context))
+        });
         let mut report = WorkEventsIntakeReport::default();
         let mut decode_calls = 0;
         let mut decoded_title = None;
@@ -3043,6 +3116,18 @@ mod tests {
         legacy.id = "event-legacy".to_string();
         legacy.execution_container.as_mut().unwrap().worktree_path = Some(foreign.clone());
         bytes.extend(serde_json::to_vec(&legacy).unwrap());
+        // A legacy audit id is valid at one resolved root only.
+        let successor = crate::workspace_projection::successor_work_id("parent-work");
+        let mut audit = WorkEvent::new(WorkEventKind::Discard, &successor, legacy.updated_at);
+        audit.id = format!("superseded-{successor}");
+        audit.related_work_item_id = Some("parent-work".into());
+        let mut anchor = source_container("work/target");
+        anchor.worktree_path = Some(first.clone());
+        audit.execution_container = Some(anchor);
+        audit.bind_successor_supersession_identity().unwrap();
+        audit.execution_container.as_mut().unwrap().worktree_path = Some(".".into());
+        bytes.push(b'\n');
+        bytes.extend(serde_json::to_vec(&audit).unwrap());
         let content: Arc<str> = String::from_utf8(bytes).unwrap().into();
         let copied_to_develop = tmp.path().join("develop-worktree");
         let sources = [
@@ -3059,7 +3144,21 @@ mod tests {
             SharedWorkEventsSource::new(Arc::clone(&content), Some(context))
         });
         let mut report = WorkEventsIntakeReport::default();
-        let events = collect_shared_work_event_sources(sources, &mut report).expect("collect");
+        let mut decodes = 0;
+        let events = collect_shared_work_event_sources_with_decoder(sources, &mut report, |line| {
+            decodes += 1;
+            decode_workspace_work_event_line(line)
+        })
+        .expect("collect");
+        assert_eq!(decodes, 3);
+        assert_eq!(
+            events.len(),
+            7,
+            "two accepted copies per distinct wire event at most"
+        );
+        assert_eq!(report.skipped_duplicate, 4);
+        assert_eq!(report.skipped_close_kind, 4);
+        assert!(events.iter().any(|(event, _)| event.id == audit.id));
         let portable_paths = events
             .iter()
             .filter(|(event, _)| event.id == portable.id)

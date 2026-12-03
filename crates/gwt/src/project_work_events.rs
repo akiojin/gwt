@@ -182,48 +182,61 @@ thread_local! {
     /// so a test can prove a rebuild does not re-read unchanged sources.
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static WORK_EVENT_BUCKET_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WORK_EVENT_SHARD_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_SHARD_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn read_work_event_source(path: &Path, kind: WorkEventsSourceKind) -> gwt_core::Result<Arc<str>> {
-    #[cfg(test)]
-    WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
-    let content = std::fs::read(path)?;
-    work_event_source_content(path, kind, &content)
+#[derive(Default)]
+struct LocalSourceContents {
+    by_digest: HashMap<String, Arc<str>>,
+    // A shard name hashes its event id. Two worktrees may have different
+    // payloads for that id, so a hit always requires exact byte equality.
+    by_shard: HashMap<String, Arc<str>>,
 }
 
 fn read_shared_work_event_source(
     path: &Path,
     kind: WorkEventsSourceKind,
-    cache: &mut HashMap<String, Arc<str>>,
+    cache: &mut LocalSourceContents,
 ) -> gwt_core::Result<Arc<str>> {
-    // Validate every path before sharing: a shard filename hashes its event id,
-    // not its payload, and identical ids may carry different historical bytes.
-    let content = read_work_event_source(path, kind)?;
-    let digest = content_fingerprint(&content);
-    if let Some(previous) = cache.get(&digest).filter(|previous| **previous == content) {
-        return Ok(Arc::clone(previous));
+    #[cfg(test)]
+    WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
+    let bytes = std::fs::read(path)?;
+    let shard = match kind {
+        WorkEventsSourceKind::Legacy => None,
+        WorkEventsSourceKind::Shard => {
+            let hash = work_event_shard_path_hash(path)?;
+            if let Some(previous) = cache.by_shard.get(hash) {
+                if previous.as_bytes() == bytes {
+                    return Ok(Arc::clone(previous));
+                }
+            }
+            validate_work_event_shard_payload(path, hash, &bytes)?;
+            Some(hash)
+        }
+    };
+    let content = std::str::from_utf8(&bytes).map_err(|error| {
+        gwt_core::GwtError::Other(format!(
+            "work event source {} is not UTF-8: {error}",
+            path.display()
+        ))
+    })?;
+    let entry = cache.by_digest.entry(content_fingerprint(content));
+    let content = match entry {
+        std::collections::hash_map::Entry::Occupied(entry) if entry.get().as_ref() == content => {
+            Arc::clone(entry.get())
+        }
+        entry => {
+            let owned: Arc<str> = Arc::from(content);
+            entry.insert_entry(Arc::clone(&owned));
+            owned
+        }
+    };
+    if let Some(hash) = shard {
+        cache.by_shard.insert(hash.to_owned(), Arc::clone(&content));
     }
-    cache.insert(digest, Arc::clone(&content));
     Ok(content)
-}
-
-fn work_event_source_content(
-    path: &Path,
-    kind: WorkEventsSourceKind,
-    content: &[u8],
-) -> gwt_core::Result<Arc<str>> {
-    if matches!(kind, WorkEventsSourceKind::Shard) {
-        validate_work_event_shard(path, content)?;
-    }
-    std::str::from_utf8(content)
-        .map(Arc::<str>::from)
-        .map_err(|error| {
-            gwt_core::GwtError::Other(format!(
-                "work event source {} is not UTF-8: {error}",
-                path.display()
-            ))
-        })
 }
 
 fn shared_ref_source_content<F>(
@@ -257,6 +270,10 @@ where
 }
 
 fn validate_work_event_shard(path: &Path, content: &[u8]) -> gwt_core::Result<()> {
+    validate_work_event_shard_payload(path, work_event_shard_path_hash(path)?, content)
+}
+
+fn work_event_shard_path_hash(path: &Path) -> gwt_core::Result<&str> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -279,43 +296,6 @@ fn validate_work_event_shard(path: &Path, content: &[u8]) -> gwt_core::Result<()
     {
         return Err(gwt_core::GwtError::Other(format!(
             "work event shard has an invalid filename: {}",
-            path.display()
-        )));
-    }
-    if content.last() != Some(&b'\n') || content.iter().filter(|byte| **byte == b'\n').count() != 1
-    {
-        return Err(gwt_core::GwtError::Other(format!(
-            "work event shard must contain exactly one newline-terminated event: {}",
-            path.display()
-        )));
-    }
-    let payload = &content[..content.len() - 1];
-    gwt_core::workspace_projection::decode_workspace_work_event_line(payload).map_err(|error| {
-        gwt_core::GwtError::Other(format!(
-            "work event shard has an incompatible event schema {}: {error}",
-            path.display()
-        ))
-    })?;
-    let event: serde_json::Value = serde_json::from_slice(payload).map_err(|error| {
-        gwt_core::GwtError::Other(format!(
-            "work event shard contains invalid JSON {}: {error}",
-            path.display()
-        ))
-    })?;
-    let id = event
-        .as_object()
-        .and_then(|object| object.get("id"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            gwt_core::GwtError::Other(format!(
-                "work event shard payload has no string id: {}",
-                path.display()
-            ))
-        })?;
-    let expected = format!("{:x}", Sha256::digest(id.as_bytes()));
-    if hash != expected {
-        return Err(gwt_core::GwtError::Other(format!(
-            "work event shard filename does not match payload id: {}",
             path.display()
         )));
     }
@@ -344,6 +324,59 @@ fn validate_work_event_shard(path: &Path, content: &[u8]) -> gwt_core::Result<()
                 path.display()
             )))
         }
+    }
+    Ok(hash)
+}
+
+fn validate_work_event_shard_payload(
+    path: &Path,
+    hash: &str,
+    content: &[u8],
+) -> gwt_core::Result<()> {
+    if content.last() != Some(&b'\n') || content.iter().filter(|byte| **byte == b'\n').count() != 1
+    {
+        return Err(gwt_core::GwtError::Other(format!(
+            "work event shard must contain exactly one newline-terminated event: {}",
+            path.display()
+        )));
+    }
+    let payload = &content[..content.len() - 1];
+    use gwt_core::workspace_projection::{
+        decode_workspace_work_event_line, DecodedWorkspaceWorkEvent,
+    };
+    #[cfg(test)]
+    WORK_EVENT_SHARD_DECODES.with(|count| count.set(count.get() + 1));
+    let decoded = decode_workspace_work_event_line(payload).map_err(|error| {
+        gwt_core::GwtError::Other(format!(
+            "work event shard has an incompatible event schema {}: {error}",
+            path.display()
+        ))
+    })?;
+    let id = match decoded {
+        DecodedWorkspaceWorkEvent::Known(event) => event.id,
+        DecodedWorkspaceWorkEvent::Opaque => {
+            // The compatible decoder validated the id but preserves no fields
+            // for unknown kinds. Keep accepting these records for later readers.
+            let event: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| gwt_core::GwtError::Other(error.to_string()))?;
+            event
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    gwt_core::GwtError::Other(format!(
+                        "work event shard payload has no string id: {}",
+                        path.display()
+                    ))
+                })?
+                .to_owned()
+        }
+    };
+    let expected = format!("{:x}", Sha256::digest(id.as_bytes()));
+    if hash != expected {
+        return Err(gwt_core::GwtError::Other(format!(
+            "work event shard filename does not match payload id: {}",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -383,7 +416,7 @@ fn load_pending_sources_for_rebuild(
     let mut contents = Vec::with_capacity(pending_sources.len());
     let mut fingerprints = Vec::with_capacity(pending_sources.len());
     let mut prelock_reads = HashMap::new();
-    let mut shared_content = HashMap::new();
+    let mut shared_content = LocalSourceContents::default();
     let mut seeded_allocations = HashSet::new();
     for source in pending_sources {
         // Discovery already shares validated Git blobs across refs. Hash each
@@ -391,6 +424,7 @@ fn load_pending_sources_for_rebuild(
         // and the reload path still compares bytes before sharing.
         if seeded_allocations.insert(Arc::as_ptr(&source.content).cast::<u8>()) {
             shared_content
+                .by_digest
                 .entry(content_fingerprint(&source.content))
                 .or_insert_with(|| Arc::clone(&source.content));
         }
@@ -718,7 +752,7 @@ where
     };
     phases.mark("worktree_list");
     let shard_snapshots_dir = state_path.with_extension("").join("shard-scans");
-    let mut shared_local_content = HashMap::new();
+    let mut shared_local_content = LocalSourceContents::default();
     // Issue #8121: offer the scan the snapshots the store already holds, so
     // a worktree whose sidecar group record proves it unchanged is skipped
     // by stamp checks alone. The offer is withdrawn the moment a rebuild
@@ -2174,6 +2208,8 @@ impl ShardBucketSnapshots {
         let mut buckets = BTreeMap::new();
         let mut group = None;
         if let Some(path) = self.path.as_ref() {
+            #[cfg(test)]
+            WORK_EVENT_BUCKET_DECODES.with(|count| count.set(count.get() + 1));
             if let Some(file) = std::fs::read(path)
                 .ok()
                 .and_then(|bytes| {
@@ -2191,8 +2227,19 @@ impl ShardBucketSnapshots {
 
     /// The group record the sidecar holds, if it holds a current-version one.
     fn group_record(&mut self) -> Option<&GroupScanRecord> {
-        self.path.as_ref()?;
-        self.ensure_loaded();
+        // A verified group uses only its stamp, even when the snapshot holds
+        // tens of thousands of descriptors. Decode those only on a full scan.
+        #[derive(serde::Deserialize)]
+        struct Header {
+            version: u32,
+            group: Option<GroupScanRecord>,
+        }
+        let bytes = std::fs::read(self.path.as_ref()?).ok()?;
+        let header: Header = serde_json::from_slice(&bytes).ok()?;
+        if header.version != SHARD_BUCKET_SNAPSHOT_VERSION {
+            return None;
+        }
+        self.loaded_group = header.group;
         self.loaded_group.as_ref()
     }
 
@@ -2714,9 +2761,11 @@ mod tests {
             memo.dirs.remove(&bucket);
         };
         clear_process_memo();
+        WORK_EVENT_BUCKET_DECODES.with(|count| count.set(0));
         WORK_EVENT_SHARD_STATS.with(|stats| stats.set(0));
         let second = ingest_project_work_events_paths(&repo, &works, &state);
         assert!(!second.projection_rebuilt, "{second:?}");
+        assert_eq!(WORK_EVENT_BUCKET_DECODES.with(std::cell::Cell::get), 0);
         assert_eq!(
             WORK_EVENT_SHARD_STATS.with(std::cell::Cell::get),
             0,
@@ -2744,7 +2793,7 @@ mod tests {
         );
         std::fs::write(&first, &bytes).unwrap();
         std::fs::write(&second, &bytes).unwrap();
-        let mut cache = HashMap::new();
+        let mut cache = LocalSourceContents::default();
         let a = read_shared_work_event_source(&first, WorkEventsSourceKind::Legacy, &mut cache)
             .unwrap();
         let b = read_shared_work_event_source(&second, WorkEventsSourceKind::Legacy, &mut cache)
@@ -2764,6 +2813,33 @@ mod tests {
             read_shared_work_event_source(&first, WorkEventsSourceKind::Shard, &mut cache).is_err(),
             "sharing never bypasses each source's validation"
         );
+    }
+
+    #[test]
+    fn identical_shard_aliases_validate_once_and_recheck_changed_payloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = write_shard(&temp.path().join("a"), "shared", "work");
+        let b = write_shard(&temp.path().join("b"), "shared", "work");
+        let mut cache = LocalSourceContents::default();
+        let mut read = |path: &Path| {
+            read_shared_work_event_source(path, WorkEventsSourceKind::Shard, &mut cache)
+        };
+        WORK_EVENT_SHARD_DECODES.with(|count| count.set(0));
+        let first = read(&a).unwrap();
+        assert!(Arc::ptr_eq(&first, &read(&b).unwrap()));
+        assert_eq!(WORK_EVENT_SHARD_DECODES.with(std::cell::Cell::get), 1);
+        std::fs::write(&b, first.replace("Grouped intake work", "Changed")).unwrap();
+        assert_ne!(first, read(&b).unwrap());
+        assert_eq!(WORK_EVENT_SHARD_DECODES.with(std::cell::Cell::get), 2);
+        std::fs::write(&b, b"{}\n").unwrap();
+        assert!(read(&b).is_err());
+        let wrong_bucket = temp
+            .path()
+            .join("events/wrong")
+            .join(a.file_name().unwrap());
+        std::fs::create_dir_all(wrong_bucket.parent().unwrap()).unwrap();
+        std::fs::copy(&a, &wrong_bucket).unwrap();
+        assert!(read(&wrong_bucket).is_err());
     }
 
     #[test]

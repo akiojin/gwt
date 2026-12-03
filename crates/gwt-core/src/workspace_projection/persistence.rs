@@ -9362,14 +9362,26 @@ pub(crate) fn resolve_workspace_work_event_container(
     if container.worktree_path.as_deref() != Some(Path::new(".")) {
         return;
     }
-    let branch_matches = container.branch.as_deref().is_none_or(|event| {
-        source_branch.is_some_and(|source| {
-            canonical_work_branch_identity(source) == canonical_work_branch_identity(event)
-        })
-    });
-    container.worktree_path = source_root
-        .filter(|_| branch_matches)
+    container.worktree_path = container
+        .work_event_source_root(source_root, source_branch)
         .map(Path::to_path_buf);
+}
+
+impl WorkspaceExecutionContainerRef {
+    /// Resolve an owning-root marker only against a checkout of the event's branch.
+    pub(crate) fn work_event_source_root<'a>(
+        &self,
+        source_root: Option<&'a Path>,
+        source_branch: Option<&str>,
+    ) -> Option<&'a Path> {
+        source_root.filter(|_| {
+            self.branch.as_deref().is_none_or(|event| {
+                source_branch.is_some_and(|source| {
+                    canonical_work_branch_identity(source) == canonical_work_branch_identity(event)
+                })
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9435,10 +9447,12 @@ pub fn decode_workspace_work_event_line(line: &[u8]) -> Result<DecodedWorkspaceW
     let json_line = trim_ascii_json_line(line);
     let value: serde_json::Value = serde_json::from_slice(json_line)
         .map_err(|error| GwtError::Other(format!("workspace work event json: {error}")))?;
-    let object = value.as_object().ok_or_else(|| {
-        GwtError::Other("workspace work event json: expected an object".to_string())
-    })?;
-    let kind = object
+    let serde_json::Value::Object(mut compatible) = value else {
+        return Err(GwtError::Other(
+            "workspace work event json: expected an object".into(),
+        ));
+    };
+    let kind = compatible
         .get("kind")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| {
@@ -9451,11 +9465,7 @@ pub fn decode_workspace_work_event_line(line: &[u8]) -> Result<DecodedWorkspaceW
     // those additive fields for the release-A projection view, but keep all
     // known identity/container fields so their existing strict decoders still
     // fail closed on an incompatible schema.
-    let mut compatible = object
-        .iter()
-        .filter(|(field, _)| work_event_field_is_known(field))
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
+    compatible.retain(|field, _| work_event_field_is_known(field));
     if known_kind.is_none() {
         compatible.insert(
             "kind".to_string(),
