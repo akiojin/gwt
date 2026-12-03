@@ -751,9 +751,15 @@ impl PtyHandle {
             });
         }
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|error| {
-            TerminalError::PtyCreationFailed {
-                reason: describe_pty_creation_failure(format!("bind PTY start gate: {error}")),
-            }
+            let reason = describe_pty_creation_failure(format!("bind PTY start gate: {error}"));
+            // Issue #8121: gate setup failures are PTY creation failures too;
+            // log them so an exhausted descriptor budget is visible in Logs.
+            tracing::error!(
+                target: "gwt::pty",
+                reason = %reason,
+                "PTY creation failed"
+            );
+            TerminalError::PtyCreationFailed { reason }
         })?;
         listener
             .set_nonblocking(false)
@@ -898,8 +904,17 @@ impl PtyHandle {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|e| TerminalError::PtyCreationFailed {
-                reason: describe_pty_creation_failure(e.to_string()),
+            .map_err(|e| {
+                let reason = describe_pty_creation_failure(e.to_string());
+                // Issue #8121: an exhausted PTY pool must be findable in the
+                // daemon log; this failure previously returned silently,
+                // unlike the spawn-command failure logged below.
+                tracing::error!(
+                    target: "gwt::pty",
+                    reason = %reason,
+                    "PTY creation failed"
+                );
+                TerminalError::PtyCreationFailed { reason }
             })?;
 
         let mut cmd = CommandBuilder::new(&config.command);

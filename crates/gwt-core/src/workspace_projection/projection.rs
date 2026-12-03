@@ -174,12 +174,37 @@ impl WorkspaceProjection {
     }
 
     pub(crate) fn latest_agents(&self) -> impl Iterator<Item = &WorkspaceAgentSummary> {
+        // Single pass over `agents`: keep the winning row per `session_id`
+        // using the same ordering as `latest_agent_index_for_session`
+        // (newest `updated_at`, then `stable_agent_key`, and the later row
+        // on a full tie, matching `Iterator::max_by`). The previous
+        // implementation rescanned the whole vec once per row, which is
+        // O(n^2) and burns a core on large projections (Issue #8121).
+        let mut winner_by_session: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for (index, agent) in self.agents.iter().enumerate() {
+            match winner_by_session.get(agent.session_id.as_str()) {
+                None => {
+                    winner_by_session.insert(agent.session_id.as_str(), index);
+                }
+                Some(&winner_index) => {
+                    let winner = &self.agents[winner_index];
+                    let ordering = agent
+                        .updated_at
+                        .cmp(&winner.updated_at)
+                        .then_with(|| stable_agent_key(agent).cmp(&stable_agent_key(winner)));
+                    if ordering != std::cmp::Ordering::Less {
+                        winner_by_session.insert(agent.session_id.as_str(), index);
+                    }
+                }
+            }
+        }
+        let winner_indices: std::collections::HashSet<usize> =
+            winner_by_session.into_values().collect();
         self.agents
             .iter()
             .enumerate()
-            .filter(|(index, agent)| {
-                self.latest_agent_index_for_session(&agent.session_id) == Some(*index)
-            })
+            .filter(move |(index, _)| winner_indices.contains(index))
             .map(|(_, agent)| agent)
     }
 

@@ -10060,6 +10060,19 @@ fn scan_issue_monitor_with_runtime_reconciliation(
         {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);
         }
+        // Issue #8041 AC-3: report each open PR's review verdict as a check on
+        // its head. After the advance, so a PR bound to its review in this
+        // scan is already shown as waiting for the verdict.
+        timing.next("review-check");
+        crate::issue_monitor_review_check::publish_review_checks(
+            &monitor,
+            &loaded.issues,
+            &format!("{owner}/{repo}"),
+            &scope.project_root,
+            open_pr_inventory
+                .as_ref()
+                .and_then(|inventory| inventory.as_ref().ok()),
+        );
         // Issue #3970 AC-1: a confirmed delivery retires its work branch. The
         // prune is self-reporting and never fails the scan — an unreadable or
         // rate-limited remote just leaves the branches for the next delivery.
