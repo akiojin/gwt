@@ -5753,7 +5753,13 @@ impl AppRuntime {
             return;
         };
         let proxy = self.proxy.clone();
+        #[cfg(test)]
+        let fixture_home = gwt_core::test_support::gwt_home_override();
         thread::spawn(move || {
+            #[cfg(test)]
+            let _fixture_home = fixture_home
+                .as_ref()
+                .map(gwt_core::test_support::ScopedGwtHome::set);
             let mut context = context;
             loop {
                 let pass_started = std::time::Instant::now();
