@@ -43,8 +43,8 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 mod projection_splice;
-pub use projection_splice::ProjectionChannel as PreparedActiveWorkKind;
-use projection_splice::{ProjectionChannel, ProjectionSplices};
+use projection_splice::ProjectionSplices;
+pub use projection_splice::{PreparedActiveWorkKind, ProjectionSpliceVersion};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientScope {
@@ -2793,16 +2793,16 @@ fn decode_frontend_event(text: &str) -> Result<FrontendEvent, serde_json::Error>
 }
 
 pub async fn client_session(socket: WebSocket, state: TransportState, scope: ClientScope) {
-    client_session_with_projection_splices(socket, state, scope, false).await;
+    client_session_with_projection_splices(socket, state, scope, None).await;
 }
 
 pub async fn client_session_with_projection_splices(
     socket: WebSocket,
     state: TransportState,
     scope: ClientScope,
-    projection_splice: bool,
+    projection_splice: Option<ProjectionSpliceVersion>,
 ) {
-    let projection_splice = projection_splice && matches!(&scope, ClientScope::Project(_));
+    let projection_splice = projection_splice.filter(|_| matches!(&scope, ClientScope::Project(_)));
     client_session_with_scope(
         socket,
         state,
@@ -2821,7 +2821,7 @@ async fn agent_pane_client_session(
         socket,
         state,
         ClientSessionScope::Agent(AgentPaneSessionScope::new(grant)),
-        false,
+        None,
     )
     .await;
 }
@@ -2998,9 +2998,9 @@ async fn client_session_with_scope(
     socket: WebSocket,
     state: TransportState,
     mut scope: ClientSessionScope,
-    projection_splice: bool,
+    projection_splice: Option<ProjectionSpliceVersion>,
 ) {
-    let mut projection_splices = projection_splice.then(ProjectionSplices::default);
+    let mut projection_splices = projection_splice.map(ProjectionSplices::new);
     let client_id = Uuid::new_v4().to_string();
     let outbound = match &scope {
         ClientSessionScope::Browser(scope) => state
@@ -3049,7 +3049,10 @@ async fn client_session_with_scope(
                             .await;
                             break;
                         }
-                        let projection = projection_splices.as_mut().zip(ProjectionChannel::from_kind(kind));
+                        let projection = projection_splices.as_mut().and_then(|splices| {
+                            let channel = splices.channel(kind)?;
+                            Some((splices, channel))
+                        });
                         let (message, name_result, sent_projection) = if let Some((splices, channel)) = projection {
                             let Some((seq, delta)) = splices.prepare(channel, &payload) else {
                                 break;
@@ -3687,6 +3690,7 @@ mod tests {
     async fn project_projection_splices_are_opt_in_with_independent_text_bases() {
         use super::{
             client_session_with_projection_splices, projection_splice, PreparedActiveWorkKind,
+            ProjectionSpliceVersion,
         };
         use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
         use futures_util::{SinkExt, StreamExt};
@@ -3715,7 +3719,7 @@ mod tests {
                                 socket,
                                 state,
                                 super::ClientScope::Project(project_a()),
-                                mode == "splice",
+                                ProjectionSpliceVersion::from_query(&mode),
                             )
                         })
                     }
@@ -3726,7 +3730,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        for mode in ["text", "splice", "splice"] {
+        for mode in ["text", "1", "2", "2"] {
             let (mut socket, _) =
                 tokio_tungstenite::connect_async(format!("ws://{address}/{mode}"))
                     .await
@@ -3769,7 +3773,7 @@ mod tests {
                         .unwrap()
                         .unwrap()
                         .unwrap();
-                    if mode == "splice" && seq == 2 {
+                    if mode != "text" && seq == 2 {
                         let WireMessage::Binary(bytes) = received else {
                             panic!("expected splice frame");
                         };
@@ -3784,6 +3788,72 @@ mod tests {
                         assert_eq!(text.as_str(), next.as_str());
                     }
                 }
+
+                let roster = |revision| BackendEvent::AgentRoster {
+                    request_id: Some(format!("roster-{revision}")),
+                    roster: crate::AgentRosterView {
+                        tuning_choices: None,
+                        project_key: project_a().to_string(),
+                        revision,
+                        revision_decimal: revision.to_string(),
+                        members: Vec::new(),
+                        capacity: 0,
+                        total_enabled: 0,
+                        recommended_capacity: None,
+                        past_contributors: vec![crate::AgentPastContributorView {
+                            session_id: "test-session".into(),
+                            name: "日本語🫧".repeat(64),
+                            kind: "implementation".into(),
+                            issue_numbers: vec![42],
+                            first_posted_at: None,
+                            last_posted_at: None,
+                            post_count: Some(0),
+                        }],
+                        past_complete: true,
+                        by_session: Default::default(),
+                        error: None,
+                    },
+                };
+                let event = roster(seq);
+                let raw = serde_json::to_string(&event).unwrap();
+                clients.dispatch(vec![super::OutboundEvent::reply(&client_id, event)]);
+                // test-hygiene: allow-wall-clock-deadline A real roster frame establishes progress.
+                let received = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                if mode == "2" && seq == 2 {
+                    let WireMessage::Binary(bytes) = received else {
+                        panic!("expected a v2 roster splice");
+                    };
+                    assert_eq!(bytes[4], 3);
+                    assert_eq!(&bytes[5..13], &1_u64.to_le_bytes());
+                    assert_eq!(&bytes[13..21], &2_u64.to_le_bytes());
+                    let base = serde_json::to_string(&roster(1)).unwrap();
+                    assert_eq!(projection_splice::replay(&base, &bytes), raw);
+                } else {
+                    let WireMessage::Text(text) = received else {
+                        panic!("expected the original roster JSON for this capability/sequence");
+                    };
+                    assert_eq!(text.as_str(), raw);
+                }
+
+                let usage = BackendEvent::ProviderUsage {
+                    accounts: Vec::new(),
+                    sessions: Vec::new(),
+                    consumption: Vec::new(),
+                    providers: Vec::new(),
+                };
+                let raw_usage = serde_json::to_string(&usage).unwrap();
+                clients.dispatch(vec![super::OutboundEvent::reply(&client_id, usage)]);
+                // test-hygiene: allow-wall-clock-deadline Provider usage stays text at both levels.
+                let received = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(received, WireMessage::Text(text) if text.as_str() == raw_usage));
             }
             socket.close(None).await.unwrap();
         }

@@ -12,35 +12,73 @@ const NEARBY_BYTES: usize = 512 * 1024;
 const NEARBY_ANCHORS: usize = 256;
 const MAX_REALIGNMENTS: usize = 128;
 
-/// Each serialized event kind owns an independent sequence and base. The
-/// initial frame and any unprofitable splice are sent as the original text.
+/// The two kinds prepared by the Active Work workers.
 #[derive(Clone, Copy)]
-pub enum ProjectionChannel {
-    Full = 1,
-    Patch = 2,
+pub enum PreparedActiveWorkKind {
+    Full,
+    Patch,
 }
 
-impl ProjectionChannel {
+impl PreparedActiveWorkKind {
     pub(super) fn event_kind(self) -> &'static str {
         match self {
             Self::Full => "active_work_projection",
             Self::Patch => "active_work_projection_patch",
         }
     }
+}
 
-    pub(super) fn from_kind(kind: &str) -> Option<Self> {
-        [Self::Full, Self::Patch]
-            .into_iter()
-            .find(|channel| channel.event_kind() == kind)
+/// Optional browser capabilities. Both use the same splice envelope.
+#[derive(Clone, Copy)]
+pub enum ProjectionSpliceVersion {
+    V1,
+    V2,
+}
+
+impl ProjectionSpliceVersion {
+    pub fn from_query(value: &str) -> Option<Self> {
+        match value {
+            "1" => Some(Self::V1),
+            "2" => Some(Self::V2),
+            _ => None,
+        }
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy)]
+pub(super) enum ProjectionChannel {
+    Full = 1,
+    Patch = 2,
+    Roster = 3,
+}
+
+/// Each serialized event kind owns an independent sequence and base. The
+/// initial frame and any unprofitable splice are sent as the original text.
 pub(super) struct ProjectionSplices {
-    bases: [Option<(u64, Arc<str>)>; 2],
+    version: ProjectionSpliceVersion,
+    bases: [Option<(u64, Arc<str>)>; 3],
 }
 
 impl ProjectionSplices {
+    pub(super) fn new(version: ProjectionSpliceVersion) -> Self {
+        Self {
+            version,
+            bases: [None, None, None],
+        }
+    }
+
+    pub(super) fn channel(&self, kind: &str) -> Option<ProjectionChannel> {
+        if kind == PreparedActiveWorkKind::Full.event_kind() {
+            Some(ProjectionChannel::Full)
+        } else if kind == PreparedActiveWorkKind::Patch.event_kind() {
+            Some(ProjectionChannel::Patch)
+        } else if kind == "agent_roster" && matches!(self.version, ProjectionSpliceVersion::V2) {
+            Some(ProjectionChannel::Roster)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn prepare(
         &self,
         channel: ProjectionChannel,
@@ -353,16 +391,25 @@ mod tests {
 
     #[test]
     fn only_successful_sends_advance_their_own_channel_and_reconnect_starts_at_text() {
+        assert!(ProjectionSpliceVersion::from_query("").is_none());
+        assert!(ProjectionSpliceVersion::from_query("3").is_none());
+        let mut stream = ProjectionSplices::new(ProjectionSpliceVersion::V1);
         assert!(matches!(
-            ProjectionChannel::from_kind("active_work_projection"),
+            stream.channel("active_work_projection"),
             Some(ProjectionChannel::Full)
         ));
         assert!(matches!(
-            ProjectionChannel::from_kind("active_work_projection_patch"),
+            stream.channel("active_work_projection_patch"),
             Some(ProjectionChannel::Patch)
         ));
-        assert!(ProjectionChannel::from_kind("project_theme").is_none());
-        let mut stream = ProjectionSplices::default();
+        assert!(stream.channel("agent_roster").is_none());
+        assert!(stream.channel("provider_usage").is_none());
+        let v2 = ProjectionSplices::new(ProjectionSpliceVersion::from_query("2").unwrap());
+        assert!(matches!(
+            v2.channel("agent_roster"),
+            Some(ProjectionChannel::Roster)
+        ));
+        assert!(v2.channel("provider_usage").is_none());
         let full: Arc<str> = format!(
             r#"{{"kind":"active_work_projection","value":"{}"}}"#,
             "日本語".repeat(40)
@@ -401,7 +448,7 @@ mod tests {
         assert_eq!(patch_wire[4], 2);
         assert_eq!(replay(&patch, &patch_wire), patch.as_ref());
 
-        let reconnected = ProjectionSplices::default();
+        let reconnected = ProjectionSplices::new(ProjectionSpliceVersion::V1);
         assert_eq!(
             reconnected.prepare(ProjectionChannel::Full, &full),
             Some((1, None))

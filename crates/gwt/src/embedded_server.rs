@@ -11,8 +11,8 @@ pub(crate) use gwt::agent_capability::{
 use gwt::project_transport::send_agent_self_close_acceptance_for_test as send_agent_self_close_acceptance;
 use gwt::project_transport::{
     access_log_middleware, agent_bridge_bind_ip, agent_router,
-    client_session_with_projection_splices, AccessLogPolicy, AccessLogSink, TransportEvent,
-    TransportState,
+    client_session_with_projection_splices, AccessLogPolicy, AccessLogSink,
+    ProjectionSpliceVersion, TransportEvent, TransportState,
 };
 #[cfg(test)]
 pub(crate) use gwt::project_transport::{
@@ -989,7 +989,10 @@ async fn websocket_handler(
     if !websocket_origin_authorized(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let projection_splice = query.projection_splice.as_deref() == Some("1");
+    let projection_splice = query
+        .projection_splice
+        .as_deref()
+        .and_then(ProjectionSpliceVersion::from_query);
     let scope = match query.scope() {
         Ok(scope) => scope,
         Err(status) => return status.into_response(),
