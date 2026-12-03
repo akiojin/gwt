@@ -207,19 +207,34 @@ fn file_identity(_metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
     None
 }
 
+/// The final path observation falls after a discovery read and before a final
+/// fallback read. Take the other observation from the open descriptor so a
+/// matching pair binds the bytes to one unchanged regular file.
+pub(super) enum IdentityObservation {
+    BeforeRead,
+    AfterRead,
+}
+
 pub(super) fn read_bytes(
     path: &Path,
-    prove_identity: bool,
+    observation: Option<IdentityObservation>,
 ) -> std::io::Result<(Vec<u8>, Option<[u8; 32]>)> {
     use std::io::Read;
-    if !prove_identity || !cfg!(unix) {
+    let Some(observation) = observation.filter(|_| cfg!(unix)) else {
         return std::fs::read(path).map(|bytes| (bytes, None));
-    }
+    };
     let mut file = std::fs::File::open(path)?;
-    let before = file.metadata()?;
-    let identity = file_identity(&before);
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let after = file_identity(&file.metadata()?);
-    Ok((bytes, identity.filter(|value| Some(*value) == after)))
+    let metadata = match observation {
+        IdentityObservation::BeforeRead => {
+            let metadata = file.metadata()?;
+            file.read_to_end(&mut bytes)?;
+            metadata
+        }
+        IdentityObservation::AfterRead => {
+            file.read_to_end(&mut bytes)?;
+            file.metadata()?
+        }
+    };
+    Ok((bytes, file_identity(&metadata)))
 }

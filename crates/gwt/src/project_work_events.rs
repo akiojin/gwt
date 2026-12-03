@@ -215,18 +215,18 @@ fn read_shared_work_event_source(
     kind: WorkEventsSourceKind,
     cache: &mut LocalSourceContents,
 ) -> gwt_core::Result<Arc<str>> {
-    read_local_work_event_source(path, kind, cache, false).map(|(content, _)| content)
+    read_local_work_event_source(path, kind, cache, None).map(|(content, _)| content)
 }
 
 fn read_local_work_event_source(
     path: &Path,
     kind: WorkEventsSourceKind,
     cache: &mut LocalSourceContents,
-    prove_identity: bool,
+    observation: Option<local_payloads::IdentityObservation>,
 ) -> gwt_core::Result<(Arc<str>, Option<[u8; 32]>)> {
     #[cfg(test)]
     WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
-    let (bytes, identity) = local_payloads::read_bytes(path, prove_identity)?;
+    let (bytes, identity) = local_payloads::read_bytes(path, observation)?;
     let shard = match kind {
         WorkEventsSourceKind::Legacy => None,
         WorkEventsSourceKind::Shard => {
@@ -314,10 +314,7 @@ fn pending_ref_source(
     )?;
     Ok(PendingWorkEventsSource {
         key: SourceKey::capture(key, parts),
-        fingerprint: compact_source_fingerprint(&source_fingerprint_in_context(
-            &blob.oid,
-            &scan.context,
-        )),
+        fingerprint: compact_source_fingerprint_in_context(&blob.oid, &scan.context),
         content,
         container: scan.container.clone(),
         reload: ReloadProof::Git,
@@ -522,10 +519,8 @@ fn load_pending_sources_for_rebuild(
         for (index, (source, source_key)) in group.sources.into_iter().enumerate() {
             let identity = identities.as_ref().map(|ids| ids.files[index]);
             let saved = witnessed.as_mut().and_then(Iterator::next);
-            let fingerprint = compact_source_fingerprint(&source_fingerprint(
-                &source.metadata,
-                source.container.as_deref(),
-            ));
+            let fingerprint =
+                compact_source_fingerprint_in_context(&source.metadata, &group.context);
             let key = SourceKey::capture(&source_key, source_key_parts);
             let cached = prelock_reads
                 .remove(&key)
@@ -547,7 +542,7 @@ fn load_pending_sources_for_rebuild(
                         &source.events_path,
                         source.kind,
                         &mut shared_content,
-                        identity.is_some(),
+                        identity.map(|_| local_payloads::IdentityObservation::AfterRead),
                     )?;
                     if actual != identity {
                         return Err(gwt_core::GwtError::Other(format!(
@@ -929,19 +924,23 @@ where
             deferred_local_groups = true;
             continue;
         }
-        let discovered = group
-            .sources
-            .iter()
-            .map(|(source, key)| {
-                (
-                    key.clone(),
-                    source_fingerprint_in_context(&source.metadata, &group.context),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        summary.sources_rederived += discovered.len();
+        // The final scan records the folded local sources and snapshot on a
+        // rebuild. Discovery still reads the original bytes, but needs a
+        // comparison map only while an incremental update remains possible.
+        let mut discovered = BTreeMap::new();
+        summary.sources_rederived += group.sources.len();
         let mut new_local_keys = HashSet::new();
         if !rebuild_required {
+            discovered = group
+                .sources
+                .iter()
+                .map(|(source, key)| {
+                    (
+                        key.clone(),
+                        source_fingerprint_in_context(&source.metadata, &group.context),
+                    )
+                })
+                .collect();
             match group_additions(&mut store, &group.name, &discovered) {
                 Some(keys) => {
                     summary.sources_skipped += discovered.len() - keys.len();
@@ -968,7 +967,7 @@ where
                 &source.events_path,
                 source.kind,
                 &mut shared_local_content,
-                prove_identity,
+                prove_identity.then_some(local_payloads::IdentityObservation::BeforeRead),
             ) {
                 Ok(read) => read,
                 Err(error) => {
@@ -982,7 +981,10 @@ where
             } else {
                 (
                     ReloadProof::SourceMetadata,
-                    compact_source_fingerprint(&discovered[key]),
+                    discovered.get(key).map_or_else(
+                        || compact_source_fingerprint_in_context(&source.metadata, &group.context),
+                        |fingerprint| compact_source_fingerprint(fingerprint),
+                    ),
                 )
             };
             pending_sources.push(PendingWorkEventsSource {
@@ -993,13 +995,15 @@ where
                 reload,
             });
         }
-        scanned_groups.insert(
-            group.name,
-            ScannedGroup {
-                snapshot: group.snapshot,
-                discovered: SourceSetFingerprint::capture(&discovered),
-            },
-        );
+        if !rebuild_required {
+            scanned_groups.insert(
+                group.name,
+                ScannedGroup {
+                    snapshot: group.snapshot,
+                    discovered: SourceSetFingerprint::capture(&discovered),
+                },
+            );
+        }
     }
     let vanished_local = store
         .group_names()
@@ -2657,6 +2661,7 @@ fn container_context(container: Option<&WorkspaceExecutionContainerRef>) -> Stri
         .unwrap_or_else(|| "no-container".to_string())
 }
 
+#[cfg(test)]
 fn source_fingerprint(
     raw_fingerprint: &str,
     container: Option<&WorkspaceExecutionContainerRef>,
@@ -2665,9 +2670,20 @@ fn source_fingerprint(
 }
 
 fn source_fingerprint_in_context(raw_fingerprint: &str, context: &str) -> String {
-    content_fingerprint(&format!(
-        "{SOURCE_CONTEXT_FINGERPRINT_VERSION}\n{raw_fingerprint}\n{context}"
+    restore_source_fingerprint(&compact_source_fingerprint_in_context(
+        raw_fingerprint,
+        context,
     ))
+}
+
+fn compact_source_fingerprint_in_context(raw_fingerprint: &str, context: &str) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(SOURCE_CONTEXT_FINGERPRINT_VERSION);
+    hash.update(b"\n");
+    hash.update(raw_fingerprint);
+    hash.update(b"\n");
+    hash.update(context);
+    hash.finalize().into()
 }
 
 /// Identity of one group's scan: equal snapshots mean the group's sources
@@ -5706,6 +5722,13 @@ mod tests {
         };
         let raw_fingerprint = content_fingerprint("event content");
         let container_fingerprint = serde_json::to_string(&container).unwrap();
+        assert_eq!(
+            source_fingerprint(&raw_fingerprint, Some(&container)),
+            content_fingerprint(&format!(
+                "{SOURCE_CONTEXT_FINGERPRINT_VERSION}\n{raw_fingerprint}\n{container_fingerprint}"
+            )),
+            "persisted source fingerprint format must stay byte-compatible"
+        );
         let pre_deterministic_duplicate = content_fingerprint(&format!(
             "source-context-v2-global-order\n{raw_fingerprint}\n{container_fingerprint}"
         ));
