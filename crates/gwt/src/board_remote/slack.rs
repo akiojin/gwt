@@ -1236,29 +1236,6 @@ mod tests {
             .any(|(k, v)| k == "text" && v.contains("Release notes")));
     }
 
-    /// Restore an env var on drop (HOME redirect for home-store isolation).
-    struct ScopedEnv {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl ScopedEnv {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for ScopedEnv {
-        fn drop(&mut self) {
-            match self.previous.as_ref() {
-                Some(previous) => std::env::set_var(self.key, previous),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-
     fn init_repo_with_origin(path: &std::path::Path, url: &str) {
         std::fs::create_dir_all(path).unwrap();
         for args in [vec!["init"], vec!["remote", "add", "origin", url]] {
@@ -1282,13 +1259,11 @@ mod tests {
         // propagation is still in flight) must thread its broadcast under
         // A's root instead of creating a second "General" card. This is the
         // duplicate-General regression observed live (#3023 downstream).
-        let _lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let _home = ScopedEnv::set("HOME", &home);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        assert_eq!(gwt_core::paths::gwt_home(), home.join(".gwt"));
         let wt_a = dir.path().join("wt-a");
         let wt_b = dir.path().join("wt-b");
         let origin = "git@github.com:example/general-root.git";

@@ -182,8 +182,6 @@ unlocked-process-env|crates/gwt-github/tests/http_client_test.rs|set
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|drop
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|set
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|unset
-unlocked-process-env|crates/gwt/src/board_remote/slack.rs|drop
-unlocked-process-env|crates/gwt/src/board_remote/slack.rs|set
 unlocked-process-env|crates/gwt/src/cli/hook/runtime_state.rs|drop
 unlocked-process-env|crates/gwt/src/cli/hook/runtime_state.rs|set
 unlocked-process-env|crates/gwt/src/cli/hook/runtime_state.rs|unset
