@@ -448,6 +448,7 @@ fn load_pending_sources_for_rebuild(
     source_key_parts: &mut HashSet<Arc<str>>,
     corpus: Option<&LocalPayloads>,
     mut new_corpus: Option<&mut LocalPayloadBuilder>,
+    folded_local_snapshots: &mut BTreeMap<String, String>,
 ) -> gwt_core::Result<ReloadedWorkEventsSources> {
     let mut contents = Vec::with_capacity(pending_sources.len());
     let mut fingerprints = Vec::with_capacity(pending_sources.len());
@@ -527,6 +528,9 @@ fn load_pending_sources_for_rebuild(
                 source.container,
             ));
         }
+        // Only a complete second scan reaches this point. Its snapshot
+        // describes precisely the local sources returned for publication.
+        folded_local_snapshots.insert(group.name.clone(), group.snapshot.clone());
         if let (Some(builder), Some(ordinals)) = (new_corpus.as_deref_mut(), ordinals) {
             builder.record(group.name, group.snapshot, ordinals);
         }
@@ -1213,6 +1217,7 @@ where
 
     let mut new_corpus = (rebuild_required && repair.is_none() && summary.load_error.is_none())
         .then(LocalPayloadBuilder::default);
+    let mut folded_local_snapshots = BTreeMap::new();
     before_intake();
     let intake = if rebuild_required {
         let recovery_required = summary.load_error.is_some() || repair.is_some();
@@ -1233,6 +1238,7 @@ where
                 reload_changed_rebuild_refs(
                     project_root,
                     original,
+                    &mut scanned_groups,
                     &mut pending_sources,
                     &mut source_key_parts,
                 )?;
@@ -1251,6 +1257,7 @@ where
                 &mut source_key_parts,
                 corpus(),
                 new_corpus.as_mut(),
+                &mut folded_local_snapshots,
             )?;
             if let Some(expected_sources) = expected_sources.as_ref() {
                 // Discovery preceded the authoritative snapshot. Refuse
@@ -1356,6 +1363,7 @@ where
                     &mut store,
                     &discovered_groups,
                     &scanned_groups,
+                    folded_local_snapshots,
                     shared_fingerprints,
                 );
                 store.record_projection_version(SOURCE_CONTEXT_FINGERPRINT_VERSION);
@@ -1510,6 +1518,7 @@ fn record_rebuilt_groups(
     store: &mut WorkEventsIntakeStore,
     discovered_groups: &BTreeMap<String, (String, bool)>,
     scanned_groups: &BTreeMap<String, ScannedGroup>,
+    mut folded_local_snapshots: BTreeMap<String, String>,
     ingested: SourceFingerprints,
 ) {
     store.clear();
@@ -1524,10 +1533,14 @@ fn record_rebuilt_groups(
         groups.entry(name.clone()).or_default();
     }
     for (name, sources) in groups {
-        let snapshot = scanned_groups
-            .get(&name)
-            .filter(|scanned| scanned.discovered.matches(&sources))
-            .map(|scanned| scanned.snapshot.clone());
+        let snapshot = if name.starts_with(SOURCE_WORKTREE) {
+            folded_local_snapshots.remove(&name)
+        } else {
+            scanned_groups
+                .get(&name)
+                .filter(|scanned| scanned.discovered.matches(&sources))
+                .map(|scanned| scanned.snapshot.clone())
+        };
         store.set_group(&name, snapshot, sources);
     }
 }
@@ -1652,6 +1665,7 @@ fn read_ref_batch(
 fn reload_changed_rebuild_refs(
     repo: &Path,
     original: &[(String, String)],
+    scanned_groups: &mut BTreeMap<String, ScannedGroup>,
     pending: &mut Vec<PendingWorkEventsSource>,
     parts: &mut HashSet<Arc<str>>,
 ) -> gwt_core::Result<()> {
@@ -1672,6 +1686,10 @@ fn reload_changed_rebuild_refs(
             changed.push(RefScan::new(name, oid));
         }
     }
+    scanned_groups.retain(|name, _| {
+        name.strip_prefix(SOURCE_REF)
+            .is_none_or(|name| unchanged.contains(name))
+    });
     pending.retain(|source| {
         source
             .key
@@ -1699,21 +1717,24 @@ fn reload_changed_rebuild_refs(
     )?;
     let mut by_oid_path = HashMap::new();
     for (scan, blobs) in changed.iter().zip(by_ref) {
+        let mut discovered = BTreeMap::new();
         for blob in blobs {
             if is_work_event_writer_temp_residue(Path::new(&blob.path)) {
                 continue;
             }
             let kind = work_event_source_kind_for_ref_path(&blob.path)?;
             let key = format!("{SOURCE_REF}{}:{}", scan.refname, blob.path);
-            pending.push(pending_ref_source(
-                scan,
-                &blob,
-                kind,
-                &key,
-                &mut by_oid_path,
-                parts,
-            )?);
+            let source = pending_ref_source(scan, &blob, kind, &key, &mut by_oid_path, parts)?;
+            discovered.insert(key, restore_source_fingerprint(&source.fingerprint));
+            pending.push(source);
         }
+        scanned_groups.insert(
+            scan.group.clone(),
+            ScannedGroup {
+                snapshot: scan.snapshot.clone(),
+                discovered: SourceSetFingerprint::capture(&discovered),
+            },
+        );
     }
     Ok(())
 }
@@ -2674,8 +2695,16 @@ mod tests {
             reload_from_worktree: false,
         }];
 
-        let (contents, fingerprints) =
-            load_pending_sources_for_rebuild(pending, &[], None, &mut parts, None, None).unwrap();
+        let (contents, fingerprints) = load_pending_sources_for_rebuild(
+            pending,
+            &[],
+            None,
+            &mut parts,
+            None,
+            None,
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
 
         assert_eq!(contents.len(), 1);
         assert_eq!(fingerprints.len(), 1);
@@ -4483,6 +4512,8 @@ mod tests {
             !reads.contains(&retained),
             "unchanged group reread: {reads:?}"
         );
+        let restart = ingest_project_work_events_paths(&repo, &works, &state);
+        assert_eq!(restart.sources_rederived, 0, "both the initially skipped group and the group changed before capture must have the folded snapshot: {restart:?}");
         let fresh = temp.path().join("oracle/works.json");
         assert!(
             ingest_project_work_events_paths(&repo, &fresh, &fresh.with_file_name("state.json"))
@@ -4575,6 +4606,11 @@ mod tests {
                 git(&["update-ref", "refs/remotes/origin/moving", "remote-history"]);
             });
         assert!(summary.projection_rebuilt, "{summary:?}");
+        let restart = ingest_project_work_events_paths(&repo, &works, &state);
+        assert_eq!(
+            restart.sources_rederived, 0,
+            "the snapshot must identify the folded ref tip: {restart:?}"
+        );
         let projection =
             gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
                 .unwrap()
