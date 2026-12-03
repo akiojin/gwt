@@ -276,6 +276,110 @@ fn external_commit_rechecks_receipt_after_callback_before_publishing() {
     assert!(events.exists());
 }
 
+#[test]
+fn jsonl_tail_probe_reads_only_the_last_byte_of_a_complete_log() {
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+
+    struct Counted {
+        input: Cursor<Vec<u8>>,
+        read: usize,
+    }
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.input.read(buf)?;
+            self.read += count;
+            Ok(count)
+        }
+    }
+    impl Seek for Counted {
+        fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+            self.input.seek(from)
+        }
+    }
+    let mut file = Counted {
+        input: Cursor::new(b"{}\n".repeat(20_000)),
+        read: 0,
+    };
+    assert_eq!(unterminated_jsonl_tail(&mut file).unwrap(), None);
+    assert_eq!(file.read, 1);
+    file.input.get_mut().extend([b'x'; 10_000]);
+    let (offset, tail) = unterminated_jsonl_tail(&mut file).unwrap().unwrap();
+    assert_eq!(offset, 60_000);
+    assert_eq!(tail, vec![b'x'; 10_000]);
+    assert!(file.read < 60_000, "the complete prefix need not be read");
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("events.jsonl");
+    fs::write(&path, b"{}\n{}").unwrap();
+    repair_jsonl_tail(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"{}\n{}\n");
+}
+
+#[test]
+fn local_close_recovery_reuses_only_strictly_validated_candidate_offsets() {
+    let at = UtcTimestamp::UNIX_EPOCH;
+    let inline = WorkEvent::new(WorkEventKind::Start, "work", at);
+    let pause = WorkEvent::new(WorkEventKind::Pause, "work", at);
+    let encoded = serialized_workspace_work_event_bytes(&inline).unwrap();
+    let mut ledger = encoded.clone();
+    ledger.extend(serialized_workspace_work_event_bytes(&pause).unwrap());
+    let empty = WorkItemsProjection::empty(at);
+    let mut projected = empty.clone();
+    projected.apply_event(inline.clone());
+    let path = Path::new("work-events-closed.jsonl");
+    let cache = Mutex::new(None);
+    let check = |projection: &WorkItemsProjection, path: &Path, bytes: &[u8]| {
+        let mut decoded = 0;
+        let selection = LocalCloseRecoveryFilter::new(projection).unwrap();
+        let result = selection.select(Path::new("works.json"), path, bytes, &cache, |line| {
+            decoded += 1;
+            decode_machine_local_close_event(line)
+        });
+        (result, decoded)
+    };
+    let (events, decoded) = check(&projected, path, &ledger);
+    assert_eq!(events.unwrap(), [pause.clone()]);
+    assert_eq!(decoded, 2);
+    let (events, decoded) = check(&projected, path, &ledger);
+    assert_eq!(events.unwrap(), [pause.clone()]);
+    assert_eq!(decoded, 1);
+    let (events, decoded) = check(&empty, path, &ledger);
+    assert_eq!(events.unwrap(), [inline.clone(), pause.clone()]);
+    assert_eq!(decoded, 2);
+    check(&projected, path, &ledger).0.unwrap();
+    assert_eq!(check(&projected, Path::new("other.jsonl"), &ledger).1, 2);
+    check(&projected, path, &ledger).0.unwrap();
+    let mut bad = ledger.clone();
+    let kind = bad
+        .windows(7)
+        .position(|bytes| bytes == b"\"start\"")
+        .unwrap();
+    bad[kind + 1..kind + 6].copy_from_slice(b"later");
+    assert!(
+        check(&projected, path, &bad).0.is_err(),
+        "same-size unknown kind"
+    );
+    ledger.extend(encoded);
+    assert_eq!(check(&projected, path, &ledger).1, 3);
+    ledger.extend(b"not json\n");
+    assert!(check(&projected, path, &ledger).0.is_err());
+    let temp = tempfile::tempdir().unwrap();
+    let works = temp.path().join("works.json");
+    let path = temp.path().join("work-events-closed.jsonl");
+    fs::write(
+        &path,
+        serialized_workspace_work_event_bytes(&pause).unwrap(),
+    )
+    .unwrap();
+    let original = projected.clone();
+    recover_unprojected_workspace_work_events_locked(&mut projected, &works, &path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let mut restored = original.clone();
+    assert!(
+        !recover_unprojected_workspace_work_events_locked(&mut restored, &works, &path).unwrap()
+    );
+    assert_eq!(restored, original);
+}
+
 /// Compaction removes inline IDs without making their durable events unprojected.
 #[test]
 fn issue_5313_recovery_does_not_replay_compacted_local_history() {

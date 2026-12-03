@@ -7,8 +7,10 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
+    ops::Range,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -7028,20 +7030,16 @@ fn existing_jsonl_ids(path: &Path) -> Result<HashSet<String>> {
 }
 
 fn repair_jsonl_tail(path: &Path) -> Result<()> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if bytes.is_empty() || bytes.last() == Some(&b'\n') {
+    let Some((tail_start, tail)) = unterminated_jsonl_tail(&mut file)? else {
         return Ok(());
-    }
-
-    let tail_start = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |index| index + 1);
-    if serde_json::from_slice::<serde_json::Value>(&bytes[tail_start..]).is_ok() {
+    };
+    drop(file);
+    if serde_json::from_slice::<serde_json::Value>(&tail).is_ok() {
         let mut file = fs::OpenOptions::new().append(true).open(path)?;
         file.write_all(b"\n")?;
         sync_file(&file, path)?;
@@ -7050,10 +7048,44 @@ fn repair_jsonl_tail(path: &Path) -> Result<()> {
         // append carries only FILE_APPEND_DATA, so `set_len` would fail with
         // ERROR_ACCESS_DENIED there.
         let file = fs::OpenOptions::new().write(true).open(path)?;
-        file.set_len(tail_start as u64)?;
+        file.set_len(tail_start)?;
         sync_file(&file, path)?;
     }
     Ok(())
+}
+
+fn unterminated_jsonl_tail(
+    file: &mut (impl Read + Seek),
+) -> std::io::Result<Option<(u64, Vec<u8>)>> {
+    let len = file.seek(SeekFrom::End(0))?;
+    if len == 0 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(len - 1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    if last == [b'\n'] {
+        return Ok(None);
+    }
+    let mut block = [0; 8192];
+    let mut end = len - 1;
+    let start = loop {
+        if end == 0 {
+            break 0;
+        }
+        let begin = end.saturating_sub(block.len() as u64);
+        let chunk = &mut block[..(end - begin) as usize];
+        file.seek(SeekFrom::Start(begin))?;
+        file.read_exact(chunk)?;
+        if let Some(index) = chunk.iter().rposition(|byte| *byte == b'\n') {
+            break begin + index as u64 + 1;
+        }
+        end = begin;
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.take(len - start).read_to_end(&mut tail)?;
+    Ok(Some((start, tail)))
 }
 
 fn append_workspace_journal_entries_if_missing(
@@ -8604,71 +8636,167 @@ fn terminal_outcome_for_item(
     }
 }
 
+// Cache only positions, never the ledger or its decoded payloads. A busy project
+// may have hundreds of thousands of already projected records and few candidates.
+const MAX_CACHED_CLOSE_CANDIDATES: usize = 4096;
+
+struct LocalCloseCandidateOffsets {
+    works_path: PathBuf,
+    events_path: PathBuf,
+    ledger_hash: [u8; 32],
+    filter_hash: [u8; 32],
+    offsets: Arc<[Range<usize>]>,
+}
+
+struct LocalCloseRecoveryFilter<'a> {
+    seen: HashSet<&'a str>,
+    compacted: HashMap<&'a str, UtcTimestamp>,
+    terminal: HashMap<&'a str, UtcTimestamp>,
+    digest: [u8; 32],
+}
+
+impl<'a> LocalCloseRecoveryFilter<'a> {
+    fn new(projection: &'a WorkItemsProjection) -> Result<Self> {
+        let mut seen = HashSet::new();
+        let mut compacted = HashMap::new();
+        let mut terminal = HashMap::new();
+        let mut hash = Sha256::new();
+        for item in &projection.work_items {
+            let id = item.id.as_str();
+            let through = item.events_compacted_through();
+            let closed = crate::work_events_intake::terminal_close_time(item);
+            let ids: Vec<_> = item.events.iter().map(|event| event.id.as_str()).collect();
+            // Each JSON tuple is self-delimiting. Hash precisely the inputs to
+            // includes(), before map insertion, including duplicate item IDs.
+            serde_json::to_writer(&mut hash, &(id, through, closed, &ids)).map_err(|error| {
+                GwtError::Other(format!("local close recovery filter: {error}"))
+            })?;
+            seen.extend(ids);
+            if let Some(through) = through {
+                compacted.insert(id, through);
+            }
+            if let Some(closed) = closed {
+                terminal.insert(id, closed);
+            }
+        }
+        Ok(Self {
+            seen,
+            compacted,
+            terminal,
+            digest: hash.finalize().into(),
+        })
+    }
+
+    fn predates_compaction(&self, event: &WorkEvent) -> bool {
+        self.compacted
+            .get(event.work_item_id.as_str())
+            .is_some_and(|through| event.updated_at <= *through)
+    }
+
+    fn includes(&self, event: &WorkEvent) -> bool {
+        // Match intake's terminal cutoff and compaction watermark. An unseen
+        // local lifecycle event can still require recovery before that watermark.
+        !self.seen.contains(event.id.as_str())
+            && self
+                .terminal
+                .get(event.work_item_id.as_str())
+                .is_none_or(|closed| event.updated_at > *closed)
+            && (matches!(
+                event.kind,
+                WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
+            ) || !self.predates_compaction(event))
+    }
+
+    fn select(
+        &self,
+        works_path: &Path,
+        events_path: &Path,
+        bytes: &[u8],
+        cache: &Mutex<Option<LocalCloseCandidateOffsets>>,
+        mut decode: impl FnMut(&[u8]) -> Result<WorkEvent>,
+    ) -> Result<Vec<WorkEvent>> {
+        let ledger_hash: [u8; 32] = Sha256::digest(bytes).into();
+        let hit = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|old| {
+                old.works_path == works_path
+                    && old.events_path == events_path
+                    && old.ledger_hash == ledger_hash
+                    && old.filter_hash == self.digest
+            })
+            .map(|old| Arc::clone(&old.offsets));
+        if let Some(offsets) = hit {
+            return offsets
+                .iter()
+                .map(|range| decode(&bytes[range.clone()]))
+                .collect();
+        }
+
+        let mut selected = Vec::new();
+        let mut offsets = Vec::new();
+        let mut start = 0;
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let end = start + line.len();
+            if !trim_ascii_json_line(line).is_empty() {
+                let event = decode(line)?;
+                if self.includes(&event) {
+                    if selected.len() < MAX_CACHED_CLOSE_CANDIDATES {
+                        offsets.push(start..end);
+                    }
+                    selected.push(event);
+                }
+            }
+            start = end;
+        }
+        // Only a complete, strict decode can authorize skipping any lines.
+        if selected.len() <= MAX_CACHED_CLOSE_CANDIDATES {
+            *cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(LocalCloseCandidateOffsets {
+                    works_path: works_path.to_owned(),
+                    events_path: events_path.to_owned(),
+                    ledger_hash,
+                    filter_hash: self.digest,
+                    offsets: offsets.into(),
+                });
+        }
+        Ok(selected)
+    }
+}
+
 fn recover_unprojected_workspace_work_events_locked(
     projection: &mut WorkItemsProjection,
     work_items_path: &Path,
     events_path: &Path,
 ) -> Result<bool> {
-    let events = read_machine_local_workspace_work_events_from_path(events_path)?;
-    let seen_event_ids = projection
-        .work_items
-        .iter()
-        .flat_map(|item| item.events.iter().map(|event| event.id.clone()))
-        .collect::<HashSet<_>>();
-    let compacted_through = projection
-        .work_items
-        .iter()
-        .filter_map(|item| {
-            item.events_compacted_through()
-                .map(|through| (item.id.as_str(), through))
-        })
-        .collect::<HashMap<_, _>>();
-    let terminal_close_times = projection
-        .work_items
-        .iter()
-        .filter_map(|item| {
-            crate::work_events_intake::terminal_close_time(item)
-                .map(|closed_at| (item.id.as_str(), closed_at))
-        })
-        .collect::<HashMap<_, _>>();
-    let mut durable_events = Vec::new();
-    for event in events {
-        if seen_event_ids.contains(&event.id) {
-            continue;
-        }
-        // Intake already rejects unknown IDs at or before a terminal cutoff.
-        // Apply the same rule here before refolding all retained history.
-        if terminal_close_times
-            .get(event.work_item_id.as_str())
-            .is_some_and(|closed_at| event.updated_at <= *closed_at)
-        {
-            continue;
-        }
-        // A missing inline ID can mean compaction, not an interrupted writer.
-        // Match intake's watermark contract; an unprojected terminal close
-        // still owns lifecycle truth even when stamped before that boundary.
-        if !matches!(
-            event.kind,
-            WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
-        ) && compacted_through
-            .get(event.work_item_id.as_str())
-            .is_some_and(|through| event.updated_at <= *through)
-        {
-            continue;
-        }
-        durable_events.push(event);
-    }
-    let predates_compaction = |event: &WorkEvent| {
-        compacted_through
-            .get(event.work_item_id.as_str())
-            .is_some_and(|through| event.updated_at <= *through)
+    static LAST_SELECTION: Mutex<Option<LocalCloseCandidateOffsets>> = Mutex::new(None);
+    repair_jsonl_tail(events_path)?;
+    let bytes = match fs::read(events_path) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
     };
+    let filter = LocalCloseRecoveryFilter::new(projection)?;
+    let durable_events = filter.select(
+        work_items_path,
+        events_path,
+        &bytes,
+        &LAST_SELECTION,
+        decode_machine_local_close_event,
+    )?;
+    drop(bytes);
     // Pause and terminal events can arrive before the compaction boundary.
     // Only proof bound to the current Works bytes can rule out recovery.
     // If any event needs recovery, replay the entire original candidate set:
     // the chronological fold also needs earlier compacted lifecycle events.
     if durable_events.is_empty()
-        || (durable_events.iter().all(predates_compaction)
+        || (durable_events
+            .iter()
+            .all(|event| filter.predates_compaction(event))
             && load_matching_close_projection_snapshot(work_items_path)
                 .ok()
                 .flatten()
@@ -9711,12 +9839,13 @@ pub fn read_machine_local_workspace_work_events_from_path_read_only(
     content
         .split(|byte| *byte == b'\n')
         .filter(|line| !trim_ascii_json_line(line).is_empty())
-        .map(|line| {
-            serde_json::from_slice(trim_ascii_json_line(line)).map_err(|error| {
-                GwtError::Other(format!("machine-local close event json: {error}"))
-            })
-        })
+        .map(decode_machine_local_close_event)
         .collect()
+}
+
+fn decode_machine_local_close_event(line: &[u8]) -> Result<WorkEvent> {
+    serde_json::from_slice(trim_ascii_json_line(line))
+        .map_err(|error| GwtError::Other(format!("machine-local close event json: {error}")))
 }
 
 pub(crate) fn machine_local_close_event_matches_projected_lifecycle(
