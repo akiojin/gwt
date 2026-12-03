@@ -117,9 +117,8 @@ fn app_runtime_reconcile_workspace_worktrees_backfills_existing_worktree() {
         ["config", "user.name", "Test User"].as_slice(),
         ["commit", "--allow-empty", "-m", "init"].as_slice(),
     ] {
-        let output = gwt_core::process::hidden_command("git")
+        let output = fixture_git_command(&repo)
             .args(args)
-            .current_dir(&repo)
             .output()
             .expect("run git");
         assert!(
@@ -130,7 +129,7 @@ fn app_runtime_reconcile_workspace_worktrees_backfills_existing_worktree() {
         );
     }
     let worktree = temp.path().join("repo-foo");
-    let output = gwt_core::process::hidden_command("git")
+    let output = fixture_git_command(&repo)
         .args([
             "worktree",
             "add",
@@ -139,7 +138,6 @@ fn app_runtime_reconcile_workspace_worktrees_backfills_existing_worktree() {
             "work/foo",
             worktree.to_str().unwrap(),
         ])
-        .current_dir(&repo)
         .output()
         .expect("git worktree add");
     assert!(

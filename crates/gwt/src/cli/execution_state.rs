@@ -14783,7 +14783,7 @@ fn diagnose_with_mode(
             }
         }
         if snapshot.binding_state == ExecutionBindingState::Bound
-            && std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
+            && gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
         {
             match crate::daemon_runtime::HookForwardTarget::from_env_strict() {
                 Ok(Some(_)) => {}
@@ -32698,7 +32698,7 @@ exit 1
                 .unwrap();
             persist_generation_session_binding(dir.path(), owner, "sess-status", binding);
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-status");
-            let _runtime = ScopedEnvVar::set(
+            let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 dir.path().join("runtime.json"),
             );
@@ -32736,6 +32736,14 @@ exit 1
                     .any(|warning| warning.starts_with("workspace_update_not_applicable:")),
                 "{:?}",
                 snapshot.warnings
+            );
+            let _runtime = gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            );
+            assert_eq!(
+                diagnose(dir.path(), Some("sess-status")).binding_state,
+                ExecutionBindingState::Bound,
+                "the scoped absence of runtime evidence must skip the host bridge check"
             );
         }
 

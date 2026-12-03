@@ -311,6 +311,18 @@ fn sample_issue_snapshot(
     }
 }
 
+fn fixture_git_command(repo: &Path) -> std::process::Command {
+    let mut command = gwt_core::process::hidden_command("git");
+    command
+        .current_dir(repo)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 fn init_repo(repo_path: &Path) {
     // Monitor fixtures need GitHub identity, but must never reach the network.
     let remote = format!(
@@ -325,9 +337,8 @@ fn init_repo(repo_path: &Path) {
         // A few fixtures replace origin with a real local bare repository.
         ["config", "--local", "protocol.file.allow", "always"].as_slice(),
     ] {
-        let output = gwt_core::process::hidden_command("git")
+        let output = fixture_git_command(repo_path)
             .args(args)
-            .current_dir(repo_path)
             .output()
             .expect("run git");
         assert!(

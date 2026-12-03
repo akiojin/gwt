@@ -1697,9 +1697,8 @@ fn app_runtime_close_work_retains_worktree_and_branch() {
 
     // Initialize a real git repo with an initial commit.
     let run_git = |args: &[&str], cwd: &Path| {
-        let output = gwt_core::process::hidden_command("git")
+        let output = fixture_git_command(cwd)
             .args(args)
-            .current_dir(cwd)
             .output()
             .expect("git command");
         assert!(
@@ -1714,16 +1713,17 @@ fn app_runtime_close_work_retains_worktree_and_branch() {
     run_git(&["commit", "--allow-empty", "-m", "init"], &repo);
 
     // Create a real worktree on a dedicated branch.
-    let manager = gwt_git::WorktreeManager::new(&repo);
-    let base = if crate::runtime_support::local_branch_exists(&repo, "main").unwrap_or(false) {
-        "main"
-    } else {
-        "master"
-    };
     let worktree_path = temp.path().join("work-cleanup");
-    manager
-        .create_from_base(base, "work/cleanup", &worktree_path)
-        .expect("create worktree");
+    run_git(
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "work/cleanup",
+            worktree_path.to_str().unwrap(),
+        ],
+        &repo,
+    );
     assert!(worktree_path.exists());
 
     let _gwt_home = ScopedGwtHome::set(temp.path());

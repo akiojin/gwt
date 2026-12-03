@@ -114,17 +114,15 @@ pub(super) fn control_init_repo(project: &Path) {
     if !project.join(".git").exists() {
         init_repo(project);
     }
-    if !gwt_core::process::hidden_command("git")
+    if !fixture_git_command(project)
         .args(["rev-parse", "--verify", "HEAD"])
-        .current_dir(project)
         .output()
         .unwrap()
         .status
         .success()
     {
-        run_git(
-            project,
-            &[
+        let output = fixture_git_command(project)
+            .args([
                 "-c",
                 "user.name=Pane fixture",
                 "-c",
@@ -133,8 +131,10 @@ pub(super) fn control_init_repo(project: &Path) {
                 "--allow-empty",
                 "-qm",
                 "pane fixture",
-            ],
-        );
+            ])
+            .output()
+            .expect("commit pane fixture");
+        assert!(output.status.success(), "{output:?}");
     }
 }
 
