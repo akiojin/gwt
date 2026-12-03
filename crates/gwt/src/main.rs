@@ -1680,6 +1680,55 @@ impl BoardRefreshQueue {
     }
 }
 
+/// Issue #8121: every agent hook rewrites a session file, and each rewrite asks
+/// for a roster rebuild that scans the host's processes and runs git for every
+/// live session. Unpaced, the rebuilds ran back to back for as long as any
+/// agent was working. A first change still refreshes at once; later ones
+/// collapse into a single refresh when the interval ends.
+const AGENT_ROSTER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug, PartialEq, Eq)]
+enum AgentRosterRefreshAdmission {
+    Now,
+    /// Ask again after this long; that request is admitted.
+    Defer(std::time::Duration),
+    /// A deferred request already covers this change.
+    Covered,
+}
+
+#[derive(Default)]
+struct AgentRosterRefreshPacer {
+    started: HashMap<PathBuf, std::time::Instant>,
+    deferred: HashSet<PathBuf>,
+}
+
+impl AgentRosterRefreshPacer {
+    fn admit(
+        &mut self,
+        project_root: &Path,
+        now: std::time::Instant,
+    ) -> AgentRosterRefreshAdmission {
+        let waited = self
+            .started
+            .get(project_root)
+            .map(|started| now.saturating_duration_since(*started));
+        match waited {
+            Some(waited) if waited < AGENT_ROSTER_REFRESH_INTERVAL => {
+                if self.deferred.insert(project_root.to_path_buf()) {
+                    AgentRosterRefreshAdmission::Defer(AGENT_ROSTER_REFRESH_INTERVAL - waited)
+                } else {
+                    AgentRosterRefreshAdmission::Covered
+                }
+            }
+            _ => {
+                self.deferred.remove(project_root);
+                self.started.insert(project_root.to_path_buf(), now);
+                AgentRosterRefreshAdmission::Now
+            }
+        }
+    }
+}
+
 /// Issue #4406: Active Work rebuilds run off the GUI event loop, one per
 /// project at a time. Requests that land while one runs collapse into a single
 /// rerun, so a burst of background scan completions costs one rebuild.
@@ -4820,6 +4869,30 @@ mod tests {
             app_js.contains("frontendUnits.socketTransport.connect();"),
             "expected the shared embedded bundle to bootstrap socket transport once for both front door modes",
         );
+    }
+
+    #[test]
+    fn agent_roster_refresh_pacer_collapses_a_burst_into_one_deferred_refresh() {
+        use crate::AgentRosterRefreshAdmission::{Covered, Defer, Now};
+        let interval = crate::AGENT_ROSTER_REFRESH_INTERVAL;
+        let root = PathBuf::from("/repo");
+        let start = std::time::Instant::now();
+        let mut pacer = crate::AgentRosterRefreshPacer::default();
+        assert_eq!(pacer.admit(&root, start), Now);
+        let later = start + std::time::Duration::from_secs(3);
+        assert_eq!(
+            pacer.admit(&root, later),
+            Defer(interval - std::time::Duration::from_secs(3))
+        );
+        assert_eq!(pacer.admit(&root, later), Covered);
+        assert_eq!(
+            pacer.admit(Path::new("/other"), later),
+            Now,
+            "projects pace separately"
+        );
+        // The deferred request arrives when the interval ends and runs.
+        assert_eq!(pacer.admit(&root, start + interval), Now);
+        assert_eq!(pacer.admit(&root, start + interval), Defer(interval));
     }
 
     #[test]
@@ -11286,6 +11359,7 @@ fn main() -> std::io::Result<()> {
     let mut active_work_refresh_queue = ActiveWorkRefreshQueue::default();
     // Reuse the context-aware queue; roster refreshes do not retain Board views.
     let mut agent_roster_refresh_queue = BoardRefreshQueue::default();
+    let mut agent_roster_refresh_pacer = AgentRosterRefreshPacer::default();
 
     let mut dispatch_watchdog = dispatch_watchdog::DispatchWatchdog::start();
     let mut dispatch_perf = gwt::perf::dispatch::DispatchCollector::start();
@@ -11741,20 +11815,33 @@ fn main() -> std::io::Result<()> {
                 clients.dispatch(app.refresh_active_work_projection_for_project_root(&project_root));
             }
             Event::UserEvent(UserEvent::AgentRosterChanged { project_root }) => {
-                if let Some(context) = app.project_context_for_root(&project_root)
-                    .filter(|context| app.project_state(context).is_some()) {
-                    if agent_roster_refresh_queue.begin(&context).is_some() {
-                        app.refresh_agent_roster_for_project(&context);
+                match agent_roster_refresh_pacer.admit(&project_root, std::time::Instant::now()) {
+                    AgentRosterRefreshAdmission::Now => {
+                        if let Some(context) = app.project_context_for_root(&project_root)
+                            .filter(|context| app.project_state(context).is_some()) {
+                            if agent_roster_refresh_queue.begin(&context).is_some() {
+                                app.refresh_agent_roster_for_project(&context);
+                            }
+                        }
                     }
+                    AgentRosterRefreshAdmission::Defer(wait) => {
+                        let proxy = proxy.clone();
+                        drop(runtime.handle().spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            let _ = proxy.send_event(UserEvent::AgentRosterChanged { project_root });
+                        }));
+                    }
+                    AgentRosterRefreshAdmission::Covered => {}
                 }
             }
             Event::UserEvent(UserEvent::AgentRosterRefreshed { context, foreground, event }) => {
                 let rerun = agent_roster_refresh_queue.finish(&context, Default::default());
                 if app.project_context_is_current(&context) && app.project_state(&context).is_some() {
                     if rerun || !app.agent_roster_refresh_is_current(&context, &foreground) {
-                        if agent_roster_refresh_queue.begin(&context).is_some() {
-                            app.refresh_agent_roster_for_project(&context);
-                        }
+                        // The rerun is paced like any other change.
+                        let _ = proxy.send_event(UserEvent::AgentRosterChanged {
+                            project_root: context.project_root.clone(),
+                        });
                     } else {
                         clients.dispatch(app.agent_roster_refreshed_events(&context, &foreground, *event));
                     }
