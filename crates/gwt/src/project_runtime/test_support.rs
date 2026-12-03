@@ -709,6 +709,7 @@ pub type OwnerFixtureEnv = Vec<(&'static str, Option<std::ffi::OsString>)>;
 pub fn capture_owner_fixture_env() -> OwnerFixtureEnv {
     [
         "CODEX_HOME",
+        "GROK_HOME",
         "PATH",
         gwt_agent::GWT_SESSION_ID_ENV,
         gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
