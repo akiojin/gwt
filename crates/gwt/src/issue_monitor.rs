@@ -8569,7 +8569,11 @@ pub fn load_issue_monitor_prefs(path: &Path) -> io::Result<IssueMonitorPrefs> {
 /// Recheck under the prefs writer lock so a concurrently staged newer drain survives.
 /// Ordinary prefs readers and the monitor's explicit hold primitive stay unchanged.
 pub fn load_issue_monitor_prefs_for_running_version(path: &Path) -> io::Result<IssueMonitorPrefs> {
-    if machine_managed_monitor_prefs(path) {
+    // Validate the project before a first migration writes machine state. An
+    // existing policy only needs the normal generation-fenced project read.
+    if machine_managed_monitor_prefs(path)
+        && !matches!(crate::machine_agent_settings::load(), Ok(Some(_)))
+    {
         load_issue_monitor_prefs_unlocked(path)?;
         crate::machine_agent_settings::ensure_migrated()?;
     }

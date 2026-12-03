@@ -8137,6 +8137,27 @@ mod tests {
     }
 
     #[test]
+    fn running_version_reads_a_migrated_monitor_generation_once() {
+        use std::{cell::Cell, rc::Rc};
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        crate::machine_agent_settings::ensure_migrated().unwrap();
+        let expected = crate::load_issue_monitor_prefs(&path).unwrap();
+        let count = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&count);
+        set_unlocked_read_observer_for_test(Some(Rc::new(move || {
+            observed.set(observed.get() + 1)
+        })));
+        let result = crate::issue_monitor::load_issue_monitor_prefs_for_running_version(&path);
+        set_unlocked_read_observer_for_test(None);
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(count.get(), 1);
+    }
+
+    #[test]
     fn unchanged_project_read_reuses_proof_but_detects_changed_mirror_bytes() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
