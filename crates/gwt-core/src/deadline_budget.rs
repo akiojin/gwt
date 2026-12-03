@@ -217,7 +217,7 @@ mod tests {
             return;
         }
 
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = crate::process::hidden_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "deadline_budget::tests::env_pin_reaches_other_threads_and_wins_over_load_mode",
