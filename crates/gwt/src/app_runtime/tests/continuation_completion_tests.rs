@@ -8,8 +8,7 @@ fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -55,8 +54,7 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -124,8 +122,7 @@ fn app_runtime_spec_launch_wizard_seeds_canonical_spec_workspace_owner() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -171,7 +168,7 @@ fn app_runtime_issue_launch_completion_records_issue_owned_start_work_event() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-issue-3096");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1073,8 +1070,6 @@ fn launch_complete_rejects_closed_window_and_defers_pty_cleanup() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     let owner = executor.block_on(production_owner_fixture(temp.path()));
     let tab = sample_project_tab_with_window_at(
@@ -1151,8 +1146,6 @@ fn launch_complete_workers_preserve_other_launches_when_finishing_out_of_order()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     init_repo_with_initial_commit(temp.path());
     seed_owner_fixture_roster(temp.path(), 2);
     configure_owner_fixture_tools(temp.path(), &["fixture", "fixture-second"]);
@@ -1246,8 +1239,6 @@ fn stale_prepared_cleanup_preserves_same_id_replacement_and_inflight_key() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     executor.block_on(async {
         use gwt::project_runtime::events::OwnerCommand;
@@ -1386,8 +1377,6 @@ fn issue_5642_old_launch_completion_cannot_replace_another_issue_reusing_its_win
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let executor = tokio::runtime::Runtime::new().expect("fixture executor");
     let owner = executor.block_on(production_owner_fixture(temp.path()));
     let tab = sample_project_tab_with_window_at(
@@ -1689,8 +1678,7 @@ fn app_runtime_active_work_projection_groups_live_assigned_agents_by_work_id() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2385,8 +2373,7 @@ fn app_runtime_active_work_projection_groups_same_session_windows_in_one_work_ro
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2438,8 +2425,7 @@ fn app_runtime_active_work_projection_separates_sessions_on_same_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2533,8 +2519,7 @@ fn app_runtime_active_work_projection_sets_lifecycle_state_active() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2611,8 +2596,7 @@ fn app_runtime_active_work_projection_uses_agent_session_id_over_branch_and_work
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let branch_derived_work_id =
@@ -2659,8 +2643,7 @@ fn app_runtime_active_work_projection_retains_stopped_agent_work_as_paused() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
