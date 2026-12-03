@@ -4591,7 +4591,7 @@ mod tests {
 
     use super::*;
     use crate::paths::gwt_project_dir_for_repo_path;
-    use crate::test_support::{env_lock, ScopedEnvVar, ScopedGwtHome};
+    use crate::test_support::{env_lock, ScopedGwtHome};
 
     #[test]
     fn discussion_sync_kind_allowlist_is_fixed() {
@@ -7882,22 +7882,35 @@ mod tests {
 
     #[test]
     fn startup_common_dir_coordination_fallback_is_logged_and_scrubs_env() {
-        let _guard = env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        const REPO: &str = "GWT_TEST_COORDINATION_GIT_REPO";
+        if let Some(repo) = std::env::var_os(REPO).map(PathBuf::from) {
+            let before = crate::process::thread_git_spawn_count();
+            assert_eq!(
+                resolve_coordination_repo_root(&repo.join("nested")),
+                Some(dunce::canonicalize(&repo).unwrap())
+            );
+            assert_eq!(crate::process::thread_git_spawn_count() - before, 1);
+            return;
+        }
         let repo = tempfile::tempdir().unwrap();
         run_git(repo.path(), &["init", "--quiet"]);
         let nested = repo.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
         let foreign = tempfile::tempdir().unwrap();
         run_git(foreign.path(), &["init", "--quiet"]);
-        let _git_dir = ScopedEnvVar::set("GIT_DIR", foreign.path().join(".git"));
-        let before = crate::process::thread_git_spawn_count();
-        assert_eq!(
-            resolve_coordination_repo_root(&nested),
-            Some(dunce::canonicalize(repo.path()).unwrap())
+        let output = crate::process::hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "coordination::tests::startup_common_dir_coordination_fallback_is_logged_and_scrubs_env",
+            ])
+            .env(REPO, repo.path())
+            .env("GIT_DIR", foreign.path().join(".git"))
+            .output()
+            .expect("run isolated coordination repository fixture");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated coordination repository fixture failed: {output:?}"
         );
-        assert_eq!(crate::process::thread_git_spawn_count() - before, 1);
     }
 
     #[test]
