@@ -461,13 +461,6 @@ process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|op
 process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|pending_mutation_blocks_stop_before_the_tracked_event_exists
 process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|unreadable_exact_pending_shard_blocks_stop
 process-env-write|crates/gwt/src/cli/hook/worktree.rs|registered_pm_cd_boundary_survives_an_unrelated_cwd
-process-env-write|crates/gwt/src/cli/host_contract.rs|a_bridged_caller_is_refused_by_a_host_that_predates_the_route
-process-env-write|crates/gwt/src/cli/host_contract.rs|a_bridged_caller_is_refused_when_no_host_answers
-process-env-write|crates/gwt/src/cli/host_contract.rs|a_current_host_proves_its_contract_over_the_wire
-process-env-write|crates/gwt/src/cli/host_contract.rs|a_host_process_never_preflights_itself_against_another_host
-process-env-write|crates/gwt/src/cli/host_contract.rs|a_refused_preflight_leaves_every_authority_store_byte_identical
-process-env-write|crates/gwt/src/cli/host_contract.rs|an_unbridged_caller_has_no_host_contract_to_prove
-process-env-write|crates/gwt/src/cli/host_contract.rs|preflight_against
 process-env-write|crates/gwt/src/cli/index/mod.rs|cancel_issues_records_request_without_bootstrapping_python
 process-env-write|crates/gwt/src/cli/index/mod.rs|run_rebuild_coordinates_and_reports_per_action_result
 process-env-write|crates/gwt/src/cli/index/runtime.rs|issues_rebuild_selects_incremental_only_with_a_healthy_manifest
