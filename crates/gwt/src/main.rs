@@ -1414,7 +1414,7 @@ fn spawn_workspace_projection_reload(
 fn load_workspace_projection_user_event(project_root: &Path) -> Option<UserEvent> {
     let loaded = (|| {
         // Both canonical files belong to the same writer admission boundary.
-        gwt_core::workspace_projection::load_workspace_work_items(project_root)?;
+        gwt_core::workspace_projection::validate_watcher_work_items(project_root)?;
         let projection = gwt_core::workspace_projection::load_workspace_projection(project_root)?;
         Ok::<_, gwt_core::error::GwtError>(projection)
     })();

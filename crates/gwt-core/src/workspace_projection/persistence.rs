@@ -4745,15 +4745,52 @@ fn classify_json_decode_error(context: &'static str, error: serde_json::Error) -
     }
 }
 
-pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
+fn read_workspace_work_items_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     ensure_supported_workspace_layout(path)?;
     match fs::read(path) {
-        Ok(bytes) => {
-            decode_workspace_work_items(path, &bytes, &load_container_detachments(path)?).map(Some)
-        }
+        Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(WorkspaceStateLoadError::io(path, error).into()),
     }
+}
+
+pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
+    read_workspace_work_items_bytes(path)?
+        .map(|bytes| decode_workspace_work_items(path, &bytes, &load_container_detachments(path)?))
+        .transpose()
+}
+
+/// Admit a current-state notification without constructing its unused Work history
+/// again. Both files are read on every notification and only successfully decoded
+/// Works bytes can establish a reusable digest.
+pub fn validate_watcher_work_items(repo_path: &Path) -> Result<()> {
+    static ACCEPTED: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+    validate_watcher_work_items_from_path(
+        &gwt_workspace_work_items_path_for_repo_path(repo_path),
+        &ACCEPTED,
+    )
+}
+
+fn validate_watcher_work_items_from_path(
+    path: &Path,
+    accepted: &Mutex<Option<[u8; 32]>>,
+) -> Result<()> {
+    let Some(bytes) = read_workspace_work_items_bytes(path)? else {
+        return Ok(());
+    };
+    let detachments = load_container_detachments(path)?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    if *accepted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        != Some(digest)
+    {
+        decode_workspace_work_items(path, &bytes, &detachments)?;
+        *accepted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(digest);
+    }
+    Ok(())
 }
 
 fn decode_workspace_work_items(

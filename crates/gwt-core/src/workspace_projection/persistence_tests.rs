@@ -18026,3 +18026,24 @@ fn exact_close_projection_proof_preserves_replay_and_rejects_divergent_ids() {
     assert_eq!(fs::read(&proof_path).unwrap(), proof_before);
     assert_eq!(fs::read(&closes).unwrap(), closes_before);
 }
+
+#[test]
+fn watcher_admission_reuses_only_valid_work_bytes_and_checks_detachments() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("works.json");
+    let valid = br#"{"updated_at":"2026-11-30T00:00:00Z","work_items":[]}"#;
+    fs::write(&path, valid).unwrap();
+    let accepted = Mutex::new(None);
+    validate_watcher_work_items_from_path(&path, &accepted).unwrap();
+    {
+        let _observer = ScopedWorkItemsDecodeObserver::set(|| panic!("unchanged Works re-decoded"));
+        validate_watcher_work_items_from_path(&path, &accepted).unwrap();
+        fs::write(container_detachments_path(&path), "{").unwrap();
+        assert!(validate_watcher_work_items_from_path(&path, &accepted).is_err());
+    }
+    fs::remove_file(container_detachments_path(&path)).unwrap();
+    let mut corrupt = valid.to_vec();
+    corrupt[0] = b'?';
+    fs::write(&path, corrupt).unwrap();
+    assert!(validate_watcher_work_items_from_path(&path, &accepted).is_err());
+}
