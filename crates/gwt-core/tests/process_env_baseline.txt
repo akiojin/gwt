@@ -13,9 +13,6 @@
 # cargo test -p gwt-core --test test_hygiene_test -- --ignored regenerate_the_baseline
 process-env-write|crates/gwt-core/src/coordination.rs|startup_common_dir_coordination_fallback_is_logged_and_scrubs_env
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
-process-env-write|crates/gwt-core/src/process.rs|fixture_git_init_cannot_reinitialize_an_inherited_bare_repository
-process-env-write|crates/gwt-core/src/process.rs|gwt_git_scans_do_not_take_the_optional_index_lock
-process-env-write|crates/gwt-core/src/process.rs|test_commands_disable_git_credentials_and_preserve_inherited_config
 process-env-write|crates/gwt-core/src/update.rs|choose_apply_plan_prefers_installer_for_windows_per_user_msi_install
 process-env-write|crates/gwt-core/src/update.rs|choose_apply_plan_windows_installer_preference_falls_back_to_portable_when_installer_url_is_unsupported
 process-env-write|crates/gwt-core/src/update.rs|resolve_windows_restart_executable_prefers_per_user_install_after_migration
