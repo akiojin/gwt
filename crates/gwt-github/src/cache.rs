@@ -789,6 +789,21 @@ impl Cache {
     /// Load a full cache entry by issue number. Returns `None` if the issue
     /// is not present in the cache.
     pub fn load_entry(&self, number: IssueNumber) -> Option<CacheEntry> {
+        self.load_entry_with_comment_scope(number, false)
+    }
+
+    /// Load the Issue and its parsed SPEC, retaining only comments referenced
+    /// by a modern section index. Legacy SPECs still inspect every comment.
+    /// Use `load_entry` for callers that need the complete snapshot.
+    pub fn load_entry_with_artifact_comments(&self, number: IssueNumber) -> Option<CacheEntry> {
+        self.load_entry_with_comment_scope(number, true)
+    }
+
+    fn load_entry_with_comment_scope(
+        &self,
+        number: IssueNumber,
+        artifact_comments_only: bool,
+    ) -> Option<CacheEntry> {
         let dir = self.issue_dir(number);
         if !dir.is_dir() {
             return None;
@@ -797,11 +812,36 @@ impl Cache {
         let meta_bytes = read_payload(&dir.join("meta.json")).ok()?;
         let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
 
+        // Use the same header and index parser as SpecBody. A legacy SPEC
+        // derives sections from the full comment timeline when no index exists.
+        let indexed_comments = if artifact_comments_only && crate::body::parse_header(&body).is_ok()
+        {
+            crate::body::parse_index_map(&body).ok().map(|index| {
+                index
+                    .0
+                    .into_values()
+                    .filter_map(|location| match location {
+                        crate::body::SectionLocation::Body => None,
+                        crate::body::SectionLocation::Comments(ids) => Some(ids),
+                    })
+                    .flatten()
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+        } else {
+            None
+        };
+
         // Re-hydrate comment snapshots from the comments/ directory.
         let mut comments: Vec<CommentSnapshot> = Vec::new();
         let comments_dir = dir.join("comments");
         if comments_dir.is_dir() {
             for cid in &meta.comment_ids {
+                if indexed_comments
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(cid))
+                {
+                    continue;
+                }
                 let path = comments_dir.join(format!("{cid}.md"));
                 if let Ok(body) = read_payload_string(&path) {
                     comments.push(CommentSnapshot {
@@ -1236,6 +1276,47 @@ mod summary_tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn artifact_comment_read_matches_full_spec_without_reading_discussion() {
+        let temp = TempDir::new().unwrap();
+        let body = "<!-- gwt-spec id=1 version=1 -->\n<!-- sections:\nplan=comment:1\n-->";
+        let artifact =
+            "<!-- artifact:plan BEGIN -->\nImplementation plan\n<!-- artifact:plan END -->";
+        fixture(temp.path(), 1, body, artifact);
+        let dir = temp.path().join("1");
+        let comment = "discussion only".repeat(1024);
+        fs::write(dir.join("comments/2.md"), &comment).unwrap();
+        let meta_path = dir.join("meta.json");
+        let mut meta: CacheMeta = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta.comment_ids.push(2);
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let cache = Cache::new(temp.path().to_path_buf());
+
+        let _ = take_payload_reads();
+        let full = cache.load_entry(IssueNumber(1)).unwrap();
+        assert_eq!(
+            take_payload_reads().comment_bytes,
+            artifact.len() + comment.len()
+        );
+        let projected = cache
+            .load_entry_with_artifact_comments(IssueNumber(1))
+            .unwrap();
+        assert_eq!(take_payload_reads().comment_bytes, artifact.len());
+        assert_eq!(projected.spec_body, full.spec_body);
+        assert!(projected.spec_parse_error.is_none());
+
+        // A stale on-disk comment that meta no longer lists must not make the
+        // projection look healthy.
+        meta.comment_ids.remove(0);
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let full = cache.load_entry(IssueNumber(1)).unwrap();
+        let projected = cache
+            .load_entry_with_artifact_comments(IssueNumber(1))
+            .unwrap();
+        assert!(full.spec_parse_error.is_some());
+        assert_eq!(projected.spec_parse_error, full.spec_parse_error);
     }
 
     #[test]

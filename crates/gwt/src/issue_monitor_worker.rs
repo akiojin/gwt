@@ -1915,7 +1915,7 @@ where
         }
 
         let number = IssueNumber(issue.number);
-        let cached = cache.load_entry(number);
+        let cached = cache.load_entry_with_artifact_comments(number);
         // Issue #4392: the cache surfaces an unparseable SPEC with an empty
         // section map. That is not a usable readiness source, so it goes
         // through the targeted refresh and reports the parse failure.
@@ -1949,7 +1949,7 @@ where
                 refresh(number)
             }) {
                 Ok(()) => {
-                    let refreshed = cache.load_entry(number);
+                    let refreshed = cache.load_entry_with_artifact_comments(number);
                     match refreshed {
                         // Issue #4436 AC-3: a body that declares no sections is
                         // readable, not broken. Everything else that fails to
