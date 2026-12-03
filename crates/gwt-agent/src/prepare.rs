@@ -3737,11 +3737,24 @@ fi
 
     #[test]
     fn codex_config_preflight_redacts_inherited_environment_values() {
-        let _lock = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let secret = "codex-config-inherited-sentinel-4153";
-        let _secret = gwt_core::test_support::ScopedEnvVar::set("GWT4153_INHERITED_VALUE", secret);
+        const KEY: &str = "GWT4153_INHERITED_VALUE";
+        if std::env::var(KEY).as_deref() != Ok(secret) {
+            let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "prepare::tests::codex_config_preflight_redacts_inherited_environment_values",
+                ])
+                .env(KEY, secret)
+                .output()
+                .expect("run inherited environment fixture");
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated redaction fixture failed: {output:?}"
+            );
+            return;
+        }
         let (command, args) = if cfg!(windows) {
             (
                 "cmd",
