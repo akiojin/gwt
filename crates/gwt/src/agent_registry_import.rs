@@ -612,7 +612,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         source(A, "custom-a");
         fs::create_dir_all(path().parent().unwrap()).unwrap();
-        let _fail = gwt_core::test_support::ScopedEnvVar::set(
+        let _fail = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             path(),
         );
@@ -830,7 +830,7 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         }
         assert_eq!(fs::read(path()).unwrap(), bytes);
-        let _fail = gwt_core::test_support::ScopedEnvVar::set(
+        let _fail = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             path(),
         );
