@@ -1461,6 +1461,23 @@ pass first, failures escalate to a visible `NeedsHuman` state, and the
 monitor armed. The full gate design and threat model live in SPEC
 [#3200](https://github.com/akiojin/gwt/issues/3200).
 
+To let GitHub itself hold a merge until the review passes, the gwt daemon can
+report the verdict as a check named `Independent Review` on each open PR's
+head. Only a `PASS` for that exact head commit is a success; a PR outside the
+independent review gets a success that says so. Setup (macOS, once per host
+that runs the review):
+
+1. Create a GitHub App with the repository permission **Checks: Read and
+   write** and no webhook, install it on the repository, and generate a
+   private key.
+2. Store the App ID and key in the login Keychain:
+   `security add-generic-password -U -s gwt.review-check -a <App ID> -w "$(base64 -i <key.pem> | tr -d '\n')"`
+3. Add `Independent Review` to the base branch's required status checks,
+   pinned to that App.
+
+Without the Keychain item the daemon publishes nothing. Agent sessions are
+blocked from reading the item.
+
 Once a work branch merges into `develop`, the monitor settles the delivered
 Issue itself (`Closes #N` only fires on the default branch). When every
 acceptance criterion is checked, it posts a comment carrying the PR number and
