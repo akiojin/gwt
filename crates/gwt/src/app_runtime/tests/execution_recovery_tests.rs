@@ -2847,8 +2847,6 @@ fn app_runtime_close_finalizer_completes_while_a_live_pty_reader_is_attached() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = ScopedEnvVar::set("HOME", temp.path());
-    let _process_userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -3454,8 +3452,7 @@ fn app_runtime_launch_wizard_submit_emits_agent_window_launching_status() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3535,8 +3532,7 @@ fn app_runtime_launch_complete_missing_wizard_window_surfaces_open_error() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -3607,7 +3603,7 @@ fn app_runtime_start_work_launch_completion_registers_unassigned_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-20260504-1234");
     fs::create_dir_all(&repo).expect("create repo");
@@ -3665,7 +3661,7 @@ fn app_runtime_non_work_launch_registers_unassigned_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut active = sample_active_agent_session("tab-1", &combined_window_id("tab-1", "agent-1"));
@@ -3811,7 +3807,7 @@ fn app_runtime_workspace_resume_launch_completion_carries_context_to_projection(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-20260507-0001");
     fs::create_dir_all(&repo).expect("create repo");
