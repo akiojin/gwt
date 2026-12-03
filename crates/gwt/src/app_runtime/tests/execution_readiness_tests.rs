@@ -2096,9 +2096,6 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
             true,
             false,
         );
-        if activated {
-            leave_owner_fresh_activated_before_projection_commit(&fixture);
-        }
         let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo);
         assert_eq!(
             gwt::load_issue_monitor_prefs(&prefs_path)
@@ -2121,15 +2118,9 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
             .block_on(fixture.owner.wait_monitor_idle())
             .unwrap();
         if activated {
-            // Drive owner recovery after the synthetic filesystem activation.
-            fixture
-                .executor
-                .block_on(
-                    fixture
-                        .owner
-                        .check_monitor_deadlines(std::time::Instant::now()),
-                )
-                .unwrap();
+            // Publish only durable evidence after the Monitor is idle.
+            // The pane sends no readiness hook and the test does not wake the owner.
+            leave_owner_fresh_activated_before_projection_commit(&fixture);
             wait_owner_monitor_fresh_ack(&fixture);
         }
         let probe = fixture

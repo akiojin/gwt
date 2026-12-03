@@ -172,6 +172,7 @@ pub(crate) struct AgentRuntimeRecord {
     pub(crate) capability_token: Option<String>,
     pub(crate) issuer: AgentCapabilityIssuer,
     pub(crate) pending_fresh: Option<super::launch_payload::PendingFreshExecutionLaunch>,
+    pending_fresh_activation_poll_at: Option<std::time::Instant>,
     pub(crate) pending_continue: Option<super::launch_payload::PendingContinueWork>,
     purpose_title: Option<String>,
     readiness_deadline: Option<ReadinessDeadline>,
@@ -8070,6 +8071,7 @@ impl OwnerState {
             capability_token: success.capability_token,
             issuer: self.issuer.clone(),
             pending_fresh: success.pending_fresh_execution,
+            pending_fresh_activation_poll_at: None,
             pending_continue: success.pending_continue_work,
             purpose_title,
             readiness_deadline,
@@ -12438,9 +12440,18 @@ impl OwnerState {
             return None;
         }
         self.runtimes
-            .values()
-            .filter_map(|runtime| runtime.agent.as_ref())
-            .flat_map(|agent| [agent.monitor_retry_at, agent.monitor_startup_at])
+            .iter()
+            .filter_map(|(id, runtime)| {
+                let agent = runtime.agent.as_ref()?;
+                let poll_at = (agent.pending_fresh.is_some()
+                    && agent.feedback.is_some()
+                    && !self.closing.contains_key(id)
+                    && !self.readiness_inflight(id, runtime.incarnation))
+                .then_some(agent.pending_fresh_activation_poll_at)
+                .flatten();
+                Some([agent.monitor_retry_at, agent.monitor_startup_at, poll_at])
+            })
+            .flatten()
             .flatten()
             .min()
     }
@@ -12448,15 +12459,29 @@ impl OwnerState {
     fn check_monitor_deadlines(&mut self, now: std::time::Instant) {
         let activated: Vec<_> = self
             .runtimes
-            .iter()
+            .iter_mut()
             .filter_map(|(id, runtime)| {
-                let agent = runtime.agent.as_ref()?;
+                let agent = runtime.agent.as_mut()?;
                 let pending = agent.pending_fresh.as_ref()?;
-                (agent.feedback.is_some()
-                    && !self.readiness_inflight(id, runtime.incarnation)
-                    && super::launch_finalization::pending_fresh_execution_activation_status(
-                        pending,
-                    ) == Some(true))
+                if self.stopping
+                    || agent.feedback.is_none()
+                    || self.closing.contains_key(id)
+                    || self
+                        .readiness
+                        .get(id)
+                        .is_some_and(|job| job.fence.incarnation == runtime.incarnation)
+                {
+                    return None;
+                }
+                probe_fresh_monitor_activation(
+                    &mut agent.pending_fresh_activation_poll_at,
+                    now,
+                    || {
+                        super::launch_finalization::pending_fresh_execution_activation_status(
+                            pending,
+                        )
+                    },
+                )
                 .then(|| id.clone())
             })
             .collect();
@@ -12529,6 +12554,20 @@ impl OwnerState {
             }
         }
     }
+}
+
+// Authenticated readiness signals go directly to begin_readiness. This timer
+// recovers launches already activated in durable storage, even in a silent pane.
+fn probe_fresh_monitor_activation(
+    poll_at: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    observe: impl FnOnce() -> Option<bool>,
+) -> bool {
+    if poll_at.is_some_and(|deadline| deadline > now) {
+        return false;
+    }
+    *poll_at = Some(now + std::time::Duration::from_secs(1));
+    observe() == Some(true)
 }
 
 fn repair_fresh_readiness(
@@ -15423,6 +15462,7 @@ mod tests {
             capability_token: Some(token.clone()),
             issuer: issuer.clone(),
             pending_fresh: Some(pending.clone()),
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -15485,6 +15525,41 @@ mod tests {
             !issuer.authenticates_token(&token),
             "exact rolled-back capability must be revoked"
         );
+    }
+
+    #[test]
+    fn pending_fresh_monitor_activation_poll_limits_output_rechecks() {
+        let now = std::time::Instant::now();
+        let mut poll_at = None;
+        let mut reads = 0;
+        assert!(!probe_fresh_monitor_activation(&mut poll_at, now, || {
+            reads += 1;
+            None
+        }));
+
+        let storm_at = now + std::time::Duration::from_millis(100);
+        for _ in 0..1_000 {
+            assert!(!probe_fresh_monitor_activation(
+                &mut poll_at,
+                storm_at,
+                || {
+                    reads += 1;
+                    Some(false)
+                }
+            ));
+        }
+        assert_eq!(reads, 1);
+        let wake_at = poll_at.unwrap();
+        assert_eq!(wake_at, now + std::time::Duration::from_secs(1));
+        assert!(probe_fresh_monitor_activation(
+            &mut poll_at,
+            wake_at,
+            || {
+                reads += 1;
+                Some(true)
+            }
+        ));
+        assert_eq!(reads, 2);
     }
 
     #[tokio::test]
@@ -15728,6 +15803,7 @@ mod tests {
             capability_token: None,
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -16238,6 +16314,7 @@ mod tests {
             capability_token: None,
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -16374,6 +16451,7 @@ mod tests {
             capability_token: None,
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -16547,6 +16625,7 @@ mod tests {
             capability_token: Some(issued.token),
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -17000,6 +17079,7 @@ mod tests {
             capability_token: Some(token),
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
@@ -17096,6 +17176,7 @@ mod tests {
             capability_token: Some(token),
             issuer: state.issuer.clone(),
             pending_fresh: None,
+            pending_fresh_activation_poll_at: None,
             pending_continue: None,
             purpose_title: None,
             readiness_deadline: None,
