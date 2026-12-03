@@ -614,7 +614,11 @@ fn load_user_prompt_board_read_with(
         .map_or(local_deadline, |outer| outer.min(local_deadline));
     super::diagnostics::record_prompt_board_read();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let test_home = gwt_core::test_support::gwt_home_override();
     std::thread::spawn(move || {
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let _test_home = test_home.map(gwt_core::test_support::ScopedGwtHome::set);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _ = sender.send(load());
     });
@@ -1818,7 +1822,11 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_inherits_deadline_and_fails_open() {
-        let outcome = load_user_prompt_board_read_with(|| {
+        let home = tempfile::tempdir().expect("test home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let expected_home = home.path().to_path_buf();
+        let outcome = load_user_prompt_board_read_with(move || {
+            assert_eq!(gwt_config::home::gwt_home_override(), Some(expected_home));
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
@@ -1837,19 +1845,18 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_returns_at_deadline_while_a_decoder_is_still_busy() {
-        let started = Instant::now();
-
-        let outcome = load_user_prompt_board_read_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+        let (release, busy) = std::sync::mpsc::channel();
+        let outcome = load_user_prompt_board_read_with(move || {
+            // The decoder can finish only after the caller observes the timeout.
+            // The watchdog lets a broken implementation fail without hanging.
+            // test-hygiene: allow-wall-clock-deadline Watchdog only if the parent incorrectly joins; the release send determines the assertion.
+            let _ = busy.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             Ok(PromptBoardRead::default())
         });
 
         assert!(!outcome.succeeded);
         assert_eq!(outcome.status, "timeout");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
-            "Board parent must not join a decoder past its bounded child budget",
-        );
+        release.send(()).expect("decoder must still be waiting");
     }
 
     #[test]

@@ -46,9 +46,6 @@ process-env-write|crates/gwt-docker/src/detect.rs|docker_probe_emits_info_event_
 process-env-write|crates/gwt-docker/src/detect.rs|docker_probes_use_fake_cli_and_handle_missing_binary
 process-env-write|crates/gwt-docker/src/detect.rs|launch_preflight_includes_probe_stderr_in_failure_message
 process-env-write|crates/gwt-git/src/repository.rs|clone_repo_fails_with_missing_local_repository
-process-env-write|crates/gwt-github/tests/http_client_test.rs|cleared
-process-env-write|crates/gwt-github/tests/http_client_test.rs|drop
-process-env-write|crates/gwt-github/tests/http_client_test.rs|set
 process-env-write|crates/gwt/src/agent_names.rs|prepared_refresh_keeps_rosterless_live_claims_and_every_observed_legacy_raw
 process-env-write|crates/gwt/src/agent_project_state.rs|corrupt_durable_session_blocks_all_recovery_commands_byte_identically
 process-env-write|crates/gwt/src/agent_project_state.rs|detached_non_pm_worktree_remains_fail_closed
@@ -1501,9 +1498,6 @@ process-env-write|crates/gwt/src/usage_poller.rs|usage_poller_skips_http_for_rea
 process-env-write|crates/gwt/src/usage_sources.rs|registry_codex_row_matches_the_direct_read_for_a_rollout_fixture
 process-env-write|crates/gwt/tests/autonomous_live_gh.rs|autonomous_merge_pipeline_executes_through_mock_gh
 process-env-write|crates/gwt/tests/board_cli_test.rs|local_board_succeeds_when_discussion_worker_and_origin_recording_fail
-process-env-write|crates/gwt/tests/board_reminder_hook_test.rs|drop
-process-env-write|crates/gwt/tests/board_reminder_hook_test.rs|set
-process-env-write|crates/gwt/tests/board_reminder_hook_test.rs|with_isolated_home
 process-env-write|crates/gwt/tests/cli_test.rs|dispatch_hook_event_runs_in_process_without_stdout_noise
 process-env-write|crates/gwt/tests/cli_test.rs|dispatch_hook_runtime_state_without_env_is_silent_ok
 process-env-write|crates/gwt/tests/cli_test.rs|issue_3693_json_recovery_retargets_and_closes_wrong_base_pr
