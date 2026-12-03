@@ -4482,7 +4482,7 @@ mod tests {
         let key = TargetKey::verification("repo-a", "wt-1");
         let guard = own(&coordinator, &key, JobPriority::ManualRebuild);
         let mut lease = guard
-            .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_millis(50))
+            .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_secs(1))
             .unwrap();
         let first = lease.expires_at_ms().expect("ttl lease has an expiry");
 
@@ -5922,12 +5922,14 @@ mod tests {
             .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_secs(60))
             .unwrap();
 
-        // The first claimant runs out of budget and returns `deferred`.
+        // The first claimant runs out of budget and returns `deferred`. A zero
+        // budget is spent by the first probe of the held lease, so the refusal
+        // follows from the holder rather than from how long the claimant slept.
         let early_key = TargetKey::verification("repo", "early");
         let early = own(&coordinator, &early_key, JobPriority::ManualRebuild);
         assert!(
             matches!(
-                early.acquire_heavy_with_ttl(Duration::from_millis(80), Duration::from_secs(60)),
+                early.acquire_heavy_with_ttl(Duration::ZERO, Duration::from_secs(60)),
                 Err(CoordinatorError::Timeout { .. })
             ),
             "the held lease must defer the first claimant"
