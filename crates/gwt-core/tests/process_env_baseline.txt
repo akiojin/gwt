@@ -539,11 +539,6 @@ process-env-write|crates/gwt/src/cli/issue_spec/tests.rs|lint_fixture
 process-env-write|crates/gwt/src/cli/json_envelope.rs|accepted_aliases_are_not_unknown
 process-env-write|crates/gwt/src/cli/json_envelope.rs|board_show_page
 process-env-write|crates/gwt/src/cli/json_envelope.rs|board_show_reports_escalation_resolution_before_and_after_resolve
-process-env-write|crates/gwt/src/cli/json_envelope.rs|concern_definition_update_cannot_reuse_previous_verification
-process-env-write|crates/gwt/src/cli/json_envelope.rs|concern_duplicate_report_returns_remeasurement_and_preserves_baseline
-process-env-write|crates/gwt/src/cli/json_envelope.rs|concern_escalates_after_ten_cycles_without_owner_progress
-process-env-write|crates/gwt/src/cli/json_envelope.rs|concern_measure_under_safe_intake_names_the_rejected_param
-process-env-write|crates/gwt/src/cli/json_envelope.rs|concern_roundtrip_requires_measurement_evidence_despite_closed_owners
 process-env-write|crates/gwt/src/cli/json_envelope.rs|issue_monitor_on_from_the_resident_pm_is_accepted_over_the_json_surface
 process-env-write|crates/gwt/src/cli/json_envelope.rs|issue_monitor_on_refusal_answers_ok_false_and_preserves_prefs
 process-env-write|crates/gwt/src/cli/json_envelope.rs|null_values_fall_back_to_defaults
