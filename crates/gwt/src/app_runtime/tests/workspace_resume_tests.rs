@@ -1,4 +1,5 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
 
 #[test]
 fn bootstrap_defers_physical_restores_until_runtime_ownership_is_installed() {
@@ -2053,8 +2054,7 @@ fn app_runtime_active_work_projection_does_not_spawn_git_for_cleanup_candidate()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_bin = temp.path().join("fake-bin");
     fs::create_dir_all(&fake_bin).expect("create fake bin");
     let fake_git = write_fake_git_recorder(&fake_bin);
@@ -2103,8 +2103,7 @@ fn active_work_projection_many_workspaces_does_not_probe_dirty_worktrees() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2220,8 +2219,8 @@ fn active_work_projection_592_rows_keep_shared_loader_counts_constant() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("isolated shared projection sources");
     let _home = ScopedGwtHome::set(temp.path());
-    let _hook_bin = ScopedEnvVar::unset("GWT_HOOK_BIN");
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _hook_bin = ScopedEnvOverride::unset("GWT_HOOK_BIN");
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2396,8 +2395,6 @@ fn active_work_projection_with_missing_worktrees_does_not_spawn_git_per_session(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     // Share the fixture root with every HOME reader during preparation.
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -2495,8 +2492,7 @@ fn active_work_projection_resumability_follows_published_branch_refs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2587,8 +2583,7 @@ fn workspace_cleanup_failure_does_not_emit_done_work_item() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let branch = "work/missing";
@@ -2665,8 +2660,7 @@ fn app_runtime_active_work_projection_exposes_saved_pr_metadata_without_live_age
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2712,8 +2706,7 @@ fn app_runtime_active_work_projection_hides_cleanup_candidate_for_live_agent_bra
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let tab = sample_project_tab_with_window_at(
@@ -2775,8 +2768,7 @@ fn app_runtime_active_work_projection_hides_row_cleanup_candidate_for_live_agent
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let tab = sample_project_tab_with_window_at(
@@ -2851,7 +2843,7 @@ fn active_work_projection_592_container_rows_reuse_the_prepared_session_binding(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("isolated Session ledger");
     let _home = ScopedGwtHome::set(temp.path());
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
     let project = temp.path().join("project");
     let session_id = "session-projection-snapshot";
     let binding = materialize_active_agent_pane_binding(&project, session_id);
