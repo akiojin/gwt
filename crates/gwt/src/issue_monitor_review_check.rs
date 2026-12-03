@@ -290,6 +290,7 @@ pub(crate) struct ReviewCheckCredentials {
 }
 
 /// The `acct` attribute of `security find-generic-password` output.
+#[cfg(any(test, all(target_os = "macos", not(feature = "test-gh-guard"))))]
 fn keychain_account(attributes: &str) -> Option<String> {
     let value = attributes
         .lines()
@@ -299,6 +300,7 @@ fn keychain_account(attributes: &str) -> Option<String> {
         .then(|| value.to_string())
 }
 
+#[cfg(any(test, all(target_os = "macos", not(feature = "test-gh-guard"))))]
 fn keychain_private_key(secret: &str) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(secret.trim())
@@ -849,14 +851,13 @@ mod tests {
         assert!(app_jwt(&broken, 1_000_000).is_err());
     }
 
-    /// Serves `answers` in order and returns what was requested:
-    /// `(method and path, authorization header, body)`.
+    /// What one request carried: `(method and path, authorization header, body)`.
+    type SeenRequest = (String, String, String);
+
+    /// Serves `answers` in order and returns what was requested.
     fn serve(
         answers: Vec<(u16, &'static str)>,
-    ) -> (
-        String,
-        std::thread::JoinHandle<Vec<(String, String, String)>>,
-    ) {
+    ) -> (String, std::thread::JoinHandle<Vec<SeenRequest>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
