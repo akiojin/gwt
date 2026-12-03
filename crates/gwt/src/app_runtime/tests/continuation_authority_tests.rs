@@ -1,4 +1,5 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
 
 #[test]
 fn continue_work_operation_binding_cannot_be_poisoned_by_another_work() {
@@ -132,7 +133,7 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
     let claude_home = temp.path().join("claude-home");
     let project_store = claude_home.join("projects").join("encoded-project");
     fs::create_dir_all(&project_store).expect("create Claude project store");
-    let _claude_home = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+    let _claude_home = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
 
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-2359", gwt_agent::AgentId::ClaudeCode);
@@ -243,7 +244,7 @@ fn continue_work_provider_preflight_recognizes_grok_session_storage() {
         .to_string(),
     )
     .expect("write Grok summary");
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", &grok_home);
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", &grok_home);
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-3716", gwt_agent::AgentId::GrokBuild);
     session.agent_session_id = Some(conversation_id.to_string());
@@ -294,9 +295,10 @@ fn continue_work_grok_preflight_uses_the_active_profile_environment() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _wrong_process_home = ScopedEnvVar::set("GROK_HOME", temp.path().join("wrong-store"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let ambient_grok_home = temp.path().join("wrong-store");
+    let _ambient_grok_home = ScopedEnvOverride::set("GROK_HOME", &ambient_grok_home);
+    assert_eq!(gwt_core::usage::grok::grok_home(), Some(ambient_grok_home));
     let worktree = temp.path().join("worktree");
     fs::create_dir_all(&worktree).expect("create worktree");
     let tab = sample_project_tab("tab-1", "Repo", worktree.clone(), ProjectKind::Git, &[]);

@@ -311,6 +311,18 @@ fn sample_issue_snapshot(
     }
 }
 
+fn fixture_git_command(repo: &Path) -> std::process::Command {
+    let mut command = gwt_core::process::hidden_command("git");
+    command
+        .current_dir(repo)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 fn init_repo(repo_path: &Path) {
     // Monitor fixtures need GitHub identity, but must never reach the network.
     let remote = format!(
@@ -325,9 +337,8 @@ fn init_repo(repo_path: &Path) {
         // A few fixtures replace origin with a real local bare repository.
         ["config", "--local", "protocol.file.allow", "always"].as_slice(),
     ] {
-        let output = gwt_core::process::hidden_command("git")
+        let output = fixture_git_command(repo_path)
             .args(args)
-            .current_dir(repo_path)
             .output()
             .expect("run git");
         assert!(
@@ -7039,7 +7050,10 @@ fn owner_fresh_launch_fixture_in_worktree(
     let (authority, choice) =
         owner_fresh_launch_seed(&repo, operation_id, owner_kind, number, completed);
     let predecessor_binding = choice.expected_binding.clone();
-    let executor = tokio::runtime::Runtime::new().expect("fixture executor");
+    let executor = gwt::project_runtime::test_support::build_fixture_runtime(
+        &mut tokio::runtime::Builder::new_multi_thread(),
+    )
+    .expect("fixture executor");
     let (owner, captured, pending) = executor.block_on(async {
         let owner = match shared_owner {
             Some(owner) => owner,
