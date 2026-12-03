@@ -5664,7 +5664,16 @@ fn continue_work_heal_session_start_events(
             legacy_flat_only: false,
         },
     );
-    pin_runtime_agents(&runtime, temp_root, &[]);
+    let codex_home = temp_root.join("codex-home");
+    let _codex_home = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex_home);
+    pin_runtime_agents(
+        &runtime,
+        temp_root,
+        &[(
+            "CODEX_HOME",
+            codex_home.to_str().expect("fixture Codex home"),
+        )],
+    );
     fs::copy(
         runtime
             .profile_config_path
@@ -5693,8 +5702,6 @@ fn continue_work_heal_session_start_events(
         ":launch\r\n",
         "powershell -NoProfile -Command \"[Console]::TreatControlCAsInput = $true; while ($null -ne [Console]::ReadLine()) {}\"\r\n",
     )).expect("live provider");
-    let codex_home = temp_root.join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);
     if work_owner_text != "Issue #2359" {
         let mut changed = gwt_core::workspace_projection::WorkEvent::new(
@@ -8763,7 +8770,8 @@ fn assert_ack_preserves_failed_window_replacement(test_root: &Path, restart_exis
     let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
         &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
     );
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", test_root.join(".codex"));
+    let _codex_home =
+        gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", test_root.join(".codex"));
     let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
     let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
@@ -9639,7 +9647,7 @@ fn monitor_relaunch_fixture_with_settlement(
     });
 
     let codex_home = PathBuf::from(
-        std::env::var_os("CODEX_HOME").expect("CODEX_HOME is isolated for this test"),
+        gwt_core::env::var_os("CODEX_HOME").expect("CODEX_HOME is isolated for this test"),
     );
     let rollout_dir = codex_home.join("sessions/2026/08/13");
     fs::create_dir_all(&rollout_dir).expect("create Codex rollout directory");

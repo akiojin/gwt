@@ -403,10 +403,14 @@ impl ProjectOwnerHarness {
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
         let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+        let codex_home = gwt_core::env::override_for("CODEX_HOME").flatten();
         let mut fixture = tokio::task::spawn_blocking(move || {
             let _dispatch = tracing::dispatcher::set_default(&dispatch);
             let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
             let _clock = clock.map(gwt_core::operation_deadline::ScopedOperationClock::set);
+            let _codex_home = codex_home
+                .as_ref()
+                .map(|home| gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home));
             Self::bind(&fixture_root, with_monitor, control_budget, wake_budget)
         })
         .await
@@ -458,6 +462,7 @@ impl ProjectOwnerHarness {
             return Err("fixture project already has an owner endpoint".into());
         }
         let fixture_home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
+        let codex_home = gwt_core::env::override_for("CODEX_HOME").flatten();
         let executor = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .on_thread_start(move || {
@@ -470,7 +475,11 @@ impl ProjectOwnerHarness {
                     &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
                     wake_budget,
                 );
-                FIXTURE_THREAD_GUARDS.with(|guard| *guard.borrow_mut() = Some((home, wake)));
+                let codex_home = codex_home
+                    .as_ref()
+                    .map(|home| gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home));
+                FIXTURE_THREAD_GUARDS
+                    .with(|guard| *guard.borrow_mut() = Some((home, wake, codex_home)));
             })
             .on_thread_stop(|| {
                 FIXTURE_THREAD_GUARDS.with(|guard| {
@@ -699,6 +708,7 @@ impl ProjectOwnerHarness {
 type FixtureThreadGuards = (
     gwt_core::test_support::ScopedGwtHome,
     gwt_core::deadline_budget::ScopedDeadlineBudget,
+    Option<gwt_core::test_support::ScopedEnvOverride>,
 );
 
 thread_local! {

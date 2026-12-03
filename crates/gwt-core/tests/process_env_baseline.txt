@@ -88,7 +88,6 @@ process-env-write|crates/gwt/src/app_runtime/pm.rs|issue_6691_host_failure_retri
 process-env-write|crates/gwt/src/app_runtime/pm.rs|pm_wake_delivery_prepares_subjects_only_on_worker
 process-env-write|crates/gwt/src/app_runtime/pty_io.rs|same_operation_recovery_writes_only_submit_and_honors_a_late_ack
 process-env-write|crates/gwt/src/app_runtime/tests.rs|assert_ack_preserves_failed_window_replacement
-process-env-write|crates/gwt/src/app_runtime/tests.rs|continue_work_heal_session_start_events
 process-env-write|crates/gwt/src/app_runtime/tests.rs|drop
 process-env-write|crates/gwt/src/app_runtime/tests.rs|owner_monitor_git_auth_failure
 process-env-write|crates/gwt/src/app_runtime/tests.rs|prepend_tool_parent_to_path
