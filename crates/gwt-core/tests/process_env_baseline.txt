@@ -65,8 +65,6 @@ process-env-write|crates/gwt/src/agent_project_state.rs|strict_session_work_muta
 process-env-write|crates/gwt/src/agent_project_state.rs|with_resident_pm_fixture
 process-env-write|crates/gwt/src/agent_project_state.rs|with_split_root_exact_unbound_fixture
 process-env-write|crates/gwt/src/agent_project_state.rs|with_strict_target_fixture
-process-env-write|crates/gwt/src/agent_project_state.rs|workspace_transaction_failure_persists_cause_without_a_subscriber
-process-env-write|crates/gwt/src/agent_project_state.rs|workspace_transaction_failure_reports_unavailable_diagnostic_sink
 process-env-write|crates/gwt/src/agent_project_state.rs|workspace_update_dispatch_rejects_invalid_session_provenance_without_mutation
 process-env-write|crates/gwt/src/agent_registry.rs|interrupted_record_write_stays_committed_and_leaves_other_projects_open
 process-env-write|crates/gwt/src/agent_registry.rs|late_legacy_enrollment_fences_before_active_and_cannot_refresh_an_old_active_source

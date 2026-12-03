@@ -6196,8 +6196,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("diagnostic home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let source = GwtError::Other("original transaction cause sentinel".to_string());
 
         let refusal = classify_workspace_transaction_error(&source);
@@ -6230,8 +6229,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("diagnostic home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let log_dir = gwt_core::paths::gwt_logs_dir();
         std::fs::create_dir_all(log_dir.parent().unwrap()).unwrap();
         std::fs::write(&log_dir, "not a directory").unwrap();
