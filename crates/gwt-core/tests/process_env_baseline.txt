@@ -15,7 +15,6 @@ process-env-write|crates/gwt-core/src/coordination.rs|startup_common_dir_coordin
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_rejects_real_bun_global_placeholder_fixture_without_safe_target
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_resolves_real_bun_global_placeholder_fixture
-process-env-write|crates/gwt-git/src/repository.rs|clone_repo_fails_with_missing_local_repository
 process-env-write|crates/gwt/src/agent_names.rs|prepared_refresh_keeps_rosterless_live_claims_and_every_observed_legacy_raw
 process-env-write|crates/gwt/src/agent_project_state.rs|corrupt_durable_session_blocks_all_recovery_commands_byte_identically
 process-env-write|crates/gwt/src/agent_project_state.rs|detached_non_pm_worktree_remains_fail_closed
