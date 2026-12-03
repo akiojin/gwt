@@ -30,7 +30,7 @@
 //!   writer gets an explicit-retry refusal instead of last-writer-wins.
 
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     fs,
     io::{self, ErrorKind},
@@ -7067,6 +7067,12 @@ struct GenerationAuthorityHint {
 #[derive(Default)]
 pub struct ProjectionOwnerLedgerCache {
     memo: Rc<ProjectionOwnerLedgerMemo>,
+    project_layout: Option<ProjectionProjectLayout>,
+}
+
+struct ProjectionProjectLayout {
+    root: PathBuf,
+    missing_diagnosis: OnceCell<Option<ProjectionMissingWorktreeDiagnosis>>,
 }
 
 type SharedOwnerLedgers = Rc<[Rc<ExecutionGenerationLedger>]>;
@@ -7081,6 +7087,15 @@ struct ProjectionOwnerLedgerMemo {
     runtime_stops: RefCell<ProjectionRuntimeStopMemo>,
 }
 
+struct ProjectionMissingWorktreeDiagnosis {
+    snapshot: ExecutionDiagnosisSnapshot,
+    absent_inputs: [PathBuf; 6],
+}
+
+fn path_is_absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
 #[derive(Default)]
 struct ProjectionRuntimeStopMemo {
     requests: HashMap<PathBuf, Vec<IssueMonitorRuntimeStopRequest>>,
@@ -7088,18 +7103,24 @@ struct ProjectionRuntimeStopMemo {
     read_failed: bool,
 }
 
-/// Stop-state input stamps retained with an existing display projection memo.
-/// The stop requests themselves never leave their projection build.
+/// External diagnosis inputs retained with the display projection memo.
+/// Carries only dependency evidence from one build to the next.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct ProjectionRuntimeStopDependencies(HashMap<PathBuf, OwnerLedgerFileStamp>);
+pub struct ProjectionDiagnosisDependencies {
+    runtime_stop_stamps: HashMap<PathBuf, OwnerLedgerFileStamp>,
+    absent_worktree_inputs: Option<[PathBuf; 6]>,
+}
 
-impl ProjectionRuntimeStopDependencies {
+impl ProjectionDiagnosisDependencies {
     #[doc(hidden)]
     pub fn unchanged(&self) -> bool {
-        self.0.iter().all(|(path, before)| {
+        self.runtime_stop_stamps.iter().all(|(path, before)| {
             owner_ledger_dependency_stamp(path).is_ok_and(|after| after == *before)
-        })
+        }) && self
+            .absent_worktree_inputs
+            .as_ref()
+            .is_none_or(|inputs| inputs.iter().all(|path| path_is_absent(path)))
     }
 }
 
@@ -7109,6 +7130,17 @@ thread_local! {
 }
 
 impl ProjectionOwnerLedgerCache {
+    #[doc(hidden)]
+    pub fn for_project_layout(project_root: &Path) -> Self {
+        Self {
+            project_layout: Some(ProjectionProjectLayout {
+                root: project_root.to_path_buf(),
+                missing_diagnosis: OnceCell::new(),
+            }),
+            ..Self::default()
+        }
+    }
+
     fn scope<T>(&self, diagnose: impl FnOnce() -> T) -> T {
         struct Restore(Option<Rc<ProjectionOwnerLedgerMemo>>);
         impl Drop for Restore {
@@ -7120,8 +7152,54 @@ impl ProjectionOwnerLedgerCache {
         diagnose()
     }
 
+    fn scope_sessionless(
+        &self,
+        worktree: &Path,
+        diagnose: impl FnOnce() -> ExecutionDiagnosisSnapshot,
+    ) -> ExecutionDiagnosisSnapshot {
+        let Some(layout) = self
+            .project_layout
+            .as_ref()
+            .filter(|layout| layout.root == worktree)
+        else {
+            return self.scope(diagnose);
+        };
+        if let Some(cached) = layout.missing_diagnosis.get() {
+            return cached
+                .as_ref()
+                .map_or_else(|| self.scope(diagnose), |entry| entry.snapshot.clone());
+        }
+
+        // Historical Shell rows share the project layout directory. A
+        // directory missing these Git inputs has no strict trusted store.
+        // Use the normal readers for the first row and retain only a clean
+        // negative result. Broken links and unreadable paths are ineligible.
+        let absent_inputs = [
+            worktree.join(".git"),
+            worktree.join("HEAD"),
+            worktree.join("config"),
+            state_path(worktree),
+            generation_pointer_path(worktree),
+            worktree.join(crate::cli::permission_readiness::PERMISSION_READINESS_STATE_RELATIVE),
+        ];
+        let absent_before = absent_inputs.iter().all(|path| path_is_absent(path));
+        let snapshot = self.scope(diagnose);
+        let reusable = absent_before
+            && snapshot.ecr_status == ExecutionDiagnosisState::Missing
+            && snapshot.permission_readiness.is_none()
+            && absent_inputs.iter().all(|path| path_is_absent(path));
+        let _ =
+            layout
+                .missing_diagnosis
+                .set(reusable.then(|| ProjectionMissingWorktreeDiagnosis {
+                    snapshot: snapshot.clone(),
+                    absent_inputs,
+                }));
+        snapshot
+    }
+
     #[doc(hidden)]
-    pub fn runtime_stop_dependencies(&self) -> Option<ProjectionRuntimeStopDependencies> {
+    pub fn diagnosis_dependencies(&self) -> Option<ProjectionDiagnosisDependencies> {
         let memo = self.memo.runtime_stops.borrow();
         if memo.read_failed {
             return None;
@@ -7131,7 +7209,16 @@ impl ProjectionOwnerLedgerCache {
             .iter()
             .map(|(path, stamp)| Some((path.clone(), *stamp.as_ref().ok()?)))
             .collect::<Option<_>>()?;
-        let dependencies = ProjectionRuntimeStopDependencies(stamps);
+        let absent_worktree_inputs = self
+            .project_layout
+            .as_ref()
+            .and_then(|layout| layout.missing_diagnosis.get())
+            .and_then(Option::as_ref)
+            .map(|entry| entry.absent_inputs.clone());
+        let dependencies = ProjectionDiagnosisDependencies {
+            runtime_stop_stamps: stamps,
+            absent_worktree_inputs,
+        };
         dependencies.unchanged().then_some(dependencies)
     }
 
@@ -14423,6 +14510,7 @@ pub fn diagnose_for_projection_with_owner_ledgers(
         )
     };
     match owner_ledgers {
+        Some(cache) if session.is_none() => cache.scope_sessionless(worktree, diagnose),
         Some(cache) => cache.scope(diagnose),
         None => diagnose(),
     }
@@ -30038,7 +30126,7 @@ mod tests {
             .scope(|| projection_runtime_stop_requests(&path))
             .unwrap()
             .is_empty());
-        let dependencies = build.runtime_stop_dependencies().unwrap();
+        let dependencies = build.diagnosis_dependencies().unwrap();
         assert!(dependencies.unchanged());
 
         fs::write(&path, "{").unwrap();
@@ -30049,14 +30137,64 @@ mod tests {
         assert!(build
             .scope(|| crate::cli::verification_record::load_runtime_stop_requests(&path))
             .is_err());
-        assert!(build.runtime_stop_dependencies().is_none());
+        assert!(build.diagnosis_dependencies().is_none());
         assert!(!dependencies.unchanged());
 
         let next = ProjectionOwnerLedgerCache::default();
         assert!(next
             .scope(|| projection_runtime_stop_requests(&path))
             .is_err());
-        assert!(next.runtime_stop_dependencies().is_none());
+        assert!(next.diagnosis_dependencies().is_none());
+    }
+
+    #[test]
+    fn projection_missing_worktree_diagnosis_is_shared_only_until_inputs_appear() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let diagnose = |cache: &ProjectionOwnerLedgerCache, id| {
+            diagnose_for_projection_with_owner_ledgers(root, Some(id), None, Some(cache))
+        };
+        let build = ProjectionOwnerLedgerCache::for_project_layout(root);
+        let missing = diagnose(&build, "first-shell");
+        assert_eq!(missing.ecr_status, ExecutionDiagnosisState::Missing);
+        let dependencies = build.diagnosis_dependencies().unwrap();
+        assert!(dependencies.unchanged());
+
+        // A concurrently created record cannot make this build reusable.
+        let record_path = state_path(root);
+        fs::create_dir_all(record_path.parent().unwrap()).unwrap();
+        fs::write(&record_path, "{").unwrap();
+        assert_eq!(diagnose(&build, "another-shell"), missing);
+        assert!(!dependencies.unchanged());
+        assert!(build.diagnosis_dependencies().is_none());
+        let corrupt = ProjectionOwnerLedgerCache::for_project_layout(root);
+        assert_eq!(
+            diagnose(&corrupt, "first-shell").ecr_status,
+            ExecutionDiagnosisState::Corrupt
+        );
+        fs::remove_file(record_path).unwrap();
+        assert_eq!(diagnose(&corrupt, "another-shell"), missing);
+
+        let build = ProjectionOwnerLedgerCache::for_project_layout(root);
+        assert_eq!(diagnose(&build, "another-shell"), missing);
+        let readiness = crate::cli::permission_readiness::record_prompt_regression(
+            root,
+            "issue",
+            42,
+            "other-session",
+            "codex",
+            5,
+        )
+        .unwrap();
+        assert!(build.diagnosis_dependencies().is_none());
+        assert_eq!(
+            diagnose(
+                &ProjectionOwnerLedgerCache::for_project_layout(root),
+                "another-shell"
+            )
+            .permission_readiness,
+            Some(readiness)
+        );
     }
 
     // #3426: absent/unreadable cache evidence must be distinguishable from a

@@ -298,7 +298,7 @@ const ACTIVE_WORK_PROJECTION_MEMO_MAX_AGE: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 struct ActiveWorkProjectionMemo {
     fingerprint: ActiveWorkProjectionFingerprint,
-    runtime_stop_dependencies: gwt::cli::execution_state::ProjectionRuntimeStopDependencies,
+    diagnosis_dependencies: gwt::cli::execution_state::ProjectionDiagnosisDependencies,
     computed_at: Instant,
 }
 
@@ -3526,7 +3526,7 @@ fn prepare_active_work_projection_with_identities(
             && dependencies
                 .as_ref()
                 .is_some_and(|(fingerprint, _)| fingerprint == &memo.fingerprint)
-            && memo.runtime_stop_dependencies.unchanged()
+            && memo.diagnosis_dependencies.unchanged()
             && repo_identities.dependencies_unchanged()
     }) {
         return Ok(None);
@@ -3562,7 +3562,9 @@ fn prepare_active_work_projection_with_identities(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .load_shared(&input.sessions_dir);
-    let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::default();
+    let owner_ledgers = gwt::cli::execution_state::ProjectionOwnerLedgerCache::for_project_layout(
+        &input.project_root,
+    );
     let mut view = if let Some(mut projection) = loaded_projection {
         let had_saved_agents = !projection.agents.is_empty();
         let cleanup_candidate = workspace_cleanup_candidate_for_projection(&projection, &sessions);
@@ -3746,7 +3748,7 @@ fn prepare_active_work_projection_with_identities(
             .and_then(|(fingerprint, _)| {
                 Some(Arc::new(ActiveWorkProjectionMemo {
                     fingerprint,
-                    runtime_stop_dependencies: owner_ledgers.runtime_stop_dependencies()?,
+                    diagnosis_dependencies: owner_ledgers.diagnosis_dependencies()?,
                     computed_at: Instant::now(),
                 }))
             }),
