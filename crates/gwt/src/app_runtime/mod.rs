@@ -29,7 +29,7 @@ impl AppEventQueue {
         }
     }
 
-    fn enqueue(&mut self, event: UserEvent, prepend: bool) -> bool {
+    fn enqueue(&mut self, mut event: UserEvent, prepend: bool) -> bool {
         let priority = user_event_priority(&event);
         if priority == AppEventPriority::Layout {
             if let Some((index, order)) =
@@ -45,19 +45,21 @@ impl AppEventQueue {
             }
         }
         if priority == AppEventPriority::Background {
+            let tail = self.background.len().saturating_sub(1);
             if let Some((index, order)) =
                 self.background
-                    .iter()
+                    .iter_mut()
                     .enumerate()
                     .find_map(|(index, pending)| {
-                        owner_output_coalescing_order(&event, pending).map(|order| (index, order))
+                        // Don't move earlier bytes past a queued status,
+                        // connection change, or other background event.
+                        coalesce_owner_output(&mut event, pending, !prepend && index == tail)
+                            .map(|order| (index, order))
                     })
             {
                 if order.is_lt() || (prepend && order.is_eq()) {
                     return false;
                 }
-                // The owner includes its full screen. A newer stream sample
-                // replaces the byte backlog at its own arrival position.
                 self.background.remove(index);
             }
         }
@@ -208,11 +210,7 @@ fn terminal_grid_coalescing_order(
     }
 }
 
-/// Issue #8121: whether the event, unwrapping project-completion layers,
-/// is an owner output observation — the only shape
-/// `owner_output_coalescing_order` can coalesce. Checking this first keeps
-/// the background queue scan from paying a full `ProjectContext`
-/// comparison for every pending non-output event.
+/// Skip non-output events before comparing project contexts in the queue scan.
 fn is_owner_output_event(event: &UserEvent) -> bool {
     use gwt::project_runtime::events::OwnerEvent;
     match event {
@@ -222,9 +220,10 @@ fn is_owner_output_event(event: &UserEvent) -> bool {
     }
 }
 
-fn owner_output_coalescing_order(
-    incoming: &UserEvent,
-    pending: &UserEvent,
+fn coalesce_owner_output(
+    incoming: &mut UserEvent,
+    pending: &mut UserEvent,
+    adjacent: bool,
 ) -> Option<std::cmp::Ordering> {
     use gwt::project_runtime::events::OwnerEvent;
     if !is_owner_output_event(incoming) || !is_owner_output_event(pending) {
@@ -237,7 +236,7 @@ fn owner_output_coalescing_order(
                 context: previous,
                 event: pending,
             },
-        ) if context == previous => owner_output_coalescing_order(event, pending),
+        ) if context == previous => coalesce_owner_output(event, pending, adjacent),
         (
             UserEvent::ProjectOwnerEvent {
                 context,
@@ -247,7 +246,10 @@ fn owner_output_coalescing_order(
                     OwnerEvent::Output {
                         id,
                         incarnation,
+                        data,
                         seq,
+                        previous_seq,
+                        screen_seq,
                         ..
                     },
             },
@@ -259,7 +261,10 @@ fn owner_output_coalescing_order(
                     OwnerEvent::Output {
                         id: previous_id,
                         incarnation: previous_incarnation,
-                        seq: previous_seq,
+                        data: pending_data,
+                        seq: pending_seq,
+                        previous_seq: pending_previous_seq,
+                        screen_seq: pending_screen_seq,
                         ..
                     },
             },
@@ -269,7 +274,22 @@ fn owner_output_coalescing_order(
             && id == previous_id
             && incarnation == previous_incarnation =>
         {
-            // A matching queue entry always discards one of these two observations.
+            let order = (*seq).cmp(pending_seq);
+            if adjacent
+                && order.is_gt()
+                && *previous_seq == Some(*pending_seq)
+                && *screen_seq >= *pending_screen_seq
+                && pending_data.len().saturating_add(data.len())
+                    <= gwt::pane_runtime::OUTPUT_BATCH_MAX_BYTES
+            {
+                // The latest screen describes the entire concatenated output.
+                // Carry the first predecessor so repair only runs on a real gap.
+                pending_data.append(data);
+                std::mem::swap(data, pending_data);
+                *previous_seq = *pending_previous_seq;
+                return Some(order);
+            }
+
             // Global sequence distance is not a count of discarded output chunks.
             tracing::debug!(
                 target: "gwt.terminal.delivery",
@@ -280,11 +300,11 @@ fn owner_output_coalescing_order(
                 pane_id = id.as_str(),
                 incarnation = *incarnation,
                 discarded_count = 1u64,
-                discarded_seq = (*seq).min(*previous_seq),
-                retained_seq = (*seq).max(*previous_seq),
+                discarded_seq = (*seq).min(*pending_seq),
+                retained_seq = (*seq).max(*pending_seq),
                 "GUI output inbox coalesced one observation"
             );
-            Some(seq.cmp(previous_seq))
+            Some(order)
         }
         _ => None,
     }
