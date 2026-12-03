@@ -359,7 +359,7 @@ pub fn launch_preflight_for_resolved_runtime(
 }
 
 fn docker_binary() -> OsString {
-    std::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
+    gwt_core::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
 }
 
 /// Check if the `docker` command is available in PATH.
@@ -878,16 +878,14 @@ esac
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = TempDir::new().expect("tempdir");
         let binary = write_compose_failing_fake_docker(temp.path());
-        let previous = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", &binary);
+        let _docker_bin = gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_BIN", &binary);
         let fake = (docker_available(), compose_available(), daemon_running());
 
-        std::env::set_var("GWT_DOCKER_BIN", temp.path().join("missing-docker"));
+        let _missing_bin = gwt_core::env::ScopedEnvOverride::set(
+            "GWT_DOCKER_BIN",
+            temp.path().join("missing-docker"),
+        );
         let missing = (docker_available(), compose_available(), daemon_running());
-        match previous {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
 
         assert_eq!(fake, (true, false, true));
         assert_eq!(missing, (false, false, false));
@@ -951,8 +949,10 @@ esac
         let _lock = docker_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", "/this-binary-does-not-exist-gwt-test");
+        let _docker_bin = gwt_core::env::ScopedEnvOverride::set(
+            "GWT_DOCKER_BIN",
+            "/this-binary-does-not-exist-gwt-test",
+        );
 
         let warm_probe_without_subscriber = || {
             std::thread::spawn(|| {
@@ -987,11 +987,6 @@ esac
             let captured = events.lock().unwrap().clone();
             (subscriber_first, captured)
         });
-
-        match previous_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
 
         for (subscriber_first, captured) in captures {
             let info_events: Vec<_> = captured
@@ -1055,15 +1050,9 @@ esac
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = TempDir::new().unwrap();
         let script_path = write_compose_failing_fake_docker(tmp.path());
-        let previous_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", &script_path);
+        let _docker_bin = gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_BIN", &script_path);
 
         let result = launch_preflight();
-
-        match previous_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
 
         let message = result.expect_err("compose probe should fail");
         assert!(

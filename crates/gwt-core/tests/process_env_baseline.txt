@@ -12,7 +12,6 @@
 # fails. Regenerate after a bulk migration with:
 # cargo test -p gwt-core --test test_hygiene_test -- --ignored regenerate_the_baseline
 process-env-write|crates/gwt-agent/src/prepare.rs|codex_config_preflight_redacts_inherited_environment_values
-process-env-write|crates/gwt-agent/src/prepare.rs|ensure_docker_launch_runtime_ready_emits_preflight_started_and_failure_when_docker_missing
 process-env-write|crates/gwt-core/src/coordination.rs|startup_common_dir_coordination_fallback_is_logged_and_scrubs_env
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
 process-env-write|crates/gwt-core/src/process.rs|fixture_git_init_cannot_reinitialize_an_inherited_bare_repository
@@ -24,14 +23,6 @@ process-env-write|crates/gwt-core/src/update.rs|resolve_windows_restart_executab
 process-env-write|crates/gwt-core/tests/feedback_test.rs|approval_uses_local_repository_identity_despite_environment_overrides
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_rejects_real_bun_global_placeholder_fixture_without_safe_target
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_resolves_real_bun_global_placeholder_fixture
-process-env-write|crates/gwt-docker/src/container.rs|compose_ps_uses_status_timeout_longer_than_default_docker_commands
-process-env-write|crates/gwt-docker/src/container.rs|compose_service_exec_capture_uses_longer_timeout_than_default_docker_commands
-process-env-write|crates/gwt-docker/src/container.rs|compose_up_uses_longer_timeout_than_default_docker_commands
-process-env-write|crates/gwt-docker/src/container.rs|list_containers_times_out_when_docker_is_unresponsive
-process-env-write|crates/gwt-docker/src/container.rs|with_fake_docker
-process-env-write|crates/gwt-docker/src/detect.rs|docker_probe_emits_info_event_with_label_and_attempted_binary
-process-env-write|crates/gwt-docker/src/detect.rs|docker_probes_use_fake_cli_and_handle_missing_binary
-process-env-write|crates/gwt-docker/src/detect.rs|launch_preflight_includes_probe_stderr_in_failure_message
 process-env-write|crates/gwt-git/src/repository.rs|clone_repo_fails_with_missing_local_repository
 process-env-write|crates/gwt/src/agent_names.rs|prepared_refresh_keeps_rosterless_live_claims_and_every_observed_legacy_raw
 process-env-write|crates/gwt/src/agent_project_state.rs|corrupt_durable_session_blocks_all_recovery_commands_byte_identically

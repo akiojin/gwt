@@ -2347,7 +2347,7 @@ fn command_matches_runner(command: &str, runner: &str) -> bool {
 
 #[cfg(test)]
 fn ensure_docker_launch_runtime_ready() -> Result<(), String> {
-    let docker_bin = std::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string());
+    let docker_bin = gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string());
     ensure_docker_launch_runtime_ready_with(&docker_bin, gwt_docker::launch_preflight)
 }
 
@@ -2778,7 +2778,7 @@ fn resolve_docker_launch_plan(
 }
 
 fn docker_binary_for_launch() -> String {
-    std::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
+    gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
 }
 
 fn docker_bundle_target_arch(service: &gwt_docker::ComposeService) -> Result<String, String> {
@@ -5921,21 +5921,15 @@ fi
         use crate::test_capture::{CaptureLayer, CapturedEvents};
         use tracing_subscriber::layer::SubscriberExt;
 
-        let _lock = preflight_env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous_bin = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", "/this-binary-does-not-exist-for-gwt-test");
+        let _docker_bin = gwt_core::env::ScopedEnvOverride::set(
+            "GWT_DOCKER_BIN",
+            "/this-binary-does-not-exist-for-gwt-test",
+        );
 
         let events = CapturedEvents::new();
         let subscriber = tracing_subscriber::registry().with(CaptureLayer::new(events.clone()));
         let result =
             tracing::subscriber::with_default(subscriber, ensure_docker_launch_runtime_ready);
-
-        match previous_bin {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
 
         assert!(result.is_err(), "expected Err for missing docker binary");
 
@@ -5976,11 +5970,6 @@ fi
             Some("/this-binary-does-not-exist-for-gwt-test")
         );
         assert!(started.fields.contains_key("path"));
-    }
-
-    fn preflight_env_test_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
     }
 
     fn test_path(entries: &[&str]) -> String {
