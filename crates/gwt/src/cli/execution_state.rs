@@ -13196,7 +13196,7 @@ fn evaluate_pr_handoff(
     ready_handoff: bool,
     allow_ready_adjudication: bool,
 ) -> Result<Vec<crate::cli::verification_record::VerificationAdjudicationRef>, String> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -34745,7 +34745,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 

@@ -453,7 +453,6 @@ process-env-write|crates/gwt/src/cli/execution_state.rs|registered_pm_repairs_re
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_honors_derived_plan_generated_output_allowlist
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_preserves_the_verification_evidence_it_consumed
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_preserves_usable_work_and_idempotent_session_readback
-process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_recovers_verified_same_session_and_preserves_audit
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_rejection_matrix_preserves_blocked_record_byte_for_byte
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_reports_obligation_persist_failed_without_rolling_back_ecr
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_requires_usable_work_and_preserves_invalid_authority
