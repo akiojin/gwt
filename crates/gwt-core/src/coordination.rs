@@ -4591,7 +4591,7 @@ mod tests {
 
     use super::*;
     use crate::paths::gwt_project_dir_for_repo_path;
-    use crate::test_support::{env_lock, ScopedGwtHome};
+    use crate::test_support::ScopedGwtHome;
 
     #[test]
     fn discussion_sync_kind_allowlist_is_fixed() {
