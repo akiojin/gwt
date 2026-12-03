@@ -871,6 +871,14 @@ where
         ));
     }
     let (shared_contents, loaded_metadata) = load_shared_contents()?;
+    // A healthy replacement can spend minutes validating independent sources.
+    // If a writer already superseded it, folding the stale ledger buys nothing.
+    if !allow_close_proof_recovery
+        && matches!(&previous, Ok(Some(_)))
+        && snapshot.input_length_changed()
+    {
+        return Err(GwtError::WorkEventsIntakeSnapshotChanged);
+    }
     let close_content = snapshot.local_content()?;
     let close_fingerprint = close_content.map(content_fingerprint);
     let report = publish_rebuilt_work_events(
@@ -3663,6 +3671,30 @@ mod tests {
         assert_eq!(target.latest_next_action(), Some("Original next"));
         assert_eq!(target.execution_containers.len(), 1);
         assert_eq!(target.events.len(), 2);
+    }
+
+    #[test]
+    fn healthy_replacement_retries_a_superseded_ledger_before_decoding_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = temp.path().join("works.json");
+        let ledger = temp.path().join("work-events-closed.jsonl");
+        let original =
+            serde_json::to_vec(&WorkItemsProjection::empty(UtcTimestamp::now())).unwrap();
+        std::fs::write(&works, &original).unwrap();
+        std::fs::write(&ledger, b"invalid row\n").unwrap();
+
+        let error = replace_healthy_work_events_with_shared_loader(
+            &works,
+            || {
+                std::fs::write(&ledger, b"")?;
+                Ok((Vec::new(), ()))
+            },
+            Some(&ledger),
+        )
+        .unwrap_err();
+        assert!(matches!(error, GwtError::WorkEventsIntakeSnapshotChanged));
+        assert_eq!(std::fs::read(&works).unwrap(), original);
+        assert!(std::fs::read(&ledger).unwrap().is_empty());
     }
 
     #[test]

@@ -5093,6 +5093,17 @@ impl WorkItemsIntakeSnapshot {
             .transpose()
     }
 
+    /// A size mismatch already rules out publication. Matching sizes still
+    /// require the final byte comparison under the writer lock.
+    pub(crate) fn input_length_changed(&self) -> bool {
+        self.files.iter().any(|(path, captured)| {
+            fs::metadata(path).is_ok_and(|current| {
+                current.is_file()
+                    && captured.as_ref().map(|bytes| bytes.len() as u64) != Some(current.len())
+            })
+        })
+    }
+
     pub(crate) fn close_projection_needs_rebuild(
         &self,
         projection: &WorkItemsProjection,
