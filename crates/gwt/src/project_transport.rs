@@ -3739,13 +3739,13 @@ mod tests {
                 .send(WireMessage::text(r#"{"kind":"frontend_ready"}"#))
                 .await
                 .unwrap();
-            // test-hygiene: allow-wall-clock-deadline The real socket and channel define progress.
             let client_id = loop {
-                if let Some(super::TransportEvent::BrowserFrontend { client_id, .. }) =
-                    tokio::time::timeout(Duration::from_secs(5), rx.recv())
-                        .await
-                        .unwrap()
-                {
+                // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while waiting for the socket's frontend_ready event.
+                let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .expect("frontend_ready dispatch deadline")
+                    .expect("transport closed before frontend_ready");
+                if let super::TransportEvent::BrowserFrontend { client_id, .. } = event {
                     break client_id;
                 }
             };
