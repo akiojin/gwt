@@ -6653,7 +6653,7 @@ pub(crate) mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         seed_valid_update_target(&repo, "session-progress");
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-progress",
         );

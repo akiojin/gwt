@@ -3216,7 +3216,7 @@ fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, C
 }
 
 fn workspace_update_session(params: &Map<String, Value>) -> Result<String, CliParseError> {
-    let ambient = std::env::var(GWT_SESSION_ID_ENV)
+    let ambient = gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or(CliParseError::MissingFlag("GWT_SESSION_ID"))?;
@@ -5687,7 +5687,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
@@ -5721,8 +5721,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
 
         match err(
             "workspace.update",
@@ -5741,7 +5742,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -5767,7 +5768,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "../escaped-session",
         );
@@ -5794,7 +5795,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -5821,8 +5822,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         let _provider_actor =
             gwt_core::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", RAW_PROVIDER_ACTOR_ID);
 
@@ -5844,7 +5846,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -5909,8 +5911,10 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::session::GWT_SESSION_ID_ENV, "s");
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+            "s",
+        );
         for label in [
             "browser-check purpose overwrite guard",
             "Fix browser check",
@@ -5946,8 +5950,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         match err("workspace.update", json!({"current_focus": "x"})) {
             CliParseError::MissingFlag(flag) => assert_eq!(flag, "GWT_SESSION_ID"),
             other => panic!("unexpected error: {other:?}"),

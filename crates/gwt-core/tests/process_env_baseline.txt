@@ -628,14 +628,7 @@ process-env-write|crates/gwt/src/cli/json_envelope.rs|verify_run_operation_error
 process-env-write|crates/gwt/src/cli/json_envelope.rs|verify_run_persists_deferred_user_verification
 process-env-write|crates/gwt/src/cli/json_envelope.rs|verify_run_rejects_autonomous_confirmation_and_allows_correction
 process-env-write|crates/gwt/src/cli/json_envelope.rs|verify_run_test_failure_and_execution_failure_are_distinct
-process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_accepts_matching_explicit_and_ambient_session
-process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_accepts_work_purpose_mentioning_activity_domain
-process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_maps_purpose_to_title_summary
-process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_rejects_explicit_session_mismatch_with_ambient_session
 process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_rejects_provider_actor_without_ambient_session
-process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_rejects_unsafe_ambient_session_before_dispatch
-process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_requires_ambient_session_even_with_explicit_session
-process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_requires_ambient_session_when_setting_purpose
 process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_uses_ambient_session_independent_of_provider_actor_id
 process-env-write|crates/gwt/src/cli/launch_packet.rs|packet_carries_owner_binding_and_operability_refs
 process-env-write|crates/gwt/src/cli/pane.rs|fleet_scope_env
@@ -776,7 +769,6 @@ process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_and_update_us
 process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_blocked_binding_restores_identity_before_verified_reopen
 process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_rebinds_continued_session_to_existing_canonical_work_once
 process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_rejects_terminal_canonical_work_without_mutation
-process-env-write|crates/gwt/src/cli/workspace.rs|workspace_update_json_envelope_persists_progress_summary
 process-env-write|crates/gwt/src/cli/workspace.rs|workspace_update_keeps_existing_purpose_when_transient_activity_rejected
 process-env-write|crates/gwt/src/daemon_runtime.rs|execution_continuation_never_follows_redirects_or_forwards_its_bearer
 process-env-write|crates/gwt/src/daemon_runtime.rs|execution_continuation_preserves_bounded_safe_rejection_diagnostics
