@@ -751,6 +751,51 @@ fn native_tray_measurement_runs_only_on_nightly_by_exact_name() {
     assert!(reporter.contains("test-windows-startup-tray"));
 }
 
+/// SPEC #3820 AC-4: the real-model search route (inventory P08) is held to its
+/// #3700 budget every night, outside the pull-request path.
+#[test]
+fn nightly_gates_the_real_model_search_route_budget() {
+    let nightly = read(NIGHTLY_WORKFLOW);
+    let job = job_body(&nightly, "  test-search-route-budget:");
+    assert!(job.contains("ref: develop"));
+    assert!(
+        !job.lines().any(|line| line.trim_start().starts_with("if:")),
+        "the gate must not be skipped"
+    );
+    for (name, step) in named_steps(job) {
+        assert!(
+            !step.contains("continue-on-error:"),
+            "{name} must fail the nightly run"
+        );
+    }
+    assert!(job.contains("GWT_INDEX_FAKE_EMBEDDING: \"0\""));
+    assert!(
+        job.contains("$HOME/.gwt/runtime/venvs/chroma-venv-"),
+        "the gate reads the index venv from gwt's content-addressed path"
+    );
+    let test = "real_e5_search_route_stays_within_its_budget";
+    // `--exact` on a name that no longer exists runs nothing and passes.
+    assert!(
+        read("crates/gwt/tests/index_resource_harness_test.rs").contains(&format!("fn {test}()"))
+    );
+    let build = job
+        .find("cargo test -p gwt --test runtime_tests --no-run")
+        .expect("compile the runtime harness before the gate");
+    let gate = job
+        .find(&format!(
+            "cargo test -p gwt --test runtime_tests index_resource_harness_test::{test} -- --exact --ignored --test-threads=1 --nocapture"
+        ))
+        .expect("run the search route budget gate");
+    assert!(build < gate);
+    let reporter = job_body(&nightly, "  report-nightly-failure:");
+    let needs = reporter
+        .lines()
+        .find(|line| line.trim_start().starts_with("needs:"))
+        .expect("nightly failure dependencies");
+    assert!(needs.contains("test-search-route-budget"));
+    assert!(reporter.contains("search route budget"));
+}
+
 /// Issue #5437: Windows must exercise the real model across every search scope.
 #[test]
 fn nightly_windows_index_e2e_runs_real_scopes_and_background_contention() {
