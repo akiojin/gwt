@@ -16994,7 +16994,10 @@ fn repair_corrupt_execution_impl(
             // authority.
             validate_repair_authority_expectation(context, session_id, &authority_expectation)?;
             if let Some(requester) = pm_requester {
-                if std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok().as_deref() != Some(requester)
+                if gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+                    .ok()
+                    .as_deref()
+                    != Some(requester)
                     || !crate::cli::pm::caller_is_registered_pm(&worktree)
                 {
                     return Err(io::Error::new(
@@ -17944,8 +17947,8 @@ fn run_pm_session_repair(
         out.push_str("execution: targeted repair refused — requires this repository's registered PM; inspect pm.status\n");
         return Ok(2);
     }
-    let requester =
-        std::env::var(gwt_agent::GWT_SESSION_ID_ENV).expect("registered PM has an ambient Session");
+    let requester = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+        .expect("registered PM has an ambient Session");
     let context = (|| {
         gwt_agent::validate_session_id_path_component(session_id).map_err(io::Error::other)?;
         let session = gwt_agent::Session::load(
@@ -33304,7 +33307,7 @@ exit 1
             let home = tempfile::tempdir().unwrap();
             let _home = ScopedGwtHome::set(home.path());
             let _runtime_env = unset_live_session_env();
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "path-repair-pm");
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "path-repair-pm");
             let pm = tempfile::tempdir().unwrap();
             let target = tempfile::tempdir().unwrap();
             let foreign = tempfile::tempdir().unwrap();
@@ -33537,14 +33540,15 @@ exit 1
             };
             let authority_before = generation_authority_bytes(target.path(), owner);
             {
-                let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary-agent");
+                let _caller =
+                    ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary-agent");
                 assert_eq!(invoke().0, 2);
                 assert_eq!(
                     generation_authority_bytes(target.path(), owner),
                     authority_before
                 );
             }
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "requesting-pm");
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "requesting-pm");
             crate::pm_registry::save_pm_prefs(
                 &crate::pm_registry::pm_prefs_path_for_repo_path(pm.path()),
                 &crate::pm_registry::PmPrefs {

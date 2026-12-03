@@ -435,8 +435,6 @@ process-env-write|crates/gwt/src/cli/execution_state.rs|leased_active_binding_ti
 process-env-write|crates/gwt/src/cli/execution_state.rs|missing_session_identity_uses_execution_owner_for_human_escalation
 process-env-write|crates/gwt/src/cli/execution_state.rs|no_action_refuses_real_source_work_through_the_operation_surface
 process-env-write|crates/gwt/src/cli/execution_state.rs|projection_reads_active_blocked_and_corrupt_durable_state_without_spawning_git
-process-env-write|crates/gwt/src/cli/execution_state.rs|registered_pm_repairs_an_absent_fenced_session_from_another_worktree
-process-env-write|crates/gwt/src/cli/execution_state.rs|registered_pm_repairs_readable_foreign_owner_ledger_at_the_selected_path
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_honors_derived_plan_generated_output_allowlist
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_preserves_the_verification_evidence_it_consumed
 process-env-write|crates/gwt/src/cli/execution_state.rs|reopen_preserves_usable_work_and_idempotent_session_readback
