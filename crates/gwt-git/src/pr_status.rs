@@ -3857,6 +3857,35 @@ where
 pub struct OpenPrInventory {
     pub numbers_by_branch: std::collections::HashMap<String, u64>,
     pub auto_merge_requested: std::collections::BTreeSet<u64>,
+    /// Issue #8041: every open PR's head, for the review check published on it.
+    pub heads: Vec<OpenPrHead>,
+}
+
+/// One open PR's head as the inventory read reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrHead {
+    pub number: u64,
+    pub head_ref: String,
+    pub head_sha: String,
+}
+
+fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
+    rows.iter()
+        .filter_map(|row| {
+            let text = |key: &str| {
+                row["head"][key]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            Some(OpenPrHead {
+                number: row["number"].as_u64()?,
+                head_ref: text("ref")?,
+                head_sha: text("sha")?,
+            })
+        })
+        .collect()
 }
 
 /// [`try_fetch_open_pr_numbers_by_branch_for_monitor`] plus the auto-merge
@@ -3872,6 +3901,7 @@ where
     let rows = try_fetch_open_pr_rows_with(repo_path, run_gh)?;
     Ok(OpenPrInventory {
         numbers_by_branch: open_pr_numbers_by_branch(&rows),
+        heads: open_pr_heads(&rows),
         auto_merge_requested: rows
             .iter()
             .filter(|row| row.get("auto_merge").is_some_and(|value| !value.is_null()))
@@ -6380,7 +6410,7 @@ mod tests {
             Ok(GhCliOutput {
                 success: true,
                 stdout: "HTTP/2.0 200 OK\n\r\n".to_owned()
-                    + r#"[{"number":7,"head":{"ref":"work/issue-43"},"auto_merge":{"merge_method":"merge"}},{"number":8,"head":{"ref":"work/issue-44"},"auto_merge":null},{"number":9,"head":{"ref":"work/issue-45"}}]"#,
+                    + r#"[{"number":7,"head":{"ref":"work/issue-43","sha":"aaa111"},"auto_merge":{"merge_method":"merge"}},{"number":8,"head":{"ref":"work/issue-44"},"auto_merge":null},{"number":9,"head":{"ref":"work/issue-45"}}]"#,
                 stderr: String::new(),
             })
         })
@@ -6394,6 +6424,15 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [7]
+        );
+        // Issue #8041: a head is listed only when both its ref and SHA are known.
+        assert_eq!(
+            inventory.heads,
+            [OpenPrHead {
+                number: 7,
+                head_ref: "work/issue-43".to_string(),
+                head_sha: "aaa111".to_string(),
+            }]
         );
     }
 

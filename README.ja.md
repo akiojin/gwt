@@ -1334,6 +1334,22 @@ opt-in** が必要です:
 能動的に解除する kill switch として機能します。ゲート設計と脅威モデルの全体は
 SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してください。
 
+レビュー通過まで GitHub 自身にマージを止めさせるため、gwt daemon は判定を
+`Independent Review` という名前の check として、open な各 PR の head に報告
+できます。成功になるのは、その head コミットに対する `PASS` だけです。独立
+レビューの対象外の PR には、対象外であることを示す成功を報告します。設定
+（macOS、レビューを実行するホストごとに 1 回）:
+
+1. リポジトリ権限 **Checks: Read and write**、Webhook なしの GitHub App を
+   作成し、リポジトリにインストールして秘密鍵を発行する。
+2. App ID と鍵をログイン Keychain に保存する:
+   `security add-generic-password -U -s gwt.review-check -a <App ID> -w "$(base64 -i <key.pem> | tr -d '\n')"`
+3. ベースブランチの必須ステータスチェックに `Independent Review` を追加し、
+   発行元をその App に固定する。
+
+Keychain の項目が無い場合、daemon は何も発行しません。エージェントの
+セッションからこの項目を読むことはできません。
+
 work ブランチが `develop` に merge されると、monitor は delivered な Issue を
 自分で決着させます（`Closes #N` は default branch でしか発火しません）。
 受け入れ基準がすべてチェック済みなら、PR 番号と merge
