@@ -3021,7 +3021,47 @@ pub(crate) fn work_event_dirty_paths(worktree: &Path) -> Result<Vec<WorkEventDir
 pub(crate) fn work_event_dirty_paths_for_diagnosis(
     worktree: &Path,
 ) -> Result<Vec<WorkEventDirtyPath>, ()> {
-    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now())
+    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now()).0
+}
+
+/// Worktree-local observations for one display projection. Delivery and
+/// execution operations still perform their usual independent checks.
+#[derive(Default)]
+pub(super) struct ProjectionWorkEventScans(WorkEventScanCache);
+
+impl ProjectionWorkEventScans {
+    pub(super) fn read(&mut self, worktree: &Path) -> Result<Vec<WorkEventDirtyPath>, ()> {
+        if let Some((_, paths)) = self.0.get(worktree) {
+            return Ok(paths.clone());
+        }
+        let (result, fingerprint) =
+            work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now());
+        if let (Ok(paths), Some(fingerprint)) = (&result, fingerprint) {
+            self.0
+                .insert(worktree.to_path_buf(), (fingerprint, paths.clone()));
+        }
+        result
+    }
+
+    pub(super) fn dependencies(&self) -> WorkEventDiagnosisDependencies {
+        WorkEventDiagnosisDependencies(
+            self.0
+                .iter()
+                .map(|(path, (stamp, _))| (path.clone(), *stamp))
+                .collect(),
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct WorkEventDiagnosisDependencies(Vec<(PathBuf, [u8; 32])>);
+
+impl WorkEventDiagnosisDependencies {
+    pub(super) fn unchanged(&self) -> bool {
+        self.0.iter().all(|(path, stamp)| {
+            work_event_store_fingerprint(path).is_some_and(|(current, _)| current == *stamp)
+        })
+    }
 }
 
 /// Timestamps younger than this cannot prove that no later write shares
@@ -3043,12 +3083,12 @@ fn work_event_scan_cache() -> std::sync::MutexGuard<'static, WorkEventScanCache>
 fn work_event_dirty_paths_for_diagnosis_at(
     worktree: &Path,
     now: std::time::SystemTime,
-) -> Result<Vec<WorkEventDirtyPath>, ()> {
+) -> (Result<Vec<WorkEventDirtyPath>, ()>, Option<[u8; 32]>) {
     let before = work_event_store_fingerprint(worktree);
     if let Some((digest, _)) = &before {
         if let Some((cached, dirty)) = work_event_scan_cache().get(worktree) {
             if cached == digest {
-                return Ok(dirty.clone());
+                return (Ok(dirty.clone()), Some(*digest));
             }
         }
     }
@@ -3069,9 +3109,10 @@ fn work_event_dirty_paths_for_diagnosis_at(
                 cache.clear();
             }
             cache.insert(worktree.to_path_buf(), (digest, dirty.clone()));
+            return (scanned, Some(digest));
         }
     }
-    scanned
+    (scanned, None)
 }
 
 /// Digest and newest timestamp of the files that decide the Work event
@@ -16793,7 +16834,9 @@ fn default_integration_test_builds_a_guarded_binary() {
                 .path()
                 .join(format!("git-trace-{}.log", scans.get()));
             let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
-            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now).unwrap();
+            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now)
+                .0
+                .unwrap();
             dirty.sort_by(|a, b| a.path.cmp(&b.path));
             // The trace variable is process-wide, so parallel tests write to
             // it too: count only Git processes opened on this repository.
@@ -16834,6 +16877,65 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.commit("chore(work): record pending Work events");
         assert_eq!(scan(), (Vec::new(), 1), "a commit is re-read");
         assert_eq!(scan(), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn projection_dirty_scan_shares_one_observation_and_checks_the_next_build() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        // Publish a settled observation without wall-clock sleeps.
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        let first = first.unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(stamp.is_some());
+
+        let mut build = ProjectionWorkEventScans::default();
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        let dependencies = build.dependencies();
+        assert!(dependencies.unchanged());
+
+        fixture.write_event_shard("pending-second", b"{}\n");
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        assert!(
+            !dependencies.unchanged(),
+            "a concurrent writer vetoes caching the completed projection"
+        );
+
+        let mut next = ProjectionWorkEventScans::default();
+        let current = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(current.len(), 2);
+        assert_eq!(next.read(&fixture.repo).unwrap(), current);
+    }
+
+    #[test]
+    fn projection_dirty_scan_stays_live_when_the_store_cannot_be_fingerprinted() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-before-replacement", b"{}\n");
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        assert!(stamp.is_some());
+        let mut original = ProjectionWorkEventScans::default();
+        assert_eq!(original.read(&fixture.repo), first);
+        let dependencies = original.dependencies();
+        assert!(dependencies.unchanged());
+
+        let store = fixture.repo.join(WORK_EVENT_STORE_RELATIVE);
+        let backup = store.with_file_name("saved-events");
+        fs::rename(&store, &backup).unwrap();
+        fs::write(&store, b"temporary file where the store belongs\n").unwrap();
+        assert!(work_event_store_fingerprint(&fixture.repo).is_none());
+        assert!(!dependencies.unchanged());
+        let mut build = ProjectionWorkEventScans::default();
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
+
+        fs::remove_file(&store).unwrap();
+        fs::rename(backup, store).unwrap();
+        fixture.write_event_shard("pending-after-replacement", b"{}\n");
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(direct.len(), 2);
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
     }
 
     #[test]

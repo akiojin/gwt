@@ -7085,6 +7085,7 @@ struct ProjectionOwnerLedgerMemo {
     validated: RefCell<HashMap<PathBuf, ExecutionOwnerKey>>,
     observed: RefCell<HashMap<PathBuf, io::Result<OwnerLedgerFileStamp>>>,
     runtime_stops: RefCell<ProjectionRuntimeStopMemo>,
+    work_event_scans: RefCell<crate::cli::verification_record::ProjectionWorkEventScans>,
 }
 
 struct ProjectionMissingWorktreeDiagnosis {
@@ -7110,6 +7111,7 @@ struct ProjectionRuntimeStopMemo {
 pub struct ProjectionDiagnosisDependencies {
     runtime_stop_stamps: HashMap<PathBuf, OwnerLedgerFileStamp>,
     absent_worktree_inputs: Option<[PathBuf; 6]>,
+    work_event_scans: crate::cli::verification_record::WorkEventDiagnosisDependencies,
 }
 
 impl ProjectionDiagnosisDependencies {
@@ -7121,6 +7123,7 @@ impl ProjectionDiagnosisDependencies {
             .absent_worktree_inputs
             .as_ref()
             .is_none_or(|inputs| inputs.iter().all(|path| path_is_absent(path)))
+            && self.work_event_scans.unchanged()
     }
 }
 
@@ -7218,6 +7221,7 @@ impl ProjectionOwnerLedgerCache {
         let dependencies = ProjectionDiagnosisDependencies {
             runtime_stop_stamps: stamps,
             absent_worktree_inputs,
+            work_event_scans: self.memo.work_event_scans.borrow().dependencies(),
         };
         dependencies.unchanged().then_some(dependencies)
     }
@@ -13772,6 +13776,16 @@ fn settlement_severity_label(
     .to_string()
 }
 
+fn settlement_dirty_paths_for_diagnosis(
+    worktree: &Path,
+) -> Result<Vec<crate::cli::verification_record::WorkEventDirtyPath>, ()> {
+    let memo = PROJECTION_OWNER_LEDGERS.with(|slot| slot.borrow().clone());
+    match memo {
+        Some(memo) => memo.work_event_scans.borrow_mut().read(worktree),
+        None => crate::cli::verification_record::work_event_dirty_paths_for_diagnosis(worktree),
+    }
+}
+
 fn live_settlement_diagnosis(
     worktree: &Path,
     status: crate::cli::verification_record::WorkEventSettlementStatus,
@@ -13796,7 +13810,7 @@ fn live_settlement_diagnosis(
             warnings: Vec::new(),
         };
     }
-    match crate::cli::verification_record::work_event_dirty_paths_for_diagnosis(worktree) {
+    match settlement_dirty_paths_for_diagnosis(worktree) {
         Ok(dirty_paths) if dirty_paths.is_empty() => LiveSettlementDiagnosis {
             status: None,
             severity: "unknown".to_string(),
