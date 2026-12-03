@@ -21,6 +21,9 @@
 //! tree enumeration is checkout-free and unique-commit deduplicated. Callers
 //! run this off the UI thread.
 
+mod local_payloads;
+
+use local_payloads::{LocalPayloadBuilder, LocalPayloads};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -269,6 +272,37 @@ where
     result.map_err(gwt_core::GwtError::Other)
 }
 
+fn pending_ref_source(
+    scan: &RefScan,
+    blob: &gwt_git::blob::WorkEventBlob,
+    kind: WorkEventsSourceKind,
+    key: &str,
+    by_oid_path: &mut HashMap<(String, String), Result<Arc<str>, String>>,
+    parts: &mut HashSet<Arc<str>>,
+) -> gwt_core::Result<PendingWorkEventsSource> {
+    let bytes = blob.content.as_deref().ok_or_else(|| {
+        gwt_core::GwtError::Other(format!("missing selected Work event blob {}", blob.oid))
+    })?;
+    let content = shared_ref_source_content(
+        by_oid_path,
+        &blob.oid,
+        &blob.path,
+        kind,
+        bytes,
+        validate_work_event_shard,
+    )?;
+    Ok(PendingWorkEventsSource {
+        key: SourceKey::capture(key, parts),
+        fingerprint: compact_source_fingerprint(&source_fingerprint_in_context(
+            &blob.oid,
+            &scan.context,
+        )),
+        content,
+        container: scan.container.clone(),
+        reload_from_worktree: false,
+    })
+}
+
 fn validate_work_event_shard(path: &Path, content: &[u8]) -> gwt_core::Result<()> {
     validate_work_event_shard_payload(path, work_event_shard_path_hash(path)?, content)
 }
@@ -412,6 +446,8 @@ fn load_pending_sources_for_rebuild(
     worktree_entries: &[crate::worktree_inventory::WorktreeEntry],
     shard_snapshots_dir: Option<&Path>,
     source_key_parts: &mut HashSet<Arc<str>>,
+    corpus: Option<&LocalPayloads>,
+    mut new_corpus: Option<&mut LocalPayloadBuilder>,
 ) -> gwt_core::Result<ReloadedWorkEventsSources> {
     let mut contents = Vec::with_capacity(pending_sources.len());
     let mut fingerprints = Vec::with_capacity(pending_sources.len());
@@ -448,7 +484,14 @@ fn load_pending_sources_for_rebuild(
     // the initial source scan and intake without paying for a second
     // `git worktree list` process.
     for group in worktree_group_scans(worktree_entries, shard_snapshots_dir, None) {
-        for (source, _) in group?.sources {
+        let group = group?;
+        let mut witnessed = corpus.and_then(|corpus| corpus.matching(&group));
+        let mut ordinals = new_corpus
+            .as_ref()
+            .map(|_| Vec::with_capacity(group.sources.len()));
+        for (source, _) in group.sources {
+            // Advance one slot for every descriptor, including pre-lock hits.
+            let saved = witnessed.as_mut().and_then(Iterator::next);
             // The scan took metadata before this content read: a write racing
             // the read leaves the older fingerprint behind, so the next pass
             // reads the source again.
@@ -461,7 +504,7 @@ fn load_pending_sources_for_rebuild(
                 .remove(&key)
                 .filter(|(previous, _)| previous == &fingerprint)
                 .map(|(_, content)| content);
-            let content = match cached {
+            let content = match cached.or(saved) {
                 Some(content) => content,
                 None => read_shared_work_event_source(
                     &source.events_path,
@@ -469,11 +512,23 @@ fn load_pending_sources_for_rebuild(
                     &mut shared_content,
                 )?,
             };
+            if let (Some(builder), Some(ids)) = (new_corpus.as_deref_mut(), ordinals.as_mut()) {
+                if let Some(id) = builder.ordinal(&content) {
+                    ids.push(id);
+                } else {
+                    // The packed format cannot represent this many distinct
+                    // allocations. Intake itself remains authoritative.
+                    ordinals = None;
+                }
+            }
             fingerprints.push((key, fingerprint));
             contents.push(SharedWorkEventsSource::with_shared_container(
                 content,
                 source.container,
             ));
+        }
+        if let (Some(builder), Some(ordinals)) = (new_corpus.as_deref_mut(), ordinals) {
+            builder.record(group.name, group.snapshot, ordinals);
         }
     }
     Ok((contents, fingerprints))
@@ -722,6 +777,21 @@ where
     let mut rebuild_required = repair.is_some()
         || projection_requires_rebuild
         || !store.projection_is_current(SOURCE_CONTEXT_FINGERPRINT_VERSION);
+    // A healthy, up-to-date projection may replace groups incrementally using
+    // previously validated local inputs. Missing/corrupt projections, version
+    // rebuilds and explicit proof repair always demand the full live sources.
+    let may_reuse_local_payloads = !rebuild_required;
+    let local_payload_file = state_path.with_extension("").join("local-payloads-v1");
+    let local_payloads = std::cell::OnceCell::<Option<LocalPayloads>>::new();
+    let corpus = || {
+        may_reuse_local_payloads
+            .then(|| {
+                local_payloads
+                    .get_or_init(|| LocalPayloads::load(&local_payload_file))
+                    .as_ref()
+            })
+            .flatten()
+    };
     let mut pending_sources = Vec::new();
     let mut source_key_parts = HashSet::new();
     let mut source_discovery_failed = false;
@@ -825,6 +895,11 @@ where
                 }
             }
         }
+        let mut witnessed = if rebuild_required {
+            corpus().and_then(|corpus| corpus.matching(&group))
+        } else {
+            None
+        };
         for (source, key) in &group.sources {
             if !rebuild_required && !new_local_keys.contains(key) {
                 continue;
@@ -838,17 +913,21 @@ where
                 },
                 |fingerprint| compact_source_fingerprint(fingerprint),
             );
-            before_source_read(&source.events_path);
-            let content = match read_shared_work_event_source(
-                &source.events_path,
-                source.kind,
-                &mut shared_local_content,
-            ) {
-                Ok(content) => content,
-                Err(error) => {
-                    tracing::warn!(%error, path = %source.events_path.display(), "work events ingest: worktree shard read failed");
-                    source_discovery_failed = true;
-                    continue;
+            let content = if let Some(saved) = witnessed.as_mut().and_then(Iterator::next) {
+                saved
+            } else {
+                before_source_read(&source.events_path);
+                match read_shared_work_event_source(
+                    &source.events_path,
+                    source.kind,
+                    &mut shared_local_content,
+                ) {
+                    Ok(content) => content,
+                    Err(error) => {
+                        tracing::warn!(%error, path = %source.events_path.display(), "work events ingest: worktree shard read failed");
+                        source_discovery_failed = true;
+                        continue;
+                    }
                 }
             };
             pending_sources.push(PendingWorkEventsSource {
@@ -887,7 +966,8 @@ where
     //    filtering inside the intake keeps foreign close state out (FR-384)
     //    and lenient parsing guards against contaminated logs (#3023). A ref
     //    whose commit is unchanged is not read at all.
-    match gwt_git::refs::list_origin_refs_with_commit(project_root) {
+    let origin_refs = gwt_git::refs::list_origin_refs_with_commit(project_root);
+    match &origin_refs {
         Ok(refs) => {
             let ref_scans = refs
                 .iter()
@@ -977,37 +1057,26 @@ where
                                 }
                             };
                             let key = format!("{SOURCE_REF}{}:{}", scan.refname, blob.path);
-                            let fingerprint =
-                                source_fingerprint_in_context(&blob.oid, &scan.context);
-                            let bytes = match blob.content {
-                                Some(bytes) if rebuild_required || new_keys.contains(&key) => bytes,
-                                _ => {
-                                    summary.sources_skipped += 1;
-                                    continue;
-                                }
-                            };
-                            let content = match shared_ref_source_content(
-                                &mut shared_content_by_oid_path,
-                                &blob.oid,
-                                &blob.path,
+                            if blob.content.is_none()
+                                || (!rebuild_required && !new_keys.contains(&key))
+                            {
+                                summary.sources_skipped += 1;
+                                continue;
+                            }
+                            match pending_ref_source(
+                                scan,
+                                &blob,
                                 kind,
-                                &bytes,
-                                validate_work_event_shard,
+                                &key,
+                                &mut shared_content_by_oid_path,
+                                &mut source_key_parts,
                             ) {
-                                Ok(content) => content,
+                                Ok(source) => pending_sources.push(source),
                                 Err(error) => {
                                     tracing::warn!(%error, source = %key, "work events ingest: ref source validation failed");
                                     source_discovery_failed = true;
-                                    continue;
                                 }
-                            };
-                            pending_sources.push(PendingWorkEventsSource {
-                                key: SourceKey::capture(&key, &mut source_key_parts),
-                                fingerprint: compact_source_fingerprint(&fingerprint),
-                                content,
-                                container: scan.container.clone(),
-                                reload_from_worktree: false,
-                            });
+                            }
                         }
                         scanned_groups.insert(
                             scan.group.clone(),
@@ -1142,6 +1211,8 @@ where
         }
     }
 
+    let mut new_corpus = (rebuild_required && repair.is_none() && summary.load_error.is_none())
+        .then(LocalPayloadBuilder::default);
     before_intake();
     let intake = if rebuild_required {
         let recovery_required = summary.load_error.is_some() || repair.is_some();
@@ -1155,6 +1226,17 @@ where
             }
         };
         let load_shared_contents = || {
+            if !recovery_required {
+                let original = origin_refs
+                    .as_deref()
+                    .expect("incomplete discovery already returned");
+                reload_changed_rebuild_refs(
+                    project_root,
+                    original,
+                    &mut pending_sources,
+                    &mut source_key_parts,
+                )?;
+            }
             // Projection/proof recovery needs both generations for comparison.
             let expected_sources = recovery_required.then(|| {
                 pending_sources
@@ -1167,6 +1249,8 @@ where
                 worktree_entries,
                 Some(&shard_snapshots_dir),
                 &mut source_key_parts,
+                corpus(),
+                new_corpus.as_mut(),
             )?;
             if let Some(expected_sources) = expected_sources.as_ref() {
                 // Discovery preceded the authoritative snapshot. Refuse
@@ -1209,6 +1293,12 @@ where
                 close_path.as_deref(),
                 repair.validate_candidate,
                 repair.before_publication,
+            )
+        } else if corpus().is_some() {
+            gwt_core::work_events_intake::replace_healthy_work_events_with_shared_loader(
+                work_items_path,
+                load_shared_contents,
+                close_path.as_deref(),
             )
         } else {
             rebuild_work_events_with_shared_loader(
@@ -1283,6 +1373,11 @@ where
             }
             store.record(SOURCE_LIST, discovered_source_list_fingerprint);
             save_intake_store(&mut store, &mut summary);
+            if summary.state_bytes_written > 0 {
+                if let Some(new_corpus) = new_corpus {
+                    new_corpus.save(&local_payload_file);
+                }
+            }
             phases.mark("state_save");
         }
         Err(error) => {
@@ -1549,6 +1644,78 @@ fn read_ref_batch(
         new_keys,
         requires_rebuild,
     })
+}
+
+/// A fetched Git object is immutable, but a ref can move while its payloads
+/// or the local worktrees are being prepared. Replace only changed ref groups
+/// after capturing Works. A missing ref contributes no sources.
+fn reload_changed_rebuild_refs(
+    repo: &Path,
+    original: &[(String, String)],
+    pending: &mut Vec<PendingWorkEventsSource>,
+    parts: &mut HashSet<Arc<str>>,
+) -> gwt_core::Result<()> {
+    let current = gwt_git::refs::list_origin_refs_with_commit(repo)?;
+    if current == original {
+        return Ok(());
+    }
+    let previous = original
+        .iter()
+        .map(|(name, oid)| (name, oid))
+        .collect::<HashMap<_, _>>();
+    let mut unchanged = HashSet::new();
+    let mut changed = Vec::new();
+    for (name, oid) in &current {
+        if previous.get(name) == Some(&oid) {
+            unchanged.insert(name.as_str());
+        } else {
+            changed.push(RefScan::new(name, oid));
+        }
+    }
+    pending.retain(|source| {
+        source
+            .key
+            .group
+            .strip_prefix(SOURCE_REF)
+            .is_none_or(|name| unchanged.contains(name))
+    });
+    let commits = changed
+        .iter()
+        .map(|scan| scan.commit.clone())
+        .collect::<Vec<_>>();
+    let by_ref = gwt_git::blob::work_event_blobs_batch(
+        repo,
+        &commits,
+        EVENTS_TREE_PATH,
+        EVENTS_TREE_DIR,
+        |descriptors| {
+            descriptors
+                .iter()
+                .flatten()
+                .filter(|entry| !is_work_event_writer_temp_residue(Path::new(&entry.path)))
+                .map(|entry| entry.oid.clone())
+                .collect()
+        },
+    )?;
+    let mut by_oid_path = HashMap::new();
+    for (scan, blobs) in changed.iter().zip(by_ref) {
+        for blob in blobs {
+            if is_work_event_writer_temp_residue(Path::new(&blob.path)) {
+                continue;
+            }
+            let kind = work_event_source_kind_for_ref_path(&blob.path)?;
+            let key = format!("{SOURCE_REF}{}:{}", scan.refname, blob.path);
+            pending.push(pending_ref_source(
+                scan,
+                &blob,
+                kind,
+                &key,
+                &mut by_oid_path,
+                parts,
+            )?);
+        }
+    }
+    Ok(())
 }
 
 /// One local worktree's event sources and the snapshot of their metadata.
@@ -2508,7 +2675,7 @@ mod tests {
         }];
 
         let (contents, fingerprints) =
-            load_pending_sources_for_rebuild(pending, &[], None, &mut parts).unwrap();
+            load_pending_sources_for_rebuild(pending, &[], None, &mut parts, None, None).unwrap();
 
         assert_eq!(contents.len(), 1);
         assert_eq!(fingerprints.len(), 1);
@@ -4288,6 +4455,137 @@ mod tests {
         write_shard(&repo, "evt-group-main", "work-group-main");
         write_shard(&linked, "evt-group-linked", "work-group-linked");
         (repo, linked)
+    }
+
+    /// A real deletion must shed its contribution, even when a same-id variant
+    /// survives elsewhere. A new source published after discovery must appear.
+    #[test]
+    fn healthy_removal_replays_untouched_groups_and_folds_current_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-variant", "work-variant-a");
+        let retained = write_shard(&linked, "evt-variant", "work-variant-b");
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        std::fs::remove_file(&removed).unwrap();
+        let retained = retained.canonicalize().unwrap();
+        WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().clear());
+
+        let updated =
+            ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                write_shard(&repo, "evt-late-replacement", "work-late-replacement");
+            });
+        assert!(updated.projection_rebuilt, "{updated:?}");
+        let reads = WORK_EVENT_SOURCE_READS.with(|reads| reads.take());
+        assert!(
+            !reads.contains(&retained),
+            "unchanged group reread: {reads:?}"
+        );
+        let fresh = temp.path().join("oracle/works.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &fresh, &fresh.with_file_name("state.json"))
+                .projection_rebuilt
+        );
+        let items = |path: &Path| {
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(path)
+                .unwrap()
+                .unwrap()
+                .work_items
+        };
+        let actual = items(&works);
+        assert!(actual.iter().any(|item| item.id == "work-late-replacement"));
+        assert!(actual.iter().any(|item| item.id == "work-variant-b"));
+        assert!(!actual.iter().any(|item| item.id == "work-variant-a"));
+        assert_eq!(actual, items(&fresh));
+    }
+
+    #[test]
+    fn damaged_local_payloads_fall_back_to_live_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-8121-gone", "work-8121-gone");
+        let retained = write_shard(&linked, "evt-8121-stays", "work-8121-stays")
+            .canonicalize()
+            .unwrap();
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let file = state.with_extension("").join("local-payloads-v1");
+        let mut corrupt = std::fs::read(&file).unwrap();
+        *corrupt.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, &corrupt).unwrap();
+        std::fs::remove_file(removed).unwrap();
+        WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().clear());
+        let result = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(result.projection_rebuilt, "{result:?}");
+        assert!(WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow().contains(&retained)));
+        assert_ne!(std::fs::read(&file).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn healthy_group_replay_refuses_a_projection_lost_before_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, _) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-8121-race", "work-8121-race");
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let prior = load_work_events_intake_state(&state);
+        std::fs::remove_file(removed).unwrap();
+        let result =
+            ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                std::fs::remove_file(&works).unwrap();
+            });
+        assert!(!result.projection_rebuilt, "{result:?}");
+        assert!(!works.exists());
+        assert_eq!(load_work_events_intake_state(&state), prior);
+    }
+
+    #[test]
+    fn rebuild_rechecks_remote_ref_after_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let git = |args: &[&str]| {
+            run(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&repo));
+        };
+        git(&["checkout", "-b", "remote-history"]);
+        let old = write_shard(&repo, "evt-before-ref-move", "work-before-ref-move");
+        git(&["add", "-f", ".gwt/work/events"]);
+        git(&["commit", "-m", "before ref move"]);
+        git(&["update-ref", "refs/remotes/origin/moving", "HEAD"]);
+        std::fs::remove_file(&old).unwrap();
+        let new = write_shard(&repo, "evt-after-ref-move", "work-after-ref-move");
+        git(&["add", "-f", "-A", ".gwt/work/events"]);
+        git(&["commit", "-m", "after ref move"]);
+        git(&["checkout", "main"]);
+        assert!(!old.exists() && !new.exists());
+        let works = temp.path().join("state/works.json");
+        let state = temp.path().join("state/work-events-intake.json");
+        let summary =
+            ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                git(&["update-ref", "refs/remotes/origin/moving", "remote-history"]);
+            });
+        assert!(summary.projection_rebuilt, "{summary:?}");
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                .unwrap()
+                .unwrap();
+        let ids = projection
+            .work_items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>();
+        assert!(ids.contains(&"work-after-ref-move"));
+        assert!(!ids.contains(&"work-before-ref-move"));
     }
 
     /// Issue #4397 AC-1: a pass re-derives and rewrites only the groups whose

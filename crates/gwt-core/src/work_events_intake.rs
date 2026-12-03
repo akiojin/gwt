@@ -774,7 +774,13 @@ pub fn rebuild_work_events_contents<'a>(
         .into_iter()
         .map(|content| SharedWorkEventsSource::new(content, None))
         .collect::<Vec<_>>();
-    publish_rebuilt_work_events(&snapshot, shared_sources, close_content, true)
+    publish_rebuilt_work_events(
+        &snapshot,
+        snapshot.projection(),
+        shared_sources,
+        close_content,
+        true,
+    )
 }
 
 /// Rebuild using the machine-local lifecycle log at `close_path`. The file is
@@ -817,12 +823,59 @@ pub fn rebuild_work_events_with_shared_loader<F, T>(
 where
     F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
 {
+    rebuild_work_events_with_admission(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        allow_close_proof_recovery,
+        false,
+    )
+}
+
+/// Replace the sources of a healthy projection using previously ingested
+/// immutable groups. A missing or damaged captured projection needs a new
+/// discovery pass with complete live sources before it can be recovered.
+pub fn replace_healthy_work_events_with_shared_loader<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
+    rebuild_work_events_with_admission(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        false,
+        true,
+    )
+}
+
+fn rebuild_work_events_with_admission<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+    allow_close_proof_recovery: bool,
+    require_healthy: bool,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
     let snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, close_path)?;
+    let previous = snapshot.projection();
+    if require_healthy && !matches!(&previous, Ok(Some(_))) {
+        return Err(GwtError::Other(
+            "work events replacement requires a healthy Works projection; retry full discovery"
+                .into(),
+        ));
+    }
     let (shared_contents, loaded_metadata) = load_shared_contents()?;
     let close_content = snapshot.local_content()?;
     let close_fingerprint = close_content.map(content_fingerprint);
     let report = publish_rebuilt_work_events(
         &snapshot,
+        previous,
         shared_contents,
         close_content,
         allow_close_proof_recovery,
@@ -942,11 +995,11 @@ fn unique_close_proof_repair_target<'a>(
 
 fn publish_rebuilt_work_events(
     snapshot: &WorkItemsIntakeSnapshot,
+    previous: Result<Option<WorkItemsProjection>>,
     shared_sources: Vec<SharedWorkEventsSource>,
     close_content: Option<&str>,
     allow_close_proof_recovery: bool,
 ) -> Result<WorkEventsIntakeReport> {
-    let previous = snapshot.projection();
     let proof_recovery = match &previous {
         Ok(Some(projection)) => {
             snapshot.close_projection_needs_rebuild(projection, close_content)?
