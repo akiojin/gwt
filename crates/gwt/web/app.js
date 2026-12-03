@@ -144,7 +144,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // already sent from keydown. Registered below, after terminal.open().
       import { createTerminalInputCommitGate } from "/terminal-input-commit.js";
 
-      import { createSocketReceiveDispatcher } from "/socket-receive-dispatcher.js";
+      import {
+        createProjectionSpliceReceiver,
+        createSocketReceiveDispatcher,
+      } from "/socket-receive-dispatcher.js";
       import { createTerminalOutputBatcher } from "/terminal-output-buffer.js";
       // SPEC-3064 Phase 3 (E6b): markBranchDetailInterrupted and
       // branchLoadStatusSummary moved with the branches cleanup surface.
@@ -524,6 +527,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // it so any inbound work scheduled before the swap is silently
       // dropped after the swap completes.
       let socketReceiveDispatcher = null;
+      let socketProjectionSplices = null;
       let socketReceiveDispatcherGeneration = 0;
       let reconnectTimer = null;
       let focusedId = null;
@@ -1224,6 +1228,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         return routeWebSocketUrl(window.location.href, projectKey);
       }
 
+      // Issue #8121: opt this page's project socket into spliced projection
+      // and roster frames. A server without the capability ignores the query.
+      function projectionSpliceWebSocketUrl(projectKey) {
+        const url = new URL(websocketUrl(projectKey));
+        url.searchParams.set("projection_splice", "2");
+        return url.toString();
+      }
+
       // Issue #4538 AC-1: the route's hash resolved to no open or Recent
       // Project. Show the path-free not-found view and stop reconnecting.
       const projectRouteNotFoundModel = createUiStateStore(false);
@@ -1353,6 +1365,21 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       function handleSocketMessage(event) {
+        // Issue #8121: rebuild spliced projection frames in arrival order,
+        // before any frame is dropped or coalesced, so the per-kind sequence
+        // stays aligned with the server.
+        if (typeof event.data === "string") socketProjectionSplices?.text(event.data);
+        else if (event.data instanceof ArrayBuffer) {
+          try {
+            event = { data: socketProjectionSplices.binary(event.data) };
+          } catch (error) {
+            // A frame that does not continue the stream cannot be repaired in
+            // place: a fresh connection restarts every kind from full text.
+            console.warn("[ws] projection splice rejected; reconnecting", error);
+            connectSocket(true);
+            return;
+          }
+        }
         if (!socketReceiveDispatcher) {
           return;
         }
@@ -1531,7 +1558,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (previousSocket && previousSocket !== hubSocket && socketProjectKey
           && previousSocket !== socketInputHandoff?.socket) previousSocket.close();
         socketProjectKey = projectKey;
-        socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;
+        socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;
+        socketProjectionSplices = projectKey ? createProjectionSpliceReceiver() : null;
+        if (projectKey) socket.binaryType = "arraybuffer";
         setConnectionState(false);
         if (projectKey) installSocketEventHandlers(socket, force === true);
         else if (socket.readyState === WebSocket.OPEN) handleSocketOpen();

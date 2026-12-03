@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { parseHTML } from "linkedom";
 import { projectUrlPath, routeWebSocketUrl } from "../frontend-route.js";
+import { createProjectionSpliceReceiver } from "../socket-receive-dispatcher.js";
 import { createPmWindowModel } from "../pm-chat.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentSwitchModel } from "../agent-activity-model.js";
@@ -95,6 +96,7 @@ function fixture({ routeProjectKey = null } = {}) {
     setConnectionState(connected) { context.connectionStates.push(connected); }, syncRunningBranchCleanups() {},
     dispatcherOptions: [],
     disposedDispatchers: 0,
+    URL, ArrayBuffer, createProjectionSpliceReceiver,
     createSocketReceiveDispatcher: (options) => {
       context.dispatcherOptions.push(options);
       return {
@@ -112,7 +114,7 @@ function fixture({ routeProjectKey = null } = {}) {
     generateId: () => `release-${++releaseRequestSequence}`,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["activeProjectTab", "websocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady"]) {
+  for (const name of ["activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -138,7 +140,7 @@ test("Hub bootstrap retains its catalog socket while selecting a project", () =>
   select("0123456789abcdef");
   assert.equal(sockets.length, 2);
   assert.equal(sockets[0].readyState, 1, "Hub catalog must remain connected");
-  assert.equal(new URL(sockets[1].url).search, "?repo_hash=0123456789abcdef");
+  assert.equal(new URL(sockets[1].url).search, "?repo_hash=0123456789abcdef&projection_splice=2");
   select("0123456789abcdef");
   assert.equal(sockets.length, 2, "same scope must not reconnect in a loop");
   sockets[0].handlers.close();
