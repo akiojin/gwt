@@ -421,9 +421,13 @@ impl ProjectOwnerHarness {
                 "fixture Monitor startup did not complete its initial scan".to_string()
             })??;
         }
-        fixture.client = super::client::ProjectRuntimeClient::from_current_project(
+        // Fixture startup waits for the bound owner's real health reply. The
+        // production five-second budget would fail an outcome fixture on a
+        // loaded runner, so the deadline only guards a wedged owner.
+        fixture.client = super::client::ProjectRuntimeClient::from_current_project_within(
             &root,
             &gwt_core::paths::gwt_home(),
+            gwt_core::deadline_budget::HANG_GUARD,
         )
         .await?;
         Ok(fixture)
