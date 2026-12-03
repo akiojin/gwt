@@ -255,8 +255,9 @@ async function waitOwnerHealthy(page: Page) {
 
 async function projectWindows(page: Page): Promise<Array<{ id: string; preset: string }>> {
   return page.evaluate(() => {
-    const workspace = (window as any).__gwtPlaywrightMessages.findLast((entry: any) => entry.payload.kind === "workspace_state").payload.workspace;
-    return workspace.tabs.flatMap((tab: any) => tab.workspace.windows);
+    // Not the bounded message buffer: 20 Shells emit enough terminal frames to evict the snapshot.
+    const workspace = (window as any).__gwtPlaywrightWorkspaceState?.workspace;
+    return (workspace?.tabs ?? []).flatMap((tab: any) => tab.workspace.windows);
   });
 }
 
