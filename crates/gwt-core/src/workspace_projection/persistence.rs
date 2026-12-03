@@ -8684,6 +8684,9 @@ fn terminal_outcome_for_item(
 // may have hundreds of thousands of already projected records and few candidates.
 const MAX_CACHED_CLOSE_CANDIDATES: usize = 4096;
 
+#[path = "close_recovery_index.rs"]
+mod close_recovery_index;
+
 struct LocalCloseCandidateOffsets {
     works_path: PathBuf,
     events_path: PathBuf,
@@ -8737,18 +8740,24 @@ impl<'a> LocalCloseRecoveryFilter<'a> {
             .is_some_and(|through| event.updated_at <= *through)
     }
 
+    fn may_include(&self, work_id: &str, lifecycle: bool, latest: UtcTimestamp) -> bool {
+        self.terminal
+            .get(work_id)
+            .is_none_or(|closed| latest > *closed)
+            && (lifecycle
+                || self
+                    .compacted
+                    .get(work_id)
+                    .is_none_or(|through| latest > *through))
+    }
+
     fn includes(&self, event: &WorkEvent) -> bool {
-        // Match intake's terminal cutoff and compaction watermark. An unseen
-        // local lifecycle event can still require recovery before that watermark.
         !self.seen.contains(event.id.as_str())
-            && self
-                .terminal
-                .get(event.work_item_id.as_str())
-                .is_none_or(|closed| event.updated_at > *closed)
-            && (matches!(
-                event.kind,
-                WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
-            ) || !self.predates_compaction(event))
+            && self.may_include(
+                &event.work_item_id,
+                close_recovery_index::is_close_kind(&event.kind),
+                event.updated_at,
+            )
     }
 
     fn select(
@@ -8780,21 +8789,22 @@ impl<'a> LocalCloseRecoveryFilter<'a> {
 
         let mut selected = Vec::new();
         let mut offsets = Vec::new();
-        let mut start = 0;
-        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-            let end = start + line.len();
-            if !trim_ascii_json_line(line).is_empty() {
-                let event = decode(line)?;
+        close_recovery_index::visit(
+            self,
+            (works_path, events_path),
+            bytes,
+            ledger_hash,
+            decode,
+            |range, event| {
                 if self.includes(&event) {
                     if selected.len() < MAX_CACHED_CLOSE_CANDIDATES {
-                        offsets.push(start..end);
+                        offsets.push(range);
                     }
                     selected.push(event);
                 }
-            }
-            start = end;
-        }
-        // Only a complete, strict decode can authorize skipping any lines.
+            },
+        )?;
+        // Every omitted line has already passed strict decoding against these exact ledger bytes.
         if selected.len() <= MAX_CACHED_CLOSE_CANDIDATES {
             *cache
                 .lock()
