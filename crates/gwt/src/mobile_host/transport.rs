@@ -17,6 +17,9 @@ use uuid::Uuid;
 use super::signal::{MAX_CANDIDATES, MAX_PAYLOAD_BYTES};
 use crate::mobile_connection::{HostBinding, PeerBinding};
 
+/// Largest DataChannel frame the Host receives from a mobile peer.
+pub const MAX_FRAME_BYTES: usize = 16 * 1024;
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HostWebRtcError {
     #[error("invalid mobile WebRTC offer")]
@@ -83,6 +86,7 @@ impl HostWebRtcPeer {
 
         let mut rtc = Rtc::builder()
             .set_crypto_provider(Arc::new(crypto::from_feature_flags()))
+            .set_sctp_max_message_size(MAX_FRAME_BYTES as u32)
             .build(now);
         rtc.add_local_candidate(local_candidate)
             .ok_or(HostWebRtcError::Transport)?;
@@ -242,7 +246,7 @@ mod tests {
     };
     use uuid::Uuid;
 
-    use super::{HostWebRtcError, HostWebRtcPeer, MAX_CANDIDATES};
+    use super::{HostWebRtcError, HostWebRtcPeer, MAX_CANDIDATES, MAX_FRAME_BYTES};
     use crate::mobile_connection::{HostBinding, PeerBinding};
 
     fn host_identity() -> HostBinding {
@@ -410,6 +414,64 @@ mod tests {
             matches!(output, Output::Event(Event::ChannelClose(_))).then_some(())
         });
         (opens, outcome, host.peer_binding().is_some())
+    }
+
+    #[test]
+    fn delivers_a_frame_at_the_limit_and_retires_a_peer_that_exceeds_it() {
+        for heed_host_limit in [true, false] {
+            assert_eq!(
+                send_frame(MAX_FRAME_BYTES, heed_host_limit),
+                (Ok(Some(MAX_FRAME_BYTES)), true)
+            );
+        }
+        // The SCTP stack drops the oversized frame and ends the association.
+        assert_eq!(send_frame(MAX_FRAME_BYTES + 1, false), (Ok(None), false));
+    }
+
+    // A browser that heeds the Host answer cannot send an oversized frame, so
+    // the oversized case drops the advertised limit from the answer it sees.
+    fn send_frame(
+        len: usize,
+        heed_host_limit: bool,
+    ) -> (Result<Option<usize>, HostWebRtcError>, bool) {
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser.add_local_candidate(candidate(40000)).unwrap();
+        let mut changes = browser.sdp_api();
+        let channel = changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let (mut host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            candidate(40001),
+            now,
+        )
+        .unwrap();
+        let limit = format!("a=max-message-size:{MAX_FRAME_BYTES}\r\n");
+        assert!(answer.contains(&limit));
+        let answer = if heed_host_limit {
+            answer
+        } else {
+            answer.replace(&limit, "")
+        };
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let frame = vec![b'x'; len];
+        let mut sent = false;
+        let outcome = drive_until(&mut host, &mut browser, now, |_, browser, output| {
+            if !sent {
+                if let Some(mut channel) = browser.channel(channel) {
+                    sent = channel.write(false, &frame).unwrap();
+                }
+            }
+            match output {
+                Output::Event(Event::ChannelData(data)) => Some(data.data.len()),
+                _ => None,
+            }
+        });
+        (outcome, host.peer_binding().is_some())
     }
 
     fn offer_without_host_candidate(
