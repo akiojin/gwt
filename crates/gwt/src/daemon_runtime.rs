@@ -1767,7 +1767,7 @@ impl RuntimeHookEvent {
             kind,
             source_event: source_event.map(str::to_string),
             gwt_session_id: gwt_core::env::var(GWT_SESSION_ID_ENV).ok(),
-            continuation_readiness_nonce: std::env::var(
+            continuation_readiness_nonce: gwt_core::env::var(
                 gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
             )
             .ok(),

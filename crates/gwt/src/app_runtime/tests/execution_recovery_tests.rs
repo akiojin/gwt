@@ -2741,8 +2741,12 @@ fn app_runtime_issue_monitor_git_auth_launch_failure_is_actionable() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
+    let fake_git = write_owner_monitor_git_auth_fixture(temp.path());
+    let _path =
+        gwt_core::test_support::ScopedEnvOverride::set("PATH", path_with_tool_parent(&fake_git));
     let (root, owner, delivery) =
         owner_monitor_fixture(temp.path(), 42, true, &["pane-contract-fixture"]);
+    fs::write(fake_git.with_file_name("deny-fetch"), "").expect("enable auth rejection");
     let raw = owner_monitor_git_auth_failure(&root, &owner, 42, delivery);
     assert!(raw.contains("could not read Username"), "{raw}");
     let monitor = owner_monitor_read(&root, 42);

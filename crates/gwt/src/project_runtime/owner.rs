@@ -59,7 +59,7 @@ fn spawn_owner_worker<T: Send + 'static>(
     #[cfg(any(test, feature = "test-gh-guard"))]
     let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
     #[cfg(any(test, feature = "test-gh-guard"))]
-    let codex_home = gwt_core::env::override_for("CODEX_HOME").flatten();
+    let fixture_env = super::test_support::capture_owner_fixture_env();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     thread::spawn(move || {
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
@@ -80,8 +80,7 @@ fn spawn_owner_worker<T: Send + 'static>(
             wake_budget,
         );
         #[cfg(any(test, feature = "test-gh-guard"))]
-        let _codex_home = codex_home
-            .map(|home| gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home));
+        let _fixture_env = super::test_support::pin_owner_fixture_env(&fixture_env);
         work()
     })
 }

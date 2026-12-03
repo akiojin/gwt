@@ -87,9 +87,7 @@ process-env-write|crates/gwt/src/app_runtime/mod.rs|local_renewal_result_never_c
 process-env-write|crates/gwt/src/app_runtime/pm.rs|issue_6691_host_failure_retries_once_and_recovers_without_duplicate_wakes
 process-env-write|crates/gwt/src/app_runtime/pm.rs|pm_wake_delivery_prepares_subjects_only_on_worker
 process-env-write|crates/gwt/src/app_runtime/pty_io.rs|same_operation_recovery_writes_only_submit_and_honors_a_late_ack
-process-env-write|crates/gwt/src/app_runtime/tests.rs|assert_ack_preserves_failed_window_replacement
 process-env-write|crates/gwt/src/app_runtime/tests.rs|drop
-process-env-write|crates/gwt/src/app_runtime/tests.rs|owner_monitor_git_auth_failure
 process-env-write|crates/gwt/src/app_runtime/tests.rs|prepend_tool_parent_to_path
 process-env-write|crates/gwt/src/app_runtime/tests.rs|set
 process-env-write|crates/gwt/src/app_runtime/tests.rs|unset
@@ -354,9 +352,6 @@ process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|iss
 process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue5596_unrelated_prefs_and_window_change_reuses_fresh_launch_facts
 process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue6096_capacity_renewal_keeps_admission_without_repeating_launch_facts
 process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue6096_slow_admission_launches_after_one_revalidation_despite_rewrites
-process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue6842_persisted_pane_without_runtime_does_not_swallow_launch
-process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue6842_same_delivery_preparation_without_progress_is_bounded
-process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|issue7726_exhausted_preparation_of_a_withdrawn_delivery_ends_instead_of_repreparing
 process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|pm_wake_pending_signal_rechecks_subject_before_delivery
 process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|pm_wakes_exclude_terminal_and_superseded_escalations
 process-env-write|crates/gwt/src/app_runtime/tests/monitor_feedback_tests.rs|runtime_factory_override_gui_rejects_partial_configuration
