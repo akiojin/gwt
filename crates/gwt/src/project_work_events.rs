@@ -1843,42 +1843,6 @@ struct LocalGroupScan {
     source_count: usize,
 }
 
-fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
-    #[cfg(test)]
-    MATERIALIZED_LOCAL_SOURCES.with(|rows| rows.set(rows.get() + sources.len()));
-    let mut groups = BTreeMap::<String, LocalGroupScan>::new();
-    for source in sources {
-        let key = source.key();
-        let name = source_group(&key).to_owned();
-        let group = groups
-            .entry(name.clone())
-            .or_insert_with(|| LocalGroupScan {
-                name,
-                context: container_context(source.container.as_deref()),
-                snapshot: String::new(),
-                sources: Vec::new(),
-                verified_snapshot: false,
-                source_count: 0,
-            });
-        group.sources.push((source, key));
-    }
-    groups
-        .into_values()
-        .map(|mut group| {
-            group.snapshot = group_snapshot(
-                "local-metadata-v1",
-                &group.context,
-                group
-                    .sources
-                    .iter()
-                    .map(|(source, key)| (key.as_str(), source.metadata.as_str())),
-            );
-            group.source_count = group.sources.len();
-            group
-        })
-        .collect()
-}
-
 /// Evidence accepted for the discovery pass. A cached payload only defers
 /// the read until the final file identity check.
 #[derive(Clone, Copy)]
@@ -1894,42 +1858,10 @@ fn worktree_group_scans<'a>(
     shard_snapshots_dir: Option<&'a Path>,
     verified: Option<&'a GroupDiscoveryLookup<'a>>,
 ) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + 'a {
-    entries.iter().flat_map(move |entry| {
-        match scan_worktree_entry(entry, shard_snapshots_dir, verified) {
-            Ok(mut scan) => {
-                let groups = if let Some(record) = &scan.verified {
-                    vec![LocalGroupScan {
-                        name: scan.group.clone(),
-                        context: scan.context.clone(),
-                        snapshot: record.snapshot.clone(),
-                        sources: Vec::new(),
-                        verified_snapshot: true,
-                        source_count: record.source_count,
-                    }]
-                } else {
-                    let groups = local_group_scans(std::mem::take(&mut scan.sources));
-                    if let Some(facts) = &scan.facts {
-                        if facts.settled && (facts.bucket_count > 0 || facts.flat_count > 0) {
-                            if let Some(group) =
-                                groups.iter().find(|group| group.name == scan.group)
-                            {
-                                scan.snapshots.record_group(GroupScanRecord {
-                                    snapshot: group.snapshot.clone(),
-                                    source_count: group.sources.len(),
-                                    legacy: facts.legacy.clone(),
-                                    events_dir: facts.events_dir,
-                                    buckets_digest: facts.buckets_digest.clone(),
-                                });
-                            }
-                        }
-                    }
-                    groups
-                };
-                scan.snapshots.save();
-                groups.into_iter().map(Ok).collect()
-            }
-            Err(error) => vec![Err(error)],
-        }
+    entries.iter().filter_map(move |entry| {
+        scan_worktree_entry(entry, shard_snapshots_dir, verified)
+            .map(WorktreeEventScan::into_group)
+            .transpose()
     })
 }
 
@@ -1965,6 +1897,66 @@ struct WorktreeEventScan {
     /// Inputs a fresh group record is written from after a full scan.
     facts: Option<GroupScanFacts>,
     snapshots: ShardBucketSnapshots,
+}
+
+impl WorktreeEventScan {
+    fn into_group(mut self) -> Option<LocalGroupScan> {
+        let group = if let Some(record) = self.verified {
+            LocalGroupScan {
+                name: self.group,
+                context: self.context,
+                snapshot: record.snapshot,
+                sources: Vec::new(),
+                verified_snapshot: true,
+                source_count: record.source_count,
+            }
+        } else {
+            #[cfg(test)]
+            MATERIALIZED_LOCAL_SOURCES.with(|rows| rows.set(rows.get() + self.sources.len()));
+            if self.sources.is_empty() {
+                self.snapshots.save();
+                return None;
+            }
+            // One inventory entry owns the legacy log and every shard below its event store.
+            let sources = self
+                .sources
+                .into_iter()
+                .map(|source| {
+                    let key = source.key();
+                    (source, key)
+                })
+                .collect::<Vec<_>>();
+            let snapshot = group_snapshot(
+                "local-metadata-v1",
+                &self.context,
+                sources
+                    .iter()
+                    .map(|(source, key)| (key.as_str(), source.metadata.as_str())),
+            );
+            if let Some(facts) = self
+                .facts
+                .filter(|f| f.settled && (f.bucket_count > 0 || f.flat_count > 0))
+            {
+                self.snapshots.record_group(GroupScanRecord {
+                    snapshot: snapshot.clone(),
+                    source_count: sources.len(),
+                    legacy: facts.legacy,
+                    events_dir: facts.events_dir,
+                    buckets_digest: facts.buckets_digest,
+                });
+            }
+            LocalGroupScan {
+                name: self.group,
+                context: self.context,
+                snapshot,
+                source_count: sources.len(),
+                sources,
+                verified_snapshot: false,
+            }
+        };
+        self.snapshots.save();
+        Some(group)
+    }
 }
 
 /// What a full scan observed, for the group record written beside the
