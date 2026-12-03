@@ -265,7 +265,7 @@ struct ActiveWorkProjectionPrepareInput {
     tab_id: String,
     tab: ProjectTabRuntime,
     sessions: Vec<ActiveAgentSession>,
-    window_pty_statuses: HashMap<String, WindowProcessStatus>,
+    running_windows: HashSet<String>,
     local_agent_candidates: Vec<LocalAgentActivityCandidate>,
     local_agent_owner: Option<gwt::daemon_subscriber::ProjectOwnerIdentity>,
     local_activity_refresh: Arc<Mutex<LocalAgentActivityRefresh>>,
@@ -436,8 +436,7 @@ impl ActiveWorkProjectionFingerprint {
                 &s.display_name, &s.worktree_path, &s.agent_project_root,
                 &s.runtime_target, &s.tab_id,
             )).collect::<Vec<_>>(),
-            "pty": input.window_pty_statuses.iter().map(|(id, status)|
-                (id, format!("{status:?}"))).collect::<std::collections::BTreeMap<_, _>>(),
+            "running_windows": input.running_windows.iter().collect::<std::collections::BTreeSet<_>>(),
             "refs": sorted(&input.work_known_branch_refs),
             "merged": input.work_merged_branches,
             "dirty": sorted(&input.work_dirty_branches),
@@ -3060,6 +3059,9 @@ fn assign_and_merge_workspace_groups_impl(
     session_index: Option<&std::collections::HashMap<&str, &gwt_agent::Session>>,
     owner_ledgers: Option<&gwt::cli::execution_state::ProjectionOwnerLedgerCache>,
 ) {
+    // A large shell history can share one worktree. Resolve each distinct
+    // spelling once in this projection, including the fallback for missing paths.
+    let mut group_keys = HashMap::new();
     for work in active_works.iter_mut() {
         if work.works.is_empty() {
             let child = active_workspace_child_work(work, session_index, owner_ledgers);
@@ -3070,11 +3072,21 @@ fn assign_and_merge_workspace_groups_impl(
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let worktree = work.worktree_path.as_deref().map(std::path::Path::new);
-        let key = gwt_core::workspace_projection::canonical_work_id(project_root, branch, None)
-            .or_else(|| {
-                gwt_core::workspace_projection::canonical_work_id(project_root, None, worktree)
+        let worktree = if branch.is_some() {
+            None
+        } else {
+            work.worktree_path.as_deref()
+        };
+        let key = group_keys
+            .entry((branch, worktree))
+            .or_insert_with(|| {
+                gwt_core::workspace_projection::canonical_work_id(
+                    project_root,
+                    branch,
+                    worktree.map(Path::new),
+                )
             })
+            .clone()
             .unwrap_or_else(|| work.id.clone());
         work.workspace_key = Some(key);
     }
@@ -3560,15 +3572,7 @@ fn prepare_active_work_projection_with_identities(
         );
         let updated_at = gwt_core::timestamp::UtcTimestamp::now();
         retain_live_workspace_agents(&mut projection, &sessions, updated_at);
-        projection.reconcile_shell_status(
-            |window_id| {
-                matches!(
-                    input.window_pty_statuses.get(window_id),
-                    Some(WindowProcessStatus::Running)
-                )
-            },
-            updated_at,
-        );
+        projection.reconcile_shell_status(|id| input.running_windows.contains(id), None);
         if had_saved_agents && !projection.has_current_agents() {
             projection.reset_idle_identity(&input.tab.title, updated_at);
         }
@@ -5467,6 +5471,23 @@ impl AppRuntime {
         true
     }
 
+    fn running_projection_windows(&self) -> HashSet<String> {
+        let mut running = HashSet::new();
+        for (id, status) in &self.window_pty_statuses {
+            if *status == WindowProcessStatus::Running {
+                running.insert(id.clone());
+                // Shell Works carry the owner's pane ID. A GUI tab can attach
+                // that pane under a different local window ID.
+                if let Some(runtime) = self.runtimes.get(id) {
+                    if !runtime.owner_pane_id.is_empty() {
+                        running.insert(runtime.owner_pane_id.clone());
+                    }
+                }
+            }
+        }
+        running
+    }
+
     fn active_work_projection_prepare_input(
         &self,
         tab: &ProjectTabRuntime,
@@ -5492,7 +5513,7 @@ impl AppRuntime {
                 .filter(|session| session.tab_id == tab.id)
                 .cloned()
                 .collect(),
-            window_pty_statuses: self.window_pty_statuses.clone(),
+            running_windows: self.running_projection_windows(),
             local_agent_candidates: self.local_agent_activity_candidates(&tab.id),
             local_agent_owner: self.local_agent_activity_owner(&tab.id),
             local_activity_refresh,
@@ -6387,12 +6408,7 @@ impl AppRuntime {
                 .collect(),
             local_agent_candidates: self.local_agent_activity_candidates(tab_id),
             local_agent_owner: self.local_agent_activity_owner(tab_id),
-            running_windows: self
-                .window_pty_statuses
-                .iter()
-                .filter(|(_, status)| **status == crate::WindowProcessStatus::Running)
-                .map(|(window_id, _)| window_id.clone())
-                .collect(),
+            running_windows: self.running_projection_windows(),
             sessions_dir: self.sessions_dir.clone(),
             issue_link_cache_dir: self.issue_link_cache_dir.clone(),
             known_branch_refs: self.work_known_branch_refs.get(&tab.project_root).cloned(),
@@ -6472,6 +6488,7 @@ impl AppRuntime {
             fresh: projection,
             sessions: self.active_agent_sessions.values().cloned().collect(),
             windows,
+            running_windows: self.running_projection_windows(),
             agent_names: self
                 .tab(&context.tab_id)
                 .map(agent_names_for_tab)
@@ -6726,10 +6743,8 @@ fn build_active_work_projection(
         // SPEC-2359 US-80 (FR-428): derive each Shell Work's status from its
         // live PTY — running → Active, otherwise (exited or post-restart) →
         // Idle — so the rail never shows a dead shell as Active.
-        projection.reconcile_shell_status(
-            |window_id| job.running_windows.contains(window_id),
-            updated_at,
-        );
+        projection
+            .reconcile_shell_status(|window_id| job.running_windows.contains(window_id), None);
         if had_saved_agents && !projection.has_current_agents() {
             projection.reset_idle_identity(&job.tab_title, updated_at);
         }
@@ -7649,6 +7664,7 @@ mod bounded_cache_merge_tests {
                 ),
                 sessions: Vec::new(),
                 windows: HashMap::new(),
+                running_windows: HashSet::new(),
                 agent_names: HashMap::new(),
                 window_generations: HashMap::new(),
             })
@@ -8447,7 +8463,7 @@ mod projection_fingerprint_manifest_tests {
                 main_worktree_root_cache: Arc::new(std::sync::OnceLock::new()),
             },
             sessions: Vec::new(),
-            window_pty_statuses: HashMap::new(),
+            running_windows: HashSet::new(),
             local_agent_candidates: Vec::new(),
             local_agent_owner: None,
             local_activity_refresh: Arc::new(Mutex::new(LocalAgentActivityRefresh::default())),

@@ -16,6 +16,7 @@ pub(crate) struct WorkspaceProjectionPatchInput {
     pub(crate) fresh: Box<gwt_core::workspace_projection::WorkspaceProjection>,
     pub(crate) sessions: Vec<ActiveAgentSession>,
     pub(crate) windows: WorkspaceWindowTitles,
+    pub(crate) running_windows: HashSet<String>,
     pub(crate) agent_names: HashMap<String, String>,
     pub(crate) window_generations: HashMap<String, u64>,
 }
@@ -181,8 +182,11 @@ pub(crate) fn prepare_workspace_projection_patch(
 }
 
 fn prepare_workspace_projection_patch_inner(
-    input: WorkspaceProjectionPatchInput,
+    mut input: WorkspaceProjectionPatchInput,
 ) -> Result<WorkspaceProjectionPatchPrepared, String> {
+    input
+        .fresh
+        .reconcile_shell_status(|id| input.running_windows.contains(id), None);
     let mut seen_windows = HashSet::new();
     let mut title_updates = resolve_workspace_projection_title_updates(
         &input.context.project_root,
@@ -294,6 +298,52 @@ mod tests {
     };
 
     #[test]
+    fn watcher_preserves_shell_history_and_uses_live_pty_status() {
+        let root = std::path::PathBuf::from("/repo");
+        let mut fresh = WorkspaceProjection::default_for_project(&root);
+        let saved_at = gwt_core::timestamp::UtcTimestamp::from_unix_seconds(1234).unwrap();
+        for id in ["live", "exited"] {
+            fresh.agents.push(WorkspaceAgentSummary::shell_work(
+                id,
+                Some(root.clone()),
+                None,
+                WorkspaceStatusCategory::Active,
+                saved_at,
+            ));
+        }
+        let mut input = WorkspaceProjectionPatchInput {
+            context: ProjectContext {
+                tab_id: "tab-1".into(),
+                project_key: gwt_core::repo_hash::compute_repo_hash("https://example.test/repo"),
+                generation: 1,
+                project_root: root,
+            },
+            revision: 1,
+            cached: None,
+            fresh: Box::new(fresh),
+            sessions: Vec::new(),
+            windows: HashMap::new(),
+            running_windows: HashSet::from(["live".to_string()]),
+            agent_names: HashMap::new(),
+            window_generations: HashMap::new(),
+        };
+        for _ in 0..2 {
+            let view = prepare_workspace_projection_patch(input.clone())
+                .unwrap()
+                .projection;
+            assert_eq!(view.active_agents, 1);
+            let exited = view
+                .agents
+                .iter()
+                .find(|a| a.session_id == "exited")
+                .unwrap();
+            assert_eq!(exited.status_category, "idle");
+            assert_eq!(exited.updated_at, saved_at.to_rfc3339());
+            input.cached = Some(view);
+        }
+    }
+
+    #[test]
     fn prepared_watcher_patch_moves_each_duplicate_history_slot_without_cloning() {
         let project_root = std::path::PathBuf::from("/repo");
         let mut fresh = WorkspaceProjection::default_for_project(&project_root);
@@ -362,6 +412,7 @@ mod tests {
             fresh: Box::new(fresh),
             sessions: Vec::new(),
             windows: HashMap::new(),
+            running_windows: HashSet::new(),
             agent_names: HashMap::new(),
             window_generations: HashMap::new(),
         })
