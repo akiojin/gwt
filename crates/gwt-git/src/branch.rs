@@ -309,6 +309,14 @@ pub fn cleanup_readiness_base_target_with_known_refs(
     Ok(None)
 }
 
+/// Flush verdicts stored during a scan to the persistent cache file
+/// (Issue #8121 round 11). Stores are batched in memory; callers that run a
+/// whole scan call this once at the end so the file is written at most once
+/// per scan instead of once per verdict.
+pub fn flush_cleanup_verdict_cache(repo_path: &Path) {
+    crate::merge_verdict_cache::flush(repo_path);
+}
+
 /// Completed cleanup-readiness verdicts for immutable (branch, base) tips.
 /// Keep one cache per repository; errors are retried rather than cached.
 #[derive(Debug, Default)]

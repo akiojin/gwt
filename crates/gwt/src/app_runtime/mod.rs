@@ -5955,6 +5955,9 @@ impl AppRuntime {
                 cleanup_ready_branches.insert(branch, reason.as_str().to_string());
             }
         }
+        // Issue #8121 round 11: verdict stores during the scan are batched
+        // in memory; persist them once now that the scan is done.
+        gwt_git::branch::flush_cleanup_verdict_cache(&git_root);
         let merged_branches: HashMap<String, gwt_core::timestamp::UtcTimestamp> = merged
             .into_iter()
             .map(|branch| {

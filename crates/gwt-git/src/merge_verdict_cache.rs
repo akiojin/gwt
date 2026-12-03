@@ -139,7 +139,7 @@ pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &st
     verdicts.insert(0, refreshed);
     verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
     evict(&mut file.cache.entries, |verdict| verdict.computed_at);
-    save_memoized(&path, file);
+    defer_save(&path, file);
     Ok(merged)
 }
 
@@ -164,6 +164,29 @@ pub(crate) fn cached_readiness(
         .and_then(|verdicts| verdicts.iter().find(|verdict| verdict.base_sha == base_sha))
     {
         return Some(Some(verdict.reason));
+    }
+    // Issue #8121 round 11: a `Merged` verdict survives a base advance. If
+    // the branch was fully merged into a base tip that is an ancestor of the
+    // current base tip, its commits are reachable from the current base too,
+    // so the verdict still holds without recomputing. `NoChanges` and the
+    // negative verdicts are not salvaged: a diff against the advanced base
+    // can differ, so those fall through to the exact recomputation.
+    let merged_lineage = file
+        .cache
+        .readiness
+        .get(branch_sha)
+        .map(|verdicts| {
+            verdicts
+                .iter()
+                .filter(|verdict| verdict.reason == ReadinessReason::Merged)
+                .map(|verdict| verdict.base_sha.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if merged_lineage.iter().any(|stored_base| {
+        base_is_ancestor_memoized(repo_path, stored_base, base_sha).unwrap_or(false)
+    }) {
+        return Some(Some(ReadinessReason::Merged));
     }
     file.cache
         .not_ready
@@ -201,7 +224,7 @@ pub(crate) fn store_readiness(
         );
         verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
         evict(&mut file.cache.not_ready, |verdict| verdict.computed_at);
-        save_memoized(&path, file);
+        defer_save(&path, file);
         return;
     };
     let verdicts = file
@@ -220,7 +243,7 @@ pub(crate) fn store_readiness(
     );
     verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
     evict(&mut file.cache.readiness, |verdict| verdict.computed_at);
-    save_memoized(&path, file);
+    defer_save(&path, file);
 }
 
 /// Carry `previous` forward to `base_sha`: only the commits the base gained can
@@ -458,12 +481,21 @@ fn run_git_with_stdin(repo_path: &Path, args: &[&str], stdin: &[u8]) -> Result<S
 /// `(mtime, len)` of a cache file; `None` while the file does not exist.
 type FileStamp = Option<(SystemTime, u64)>;
 
+/// Stores not yet flushed to disk before the cache file is written out in
+/// one go (Issue #8121 round 11). Writing the whole file per verdict made a
+/// cold merge scan rewrite it once per branch; the scan flushes once at the
+/// end, and this bound keeps the loss window of a crash small.
+const MAX_PENDING_STORES: u32 = 32;
+
 /// A decoded cache file and the stamp it had when this process last read or
 /// wrote it.
 #[derive(Debug)]
 struct MemoizedFile {
     stamp: FileStamp,
     cache: CacheFile,
+    /// The in-memory cache holds verdicts not yet written to `path`.
+    dirty: bool,
+    pending_stores: u32,
 }
 
 /// Decoded cache files by path. Lives inside [`file_lock`], so the lock that
@@ -493,10 +525,15 @@ fn memoized<'memo>(memo: &'memo mut CacheMemo, path: &Path) -> &'memo mut Memoiz
     match memo.entry(path.to_path_buf()) {
         Entry::Occupied(entry) => {
             let file = entry.into_mut();
-            if file.stamp != stamp {
+            // A stamp change while this process holds unflushed verdicts is
+            // this process racing another writer; keep the dirty copy rather
+            // than silently dropping verdicts computed in this process.
+            if file.stamp != stamp && !file.dirty {
                 *file = MemoizedFile {
                     stamp,
                     cache: load(path),
+                    dirty: false,
+                    pending_stores: 0,
                 };
             }
             file
@@ -504,6 +541,8 @@ fn memoized<'memo>(memo: &'memo mut CacheMemo, path: &Path) -> &'memo mut Memoiz
         Entry::Vacant(entry) => entry.insert(MemoizedFile {
             stamp,
             cache: load(path),
+            dirty: false,
+            pending_stores: 0,
         }),
     }
 }
@@ -513,6 +552,32 @@ fn memoized<'memo>(memo: &'memo mut CacheMemo, path: &Path) -> &'memo mut Memoiz
 fn save_memoized(path: &Path, file: &mut MemoizedFile) {
     if save(path, &file.cache) {
         file.stamp = file_stamp(path);
+        file.dirty = false;
+        file.pending_stores = 0;
+    }
+}
+
+/// Record a store without writing the file (Issue #8121 round 11): the
+/// caller flushes once per scan via [`flush`]. A bound on pending stores
+/// keeps a long-lived process from holding unbounded unflushed verdicts.
+fn defer_save(path: &Path, file: &mut MemoizedFile) {
+    file.dirty = true;
+    file.pending_stores += 1;
+    if file.pending_stores >= MAX_PENDING_STORES {
+        save_memoized(path, file);
+    }
+}
+
+/// Write any verdicts stored since the last flush for `repo_path`.
+pub(crate) fn flush(repo_path: &Path) {
+    let mut memo = file_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = cache_path(repo_path);
+    if let Some(file) = memo.get_mut(&path) {
+        if file.dirty {
+            save_memoized(&path, file);
+        }
     }
 }
 
