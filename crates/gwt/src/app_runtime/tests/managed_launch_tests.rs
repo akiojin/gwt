@@ -1397,6 +1397,7 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     let mut projection =
         gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&repo);
     projection.id = "work-foreign-99999999".to_string();
+    projection.board_refs = vec!["foreign-board-entry".to_string()];
     projection.title = "gwt-manage-pr".to_string();
     projection.owner = Some("SPEC-2359".to_string());
     projection.summary = Some("foreign summary".to_string());
@@ -1445,6 +1446,10 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
         .iter()
         .find(|item| item.id == paused_work_id)
         .expect("paused session work item");
+    assert!(!paused
+        .board_refs
+        .iter()
+        .any(|id| id == "foreign-board-entry"));
     assert_eq!(
         paused.owner.as_deref(),
         Some("Issue #7"),

@@ -962,10 +962,6 @@ pub fn paused_work_record_task(
                     .or_else(|| agent.current_focus.clone())
             })
             .filter(|value| !value.trim().is_empty());
-        let board_refs = projection
-            .as_ref()
-            .map(|projection| projection.board_refs.clone())
-            .unwrap_or_default();
         let branch = agent_summary
             .and_then(|agent| agent.branch.clone())
             .or_else(|| {
@@ -1020,6 +1016,12 @@ pub fn paused_work_record_task(
                     .is_some_and(|works| works.work_items.iter().any(|item| item.id == *work_id))
             })
             .unwrap_or(fallback_work_id);
+        // Current may describe another Work in the same project.
+        let board_refs = projection
+            .as_ref()
+            .filter(|current| current.id == work_id)
+            .map(|current| current.board_refs.as_slice())
+            .unwrap_or_default();
         let own_item = works.as_ref().and_then(|works| {
             gwt_core::workspace_projection::find_work_item_for_container(
                 works,
@@ -1044,7 +1046,7 @@ pub fn paused_work_record_task(
             title.as_deref(),
             summary.as_deref(),
             owner.as_deref(),
-            &board_refs,
+            board_refs,
             execution_container,
             Some(&session_id),
             updated_at,
