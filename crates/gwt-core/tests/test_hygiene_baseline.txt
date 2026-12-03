@@ -190,9 +190,6 @@ unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|set
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|unset
 unlocked-process-env|crates/gwt/src/board_remote/slack.rs|drop
 unlocked-process-env|crates/gwt/src/board_remote/slack.rs|set
-unlocked-process-env|crates/gwt/src/cli/hook/identity.rs|drop
-unlocked-process-env|crates/gwt/src/cli/hook/identity.rs|remove
-unlocked-process-env|crates/gwt/src/cli/hook/identity.rs|set
 unlocked-process-env|crates/gwt/src/cli/hook/runtime_state.rs|drop
 unlocked-process-env|crates/gwt/src/cli/hook/runtime_state.rs|set
 unlocked-process-env|crates/gwt/src/cli/hook/runtime_state.rs|unset
