@@ -12606,6 +12606,14 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let excludes = home.path().join("empty-git-excludes");
+        fs::write(&excludes, b"").unwrap();
+        let output = gwt_core::test_support::fixture_git_command(dir.path())
+            .args(["config", "--local", "core.excludesFile"])
+            .arg(&excludes)
+            .output()
+            .expect("isolate the fixture's Git ignore rules");
+        assert!(output.status.success(), "{output:?}");
         let commands = vec!["git --version".to_string()];
         save_plan(
             dir.path(),
