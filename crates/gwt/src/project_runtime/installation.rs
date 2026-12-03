@@ -3482,7 +3482,11 @@ pub(crate) fn prepare_owner_agent_admission(
             ));
         }
         if !review_dispatch {
-            if let Some(worktree) = config.working_dir.as_deref() {
+            if let Some(worktree) = config
+                .working_dir
+                .as_deref()
+                .filter(|_| config.launch_route == gwt_agent::LaunchRoute::Autonomous)
+            {
                 crate::cli::execution_state::recover_missing_monitor_holder(
                     worktree,
                     input.sessions_dir,

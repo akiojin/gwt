@@ -12983,7 +12983,7 @@ impl IssueMonitorState {
         self.has_observed_monitor_runtime(issue_number)
     }
 
-    /// Include untracked Launched rows and open delivered owners still settling.
+    /// Include untracked Launched rows, missing holders, and open delivered owners still settling.
     pub fn execution_settlement_issue_numbers(&self) -> Vec<u64> {
         self.active_launches
             .iter()
@@ -12998,6 +12998,11 @@ impl IssueMonitorState {
                     || (item.issue.state == IssueMonitorIssueState::Open
                         && self.merged_deliveries.contains_key(&item.issue.number)))
                 .then_some(item.issue.number)
+            }))
+            .chain(self.failed_issues.iter().filter_map(|(number, message)| {
+                message
+                    .contains(crate::cli::execution_state::MISSING_MONITOR_HOLDER_DETAIL)
+                    .then_some(*number)
             }))
             .chain(self.window_snapshot.iter().flat_map(|snapshot| {
                 snapshot.windows.iter().filter_map(|window| {
@@ -42257,7 +42262,11 @@ mod tests {
             "2026-09-05T00:00:00Z",
         );
         monitor.record_agent_issue_failed(42, generation_conflict_message(42, "Running"));
-        monitor.record_agent_issue_failed(43, generation_conflict_message(43, "Interrupted"));
+        monitor.record_agent_issue_failed(
+            43,
+            crate::cli::execution_state::missing_monitor_holder_refusal(43),
+        );
+        assert_eq!(monitor.execution_settlement_issue_numbers(), vec![43]);
 
         let first =
             monitor.release_stranded_generation_failures("2026-09-05T00:05:00Z", |issue_number| {

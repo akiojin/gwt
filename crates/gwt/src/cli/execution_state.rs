@@ -838,11 +838,14 @@ pub fn holder_status_permits_generation_reclaim(status: gwt_agent::AgentStatus) 
 /// Issues keys its stranded-hold release on it, so the text has one
 /// source.
 pub const EXECUTION_GENERATION_CONFLICT_PREFIX: &str = "an execution generation already exists for";
+pub(crate) const MISSING_MONITOR_HOLDER_DETAIL: &str =
+    "already has an Active execution: the holder Session is missing.";
 
 /// Whether a launch failure message is the held-generation refusal.
 #[must_use]
 pub fn is_execution_generation_conflict(message: &str) -> bool {
     message.contains(EXECUTION_GENERATION_CONFLICT_PREFIX)
+        || message.contains(MISSING_MONITOR_HOLDER_DETAIL)
 }
 
 /// Issue #3964 AC-1 / AC-4: what still holds an owner's generation, read from
@@ -2352,7 +2355,7 @@ pub(crate) fn recover_missing_monitor_holder(
 
 pub(crate) fn missing_monitor_holder_refusal(issue_number: u64) -> String {
     format!(
-        "Issues owner #{issue_number} already has an Active execution: the holder Session is missing. A fresh launch requires both an absent or terminal pane and confirmed exit of the recorded PTY process tree. The PM must confirm the PTY has exited and close any remaining pane before using issue.monitor.stop with params {{\"number\":{issue_number},\"reason\":\"release stranded execution\"}} for audited operator recovery."
+        "Issues owner #{issue_number} {MISSING_MONITOR_HOLDER_DETAIL} A fresh launch requires both an absent or terminal pane and confirmed exit of the recorded PTY process tree. The PM must confirm the PTY has exited and close any remaining pane before using issue.monitor.stop with params {{\"number\":{issue_number},\"reason\":\"release stranded execution\"}} for audited operator recovery."
     )
 }
 
