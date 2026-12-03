@@ -34,10 +34,6 @@ short-wall-clock|crates/gwt-core/src/operation_deadline.rs|contended_file_lock_s
 short-wall-clock|crates/gwt-core/src/process_console/spawn.rs|wait_for_process_exit
 short-wall-clock|crates/gwt-core/src/test_support.rs|write_executable_script_is_immediately_executable_under_concurrent_forks
 short-wall-clock|crates/gwt-core/src/update.rs|wait_for_pid_exit_times_out_while_process_runs
-short-wall-clock|crates/gwt-core/src/usage/claude.rs|transcripts_modified_since_orders_newest_first_and_caps
-short-wall-clock|crates/gwt-core/src/usage/codex.rs|account_skips_newest_rollout_without_rate_limits
-short-wall-clock|crates/gwt-core/src/usage/codex.rs|newest_rollout_picks_latest_by_mtime
-short-wall-clock|crates/gwt-core/src/usage/codex.rs|rollouts_modified_since_orders_newest_first_and_caps
 short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|<module>
 short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|refresh_broker_coalesces_one_thousand_quiet_events_to_latest_snapshot_and_deadline
 short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|run_helper_role
