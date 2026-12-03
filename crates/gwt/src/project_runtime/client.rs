@@ -219,6 +219,12 @@ impl ProjectRuntimeClient {
                 .parse()
                 .map_err(|error: axum::http::header::InvalidHeaderValue| error.to_string())?,
         );
+        request.headers_mut().insert(
+            super::output_wire::OUTPUT_WIRE_HEADER,
+            super::output_wire::OUTPUT_WIRE_VERSION
+                .parse()
+                .expect("static output wire header"),
+        );
         if gui_presence {
             // A non-security label groups this GUI process's subscriber and
             // background leases without relying on a launched Agent Session.
@@ -292,17 +298,22 @@ impl ProjectRuntimeClient {
         let (stream, _) = tokio_tungstenite::connect_async(request)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(stream.filter_map(|message| async move {
-            match message {
+        let mut output = super::output_wire::OutputCodec::default();
+        Ok(stream.filter_map(move |message| {
+            let event = match message {
                 Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
                     Some(serde_json::from_str(&text).map_err(|error| error.to_string()))
+                }
+                Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes)) => {
+                    Some(output.decode(&bytes))
                 }
                 Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => {
                     Some(Err("project owner event connection closed".into()))
                 }
                 Err(error) => Some(Err(error.to_string())),
                 _ => None,
-            }
+            };
+            std::future::ready(event)
         }))
     }
     pub async fn command(&self, command: OwnerCommand) -> OwnerReply {
