@@ -314,11 +314,11 @@ type ProjectionDependencyStamp = (PathBuf, Option<(SystemTime, u64)>);
 /// contributed and the pre-enumeration stamp of every directory it visited.
 #[derive(Debug, Clone)]
 struct ProjectionDependencyScanUnit {
-    directory: PathBuf,
-    depth: usize,
     files: Vec<PathBuf>,
     directories: Vec<ProjectionDependencyStamp>,
 }
+
+type ProjectionDependencyScanUnits = HashMap<usize, HashMap<PathBuf, ProjectionDependencyScanUnit>>;
 
 /// The dependency manifest a capture leaves behind (#8121). The next
 /// capture re-enumerates only the trees whose directory stamps moved;
@@ -336,25 +336,25 @@ struct ActiveWorkProjectionDependencyManifest {
     hook_revision: usize,
     /// Roots with their resolved scopes, sorted by root.
     roots: Vec<(PathBuf, gwt_core::paths::ProjectScope)>,
-    units: Vec<ProjectionDependencyScanUnit>,
+    units: ProjectionDependencyScanUnits,
 }
 
 /// Enumerates projection dependency trees, reusing the units of a previous
 /// manifest whose directories are unchanged.
 struct ProjectionDependencyScan<'a> {
-    previous: Option<&'a [ProjectionDependencyScanUnit]>,
-    built: Vec<ProjectionDependencyScanUnit>,
+    previous: Option<&'a ProjectionDependencyScanUnits>,
+    built: ProjectionDependencyScanUnits,
 }
 
 impl<'a> ProjectionDependencyScan<'a> {
     fn new(previous: Option<&'a ActiveWorkProjectionDependencyManifest>, reusable: bool) -> Self {
         Self {
             previous: if reusable {
-                previous.map(|manifest| manifest.units.as_slice())
+                previous.map(|manifest| &manifest.units)
             } else {
                 None
             },
-            built: Vec::new(),
+            built: HashMap::new(),
         }
     }
 
@@ -363,23 +363,18 @@ impl<'a> ProjectionDependencyScan<'a> {
         path: &Path,
         depth: usize,
     ) -> std::io::Result<(Vec<PathBuf>, Vec<ProjectionDependencyStamp>)> {
-        if let Some(unit) = self
-            .built
-            .iter()
-            .find(|unit| unit.directory == path && unit.depth == depth)
-        {
+        let built = self.built.entry(depth).or_default();
+        if let Some(unit) = built.get(path) {
             return Ok((unit.files.clone(), unit.directories.clone()));
         }
-        if let Some(unit) = self.previous.and_then(|units| {
-            units
-                .iter()
-                .find(|unit| unit.directory == path && unit.depth == depth)
-        }) {
+        if let Some(unit) = self
+            .previous
+            .and_then(|units| units.get(&depth))
+            .and_then(|units| units.get(path))
+        {
             if projection_dependencies_unchanged(&unit.directories) {
-                let unit = unit.clone();
-                let reused = (unit.files.clone(), unit.directories.clone());
-                self.built.push(unit);
-                return Ok(reused);
+                built.insert(path.to_path_buf(), unit.clone());
+                return Ok((unit.files.clone(), unit.directories.clone()));
             }
         }
         #[cfg(test)]
@@ -387,12 +382,13 @@ impl<'a> ProjectionDependencyScan<'a> {
         let mut files = Vec::new();
         let mut directories = Vec::new();
         projection_dependency_files(path, depth, &mut files, &mut directories)?;
-        self.built.push(ProjectionDependencyScanUnit {
-            directory: path.to_path_buf(),
-            depth,
-            files: files.clone(),
-            directories: directories.clone(),
-        });
+        built.insert(
+            path.to_path_buf(),
+            ProjectionDependencyScanUnit {
+                files: files.clone(),
+                directories: directories.clone(),
+            },
+        );
         Ok((files, directories))
     }
 }
@@ -1585,6 +1581,7 @@ fn active_work_items_from_projection(
         }
     }
     let mut grouped: Vec<(String, Vec<gwt::ActiveWorkAgentView>)> = Vec::new();
+    let mut group_positions = HashMap::with_capacity(agents.len());
     for agent in agents {
         let work_id = active_work_agent_work_id(
             &projection.project_root,
@@ -1593,11 +1590,12 @@ fn active_work_items_from_projection(
             Some(&projection.id),
         )
         .unwrap_or_else(|| projection.id.clone());
-        if let Some((_, group_agents)) = grouped.iter_mut().find(|(id, _)| id == &work_id) {
-            group_agents.push(agent.clone());
-        } else {
-            grouped.push((work_id, vec![agent.clone()]));
-        }
+        // Preserve the first agent's row position and the priority order within each Work.
+        let position = *group_positions.entry(work_id).or_insert_with_key(|id| {
+            grouped.push((id.clone(), Vec::new()));
+            grouped.len() - 1
+        });
+        grouped[position].1.push(agent.clone());
     }
 
     let projection_work_id = projection.git_details.as_ref().and_then(|details| {
