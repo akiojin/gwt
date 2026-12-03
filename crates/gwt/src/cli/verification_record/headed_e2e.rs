@@ -23,6 +23,15 @@ impl HeadedE2eEvidence {
     }
 }
 
+/// Environment variable opting a local verification run into headed mode.
+pub const HEADED_OPT_IN_ENV: &str = "GWT_HEADED_E2E";
+
+fn headed_opted_in() -> bool {
+    std::env::var(HEADED_OPT_IN_ENV)
+        .map(|value| matches!(value.trim(), "1" | "true"))
+        .unwrap_or(false)
+}
+
 pub struct Capture {
     directory: tempfile::TempDir,
     report_path: PathBuf,
@@ -46,22 +55,30 @@ impl Capture {
         })
     }
 
-    /// Evidence arguments for a command explicitly opted into a local headed run.
+    /// Evidence arguments for a verification command.
     ///
     /// Split out from [`Self::configure`] because a verification command is
     /// not always launched from a [`Command`]: Issue #4409 delegates it to the
     /// daemon as an explicit program/args/env request, and that path has to
     /// attach the same reporter by hand. Keeping both halves here means the
     /// two launch paths cannot drift into configuring different reporters.
+    ///
+    /// The run is headless by default (Issue #8121, applying the local
+    /// headless policy of Issue #7855): a headed Chromium steals focus and
+    /// pops windows over the operator's other work. A local headed run is
+    /// an explicit opt-in via the `GWT_HEADED_E2E` environment variable
+    /// (`1` or `true`).
     pub fn arguments(&self) -> Vec<String> {
-        vec![
-            "--headed".to_string(),
-            "--trace=on".to_string(),
-            format!(
-                "--reporter=list,{}",
-                self.directory.path().join("reporter.cjs").display()
-            ),
-        ]
+        let mut arguments = Vec::new();
+        if headed_opted_in() {
+            arguments.push("--headed".to_string());
+        }
+        arguments.push("--trace=on".to_string());
+        arguments.push(format!(
+            "--reporter=list,{}",
+            self.directory.path().join("reporter.cjs").display()
+        ));
+        arguments
     }
 
     /// The environment variable telling the reporter where to write, as a
@@ -173,8 +190,9 @@ mod tests {
 
         let mut command = gwt_core::process::hidden_command("playwright");
         capture.configure(&mut command);
-        assert_eq!(command.get_args().next().unwrap(), "--headed");
-        assert!(command.get_args().any(|arg| arg == "--trace=on"));
+        // Headless by default: no --headed unless GWT_HEADED_E2E opts in.
+        assert!(!command.get_args().any(|arg| arg == "--headed"));
+        assert_eq!(command.get_args().next().unwrap(), "--trace=on");
         assert!(command.get_envs().any(|(key, value)| {
             key == "GWT_HEADED_E2E_REPORT" && value == Some(capture.report_path.as_os_str())
         }));
