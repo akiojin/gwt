@@ -1,8 +1,48 @@
-//! Wire commands for the authenticated mobile transport.
+//! Command decoding and event scoping for the authenticated mobile transport.
 
+use gwt_core::repo_hash::ProjectKey;
 use serde::Deserialize;
 
-use crate::mobile_host::transport::MAX_FRAME_BYTES;
+use crate::{mobile_host::transport::MAX_FRAME_BYTES, protocol::BackendEvent};
+
+/// Check whether the event is eligible for mobile delivery. The caller supplies
+/// trusted Host provenance and the panes currently permitted in the authorized
+/// Project. Live session authorization is checked separately at send time.
+pub fn allows_backend_event(
+    event: &BackendEvent,
+    authorized_project: &ProjectKey,
+    source_project: &ProjectKey,
+    allows_pane: impl Fn(&str) -> bool,
+) -> bool {
+    if source_project != authorized_project {
+        return false;
+    }
+
+    match event {
+        BackendEvent::WorkspaceState { workspace } => {
+            let [tab] = workspace.tabs.as_slice() else {
+                return false;
+            };
+            tab.project_key == authorized_project.as_str()
+                && workspace.active_tab_id.as_deref() == Some(tab.id.as_str())
+                && workspace.recent_projects.is_empty()
+                && tab.workspace.work_items.is_empty()
+                && tab.execution.as_ref().is_none_or(|execution| {
+                    execution.project_key == authorized_project.as_str()
+                        && execution.operation_outcome.is_none()
+                })
+                && tab
+                    .workspace
+                    .windows
+                    .iter()
+                    .all(|window| window.pm_activity.is_none() && allows_pane(&window.id))
+        }
+        BackendEvent::TerminalOutput { id, .. }
+        | BackendEvent::TerminalSnapshot { id, .. }
+        | BackendEvent::TerminalPreview { id, .. } => allows_pane(id),
+        _ => false,
+    }
+}
 
 /// Decoded payload. The caller supplies the authenticated session and Project
 /// and authorizes the command before processing it.
@@ -67,8 +107,121 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_command, MobileCommand};
-    use crate::mobile_host::transport::MAX_FRAME_BYTES;
+    use gwt_core::repo_hash::ProjectKey;
+
+    use super::{allows_backend_event, decode_command, MobileCommand};
+    use crate::{
+        mobile_host::transport::MAX_FRAME_BYTES,
+        persistence::{default_workspace_state, ProjectKind},
+        protocol::{
+            AppStateView, BackendEvent, HubStateView, ProjectTabView, RecentProjectView,
+            WorkspaceView,
+        },
+    };
+
+    #[test]
+    fn allows_only_a_single_project_snapshot_with_authorized_panes() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let mut workspace = AppStateView {
+            app_version: "1.0.0".into(),
+            tabs: vec![ProjectTabView {
+                id: "tab-1".into(),
+                project_key: project.to_string(),
+                title: "Project".into(),
+                project_root: "/project".into(),
+                project_scope: project.to_string(),
+                kind: ProjectKind::Git,
+                workspace: WorkspaceView {
+                    windows: default_workspace_state().windows,
+                    work_items: Vec::new(),
+                },
+                running_agent_count: 0,
+                running_agents: Vec::new(),
+                execution: None,
+            }],
+            active_tab_id: Some("tab-1".into()),
+            recent_projects: Vec::new(),
+        };
+        let allows = |workspace, source| {
+            allows_backend_event(
+                &BackendEvent::WorkspaceState { workspace },
+                &project,
+                source,
+                |id| id == "claude-1",
+            )
+        };
+        assert!(!allows(workspace.clone(), &project));
+        workspace.tabs[0].workspace.windows.truncate(1);
+        assert!(allows(workspace.clone(), &project));
+        assert!(!allows(workspace.clone(), &foreign));
+        workspace.tabs.push(workspace.tabs[0].clone());
+        assert!(!allows(workspace.clone(), &project));
+        workspace.tabs.pop();
+        workspace.recent_projects.push(RecentProjectView {
+            path: "/other-project".into(),
+            title: "Other Project".into(),
+            kind: ProjectKind::Git,
+            project_key: Some(foreign.to_string()),
+        });
+        assert!(!allows(workspace.clone(), &project));
+        workspace.recent_projects.clear();
+        workspace.tabs[0].workspace.windows[0].pm_activity =
+            Some(crate::pm_activity::PmActivity::Starting);
+        assert!(!allows(workspace.clone(), &project));
+        workspace.tabs[0].workspace.windows[0].pm_activity = None;
+        workspace.tabs[0].project_key = foreign.to_string();
+        assert!(!allows(workspace, &project));
+    }
+
+    #[test]
+    fn accepts_only_allowed_terminal_events_from_the_bound_project() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let allows = |event: &BackendEvent, source: &ProjectKey| {
+            allows_backend_event(event, &project, source, |id| id == "pane-1")
+        };
+        let output = |id: &str| BackendEvent::TerminalOutput {
+            id: id.into(),
+            data_base64: "YQ==".into(),
+        };
+        assert!(allows(&output("pane-1"), &project));
+        assert!(allows(
+            &BackendEvent::TerminalSnapshot {
+                id: "pane-1".into(),
+                data_base64: "YQ==".into(),
+            },
+            &project,
+        ));
+        assert!(allows(
+            &BackendEvent::TerminalPreview {
+                id: "pane-1".into(),
+                text: "a".into(),
+            },
+            &project,
+        ));
+        assert!(!allows(&output("pane-1"), &foreign));
+        assert!(!allows(&output("pane-2"), &project));
+        assert!(!allows(
+            &BackendEvent::HubState {
+                hub: HubStateView {
+                    orphan_daemons: Vec::new(),
+                    app_version: "1.0.0".into(),
+                    projects: Vec::new(),
+                    recent_projects: Vec::new(),
+                },
+            },
+            &project,
+        ));
+        assert!(!allows(
+            &BackendEvent::ProjectViewChallenge {
+                project_key: project.to_string(),
+                generation: 1,
+                nonce: "private".into(),
+            },
+            &project,
+        ));
+    }
 
     #[test]
     fn decodes_only_the_mobile_command_payload() {
