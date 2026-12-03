@@ -635,9 +635,6 @@ process-env-write|crates/gwt/src/cli/test_support.rs|with_fake_gh
 process-env-write|crates/gwt/src/cli/test_support.rs|with_fake_gh_capture
 process-env-write|crates/gwt/src/cli/trusted_store.rs|gc_removes_only_orphaned_marked_siblings
 process-env-write|crates/gwt/src/cli/trusted_store.rs|git_worktree_roundtrips_through_repo_scoped_store
-process-env-write|crates/gwt/src/cli/update/tests.rs|run_apply_returns_zero_in_ci
-process-env-write|crates/gwt/src/cli/update/tests.rs|run_check_only_returns_zero_in_ci
-process-env-write|crates/gwt/src/cli/update/tests.rs|running_gui_dispatch_stages_the_requested_payload_and_authenticates
 process-env-write|crates/gwt/src/cli/verification_lease.rs|cargo_target_resolution_respects_configuration_and_command_overrides
 process-env-write|crates/gwt/src/cli/verification_lease.rs|known_node_test_is_slot_admitted_and_bounded
 process-env-write|crates/gwt/src/cli/verification_lease.rs|known_short_non_cargo_gates_are_light_and_unknown_commands_stay_heavy
@@ -708,7 +705,6 @@ process-env-write|crates/gwt/src/embedded_server.rs|execution_binding_probe_fenc
 process-env-write|crates/gwt/src/embedded_server.rs|execution_binding_probe_route_rejects_prepared_authority_until_activation
 process-env-write|crates/gwt/src/embedded_server.rs|handle_frontend_message_flushes_held_pm_wake_after_composer_submit
 process-env-write|crates/gwt/src/embedded_server.rs|settled_session_pane_socket_allows_observation_and_refuses_mutation
-process-env-write|crates/gwt/src/gui_single_instance.rs|with_force_env
 process-env-write|crates/gwt/src/index_resources.rs|resources_report_the_actual_cross_project_holder_before_runner_spawn
 process-env-write|crates/gwt/src/index_search.rs|git_context_spawn_failure_maps_to_search_unavailable
 process-env-write|crates/gwt/src/index_search.rs|hanging_git_context_probe_is_bounded_and_maps_to_search_unavailable
@@ -800,7 +796,6 @@ process-env-write|crates/gwt/tests/board_cli_test.rs|local_board_succeeds_when_d
 process-env-write|crates/gwt/tests/cli_test.rs|dispatch_hook_event_runs_in_process_without_stdout_noise
 process-env-write|crates/gwt/tests/cli_test.rs|dispatch_hook_runtime_state_without_env_is_silent_ok
 process-env-write|crates/gwt/tests/cli_test.rs|issue_3693_json_recovery_retargets_and_closes_wrong_base_pr
-process-env-write|crates/gwt/tests/gui_single_instance_test.rs|unset_force_new_instance
 process-env-write|crates/gwt/tests/hook_diagnostics_test.rs|hook_event_writes_opt_in_handler_timing_without_stdout_noise
 process-env-write|crates/gwt/tests/hook_diagnostics_test.rs|hook_handler_failure_is_recorded_in_the_error_ledger_with_handler_context
 process-env-write|crates/gwt/tests/hook_diagnostics_test.rs|pm_prompt_profile_records_receipt_failure_as_error
