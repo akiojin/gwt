@@ -1134,7 +1134,7 @@ fn confirm_durable() -> io::Result<()> {
         .open(&registry_path)?
         .sync_all()?;
     #[cfg(test)]
-    if std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
+    if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
         .is_some_and(|target| Path::new(&target) == registry_path)
     {
         let marker = registry_path.with_extension("parent-sync-fail-once");
