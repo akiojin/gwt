@@ -1400,6 +1400,9 @@ fn fold_work_events(
         }
     }
 
+    // Applying events can append Works, but only finalization reorders them.
+    // Index touched IDs lazily so a one-event intake still does one lookup.
+    let mut work_positions = HashMap::new();
     let mut processed_event_ids = seen_event_ids.clone();
     let mut reported_applied_event_ids = HashSet::new();
     for mut events in event_groups {
@@ -1436,11 +1439,19 @@ fn fold_work_events(
         };
 
         let event = events.remove(canonical_index);
-        let terminal_cutoff = projection
-            .work_items
-            .iter()
-            .find(|item| item.id == event.work_item_id)
-            .and_then(terminal_close_time);
+        let existing_index = work_positions
+            .get(&event.work_item_id)
+            .copied()
+            .or_else(|| {
+                let index = projection
+                    .work_items
+                    .iter()
+                    .position(|item| item.id == event.work_item_id)?;
+                work_positions.insert(event.work_item_id.clone(), index);
+                Some(index)
+            });
+        let terminal_cutoff =
+            existing_index.and_then(|index| terminal_close_time(&projection.work_items[index]));
         if let Some(closed_at) = terminal_cutoff {
             // Structural lineage audits from another host may share a close
             // instant or arrive later with an earlier timestamp. They cannot
@@ -1451,7 +1462,12 @@ fn fold_work_events(
                 continue;
             }
         }
-        if projection.apply_event_for_batch(event) == WorkEventApplyOutcome::Applied {
+        if projection.apply_event_at(event, existing_index, true) == WorkEventApplyOutcome::Applied
+        {
+            if existing_index.is_none() {
+                let index = projection.work_items.len() - 1;
+                work_positions.insert(projection.work_items[index].id.clone(), index);
+            }
             if reported_applied_event_ids.insert(event_id.clone()) {
                 report.applied += 1;
             }
