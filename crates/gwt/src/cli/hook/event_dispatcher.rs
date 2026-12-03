@@ -457,7 +457,7 @@ fn handle_autonomous_answer_receipt(worktree_root: &Path, input: &str) -> Result
     let Some(current_gwt_session_id) = GwtSessionId::from_env() else {
         return Ok(false);
     };
-    let sessions_dir = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let sessions_dir = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .map(std::path::PathBuf::from)
         .and_then(|path| gwt_agent::sessions_dir_from_runtime_path(&path))
         .unwrap_or_else(gwt_core::paths::gwt_sessions_dir);
@@ -561,7 +561,7 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
         execution_binding_authorizes_current_generation, ExecutionOwnerKey, ExecutionOwnerKind,
     };
     use sha2::{Digest, Sha256};
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     gwt_agent::validate_session_id_path_component(&session_id).ok()?;
     let session = gwt_agent::Session::load(
         &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),

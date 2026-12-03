@@ -1169,7 +1169,10 @@ fn watched_surface_paths(worktree: &Path) -> Vec<PathBuf> {
 
 fn surface_fingerprint(surface: &[PathBuf], dependencies: &[PathBuf]) -> SurfaceFingerprint {
     SurfaceFingerprint {
-        env: SURFACE_AUDIT_ENV.iter().map(std::env::var_os).collect(),
+        env: SURFACE_AUDIT_ENV
+            .iter()
+            .map(|key| gwt_core::env::var_os(key))
+            .collect(),
         files: surface
             .iter()
             .chain(dependencies)

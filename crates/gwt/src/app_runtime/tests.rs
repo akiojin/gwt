@@ -687,14 +687,17 @@ exit 1
     }
 }
 
-fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvVar {
+fn path_with_tool_parent(tool: &Path) -> OsString {
     let parent = tool.parent().expect("tool parent");
     let mut paths = vec![parent.to_path_buf()];
-    if let Some(existing) = std::env::var_os("PATH") {
+    if let Some(existing) = gwt_core::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&existing));
     }
-    let joined = std::env::join_paths(paths).expect("join PATH");
-    ScopedEnvVar::set("PATH", joined)
+    std::env::join_paths(paths).expect("join PATH")
+}
+
+fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvVar {
+    ScopedEnvVar::set("PATH", path_with_tool_parent(tool))
 }
 
 fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvVar {
@@ -1634,12 +1637,20 @@ pub(super) fn owner_fixture_block_on<T: Send>(
     let home = gwt_core::test_support::gwt_home_override();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
+    let fixture_env = gwt::project_runtime::test_support::capture_owner_fixture_env();
+    let wake_budget = gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 let _dispatch = tracing::dispatcher::set_default(&dispatch);
                 let _home = home.as_ref().map(ScopedGwtHome::set);
                 let _clock = clock.map(gwt_core::operation_deadline::ScopedOperationClock::set);
+                let _fixture_env =
+                    gwt::project_runtime::test_support::pin_owner_fixture_env(&fixture_env);
+                let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                    &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+                    wake_budget,
+                );
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -8242,13 +8253,7 @@ fn owner_monitor_fail_before_pty(
     (detail, evidence, events)
 }
 
-fn owner_monitor_git_auth_failure(
-    root: &Path,
-    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
-    issue: u64,
-    delivery_id: Option<String>,
-) -> String {
-    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+fn write_owner_monitor_git_auth_fixture(root: &Path) -> PathBuf {
     let real_git = which::which("git").unwrap();
     let bin = root.join("git-auth-fixture-bin");
     fs::create_dir_all(&bin).unwrap();
@@ -8256,16 +8261,21 @@ fn owner_monitor_git_auth_failure(
     {
         use std::os::unix::fs::PermissionsExt;
         let git = bin.join("git");
-        fs::write(&git, format!("#!/bin/sh\nfor arg do\nif [ \"$arg\" = fetch ]; then\nprintf \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\\n\" >&2\nexit 128\nfi\ndone\nexec '{}' \"$@\"\n", real_git.display())).unwrap();
+        fs::write(&git, format!("#!/bin/sh\nfor arg do\nif [ \"$arg\" = fetch ] && [ -f \"${{0%/*}}/deny-fetch\" ]; then\nprintf \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\\n\" >&2\nexit 128\nfi\ndone\nexec '{}' \"$@\"\n", real_git.display())).unwrap();
         fs::set_permissions(git, fs::Permissions::from_mode(0o755)).unwrap();
     }
     #[cfg(windows)]
-    fs::write(bin.join("git.cmd"), format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"fetch\" goto denied\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:denied\r\necho fatal: could not read Username for 'https://github.com': terminal prompts disabled 1>&2\r\nexit /b 128\r\n", real_git.display())).unwrap();
-    let mut paths = vec![bin];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    let _path = ScopedEnvVar::set("PATH", std::env::join_paths(paths).unwrap());
+    fs::write(bin.join("git.cmd"), format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"fetch\" if exist \"%~dp0deny-fetch\" goto denied\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:denied\r\necho fatal: could not read Username for 'https://github.com': terminal prompts disabled 1>&2\r\nexit /b 128\r\n", real_git.display())).unwrap();
+    bin.join(if cfg!(windows) { "git.cmd" } else { "git" })
+}
+
+fn owner_monitor_git_auth_failure(
+    root: &Path,
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    issue: u64,
+    delivery_id: Option<String>,
+) -> String {
+    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
     let mut config = pane_control_tests::control_launch_config(root, issue);
     config.working_dir = None;
     config.branch = Some(format!("work/auth-failure-{issue}"));
@@ -8772,9 +8782,13 @@ fn assert_ack_preserves_failed_window_replacement(test_root: &Path, restart_exis
     );
     let _codex_home =
         gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", test_root.join(".codex"));
-    let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-    let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
+    let _session_id =
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime =
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _ready_nonce = gwt_core::test_support::ScopedEnvOverride::unset(
+        gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
+    );
     let mut fixture = monitor_relaunch_fixture(
         test_root,
         "ack-failed-window-replacement",

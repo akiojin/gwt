@@ -1,4 +1,6 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
+use gwt_skills::settings_local::ScopedHookBin;
 
 #[test]
 fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
@@ -1754,15 +1756,14 @@ fn app_runtime_active_work_projection_includes_managed_hook_health() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let stable = temp
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&repo).expect("generate codex hooks");
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
@@ -1808,12 +1809,12 @@ fn managed_hook_health_for_saved_row_ignores_ambient_session_runtime_state() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let foreign_runtime_path = temp.path().join("foreign-runtime-state.json");
     gwt::cli::hook::runtime_state::write_for_event(&foreign_runtime_path, "PreToolUse")
         .expect("runtime state");
-    let _runtime_path = ScopedEnvVar::set(
+    let _runtime_path = ScopedEnvOverride::set(
         gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
         &foreign_runtime_path,
     );
@@ -1840,7 +1841,7 @@ fn managed_hook_health_for_worktree_uses_the_latest_matching_session_state() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let sessions_dir = temp.path().join("sessions");
     fs::create_dir_all(&sessions_dir).unwrap();
@@ -1907,7 +1908,7 @@ fn managed_hook_health_for_one_hundred_forty_rows_reuses_session_json_within_one
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-    let _hook_bin = ScopedEnvVar::unset("GWT_HOOK_BIN");
+    let _hook_bin = ScopedEnvOverride::unset("GWT_HOOK_BIN");
     let sessions_dir = temp.path().join("sessions");
     let sessions = (0..140)
         .map(|index| {
@@ -1975,7 +1976,7 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
         fs::create_dir_all(local.parent().unwrap()).unwrap();
         run_git(worktree, &["init", "-q"]);
         fs::write(&local, "local").unwrap();
-        let _local_hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &local);
+        let _local_hook_bin = ScopedHookBin::set(&local);
         gwt_skills::generate_settings_local(worktree).unwrap();
         gwt_skills::generate_codex_hooks(worktree).unwrap();
         gwt_skills::generate_opencode_hooks(worktree).unwrap();
@@ -1986,7 +1987,7 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
 
     super::super::startup::self_heal_managed_hooks_in_worktrees([
         first.as_path(),
@@ -1999,7 +2000,7 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
     // stable generation fallback must remain unchanged.
     for worktree in [&first, &second] {
         let local = worktree.join("target/debug/gwtd");
-        let _runtime_bin = ScopedEnvVar::set("GWT_BIN_PATH", &local);
+        let _runtime_bin = ScopedEnvOverride::set("GWT_BIN_PATH", &local);
         refresh_managed_gwt_assets_for_worktree(worktree).expect("old/debug GUI rematerialization");
     }
 
@@ -2104,7 +2105,7 @@ fn bootstrap_runs_managed_hook_self_heal_off_the_startup_path() {
     let missing_pin = temp
         .path()
         .join(format!("missing/gwtd{}", std::env::consts::EXE_SUFFIX));
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
     let config = repo.join(".codex/hooks.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let legacy = r#"{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"/repo/target/debug/gwtd hook event SessionStart"}]}]}}"#;
@@ -2158,7 +2159,7 @@ fn startup_self_heal_converges_legacy_config_to_explicit_hook_binary_pin() {
         r#"{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"/repo/target/debug/gwtd hook event SessionStart"}]}]}}"#,
     )
     .unwrap();
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
 
     super::super::startup::self_heal_managed_hooks_in_worktrees([worktree.as_path()]);
 
@@ -2194,7 +2195,7 @@ fn startup_self_heal_does_not_rewrite_canonical_config_for_missing_explicit_pin(
     let missing_pin = root
         .path()
         .join(format!("missing/gwtd{}", std::env::consts::EXE_SUFFIX));
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
@@ -2216,13 +2217,14 @@ fn startup_self_heal_ignores_ambient_corrupt_runtime_state() {
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let _hook_bin = ScopedHookBin::set(&stable);
     gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
     let runtime_path = root.path().join("runtime-state.json");
     fs::write(&runtime_path, "not-json").unwrap();
-    let _runtime_path = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _runtime_path =
+        ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     super::super::startup::self_heal_managed_hooks_in_worktrees([worktree.as_path()]);
 
@@ -2281,7 +2283,7 @@ fn startup_self_heal_converges_legacy_config_without_a_runtime_guard() {
     fs::write(&config, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
     serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&config).unwrap())
         .expect("legacy managed-hook fixture must be valid JSON");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing_pin);
+    let _hook_bin = ScopedHookBin::set(&missing_pin);
     let expected_hook_bin = missing_pin.display().to_string();
     let resolution_context = || {
         format!(
@@ -2352,12 +2354,17 @@ fn startup_self_heal_does_not_loop_on_missing_current_literal_fallback() {
     let root = tempfile::tempdir().expect("root");
     let worktree = root.path().join("worktree");
     {
-        let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", "gwtd");
+        let _hook_bin = ScopedHookBin::set("gwtd");
         gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
     }
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
-    let _path = ScopedEnvVar::set("PATH", "");
+    let empty_path = root.path().join("empty-path");
+    fs::create_dir(&empty_path).expect("create empty PATH directory");
+    let _path = ScopedEnvOverride::set(
+        "PATH",
+        std::env::join_paths([empty_path]).expect("encode fixture PATH"),
+    );
 
     super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
         [worktree.as_path()],
