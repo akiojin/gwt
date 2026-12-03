@@ -3,12 +3,13 @@ id: custom-agents-removal
 title: "Custom Agents 機能を廃止する — Hermes / OpenClaw / OpenCode 等が組み込みエージェントになり不要"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7026
-supersedes_issue: 7026
+supersedes_issues:
+  - 7026
 ---
 
 ## 目的と対象範囲

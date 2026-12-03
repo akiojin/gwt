@@ -3,12 +3,13 @@ id: process-env-thread-local-seam
 title: "ScopedEnvVar による process-global env 差し替えを variable 非依存の thread-local seam に一般化し、テストからの std::env::set_var を CI で禁止する"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 4072
-supersedes_issue: 4072
+supersedes_issues:
+  - 4072
 ---
 
 ## 目的と対象範囲

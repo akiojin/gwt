@@ -3,12 +3,13 @@ id: team-development-gex
 title: "チーム開発 on GEX — 複数開発者＋PM間会話による開発進行（GEX通信同期）"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7063
-supersedes_issue: 7063
+supersedes_issues:
+  - 7063
 ---
 
 ## 目的と対象範囲

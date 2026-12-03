@@ -3,12 +3,13 @@ id: gwtd-help-catalog-generation
 title: "gwtd ヘルプをカタログから生成し、網羅一致を CI で保証する"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7522
-supersedes_issue: 7522
+supersedes_issues:
+  - 7522
 ---
 
 ## 目的と対象範囲
@@ -40,9 +41,9 @@ gwtd 徹底監査（§10・§11 H-8/H-9）で、operation の発見可能性の�
 
 ## 受け入れ基準
 
-- [x] 全 family にヘルプが存在し、全 canonical operation がヘルプまたは pm.capabilities への導線から到達できる
-- [x] ヘルプ⇔カタログの網羅一致テストが存在し、未掲載の追加が CI で落ちる
-- [x] #4465 AC-6' の原則が全系統に一般化され、テスト名と実態が一致する（現行の workspace テストの10/15件問題が解消される）
+- 全 family にヘルプが存在し、全 canonical operation がヘルプまたは pm.capabilities への導線から到達できる
+- ヘルプ⇔カタログの網羅一致テストが存在し、未掲載の追加が CI で落ちる
+- #4465 AC-6' の原則が全系統に一般化され、テスト名と実態が一致する（現行の workspace テストの10/15件問題が解消される）
 
 ## 非機能要件
 

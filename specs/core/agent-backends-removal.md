@@ -3,12 +3,13 @@ id: agent-backends-removal
 title: "Agent Backends（Backend Override）を廃止する — 全層実装済みだが JS 送信と起動側の消費が無く dead-end のため製品から撤去する"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7505
-supersedes_issue: 7505
+supersedes_issues:
+  - 7505
 ---
 
 ## 目的と対象範囲

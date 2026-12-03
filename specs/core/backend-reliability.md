@@ -3,12 +3,13 @@ id: backend-reliability
 title: "Backend Reliability — actor 監督構造・資源ライフサイクル・制御プレーン一貫性・可観測性"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 3760
-supersedes_issue: 3760
+supersedes_issues:
+  - 3760
 ---
 
 ## 目的と対象範囲

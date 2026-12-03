@@ -3,12 +3,13 @@ id: common-pm-per-terminal
 title: "端末に1人の共通PM — 窓口は端末で1つ、実行文脈はプロジェクト単位に分離する"
 area: pm
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7053
-supersedes_issue: 7053
+supersedes_issues:
+  - 7053
 ---
 
 ## 目的と対象範囲

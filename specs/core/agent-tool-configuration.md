@@ -3,12 +3,13 @@ id: agent-tool-configuration
 title: "エージェント設定で各エージェントが利用するツール（Tool）を設定・変更できるようにする"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7278
-supersedes_issue: 7278
+supersedes_issues:
+  - 7278
 ---
 
 ## 目的と対象範囲

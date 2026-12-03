@@ -3,12 +3,13 @@ id: pm-launch-self-recovery
 title: "PM 起動が「死んだセッションの reservation の残存」で繰り返し全滅する — PM 起動経路の自己回復を一般化する"
 area: pm
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7543
-supersedes_issue: 7543
+supersedes_issues:
+  - 7543
 ---
 
 ## 目的と対象範囲

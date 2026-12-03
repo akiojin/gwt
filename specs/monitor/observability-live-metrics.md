@@ -3,12 +3,13 @@ id: observability-live-metrics
 title: "観測系 operation にライブ指標（メモリ・検証容量）を揃え、GUI の Not reported/unavailable を解消する"
 area: monitor
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7524
-supersedes_issue: 7524
+supersedes_issues:
+  - 7524
 ---
 
 ## 目的と対象範囲

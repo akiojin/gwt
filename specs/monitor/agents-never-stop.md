@@ -3,12 +3,13 @@ id: agents-never-stop
 title: "実装エージェントを止めない — queue に入れたものは必ず実行でき、依頼・再起動・更新・その他の操作で止まらない"
 area: monitor
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 5876
-supersedes_issue: 5876
+supersedes_issues:
+  - 5876
 ---
 
 ## 目的と対象範囲
@@ -82,22 +83,22 @@ Child owner Issue #6899 verifies disabled automatic drains do not block host lau
 
 ## 受け入れ基準
 
-- [ ] AC-1: queue に入った Issue を起動した窓は、起動前提の不足（binding、Workspace identity、hook trust、plan/tasks 欠如、hold、checkout）を理由に停止・blocked しない。前提を満たせない Issue は admission で除外され、除外理由が monitor.status に出る
-- [ ] AC-2: GUI 再起動・自動更新の前後で、稼働中だった各窓は PM の手作業なしに同じ owner・同じ作業から再開する（同じ session の継続、または context を引き継いだ後継 session）。再起動 3 回で手動回復 0 回
-- [ ] AC-3: 自動更新の適用は、稼働中の窓を作業途中で失わない（区切りを待つか、適用後に AC-2 で再開する）。更新待ちが無期限に残らない
-- [ ] AC-4: 必須 CI の単発失敗は、gwt が失敗 job の 1 回 rerun を自動で行ってから判定する。同じ head・同じ失敗で複数世代が blocked を繰り返さない
-- [ ] AC-5: 検証 lease の待ちで窓が止まらない。他プロジェクトを含めて FIFO の公平性があり、失敗した先頭 job が待ち行列を塞がず、再投入で順番を失わない。待ち時間の上限と、その間の窓の状態が観測できる
-- [ ] AC-6: blocked を宣言した世代は、PM の close/stop/requeue/launch_now 手順なしに後継へ引き継がれる。同じ理由での blocked 再宣言はしない
-- [ ] AC-7: 残作業 0 の Issue を Monitor が繰り返し起動しない
-- [ ] AC-8: 進捗の無い窓（一定時間 activity 無し、Board 投稿無し）を gwt が検出し、本人へ再開指示を届けるか、理由を needs_human に 1 件だけ出す。idle 窓にも指示が届く
-- [ ] AC-9: provider の capacity/rate limit で新しい窓または作業途中の窓が止まったままにならない。別 provider への切替か、待機と自動再開が行われる
-- [x] AC-9a: 作業途中のAgentがnative Codex capacity終了を表示したとき、RunningのままにせずWaitingと原因を投影し、既存PM idle wakeで一度通知する。引用・code・承認待ち・quota待ちを誤通知せず、PM busy/pausedの保留と回復時の古い通知破棄を保持する。
-- [ ] AC-10: 実測: 本 SPEC の完了判定は、連続 7 日間で「blocked 宣言のうち gwt が自分で解決できた区分（上表の A/B/C/D/E/F/G）」が 1 日 1 件以下、PM の手動回復が 0 回であること。merge ではなく実測で判定する
-- [ ] AC-11: 自動解決できない停止は、needs_human に 1 件だけ、具体的な行動 1 つを添えて出る。同じ停止が重複して出ない
+- AC-1: queue に入った Issue を起動した窓は、起動前提の不足（binding、Workspace identity、hook trust、plan/tasks 欠如、hold、checkout）を理由に停止・blocked しない。前提を満たせない Issue は admission で除外され、除外理由が monitor.status に出る
+- AC-2: GUI 再起動・自動更新の前後で、稼働中だった各窓は PM の手作業なしに同じ owner・同じ作業から再開する（同じ session の継続、または context を引き継いだ後継 session）。再起動 3 回で手動回復 0 回
+- AC-3: 自動更新の適用は、稼働中の窓を作業途中で失わない（区切りを待つか、適用後に AC-2 で再開する）。更新待ちが無期限に残らない
+- AC-4: 必須 CI の単発失敗は、gwt が失敗 job の 1 回 rerun を自動で行ってから判定する。同じ head・同じ失敗で複数世代が blocked を繰り返さない
+- AC-5: 検証 lease の待ちで窓が止まらない。他プロジェクトを含めて FIFO の公平性があり、失敗した先頭 job が待ち行列を塞がず、再投入で順番を失わない。待ち時間の上限と、その間の窓の状態が観測できる
+- AC-6: blocked を宣言した世代は、PM の close/stop/requeue/launch_now 手順なしに後継へ引き継がれる。同じ理由での blocked 再宣言はしない
+- AC-7: 残作業 0 の Issue を Monitor が繰り返し起動しない
+- AC-8: 進捗の無い窓（一定時間 activity 無し、Board 投稿無し）を gwt が検出し、本人へ再開指示を届けるか、理由を needs_human に 1 件だけ出す。idle 窓にも指示が届く
+- AC-9: provider の capacity/rate limit で新しい窓または作業途中の窓が止まったままにならない。別 provider への切替か、待機と自動再開が行われる
+- AC-9a: 作業途中のAgentがnative Codex capacity終了を表示したとき、RunningのままにせずWaitingと原因を投影し、既存PM idle wakeで一度通知する。引用・code・承認待ち・quota待ちを誤通知せず、PM busy/pausedの保留と回復時の古い通知破棄を保持する。
+- AC-10: 実測: 本 SPEC の完了判定は、連続 7 日間で「blocked 宣言のうち gwt が自分で解決できた区分（上表の A/B/C/D/E/F/G）」が 1 日 1 件以下、PM の手動回復が 0 回であること。merge ではなく実測で判定する
+- AC-11: 自動解決できない停止は、needs_human に 1 件だけ、具体的な行動 1 つを添えて出る。同じ停止が重複して出ない
 
-- [x] AC-12: 親 SPEC が OPEN で実行可能な未完 tasks と未達 AC が残る slice を正規精算した後、Monitor は PM の pane.close / stop / requeue / launch_now なしに、同じ owner の fresh 後継 generation を通常 admission 経由で一度だけ起動する。前任 Work の要約・次 AC / 最小 Plan を後継の入力に渡し、後継は現行 SPEC を再確認する。Completed の権限は再利用しない。全 tasks/AC 完了、CLOSED、hold、他 owner、生存中の producing holder、読取不能な前提は継続させない。再scan・prefs再読込・再起動で重複起動しない。7日実測と親 AC-10 の証明は別に残す。
+- AC-12: 親 SPEC が OPEN で実行可能な未完 tasks と未達 AC が残る slice を正規精算した後、Monitor は PM の pane.close / stop / requeue / launch_now なしに、同じ owner の fresh 後継 generation を通常 admission 経由で一度だけ起動する。前任 Work の要約・次 AC / 最小 Plan を後継の入力に渡し、後継は現行 SPEC を再確認する。Completed の権限は再利用しない。全 tasks/AC 完了、CLOSED、hold、他 owner、生存中の producing holder、読取不能な前提は継続させない。再scan・prefs再読込・再起動で重複起動しない。7日実測と親 AC-10 の証明は別に残す。
 
-- [x] AC-13: 正規 issue.monitor.wait の成功 receipt 後、同じ owner/session/generation の有効 wait は期限または明示解除まで後続 writer によって失われず、正当な長い待機は Stop/継続へ一貫して反映される。正常保持・期限/明示解除・競合 writer・正当長 wait・stale/foreign 拒否を対照検証し、raw state 手編集や Done Work 書換を回復手段にしない（B3、PM 8b0171d0）。
+- AC-13: 正規 issue.monitor.wait の成功 receipt 後、同じ owner/session/generation の有効 wait は期限または明示解除まで後続 writer によって失われず、正当な長い待機は Stop/継続へ一貫して反映される。正常保持・期限/明示解除・競合 writer・正当長 wait・stale/foreign 拒否を対照検証し、raw state 手編集や Done Work 書換を回復手段にしない（B3、PM 8b0171d0）。
 
 ### Issue #6690: delivered rows and failure state
 

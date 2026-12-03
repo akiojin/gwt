@@ -3,12 +3,13 @@ id: hermes-llm-endpoint-selection
 title: "Hermes の接続先 LLM（Z.ai GLM / ローカル LLM 等）をエージェント設定と Monitor 起動プロファイルで選択・切替できるようにする"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7025
-supersedes_issue: 7025
+supersedes_issues:
+  - 7025
 ---
 
 ## 目的と対象範囲

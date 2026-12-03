@@ -3,12 +3,13 @@ id: clean-environment-bootstrap
 title: "クリーン環境でブートストラップできない — 対応エージェント未導入だとPM自体が起動できず、回復入口のINSTALLも塞がれる"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7020
-supersedes_issue: 7020
+supersedes_issues:
+  - 7020
 ---
 
 ## 目的と対象範囲

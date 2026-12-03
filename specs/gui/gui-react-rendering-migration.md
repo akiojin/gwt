@@ -3,12 +3,13 @@ id: gui-react-rendering-migration
 title: "GUI の描画層を React に移す — Issue #5016 の状態モデルを React で描画し、全 UI 面を宣言的コンポーネントへ段階移行する"
 area: gui
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 6943
-supersedes_issue: 6943
+supersedes_issues:
+  - 6943
 ---
 
 ## 目的と対象範囲

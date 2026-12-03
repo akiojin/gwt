@@ -3,13 +3,14 @@ id: setup-prerequisites-discoverability
 title: "初回セットアップの前提条件が発見できない — 必要なツール（npm・Python等）と導入手順が製品内から分からない"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - clean-environment-bootstrap
 issues:
   - 7022
-supersedes_issue: 7022
+supersedes_issues:
+  - 7022
 ---
 
 ## 目的と対象範囲

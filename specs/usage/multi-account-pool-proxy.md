@@ -3,12 +3,13 @@ id: multi-account-pool-proxy
 title: "アカウントプールとプロキシ方式による複数アカウント運用（独立要件）"
 area: usage
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7691
-supersedes_issue: 7691
+supersedes_issues:
+  - 7691
 ---
 
 ## 目的と対象範囲

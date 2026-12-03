@@ -3,12 +3,13 @@ id: issue-monitor-history-separation
 title: "Issue Monitor の完了・精算の履歴（closure_records など）を、毎回読み書きする record から分離する"
 area: monitor
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 7575
-supersedes_issue: 7575
+supersedes_issues:
+  - 7575
 ---
 
 ## 目的と対象範囲

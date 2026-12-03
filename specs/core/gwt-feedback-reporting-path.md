@@ -3,12 +3,13 @@ id: gwt-feedback-reporting-path
 title: "gwt 由来の問題を他プロジェクトから gwt へ報告するフィードバック経路 — 他リポジトリは承認制、gwt 自体は強制起票"
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 4810
-supersedes_issue: 4810
+supersedes_issues:
+  - 4810
 ---
 
 ## 目的と対象範囲
