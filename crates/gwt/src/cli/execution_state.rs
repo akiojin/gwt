@@ -1933,8 +1933,14 @@ pub fn reap_startup_defunct_active_generation(
     // missing pointer for exactly the owners this reaper exists for. The
     // heal is idempotent and never touches the owner ledger; a heal error is
     // reported by the strict read that follows, never masked here.
-    let _ = heal_missing_generation_publication(&candidate.worktree, candidate.owner);
     with_generation_activation_leases(&candidate.worktree, candidate.owner, |context| {
+        if !context
+            .worktree_trusted_dir
+            .join(GENERATION_POINTER_FILE)
+            .try_exists()?
+        {
+            let _ = heal_missing_generation_publication_under_lease(context);
+        }
         let mut owner_ledger =
             load_owner_generation_ledger_from_context(context)?.ok_or_else(|| {
                 io::Error::new(
@@ -1997,28 +2003,25 @@ pub fn reap_startup_defunct_active_generation(
             return Ok(StartupActiveGenerationReapOutcome::Replayed);
         }
 
-        let strict = load_generation_ledger_from_context(context)?.ok_or_else(|| {
-            invalid_generation_data("startup reaper lost strict generation authority")
-        })?;
-        let Some(current) = strict.current_generation().cloned() else {
-            return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-        };
-        if current.identity.generation_id != candidate.generation_id
-            || current.identity.worktree_binding_hash != context.worktree_binding_hash
-            || strict.effective_status_for(&current) != ExecutionControlStatus::Active
-            || execution_binding_for_generation(&strict, &current) != candidate.execution_binding
+        // Both activation leases are still held. This is the same validated
+        // owner ledger against which the worktree's independent files must agree.
+        validate_worktree_generation_publication(context, &owner_ledger)?;
+        if owner_ledger.effective_status_for(&owner_current) != ExecutionControlStatus::Active
+            || execution_binding_for_generation(&owner_ledger, &owner_current)
+                != candidate.execution_binding
             || !execution_binding_authorizes_lifecycle_descendant(
-                &strict,
-                &current,
+                &owner_ledger,
+                &owner_current,
                 &candidate.session_id,
                 &expected_session.execution_binding.identity,
             )
-            || current_generation_has_prepared_transaction(&strict, &current.identity.generation_id)
+            || current_generation_has_prepared_transaction(
+                &owner_ledger,
+                &owner_current.identity.generation_id,
+            )
         {
             return Ok(StartupActiveGenerationReapOutcome::Unchanged);
         }
-        owner_ledger = strict;
-
         gwt_agent::with_session_path_lease(sessions_dir, &candidate.session_id, |session_state| {
             let gwt_agent::SessionPathState::Present(session) = session_state else {
                 return Ok(StartupActiveGenerationReapOutcome::Unchanged);
@@ -4491,6 +4494,14 @@ fn read_strict_generation_ledger(
     let Some(ledger) = read_validated_owner_ledger(context)? else {
         return Ok(None);
     };
+    validate_worktree_generation_publication(context, &ledger)?;
+    Ok(Some(ledger))
+}
+
+fn validate_worktree_generation_publication(
+    context: &GenerationTransactionContext,
+    ledger: &ExecutionGenerationLedger,
+) -> io::Result<()> {
     let pointer_contents = crate::cli::trusted_store::read_from_resolved_dir(
         &context.worktree_trusted_dir,
         GENERATION_POINTER_FILE,
@@ -4513,8 +4524,7 @@ fn read_strict_generation_ledger(
             "flat execution projection is missing after ledger ownership was established",
         )
     })?;
-    validate_generation_pointer(&pointer, &ledger, &projection)?;
-    Ok(Some(ledger))
+    validate_generation_pointer(&pointer, ledger, &projection)
 }
 
 pub fn load_generation_ledger(
@@ -22948,11 +22958,17 @@ mod tests {
             let session_before = fs::read(&session_path).unwrap();
             let runtime_before = fs::read(&runtime_path).unwrap();
 
+            GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
             assert!(matches!(
                 reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[],)
                     .unwrap(),
                 StartupActiveGenerationReapOutcome::Unchanged
             ));
+            assert_eq!(
+                GENERATION_LEDGER_VALIDATION_COUNT.with(std::cell::Cell::get),
+                1,
+                "a published holder needs one owner ledger validation under its leases",
+            );
 
             assert_eq!(
                 generation_authority_bytes(worktree.path(), owner),

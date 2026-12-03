@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
@@ -4051,6 +4052,23 @@ pub(crate) fn set_unlocked_read_observer_for_test(observer: Option<std::rc::Rc<d
 /// Read one stable registry/raw/registry generation, lock-free unless a commit
 /// tears the first attempt (Issue #7851).
 pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
+    static LAST_READ: Mutex<Option<Arc<ProvenProjectRead>>> = Mutex::new(None);
+    read_project_with_cache(path, &LAST_READ)
+}
+
+// Only the last, fully published project is retained. The read fence still runs
+// on every call, including checks of the canonical mirror and recovery floor.
+struct ProvenProjectRead {
+    path: PathBuf,
+    generation: (String, Option<String>),
+    mirror: String,
+    prefs: IssueMonitorPrefs,
+}
+
+fn read_project_with_cache(
+    path: &Path,
+    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+) -> io::Result<Option<IssueMonitorPrefs>> {
     let Some(key) = source_key(path) else {
         return Ok(None);
     };
@@ -4112,6 +4130,18 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
             std::thread::yield_now();
             continue;
         }
+        let previous = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(previous) = previous.filter(|previous| {
+            previous.path == path
+                && previous.generation == after
+                && observed.as_ref() == Some(&previous.mirror)
+                && floor.as_ref() == Some(&previous.mirror)
+        }) {
+            return Ok(Some(previous.prefs.clone()));
+        }
         let (core, record) = after;
         let (after, mut proven) =
             decode_registry_proven(&core, Mirrors::Only(&key), &|_| Ok(record.clone()))?;
@@ -4131,11 +4161,24 @@ pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>>
                     return Err(invalid(format!("Agent recovery floor conflict for {key}: observed={floor_hash}; read agent.registry.status and explicitly reconcile with expected_floor_sha256")));
                 }
             }
-            return match proven.remove(&key) {
+            let prefs = match proven.remove(&key) {
                 Some(committed) => project_decoded(&after, &key, committed),
                 None => project(&after, &key, Some(&source.after_json)),
+            }?;
+            if let Some(mirror) = observed
+                .filter(|mirror| mirror == &source.after_json && floor.as_ref() == Some(mirror))
+            {
+                *cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Arc::new(ProvenProjectRead {
+                        path: path.to_owned(),
+                        generation: (core, record),
+                        mirror,
+                        prefs: prefs.clone(),
+                    }));
             }
-            .map(Some);
+            return Ok(Some(prefs));
         }
         let prefs = decode(observed.as_deref())?;
         if prefs.schema_version != 1 || prefs.agent_roster.is_some() {
@@ -8091,6 +8134,31 @@ mod tests {
         assert_eq!(resolve_member_id(&a_root, old_id).unwrap(), a_id);
         assert_eq!(resolve_member_id(&b_root, old_id).unwrap(), b_id);
         assert_eq!(fs::read(super::path()).unwrap(), committed);
+    }
+
+    #[test]
+    fn unchanged_project_read_reuses_proof_but_detects_changed_mirror_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let cache = Mutex::new(None);
+        let before = read_project_with_cache(&path, &cache).unwrap().unwrap();
+        take_registry_io_for_test();
+        assert_eq!(
+            read_project_with_cache(&path, &cache).unwrap(),
+            Some(before)
+        );
+        assert_eq!(take_registry_io_for_test().mirror_decodes, 0);
+
+        let floor = path.with_extension("committed.json");
+        let mut bytes = fs::read(&floor).unwrap();
+        bytes[0] = b'!';
+        fs::write(floor, bytes).unwrap();
+        assert!(read_project_with_cache(&path, &cache)
+            .unwrap_err()
+            .to_string()
+            .contains("floor conflict"));
     }
 
     #[test]
