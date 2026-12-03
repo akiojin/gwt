@@ -691,8 +691,6 @@ process-env-write|crates/gwt/src/bin/gwtd.rs|pm_runtime_remote_discovery_uses_ex
 process-env-write|crates/gwt/src/bin/gwtd.rs|search_json_uses_local_env_without_eager_repository_cache_resolution
 process-env-write|crates/gwt/src/board_audience.rs|branch_mentions_reach_normal_show_and_reminder
 process-env-write|crates/gwt/src/board_audience.rs|isolate_gwt_home
-process-env-write|crates/gwt/src/board_remote/slack.rs|drop
-process-env-write|crates/gwt/src/board_remote/slack.rs|set
 process-env-write|crates/gwt/src/branch_cleanup.rs|cleanup_selected_branch_keeps_worktree_when_codex_config_is_malformed
 process-env-write|crates/gwt/src/branch_cleanup.rs|cleanup_selected_branch_revokes_codex_project_trust_before_removal
 process-env-write|crates/gwt/src/branch_cleanup.rs|cleanup_selected_branch_revokes_trust_for_missing_prunable_worktree
