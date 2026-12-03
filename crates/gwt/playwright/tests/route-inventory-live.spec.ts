@@ -91,11 +91,15 @@ test.describe("SPEC #3820 route inventory", () => {
 // budget, and whose production instrumentation a CI runner can drive, must stay
 // there. Each route is driven on a fresh isolated instance and judged by
 // `perf.summary`, so the budget values stay in crates/gwt/src/perf and a route
-// that stops recording fails as well (the Issue #8040 class). Not gated here:
-// P08 search needs the real embedding model, P18 scroll has no #3700 route, and
-// P16 hook health keeps its own Rust budget test.
+// that stops recording fails as well (the Issue #8040 class). P18 scroll has no
+// #3700 route, so the page measures it against the interaction budget plus one
+// frame. Not gated here: P08 search needs the real embedding model (nightly
+// `real_e5_search_route_stays_within_its_budget`), and P16 hook health keeps
+// its own Rust budget test.
 const GATE_OPENS = 10;
 const GATE_SAMPLES = 20;
+// crates/gwt/src/perf/budget.rs DEFAULT_FRAME_BUDGET_MS; perf.summary does not report it.
+const FRAME_BUDGET_MS = 16;
 const GATED_ROUTES = [
   { path: "P02", target: "route:project.open", operations: GATE_OPENS },
   { path: "P04", target: "route:pane.create", operations: GATE_SAMPLES },
@@ -157,6 +161,9 @@ test.describe("SPEC #3820 route budget gate", () => {
         await page.waitForTimeout(300);
       }
 
+      // P18: wheel input on the top Shell until the frame presenting the moved viewport.
+      const scroll = await scrollLatency(page, shells[shells.length - 1], GATE_SAMPLES);
+
       // P05: every accepted close is one route:pane.close sample.
       for (const id of shells) {
         await sendLiveGwtEvent(page, { kind: "close_window", id });
@@ -179,17 +186,21 @@ test.describe("SPEC #3820 route budget gate", () => {
         .filter(route => (route.count ?? 0) < Math.ceil(route.operations * 0.9))
         .map(route => route.path),
         { timeout: 30_000, message: "routes below the minimum sample count" }).toEqual([]);
-      const gated = summary();
+      const report = JSON.parse(fixtureOperation(fixture, "perf.summary").output);
+      const interaction = report.monitoring_rules.find((rule: any) => rule.budget_source === "interaction_class_default").budget;
+      const gated = [...summary(), { path: "P18", target: "page:terminal.scroll", operations: GATE_SAMPLES, ...scroll,
+        budget: interaction + FRAME_BUDGET_MS, over_budget: !(scroll.p95 <= interaction + FRAME_BUDGET_MS) }];
       await info.attach(`route-budget-gate-${theme}`, { body: JSON.stringify(gated, null, 2), contentType: "application/json" });
       const out = process.env.GWT_PERF_INVENTORY_OUT;
       if (out) {
         await mkdir(out, { recursive: true });
         await writeFile(join(out, `route-budget-gate-${theme}.json`), JSON.stringify(gated, null, 2) + "\n");
       }
-      for (const route of gated) {
-        expect(route.budget, `${route.path} ${route.target} must carry a #3700 budget`).toBeGreaterThan(0);
-        expect(route.over_budget, `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`).toBe(false);
-      }
+      expect(gated.filter(route => !(route.budget > 0)).map(route => route.path), "routes without a #3700 budget").toEqual([]);
+      // One list, so a single run names every route that left its budget.
+      expect(gated.filter(route => route.over_budget !== false)
+        .map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
+      "routes over budget").toEqual([]);
       expect(errors, "console and page errors").toEqual([]);
     } finally {
       await fixture.stop();
@@ -253,12 +264,55 @@ async function waitOwnerHealthy(page: Page) {
   expect(readiness, "GUI presence (Healthy project owner)").toBe("project_owner_health");
 }
 
-async function projectWindows(page: Page): Promise<Array<{ id: string; preset: string }>> {
+async function projectWindows(page: Page): Promise<Array<{ id: string; preset: string; z_index?: number }>> {
   return page.evaluate(() => {
     // Not the bounded message buffer: 20 Shells emit enough terminal frames to evict the snapshot.
     const workspace = (window as any).__gwtPlaywrightWorkspaceState?.workspace;
     return (workspace?.tabs ?? []).flatMap((tab: any) => tab.workspace.windows);
   });
+}
+
+// Inventory P18: the wheel event timeStamp until the callback of the first
+// animation frame that observes the moved xterm viewport, over a 3000-line
+// scrollback.
+async function scrollLatency(page: Page, id: string, samples: number) {
+  // Only the front window lays out its terminal, and only a load picks it up.
+  await sendLiveGwtEvent(page, { kind: "focus_window", id });
+  await expect.poll(async () => (await projectWindows(page)).reduce((top, window) =>
+    !top || (window.z_index || 0) > (top.z_index || 0) ? window : top, null as { id: string; z_index?: number } | null)?.id).toBe(id);
+  await page.reload();
+  await expect(page.locator(`.split-pane .workspace-window[data-id="${id}"]`)).toBeVisible();
+  // Output written before the terminal attaches arrives as a screen snapshot without scrollback.
+  await expect.poll(() => page.evaluate(id => (window as any).__gwtTerminalTestApi.bufferText(id).trim(), id),
+    { timeout: 30_000, message: "prompt of the attached Shell" }).toMatch(/[^\n]+[>$#%]$/);
+  await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: "seq 1 3000\r" });
+  await expect.poll(() => page.evaluate(id => (window as any).__gwtTerminalTestApi.metrics(id).baseY, id),
+    { timeout: 30_000, message: "scrollback of the scrolled Shell" }).toBeGreaterThan(1000);
+  const box = (await page.locator(`.workspace-window[data-id="${id}"] .xterm-screen`).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const values: number[] = [];
+  for (let index = 0; index < samples; index += 1) {
+    const pending = page.evaluate(id => new Promise<number>((resolve, reject) => {
+      const api = (window as any).__gwtTerminalTestApi;
+      const before = api.metrics(id).viewportY;
+      const started = performance.now();
+      let wheel = 0;
+      document.addEventListener("wheel", event => { wheel = event.timeStamp; }, { capture: true, passive: true, once: true });
+      const tick = () => {
+        // Not the frame start time rAF passes: that hides a slow wheel handler.
+        if (wheel > 0 && api.metrics(id).viewportY !== before) return resolve(performance.now() - wheel);
+        if (performance.now() - started > 10_000) return reject(new Error("no frame presented the scrolled viewport"));
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }), id);
+    await page.mouse.wheel(0, index % 2 === 0 ? -400 : 400);
+    values.push(await pending);
+    await page.waitForTimeout(150);
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = (q: number) => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)];
+  return { count: values.length, p50: rank(0.5), p95: rank(0.95), max: sorted[sorted.length - 1] };
 }
 
 async function createShell(page: Page): Promise<string> {
