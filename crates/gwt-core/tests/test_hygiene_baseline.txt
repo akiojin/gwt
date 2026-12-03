@@ -192,8 +192,6 @@ unlocked-process-env|crates/gwt/src/cli/update/tests.rs|run_check_only_returns_z
 unlocked-process-env|crates/gwt/src/gui_single_instance.rs|with_force_env
 unlocked-process-env|crates/gwt/src/index_worker.rs|drop
 unlocked-process-env|crates/gwt/src/index_worker.rs|set
-unlocked-process-env|crates/gwt/tests/board_reminder_hook_test.rs|drop
-unlocked-process-env|crates/gwt/tests/board_reminder_hook_test.rs|set
 unlocked-process-env|crates/gwt/tests/daemon_runtime_hook_test.rs|drop
 unlocked-process-env|crates/gwt/tests/daemon_runtime_hook_test.rs|set
 unlocked-process-env|crates/gwt/tests/daemon_runtime_hook_test.rs|unset

@@ -614,7 +614,11 @@ fn load_user_prompt_board_read_with(
         .map_or(local_deadline, |outer| outer.min(local_deadline));
     super::diagnostics::record_prompt_board_read();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let test_home = gwt_core::test_support::gwt_home_override();
     std::thread::spawn(move || {
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let _test_home = test_home.map(gwt_core::test_support::ScopedGwtHome::set);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _ = sender.send(load());
     });
@@ -1818,7 +1822,11 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_inherits_deadline_and_fails_open() {
-        let outcome = load_user_prompt_board_read_with(|| {
+        let home = tempfile::tempdir().expect("test home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let expected_home = home.path().to_path_buf();
+        let outcome = load_user_prompt_board_read_with(move || {
+            assert_eq!(gwt_config::home::gwt_home_override(), Some(expected_home));
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
