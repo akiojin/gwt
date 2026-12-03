@@ -1045,7 +1045,7 @@ pub(super) fn run<E: CliEnv>(
             })
         }
         WorkspaceCommand::Receipt { operation_id } => {
-            let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| {
+            let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| {
                 string_error("workspace.receipt requires ambient GWT_SESSION_ID".to_string())
             })?;
             let status = crate::workspace_update_receipt::settle(
@@ -1078,7 +1078,7 @@ pub(super) fn run<E: CliEnv>(
                 .map(parse_status_category)
                 .transpose()
                 .map_err(string_error)?;
-            let session_id = std::env::var(gwt_agent::session::GWT_SESSION_ID_ENV)
+            let session_id = gwt_core::env::var(gwt_agent::session::GWT_SESSION_ID_ENV)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| {
@@ -2089,7 +2089,7 @@ fn run_store_consolidate(
 /// Params may name the project, never the subject: a caller must not be able to
 /// claim an authority it does not hold by putting a Session id in its request.
 fn ambient_session_id() -> Option<String> {
-    std::env::var(gwt_agent::session::GWT_SESSION_ID_ENV)
+    gwt_core::env::var(gwt_agent::session::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -6018,7 +6018,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&repo).expect("repo");
         let mut env = TestEnv::new(repo.clone());
         seed_valid_update_target(&repo, "session-status");
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-status",
         );
@@ -6077,7 +6077,7 @@ pub(crate) mod tests {
             created_at: UtcTimestamp::now(),
         });
         save_workspace_projection(&repo, &projection).expect("save git details");
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-pr-metadata",
         );
@@ -6156,7 +6156,7 @@ pub(crate) mod tests {
             &prefs,
         )
         .unwrap();
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-auto-tier",
         );
@@ -6235,7 +6235,7 @@ pub(crate) mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         seed_valid_update_target(&repo, "session-terminal");
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-terminal",
         );
@@ -6379,8 +6379,10 @@ pub(crate) mod tests {
             .available_recoveries
             .contains(&"execution.repair".to_string()));
 
-        let _session_env =
-            crate::cli::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session_env = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let (repair_code, repair_out) = crate::cli::run_collect(
             &mut env,
@@ -6590,7 +6592,7 @@ pub(crate) mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         seed_valid_update_target(&repo, "session-terminal-store-failure");
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-terminal-store-failure",
         );
@@ -6702,7 +6704,7 @@ pub(crate) mod tests {
         let worktree = project_root.join("work").join("20260601-0934");
         std::fs::create_dir_all(&worktree).expect("worktree");
         write_session_with_project_state_root("session-1", &worktree, &project_root);
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
@@ -6793,7 +6795,7 @@ pub(crate) mod tests {
             gwt_core::paths::gwt_repo_local_work_events_path(&session_worktree);
         let session_events_before =
             std::fs::read(&session_events_path).expect("seeded session Work event log");
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
@@ -6854,7 +6856,7 @@ pub(crate) mod tests {
         let worktree = project_root.join("work").join("20260601-0934");
         std::fs::create_dir_all(&worktree).expect("worktree");
         write_session_with_project_state_root("session-1", &worktree, &project_root);
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
@@ -6991,7 +6993,7 @@ pub(crate) mod tests {
         let worktree = project_root.join("work").join("20260601-0934");
         std::fs::create_dir_all(&worktree).expect("worktree");
         write_session_with_project_state_root("session-1", &worktree, &project_root);
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
@@ -7065,7 +7067,7 @@ pub(crate) mod tests {
         let worktree = project_root.join("work").join("20260601-0934");
         std::fs::create_dir_all(&worktree).expect("worktree");
         write_session_with_project_state_root("session-1", &worktree, &project_root);
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
