@@ -17,7 +17,7 @@ function trace(colorScheme, { headless = false, browserName = "chromium", launch
   ];
 }
 
-async function capture(results, status = "passed", runnerError = false, outputDir, runtime = []) {
+async function capture(results, status = "passed", runnerError = false, outputDir, runtime = [], acceptHeadless = false) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-headed-test-"));
   const report = path.join(temporary, "report.json");
   const previous = process.env.GWT_HEADED_E2E_REPORT;
@@ -26,6 +26,8 @@ async function capture(results, status = "passed", runnerError = false, outputDi
   process.env.GWT_HEADED_E2E_REPORT = report;
   try {
     const reporter = new Reporter();
+    assert.equal(reporter.acceptHeadless, false, "the repository copy has no marker");
+    reporter.acceptHeadless = acceptHeadless;
     reporter.traceEvents = async result => {
       if (result.trace instanceof Error) throw result.trace;
       return result.trace;
@@ -111,6 +113,20 @@ test("runtime headless and browser overrides take precedence over project settin
     ["light", "passed", trace("light", { browserName: "firefox" })],
   ]);
   assert.equal(evidence.chromium_dark_passed + evidence.chromium_light_passed, 0);
+});
+
+test("a local run accepts headless Chromium passes in both themes", async () => {
+  const results = [["dark", "passed", trace("dark", { headless: true })], ["light", "passed", trace("light", { headless: true })]];
+  const local = await capture(results, "passed", false, undefined, [], true);
+  assert.deepEqual([local.chromium_dark_passed, local.chromium_light_passed, local.failed], [1, 1, 0]);
+  const measured = await capture([["dark", "passed", []]], "passed", false, undefined,
+    [{ browserName: "chromium", headless: true, colorScheme: "dark" }], true);
+  assert.equal(measured.chromium_dark_passed, 1);
+  const firefox = await capture([["dark", "passed", trace("dark", { headless: true, browserName: "firefox" })]],
+    "passed", false, undefined, [], true);
+  assert.equal(firefox.chromium_dark_passed, 0, "only Chromium is evidence");
+  const failed = await capture([["dark", "failed", trace("dark", { headless: true })]], "failed", false, undefined, [], true);
+  assert.deepEqual([failed.chromium_dark_passed, failed.failed], [0, 1]);
 });
 
 test("runtime theme override and browser reuse are measured", async () => {

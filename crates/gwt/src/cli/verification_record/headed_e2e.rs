@@ -32,6 +32,9 @@ fn headed_opted_in() -> bool {
         .unwrap_or(false)
 }
 
+/// Beside the reporter, tells it to accept headless Chromium runs.
+const HEADLESS_MARKER: &str = "accept-headless";
+
 pub struct Capture {
     directory: tempfile::TempDir,
     report_path: PathBuf,
@@ -48,6 +51,10 @@ impl Capture {
             directory.path().join("headed_e2e_runtime.cjs"),
             include_str!("headed_e2e_runtime.cjs"),
         )?;
+        // Issue #8121: a local run stays headless, so the copy of the reporter
+        // in this directory counts headless Chromium passes. The reporter CI
+        // loads from the repository has no marker and still requires a window.
+        fs::write(directory.path().join(HEADLESS_MARKER), "")?;
         let report_path = directory.path().join("report.json");
         Ok(Self {
             directory,
@@ -193,6 +200,7 @@ mod tests {
         // Headless by default: no --headed unless GWT_HEADED_E2E opts in.
         assert!(!command.get_args().any(|arg| arg == "--headed"));
         assert_eq!(command.get_args().next().unwrap(), "--trace=on");
+        assert!(capture.directory.path().join(HEADLESS_MARKER).is_file());
         assert!(command.get_envs().any(|(key, value)| {
             key == "GWT_HEADED_E2E_REPORT" && value == Some(capture.report_path.as_os_str())
         }));

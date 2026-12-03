@@ -56,11 +56,13 @@ For a UI Ready handoff, a prose `Agent Visual Check: pass` alone
 is insufficient. Pass `params.headed_e2e_commands` to `verify.run`, selecting
 exact strings already present in `params.commands`. Use Playwright commands
 or project scripts that forward extra Playwright arguments. gwtd adds
-`--headed`, `--trace=on`, and its embedded reporter, then reads the actual
-browser launch and context settings from Playwright traces to count passing
-Chromium tests for dark and light themes. Both themes must have passing
-executed tests in the same fresh verification record; skipped tests, metadata
-claims, or a headless run cannot satisfy this evidence requirement. The E2E
+`--trace=on` and its embedded reporter, then reads the actual browser launch
+and context settings from Playwright traces to count passing Chromium tests
+for dark and light themes. gwtd adds `--headed` only when `GWT_HEADED_E2E=1`
+is set: by default a local run stays headless so it cannot take the focus of
+the machine, and the window-level proof comes from the WebView CI job. Both themes must have passing executed
+tests in the same fresh verification record; skipped tests or metadata claims
+cannot satisfy this evidence requirement. The E2E
 suite remains responsible for console/page-error checks and behavior assertions.
 
 On Windows, canonical `verify.run` normalizes `pwsh` / `powershell -File`

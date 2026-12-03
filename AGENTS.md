@@ -194,7 +194,7 @@
 - **旧 `deferred (autonomous execution)` は移行互換として扱う。** 既存の自動実行 PR は本文を書き換えず、fresh な検証証跡と他の Ready Gate 条件を満たせば `pr.ready` / 非 draft の `pr.create` を実行できる。`pr.list` の `deferred_user_verification` は新旧の自動実行値では `false`、manual / 一般の deferred では `true` とする。本文を hydrate していない場合はフィールドを省略する。
 - **自動実行では、人間の視覚確認の不在を理由に `execution.blocked` を打ってはならない。** 自動テスト・実 headed E2E・CI の失敗、既知 blocker、他の Ready Gate 未達は解消してから進む。`execution.blocked` は一時停止ではなく terminal であるため、一時的な検証待ちにも使用しない。
 - 保護された develop を対象にする新規 PR は、ローカルで headless の `verify.run` を実行し、[必須 WebView CI の証跡](.codex/skills/gwt-verify/references/agent-visual.md)を利用できる。WebView チェックは同じ PR head と実行 attempt の両テーマが PASS し、エージェントが画像を確認するまでマージを止める。
-- ローカル headed を選ぶ場合は `browser-check` の隔離起動を使う。`verify.run` の `params.headed_e2e_commands` に `params.commands` 内の Playwright コマンドを完全一致で指定すると、gwtd が `--headed` と組込 reporter を付加する。`Agent Visual Check` は **`User Verification Result` とは別の行に**記録し、E2E で console / page error と機能 assertion を確認する。
+- ローカル headed を選ぶ場合は `browser-check` の隔離起動を使う。`verify.run` の `params.headed_e2e_commands` に `params.commands` 内の Playwright コマンドを完全一致で指定すると、gwtd が組込 reporter を付加する（既定では `--headed` を付けず Headless で実行する。窓を開く場合のみ `GWT_HEADED_E2E=1` を明示する。Issue #8121）。`Agent Visual Check` は **`User Verification Result` とは別の行に**記録し、E2E で console / page error と機能 assertion を確認する。
 - Gate を満たさない場合は PR を作成せず、原因を解消して再検証する。Draft への退避は禁止する。既存 Draft は PM が `pr.ready` で Ready 化でき、別 session 所有という理由だけで検証記録を拒否しない。対象 head の CI・レビュー・UI の実測証跡は維持する。
 
 ### Merge queue と post-merge CI（develop の着地経路、Issue #5169）
