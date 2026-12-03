@@ -592,7 +592,10 @@ fn sync_issue_cache_from_remote_with_page_cache(
                     .map_err(|error| error.to_string())?;
             }
             fetch_issue_snapshot(repo_path, listed_snapshot.number)?
-        } else if reuse_pages && cached.is_some_and(|entry| entry.snapshot == *listed_snapshot) {
+        } else if reuse_pages
+            && generation.is_some()
+            && cached.is_some_and(|entry| entry.snapshot == *listed_snapshot)
+        {
             // The monitor may revisit the same page. An identical plain Issue
             // needs no new generation or durable writes. The queue census and
             // the original page freshness still apply below.
@@ -2907,6 +2910,15 @@ esac
             vec![LIST_CALL, QUEUED_LIST_CALL],
             "unchanged SPECs cost two REST list calls and no views"
         );
+
+        let meta_path = cache_root.join("7/meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta.as_object_mut().unwrap().remove("generation");
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        sync_issue_cache_from_remote_for_monitor(&repo_path, &cache_root)
+            .expect("upgrade legacy plain Issue");
+        assert!(cache.current_generation(IssueNumber(7)).unwrap().is_some());
 
         let mut legacy = cache.load_entry(IssueNumber(42)).unwrap().snapshot;
         legacy.author_login = None;
