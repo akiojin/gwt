@@ -15,6 +15,7 @@ const MAGIC: &[u8] = b"gwt-local-work-events-v1\0";
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Group {
     snapshot: String,
+    identity: [u8; 32],
     payloads: Vec<u32>,
 }
 
@@ -55,19 +56,24 @@ impl LocalPayloads {
         })
     }
 
+    pub(super) fn has_group(&self, group: &LocalGroupScan) -> bool {
+        self.groups.get(&group.name).is_some_and(|stored| {
+            stored.snapshot == group.snapshot && stored.payloads.len() == group.sources.len()
+        })
+    }
+
     pub(super) fn matching<'a>(
         &'a self,
         group: &LocalGroupScan,
+        identity: &[u8; 32],
     ) -> Option<impl Iterator<Item = Arc<str>> + 'a> {
         let stored = self.groups.get(&group.name)?;
-        (stored.snapshot == group.snapshot && stored.payloads.len() == group.sources.len()).then(
-            || {
-                stored
-                    .payloads
-                    .iter()
-                    .map(|id| Arc::clone(&self.payloads[*id as usize]))
-            },
-        )
+        (stored.identity == *identity && self.has_group(group)).then(|| {
+            stored
+                .payloads
+                .iter()
+                .map(|id| Arc::clone(&self.payloads[*id as usize]))
+        })
     }
 }
 
@@ -100,8 +106,21 @@ impl LocalPayloadBuilder {
         Some(id)
     }
 
-    pub(super) fn record(&mut self, name: String, snapshot: String, payloads: Vec<u32>) {
-        self.table.groups.insert(name, Group { snapshot, payloads });
+    pub(super) fn record(
+        &mut self,
+        name: String,
+        snapshot: String,
+        identity: [u8; 32],
+        payloads: Vec<u32>,
+    ) {
+        self.table.groups.insert(
+            name,
+            Group {
+                snapshot,
+                identity,
+                payloads,
+            },
+        );
     }
 
     pub(super) fn save(self, path: &Path) {
@@ -134,4 +153,73 @@ impl LocalPayloadBuilder {
             tracing::debug!(%error, path=%path.display(), "work event payload cache write failed");
         }
     }
+}
+
+/// Bind each ordinal to the real file that supplied its bytes. Directory stamps
+/// alone cannot observe a write to an existing inode. The per-file vector is
+/// temporary and bounded to one group; only its ordered digest is persisted.
+pub(super) struct FileIdentities {
+    pub(super) files: Vec<[u8; 32]>,
+    pub(super) digest: [u8; 32],
+}
+
+impl FileIdentities {
+    pub(super) fn capture(group: &LocalGroupScan) -> Option<Self> {
+        let mut files = Vec::with_capacity(group.sources.len());
+        let mut sum = Sha256::new();
+        for (source, _) in &group.sources {
+            let identity = file_identity(&std::fs::symlink_metadata(&source.events_path).ok()?)?;
+            sum.update(identity);
+            files.push(identity);
+        }
+        Some(Self {
+            files,
+            digest: sum.finalize().into(),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn file_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
+    use std::os::unix::fs::MetadataExt;
+    // A zero inode or coarse change timestamp cannot distinguish replacement
+    // or a same-length in-place rewrite reliably.
+    if !metadata.is_file() || metadata.ino() == 0 || metadata.ctime_nsec() == 0 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for field in [
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime() as u64,
+        metadata.ctime_nsec() as u64,
+        metadata.mtime() as u64,
+        metadata.mtime_nsec() as u64,
+        metadata.len(),
+    ] {
+        hash.update(field.to_le_bytes());
+    }
+    Some(hash.finalize().into())
+}
+
+#[cfg(not(unix))]
+fn file_identity(_metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
+    None
+}
+
+pub(super) fn read_bytes(
+    path: &Path,
+    prove_identity: bool,
+) -> std::io::Result<(Vec<u8>, Option<[u8; 32]>)> {
+    use std::io::Read;
+    if !prove_identity || !cfg!(unix) {
+        return std::fs::read(path).map(|bytes| (bytes, None));
+    }
+    let mut file = std::fs::File::open(path)?;
+    let before = file.metadata()?;
+    let identity = file_identity(&before);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let after = file_identity(&file.metadata()?);
+    Ok((bytes, identity.filter(|value| Some(*value) == after)))
 }

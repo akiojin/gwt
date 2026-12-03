@@ -23,7 +23,7 @@
 
 mod local_payloads;
 
-use local_payloads::{LocalPayloadBuilder, LocalPayloads};
+use local_payloads::{FileIdentities, LocalPayloadBuilder, LocalPayloads};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -113,7 +113,16 @@ struct PendingWorkEventsSource {
     fingerprint: [u8; 32],
     content: Arc<str>,
     container: Option<Arc<WorkspaceExecutionContainerRef>>,
-    reload_from_worktree: bool,
+    reload: ReloadProof,
+}
+
+/// Local metadata is the ordinary incremental key. During normal rebuilds
+/// the same fixed-size slot can hold the identity of the file we actually read.
+#[derive(Debug, Clone, Copy)]
+enum ReloadProof {
+    Git,
+    SourceMetadata,
+    FileIdentity,
 }
 
 /// The same event shard appears in many worktree/ref groups. Keep the exact
@@ -198,21 +207,31 @@ struct LocalSourceContents {
     by_shard: HashMap<String, Arc<str>>,
 }
 
+#[cfg(test)]
 fn read_shared_work_event_source(
     path: &Path,
     kind: WorkEventsSourceKind,
     cache: &mut LocalSourceContents,
 ) -> gwt_core::Result<Arc<str>> {
+    read_local_work_event_source(path, kind, cache, false).map(|(content, _)| content)
+}
+
+fn read_local_work_event_source(
+    path: &Path,
+    kind: WorkEventsSourceKind,
+    cache: &mut LocalSourceContents,
+    prove_identity: bool,
+) -> gwt_core::Result<(Arc<str>, Option<[u8; 32]>)> {
     #[cfg(test)]
     WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
-    let bytes = std::fs::read(path)?;
+    let (bytes, identity) = local_payloads::read_bytes(path, prove_identity)?;
     let shard = match kind {
         WorkEventsSourceKind::Legacy => None,
         WorkEventsSourceKind::Shard => {
             let hash = work_event_shard_path_hash(path)?;
             if let Some(previous) = cache.by_shard.get(hash) {
                 if previous.as_bytes() == bytes {
-                    return Ok(Arc::clone(previous));
+                    return Ok((Arc::clone(previous), identity));
                 }
             }
             validate_work_event_shard_payload(path, hash, &bytes)?;
@@ -239,7 +258,7 @@ fn read_shared_work_event_source(
     if let Some(hash) = shard {
         cache.by_shard.insert(hash.to_owned(), Arc::clone(&content));
     }
-    Ok(content)
+    Ok((content, identity))
 }
 
 fn shared_ref_source_content<F>(
@@ -299,7 +318,7 @@ fn pending_ref_source(
         )),
         content,
         container: scan.container.clone(),
-        reload_from_worktree: false,
+        reload: ReloadProof::Git,
     })
 }
 
@@ -465,8 +484,11 @@ fn load_pending_sources_for_rebuild(
                 .entry(content_fingerprint(&source.content))
                 .or_insert_with(|| Arc::clone(&source.content));
         }
-        if source.reload_from_worktree {
-            prelock_reads.insert(source.key, (source.fingerprint, source.content));
+        if !matches!(source.reload, ReloadProof::Git) {
+            prelock_reads.insert(
+                source.key,
+                (source.reload, source.fingerprint, source.content),
+            );
             continue;
         }
         contents.push(SharedWorkEventsSource::with_shared_container(
@@ -486,32 +508,53 @@ fn load_pending_sources_for_rebuild(
     // `git worktree list` process.
     for group in worktree_group_scans(worktree_entries, shard_snapshots_dir, None) {
         let group = group?;
-        let mut witnessed = corpus.and_then(|corpus| corpus.matching(&group));
-        let mut ordinals = new_corpus
+        let identities = new_corpus
+            .as_ref()
+            .and_then(|_| FileIdentities::capture(&group));
+        let mut witnessed = identities
+            .as_ref()
+            .and_then(|ids| corpus?.matching(&group, &ids.digest));
+        let mut ordinals = identities
             .as_ref()
             .map(|_| Vec::with_capacity(group.sources.len()));
-        for (source, _) in group.sources {
-            // Advance one slot for every descriptor, including pre-lock hits.
+        for (index, (source, source_key)) in group.sources.into_iter().enumerate() {
+            let identity = identities.as_ref().map(|ids| ids.files[index]);
             let saved = witnessed.as_mut().and_then(Iterator::next);
-            // The scan took metadata before this content read: a write racing
-            // the read leaves the older fingerprint behind, so the next pass
-            // reads the source again.
             let fingerprint = compact_source_fingerprint(&source_fingerprint(
                 &source.metadata,
                 source.container.as_deref(),
             ));
-            let key = SourceKey::capture(&source.key(), source_key_parts);
+            let key = SourceKey::capture(&source_key, source_key_parts);
             let cached = prelock_reads
                 .remove(&key)
-                .filter(|(previous, _)| previous == &fingerprint)
-                .map(|(_, content)| content);
-            let content = match cached.or(saved) {
+                .and_then(|(proof, previous, content)| match proof {
+                    ReloadProof::FileIdentity if Some(previous) == identity => Some(content),
+                    // This is the existing recovery/migration path. An identity-free
+                    // discovery read can never seed or authenticate a durable payload.
+                    ReloadProof::SourceMetadata
+                        if new_corpus.is_none() && previous == fingerprint =>
+                    {
+                        Some(content)
+                    }
+                    _ => None,
+                });
+            let content = match saved.or(cached) {
                 Some(content) => content,
-                None => read_shared_work_event_source(
-                    &source.events_path,
-                    source.kind,
-                    &mut shared_content,
-                )?,
+                None => {
+                    let (content, actual) = read_local_work_event_source(
+                        &source.events_path,
+                        source.kind,
+                        &mut shared_content,
+                        identity.is_some(),
+                    )?;
+                    if actual != identity {
+                        return Err(gwt_core::GwtError::Other(format!(
+                            "work event source changed during the rebuild: {}",
+                            source.events_path.display()
+                        )));
+                    }
+                    content
+                }
             };
             if let (Some(builder), Some(ids)) = (new_corpus.as_deref_mut(), ordinals.as_mut()) {
                 if let Some(id) = builder.ordinal(&content) {
@@ -531,8 +574,10 @@ fn load_pending_sources_for_rebuild(
         // Only a complete second scan reaches this point. Its snapshot
         // describes precisely the local sources returned for publication.
         folded_local_snapshots.insert(group.name.clone(), group.snapshot.clone());
-        if let (Some(builder), Some(ordinals)) = (new_corpus.as_deref_mut(), ordinals) {
-            builder.record(group.name, group.snapshot, ordinals);
+        if let (Some(builder), Some(ordinals), Some(identities)) =
+            (new_corpus.as_deref_mut(), ordinals, identities)
+        {
+            builder.record(group.name, group.snapshot, identities.digest, ordinals);
         }
     }
     Ok((contents, fingerprints))
@@ -799,6 +844,7 @@ where
     let mut pending_sources = Vec::new();
     let mut source_key_parts = HashSet::new();
     let mut source_discovery_failed = false;
+    let mut deferred_local_groups = false;
     // Issue #4397: the state is kept per source group (one per worktree, one
     // per origin ref). A group whose snapshot matches the stored one is
     // skipped whole; only the others are derived source by source.
@@ -875,6 +921,12 @@ where
             summary.sources_skipped += group.sources.len();
             continue;
         }
+        // Revalidate previous payloads against live file identities after the
+        // authoritative snapshot. They are never discovery reads.
+        if rebuild_required && corpus().is_some_and(|corpus| corpus.has_group(&group)) {
+            deferred_local_groups = true;
+            continue;
+        }
         let discovered = group
             .sources
             .iter()
@@ -899,47 +951,44 @@ where
                 }
             }
         }
-        let mut witnessed = if rebuild_required {
-            corpus().and_then(|corpus| corpus.matching(&group))
-        } else {
-            None
-        };
+        let prove_identity = rebuild_required && repair.is_none() && summary.load_error.is_none();
+        // Without native change identity, read these sources once after capture.
+        if prove_identity && !cfg!(unix) {
+            deferred_local_groups = true;
+            continue;
+        }
         for (source, key) in &group.sources {
             if !rebuild_required && !new_local_keys.contains(key) {
                 continue;
             }
-            let fingerprint = discovered.get(key).map_or_else(
-                || {
-                    compact_source_fingerprint(&source_fingerprint_in_context(
-                        &source.metadata,
-                        &group.context,
-                    ))
-                },
-                |fingerprint| compact_source_fingerprint(fingerprint),
-            );
-            let content = if let Some(saved) = witnessed.as_mut().and_then(Iterator::next) {
-                saved
-            } else {
-                before_source_read(&source.events_path);
-                match read_shared_work_event_source(
-                    &source.events_path,
-                    source.kind,
-                    &mut shared_local_content,
-                ) {
-                    Ok(content) => content,
-                    Err(error) => {
-                        tracing::warn!(%error, path = %source.events_path.display(), "work events ingest: worktree shard read failed");
-                        source_discovery_failed = true;
-                        continue;
-                    }
+            before_source_read(&source.events_path);
+            let (content, identity) = match read_local_work_event_source(
+                &source.events_path,
+                source.kind,
+                &mut shared_local_content,
+                prove_identity,
+            ) {
+                Ok(read) => read,
+                Err(error) => {
+                    tracing::warn!(%error, path=%source.events_path.display(), "work events ingest: worktree shard read failed");
+                    source_discovery_failed = true;
+                    continue;
                 }
+            };
+            let (reload, fingerprint) = if let Some(identity) = identity {
+                (ReloadProof::FileIdentity, identity)
+            } else {
+                (
+                    ReloadProof::SourceMetadata,
+                    compact_source_fingerprint(&discovered[key]),
+                )
             };
             pending_sources.push(PendingWorkEventsSource {
                 key: SourceKey::capture(key, &mut source_key_parts),
                 fingerprint,
                 content,
                 container: source.container.clone(),
-                reload_from_worktree: true,
+                reload,
             });
         }
         scanned_groups.insert(
@@ -1193,7 +1242,7 @@ where
         }
     }
 
-    if pending_sources.is_empty() && pending_local_lifecycle.is_none() {
+    if !deferred_local_groups && pending_sources.is_empty() && pending_local_lifecycle.is_none() {
         let authoritative_empty_source_deletion =
             rebuild_required && source_list_changed && had_source_list_fingerprint;
         if rebuild_required && !authoritative_empty_source_deletion {
@@ -2692,7 +2741,7 @@ mod tests {
             fingerprint,
             content: Arc::from("ref content"),
             container: None,
-            reload_from_worktree: false,
+            reload: ReloadProof::Git,
         }];
 
         let (contents, fingerprints) = load_pending_sources_for_rebuild(
@@ -4508,10 +4557,12 @@ mod tests {
             });
         assert!(updated.projection_rebuilt, "{updated:?}");
         let reads = WORK_EVENT_SOURCE_READS.with(|reads| reads.take());
-        assert!(
-            !reads.contains(&retained),
-            "unchanged group reread: {reads:?}"
-        );
+        if cfg!(unix) {
+            assert!(
+                !reads.contains(&retained),
+                "unchanged group reread: {reads:?}"
+            );
+        }
         let restart = ingest_project_work_events_paths(&repo, &works, &state);
         assert_eq!(restart.sources_rederived, 0, "both the initially skipped group and the group changed before capture must have the folded snapshot: {restart:?}");
         let fresh = temp.path().join("oracle/works.json");
@@ -4532,6 +4583,7 @@ mod tests {
         assert_eq!(actual, items(&fresh));
     }
 
+    #[cfg(unix)]
     #[test]
     fn damaged_local_payloads_fall_back_to_live_sources() {
         let temp = tempfile::tempdir().unwrap();
@@ -4556,6 +4608,7 @@ mod tests {
         assert_ne!(std::fs::read(&file).unwrap(), corrupt);
     }
 
+    #[cfg(unix)]
     #[test]
     fn healthy_group_replay_refuses_a_projection_lost_before_snapshot() {
         let temp = tempfile::tempdir().unwrap();
@@ -4574,6 +4627,65 @@ mod tests {
         assert!(!result.projection_rebuilt, "{result:?}");
         assert!(!works.exists());
         assert_eq!(load_work_events_intake_state(&state), prior);
+    }
+
+    #[test]
+    fn reload_uses_actual_bytes_after_same_length_external_replacement() {
+        for seeded in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+            let (repo, linked) = two_worktree_fixture(temp.path());
+            let original = write_shard(&linked, "evt-external-edit", "work-before");
+            let removed = write_shard(&repo, "evt-removed", "work-removed");
+            let works = temp.path().join("state/works.json");
+            let state = works.with_file_name("work-events-intake.json");
+            if seeded {
+                assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+                std::fs::remove_file(removed).unwrap();
+            }
+            let result =
+                ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                    let original_mtime = std::fs::metadata(&original).unwrap().modified().unwrap();
+                    let merged = std::fs::read_to_string(&original)
+                        .unwrap()
+                        .replace("work-before", "work-edited");
+                    // Exercise both an in-place edit and replacement by a different inode.
+                    let dest = if seeded {
+                        original.with_extension("tmp")
+                    } else {
+                        original.clone()
+                    };
+                    std::fs::write(&dest, merged).unwrap();
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&dest)
+                        .unwrap()
+                        .set_modified(original_mtime)
+                        .unwrap();
+                    if seeded {
+                        std::fs::rename(dest, &original).unwrap();
+                    }
+                });
+            assert!(result.projection_rebuilt, "{result:?}");
+            let projection =
+                gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                    .unwrap()
+                    .unwrap();
+            assert!(
+                projection
+                    .work_items
+                    .iter()
+                    .any(|item| item.id == "work-edited"),
+                "seeded={seeded}"
+            );
+            assert!(
+                !projection
+                    .work_items
+                    .iter()
+                    .any(|item| item.id == "work-before"),
+                "seeded={seeded}"
+            );
+        }
     }
 
     #[test]
