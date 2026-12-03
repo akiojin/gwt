@@ -13,6 +13,7 @@ use crate::repo_browser::{
     preferred_issue_launch_branch, spawn_branch_load_async, spawn_remote_start_work_branches_async,
 };
 use base64::Engine;
+use gwt::project_transport::PreparedActiveWorkKind;
 use gwt::{
     cleanup_selected_branches_with_progress, collapse_duplicate_session_tabs,
     list_branch_entries_with_active_sessions, load_knowledge_bridge, load_restored_workspace_state,
@@ -11966,7 +11967,10 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::WorkspaceProjectionPatchPrepared(prepared)) => {
                 if let Some(dispatch) = app.apply_workspace_projection_patch(*prepared) {
                     clients.dispatch_prepared_active_work(
-                        dispatch.payload, DispatchTarget::Project(dispatch.context.project_key));
+                        PreparedActiveWorkKind::Patch,
+                        dispatch.payload,
+                        DispatchTarget::Project(dispatch.context.project_key),
+                    );
                 }
             }
             Event::UserEvent(UserEvent::ActiveWorkProjectionPrepared(prepared)) => {
@@ -11976,6 +11980,7 @@ fn main() -> std::io::Result<()> {
                 if let Some(prepared_dispatch) = commit.prepared_dispatch {
                     let dispatch_started = std::time::Instant::now();
                     clients.dispatch_prepared_active_work(
+                        PreparedActiveWorkKind::Full,
                         prepared_dispatch.payload,
                         DispatchTarget::Project(prepared_dispatch.context.project_key),
                     );
@@ -12018,7 +12023,7 @@ fn main() -> std::io::Result<()> {
             }) if tab_id == context.tab_id
                 && app.project_context_is_current(&context)
                 && app.prepared_active_work_dispatch_is_current(&tab_id, &payload) => {
-                clients.dispatch_prepared_active_work(payload, target);
+                clients.dispatch_prepared_active_work(PreparedActiveWorkKind::Full, payload, target);
             }
             // A background projection from a closed or replaced owner generation
             // cannot publish into the successor Project runtime.
