@@ -40,7 +40,7 @@ use gwt_core::{
     logging::{current_log_file, init as init_logging, LogLevel, LoggingConfig},
     paths::gwt_cache_dir,
     repo_hash::detect_repo_hash,
-    test_support::ScopedGwtHome,
+    test_support::{fixture_git_command, ScopedGwtHome},
 };
 use gwt_github::{
     ApiError, Cache, CommentId, CommentSnapshot, FakeIssueClient, FetchResult, IssueClient,
@@ -309,18 +309,6 @@ fn sample_issue_snapshot(
             updated_at: UpdatedAt::new(updated_at),
         }],
     }
-}
-
-fn fixture_git_command(repo: &Path) -> std::process::Command {
-    let mut command = gwt_core::process::hidden_command("git");
-    command
-        .current_dir(repo)
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env("GIT_CONFIG_NOSYSTEM", "1");
-    command
 }
 
 fn init_repo(repo_path: &Path) {
@@ -2842,16 +2830,15 @@ fn issue_monitor_autonomous_record(
 }
 
 fn run_git(repo: &Path, args: &[&str]) {
-    let status = gwt_core::process::hidden_command("git")
+    let status = fixture_git_command(repo)
         .args(args)
-        .current_dir(repo)
         .status()
         .expect("run git");
     assert!(status.success(), "git {args:?} failed");
 }
 
 fn run_git_with_paths(args: &[&str], paths: &[&Path]) {
-    let mut command = gwt_core::process::hidden_command("git");
+    let mut command = fixture_git_command(Path::new("."));
     command.args(args);
     for path in paths {
         command.arg(path);
@@ -2930,9 +2917,8 @@ fn init_managed_workspace_with_develop_worktree(workspace_home: &Path) -> (PathB
     run_git_with_paths(&["clone", "--bare"], &[&seed, &bare_repo]);
 
     let develop_arg = develop_worktree.to_string_lossy().to_string();
-    let output = gwt_core::process::hidden_command("git")
+    let output = fixture_git_command(&bare_repo)
         .args(["worktree", "add", "-q", &develop_arg, "develop"])
-        .current_dir(&bare_repo)
         .output()
         .expect("git worktree add develop");
     assert!(

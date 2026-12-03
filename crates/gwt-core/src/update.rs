@@ -2604,7 +2604,7 @@ fn windows_paths_equal(lhs: &Path, rhs: &Path) -> bool {
 
 fn windows_per_user_install_executable(target_exe: &Path) -> Option<PathBuf> {
     let file_name = target_exe.file_name()?;
-    std::env::var_os("LOCALAPPDATA").map(|root| {
+    crate::env::var_os("LOCALAPPDATA").map(|root| {
         PathBuf::from(root)
             .join("Programs")
             .join("GWT")
@@ -3467,6 +3467,7 @@ mod tests {
     use std::time::Duration as StdDuration;
 
     #[cfg(test)]
+    #[cfg(target_os = "windows")]
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     fn serve_once(path: &str, status: &str, content_type: &str, body: Vec<u8>) -> String {
@@ -5040,16 +5041,13 @@ mod tests {
 
     #[test]
     fn choose_apply_plan_prefers_installer_for_windows_per_user_msi_install() {
-        let _guard = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let local_app_data = temp.path().join("AppData").join("Local");
         let current_exe = local_app_data.join("Programs").join("GWT").join("gwt.exe");
         fs::create_dir_all(current_exe.parent().unwrap()).unwrap();
 
-        let old_local_app_data = std::env::var_os("LOCALAPPDATA");
-        std::env::set_var("LOCALAPPDATA", &local_app_data);
+        let _local_app_data =
+            crate::test_support::ScopedEnvOverride::set("LOCALAPPDATA", &local_app_data);
 
         let plan = choose_apply_plan(
             &Platform {
@@ -5060,11 +5058,6 @@ mod tests {
             Some("https://example.com/gwt-windows-x86_64.zip"),
             Some("https://example.com/gwt-windows-x86_64.msi"),
         );
-
-        match old_local_app_data {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
 
         assert_eq!(
             plan,
@@ -5078,16 +5071,13 @@ mod tests {
     #[test]
     fn choose_apply_plan_windows_installer_preference_falls_back_to_portable_when_installer_url_is_unsupported(
     ) {
-        let _guard = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let local_app_data = temp.path().join("AppData").join("Local");
         let current_exe = local_app_data.join("Programs").join("GWT").join("gwt.exe");
         fs::create_dir_all(current_exe.parent().unwrap()).unwrap();
 
-        let old_local_app_data = std::env::var_os("LOCALAPPDATA");
-        std::env::set_var("LOCALAPPDATA", &local_app_data);
+        let _local_app_data =
+            crate::test_support::ScopedEnvOverride::set("LOCALAPPDATA", &local_app_data);
 
         let plan = choose_apply_plan(
             &Platform {
@@ -5098,11 +5088,6 @@ mod tests {
             Some("https://example.com/gwt-windows-x86_64.zip"),
             Some("https://example.com/gwt_7.1.0_aarch64.dmg"),
         );
-
-        match old_local_app_data {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
 
         assert_eq!(
             plan,
@@ -5160,17 +5145,14 @@ mod tests {
 
     #[test]
     fn resolve_windows_restart_executable_prefers_per_user_install_after_migration() {
-        let _guard = ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let local_app_data = temp.path().join("AppData").join("Local");
         let migrated_exe = local_app_data.join("Programs").join("GWT").join("gwt.exe");
         fs::create_dir_all(migrated_exe.parent().unwrap()).unwrap();
         fs::write(&migrated_exe, b"new-binary").unwrap();
 
-        let old_local_app_data = std::env::var_os("LOCALAPPDATA");
-        std::env::set_var("LOCALAPPDATA", &local_app_data);
+        let _local_app_data =
+            crate::test_support::ScopedEnvOverride::set("LOCALAPPDATA", &local_app_data);
 
         let restart_exe = resolve_windows_restart_executable(
             &temp
@@ -5179,11 +5161,6 @@ mod tests {
                 .join("GWT")
                 .join("gwt.exe"),
         );
-
-        match old_local_app_data {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
-        }
 
         assert_eq!(restart_exe, migrated_exe);
     }

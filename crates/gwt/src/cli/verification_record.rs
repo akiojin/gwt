@@ -12603,10 +12603,17 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let excludes = home.path().join("empty-git-excludes");
+        fs::write(&excludes, b"").unwrap();
+        let output = gwt_core::test_support::fixture_git_command(dir.path())
+            .args(["config", "--local", "core.excludesFile"])
+            .arg(&excludes)
+            .output()
+            .expect("isolate the fixture's Git ignore rules");
+        assert!(output.status.success(), "{output:?}");
         let commands = vec!["git --version".to_string()];
         save_plan(
             dir.path(),
@@ -13913,8 +13920,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("generation-scoped caller authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -13972,8 +13978,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("generation-scoped run authority repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -14026,8 +14031,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("invalid durable Session repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-invalid-authority-secret";
@@ -14101,8 +14105,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("completed generation repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_scoped_owner();
@@ -14170,8 +14173,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("blocked status recovery repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner_session = "session-4029-owner";
@@ -14529,8 +14531,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("verify.plan capability race repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-plan-capability-race";
@@ -14566,8 +14567,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().expect("verify.run dispatch race repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-run-dispatch-capability-race";

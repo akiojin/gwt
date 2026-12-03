@@ -159,9 +159,6 @@ short-wall-clock|crates/gwt/tests/verification_admission_cli_test.rs|spawn_sibli
 short-wall-clock|crates/gwt/tests/verification_lease_cli_test.rs|legacy_holder_can_still_be_observed_and_released
 short-wall-clock|crates/gwt/tests/workspace_cli_test.rs|drop
 short-wall-clock|crates/gwt/tests/workspace_cli_test.rs|start
-unlocked-process-env|crates/gwt-core/src/update.rs|choose_apply_plan_prefers_installer_for_windows_per_user_msi_install
-unlocked-process-env|crates/gwt-core/src/update.rs|choose_apply_plan_windows_installer_preference_falls_back_to_portable_when_installer_url_is_unsupported
-unlocked-process-env|crates/gwt-core/src/update.rs|resolve_windows_restart_executable_prefers_per_user_install_after_migration
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|drop
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|set
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|unset
