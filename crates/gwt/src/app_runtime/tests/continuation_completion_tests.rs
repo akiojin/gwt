@@ -2359,7 +2359,12 @@ fn startup_self_heal_does_not_loop_on_missing_current_literal_fallback() {
     }
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
-    let _path = ScopedEnvVar::set("PATH", "");
+    let empty_path = root.path().join("empty-path");
+    fs::create_dir(&empty_path).expect("create empty PATH directory");
+    let _path = ScopedEnvOverride::set(
+        "PATH",
+        std::env::join_paths([empty_path]).expect("encode fixture PATH"),
+    );
 
     super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
         [worktree.as_path()],
