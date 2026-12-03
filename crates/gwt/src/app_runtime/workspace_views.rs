@@ -3159,10 +3159,6 @@ fn assign_and_merge_workspace_groups_impl(
                 target.pr_number = pr_number;
                 target.pr_url = pr_url;
                 target.pr_state = pr_state;
-                if target.branch.is_none() {
-                    // keep any branch the group knows about
-                    target.branch = merged_branch_fallback(&target.agents);
-                }
             }
             None => {
                 index_by_key.insert(key, merged.len());
@@ -3172,6 +3168,11 @@ fn assign_and_merge_workspace_groups_impl(
     }
     active_works.extend(merged.into_iter().map(|(mut work, has_merged_children)| {
         if has_merged_children {
+            // Membership order is stable across appends. Look for a fallback
+            // once, after the newest representative and all members are known.
+            if work.branch.is_none() {
+                work.branch = merged_branch_fallback(&work.agents);
+            }
             work.works
                 .sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
             let mut seen_work_ids = HashSet::new();
