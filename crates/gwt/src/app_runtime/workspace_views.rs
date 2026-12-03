@@ -4223,7 +4223,7 @@ fn merge_fresh_cached_root(
 fn merge_workspace_projection_membership_cache_only(
     cached: &mut gwt::ActiveWorkProjectionView,
     project_root: &Path,
-    fresh: &gwt_core::workspace_projection::WorkspaceProjection,
+    fresh: gwt_core::workspace_projection::WorkspaceProjection,
 ) {
     let previous_authoritative_session_ids = cached
         .agents
@@ -4272,12 +4272,8 @@ fn merge_workspace_projection_membership_cache_only(
         }
     }
 
-    // `WorkspaceProjection` is the current-state record (metadata plus
-    // `WorkspaceAgentSummary` membership); it has no Work/journal/Session
-    // history fields. This clone is therefore proportional only to fresh
-    // visible membership.
     let mut fresh_view =
-        active_work_projection_from_saved_with_journal(fresh.clone(), Vec::new(), Vec::new(), None);
+        active_work_projection_from_saved_with_journal(fresh, Vec::new(), Vec::new(), None);
     assign_and_merge_workspace_groups_cache_only(&mut fresh_view.active_works, project_root);
     move_cached_agents_into_fresh(&mut fresh_view.agents, &mut top_level_agents);
     move_cached_agents_into_fresh(&mut fresh_view.unassigned_agents, &mut top_level_agents);
@@ -6114,7 +6110,11 @@ impl AppRuntime {
             .borrow_mut();
         self.invalidate_workspace_projection_patch(&tab_id);
         if let Some(projection) = cache.get_mut(&tab_id) {
-            merge_workspace_projection_membership_cache_only(projection, project_root, fresh);
+            merge_workspace_projection_membership_cache_only(
+                projection,
+                project_root,
+                fresh.clone(),
+            );
         } else {
             // A watcher can win the race with the first full background
             // materialization. Seed the cache from its authoritative current-state
@@ -6471,21 +6471,68 @@ impl AppRuntime {
         state
             .workspace_projection_requested_revision
             .set(state.workspace_projection_revision.get());
+        if state.workspace_patch_running.get().is_some() {
+            // The disk watcher supplies complete current membership. Only the
+            // newest waiting snapshot can pass this project's revision fence.
+            state.workspace_patch_pending.replace(Some(projection));
+            return;
+        }
+        self.spawn_workspace_projection_patch(context, state, projection);
+    }
+
+    pub(crate) fn finish_workspace_projection_patch(
+        &self,
+        context: &ProjectContext,
+        revision: u64,
+    ) {
+        let Some(state) = self.project_state(context) else {
+            return;
+        };
+        if state.workspace_patch_running.get() != Some(revision) {
+            return;
+        }
+        state.workspace_patch_running.set(None);
+        let Some(pending) = state.workspace_patch_pending.take() else {
+            return;
+        };
+        if state.workspace_projection_requested_revision.get()
+            == state.workspace_projection_revision.get()
+        {
+            self.spawn_workspace_projection_patch(context.clone(), state, pending);
+        } else {
+            // A close or another accepted update superseded even the newest
+            // queued membership. Re-read canonical state as the stale fence does.
+            crate::spawn_workspace_projection_reload(
+                &self.blocking_tasks,
+                self.proxy.clone(),
+                context.clone(),
+            );
+        }
+    }
+
+    fn spawn_workspace_projection_patch(
+        &self,
+        context: ProjectContext,
+        state: &super::ProjectRuntimeState,
+        projection: Box<gwt_core::workspace_projection::WorkspaceProjection>,
+    ) {
+        let revision = state.workspace_projection_revision.get();
+        state.workspace_patch_running.set(Some(revision));
         let mut cached = state
             .active_work_projection_cache
             .borrow()
             .get(&context.tab_id)
             // The incoming projection replaces the root Board refs.
-            .map(|cached| bounded_active_work_projection_snapshot(cached, Vec::new()));
+            .map(watcher::WatcherCachedProjection::capture);
         if let Some(cached) = cached.as_mut() {
-            cached.local_agent_activity = self.retain_current_local_agent_activity(
+            cached.projection.local_agent_activity = self.retain_current_local_agent_activity(
                 &context.tab_id,
-                cached.local_agent_activity.take(),
+                cached.projection.local_agent_activity.take(),
             );
         }
         let windows = self.workspace_projection_title_windows();
         let input = watcher::WorkspaceProjectionPatchInput {
-            revision: state.workspace_projection_revision.get(),
+            revision,
             context: context.clone(),
             cached,
             fresh: projection,
@@ -6502,13 +6549,20 @@ impl AppRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         };
-        let proxy = self.proxy.clone().for_project(context);
+        let proxy = self.proxy.clone().for_project(context.clone());
         self.blocking_tasks.spawn(move || {
-            match watcher::prepare_workspace_projection_patch(input) {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                watcher::prepare_workspace_projection_patch(input)
+            }))
+            .unwrap_or_else(|_| Err("workspace watcher preparation panicked".into()));
+            match result {
                 Ok(prepared) => proxy.send(UserEvent::WorkspaceProjectionPatchPrepared(Box::new(
                     prepared,
                 ))),
-                Err(error) => tracing::warn!(%error, "workspace watcher patch preparation failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "workspace watcher patch preparation failed");
+                    proxy.send(UserEvent::WorkspaceProjectionPatchFailed { context, revision });
+                }
             }
         });
     }
@@ -6539,6 +6593,7 @@ impl AppRuntime {
         if !self.project_context_is_current(&prepared.context) {
             return None;
         }
+        self.finish_workspace_projection_patch(&prepared.context, prepared.revision);
         let state = self.project_state(&prepared.context)?;
         if state.workspace_projection_revision.get() != prepared.revision {
             // Another accepted producer owns the current cache. Reload from the
@@ -7659,7 +7714,7 @@ mod bounded_cache_merge_tests {
             watcher::prepare_workspace_projection_patch(watcher::WorkspaceProjectionPatchInput {
                 context: context.clone(),
                 revision,
-                cached: Some(view),
+                cached: Some(watcher::WatcherCachedProjection::capture(&view)),
                 fresh: Box::new(
                     gwt_core::workspace_projection::WorkspaceProjection::default_for_project(
                         &context.project_root,
@@ -8400,7 +8455,7 @@ mod bounded_cache_merge_tests {
         );
 
         reset_history_git_identity_conflict_checks();
-        merge_workspace_projection_membership_cache_only(&mut cached, root, &fresh);
+        merge_workspace_projection_membership_cache_only(&mut cached, root, fresh.clone());
 
         let session_ids = all_agents(&cached)
             .map(|agent| agent.session_id.as_str())

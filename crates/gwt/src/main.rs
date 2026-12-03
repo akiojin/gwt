@@ -2494,6 +2494,10 @@ enum UserEvent {
         projection: Option<Box<gwt_core::workspace_projection::WorkspaceProjection>>,
     },
     WorkspaceProjectionPatchPrepared(Box<app_runtime::WorkspaceProjectionPatchPrepared>),
+    WorkspaceProjectionPatchFailed {
+        context: app_runtime::ProjectContext,
+        revision: u64,
+    },
     WorkspaceStateLoadFailed {
         project_root: PathBuf,
         error: gwt_core::WorkspaceStateLoadError,
@@ -11955,6 +11959,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::WorkspaceStateLoadFailed { project_root, error }) => {
                 clients.dispatch(app.handle_workspace_state_load_failed(&project_root, error));
+            }
+            Event::UserEvent(UserEvent::WorkspaceProjectionPatchFailed { context, revision }) => {
+                app.finish_workspace_projection_patch(&context, revision);
             }
             Event::UserEvent(UserEvent::WorkspaceProjectionPatchPrepared(prepared)) => {
                 if let Some(dispatch) = app.apply_workspace_projection_patch(*prepared) {

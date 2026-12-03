@@ -1854,6 +1854,9 @@ pub(crate) struct ProjectRuntimeState {
     /// Reject watcher patches prepared before another cache or window mutation.
     pub(crate) workspace_projection_revision: std::cell::Cell<u64>,
     pub(crate) workspace_projection_requested_revision: std::cell::Cell<u64>,
+    workspace_patch_running: std::cell::Cell<Option<u64>>,
+    workspace_patch_pending:
+        std::cell::RefCell<Option<Box<gwt_core::workspace_projection::WorkspaceProjection>>>,
     /// Background-serialized wire snapshots paired with the view cache. Tab
     /// changes and frontend hydration reuse these Arcs instead of cloning and
     /// serializing a large Work graph on tao.
@@ -1958,6 +1961,8 @@ pub(crate) fn initial_project_states(
                     active_work_projection_cache: std::cell::RefCell::new(HashMap::new()),
                     workspace_projection_revision: Default::default(),
                     workspace_projection_requested_revision: Default::default(),
+                    workspace_patch_running: Default::default(),
+                    workspace_patch_pending: Default::default(),
                     active_work_projection_payload_cache: std::cell::RefCell::new(HashMap::new()),
                     project_index_bootstrap: Default::default(),
                     branch_cleanup_operations: Arc::new(gwt::BranchCleanupOperationStore::new()),
@@ -5033,6 +5038,8 @@ impl AppRuntime {
                     active_work_projection_cache: std::cell::RefCell::new(HashMap::new()),
                     workspace_projection_revision: Default::default(),
                     workspace_projection_requested_revision: Default::default(),
+                    workspace_patch_running: Default::default(),
+                    workspace_patch_pending: Default::default(),
                     active_work_projection_payload_cache: std::cell::RefCell::new(HashMap::new()),
                     project_index_bootstrap: Default::default(),
                     branch_cleanup_operations: Arc::new(gwt::BranchCleanupOperationStore::new()),
