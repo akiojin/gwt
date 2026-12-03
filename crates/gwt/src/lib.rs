@@ -69,6 +69,7 @@ pub mod mobile_coordinator;
 pub mod mobile_host;
 #[doc(hidden)]
 pub mod mobile_input_permit;
+pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod native_app;
 pub mod native_notification_permission;
