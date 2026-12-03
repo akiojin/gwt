@@ -2166,7 +2166,12 @@ regression gets an owner before a user has to report it.
   Never read unfiltered `perf.violations` in the loop, because it returns every
   record of the period. Read `perf.violations` only with `params.target`, for a
   row you are about to act on.
-- A `route:` row needs an owner when `violations` is greater than zero or `over_budget` is true.
+- A `route:` row needs an owner when it meets the minimum evidence: either
+  `violations` is greater than zero (a violation is already a sustained overrun,
+  never a single sample), or `over_budget` is true on at least 20 samples.
+  A row that is over budget with fewer than 20 samples and no violation is not
+  yet evidence: note it as insufficiently sampled and read it again at the
+  next review.
   Zero violations do not prove compliance: report the routes in
   `missing_routes` and the legacy count in `detector_coverage` as unmeasured,
   never as passing.
@@ -2177,7 +2182,8 @@ regression gets an owner before a user has to report it.
   materially since your last comment on it.
 - In `akiojin/gwt`, when no open owner exists, register one Issue for the
   target through the existing intake rules. Put the same evidence in it, state
-  that it originates from a recorded violation, and give it the completion
+  which trigger applied (a recorded violation, or an over-budget `p95` on at
+  least 20 samples), and give it the completion
   criteria that `docs/perf/README.md` requires. Then follow the PM review
   procedure in that file for the route inventory.
 - In every other project the overrun still belongs to gwt. Do not register a
@@ -2190,7 +2196,7 @@ regression gets an owner before a user has to report it.
 - State the host and whether heavy verification was running when you report
   a number. Do not dismiss a violation as load noise without a measurement
   that shows it.
-- Never relax a budget, register an Issue from a single raw record, or close an
+- Never relax a budget, register an Issue below that evidence, or close an
   owner because violations stopped. Budgets change only by owner decision,
   and an owner closes on its own acceptance criteria.
 
@@ -4798,14 +4804,16 @@ mod tests {
             "`perf.summary` with `params.stream:\"ui\"`",
             "Never read unfiltered `perf.violations`",
             "only with `params.target`",
-            "`violations` is greater than zero or `over_budget` is true",
+            "`violations` is greater than zero",
+            "`over_budget` is true on at least 20 samples",
+            "fewer than 20 samples and no violation",
+            "Never relax a budget, register an Issue below that evidence",
             "`missing_routes`",
             "One owner per target, never one per violation record",
             "In `akiojin/gwt`, when no open owner exists, register one Issue",
             "`docs/perf/README.md`",
             "report it once per target through `gwt-feedback`",
             "neither queued nor running is unstarted work",
-            "Never relax a budget",
         ] {
             assert!(review.contains(phrase), "missing `{phrase}`");
         }
