@@ -46,9 +46,6 @@ process-env-write|crates/gwt-docker/src/detect.rs|docker_probe_emits_info_event_
 process-env-write|crates/gwt-docker/src/detect.rs|docker_probes_use_fake_cli_and_handle_missing_binary
 process-env-write|crates/gwt-docker/src/detect.rs|launch_preflight_includes_probe_stderr_in_failure_message
 process-env-write|crates/gwt-git/src/repository.rs|clone_repo_fails_with_missing_local_repository
-process-env-write|crates/gwt-github/tests/http_client_test.rs|cleared
-process-env-write|crates/gwt-github/tests/http_client_test.rs|drop
-process-env-write|crates/gwt-github/tests/http_client_test.rs|set
 process-env-write|crates/gwt/src/agent_names.rs|prepared_refresh_keeps_rosterless_live_claims_and_every_observed_legacy_raw
 process-env-write|crates/gwt/src/agent_project_state.rs|corrupt_durable_session_blocks_all_recovery_commands_byte_identically
 process-env-write|crates/gwt/src/agent_project_state.rs|detached_non_pm_worktree_remains_fail_closed

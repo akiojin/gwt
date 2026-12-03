@@ -72,13 +72,13 @@ crates/gwt-github/src/client/http.rs|delayed_loopback_request|Ok((stream,_))=>br
 crates/gwt-github/src/client/http.rs|delayed_loopback_request|letaccept_deadline=Instant::now()+Duration::from_secs(2)|1
 crates/gwt-github/src/client/http.rs|reqwest_execute_stops_delayed_loopback_response_at_scoped_deadline|assert!(elapsed<Duration::from_millis(750),)|1
 crates/gwt-github/src/client/http.rs|reqwest_execute_with_deadline_uses_earlier_scoped_deadline|assert!(elapsed<Duration::from_millis(750),)|1
+crates/gwt-github/src/client/http.rs|stalled_gh_auth_is_terminated_at_the_absolute_deadline|assert!(started.elapsed()<Duration::from_secs(2))|1
 crates/gwt-github/tests/http_client_test.rs|accept_loopback_with_timeout|Ok((stream,_))=>returnstream,Err(error)iferror.kind()==ErrorKind::WouldBlock&&Instant::now()<deadline=>|1
 crates/gwt-github/tests/http_client_test.rs|accept_loopback_with_timeout|letdeadline=Instant::now()+timeout|1
 crates/gwt-github/tests/http_client_test.rs|expired_owner_deadline_performs_no_http_request|letdeadline=ResolutionDeadline::at(Instant::now()-Duration::from_millis(1),Duration::from_secs(1),)|1
 crates/gwt-github/tests/http_client_test.rs|expired_owner_deadline_rejects_auth_before_spawning_gh|letdeadline=ResolutionDeadline::at(Instant::now()-Duration::from_millis(1),Duration::from_secs(1),)|1
 crates/gwt-github/tests/http_client_test.rs|owner_environment_override_rejects_an_expired_deadline_before_client_construction|letdeadline=ResolutionDeadline::at(Instant::now()-Duration::from_millis(1),Duration::from_secs(1),)|1
 crates/gwt-github/tests/http_client_test.rs|reqwest_owner_read_stops_within_the_absolute_deadline_when_response_stalls|assert!(elapsed<Duration::from_millis(300),)|1
-crates/gwt-github/tests/http_client_test.rs|stalled_gh_auth_is_terminated_at_the_absolute_deadline|assert!(started.elapsed()<Duration::from_secs(2))|1
 crates/gwt-skills/src/codex_hook_trust.rs|concurrent_project_revocation_registration_and_hook_registration_preserve_all_updates|assert!(matches!(rx.recv_timeout(Duration::from_millis(100)),Err(mpsc::RecvTimeoutError::Timeout)))|1
 crates/gwt-skills/src/codex_hook_trust.rs|concurrent_project_revocation_registration_and_hook_registration_preserve_all_updates|rx.recv_timeout(Duration::from_secs(3)).expect().unwrap()|1
 crates/gwt-skills/src/codex_hook_trust.rs|concurrent_project_trust_registrations_preserve_both_exact_entries|assert!(matches!(rx.recv_timeout(Duration::from_millis(100)),Err(mpsc::RecvTimeoutError::Timeout)))|1

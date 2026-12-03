@@ -896,7 +896,7 @@ impl HttpIssueClient<ReqwestTransport> {
     pub fn from_runtime_environment(owner: &str, repo: &str) -> Result<Self, ApiError> {
         if Self::OWNER_ENV_KEYS
             .iter()
-            .all(|key| std::env::var(key).is_err())
+            .all(|key| gwt_core::env::var(key).is_err())
         {
             return Self::from_gh_auth(owner, repo);
         }
@@ -934,7 +934,7 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let values = Self::OWNER_ENV_KEYS.map(std::env::var);
+        let values = Self::OWNER_ENV_KEYS.map(gwt_core::env::var);
         if values.iter().all(Result::is_err) {
             return Self::from_gh_auth_with_deadline(owner, repo, deadline);
         }
@@ -3037,6 +3037,37 @@ mod transport_tests {
             .expect_err("expired generation must stop");
 
         assert!(matches!(error, super::ApiError::Timeout { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stalled_gh_auth_is_terminated_at_the_absolute_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("fake gh directory");
+        let executable = directory.path().join("gh");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\n/bin/sleep 30\nprintf 'late-token\\n'\n",
+        )
+        .expect("fake gh script");
+        let mut permissions = std::fs::metadata(&executable)
+            .expect("fake gh metadata")
+            .permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).expect("fake gh permissions");
+
+        let started = Instant::now();
+        let deadline =
+            ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
+        let result = resolve_gh_token_with_deadline(executable.as_os_str(), &deadline);
+
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("stalled auth must fail"),
+        };
+        assert!(matches!(error, super::ApiError::Timeout { .. }));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[cfg(unix)]
