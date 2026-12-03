@@ -735,9 +735,6 @@ process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_mutation_refuses_capability_ro
 process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_mutations_allow_pushed_branch_without_generation_scoped_work_receipt
 process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_mutations_allow_the_exact_completed_generation_session
 process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_mutations_allow_the_exact_current_generation_session
-process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_mutations_fail_closed_for_missing_or_foreign_generation_session
-process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_mutations_fail_closed_for_missing_or_stale_durable_session_binding
-process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_mutations_fail_closed_when_execution_authority_is_unreadable
 process-env-write|crates/gwt/src/cli/pr/mod.rs|pr_ready_accepts_exact_board_decision_without_relaxing_other_gates
 process-env-write|crates/gwt/src/cli/pr/mod.rs|ready_dispatch_rejects_verification_record_substitution
 process-env-write|crates/gwt/src/cli/pr/mod.rs|registered_pm_readies_a_draft_using_the_producing_sessions_evidence
