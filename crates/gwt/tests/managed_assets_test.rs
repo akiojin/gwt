@@ -418,7 +418,7 @@ fn browser_check_hook_audit_accepts_all_provider_surfaces_and_preserves_user_hoo
     let dir = tempdir().expect("tempdir");
     run_git(dir.path(), &["init", "-q"]);
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
 
     let stable_hook_bin = dir.path().join("installed/gwtd'${stable}");
     std::fs::create_dir_all(stable_hook_bin.parent().expect("stable bin parent"))
@@ -485,7 +485,12 @@ fn browser_check_hook_audit_accepts_all_provider_surfaces_and_preserves_user_hoo
             .chain(std::env::split_paths(&current_path)),
     )
     .expect("compose audit PATH");
-    let output = run_browser_check_hook_audit(dir.path(), &stable_hook_bin, Some(&audit_path));
+    let output = run_browser_check_hook_audit(
+        dir.path(),
+        hermes_home.path(),
+        &stable_hook_bin,
+        Some(&audit_path),
+    );
     assert!(
         output.status.success(),
         "browser-check audit failed\nstdout:\n{}\nstderr:\n{}",
@@ -513,7 +518,7 @@ fn browser_check_hook_audit_blocks_exact_fallback_mismatch() {
     let dir = tempdir().expect("tempdir");
     run_git(dir.path(), &["init", "-q"]);
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
     let _hook_bin_guard = ScopedHookBin::set("gwtd");
 
     refresh_managed_gwt_assets_for_worktree(dir.path()).expect("refresh managed assets");
@@ -542,7 +547,12 @@ fn browser_check_hook_audit_blocks_exact_fallback_mismatch() {
     )
     .expect("compose audit PATH");
 
-    let output = run_browser_check_hook_audit(dir.path(), Path::new("gwtd"), Some(&audit_path));
+    let output = run_browser_check_hook_audit(
+        dir.path(),
+        hermes_home.path(),
+        Path::new("gwtd"),
+        Some(&audit_path),
+    );
     assert!(
         !output.status.success(),
         "browser-check audit unexpectedly accepted mismatched fallback"
@@ -567,7 +577,7 @@ fn browser_check_hook_audit_allows_missing_logical_fallback() {
     let dir = tempdir().expect("tempdir");
     run_git(dir.path(), &["init", "-q"]);
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
     let _hook_bin_guard = ScopedHookBin::set("gwtd");
 
     refresh_managed_gwt_assets_for_worktree(dir.path()).expect("refresh managed assets");
@@ -585,6 +595,7 @@ fn browser_check_hook_audit_allows_missing_logical_fallback() {
 
     let output = run_browser_check_hook_audit(
         dir.path(),
+        hermes_home.path(),
         Path::new("gwtd"),
         Some(tools.path().as_os_str()),
     );
@@ -650,7 +661,7 @@ fn refresh_managed_assets_for_agent_self_heals_existing_mirror_targets() {
     let cli_bin = dir.path().join("bin/gwtd");
     std::fs::create_dir_all(cli_bin.parent().expect("bin parent")).expect("create bin dir");
     std::fs::write(&cli_bin, "#!/bin/sh\n").expect("write cli bin");
-    let _cli_bin_guard = ScopedEnvVar::set("GWT_HOOK_BIN", &cli_bin);
+    let _cli_bin_guard = ScopedHookBin::set(&cli_bin);
 
     let stale_codex_skill = dir.path().join(".codex/skills/gwt-manage-pr/SKILL.md");
     std::fs::create_dir_all(stale_codex_skill.parent().expect("skill parent"))
@@ -682,7 +693,7 @@ fn refresh_managed_assets_for_an_agent_without_a_surface_still_heals_existing_ta
     let cli_bin = dir.path().join("bin/gwtd");
     std::fs::create_dir_all(cli_bin.parent().expect("bin parent")).expect("create bin dir");
     std::fs::write(&cli_bin, "#!/bin/sh\n").expect("write cli bin");
-    let _cli_bin_guard = ScopedEnvVar::set("GWT_HOOK_BIN", &cli_bin);
+    let _cli_bin_guard = ScopedHookBin::set(&cli_bin);
 
     let stale_claude_skill = dir.path().join(".claude/skills/gwt-manage-pr/SKILL.md");
     std::fs::create_dir_all(stale_claude_skill.parent().expect("skill parent"))
@@ -713,7 +724,7 @@ fn refresh_managed_assets_for_hermes_materializes_hermes_home_skills_only() {
     // Pin HERMES_HOME to an isolated empty dir so the credential bridge never
     // reads the developer's real ~/.hermes during this test.
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
 
     refresh_managed_gwt_assets_for_agent(dir.path(), &AgentId::Hermes)
         .expect("refresh Hermes assets");
@@ -1333,6 +1344,7 @@ fn browser_check_shell_block(name: &str) -> String {
 #[cfg(unix)]
 fn run_browser_check_hook_audit(
     worktree: &Path,
+    hermes_home: &Path,
     expected_hook_bin: &Path,
     path: Option<&std::ffi::OsStr>,
 ) -> Output {
@@ -1422,6 +1434,7 @@ fn run_browser_check_hook_audit(
         .current_dir(worktree)
         .env("HOME", worktree)
         .env("USERPROFILE", worktree)
+        .env("HERMES_HOME", hermes_home)
         .env("CODEX_HOME", worktree.join(".codex"))
         .env("GWT_SESSION_ID", &session.id)
         .env("GWT_SESSION_RUNTIME_PATH", &runtime_path)
@@ -1455,6 +1468,7 @@ fn run_browser_check_hook_audit(
         .env("CHECK_HOME", worktree)
         .env("HOME", worktree)
         .env("USERPROFILE", worktree)
+        .env("HERMES_HOME", hermes_home)
         .env("CODEX_HOME", worktree.join(".codex"))
         .env("CHECKOUT_GWTD", env!("CARGO_BIN_EXE_gwtd"))
         .env("GWT_HOOK_BIN", expected_hook_bin)
@@ -1476,7 +1490,7 @@ fn env_lock() -> gwt_core::test_support::EnvLockGuard {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::ScopedEnvOverride;
 
 fn json_commands(raw: &str) -> Vec<String> {
     fn collect(value: &Value, out: &mut Vec<String>) {
