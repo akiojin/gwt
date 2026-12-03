@@ -18,6 +18,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsStr,
     io::Read,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -909,7 +910,7 @@ impl HttpIssueClient<ReqwestTransport> {
     /// Construct an [`HttpIssueClient`] using `gh auth token` for credentials
     /// and the default [`ReqwestTransport`].
     pub fn from_gh_auth(owner: &str, repo: &str) -> Result<Self, ApiError> {
-        let token = resolve_gh_token()?;
+        let token = resolve_gh_token(OsStr::new("gh"))?;
         let transport = ReqwestTransport::new().map_err(|e| ApiError::Network(e.to_string()))?;
         Ok(Self::with_transport(transport, token, owner, repo).with_global_budget())
     }
@@ -920,7 +921,7 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let token = resolve_gh_token_with_deadline(deadline)?;
+        let token = resolve_gh_token_with_deadline(OsStr::new("gh"), deadline)?;
         let transport =
             ReqwestTransport::new().map_err(|error| ApiError::Network(error.to_string()))?;
         deadline.remaining("owner client construction")?;
@@ -2731,12 +2732,12 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn resolve_gh_token() -> Result<String, ApiError> {
+fn resolve_gh_token(program: &OsStr) -> Result<String, ApiError> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
-        "gh",
+        program,
         &["auth", "token"],
         gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
     )
@@ -2761,13 +2762,16 @@ fn noninteractive_token(
         .ok_or(ApiError::Unauthorized)
 }
 
-fn resolve_gh_token_with_deadline(deadline: &ResolutionDeadline) -> Result<String, ApiError> {
+fn resolve_gh_token_with_deadline(
+    program: &OsStr,
+    deadline: &ResolutionDeadline,
+) -> Result<String, ApiError> {
     deadline.remaining("gh auth token")?;
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
-        "gh",
+        program,
         &["auth", "token"],
         gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
         deadline.expires_at(),
@@ -2821,8 +2825,6 @@ mod transport_tests {
         );
     }
 
-    #[cfg(unix)]
-    use std::{ffi::OsString, sync::Mutex};
     use std::{
         io::Write,
         net::TcpListener,
@@ -2838,9 +2840,6 @@ mod transport_tests {
     #[cfg(unix)]
     use super::{resolve_gh_token, resolve_gh_token_with_deadline};
     use crate::client::{IssueClient, IssueNumber, OwnerMutationError};
-
-    #[cfg(unix)]
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct ResponseLossTransport;
 
@@ -2905,31 +2904,6 @@ mod transport_tests {
             body: None,
         };
         (request, server)
-    }
-
-    #[cfg(unix)]
-    struct ScopedEnvVar {
-        name: &'static str,
-        previous: Option<OsString>,
-    }
-
-    #[cfg(unix)]
-    impl ScopedEnvVar {
-        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(name);
-            std::env::set_var(name, value);
-            Self { name, previous }
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for ScopedEnvVar {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.name, value),
-                None => std::env::remove_var(self.name),
-            }
-        }
     }
 
     #[test]
@@ -3070,26 +3044,22 @@ mod transport_tests {
     fn gh_auth_token_stdout_is_capture_only_for_both_paths() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env_lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fake_bin = tempfile::tempdir().expect("fake bin");
         let fake_gh = fake_bin.path().join("gh");
-        std::fs::write(&fake_gh, "#!/bin/sh\nprintf '%s\\n' \"$GWT_TEST_SECRET\"\n")
+        let secret = "unstructured-secret-value-without-known-prefix-92731";
+        std::fs::write(&fake_gh, format!("#!/bin/sh\nprintf '%s\\n' '{secret}'\n"))
             .expect("write fake gh");
         std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755))
             .expect("make fake gh executable");
-        let secret = "unstructured-secret-value-without-known-prefix-92731";
-        let _path = ScopedEnvVar::set("PATH", fake_bin.path());
-        let _secret = ScopedEnvVar::set("GWT_TEST_SECRET", secret);
+        let program = fake_gh.as_os_str();
         let installed_hub = gwt_core::process_console::ProcessConsoleHub::new();
         let _ = gwt_core::process_console::set_global(installed_hub);
         let hub = gwt_core::process_console::global();
 
-        assert_eq!(resolve_gh_token().expect("normal token"), secret);
+        assert_eq!(resolve_gh_token(program).expect("normal token"), secret);
         let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_secs(1));
         assert_eq!(
-            resolve_gh_token_with_deadline(&deadline).expect("deadline token"),
+            resolve_gh_token_with_deadline(program, &deadline).expect("deadline token"),
             secret
         );
 
