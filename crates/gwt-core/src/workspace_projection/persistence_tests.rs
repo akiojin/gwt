@@ -219,6 +219,63 @@ fn external_commit_syncs_receipt_before_committed_markers_and_fold() {
     );
 }
 
+#[test]
+fn external_commit_rechecks_receipt_after_callback_before_publishing() {
+    let _guard = lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = ScopedHome::set(temp.path());
+    let events = temp.path().join("events.jsonl");
+    let (mut transaction, _) = marker_path_contract_transaction(temp.path(), 3, events.clone());
+    let current = &transaction.current_path;
+    let works = &transaction.work_items_path;
+    let operation = "receipt-recheck";
+    transaction.external_commit = Some(ExternalWorkspaceCommit {
+        operation_id: operation.into(),
+        phase: ExternalWorkspaceCommitPhase::Prepared,
+        reconciliation_work_items_path: None,
+    });
+    write_workspace_state_transaction_markers(&transaction, true).unwrap();
+
+    let receipt_path = external_workspace_commit_receipt_path(current, works, operation);
+    let mut good_receipt = Vec::new();
+    let error = resolve_workspace_state_external_commit_at_locked_with_commit_hook(
+        current,
+        works,
+        operation,
+        ExternalWorkspaceCommitDecision::Commit,
+        &[],
+        None,
+        |_| {
+            good_receipt = fs::read(&receipt_path)?;
+            let mut tampered: ExternalWorkspaceCommitReceipt =
+                serde_json::from_slice(&good_receipt).unwrap();
+            tampered.transaction_payload_hash = "different payload".into();
+            fs::write(&receipt_path, serde_json::to_vec(&tampered).unwrap())?;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("receipt changed before publication"));
+    assert!(workspace_state_transaction_is_pending_at(current, works).unwrap());
+    assert!(!events.exists());
+
+    fs::write(&receipt_path, good_receipt).unwrap();
+    assert_eq!(
+        resolve_workspace_state_external_commit_at(
+            current,
+            works,
+            operation,
+            ExternalWorkspaceCommitDecision::Commit,
+        )
+        .unwrap(),
+        ExternalWorkspaceCommitResolution::Committed
+    );
+    assert!(!workspace_state_transaction_is_pending_at(current, works).unwrap());
+    assert!(events.exists());
+}
+
 /// Compaction removes inline IDs without making their durable events unprojected.
 #[test]
 fn issue_5313_recovery_does_not_replay_compacted_local_history() {
@@ -831,7 +888,8 @@ fn assert_launch_preserves_foreign_authority(recovering: bool) {
             .push(assigned_agent("live-session", "codex", "live"));
         save_workspace_projection_to_path_unlocked(&current_path, &current).unwrap();
     }
-    apply_workspace_state_transaction_locked(&current_path, &transaction, recovering).unwrap();
+    apply_workspace_state_transaction_locked(&current_path, &transaction, recovering, None)
+        .unwrap();
     let saved = load_workspace_work_items_from_path(&works_path)
         .unwrap()
         .unwrap();

@@ -3048,19 +3048,23 @@ fn external_workspace_transaction_payload_hash(
 fn validate_external_workspace_receipt_transaction(
     receipt: &ExternalWorkspaceCommitReceipt,
     transaction: &PendingWorkspaceStateTransaction,
-) -> Result<()> {
+) -> Result<String> {
     let transaction_id = transaction.transaction_id.as_deref().ok_or_else(|| {
         GwtError::Other("external workspace transaction is missing its transaction id".to_string())
     })?;
-    if receipt.transaction_id != transaction_id
-        || receipt.transaction_payload_hash
-            != external_workspace_transaction_payload_hash(transaction)?
-    {
-        return Err(GwtError::Other(format!(
+    let mismatch = || {
+        GwtError::Other(format!(
             "external workspace commit receipt payload does not match transaction {transaction_id}"
-        )));
+        ))
+    };
+    if receipt.transaction_id != transaction_id {
+        return Err(mismatch());
     }
-    Ok(())
+    let payload_hash = external_workspace_transaction_payload_hash(transaction)?;
+    if receipt.transaction_payload_hash != payload_hash {
+        return Err(mismatch());
+    }
+    Ok(payload_hash)
 }
 
 fn persist_external_workspace_commit_receipt(
@@ -3069,7 +3073,7 @@ fn persist_external_workspace_commit_receipt(
     operation_id: &str,
     transaction: &PendingWorkspaceStateTransaction,
     resolution: ExternalWorkspaceCommitResolution,
-) -> Result<()> {
+) -> Result<ExternalWorkspaceCommitReceipt> {
     ensure_supported_workspace_layout(current_path)?;
     ensure_supported_workspace_layout(work_items_path)?;
 
@@ -3086,7 +3090,7 @@ fn persist_external_workspace_commit_receipt(
     {
         validate_external_workspace_receipt_transaction(&existing, transaction)?;
         if existing.resolution == resolution {
-            return Ok(());
+            return Ok(existing);
         }
         return Err(GwtError::Other(format!(
             "external workspace operation {operation_id} was already resolved as {:?}",
@@ -3111,7 +3115,8 @@ fn persist_external_workspace_commit_receipt(
     write_atomic(
         &external_workspace_commit_receipt_path(current_path, work_items_path, operation_id),
         &bytes,
-    )
+    )?;
+    Ok(receipt)
 }
 
 fn build_workspace_state_transaction_locked<T>(
@@ -5111,14 +5116,14 @@ impl WorkItemsIntakeSnapshot {
         }
         let previous = self.files[0].1.as_deref();
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
-        let accepted =
-            projected_close_events_for_publication(&projection, previous, proofs, inherit)?;
+        let (accepted, previous_snapshot) =
+            close_projection_history_for_publication(&projection, previous, proofs, inherit, None)?;
         if compact {
             projection.compact_inline_events();
         }
         let bytes = serde_json::to_vec_pretty(&projection)
             .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-        prepare_work_items_publication(bytes, accepted, previous, proofs)
+        prepare_work_items_publication(bytes, accepted, previous_snapshot)
     }
 
     /// The caller strictly decoded the snapshot (or proved complete-source
@@ -5416,8 +5421,7 @@ pub fn save_workspace_work_items_projection_to_path(
     projection: &WorkItemsProjection,
 ) -> Result<()> {
     // Callers already hold the non-reentrant Workspace transaction lock.
-    // Validate before every ordinary write, including a GUI default snapshot.
-    validate_existing_workspace_state::<WorkItemsProjection>(path)?;
+    // The publication decodes and validates the previous Works before writing.
     save_workspace_work_items_projection_with_close_proofs(path, projection, true)
 }
 
@@ -5450,11 +5454,12 @@ fn save_workspace_work_items_projection_with_close_proofs(
             })
         })
     });
-    let accepted = projected_close_events_for_publication(
+    let (accepted, previous_snapshot) = close_projection_history_for_publication(
         projection,
         previous_bytes.as_deref(),
         previous_proofs.as_deref(),
         inherit,
+        inherit.then_some(path),
     )?;
     // Issue #4508: the projection is the file's only writer, so capping the
     // inline history here is what actually stops works.json from growing with
@@ -5471,12 +5476,7 @@ fn save_workspace_work_items_projection_with_close_proofs(
     };
     let bytes = serde_json::to_vec_pretty(projection)
         .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-    let prepared = prepare_work_items_publication(
-        bytes,
-        accepted,
-        previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
-    )?;
+    let prepared = prepare_work_items_publication(bytes, accepted, previous_snapshot)?;
     publish_work_items_with_close_proofs(path, &prepared)
 }
 
@@ -5791,6 +5791,7 @@ fn with_workspace_transaction_recovery_observed_profiled<T>(
                         &transaction.current_path,
                         &transaction,
                         true,
+                        None,
                     )?;
                     recovered = true;
                 }
@@ -6018,7 +6019,7 @@ fn persist_workspace_state_transaction_locked(
         ));
     }
     write_new_workspace_state_transaction_markers(transaction)?;
-    apply_workspace_state_transaction_locked(current_path, transaction, false)
+    apply_workspace_state_transaction_locked(current_path, transaction, false, None)
 }
 
 fn write_new_workspace_state_transaction_markers(
@@ -6356,8 +6357,8 @@ fn external_workspace_commit_recovery(
         &transaction.work_items_path,
         &external.operation_id,
     )?;
-    if let Some(receipt) = &receipt {
-        validate_external_workspace_receipt_transaction(receipt, transaction)?;
+    let transaction_payload_hash = if let Some(receipt) = &receipt {
+        let verified_hash = validate_external_workspace_receipt_transaction(receipt, transaction)?;
         if external.phase == ExternalWorkspaceCommitPhase::Committed
             && receipt.resolution == ExternalWorkspaceCommitResolution::Rejected
         {
@@ -6365,7 +6366,10 @@ fn external_workspace_commit_recovery(
                 "committed external workspace marker has a rejected receipt".into(),
             ));
         }
-    }
+        verified_hash
+    } else {
+        external_workspace_transaction_payload_hash(transaction)?
+    };
     Ok(ExternalWorkspaceCommitRecovery {
         operation_id: external.operation_id.clone(),
         transaction_id: transaction
@@ -6373,7 +6377,7 @@ fn external_workspace_commit_recovery(
             .clone()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(invalid)?,
-        transaction_payload_hash: external_workspace_transaction_payload_hash(transaction)?,
+        transaction_payload_hash,
         current_path: transaction.current_path.clone(),
         work_items_path: transaction.work_items_path.clone(),
         project_state_root: None,
@@ -6688,18 +6692,6 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                     }
                 }
             }
-            if let Some(receipt) =
-                load_external_workspace_commit_receipt(current_path, work_items_path, operation_id)?
-            {
-                validate_external_workspace_receipt_transaction(&receipt, &transaction)?;
-                if receipt.resolution != requested_resolution {
-                    return Err(GwtError::Other(format!(
-                        "external workspace operation {operation_id} was already resolved as {:?}",
-                        receipt.resolution
-                    )));
-                }
-            }
-
             match decision {
                 ExternalWorkspaceCommitDecision::Commit => {
                     // The terminal external decision is durable before any
@@ -6707,7 +6699,7 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                     // during phase promotion, a reconciler can still recover
                     // the exact transaction rather than misclassifying it as
                     // a reusable/missing operation.
-                    persist_external_workspace_commit_receipt(
+                    let receipt = persist_external_workspace_commit_receipt(
                         current_path,
                         work_items_path,
                         operation_id,
@@ -6723,18 +6715,34 @@ fn resolve_workspace_state_external_commit_at_locked_with_commit_hook_and_author
                         write_workspace_state_transaction_markers(&transaction, false)?;
                     }
                     on_committed(Some(&transaction))?;
-                    let mut publication = transaction.clone();
-                    if let Some(external) = publication.external_commit.as_mut() {
+                    if let Some(external) = transaction.external_commit.as_mut() {
                         external.reconciliation_work_items_path = None;
                     }
                     apply_workspace_state_transaction_locked(
-                        &publication.current_path,
-                        &publication,
+                        &transaction.current_path,
+                        &transaction,
                         true,
+                        Some(&receipt),
                     )?;
                 }
                 ExternalWorkspaceCommitDecision::Reject => {
                     if external_phase == ExternalWorkspaceCommitPhase::Committed {
+                        if let Some(receipt) = load_external_workspace_commit_receipt(
+                            current_path,
+                            work_items_path,
+                            operation_id,
+                        )? {
+                            validate_external_workspace_receipt_transaction(
+                                &receipt,
+                                &transaction,
+                            )?;
+                            if receipt.resolution != requested_resolution {
+                                return Err(GwtError::Other(format!(
+                                    "external workspace operation {operation_id} was already resolved as {:?}",
+                                    receipt.resolution
+                                )));
+                            }
+                        }
                         return Err(GwtError::Other(format!(
                             "cannot reject committed external workspace operation {operation_id}"
                         )));
@@ -6765,6 +6773,7 @@ fn apply_workspace_state_transaction_locked(
     current_path: &Path,
     transaction: &PendingWorkspaceStateTransaction,
     recovering: bool,
+    validated_receipt: Option<&ExternalWorkspaceCommitReceipt>,
 ) -> Result<()> {
     ensure_supported_workspace_layout(&transaction.current_path)?;
     ensure_supported_workspace_layout(&transaction.work_items_path)?;
@@ -6802,13 +6811,28 @@ fn apply_workspace_state_transaction_locked(
             external_commit.phase,
             ExternalWorkspaceCommitPhase::Committed
         );
-        persist_external_workspace_commit_receipt(
-            &transaction.current_path,
-            &transaction.work_items_path,
-            &external_commit.operation_id,
-            transaction,
-            ExternalWorkspaceCommitResolution::Committed,
-        )?;
+        if let Some(expected) = validated_receipt {
+            // The resolver proved the same locked payload before the callback.
+            // Check that its durable receipt survived the callback intact.
+            let observed = load_external_workspace_commit_receipt(
+                &transaction.current_path,
+                &transaction.work_items_path,
+                &external_commit.operation_id,
+            )?;
+            if observed.as_ref() != Some(expected) {
+                return Err(GwtError::Other(
+                    "external workspace commit receipt changed before publication".into(),
+                ));
+            }
+        } else {
+            persist_external_workspace_commit_receipt(
+                &transaction.current_path,
+                &transaction.work_items_path,
+                &external_commit.operation_id,
+                transaction,
+                ExternalWorkspaceCommitResolution::Committed,
+            )?;
+        }
     }
     if let Some(journal_path) = transaction.journal_path.as_deref() {
         if recovering {
@@ -9837,13 +9861,19 @@ fn matching_close_projection_snapshot(
     let (Some(projection), Some(proofs)) = (projection, proofs) else {
         return Ok(None);
     };
+    close_projection_snapshot_for_hash(&close_projection_hash(projection), proofs)
+}
+
+fn close_projection_snapshot_for_hash(
+    hash: &str,
+    proofs: &[u8],
+) -> Result<Option<CloseProjectionSnapshot>> {
     let proofs: CloseProjectionProofs = serde_json::from_slice(proofs).map_err(|error| {
         GwtError::Other(format!("malformed close projection proof: {error}; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild"))
     })?;
     if proofs.version != 1 || proofs.snapshots.len() > 2 {
         return Err(GwtError::Other("unsupported close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
-    let hash = close_projection_hash(projection);
     let mut matching = proofs
         .snapshots
         .into_iter()
@@ -9898,100 +9928,122 @@ fn collect_projected_close_events(
     Ok(())
 }
 
-fn projected_close_events_for_publication(
+fn close_projection_history_for_publication(
     projection: &WorkItemsProjection,
     previous: Option<&[u8]>,
     proofs: Option<&[u8]>,
     inherit: bool,
-) -> Result<ProjectedCloseEvents> {
+    validate_previous_at: Option<&Path>,
+) -> Result<(ProjectedCloseEvents, Option<CloseProjectionSnapshot>)> {
     // Replayed inline events may lose acceptance during chronological refold.
     // Only an explicitly preserved compacted base can retain older proof; all
     // replayable close identities are regenerated from the resulting fold.
     let mut accepted = BTreeMap::new();
-    if inherit {
-        if let Some(previous) = previous {
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                let mut raw_close_events = BTreeMap::new();
-                collect_projected_close_events(&raw, &mut raw_close_events)?;
-                let old_proof = matching_close_projection_snapshot(Some(previous), proofs)
+    let mut previous_snapshot = None;
+    if let Some(previous) = previous {
+        let decoded = match serde_json::from_slice::<WorkItemsProjection>(previous) {
+            Ok(raw) => Some(raw),
+            Err(error) => match validate_previous_at {
+                Some(path) => return Err(WorkspaceStateLoadError::json(path, error).into()),
+                None => None,
+            },
+        };
+        let hash = close_projection_hash(previous);
+        let mut old = proofs
+            .and_then(|proofs| {
+                close_projection_snapshot_for_hash(&hash, proofs)
                     .ok()
                     .flatten()
-                    .map(|snapshot| snapshot.events)
-                    .unwrap_or_default();
-                let mut decoded = raw.clone();
-                decoded.compact_inline_events();
-                for old in &decoded.work_items {
-                    let Some(boundary) = old.events_compacted_through() else {
-                        continue;
-                    };
-                    let Some(current) = projection.work_items.iter().find(|item| item.id == old.id)
-                    else {
-                        continue;
-                    };
-                    if current.events_compacted_through() != Some(boundary) {
-                        continue;
-                    }
-                    let replayable = old
-                        .events
-                        .iter()
-                        .map(|event| event.id.as_str())
-                        .collect::<HashSet<_>>();
-                    let inherited = accepted.entry(old.id.clone()).or_insert_with(BTreeMap::new);
-                    if let Some(proven) = old_proof.get(&old.id) {
-                        inherited.extend(
-                            proven
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
+            })
+            .unwrap_or(CloseProjectionSnapshot {
+                projection_hash: hash,
+                events: BTreeMap::new(),
+            });
+        if let Some(mut raw) = decoded {
+            let mut raw_close_events = BTreeMap::new();
+            match collect_projected_close_events(&raw, &mut raw_close_events) {
+                Ok(()) => {
+                    if inherit {
+                        raw.compact_inline_events();
+                        inherit_compacted_close_events(
+                            projection,
+                            &raw,
+                            &old.events,
+                            &raw_close_events,
+                            &mut accepted,
                         );
                     }
-                    // Raw persisted history may predate read-time compaction.
-                    // Capture only the actual folded prefix that decode drops.
-                    if let Some(raw_events) = raw_close_events.get(&old.id) {
-                        inherited.extend(
-                            raw_events
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
-                        );
+                    for (id, events) in raw_close_events {
+                        old.events.entry(id).or_default().extend(events);
                     }
                 }
+                Err(error) if inherit => return Err(error),
+                Err(_) => old.events.clear(),
+            }
+        }
+        previous_snapshot = Some(old);
+    }
+    collect_projected_close_events(projection, &mut accepted)?;
+    Ok((accepted, previous_snapshot))
+}
+
+fn inherit_compacted_close_events(
+    projection: &WorkItemsProjection,
+    previous: &WorkItemsProjection,
+    previous_proof: &ProjectedCloseEvents,
+    raw_close_events: &ProjectedCloseEvents,
+    accepted: &mut ProjectedCloseEvents,
+) {
+    let mut current_by_id = HashMap::with_capacity(projection.work_items.len());
+    for item in &projection.work_items {
+        current_by_id.entry(item.id.as_str()).or_insert(item);
+    }
+    for old in &previous.work_items {
+        let Some(boundary) = old.events_compacted_through() else {
+            continue;
+        };
+        if current_by_id
+            .get(old.id.as_str())
+            .and_then(|item| item.events_compacted_through())
+            != Some(boundary)
+        {
+            continue;
+        }
+        let replayable = old
+            .events
+            .iter()
+            .map(|event| event.id.as_str())
+            .collect::<HashSet<_>>();
+        let inherited = accepted.entry(old.id.clone()).or_default();
+        // Raw persisted history may predate read-time compaction. Preserve its
+        // folded prefix too, preferring the raw digest if both copies exist.
+        for source in [previous_proof, raw_close_events] {
+            if let Some(events) = source.get(&old.id) {
+                inherited.extend(
+                    events
+                        .iter()
+                        .filter(|(id, _)| !replayable.contains(id.as_str()))
+                        .map(|(id, digest)| (id.clone(), digest.clone())),
+                );
             }
         }
     }
-    collect_projected_close_events(projection, &mut accepted)?;
-    Ok(accepted)
 }
 
 fn prepare_work_items_publication(
     projection: Vec<u8>,
     accepted: ProjectedCloseEvents,
-    previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    previous_snapshot: Option<CloseProjectionSnapshot>,
 ) -> Result<PreparedWorkItemsPublication> {
     let next = CloseProjectionSnapshot {
         projection_hash: close_projection_hash(&projection),
         events: accepted,
     };
-    let mut snapshots = Vec::new();
-    if let Some(previous) = previous {
-        if close_projection_hash(previous) != next.projection_hash {
-            let mut old = matching_close_projection_snapshot(Some(previous), proofs)
-                .ok()
-                .flatten()
-                .unwrap_or(CloseProjectionSnapshot {
-                    projection_hash: close_projection_hash(previous),
-                    events: BTreeMap::new(),
-                });
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                if collect_projected_close_events(&raw, &mut old.events).is_err() {
-                    old.events.clear();
-                }
-            }
-            snapshots.push(old);
-        }
-    }
-    snapshots.push(next);
+    let snapshots = previous_snapshot
+        .filter(|previous| previous.projection_hash != next.projection_hash)
+        .into_iter()
+        .chain(std::iter::once(next))
+        .collect();
     let proofs = serde_json::to_vec_pretty(&CloseProjectionProofs {
         version: 1,
         snapshots,
