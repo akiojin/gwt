@@ -57,9 +57,13 @@ impl LocalPayloads {
     }
 
     pub(super) fn has_group(&self, group: &LocalGroupScan) -> bool {
-        self.groups.get(&group.name).is_some_and(|stored| {
-            stored.snapshot == group.snapshot && stored.payloads.len() == group.sources.len()
-        })
+        self.group_snapshot(&group.name) == Some((group.snapshot.as_str(), group.sources.len()))
+    }
+
+    pub(super) fn group_snapshot(&self, name: &str) -> Option<(&str, usize)> {
+        self.groups
+            .get(name)
+            .map(|group| (group.snapshot.as_str(), group.payloads.len()))
     }
 
     pub(super) fn matching<'a>(

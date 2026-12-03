@@ -196,6 +196,7 @@ thread_local! {
     /// so a test can prove a rebuild does not re-read unchanged sources.
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static MATERIALIZED_LOCAL_SOURCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_BUCKET_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_SHARD_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORK_EVENT_SHARD_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -870,11 +871,8 @@ where
     phases.mark("worktree_list");
     let shard_snapshots_dir = state_path.with_extension("").join("shard-scans");
     let mut shared_local_content = LocalSourceContents::default();
-    // Issue #8121: offer the scan the snapshots the store already holds, so
-    // a worktree whose sidecar group record proves it unchanged is skipped
-    // by stamp checks alone. The offer is withdrawn the moment a rebuild
-    // becomes necessary, so a group scanned after that point is always
-    // materialized in full for the rebuild.
+    // A matching group stamp can skip discovery. Rebuilds still enumerate
+    // every live source after capture and check file identities before replay.
     let stored_group_snapshots = store
         .group_names()
         .filter_map(|name| {
@@ -884,11 +882,9 @@ where
                 .map(|snapshot| (name.to_owned(), snapshot))
         })
         .collect::<HashMap<_, _>>();
-    let short_circuit = std::cell::Cell::new(!rebuild_required);
-    let verified_lookup = VerifiedGroupLookup {
-        stored_snapshots: &stored_group_snapshots,
-        enabled: &short_circuit,
-    };
+    let verified_lookup = std::cell::Cell::new(
+        (!rebuild_required).then_some(VerifiedGroupLookup::Intake(&stored_group_snapshots)),
+    );
     // Keep only one worktree's descriptors alive. A fleet checkout can expose
     // the same thousands of shards through hundreds of worktrees.
     for group in worktree_group_scans(
@@ -906,8 +902,11 @@ where
         };
         discovered_groups.insert(group.name.clone(), (group.snapshot.clone(), true));
         if group.verified_snapshot {
-            debug_assert!(!rebuild_required);
-            summary.sources_skipped += group.source_count;
+            if rebuild_required {
+                deferred_local_groups = true;
+            } else {
+                summary.sources_skipped += group.source_count;
+            }
             continue;
         }
         let verified = store
@@ -948,7 +947,7 @@ where
                 }
                 None => {
                     rebuild_required = true;
-                    short_circuit.set(false);
+                    verified_lookup.set(corpus().map(VerifiedGroupLookup::Payloads));
                 }
             }
         }
@@ -1827,6 +1826,8 @@ struct LocalGroupScan {
 }
 
 fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
+    #[cfg(test)]
+    MATERIALIZED_LOCAL_SOURCES.with(|rows| rows.set(rows.get() + sources.len()));
     let mut groups = BTreeMap::<String, LocalGroupScan>::new();
     for source in sources {
         let key = source.key();
@@ -1860,21 +1861,20 @@ fn local_group_scans(sources: Vec<WorkEventsSource>) -> Vec<LocalGroupScan> {
         .collect()
 }
 
-/// Stored group snapshots the intake loop offers a worktree scan (#8121).
-/// When the sidecar group record proves a worktree's sources still match
-/// the snapshot the intake store holds, the scan is short-circuited and
-/// the group is skipped without materializing a single source.
-struct VerifiedGroupLookup<'a> {
-    stored_snapshots: &'a HashMap<String, String>,
-    /// Turned off the moment a rebuild becomes necessary mid-scan, so a
-    /// group scanned afterwards is always materialized in full.
-    enabled: &'a std::cell::Cell<bool>,
+/// Evidence accepted for the discovery pass. A cached payload only defers
+/// the read until the final file identity check.
+#[derive(Clone, Copy)]
+enum VerifiedGroupLookup<'a> {
+    Intake(&'a HashMap<String, String>),
+    Payloads(&'a LocalPayloads),
 }
+
+type GroupDiscoveryLookup<'a> = std::cell::Cell<Option<VerifiedGroupLookup<'a>>>;
 
 fn worktree_group_scans<'a>(
     entries: &'a [crate::worktree_inventory::WorktreeEntry],
     shard_snapshots_dir: Option<&'a Path>,
-    verified: Option<&'a VerifiedGroupLookup<'a>>,
+    verified: Option<&'a GroupDiscoveryLookup<'a>>,
 ) -> impl Iterator<Item = gwt_core::Result<LocalGroupScan>> + 'a {
     entries.iter().flat_map(move |entry| {
         match scan_worktree_entry(entry, shard_snapshots_dir, verified) {
@@ -1979,16 +1979,21 @@ fn verified_group_record(
     legacy_path: &Path,
     events_dir: &Path,
     group: &str,
-    verified: Option<&VerifiedGroupLookup>,
+    verified: Option<&GroupDiscoveryLookup<'_>>,
     snapshots: &mut ShardBucketSnapshots,
 ) -> Option<GroupScanRecord> {
-    let lookup = verified?;
-    if !lookup.enabled.get() {
-        return None;
-    }
-    let stored = lookup.stored_snapshots.get(group)?;
+    let (snapshot, count) = match verified?.get()? {
+        VerifiedGroupLookup::Intake(stored) => (stored.get(group)?.as_str(), None),
+        VerifiedGroupLookup::Payloads(cache) => {
+            let (snapshot, count) = cache.group_snapshot(group)?;
+            (snapshot, Some(count))
+        }
+    };
     let record = snapshots.group_record()?.clone();
-    if record.snapshot != *stored || record.source_count == 0 {
+    if record.snapshot != snapshot
+        || record.source_count == 0
+        || count.is_some_and(|count| count != record.source_count)
+    {
         return None;
     }
     let legacy = match std::fs::symlink_metadata(legacy_path) {
@@ -2055,7 +2060,7 @@ fn worktree_event_sources(
 fn scan_worktree_entry(
     entry: &crate::worktree_inventory::WorktreeEntry,
     shard_snapshots_dir: Option<&Path>,
-    verified: Option<&VerifiedGroupLookup>,
+    verified: Option<&GroupDiscoveryLookup<'_>>,
 ) -> gwt_core::Result<WorktreeEventScan> {
     let container = Some(Arc::new(WorkspaceExecutionContainerRef {
         branch: entry.branch.clone(),
@@ -4578,6 +4583,21 @@ mod tests {
         let (repo, linked) = two_worktree_fixture(temp.path());
         let removed = write_shard(&repo, "evt-variant", "work-variant-a");
         let retained = write_shard(&linked, "evt-variant", "work-variant-b");
+        #[cfg(unix)]
+        {
+            let events_dir = linked.join(EVENTS_TREE_DIR);
+            let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+            for directory in std::iter::once(events_dir.clone()).chain(
+                std::fs::read_dir(&events_dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            ) {
+                std::fs::File::open(directory)
+                    .unwrap()
+                    .set_modified(settled)
+                    .unwrap();
+            }
+        }
         let works = temp.path().join("state/works.json");
         let state = works.with_file_name("work-events-intake.json");
         assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
@@ -4585,8 +4605,15 @@ mod tests {
         let retained = retained.canonicalize().unwrap();
         WORK_EVENT_SOURCE_READS.with(|reads| reads.borrow_mut().clear());
 
+        MATERIALIZED_LOCAL_SOURCES.with(|count| count.set(0));
         let updated =
             ingest_project_work_events_paths_with_before_intake(&repo, &works, &state, || {
+                #[cfg(unix)]
+                assert_eq!(
+                    MATERIALIZED_LOCAL_SOURCES.with(std::cell::Cell::get),
+                    1,
+                    "only the changed main group needs source descriptors before capture"
+                );
                 write_shard(&repo, "evt-late-replacement", "work-late-replacement");
             });
         assert!(updated.projection_rebuilt, "{updated:?}");
