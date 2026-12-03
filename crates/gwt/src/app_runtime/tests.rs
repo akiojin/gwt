@@ -12128,7 +12128,7 @@ pub(crate) fn drain_pm_wake_delivery_tasks(runtime: &mut AppRuntime) {
                             if gwt::pm_registry::pm_delivery_prompt_sha256(body)
                                 == receipt.body_sha256
                             {
-                                let _session = gwt_core::test_support::ScopedEnvVar::set(
+                                let _session = gwt_core::test_support::ScopedEnvOverride::set(
                                     "GWT_SESSION_ID",
                                     &receipt.target_session_id,
                                 );

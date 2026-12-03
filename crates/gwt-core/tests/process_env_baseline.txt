@@ -89,7 +89,6 @@ process-env-write|crates/gwt/src/app_runtime/pm.rs|pm_wake_delivery_prepares_sub
 process-env-write|crates/gwt/src/app_runtime/pty_io.rs|same_operation_recovery_writes_only_submit_and_honors_a_late_ack
 process-env-write|crates/gwt/src/app_runtime/tests.rs|assert_ack_preserves_failed_window_replacement
 process-env-write|crates/gwt/src/app_runtime/tests.rs|continue_work_heal_session_start_events
-process-env-write|crates/gwt/src/app_runtime/tests.rs|drain_pm_wake_delivery_tasks
 process-env-write|crates/gwt/src/app_runtime/tests.rs|drop
 process-env-write|crates/gwt/src/app_runtime/tests.rs|issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval
 process-env-write|crates/gwt/src/app_runtime/tests.rs|issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue
@@ -1015,7 +1014,6 @@ process-env-write|crates/gwt/src/cli/hook/mod.rs|with_delivery_source
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|exact_target_user_prompt_submit_verifies_the_delivery_receipt
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_3706_grok_prompt_hook_cannot_ack_a_later_blocked_turn
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|managed_asset_refresh_removes_broken_managed_hermes_credential_links
-process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|wrong_session_or_body_hash_cannot_verify_a_delivery_receipt
 process-env-write|crates/gwt/src/cli/hook/pm_reporting.rs|a_human_turn_is_recorded_as_a_theme_that_leads_back_to_its_message
 process-env-write|crates/gwt/src/cli/hook/pm_reporting.rs|canonical_automatic_prompts_pass_but_similar_human_prose_requires_qa
 process-env-write|crates/gwt/src/cli/hook/pm_reporting.rs|corrupt_receipt_is_quarantined_and_recovered_through_a_qa_post
