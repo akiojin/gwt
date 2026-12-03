@@ -1488,15 +1488,24 @@ struct SourceSetFingerprint {
 
 impl SourceSetFingerprint {
     fn capture(sources: &BTreeMap<String, String>) -> Self {
+        Self::capture_ordered(sources)
+    }
+
+    // Git descriptors are also unique and sorted by path within each ref.
+    fn capture_ordered<K: AsRef<str>, V: AsRef<str>>(
+        sources: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
         let mut hasher = Sha256::new();
+        let mut count = 0;
         for (key, fingerprint) in sources {
-            for field in [key, fingerprint] {
+            count += 1;
+            for field in [key.as_ref(), fingerprint.as_ref()] {
                 hasher.update((field.len() as u64).to_le_bytes());
                 hasher.update(field.as_bytes());
             }
         }
         Self {
-            count: sources.len(),
+            count,
             digest: hasher.finalize().into(),
         }
     }
@@ -1687,35 +1696,44 @@ fn read_ref_batch(
             let mut all_oids = HashSet::new();
             let mut new_oids = HashSet::new();
             for (scan, descriptors) in batch.iter().zip(descriptors_by_ref) {
+                let entries = descriptors
+                    .iter()
+                    .filter(|descriptor| {
+                        !is_work_event_writer_temp_residue(Path::new(&descriptor.path))
+                    })
+                    .map(|descriptor| {
+                        all_oids.insert(descriptor.oid.as_str());
+                        (
+                            format!("{SOURCE_REF}{}:{}", scan.refname, descriptor.path),
+                            source_fingerprint_in_context(&descriptor.oid, &scan.context),
+                            descriptor.oid.as_str(),
+                        )
+                    });
+                if select_all || requires_rebuild {
+                    discovered.push(SourceSetFingerprint::capture_ordered(
+                        entries.map(|(key, fingerprint, _)| (key, fingerprint)),
+                    ));
+                    continue;
+                }
                 let mut sources = BTreeMap::new();
                 let mut oid_by_key = HashMap::new();
-                for descriptor in descriptors {
-                    if is_work_event_writer_temp_residue(Path::new(&descriptor.path)) {
-                        continue;
-                    }
-                    let key = format!("{SOURCE_REF}{}:{}", scan.refname, descriptor.path);
-                    sources.insert(
-                        key.clone(),
-                        source_fingerprint_in_context(&descriptor.oid, &scan.context),
-                    );
-                    oid_by_key.insert(key, descriptor.oid.as_str());
-                    all_oids.insert(descriptor.oid.clone());
+                for (key, fingerprint, oid) in entries {
+                    sources.insert(key.clone(), fingerprint);
+                    oid_by_key.insert(key, oid);
                 }
-                if !select_all && !requires_rebuild {
-                    match group_additions(store, &scan.group, &sources) {
-                        Some(keys) => {
-                            for key in keys {
-                                new_oids.insert(oid_by_key[key].to_string());
-                                new_keys.insert(key.to_string());
-                            }
+                match group_additions(store, &scan.group, &sources) {
+                    Some(keys) => {
+                        for key in keys {
+                            new_oids.insert(oid_by_key[key].to_string());
+                            new_keys.insert(key.to_string());
                         }
-                        None => requires_rebuild = true,
                     }
+                    None => requires_rebuild = true,
                 }
                 discovered.push(SourceSetFingerprint::capture(&sources));
             }
             if select_all || requires_rebuild {
-                all_oids
+                all_oids.into_iter().map(str::to_owned).collect()
             } else {
                 new_oids
             }
