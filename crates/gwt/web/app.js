@@ -274,6 +274,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // (ms epoch). Feeds the Issue row status row's elapsed-time label.
       const windowRuntimeStateSinceMap = new Map();
       const terminalMap = new Map();
+      // Issue #8121: terminal windows whose own-body xterm waits for a first
+      // consumer, with the session each was mounted for. Opening one xterm per
+      // restored window blocked the page for the square of the window count.
+      const deferredTerminalSessions = new Map();
       let terminalFitScheduler = null;
       let terminalViewportRefreshScheduler = null;
       const terminalOutputBatcher = createTerminalOutputBatcher({
@@ -3251,6 +3255,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       function createTerminalRuntime(windowId, terminalContainer, options = {}) {
         let replacedSession = false;
+        if (deferredTerminalSessions.delete(windowId)) {
+          // Other hosts borrow the terminal from its window body and return it.
+          const ownRoot = windowMap.get(windowId)?.querySelector(".window-body .terminal-root");
+          if (ownRoot && ownRoot !== terminalContainer) createTerminalRuntime(windowId, ownRoot);
+        }
         const nativeIdentity = nativeSessionIdentity(windowId, options.identity);
         const existing = terminalMap.get(windowId);
         if (existing && !sameNativeSession(existing.nativeIdentity, nativeIdentity)) {
@@ -4375,6 +4384,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       function mountWindowBody(windowData, element) {
         const body = element.querySelector(".window-body");
         body.innerHTML = "";
+        deferredTerminalSessions.delete(windowData.id);
         const surface = presetSurface(windowData.preset);
         element.classList.remove(
           "surface-terminal",
@@ -4438,7 +4448,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           // this inactive surface body. Mounting it here would steal the live terminal
           // away from the visible host.
           if (!isContainedPlacement(windowData)) {
-            frontendUnits.terminalHost.createRuntime(windowData.id, terminalRoot);
+            if (splitSurfaces?.containsWindow(windowData.id)) {
+              frontendUnits.terminalHost.createRuntime(windowData.id, terminalRoot);
+            } else {
+              deferredTerminalSessions.set(windowData.id, windowData.session_id);
+            }
           }
           // SPEC #3885 FR-011: an Issue-bound agent gets its Issue header above the
           // terminal it already owns; the terminal itself stays interactive.
@@ -4674,7 +4688,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC-3671 FR-010: Windowize (and Agent Kanban undock) moves a window back
         // into Agents without changing its preset, so `mountWindowBody` does not
         // run again. Reclaim the live terminal into this window's own body.
-        if (surface === "terminal" && !isContainedPlacement(windowData) && !worksHost) {
+        if (surface === "terminal" && !isContainedPlacement(windowData) && !worksHost
+            && (!deferredTerminalSessions.has(windowData.id) || splitSurfaces?.containsWindow(windowData.id))) {
           const terminalRoot = element.querySelector(".window-body .terminal-root");
           if (
             terminalRoot &&
@@ -4741,6 +4756,15 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
       }
 
+      // Issue #8121: the first pane to show a deferred terminal window opens
+      // its xterm. Output and snapshots received before that wait in the bounded
+      // batcher and pendingSnapshotMap, as they do for a runtime not yet fitted.
+      function mountShownTerminalRuntime(windowId) {
+        if (!deferredTerminalSessions.has(windowId) || !splitSurfaces?.containsWindow(windowId)) return;
+        const terminalRoot = windowMap.get(windowId)?.querySelector(".window-body .terminal-root");
+        if (terminalRoot) frontendUnits.terminalHost.createRuntime(windowId, terminalRoot);
+      }
+
       function renderWorkspace(workspace) {
         worksSurface?.prepareWorkspaceReconciliation(appState);
         let replacedSession = false;
@@ -4749,6 +4773,18 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (incoming && runtime.nativeIdentity?.session_id !== incoming.session_id) {
             replacedSession = disposeTerminalRuntime(id, runtime, runtime.terminalContainer) || replacedSession;
           }
+        }
+        // A deferred terminal holds the stream its unopened xterm would have.
+        for (const incoming of deferredTerminalSessions.size ? workspace?.windows || [] : []) {
+          const id = incoming.id;
+          if (!deferredTerminalSessions.has(id)
+              || deferredTerminalSessions.get(id) === incoming.session_id) continue;
+          deferredTerminalSessions.set(id, incoming.session_id);
+          pendingSnapshotMap.delete(id);
+          terminalOutputBatcher.clear(id);
+          renderedTerminalPackets.delete(id);
+          removePmWindowState(id);
+          replacedSession = true;
         }
         if (replacedSession) requestSocketSnapshots();
         const wasReconciling = reconcilingWindowCatalog;
@@ -4804,6 +4840,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                       terminalOutputBatcher.clear(windowId);
                     }
                     detailMap.delete(windowId);
+                    deferredTerminalSessions.delete(windowId);
                     windowRuntimeStateMap.delete(windowId);
                     windowRuntimeStateSinceMap.delete(windowId);
                     renderedWindowElementKeys.delete(windowId);
@@ -6078,6 +6115,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         },
         onLayout: (ids) => {
           for (const id of ids) {
+            mountShownTerminalRuntime(id);
             activateTerminalOnReveal(id);
             windowMap.get(id)?.querySelector(".window-body")?.settingsExplanations?.refresh();
           }
