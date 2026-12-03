@@ -698,7 +698,6 @@ process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_requires_
 process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_requires_ambient_session_when_setting_purpose
 process-env-write|crates/gwt/src/cli/json_envelope.rs|workspace_update_uses_ambient_session_independent_of_provider_actor_id
 process-env-write|crates/gwt/src/cli/launch_packet.rs|packet_carries_owner_binding_and_operability_refs
-process-env-write|crates/gwt/src/cli/pane.rs|every_public_pane_command_rejects_foreign_home_before_connecting
 process-env-write|crates/gwt/src/cli/pane.rs|fleet_scope_env
 process-env-write|crates/gwt/src/cli/pane.rs|fleet_windows_accepts_workspace_home_snapshot_for_bare_main_root
 process-env-write|crates/gwt/src/cli/pane.rs|fleet_windows_rejects_foreign_empty_snapshot
@@ -712,13 +711,6 @@ process-env-write|crates/gwt/src/cli/pane.rs|non_self_pane_close_requires_exit_c
 process-env-write|crates/gwt/src/cli/pane.rs|own_pane_close_never_reports_success_without_matching_ambient_session
 process-env-write|crates/gwt/src/cli/pane.rs|pane_health_live_child_overrides_idle_and_stale_activity
 process-env-write|crates/gwt/src/cli/pane.rs|pane_health_reads_ten_panes_without_gui_or_mutating_records
-process-env-write|crates/gwt/src/cli/pane.rs|pane_websocket_env_never_guesses_a_pane_route_from_the_hook_endpoint
-process-env-write|crates/gwt/src/cli/pane.rs|pane_websocket_env_preserves_reserved_container_bridge_authority
-process-env-write|crates/gwt/src/cli/pane.rs|pane_websocket_env_rejects_foreign_home_host_authority
-process-env-write|crates/gwt/src/cli/pane.rs|pane_websocket_env_requires_well_formed_runtime_evidence_for_host
-process-env-write|crates/gwt/src/cli/pane.rs|pane_websocket_env_uses_dedicated_browser_listener
-process-env-write|crates/gwt/src/cli/pane.rs|pane_websocket_request_carries_the_agent_capability_in_authorization
-process-env-write|crates/gwt/src/cli/pane.rs|pane_websocket_request_rejects_browser_listener_fallback
 process-env-write|crates/gwt/src/cli/pane.rs|pm_message_replay_reads_the_receipt_after_the_exact_target_disappears
 process-env-write|crates/gwt/src/cli/pane.rs|pm_message_transport_failure_retains_the_operation_identity
 process-env-write|crates/gwt/src/cli/pane.rs|pm_message_transport_replay_reuses_exact_operation_and_target
