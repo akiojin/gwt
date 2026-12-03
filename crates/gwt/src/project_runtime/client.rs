@@ -42,6 +42,7 @@ pub struct ProjectRuntimeClient {
     project_key: String,
     transport: &'static CommandTransport,
     identity: Option<crate::daemon_subscriber::ProjectOwnerIdentity>,
+    supports_terminal_window_only: bool,
 }
 
 struct ClientRoute {
@@ -74,6 +75,7 @@ impl ProjectRuntimeClient {
             project_key: endpoint.scope.repo_hash.clone(),
             transport: command_transport()?,
             identity: None,
+            supports_terminal_window_only: false,
         })
     }
 
@@ -86,8 +88,12 @@ impl ProjectRuntimeClient {
         let endpoint = Self::resolve_endpoint(project_root, gwt_home)?;
         let mut client = Self::new(&endpoint)?;
         client.gwt_home = gwt_home.to_path_buf();
-        client.identity =
-            Some(crate::daemon_subscriber::inspect_project_owner(&client, &endpoint).await?);
+        let health = crate::daemon_subscriber::read_project_owner_health(&client).await?;
+        let terminal_window_only = health["terminal_window_only_shells"].as_bool() == Some(true);
+        client.identity = Some(crate::daemon_subscriber::validate_project_owner_health(
+            health, &endpoint,
+        )?);
+        client.supports_terminal_window_only = terminal_window_only;
         Ok(client)
     }
 
@@ -367,9 +373,29 @@ impl ProjectRuntimeClient {
 
     async fn command_with_recovery(
         &self,
-        command: OwnerCommand,
+        mut command: OwnerCommand,
         timeout: std::time::Duration,
     ) -> OwnerReply {
+        // Old owners round-trip commands through their own enum before comparing
+        // exact cancellation proof. Send the identical legacy envelope for both.
+        if !self.supports_terminal_window_only {
+            match &mut command {
+                OwnerCommand::LaunchConfiguredShell {
+                    terminal_window_only,
+                    ..
+                } => *terminal_window_only = false,
+                OwnerCommand::PendingCancelExact {
+                    expected_request, ..
+                } if expected_request["type"] == "launch_configured_shell"
+                    && expected_request["terminal_window_only"] == true =>
+                {
+                    if let Some(fields) = expected_request.as_object_mut() {
+                        fields.remove("terminal_window_only");
+                    }
+                }
+                _ => {}
+            }
+        }
         let payload = serde_json::to_vec(&OwnerRequest {
             project_key: self.project_key.clone(),
             command,

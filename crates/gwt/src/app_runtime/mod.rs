@@ -902,6 +902,7 @@ pub(crate) enum RemoteOwnerLaunchRequest {
         metadata: Box<gwt::project_runtime::launch_payload::OwnerLaunchMetadata>,
     },
     ConfiguredShell {
+        terminal_window_only: bool,
         config: Box<gwt::launch_wizard::ShellLaunchConfig>,
     },
     RestoreSavedSession {
@@ -16307,13 +16308,17 @@ impl AppRuntime {
         window_id: String,
         window_generation: Option<u64>,
         config: Box<gwt::launch_wizard::ShellLaunchConfig>,
+        terminal_window_only: bool,
     ) -> Result<Vec<OutboundEvent>, String> {
         self.queue_project_owner_launch_request(
             context,
             window_id,
             window_generation,
             uuid::Uuid::new_v4().to_string(),
-            RemoteOwnerLaunchRequest::ConfiguredShell { config },
+            RemoteOwnerLaunchRequest::ConfiguredShell {
+                config,
+                terminal_window_only,
+            },
         )
     }
 
@@ -16499,8 +16504,12 @@ impl AppRuntime {
                     rows: 32,
                 })
             }
-            RemoteOwnerLaunchRequest::ConfiguredShell { config } => Some(
+            RemoteOwnerLaunchRequest::ConfiguredShell {
+                config,
+                terminal_window_only,
+            } => Some(
                 gwt::project_runtime::events::OwnerCommand::LaunchConfiguredShell {
+                    terminal_window_only,
                     id: owner_pane_id.clone(),
                     operation_id: operation_id.clone(),
                     config,

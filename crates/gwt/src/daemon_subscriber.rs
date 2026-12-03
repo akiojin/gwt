@@ -1515,13 +1515,18 @@ pub(crate) async fn inspect_project_owner(
     client: &crate::project_runtime::client::ProjectRuntimeClient,
     endpoint: &DaemonEndpoint,
 ) -> Result<ProjectOwnerIdentity, String> {
-    let value = tokio::time::timeout(
+    validate_project_owner_health(read_project_owner_health(client).await?, endpoint)
+}
+
+pub(crate) async fn read_project_owner_health(
+    client: &crate::project_runtime::client::ProjectRuntimeClient,
+) -> Result<serde_json::Value, String> {
+    tokio::time::timeout(
         OWNER_REQUEST_TIMEOUT,
         client.command(crate::project_runtime::events::OwnerCommand::Health),
     )
     .await
-    .map_err(|_| HEALTH_TIMEOUT.to_string())??;
-    validate_project_owner_health(value, endpoint)
+    .map_err(|_| HEALTH_TIMEOUT.to_string())?
 }
 
 pub(crate) fn validate_project_owner_health(

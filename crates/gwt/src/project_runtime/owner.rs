@@ -593,7 +593,19 @@ fn read_shutdown_retirements(path: &Path) -> std::io::Result<Vec<OwnerShutdownRe
     }
 }
 
+struct ShellWorkRegistration {
+    worktree: Option<PathBuf>,
+    branch: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct PreparedShell {
+    initial_prompt_file: Option<Arc<tempfile::TempPath>>,
+    work: Option<ShellWorkRegistration>,
+}
+
 pub(crate) struct ShellRegistryPublication {
+    work: Option<ShellWorkRegistration>,
     id: String,
     incarnation: u64,
     cleanup: Option<super::agent_dispatch::OwnedWindowRecordCleanup>,
@@ -779,6 +791,12 @@ pub(crate) enum OwnerMessage {
     },
     AgentDispatchFinished(Box<super::agent_dispatch::AgentDispatchCompletion>),
     ShellRegistryPublished(Box<ShellRegistryPublication>),
+    ShellWorkRegistered {
+        id: String,
+        operation_id: String,
+        receipt: serde_json::Value,
+        reply: Option<oneshot::Sender<OwnerReply>>,
+    },
     ProcessLaunchFailed {
         operation_id: String,
         detail: String,
@@ -801,7 +819,7 @@ pub(crate) enum OwnerMessage {
         pane: Result<Box<Pane>, String>,
         reply: Option<oneshot::Sender<OwnerReply>>,
         operation_id: Option<String>,
-        initial_prompt_file: Option<Arc<tempfile::TempPath>>,
+        shell: PreparedShell,
     },
     Closed {
         id: String,
@@ -2043,6 +2061,27 @@ impl OwnerState {
                 OwnerMessage::AgentDispatchFinished(completion) => {
                     self.agent_dispatch_finished(*completion)
                 }
+                OwnerMessage::ShellWorkRegistered {
+                    id,
+                    operation_id,
+                    receipt,
+                    reply,
+                } => {
+                    self.agent_dispatch_jobs -= 1;
+                    // The owner accepted the installed PTY before queuing this write.
+                    // A cancellation arriving during the write closes that accepted pane
+                    // after publication, using the same proof as a post-receipt cancel.
+                    let waiting_cancels = self
+                        .agent_operations
+                        .get_mut(&operation_id)
+                        .map(|operation| std::mem::take(&mut operation.cancel_replies))
+                        .unwrap_or_default();
+                    self.finish_process_launch(Some(&operation_id), reply, Ok(receipt), false);
+                    for cancel in waiting_cancels {
+                        self.cancel_pending(id.clone(), operation_id.clone(), None, cancel);
+                    }
+                    let _ = self.events.send(OwnerEvent::Invalidated);
+                }
                 OwnerMessage::ShellRegistryPublished(publication) => {
                     self.shell_registry_published(*publication)
                 }
@@ -2146,13 +2185,13 @@ impl OwnerState {
                     pane,
                     reply,
                     operation_id,
-                    initial_prompt_file,
+                    shell,
                 } => {
                     self.process_prepared(
                         id,
                         incarnation,
                         pane.map(|pane| *pane),
-                        initial_prompt_file,
+                        shell,
                         operation_id,
                         reply,
                     );
@@ -4036,7 +4075,7 @@ impl OwnerState {
                     pane: pane.map(Box::new),
                     reply: Some(reply),
                     operation_id: None,
-                    initial_prompt_file: None,
+                    shell: PreparedShell::default(),
                 }) {
                     if let OwnerMessage::Prepared {
                         id, pane: Ok(pane), ..
@@ -4337,7 +4376,7 @@ impl OwnerState {
                     .shared_registry_initialization
                     .as_ref()
                     .and_then(|result| result.as_ref().err());
-                let health = json!({"mobile_input_permit_version":super::events::MOBILE_INPUT_PERMIT_PROTOCOL_VERSION,"startup_intent":self.gui_presence.intent(),"gui_presence_count":self.gui_presence.count(),"pid":std::process::id(),"host_started_at":crate::process::host_process_start_time(std::process::id()),"host_instance_id":self.host_instance_id,"project_key":self.project_key,"panes":self.runtimes.len(),"pending_transport":self.pending_transport.len(),"draining":self.stopping,"reconciliation_retry_pending":self.reconciliation.retry_at.is_some(),"reconciliation_needs_human":self.reconciliation.needs_human,"reconciliation_required":self.retirements.values().any(Option::is_some)||self.agent_registry.is_err()||initialization_error.is_some(),"agent_registry_initialization_error":initialization_error,"reconciliation":self.retirements.iter().filter_map(|((id,incarnation),captured)| captured.as_ref().map(|_| json!({"id":id,"incarnation":incarnation}))).collect::<Vec<_>>(),"previous_shutdown_retirements":self.previous_shutdown_retirements});
+                let health = json!({"terminal_window_only_shells":true,"mobile_input_permit_version":super::events::MOBILE_INPUT_PERMIT_PROTOCOL_VERSION,"startup_intent":self.gui_presence.intent(),"gui_presence_count":self.gui_presence.count(),"pid":std::process::id(),"host_started_at":crate::process::host_process_start_time(std::process::id()),"host_instance_id":self.host_instance_id,"project_key":self.project_key,"panes":self.runtimes.len(),"pending_transport":self.pending_transport.len(),"draining":self.stopping,"reconciliation_retry_pending":self.reconciliation.retry_at.is_some(),"reconciliation_needs_human":self.reconciliation.needs_human,"reconciliation_required":self.retirements.values().any(Option::is_some)||self.agent_registry.is_err()||initialization_error.is_some(),"agent_registry_initialization_error":initialization_error,"reconciliation":self.retirements.iter().filter_map(|((id,incarnation),captured)| captured.as_ref().map(|_| json!({"id":id,"incarnation":incarnation}))).collect::<Vec<_>>(),"previous_shutdown_retirements":self.previous_shutdown_retirements});
                 #[cfg(any(test, feature = "test-gh-guard"))]
                 let health = {
                     let mut health = health;
@@ -5634,6 +5673,7 @@ impl OwnerState {
             }
         };
         let OwnerCommand::LaunchConfiguredShell {
+            terminal_window_only,
             id,
             operation_id,
             mut config,
@@ -5706,12 +5746,6 @@ impl OwnerState {
                 result: None,
             },
         );
-        let live_session_ids = self
-            .runtimes
-            .values()
-            .filter_map(|runtime| runtime.agent.as_ref())
-            .map(|agent| agent.active.session_id.clone())
-            .collect();
         let root = self.root.clone();
         let project_key = self.project_key.clone();
         let sender = self.sender.clone();
@@ -5730,9 +5764,7 @@ impl OwnerState {
                 }
                 super::installation::prepare_owner_shell_launch(
                     &root,
-                    &id,
                     &mut config,
-                    &live_session_ids,
                     &current,
                     |message| {
                         let _ = events.send(OwnerEvent::LaunchProgress {
@@ -5775,7 +5807,13 @@ impl OwnerState {
                 pane: pane.map(Box::new),
                 reply: None,
                 operation_id: Some(operation_id),
-                initial_prompt_file,
+                shell: PreparedShell {
+                    initial_prompt_file,
+                    work: (!terminal_window_only).then_some(ShellWorkRegistration {
+                        worktree: config.working_dir,
+                        branch: config.branch,
+                    }),
+                },
             }) {
                 if let OwnerMessage::Prepared {
                     id, pane: Ok(pane), ..
@@ -8748,10 +8786,14 @@ impl OwnerState {
         id: String,
         incarnation: u64,
         pane: Result<Pane, String>,
-        initial_prompt_file: Option<Arc<tempfile::TempPath>>,
+        shell: PreparedShell,
         operation_id: Option<String>,
         reply: Option<oneshot::Sender<OwnerReply>>,
     ) {
+        let PreparedShell {
+            initial_prompt_file,
+            work,
+        } = shell;
         let current = operation_id.as_ref().and_then(|operation_id| {
             self.agent_operations
                 .get(operation_id)
@@ -8803,7 +8845,7 @@ impl OwnerState {
                     self.close_failed_process_launch(id, runtime, operation_id, reply, error);
                     return;
                 }
-                self.publish_shell_registry(id, incarnation, receipt, reply, operation_id);
+                self.publish_shell_registry(id, incarnation, receipt, reply, operation_id, work);
             }
             Err(error) => {
                 if self
@@ -10446,6 +10488,7 @@ impl OwnerState {
         receipt: serde_json::Value,
         reply: Option<oneshot::Sender<OwnerReply>>,
         operation_id: Option<String>,
+        work: Option<ShellWorkRegistration>,
     ) {
         if !id.starts_with(&format!("{}::", self.project_key)) {
             self.finish_process_launch(operation_id.as_deref(), reply, Ok(receipt), false);
@@ -10540,6 +10583,7 @@ impl OwnerState {
             })();
             let _ = sender.send(OwnerMessage::ShellRegistryPublished(Box::new(
                 ShellRegistryPublication {
+                    work,
                     id,
                     incarnation,
                     cleanup,
@@ -10551,8 +10595,36 @@ impl OwnerState {
             )));
         });
     }
+    fn register_accepted_shell_work(
+        &mut self,
+        id: String,
+        operation_id: String,
+        work: ShellWorkRegistration,
+        receipt: serde_json::Value,
+        reply: Option<oneshot::Sender<OwnerReply>>,
+    ) {
+        let root = self.root.clone();
+        let sender = self.sender.clone();
+        self.agent_dispatch_jobs += 1;
+        spawn_owner_worker(move || {
+            if let Err(error) =
+                super::workspace::save_shell_work_projection(&root, &id, work.worktree, work.branch)
+            {
+                tracing::warn!(project_root = %root.display(), window_id = %id, %error,
+                    "shell Work projection registration skipped");
+            }
+            let _ = sender.send(OwnerMessage::ShellWorkRegistered {
+                id,
+                operation_id,
+                receipt,
+                reply,
+            });
+        });
+    }
+
     fn shell_registry_published(&mut self, publication: ShellRegistryPublication) {
         let ShellRegistryPublication {
+            work,
             id,
             incarnation,
             cleanup,
@@ -10572,7 +10644,22 @@ impl OwnerState {
             }
             match result {
                 Ok(()) if !self.stopping && runtime.current.load(Ordering::Acquire) => {
-                    self.finish_process_launch(operation_id.as_deref(), reply, Ok(receipt), false);
+                    if let (Some(work), Some(operation)) = (work, operation_id.as_ref()) {
+                        self.register_accepted_shell_work(
+                            id,
+                            operation.clone(),
+                            work,
+                            receipt,
+                            reply,
+                        );
+                    } else {
+                        self.finish_process_launch(
+                            operation_id.as_deref(),
+                            reply,
+                            Ok(receipt),
+                            false,
+                        );
+                    }
                 }
                 result => {
                     let runtime = self
@@ -17588,7 +17675,7 @@ mod drop_tests {
                 pane: Ok(Box::new(pane)),
                 reply: Some(reply),
                 operation_id: None,
-                initial_prompt_file: None,
+                shell: PreparedShell::default(),
             })
             .ok()
             .unwrap();
@@ -17732,6 +17819,7 @@ mod drop_tests {
             let receipt = owner.request(OwnerRequest {
                 project_key: project_key.clone(),
                 command: OwnerCommand::LaunchConfiguredShell {
+                    terminal_window_only: false,
                     id: id.clone(), operation_id: "logical-cursor-operation".into(),
                     config: Box::new(crate::launch_wizard::ShellLaunchConfig {
                         working_dir: Some(root.clone()), branch: None, base_branch: None,

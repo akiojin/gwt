@@ -8469,6 +8469,7 @@ impl AppRuntime {
             window_id,
             generation,
             Box::new(config),
+            false,
         )?);
         Ok(events)
     }
