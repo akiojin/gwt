@@ -386,9 +386,6 @@ process-env-write|crates/gwt/src/cli/build.rs|blocked_build_abort_transport_fail
 process-env-write|crates/gwt/src/cli/build.rs|blocked_build_abort_unreadable_or_oversized_rejection_body_fails_closed
 process-env-write|crates/gwt/src/cli/build.rs|blocked_build_abort_without_host_authority_guides_status_recovery
 process-env-write|crates/gwt/src/cli/build.rs|blocked_done_build_abort_finalizes_only_skill_and_preserves_history
-process-env-write|crates/gwt/src/cli/build.rs|blocked_done_build_abort_never_finalizes_a_new_generation
-process-env-write|crates/gwt/src/cli/build.rs|blocked_done_build_abort_probe_describes_skill_only_recovery
-process-env-write|crates/gwt/src/cli/build.rs|blocked_done_build_abort_rechecks_skill_and_session_under_lease
 process-env-write|crates/gwt/src/cli/build.rs|blocked_done_build_abort_refuses_invalid_authority_without_writes
 process-env-write|crates/gwt/src/cli/build.rs|blocked_done_build_abort_reports_save_failure_without_terminal_mutation
 process-env-write|crates/gwt/src/cli/build.rs|blocked_execution_allows_build_abort_but_rejects_build_complete
@@ -404,10 +401,7 @@ process-env-write|crates/gwt/src/cli/build.rs|managed_build_abort_closes_canonic
 process-env-write|crates/gwt/src/cli/build.rs|managed_build_abort_confirms_already_discarded_work_without_host_request
 process-env-write|crates/gwt/src/cli/build.rs|managed_build_abort_recovers_genuine_missing_work_before_any_request
 process-env-write|crates/gwt/src/cli/build.rs|managed_build_accepts_host_emitted_only_after_exact_canonical_readback
-process-env-write|crates/gwt/src/cli/build.rs|managed_build_complete_closes_done_unassigned_work_with_merged_pr
-process-env-write|crates/gwt/src/cli/build.rs|managed_build_complete_confirms_canonical_done_without_another_host_request
 process-env-write|crates/gwt/src/cli/build.rs|managed_build_complete_converges_after_each_schema_valid_host_no_write_outcome
-process-env-write|crates/gwt/src/cli/build.rs|managed_build_complete_preserves_opposite_linked_worktree_legacy_terminal
 process-env-write|crates/gwt/src/cli/build.rs|managed_build_complete_waits_for_in_flight_workspace_operation
 process-env-write|crates/gwt/src/cli/build.rs|managed_build_completes_after_explicit_repair_of_unprojected_done
 process-env-write|crates/gwt/src/cli/build.rs|managed_build_rejects_binding_rotation_between_bridge_and_exact_commit
@@ -432,7 +426,6 @@ process-env-write|crates/gwt/src/cli/build.rs|run_active_action
 process-env-write|crates/gwt/src/cli/build.rs|run_active_action_with_identity
 process-env-write|crates/gwt/src/cli/build.rs|run_start_action_with_execution_record
 process-env-write|crates/gwt/src/cli/build.rs|unbound_session_abort_preserves_build_without_exact_owner
-process-env-write|crates/gwt/src/cli/build.rs|unbound_session_abort_skips_the_terminal_work_update
 process-env-write|crates/gwt/src/cli/build.rs|with_terminal_bridge_url_env_for
 process-env-write|crates/gwt/src/cli/completion_pr.rs|autonomous_build_without_execution_record_stays_active
 process-env-write|crates/gwt/src/cli/completion_pr.rs|autonomous_build_without_pr_keeps_lifecycle_active
