@@ -3517,8 +3517,6 @@ fn issue_monitor_final_spawn_reads_fresh_shared_auto_capacity() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
@@ -3699,8 +3697,6 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
         "restored_review",
     ] {
         let temp = tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
         let _gwt_home = ScopedGwtHome::set(temp.path());
         gwt::machine_agent_settings::set(
             Some(3),
@@ -3894,8 +3890,6 @@ fn issue_monitor_final_spawn_rejects_a_saturated_cap_without_delivery() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (repo, owner, _) =
         owner_monitor_fixture(temp.path(), 42, false, &["pane-contract-fixture"]);
@@ -5670,7 +5664,16 @@ fn continue_work_heal_session_start_events(
             legacy_flat_only: false,
         },
     );
-    pin_runtime_agents(&runtime, temp_root, &[]);
+    let codex_home = temp_root.join("codex-home");
+    let _codex_home = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex_home);
+    pin_runtime_agents(
+        &runtime,
+        temp_root,
+        &[(
+            "CODEX_HOME",
+            codex_home.to_str().expect("fixture Codex home"),
+        )],
+    );
     fs::copy(
         runtime
             .profile_config_path
@@ -5699,8 +5702,6 @@ fn continue_work_heal_session_start_events(
         ":launch\r\n",
         "powershell -NoProfile -Command \"[Console]::TreatControlCAsInput = $true; while ($null -ne [Console]::ReadLine()) {}\"\r\n",
     )).expect("live provider");
-    let codex_home = temp_root.join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
     persist_owner_continue_conversation(&repo, &codex_home, "historical-session", &repo);
     if work_owner_text != "Issue #2359" {
         let mut changed = gwt_core::workspace_projection::WorkEvent::new(
@@ -8766,15 +8767,11 @@ fn assert_ack_preserves_failed_window_replacement(test_root: &Path, restart_exis
     use gwt::project_runtime::events::OwnerCommand;
     // This fixture verifies the committed ACK and replacement identity, not
     // whether the serialized daemon can persist it in five wall-clock seconds.
-    let _control_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
     );
-    let _home = ScopedEnvVar::set("HOME", test_root);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", test_root);
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", test_root.join(".codex"));
+    let _codex_home =
+        gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", test_root.join(".codex"));
     let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
     let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
     let _ready_nonce = ScopedEnvVar::unset(gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV);
@@ -9650,7 +9647,7 @@ fn monitor_relaunch_fixture_with_settlement(
     });
 
     let codex_home = PathBuf::from(
-        std::env::var_os("CODEX_HOME").expect("CODEX_HOME is isolated for this test"),
+        gwt_core::env::var_os("CODEX_HOME").expect("CODEX_HOME is isolated for this test"),
     );
     let rollout_dir = codex_home.join("sessions/2026/08/13");
     fs::create_dir_all(&rollout_dir).expect("create Codex rollout directory");
@@ -11426,7 +11423,7 @@ fn issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue() {
         "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
     ]
     .map(|key| {
-        ScopedEnvVar::set(
+        gwt_core::test_support::ScopedEnvOverride::set(
             key,
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
@@ -11434,24 +11431,21 @@ fn issue_6722_periodic_wake_delivers_with_monitor_off_and_no_queue() {
         )
     });
     // This fixture asserts the native ACK, not the owner's two-second latency.
-    let _delivery_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _delivery_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
     );
     let temp = tempdir().unwrap();
     let home =
         gwt_core::paths::normalize_windows_child_process_path(&temp.path().canonicalize().unwrap());
     let _home = ScopedGwtHome::set(&home);
-    let _native_home = ScopedEnvVar::set("HOME", &home);
-    let _native_userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _native_userprofile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &home);
     let result = temp.path().join("pm-hook-result.json");
-    let _runner = ScopedEnvVar::set(
+    let _runner = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_TEST_PM_HOOK_RUNNER",
         gwt_core::paths::normalize_windows_child_process_path(&std::env::current_exe().unwrap()),
     );
-    let _result = ScopedEnvVar::set("GWT_TEST_PM_HOOK_RESULT", &result);
+    let _result =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_PM_HOOK_RESULT", &result);
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
     gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
@@ -11481,7 +11475,7 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
         "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
     ]
     .map(|key| {
-        ScopedEnvVar::set(
+        gwt_core::test_support::ScopedEnvOverride::set(
             key,
             gwt_core::deadline_budget::HANG_GUARD
                 .as_millis()
@@ -11489,24 +11483,21 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
         )
     });
     // This fixture asserts the native ACK, not the owner's two-second latency.
-    let _delivery_budget = ScopedEnvVar::set(
-        "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
-        gwt_core::deadline_budget::HANG_GUARD
-            .as_millis()
-            .to_string(),
+    let _delivery_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
     );
     let temp = tempdir().unwrap();
     let home =
         gwt_core::paths::normalize_windows_child_process_path(&temp.path().canonicalize().unwrap());
     let _home = ScopedGwtHome::set(&home);
-    let _native_home = ScopedEnvVar::set("HOME", &home);
-    let _native_userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _native_userprofile = gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", &home);
     let result = temp.path().join("pm-hook-result.json");
-    let _runner = ScopedEnvVar::set(
+    let _runner = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_TEST_PM_HOOK_RUNNER",
         gwt_core::paths::normalize_windows_child_process_path(&std::env::current_exe().unwrap()),
     );
-    let _result = ScopedEnvVar::set("GWT_TEST_PM_HOOK_RESULT", &result);
+    let _result =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_PM_HOOK_RESULT", &result);
     let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
     let _pane = attach_live_pm_pane(&mut runtime, &window_id);
     let pm = owner_runtime_probe(&runtime, &window_id);
@@ -11579,8 +11570,6 @@ fn assert_pm_ensure_spawns_from_default_branch(
     // with a pending PM marker so launch completion can register the session.
     // Each test caller owns the process environment lock for this fixture.
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_default_branch(&repo, default_branch);
@@ -12110,7 +12099,8 @@ pub(crate) fn drain_pm_wake_delivery_tasks(runtime: &mut AppRuntime) {
         for event in completed {
             match runtime.accept_project_completion(event) {
                 Some(UserEvent::PmWakeDeliveryComplete(delivery)) => {
-                    let native_provider = std::env::var_os("GWT_TEST_PM_HOOK_RUNNER").is_some();
+                    let native_provider =
+                        gwt_core::env::var_os("GWT_TEST_PM_HOOK_RUNNER").is_some();
                     if native_provider {
                         eprintln!("native PM fixture completion: result={:?}", delivery.result);
                         assert!(matches!(delivery.result,
@@ -12135,7 +12125,7 @@ pub(crate) fn drain_pm_wake_delivery_tasks(runtime: &mut AppRuntime) {
                             if gwt::pm_registry::pm_delivery_prompt_sha256(body)
                                 == receipt.body_sha256
                             {
-                                let _session = gwt_core::test_support::ScopedEnvVar::set(
+                                let _session = gwt_core::test_support::ScopedEnvOverride::set(
                                     "GWT_SESSION_ID",
                                     &receipt.target_session_id,
                                 );
@@ -12378,8 +12368,24 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
         "pm-session-live",
     )
     .expect("retire metadata-only PM wake registration");
-    let config = AppRuntime::pm_new_launch_config(&root, &worktree)
+    let mut config = AppRuntime::pm_new_launch_config(&root, &worktree)
         .expect("the same readonly NEW draft as the PM launcher");
+    if gwt_core::env::override_for("GWT_TEST_PM_HOOK_RUNNER")
+        .flatten()
+        .is_some()
+    {
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "GWT_TEST_PM_HOOK_RUNNER",
+            "GWT_TEST_PM_HOOK_RESULT",
+            "GWT_TEST_BUDGET_HOOK_LIVE_ATTEMPT_MS",
+            "GWT_TEST_BUDGET_HOOK_LIVE_READINESS_MS",
+        ] {
+            let value = gwt_core::env::var(key).expect("native PM child fixture environment");
+            config.env_vars.insert(key.to_string(), value);
+        }
+    }
     let owner = project_owner_fixture(runtime, window_id);
     let owner_id = owner.pane_id(window_id);
     let receipt = owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {

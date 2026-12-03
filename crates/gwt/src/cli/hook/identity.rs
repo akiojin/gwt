@@ -11,7 +11,7 @@ pub(crate) struct GwtSessionId(String);
 
 impl GwtSessionId {
     pub(crate) fn from_env() -> Option<Self> {
-        let value = std::env::var_os(GWT_SESSION_ID_ENV)?;
+        let value = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
         Self::parse(value.to_string_lossy().as_ref())
     }
 
