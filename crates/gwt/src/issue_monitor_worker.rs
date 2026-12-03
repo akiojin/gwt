@@ -2757,19 +2757,13 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
     if let Some(observed_at) = &loaded.open_pr_observed_at {
         monitor.reconcile_open_pr_holds(&loaded.open_pr_observations, observed_at);
     }
-    // Reconcile local credentials before this scan plans claims. No network
-    // request is made here; Claude credential access remains opt-in.
+    // The scan reconciles credential identity before planning claims. The
+    // usage poller reads transcripts separately for usage telemetry.
     let usage_config = gwt_config::Settings::load().unwrap_or_default().usage;
     if usage_config.codex_enabled {
         if let Some(home) = gwt_core::usage::codex::codex_home() {
             if let Some(identity) = gwt_core::usage::codex::read_auth_account_identity(&home) {
                 monitor.reconcile_provider_account("codex", &identity, now);
-            }
-            if let Some(at) = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(now) {
-                monitor.reconcile_provider_usage(
-                    &gwt_core::usage::codex::read_codex_account(&home, at),
-                    now,
-                );
             }
         }
     }
