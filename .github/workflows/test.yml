@@ -187,8 +187,9 @@ jobs:
     runs-on: ubuntu-latest
     # Issue #4055 / #4191: the step budgets below are the operative limits;
     # this cap only bounds the job as a whole and must cover their sum
-    # including nextest installation, doctests and the live browser check.
-    timeout-minutes: 155
+    # including nextest installation, doctests, the live browser check and
+    # the SPEC #3820 route budget gate.
+    timeout-minutes: 165
     steps:
       - uses: actions/checkout@v7
       # Issue #4191 AC-2: restoring the .deb archive before the install means a
