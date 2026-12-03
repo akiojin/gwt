@@ -21,9 +21,6 @@ process-env-write|crates/gwt-core/src/deadline_budget.rs|load_mode_shrinks_an_un
 process-env-write|crates/gwt-core/src/deadline_budget.rs|thread_pin_does_not_leak_to_other_threads
 process-env-write|crates/gwt-core/src/deadline_budget.rs|thread_pin_wins_over_load_mode_and_is_released_on_drop
 process-env-write|crates/gwt-core/src/deadline_budget.rs|unpinned_budget_resolves_the_production_default
-process-env-write|crates/gwt-core/src/logging/config.rs|initial_filter_directive_falls_back_to_config_file_level
-process-env-write|crates/gwt-core/src/logging/config.rs|initial_filter_directive_prefers_rust_log_env
-process-env-write|crates/gwt-core/src/logging/config.rs|initial_filter_directive_uses_default_when_neither_set
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
 process-env-write|crates/gwt-core/src/process.rs|fixture_git_init_cannot_reinitialize_an_inherited_bare_repository
 process-env-write|crates/gwt-core/src/process.rs|gwt_git_scans_do_not_take_the_optional_index_lock
@@ -32,9 +29,6 @@ process-env-write|crates/gwt-core/src/update.rs|choose_apply_plan_prefers_instal
 process-env-write|crates/gwt-core/src/update.rs|choose_apply_plan_windows_installer_preference_falls_back_to_portable_when_installer_url_is_unsupported
 process-env-write|crates/gwt-core/src/update.rs|resolve_windows_restart_executable_prefers_per_user_install_after_migration
 process-env-write|crates/gwt-core/tests/feedback_test.rs|approval_uses_local_repository_identity_despite_environment_overrides
-process-env-write|crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log
-process-env-write|crates/gwt-core/tests/logging_project_routing.rs|events_route_by_emission_scope_without_following_the_active_project
-process-env-write|crates/gwt-core/tests/process_console_filter.rs|process_line_events_are_excluded_from_canonical_log_file
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_rejects_real_bun_global_placeholder_fixture_without_safe_target
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_resolves_real_bun_global_placeholder_fixture
 process-env-write|crates/gwt-docker/src/container.rs|compose_ps_uses_status_timeout_longer_than_default_docker_commands
