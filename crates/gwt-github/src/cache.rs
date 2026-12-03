@@ -897,6 +897,15 @@ impl Cache {
         Ok(out)
     }
 
+    /// Read the same Issue fields as the list view without opening comments.
+    pub fn load_summary(&self, number: IssueNumber) -> Option<IssueSummary> {
+        let directory = self.issue_dir(number);
+        if !directory.is_dir() {
+            return None;
+        }
+        read_issue_summary(&directory)
+    }
+
     /// List readable Issue fields without opening comments or parsing SPECs.
     /// Unchanged roots reuse one shared, bounded cache across `Cache` instances;
     /// warm reads inspect only root and writer-stamp metadata.
@@ -928,28 +937,9 @@ impl Cache {
             {
                 continue;
             }
-            let directory = entry.path();
-            let Ok(body) = read_payload_string(&directory.join("body.md")) else {
-                continue;
-            };
-            let Ok(meta_bytes) = read_payload(&directory.join("meta.json")) else {
-                continue;
-            };
-            let Ok(meta) = serde_json::from_slice::<CacheMeta>(&meta_bytes) else {
-                continue;
-            };
-            summaries.push(IssueSummary {
-                number: meta.number,
-                title: meta.title,
-                body,
-                labels: meta.labels,
-                state: if meta.state == "closed" {
-                    IssueState::Closed
-                } else {
-                    IssueState::Open
-                },
-                updated_at: meta.updated_at,
-            });
+            if let Some(summary) = read_issue_summary(&entry.path()) {
+                summaries.push(summary);
+            }
         }
         let summaries = Arc::new(summaries);
         // A refresh overlapping the scan must not make that scan reusable.
@@ -1033,6 +1023,24 @@ fn read_payload(path: &Path) -> std::io::Result<Vec<u8>> {
     #[cfg(test)]
     record_payload_read(path, bytes.len());
     Ok(bytes)
+}
+
+fn read_issue_summary(directory: &Path) -> Option<IssueSummary> {
+    let body = read_payload_string(&directory.join("body.md")).ok()?;
+    let meta_bytes = read_payload(&directory.join("meta.json")).ok()?;
+    let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
+    Some(IssueSummary {
+        number: meta.number,
+        title: meta.title,
+        body,
+        labels: meta.labels,
+        state: if meta.state == "closed" {
+            IssueState::Closed
+        } else {
+            IssueState::Open
+        },
+        updated_at: meta.updated_at,
+    })
 }
 
 fn read_payload_string(path: &Path) -> std::io::Result<String> {
@@ -1236,9 +1244,16 @@ mod summary_tests {
         fixture(temp.path(), 1, "summary body", "large comment");
         let cache = Cache::new(temp.path().to_path_buf());
         let _ = take_payload_reads();
+        let single = cache.load_summary(IssueNumber(1)).unwrap();
+        let single_reads = take_payload_reads();
+        assert_eq!(single_reads.comment_bytes, 0);
+        assert!(single_reads.bytes > 0);
+        assert!(cache.load_summary(IssueNumber(2)).is_none());
+
         let cold = cache.list_summaries().unwrap();
         let reads = take_payload_reads();
         assert_eq!(cold[0].body, "summary body");
+        assert_eq!(cold.as_slice(), &[single]);
         assert_eq!(reads.comment_bytes, 0);
         assert!(reads.bytes > 0);
 
