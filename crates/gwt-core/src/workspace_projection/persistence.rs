@@ -7064,7 +7064,7 @@ fn unterminated_jsonl_tail(
     file.seek(SeekFrom::Start(len - 1))?;
     let mut last = [0];
     file.read_exact(&mut last)?;
-    if last == [b'\n'] {
+    if last[0] == b'\n' {
         return Ok(None);
     }
     let mut block = [0; 8192];
