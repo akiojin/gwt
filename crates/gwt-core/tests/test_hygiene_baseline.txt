@@ -180,8 +180,6 @@ unlocked-process-env|crates/gwt-docker/src/container.rs|list_containers_times_ou
 unlocked-process-env|crates/gwt-docker/src/container.rs|with_fake_docker
 unlocked-process-env|crates/gwt-docker/src/detect.rs|docker_probe_emits_info_event_with_label_and_attempted_binary
 unlocked-process-env|crates/gwt-docker/src/detect.rs|launch_preflight_includes_probe_stderr_in_failure_message
-unlocked-process-env|crates/gwt-github/src/client/http.rs|drop
-unlocked-process-env|crates/gwt-github/src/client/http.rs|set
 unlocked-process-env|crates/gwt-github/tests/http_client_test.rs|cleared
 unlocked-process-env|crates/gwt-github/tests/http_client_test.rs|drop
 unlocked-process-env|crates/gwt-github/tests/http_client_test.rs|set
