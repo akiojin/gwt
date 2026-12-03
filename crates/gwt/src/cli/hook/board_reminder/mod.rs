@@ -1845,19 +1845,17 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_returns_at_deadline_while_a_decoder_is_still_busy() {
-        let started = Instant::now();
-
-        let outcome = load_user_prompt_board_read_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+        let (release, busy) = std::sync::mpsc::channel();
+        let outcome = load_user_prompt_board_read_with(move || {
+            // The decoder can finish only after the caller observes the timeout.
+            // The watchdog lets a broken implementation fail without hanging.
+            let _ = busy.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             Ok(PromptBoardRead::default())
         });
 
         assert!(!outcome.succeeded);
         assert_eq!(outcome.status, "timeout");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
-            "Board parent must not join a decoder past its bounded child budget",
-        );
+        release.send(()).expect("decoder must still be waiting");
     }
 
     #[test]
