@@ -811,7 +811,6 @@ process-env-write|crates/gwt/src/cli/verification_record.rs|completed_legacy_exe
 process-env-write|crates/gwt/src/cli/verification_record.rs|deferred_restoration_replaces_a_running_gwtd_image
 process-env-write|crates/gwt/src/cli/verification_record.rs|delivered_successor_can_record_no_action_without_inheriting_predecessor_receipt
 process-env-write|crates/gwt/src/cli/verification_record.rs|derived_plan_rejects_worktree_drift_before_run
-process-env-write|crates/gwt/src/cli/verification_record.rs|derived_registration_records_coverage_map
 process-env-write|crates/gwt/src/cli/verification_record.rs|execution_status_advertises_verify_recoveries_only_to_the_authorized_session
 process-env-write|crates/gwt/src/cli/verification_record.rs|explicit_trailing_gwtd_build_serves_as_the_restoration
 process-env-write|crates/gwt/src/cli/verification_record.rs|explicit_verify_plan_reports_derived_commands_it_does_not_cover
@@ -833,8 +832,6 @@ process-env-write|crates/gwt/src/cli/verification_record.rs|issue_3809_verificat
 process-env-write|crates/gwt/src/cli/verification_record.rs|ledgerless_execution_preserves_legacy_verify_cli_compatibility
 process-env-write|crates/gwt/src/cli/verification_record.rs|legacy_pending_work_event_settlement_accepts_the_exact_event_from_the_monolith
 process-env-write|crates/gwt/src/cli/verification_record.rs|live_canonical_work_without_a_receipt_still_requires_its_terminal_update
-process-env-write|crates/gwt/src/cli/verification_record.rs|managed_worktree_refuses_mirror_only_records
-process-env-write|crates/gwt/src/cli/verification_record.rs|mirror_only_records_load_as_legacy_fallback
 process-env-write|crates/gwt/src/cli/verification_record.rs|mixed_matrix_keeps_light_results_when_heavy_admission_defers
 process-env-write|crates/gwt/src/cli/verification_record.rs|nextest_restores_gwtd_only_in_the_gwt_workspace
 process-env-write|crates/gwt/src/cli/verification_record.rs|pending_work_event_settlement_applies_provenance_to_the_exact_shard_commit
@@ -857,7 +854,6 @@ process-env-write|crates/gwt/src/cli/verification_record.rs|terminal_canonical_w
 process-env-write|crates/gwt/src/cli/verification_record.rs|terminal_canonical_work_without_a_receipt_does_not_refuse_delivered_events
 process-env-write|crates/gwt/src/cli/verification_record.rs|terminal_canonical_work_without_a_receipt_still_refuses_undelivered_events
 process-env-write|crates/gwt/src/cli/verification_record.rs|timeout_recovery_keeps_real_artifact_guard
-process-env-write|crates/gwt/src/cli/verification_record.rs|trusted_copies_override_worktree_mirror_edits
 process-env-write|crates/gwt/src/cli/verification_record.rs|typed_quarantine_runner_measures_exact_pass_at_merge_base
 process-env-write|crates/gwt/src/cli/verification_record.rs|verify_plan_rejects_capability_rotation_after_dispatch_before_commit
 process-env-write|crates/gwt/src/cli/verification_record.rs|verify_run_child_environment_contract_is_declared_in_one_place
