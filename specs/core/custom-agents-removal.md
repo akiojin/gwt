@@ -3,7 +3,7 @@ id: custom-agents-removal
 title: "Custom Agents 機能を廃止する — Hermes / OpenClaw / OpenCode 等が組み込みエージェントになり不要"
 area: core
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -51,11 +51,11 @@ supersedes_issues:
 
 ## 受け入れ基準
 
-- [ ] AC-1: Settings・Launch Wizard・Monitor/PM 起動プロファイルのどこからもカスタムエージェントを追加・選択できないことを検証する。
-- [ ] AC-2: カスタムエージェント設定が保存済みの環境で起動すると、対象名を含む警告が 1 回表示され、設定ファイルが変更されないことを検証する。
-- [ ] AC-3: カスタムエージェントを指す既存の起動プロファイル・保存済みセッションが、クラッシュせず名指しの警告とともに無視されることを検証する。
-- [ ] AC-4: 組み込みエージェント（Claude Code / Codex / Hermes / OpenClaw / OpenCode / Grok / Antigravity / Copilot）の検出・起動に回帰が無いことを検証する。
-- [ ] AC-5: README / README.ja からカスタムエージェントの記述が除かれていることを確認する。
+- AC-1: Settings・Launch Wizard・Monitor/PM 起動プロファイルのどこからもカスタムエージェントを追加・選択できないことを検証する。
+- AC-2: カスタムエージェント設定が保存済みの環境で起動すると、対象名を含む警告が 1 回表示され、設定ファイルが変更されないことを検証する。
+- AC-3: カスタムエージェントを指す既存の起動プロファイル・保存済みセッションが、クラッシュせず名指しの警告とともに無視されることを検証する。
+- AC-4: 組み込みエージェント（Claude Code / Codex / Hermes / OpenClaw / OpenCode / Grok / Antigravity / Copilot）の検出・起動に回帰が無いことを検証する。
+- AC-5: README / README.ja からカスタムエージェントの記述が除かれていることを確認する。
 
 ## 非機能要件
 

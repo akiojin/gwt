@@ -3,7 +3,7 @@ id: issue-monitor-history-separation
 title: "Issue Monitor の完了・精算の履歴（closure_records など）を、毎回読み書きする record から分離する"
 area: monitor
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -48,10 +48,10 @@ Issue Monitor が project ごとに持つ record は、起動・精算・設定�
 
 ## 受け入れ基準
 
-- [ ] 起動・精算・設定保存の hot path が、closed Issue の履歴の件数に比例しない。件数を 10 倍にした fixture で、fence 区間と daemon の transaction の所要時間が変わらないことを計測で示す。
-- [ ] 分離の前後で、reopen 後の判定（`reopened_after_close`）、配信済みの判定、closed Issue の再起動防止、awaiting_verification の待機が同じ結果を返す。
-- [ ] 既存ホストの移行が自動で行われ、移行前の内容が 1 世代残る。旧 binary に戻す手順が文書化されている。
-- [ ] 予算値（250 ms）を上げない。
+- 起動・精算・設定保存の hot path が、closed Issue の履歴の件数に比例しない。件数を 10 倍にした fixture で、fence 区間と daemon の transaction の所要時間が変わらないことを計測で示す。
+- 分離の前後で、reopen 後の判定（`reopened_after_close`）、配信済みの判定、closed Issue の再起動防止、awaiting_verification の待機が同じ結果を返す。
+- 既存ホストの移行が自動で行われ、移行前の内容が 1 世代残る。旧 binary に戻す手順が文書化されている。
+- 予算値（250 ms）を上げない。
 
 ## 非機能要件
 

@@ -3,7 +3,7 @@ id: observability-live-metrics
 title: "観測系 operation にライブ指標（メモリ・検証容量）を揃え、GUI の Not reported/unavailable を解消する"
 area: monitor
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -40,9 +40,9 @@ gwtd 徹底監査（§9・§11 M-6/M-7/M-8）で、観測系の不足が確認�
 
 ## 受け入れ基準
 
-- [ ] diagnostics.cpu（または後継）がプロセスごとの RSS を返す
-- [ ] verification capacity（capacity/running/available）が issue.monitor.status の projection に載り、GUI の VERIFICATION SLOTS が実値を表示する
-- [ ] Cost／Landed PRs について、実装する場合は経路が、しない場合は UI 項目と注記の扱いが決まる
+- diagnostics.cpu（または後継）がプロセスごとの RSS を返す
+- verification capacity（capacity/running/available）が issue.monitor.status の projection に載り、GUI の VERIFICATION SLOTS が実値を表示する
+- Cost／Landed PRs について、実装する場合は経路が、しない場合は UI 項目と注記の扱いが決まる
 
 ## 非機能要件
 

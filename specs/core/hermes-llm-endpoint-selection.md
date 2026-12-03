@@ -3,7 +3,7 @@ id: hermes-llm-endpoint-selection
 title: "Hermes の接続先 LLM（Z.ai GLM / ローカル LLM 等）をエージェント設定と Monitor 起動プロファイルで選択・切替できるようにする"
 area: core
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -49,10 +49,10 @@ Hermes Agent は接続する LLM（Provider / Model）によって性質が変�
 
 ## 受け入れ基準
 
-- [ ] AC-1: Issue Monitor の起動プロファイルに `agent_id: hermes` と Provider/Model の組を複数登録でき、Monitor の自動起動がその Provider/Model で Hermes を起動することを検証する。
-- [ ] AC-2: エージェント設定（GUI）で Hermes の Provider/Model を選択でき、`~/.hermes/config.yaml` 由来の候補と自由入力フォールバックがあることを検証する。
-- [ ] AC-3: Z.ai GLM とローカル LLM（OpenAI 互換エンドポイント）の Provider 定義を gwt から追加・切替でき、API キーが平文で UI/ログに出ないことを検証する。
-- [ ] AC-4: 存在しない Provider を指定した起動が、原因を名指しするエラーで失敗し、他プロファイルの起動を妨げないことを検証する。
+- AC-1: Issue Monitor の起動プロファイルに `agent_id: hermes` と Provider/Model の組を複数登録でき、Monitor の自動起動がその Provider/Model で Hermes を起動することを検証する。
+- AC-2: エージェント設定（GUI）で Hermes の Provider/Model を選択でき、`~/.hermes/config.yaml` 由来の候補と自由入力フォールバックがあることを検証する。
+- AC-3: Z.ai GLM とローカル LLM（OpenAI 互換エンドポイント）の Provider 定義を gwt から追加・切替でき、API キーが平文で UI/ログに出ないことを検証する。
+- AC-4: 存在しない Provider を指定した起動が、原因を名指しするエラーで失敗し、他プロファイルの起動を妨げないことを検証する。
 
 ## 非機能要件
 

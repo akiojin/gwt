@@ -3,7 +3,7 @@ id: backend-reliability
 title: "Backend Reliability — actor 監督構造・資源ライフサイクル・制御プレーン一貫性・可観測性"
 area: core
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -108,10 +108,10 @@ FR-003/FR-009 の終了証明では、kill/reapとprocfs観測が競合して st
 
 ### Issue #4959 の受け入れ基準
 
-- [x] AC-4959-1: AS-8 の RED→GREEN と一回の authenticated activation を確認する。
-- [x] AC-4959-2: AS-9 の exact cleanup と replacement/Activated 保護を確認する。
-- [x] AC-4959-3: 五回の failed launch のRSS/保持資源を記録する。
-- [x] AC-4959-4: spec/plan/tasks と配送・検証証跡を同期する。
+- AC-4959-1: AS-8 の RED→GREEN と一回の authenticated activation を確認する。
+- AC-4959-2: AS-9 の exact cleanup と replacement/Activated 保護を確認する。
+- AC-4959-3: 五回の failed launch のRSS/保持資源を記録する。
+- AC-4959-4: spec/plan/tasks と配送・検証証跡を同期する。
 
 ### Phase 8 delivery settlement (2026-10-07)
 

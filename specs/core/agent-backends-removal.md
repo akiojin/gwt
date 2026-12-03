@@ -3,7 +3,7 @@ id: agent-backends-removal
 title: "Agent Backends（Backend Override）を廃止する — 全層実装済みだが JS 送信と起動側の消費が無く dead-end のため製品から撤去する"
 area: core
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -66,12 +66,12 @@ Custom Agents 側の撤去は Issue #7026 が既にカバーしている（Setti
 
 ## 受け入れ基準
 
-- [ ] AC-1: Settings のどこにも Agent Backends のセクション／タブが表示されず、他の面（Custom Agents 誘導ボタンを含む）から存在しないタブへの案内が残っていないことを検証する。
-- [ ] AC-2: Agent Backends の WS kind（Req／Event）がプロトコル・dispatch・Hub 許可リストから除去され、旧クライアント相当のリクエストでもエラー応答で処理されクラッシュしないことを検証する。
-- [ ] AC-3: `[builtinAgents.*.backends.*]` が保存済みの config.toml で起動すると、対象を名指しする警告が表示され、設定ファイルが変更されず、組み込みエージェントが既定の接続先で起動できることを検証する。
-- [ ] AC-4: `backend_id` を持つ保存済みセッションが、クラッシュせず backend を無視して再開できることを検証する。
-- [ ] AC-5: 組み込みエージェントの検出・起動、Supported Agents の Install／Update、roster の操作に回帰が無いことを検証する。
-- [ ] AC-6: コードベースとドキュメントに、Agent Backends が現行機能であるかのような記述（FR-101 migration mirror の説明コメントを含む）が残っていないことを確認する。
+- AC-1: Settings のどこにも Agent Backends のセクション／タブが表示されず、他の面（Custom Agents 誘導ボタンを含む）から存在しないタブへの案内が残っていないことを検証する。
+- AC-2: Agent Backends の WS kind（Req／Event）がプロトコル・dispatch・Hub 許可リストから除去され、旧クライアント相当のリクエストでもエラー応答で処理されクラッシュしないことを検証する。
+- AC-3: `[builtinAgents.*.backends.*]` が保存済みの config.toml で起動すると、対象を名指しする警告が表示され、設定ファイルが変更されず、組み込みエージェントが既定の接続先で起動できることを検証する。
+- AC-4: `backend_id` を持つ保存済みセッションが、クラッシュせず backend を無視して再開できることを検証する。
+- AC-5: 組み込みエージェントの検出・起動、Supported Agents の Install／Update、roster の操作に回帰が無いことを検証する。
+- AC-6: コードベースとドキュメントに、Agent Backends が現行機能であるかのような記述（FR-101 migration mirror の説明コメントを含む）が残っていないことを確認する。
 
 ## 非機能要件
 
