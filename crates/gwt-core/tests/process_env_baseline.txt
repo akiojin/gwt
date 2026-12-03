@@ -13,7 +13,6 @@
 # cargo test -p gwt-core --test test_hygiene_test -- --ignored regenerate_the_baseline
 process-env-write|crates/gwt-core/src/coordination.rs|startup_common_dir_coordination_fallback_is_logged_and_scrubs_env
 process-env-write|crates/gwt-core/src/paths.rs|windows_temporary_home_allows_missing_descendants
-process-env-write|crates/gwt-core/tests/feedback_test.rs|approval_uses_local_repository_identity_despite_environment_overrides
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_rejects_real_bun_global_placeholder_fixture_without_safe_target
 process-env-write|crates/gwt-core/tests/windows_claude_user_agent.rs|live_user_agent_probe_resolves_real_bun_global_placeholder_fixture
 process-env-write|crates/gwt-git/src/repository.rs|clone_repo_fails_with_missing_local_repository
