@@ -46,9 +46,6 @@ process-env-write|crates/gwt-docker/src/detect.rs|docker_probe_emits_info_event_
 process-env-write|crates/gwt-docker/src/detect.rs|docker_probes_use_fake_cli_and_handle_missing_binary
 process-env-write|crates/gwt-docker/src/detect.rs|launch_preflight_includes_probe_stderr_in_failure_message
 process-env-write|crates/gwt-git/src/repository.rs|clone_repo_fails_with_missing_local_repository
-process-env-write|crates/gwt-github/src/client/http.rs|drop
-process-env-write|crates/gwt-github/src/client/http.rs|gh_auth_token_stdout_is_capture_only_for_both_paths
-process-env-write|crates/gwt-github/src/client/http.rs|set
 process-env-write|crates/gwt-github/tests/http_client_test.rs|cleared
 process-env-write|crates/gwt-github/tests/http_client_test.rs|drop
 process-env-write|crates/gwt-github/tests/http_client_test.rs|set
