@@ -96,7 +96,9 @@ pub(crate) fn review_submission_ci_ready(
     let rollup = snapshot["statusCheckRollup"]
         .as_array()
         .ok_or("required CI evidence is unavailable")?;
-    for required in required_checks {
+    // Issue #8041: the verdict being submitted is what completes the review
+    // check, so waiting for it here would wait for itself.
+    for required in submission_blocking_checks(required_checks) {
         let mut checks = rollup
             .iter()
             .filter(|check| {
@@ -134,6 +136,12 @@ pub(crate) fn review_submission_ci_ready(
         }
     }
     Ok(())
+}
+
+fn submission_blocking_checks(required_checks: Vec<String>) -> impl Iterator<Item = String> {
+    required_checks
+        .into_iter()
+        .filter(|check| check != crate::issue_monitor_review_check::REVIEW_CHECK_NAME)
 }
 
 /// Stable schema identifier the independent review agent MUST emit. A verdict
@@ -561,6 +569,21 @@ mod tests {
 
     fn req(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Issue #8041: every required check blocks the verdict except the one
+    /// the verdict itself completes.
+    #[test]
+    fn verdict_submission_does_not_wait_for_its_own_review_check() {
+        let required = vec![
+            "Test (Rust)".to_string(),
+            crate::issue_monitor_review_check::REVIEW_CHECK_NAME.to_string(),
+            "Build".to_string(),
+        ];
+        assert_eq!(
+            submission_blocking_checks(required).collect::<Vec<_>>(),
+            ["Test (Rust)", "Build"]
+        );
     }
 
     fn pass_verdict() -> String {

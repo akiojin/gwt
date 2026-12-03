@@ -25,6 +25,7 @@ fn evaluate_bash_command_without_observation(
         .or_else(|| block_file_ops::evaluate_bash_command(command, worktree_root))
         .or_else(|| block_git_dir_override::evaluate_bash_command_in(command, command_cwd))
         .or_else(|| evaluate_long_pr_ci_polling_sleep(command))
+        .or_else(|| evaluate_review_check_key_access(command))
         .or_else(|| github_mutation_policy(command));
     if decision.is_none() {
         record_agent_gh_spend(command, &gwt_core::github_budget::BudgetLedger::global());
@@ -174,6 +175,32 @@ fn evaluate_github_workflow_cli(command: &str) -> Option<HookOutput> {
 
 /// Pure policy diagnosis shared by enforcement and external-skill advisories.
 /// It deliberately does not record budget spend or effect observations.
+/// Issue #8041 AC-3: the independent review check is signed with a GitHub App
+/// key the daemon reads from the Keychain. An agent that could read the key
+/// could pass its own review, so the `security` tool may neither name that
+/// item nor dump the Keychain.
+fn evaluate_review_check_key_access(command: &str) -> Option<HookOutput> {
+    let service = crate::issue_monitor_review_check::REVIEW_CHECK_KEYCHAIN_SERVICE;
+    github_execution_commands(command)
+        .iter()
+        .any(|words| {
+            words
+                .first()
+                .is_some_and(|first| normalize_command_name(first) == "security")
+                && words[1..].iter().any(|word| {
+                    word == "dump-keychain" || word.to_ascii_lowercase().contains(service)
+                })
+        })
+        .then(|| {
+            HookOutput::pre_tool_use_permission(
+                "\u{1F6AB} The review check signing key is not readable by agents",
+                format!(
+                    "The `{service}` Keychain item signs the Independent Review check and belongs to the gwt daemon (Issue #8041). Agents do not read, change, or dump it.\n\nBlocked command: {command}"
+                ),
+            )
+        })
+}
+
 pub(crate) fn github_mutation_policy(command: &str) -> Option<HookOutput> {
     evaluate_github_workflow_cli(command).or_else(|| evaluate_github_mutation_sinks(command))
 }

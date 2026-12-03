@@ -31,6 +31,19 @@ fn block(command: &str) {
     );
 }
 
+/// Issue #8041 AC-3: an implementation agent cannot obtain the key that signs
+/// the Independent Review check.
+#[test]
+fn review_check_signing_key_is_not_readable_through_the_security_tool() {
+    block("security find-generic-password -s gwt.review-check -w");
+    block("security find-generic-password -s 'GWT.Review-Check' -g");
+    block("cd . && /usr/bin/security delete-generic-password -s gwt.review-check");
+    block("security add-generic-password -U -s gwt.review-check -a 1 -w x");
+    block("bash -c 'security dump-keychain -d'");
+    allow("security find-generic-password -s other-service -w");
+    allow("grep -rn gwt.review-check crates");
+}
+
 fn allow(command: &str) {
     assert!(
         block_bash_policy::evaluate_bash_command(command, &root()).is_none(),
