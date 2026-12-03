@@ -3517,8 +3517,6 @@ fn issue_monitor_final_spawn_reads_fresh_shared_auto_capacity() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
@@ -3699,8 +3697,6 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
         "restored_review",
     ] {
         let temp = tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
         let _gwt_home = ScopedGwtHome::set(temp.path());
         gwt::machine_agent_settings::set(
             Some(3),
@@ -3894,8 +3890,6 @@ fn issue_monitor_final_spawn_rejects_a_saturated_cap_without_delivery() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (repo, owner, _) =
         owner_monitor_fixture(temp.path(), 42, false, &["pane-contract-fixture"]);
@@ -11579,8 +11573,6 @@ fn assert_pm_ensure_spawns_from_default_branch(
     // with a pending PM marker so launch completion can register the session.
     // Each test caller owns the process environment lock for this fixture.
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_default_branch(&repo, default_branch);

@@ -1903,7 +1903,7 @@ pub fn managed_hook_bin() -> io::Result<String> {
     if let Some(hook_bin) = gwt_skills::settings_local::hook_bin_override() {
         return Ok(hook_bin);
     }
-    if let Some(hook_bin) = std::env::var_os("GWT_HOOK_BIN")
+    if let Some(hook_bin) = gwt_core::env::var_os("GWT_HOOK_BIN")
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string_lossy().into_owned())
     {
@@ -1926,7 +1926,7 @@ pub fn resolve_public_gwt_bin_path() -> io::Result<PathBuf> {
         .map_err(|error| io::Error::other(format!("current_exe: {error}")))?;
     Ok(resolve_public_gwt_bin_with_lookup(
         &current_exe,
-        |command| which::which(command).ok(),
+        crate::cli::gwtd_resolver::hook_binary_on_path,
     ))
 }
 

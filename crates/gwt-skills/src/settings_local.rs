@@ -675,6 +675,11 @@ pub fn managed_hook_config_is_git_tracked(path: &Path) -> bool {
         return false;
     };
     gwt_core::process::hidden_command("git")
+        .envs(
+            gwt_config::env::override_for("GIT_TRACE2_EVENT")
+                .flatten()
+                .map(|path| ("GIT_TRACE2_EVENT", path)),
+        )
         .arg("-C")
         .arg(parent)
         .args(["ls-files", "--error-unmatch", "-z", "--"])
@@ -784,7 +789,7 @@ fn path_to_string(path: PathBuf) -> Option<String> {
 }
 
 fn path_lookup(command: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
+    let paths = gwt_config::env::var_os("PATH")?;
     std::env::split_paths(&paths)
         .map(|dir| dir.join(command))
         .find(|candidate| candidate.is_file())

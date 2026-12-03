@@ -235,7 +235,7 @@ fn agent_personality_context() -> Option<String> {
 /// human-driven launch (which must stay byte-identical to before).
 fn autonomous_decision_policy_context() -> Option<String> {
     crate::autonomous_handoff::autonomous_execution_context_from_env(|name| {
-        std::env::var(name).ok()
+        gwt_core::env::var(name).ok()
     })
     .as_ref()
     .map(crate::autonomous_handoff::autonomous_decision_policy)
