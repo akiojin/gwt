@@ -13979,13 +13979,14 @@ impl AppRuntime {
         &self,
         context: &ProjectContext,
     ) -> HashMap<String, WindowProcessStatus> {
+        let mut status_for = self.tab_window_status_reader(&context.tab_id);
         self.tab(&context.tab_id)
             .into_iter()
             .flat_map(|tab| tab.workspace.persisted().windows.iter())
             .filter(|window| window.preset.is_agent_terminal())
             .filter_map(|window| {
                 let id = combined_window_id(&context.tab_id, &window.id);
-                self.window_status(&id).map(|status| (id, status))
+                status_for(&id).map(|status| (id, status))
             })
             .collect()
     }
@@ -14112,14 +14113,25 @@ impl AppRuntime {
         events
     }
 
-    pub(crate) fn tray_snapshot(&self) -> gwt::cli::tray::menu::TraySnapshot {
+    pub(crate) fn tray_snapshot_after_aggregate_refresh(
+        &self,
+    ) -> gwt::cli::tray::menu::TraySnapshot {
         use gwt::cli::tray::menu::{TrayProjectEntry, TraySnapshot};
         let open = self
             .project_contexts()
             .into_iter()
             .filter_map(|context| {
                 let tab = self.tab(&context.tab_id)?;
-                let aggregate = Self::aggregate_counts(&self.project_agent_statuses(&context));
+                // The notification pass refreshed this generation earlier in the same
+                // event-loop turn. A different incarnation needs its own counts.
+                let aggregate = self
+                    .project_aggregates
+                    .get(&context.project_key)
+                    .filter(|state| state.generation == context.generation)
+                    .map(|state| state.aggregate.clone())
+                    .unwrap_or_else(|| {
+                        Self::aggregate_counts(&self.project_agent_statuses(&context))
+                    });
                 Some(TrayProjectEntry {
                     project_key: context.project_key,
                     title: tab.title.clone(),
@@ -14409,6 +14421,7 @@ impl AppRuntime {
         tab: &ProjectTabRuntime,
         worktree_form_projection: WorktreeFormProjection,
     ) -> gwt::WorkspaceView {
+        let mut status_for = self.tab_window_status_reader(&tab.id);
         gwt::WorkspaceView {
             windows: tab
                 .workspace
@@ -14464,7 +14477,7 @@ impl AppRuntime {
                             })
                             .unwrap_or(gwt::WindowWorktreeForm::Unknown);
                     }
-                    if let Some(status) = self.window_status(&window.id) {
+                    if let Some(status) = status_for(&window.id) {
                         window.status = status;
                     }
                     window
@@ -14498,15 +14511,55 @@ impl AppRuntime {
         }
     }
 
+    /// Resolve a whole tab against one snapshot of its stored rows. Legacy
+    /// duplicate IDs use the first row, just like WindowRegistry::window.
+    fn tab_window_status_reader<'a>(
+        &'a self,
+        tab_id: &'a str,
+    ) -> impl FnMut(&str) -> Option<WindowProcessStatus> + 'a {
+        let tab = self.tab(tab_id);
+        let mut rows = None;
+        move |id| {
+            self.window_status_with_row(id, |address| {
+                if address.tab_id != tab_id {
+                    return self.addressed_window(address);
+                }
+                // Shell-only aggregates and live runtimes never need stored rows.
+                let windows = &tab?.workspace.persisted().windows;
+                rows.get_or_insert_with(|| {
+                    let mut rows = HashMap::with_capacity(windows.len());
+                    for window in windows {
+                        rows.entry(window.id.as_str()).or_insert(window);
+                    }
+                    rows
+                })
+                .get(address.raw_id.as_str())
+                .copied()
+            })
+        }
+    }
+
+    fn addressed_window(&self, address: &WindowAddress) -> Option<&gwt::PersistedWindowState> {
+        self.tab(&address.tab_id)?.workspace.window(&address.raw_id)
+    }
+
     pub(crate) fn window_status(&self, window_id: &str) -> Option<WindowProcessStatus> {
+        self.window_status_with_row(window_id, |address| self.addressed_window(address))
+    }
+
+    fn window_status_with_row<'a>(
+        &self,
+        window_id: &str,
+        row: impl FnOnce(&WindowAddress) -> Option<&'a gwt::PersistedWindowState>,
+    ) -> Option<WindowProcessStatus> {
         if let Some(runtime) = self.runtimes.get(window_id) {
             return Some(runtime.status);
         }
-        let base = self.base_window_status(window_id)?;
-        let preset = self.window_preset(window_id)?;
+        let window = row(self.window_lookup.get(window_id)?)?;
+        let base = self.base_status_for_row(window_id, window);
         Some(
             if self.window_approval_waiting.contains_key(window_id)
-                && gwt::window_state::uses_agent_hook_state(preset)
+                && gwt::window_state::uses_agent_hook_state(window.preset)
                 && !matches!(
                     base,
                     WindowProcessStatus::Stopped
@@ -14522,27 +14575,21 @@ impl AppRuntime {
     }
 
     fn base_window_status(&self, window_id: &str) -> Option<WindowProcessStatus> {
-        let preset = self.window_preset(window_id)?;
-        let pty_state = if preset.requires_process() {
-            self.window_pty_statuses
-                .get(window_id)
-                .copied()
-                .or_else(|| {
-                    let address = self.window_lookup.get(window_id)?;
-                    let tab = self.tab(&address.tab_id)?;
-                    Some(tab.workspace.window(&address.raw_id)?.status)
-                })?
-        } else {
-            self.window_pty_statuses
-                .get(window_id)
-                .copied()
-                .or_else(|| {
-                    let address = self.window_lookup.get(window_id)?;
-                    let tab = self.tab(&address.tab_id)?;
-                    let window = tab.workspace.window(&address.raw_id)?;
-                    Some(window.status)
-                })?
-        };
+        let row = self.addressed_window(self.window_lookup.get(window_id)?)?;
+        Some(self.base_status_for_row(window_id, row))
+    }
+
+    fn base_status_for_row(
+        &self,
+        window_id: &str,
+        row: &gwt::PersistedWindowState,
+    ) -> WindowProcessStatus {
+        let preset = row.preset;
+        let pty_state = self
+            .window_pty_statuses
+            .get(window_id)
+            .copied()
+            .unwrap_or(row.status);
         let hook_state = self.window_hook_states.get(window_id).copied();
         let composed = gwt::window_state::compose_window_state_with_active_session(
             pty_state,
@@ -14557,10 +14604,10 @@ impl AppRuntime {
             self.provider_quota_holds.contains_key(window_id),
         );
         // Issue #4584: the same shared base, for the same reason.
-        Some(gwt::window_state::apply_provider_api_error_block(
+        gwt::window_state::apply_provider_api_error_block(
             composed,
             self.provider_api_error_holds.contains_key(window_id),
-        ))
+        )
     }
 
     fn persistable_workspace_state(&self, tab: &ProjectTabRuntime) -> gwt::PersistedWindowRegistry {
@@ -14693,10 +14740,10 @@ impl AppRuntime {
     }
 
     fn window_preset(&self, window_id: &str) -> Option<WindowPreset> {
-        let address = self.window_lookup.get(window_id)?;
-        let tab = self.tab(&address.tab_id)?;
-        let window = tab.workspace.window(&address.raw_id)?;
-        Some(window.preset)
+        Some(
+            self.addressed_window(self.window_lookup.get(window_id)?)?
+                .preset,
+        )
     }
 
     pub(crate) fn seed_window_pty_statuses(&mut self) {

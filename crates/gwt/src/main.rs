@@ -12802,7 +12802,7 @@ fn main() -> std::io::Result<()> {
                     });
                 }
                 if let Some(tray_icon) = &tray_icon_handle {
-                    let snapshot = app.tray_snapshot();
+                    let snapshot = app.tray_snapshot_after_aggregate_refresh();
                     let has_error = snapshot.has_error();
                     if let Err(error) = tray_generation.rebuild(snapshot, &browser_url, |next| {
                         apply_tray_projects(&tray_projects, next)
