@@ -613,9 +613,9 @@ fn preflight_rejection_reason(code: crate::AgentWorkspaceUpdateErrorCode) -> &'s
 }
 
 fn managed_build_environment_present() -> bool {
-    std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
-        || std::env::var_os(gwt_agent::GWT_HOOK_FORWARD_URL_ENV).is_some()
-        || std::env::var_os(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).is_some()
+    gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
+        || gwt_core::env::var_os(gwt_agent::GWT_HOOK_FORWARD_URL_ENV).is_some()
+        || gwt_core::env::var_os(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).is_some()
 }
 
 fn managed_build_context_present<E: CliEnv>(env: &E) -> bool {
@@ -1401,7 +1401,7 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
             }
         };
     }
-    if std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
+    if gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
         return Err(
             "managed build terminalization is missing its Host bridge capability; relaunch the Session"
                 .to_string(),
