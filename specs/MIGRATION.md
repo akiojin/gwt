@@ -40,6 +40,7 @@ A・B の版の状態：現行版らしい 40 件／旧版候補 8 件／要裁�
 | A 第10弾（番号順の次の10件：#3819・#3820・#3834・#3835・#3836・#3864・#3885・#3914・#3966・#4074） | 9 件移行済み・1 件束ね（2026-12-04） | 移行済み：#3820・#3834・#3835・#3836・#3864・#3885・#3914・#3966・#4074。束ね：#3819→#3820（performance-improvement-program）。未判定はなし |
 | A 第11弾（番号順の次の10件：#3781・#4093・#4174・#4179・#4249・#4274・#4320・#4326・#4327・#4486） | 8 件移行済み・1 件束ね・1 件未判定（2026-12-04） | 移行済み：#4093・#4174・#4179・#4249・#4274・#4320・#4326・#4486。束ね：#4327→#4326（autonomous-execution-auto-merge、重複 close の明示）。未判定：#3781（理由は下の未判定リスト） |
 | A 第12弾（番号順の次の10件：#4499・#4551・#4735・#4740・#4758・#4774・#4777・#4778・#4813・#4831） | 9 件移行済み・1 件未判定（2026-12-04） | 移行済み：#4499・#4551・#4735・#4740・#4758・#4774・#4777・#4813・#4831。未判定：#4778（理由は下の未判定リスト） |
+| A 第13弾（番号順の次の10件：#4833・#4922・#4923・#4930・#4931・#4940・#5016・#5017・#5023・#5082） | 10 件移行済み（2026-12-04） | 移行済み：#4833・#4922・#4923・#4930・#4931・#4940・#5016・#5017・#5023・#5082。束ね・未判定はなし |
 | A・B その他 111 件 | 未移行 | 旧版・重複の確定が先 |
 | 要裁定 169 件 | 未仕分け | 目視仕分けが必要 |
 
@@ -69,6 +70,26 @@ A・B の版の状態：現行版らしい 40 件／旧版候補 8 件／要裁�
 | #4777 | コメント（背景・参照節、2026-11-16 再投稿） | 「守る」性質 2 件と言語方針 | agent-windows-tabs-split | FR-001〜FR-003 | 元は FR なし、転記時に付番（第12弾）。FR-001＝走っているエージェント全部が一目で分かる、FR-002＝自由配置を捨て配置はアプリが決める、FR-003＝文言は英語 |
 | #4813 | 本文（問題・必須制約・裁定） | 散文要件 | provider-rate-limit-reset | FR-001〜FR-009 | 元は FR なし、転記時に付番（第12弾）。FR-001＝AC-3、FR-002＝必須制約＋AC-4、FR-003＝AC-5、FR-004＝2026-10-01 裁定（無料限定）、FR-005＝AC-6、FR-006＝AC-7、FR-007＝AC-8、FR-008＝AC-12〜14、FR-009＝AC-9 の規範内容 |
 | #4831 | 本文（PM 既定裁定） | 散文要件 | urgent-self-improvement-fast-lane | FR-001〜FR-008 | 元は FR なし、転記時に付番（第12弾）。FR-001＝緊急度は `urgent` ラベル 1 つ、FR-002＝AC-1、FR-003＝2026-10-03 改訂（誰でも付与可）、FR-004＝AC-4、FR-005＝AC-5、FR-006＝AC-6、FR-007＝AC-7、FR-008＝AC-2 の規範内容 |
+| #4833 | 本文（PM 既定裁定・対象） | 散文要件 | board-remote-discussion-sync | FR-001〜FR-010 | 元は FR なし、転記時に付番（第13弾）。FR-001＝共有対象は decision／blocked／handoff に限定（PM 既定裁定）、FR-002＝経路は GitHub Discussions（2026-10-02 ユーザー裁定）、FR-003〜FR-005＝AC-4／5／6、FR-006〜FR-010＝AC-R1〜R5 の規範内容 |
+| #4833 | 本文（受け入れ基準） | AC-1〜AC-8・AC-R1〜AC-R5 | board-remote-discussion-sync | AC-001〜AC-013 | AC-R1〜R5 は AC-009〜AC-013 へ対応づけ（第13弾） |
+| #4922 | 本文（対象・#5628 amendment） | 散文要件 | usage-threshold-removal | FR-001〜FR-008 | 元は FR なし、転記時に付番（第13弾）。FR-001〜FR-006＝AC-1〜6、FR-007／FR-008＝#5628 amendment の規範内容 |
+| #4922 | 本文（受け入れ基準） | AC-1〜AC-6 | usage-threshold-removal | AC-001〜AC-006 | 第13弾 |
+| #4923 | 本文（修正案 A/B・AC-4） | 散文要件 | review-window-launch-failure-visibility | FR-001〜FR-003 | 元は FR なし、転記時に付番（第13弾） |
+| #4923 | 本文（受け入れ基準） | AC-1〜AC-5 | review-window-launch-failure-visibility | AC-001〜AC-005 | 第13弾。コメント側の AC 候補 2 件（session 再生成の記録、pane.list の phantom 行）は本仕様の AC に採られていない旨をファイルに注記 |
+| #4930 | 本文（PM 既定裁定・受け入れ基準） | 散文要件 | pm-window-chat-only | FR-001〜FR-007 | 元は FR なし、転記時に付番（第13弾）。AC-7／AC-8 は 2026-10-03 PM 裁定の改訂後の形で転記 |
+| #4930 | 本文（受け入れ基準） | AC-1〜AC-8 | pm-window-chat-only | AC-001〜AC-008 | 第13弾 |
+| #4931 | 本文（設計） | 散文要件 | pm-request-detail-refinement | FR-001〜FR-006 | 元は FR なし、転記時に付番（第13弾） |
+| #4931 | 本文（受け入れ基準） | AC-1〜AC-6 | pm-request-detail-refinement | AC-001〜AC-006 | 第13弾 |
+| #4940 | 本文（PM 裁定・受け入れ基準） | 散文要件 | post-restart-session-authority | FR-001〜FR-006 | 元は FR なし、転記時に付番（第13弾）。AC-3 は #4944 へ移管、AC-5 は 2026-10-03 改訂後の形で転記 |
+| #4940 | 本文（受け入れ基準） | AC-1〜AC-7 | post-restart-session-authority | AC-001〜AC-007 | 第13弾 |
+| #5016 | コメント（spec、2026-11-12 再投稿） | 規範文 | frontend-shared-state-model | FR-001〜FR-011 | 元は FR なし、転記時に付番（第13弾）。FR-011＝AC-HS1 の規範内容 |
+| #5016 | コメント（spec、2026-11-12 再投稿） | AC-1〜13・旧 AC-14（Kanban）・2026-10-13 追補 AC-14〜18・AC-HS1〜HS3 | frontend-shared-state-model | AC-001〜AC-022 | 番号衝突（旧 AC-14 と追補 AC-14）の解消のため連番化（第13弾）。AC-001〜013＝AC-1〜13、AC-014＝旧 AC-14、AC-015〜019＝追補 AC-14〜18、AC-020〜022＝AC-HS1〜HS3 |
+| #5017 | 本文（受け入れ基準・2026-10-11 裁定） | 散文要件 | settings-agent-management-surface | FR-001〜FR-006 | 元は FR なし、転記時に付番（第13弾） |
+| #5017 | 本文（受け入れ基準） | AC-1〜AC-9 | settings-agent-management-surface | AC-001〜AC-009 | 第13弾。親 #1921 は未判定のため depends_on ではなく関連として記録（第10弾 #3864 の先例） |
+| #5023 | 本文（確定した設計） | 散文要件 | pm-report-window | FR-001〜FR-007 | 元は FR なし、転記時に付番（第13弾） |
+| #5023 | 本文（受け入れ基準） | AC-1〜AC-10 | pm-report-window | AC-001〜AC-010 | 第13弾 |
+| #5082 | コメント（spec、2026-11-24 再投稿） | FR-1〜FR-27 | canonical-verification-throughput | FR-001〜FR-027 | 基底 FR の連番を 3 桁へそろえた（第13弾）。子 Issue 由来の FR（FR-4358／FR-5624-1〜3／FR-5633／FR-5662-1〜2／FR-6405／FR-6735／FR-6744／FR-7348／FR-7355／FR-CPU-DIAG）は原典 ID を保持 |
+| #5082 | コメント（spec、2026-11-24 再投稿） | AC-1〜5・AC-3a・AC-2a・AC-6〜AC-21・AC-22（2 件）・AC-23 | canonical-verification-throughput | AC-001〜AC-026 | AC-001〜005＝AC-1〜5、AC-006＝AC-3a、AC-007＝AC-2a、AC-008〜012＝AC-6〜10、AC-013〜015＝AC-11〜13、AC-016＝AC-14、AC-017＝AC-15、AC-018〜023＝AC-16〜21、AC-024／025＝Windows CPU fixture 節の AC-22／23、AC-026＝AC-2(b) Codex trust 節の AC-22（番号衝突を出典併記で解消）。子 Issue 由来の AC（AC-4358／AC-5633／AC-5662／AC-5816／AC-6405／AC-6744／AC-7348／AC-7355）は原典 ID を保持 |
 
 ## 第2弾（2026-12-04）の転記と対応表
 
@@ -247,6 +268,23 @@ A（gwt-spec ラベル付き）の未転記分を番号順に処理した第12�
 | #4778 | （未判定） | — | not planned クローズの理由は「SPEC へ統合（統合先 #4249）」であり束ね条件（1）は満たすが、#4778 固有の AC 群が統合先ファイル（pm-self-completion-operations）へ引き継がれていることを確認できず、束ね条件（2）を満たさないため未判定。詳細は下の未判定リスト |
 | #4813 | provider-rate-limit-reset（usage） | 散文要件→FR-001〜FR-009（新規付番）、原典 AC-1〜14→AC-001〜AC-014 | 原典は本文格納型。無料リセット限定（2026-10-01 裁定）と Codex app-server の採用経路を記録。Issue は完了クローズ。depends_on に provider-usage-and-rate-limits（#2970）を記録 |
 | #4831 | urgent-self-improvement-fast-lane（monitor） | PM 既定裁定→FR-001〜FR-008（新規付番）、原典 AC-1〜8→AC-001〜AC-008（AC-3 は 2026-10-03 改訂文面） | 原典は本文格納型。AC-008 の PM 配送裁定（既存失敗の例外受理、raw FAIL 保持）を注記に記録。Issue は完了クローズ。depends_on に issue-auto-improve-monitor（#3165）・issue-kanban-queue-surface（#4499）を記録 |
+
+## 第13弾（2026-12-04）の転記と対応表
+
+A（gwt-spec ラベル付き）の未転記分を番号順に処理した第13弾。対象10件をすべて転記し、束ね・未判定はなかった。8件が本文格納型、2件（#5016・#5082）がコメント格納型（本文は sections 索引のみで、spec は 2026-11-12／2026-11-24 再投稿のコメントが正本）。ID のない要件への新規付番は #4833（FR-001〜FR-010）・#4922（FR-001〜FR-008）・#4923（FR-001〜FR-003）・#4930（FR-001〜FR-007）・#4931（FR-001〜FR-006）・#4940（FR-001〜FR-006）・#5016（FR-001〜FR-011）・#5017（FR-001〜FR-006）・#5023（FR-001〜FR-007）で行い、上記の付番対応表にも記録した。#4833 の転記により、未判定 #2963 の再判定（引き継ぎ範囲の切り分け）の前提が揃った（#2963 自体は本弾の対象外のため未判定のまま）。
+
+| 元 Issue | 新スラッグ（領域） | 基準 ID の対応づけ | 備考 |
+|---|---|---|---|
+| #4833 | board-remote-discussion-sync（core） | PM 既定裁定・AC の規範内容→FR-001〜FR-010（新規付番）、原典 AC-1〜8→AC-001〜AC-008、AC-R1〜R5→AC-009〜AC-013 | 原典は本文格納型（plan=コメント ID 5910118233）。共有対象は decision／blocked／handoff に限定し経路は GitHub Discussions（2026-10-02 ユーザー裁定）。2026-10-16 改訂（話題ごとに 1 Discussion、AC-R1〜R5）を含む現行形で転記。Issue は完了クローズ（PR #5276／#5659）。depends_on に coordination-domain（#1974）を記録 |
+| #4922 | usage-threshold-removal（core） | 対象・amendment の規範内容→FR-001〜FR-008（新規付番）、原典 AC-1〜6→AC-001〜AC-006 | 原典は本文格納型（plan=コメント ID 5955390647）。#4908 の拒否ベース切替で読まれなくなった `usage_threshold_percent` の全表面撤去。#5628 amendment（legacy frames の読み取り互換、#3914 の文言 supersede）を含む。Issue は完了クローズ（配送 owner #5628、PR #5718）。depends_on に launch-profile-candidate-pool（#3914）を記録 |
+| #4923 | review-window-launch-failure-visibility（monitor） | 修正案 A/B の規範内容→FR-001〜FR-003（新規付番）、原典 AC-1〜5→AC-001〜AC-005 | 原典は本文格納型（plan=コメント ID 5955388274）。#4815 の AC-3 のみを引き継ぐ。コメント側の AC 候補 2 件（session 再生成の inbox 記録、pane.list の phantom 行）は本仕様の AC に採られず観測記録として残る旨をファイルに注記。Issue は完了クローズ（PR #7061）。depends_on に issue-monitor-autonomous-mode（#3200）を記録 |
+| #4930 | pm-window-chat-only（pm） | 規範内容→FR-001〜FR-007（新規付番）、原典 AC-1〜8→AC-001〜AC-008 | 原典は本文格納型（plan=コメント ID 5958310392）。AC-7／AC-8 は 2026-10-03 PM 裁定の改訂後の形で転記し、改訂理由をファイルに記録。検証記録の初回 FAIL が理由付きで残る点も注記。Issue は完了クローズ。depends_on に pm-agent（#3431）を記録 |
+| #4931 | pm-request-detail-refinement（pm） | 規範内容→FR-001〜FR-006（新規付番）、原典 AC-1〜6→AC-001〜AC-006 | 原典は本文格納型（plan=コメント ID 5958371873）。提示条件の英文（AC-006 の原典文）をファイルに保持。Issue は完了クローズ（PR #4962）。depends_on に pm-agent（#3431）を記録 |
+| #4940 | post-restart-session-authority（core） | 規範内容→FR-001〜FR-006（新規付番）、原典 AC-1〜7→AC-001〜AC-007 | 原典は本文格納型（plan=コメント ID 5955459540）。AC-3 は前提実測の誤りにより #4944 へ移管された経緯をファイルに明記。AC-5 は 2026-10-03 改訂後、AC-6／AC-7 は 2026-10-08 の再発で追加された現行形。Issue は完了クローズ（PR #4949／#5307）。depends_on に workspace-persistence（#3214）を記録 |
+| #5016 | frontend-shared-state-model（core） | 規範文→FR-001〜FR-011（新規付番）、原典 AC-1〜13→AC-001〜AC-013、旧 AC-14（Kanban）→AC-014、2026-10-13 追補 AC-14〜18→AC-015〜AC-019、AC-HS1〜HS3→AC-020〜AC-022 | 原典はコメント格納型（spec=コメント ID 6817488962／6817489297、2026-11-12 再投稿）。番号衝突（旧 AC-14 と追補 AC-14）は連番化で解消し原典 ID を各行に併記。配送スライス側の受入れ族（IDXS-AC 等）は設計節へ出典付きで要約し、親の受入れは AC-001〜AC-022 が保持。未チェック分（AC-013・AC-015〜AC-019・AC-020・AC-021）の状態を注記に記録。Issue は open。depends_on に frontend-protocol（#2012）を記録 |
+| #5017 | settings-agent-management-surface（gui） | 規範内容→FR-001〜FR-006（新規付番）、原典 AC-1〜9→AC-001〜AC-009 | 原典は本文格納型（plan=コメント ID 5980438111）。#1921 の L7〜L12 の切り出し。2026-10-11 の 2 裁定（設定画面は全 catalog／wizard は検出済み限定、update は npm 限定）を現行形として転記。親 #1921 は未判定のため depends_on ではなく関連として記録。Issue は完了クローズ（PR #5269）。depends_on に settings-and-profiles（#1933）を記録 |
+| #5023 | pm-report-window（pm） | 規範内容→FR-001〜FR-007（新規付番）、原典 AC-1〜10→AC-001〜AC-010 | 原典は本文格納型（plan=コメント ID 5986181297）。オーナー裁定（2026-10-05）で確定した設計。AC-5 の基準列挙は原典コメント ID 6099854426 にある旨を記録。#5014 を置き換える関係も記録。Issue は完了クローズ（PR #5271）。depends_on に pm-agent（#3431）・pm-window-chat-only（#4930）を記録 |
+| #5082 | canonical-verification-throughput（core） | 原典 FR-1〜27→FR-001〜FR-027、子 Issue 由来 FR は原典 ID を保持。原典 AC-1〜5・AC-3a・AC-2a・AC-6〜AC-21・AC-22（2 件）・AC-23→AC-001〜AC-026、子 Issue 由来 AC は原典 ID を保持 | 原典はコメント格納型（spec=コメント ID 7137693117／7137693821、2026-11-24 再投稿）。verification lease family の owner。AC-22 の番号衝突（Windows CPU fixture 節と AC-2(b) Codex trust 節）を出典併記で解消。無効化された 11:10Z「PM 配送順裁定」の経緯と裁定の記法を設計節に記録。AC-002／AC-003 は 2026-11-14 オーナー裁定で決着（委譲・目標 0.5 へ改定、実測 0.473028）。AC-6405 が未チェックで Issue は open。子 Issue 節の受け入れは各 owner Issue が保持。depends_on に test-wall-clock-dependency-elimination（#4740）・heavy-verification-serialization（#3576）を記録 |
 
 ## 未判定リスト（2026-12-04、第2弾・第3弾・第4弾・第5弾・第6弾）
 
