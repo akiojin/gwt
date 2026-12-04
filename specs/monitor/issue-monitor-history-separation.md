@@ -3,7 +3,7 @@ id: issue-monitor-history-separation
 title: "Issue Monitor の完了・精算の履歴（closure_records など）を、毎回読み書きする record から分離する"
 area: monitor
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -48,10 +48,12 @@ Issue Monitor が project ごとに持つ record は、起動・精算・設定�
 
 ## 受け入れ基準
 
-- 起動・精算・設定保存の hot path が、closed Issue の履歴の件数に比例しない。件数を 10 倍にした fixture で、fence 区間と daemon の transaction の所要時間が変わらないことを計測で示す。
-- 分離の前後で、reopen 後の判定（`reopened_after_close`）、配信済みの判定、closed Issue の再起動防止、awaiting_verification の待機が同じ結果を返す。
-- 既存ホストの移行が自動で行われ、移行前の内容が 1 世代残る。旧 binary に戻す手順が文書化されている。
-- 予算値（250 ms）を上げない。
+- **AC-001**: 起動・精算・設定保存の hot path が、closed Issue の履歴の件数に比例しない。件数を 10 倍にした fixture で、fence 区間と daemon の transaction の所要時間が変わらないことを計測で示す。
+- **AC-002**: 分離の前後で、reopen 後の判定（`reopened_after_close`）、配信済みの判定、closed Issue の再起動防止、awaiting_verification の待機が同じ結果を返す。
+- **AC-003**: 既存ホストの移行が自動で行われ、移行前の内容が 1 世代残る。旧 binary に戻す手順が文書化されている。
+- **AC-004**: 予算値（250 ms）を上げない。
+
+（注記：原典（Issue #7575 本文）の見出しは「受け入れ条件（SPEC 化の時に確定する）」であり、確定は SPEC 化の時に行うものとされている。付番は確定状態を変えない。）
 
 ## 非機能要件
 
@@ -63,4 +65,5 @@ Issue Monitor が project ごとに持つ record は、起動・精算・設定�
 
 ## 変更履歴
 
+- v1 r4（2026-12-04）：ID 付番ルールを適用（受け入れ基準に AC-001〜AC-004 を付番。元は ID なし）。対応表は specs/MIGRATION.md を参照。原典の「SPEC 化の時に確定する」の留保を受け入れ基準節に注記した。
 - v1 r1（2026-12-03）：Issue #7575 から移行（初版）

@@ -3,7 +3,7 @@ id: observability-live-metrics
 title: "観測系 operation にライブ指標（メモリ・検証容量）を揃え、GUI の Not reported/unavailable を解消する"
 area: monitor
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -40,9 +40,11 @@ gwtd 徹底監査（§9・§11 M-6/M-7/M-8）で、観測系の不足が確認�
 
 ## 受け入れ基準
 
-- diagnostics.cpu（または後継）がプロセスごとの RSS を返す
-- verification capacity（capacity/running/available）が issue.monitor.status の projection に載り、GUI の VERIFICATION SLOTS が実値を表示する
-- Cost／Landed PRs について、実装する場合は経路が、しない場合は UI 項目と注記の扱いが決まる
+- **AC-001**: diagnostics.cpu（または後継）がプロセスごとの RSS を返す
+- **AC-002**: verification capacity（capacity/running/available）が issue.monitor.status の projection に載り、GUI の VERIFICATION SLOTS が実値を表示する
+- **AC-003**: Cost／Landed PRs について、実装する場合は経路が、しない場合は UI 項目と注記の扱いが決まる
+
+（注記：AC-003 は合否を測る条件ではなく、扱いを決めること自体を基準とする項目である。付番はその性質を変えない。）
 
 ## 非機能要件
 
@@ -54,4 +56,5 @@ gwtd 徹底監査（§9・§11 M-6/M-7/M-8）で、観測系の不足が確認�
 
 ## 変更履歴
 
+- v1 r4（2026-12-04）：ID 付番ルールを適用（受け入れ基準に AC-001〜AC-003 を付番。元は ID なし）。対応表は specs/MIGRATION.md を参照。
 - v1 r1（2026-12-03）：Issue #7524 から移行（初版）
