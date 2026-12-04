@@ -69,6 +69,7 @@ A・B の版の状態：現行版らしい 40 件／旧版候補 8 件／要裁�
 | B 第39弾（和集合 266 件の未処理分から番号順の次の10件：#6363・#6430・#6431・#6448・#6489・#6577・#6620・#6623・#6669・#6769） | 0 件移行済み・0 件束ね・0 件未判定・9 件対象外・1 件 G 記録（2026-12-04） | 対象外：#6363（修正 owner #7493 へ集約・重複）、#6430（#6431 の重複）、#6431（実行 owner #7341 へ集約）、#6448（実行 owner #7342 へ集約）、#6489（既存 SPEC #3431 へ証拠として関連付け・重複）、#6577・#6623（いずれも #6448 の重複）、#6620（#6456 の重複）、#6669（自動報告の単発で実体なし）。いずれも gwt-feedback の一次報告。理由は第39弾の対応表。G 記録：#6769（installer-and-update の FR-6769-1〜3 の出典となる機能 Issue。転記せず記録のみ）。B の残り未処理は 13 件 |
 | B 第40弾（和集合 266 件の未処理分から番号順の最後の12件：#6880・#7322・#7341・#7342・#7450・#7451・#7518・#7519・#7521・#7825・#7942・#8006） | 4 件移行済み・0 件束ね・1 件未判定・0 件対象外・7 件 G 記録（2026-12-04） | 移行済み：#7518（core/gui-gwtd-operation-parity）・#7519（monitor/derived-metrics-single-path）・#7521（core/gwtd-envelope-structured-response）・#7942（monitor/slice-pr-review-scope）。未判定：#7825（理由は下の未判定リスト）。G 記録：#6880・#7322・#7450・#7451・#8006（issue-auto-improve-monitor #3165 の出典）、#7341（未判定 #1930 の再判定材料）、#7342（spec-registration-skill #2784 の出典）。転記せず記録のみ。B の残り未処理は 1 件（#1322 は第17弾で D 区分として読み飛ばされた残件で、最終盤の残件整理で別途扱う）。これで B の番号順処理は完了 |
 | F 第1弾（docs/ 文書 58 件のうち棚卸し記録順の最初の10件） | 1 件移行済み・6 件 G 記録・2 件対象外・1 件専用工程へ繰り延べ（2026-12-04） | 移行済み：docs/build-profiles.md（ci/development-build-profiles）。G 記録：docs/archive/spec-1939-phase-12-manual-smoke.md（semantic-search-infrastructure #1939 の出典）・docs/archive/spec-2041-phase-19-manual-smoke.md（installer-and-update #2041 の出典）・docs/diagnostics/issue-4172.md（skill-system-and-hooks #1935 の出典）・docs/diagnostics/issue-6806-input.md（terminal-input-freeze-fix #6806 の出典）・docs/diagnostics/issue-6819-verification.md（browser-check-preflight-hook-diagnostics #6622 の出典）・docs/gui-envelope-parity.md（gui-gwtd-operation-parity #7518 の台帳の実物）。対象外：docs/architecture.md・docs/docker-usage.md（理由は下の F 対象外表）。繰り延べ：docs/design/issue-7007/README.md（理由は下の未判定リスト）。F の残りは 48 件 |
+| F 第2弾（docs/ 文書 58 件のうち棚卸し記録順の次の10件：docs/perf/README.md・docs/perf/issue-3820/README.md・docs/perf/issue-5333/README.md・docs/perf/issue-5379/README.md・docs/perf/issue-5379/final-latency/README.md・docs/perf/issue-5385/report.md・docs/perf/issue-5390/backend-delivery.md・docs/perf/issue-5390/independent-update-cost.md・docs/perf/issue-5390/measurement.md・docs/perf/issue-5390/pr-list-a-measurement.md） | 1 件移行済み・9 件 G 記録（2026-12-04） | 移行済み：docs/perf/README.md（core/performance-improvement-completion-contract）。G 記録：docs/perf/issue-3820/README.md（performance-improvement-program #3820 の計測証跡）・docs/perf/issue-5333/README.md（issue-monitor-autonomous-mode #3200 の Addendum #5333 の検証記録）・docs/perf/issue-5379/README.md・docs/perf/issue-5379/final-latency/README.md（いずれも performance-improvement-program #3820 の子 Issue #5379 の配送・実測証跡）・docs/perf/issue-5385/report.md（work-stall-elimination #5390 の子 Issue #5385 の実測記録）・docs/perf/issue-5390/backend-delivery.md・docs/perf/issue-5390/independent-update-cost.md・docs/perf/issue-5390/measurement.md・docs/perf/issue-5390/pr-list-a-measurement.md（いずれも work-stall-elimination #5390 の配送・計測証跡）。F の残りは 38 件 |
 | B 残件整理（#1322・件数照合） | 0 件移行済み・0 件束ね・1 件未判定・0 件対象外・0 件 G 記録（2026-12-04） | 未判定：#1322（理由は下の未判定リスト）。これで B の母集団 266 件は全件処理済みとなり、B の処理は完了した。第32弾で生じた件数の 3 件差異（機械再構成の残量 96 件 vs 従来の残量計算 93 件）は数え間違いと確定した（詳細は下記「B 残件整理」節） |
 | A・B その他 111 件 | 未移行 | 旧版・重複の確定が先 |
 | 要裁定 169 件 | 未仕分け | 目視仕分けが必要 |
@@ -807,6 +808,12 @@ B の番号順処理（第40弾）後に残った 2 件の残件を処理した�
 | --- | --- | --- | --- |
 | docs/build-profiles.md | development-build-profiles（ci） | 原典は ID なし → FR-001〜FR-007・AC-001〜AC-003（新規付番） | Issue #4824 の設計・計測記録から転記。採用済みの Cargo dev／test プロファイル（workspace は debug = "line-tables-only"、依存は debug = false）と Windows MSVC の rust-lld、採用基準（ペア冷間サンプルの 10% しきい値、片サンプルでも悪化なら不採用）と CI 観測（scripts/measure-build-profile.py、非ブロッキング・15 分上限、無効な比較は証拠にしない）の契約。設定は移行時点で Cargo.toml／.cargo/config.toml に実在を確認 |
 
+### F 第2弾（docs/perf/README.md・docs/perf/issue-3820/README.md・docs/perf/issue-5333/README.md・docs/perf/issue-5379/README.md・docs/perf/issue-5379/final-latency/README.md・docs/perf/issue-5385/report.md・docs/perf/issue-5390/backend-delivery.md・docs/perf/issue-5390/independent-update-cost.md・docs/perf/issue-5390/measurement.md・docs/perf/issue-5390/pr-list-a-measurement.md）
+
+| 原典（docs/ 文書） | 移行先 | 基準 ID 対応 | 備考 |
+| --- | --- | --- | --- |
+| docs/perf/README.md | performance-improvement-completion-contract（core） | 原典は ID なし → FR-001〜FR-009・AC-001〜AC-004（新規付番） | 性能改善の完了契約。原典は自らを SPEC #3820 の AC-5（FR-005）と AC-7（FR-008）の正本と位置づけるが、転記済み performance-improvement-program では当該基準は 1 行の要約までで、運用文面（完了条件テンプレート 3 項目・完了と見なさない条件・自己劣化検証の 6 手順と判定・横断原因の認定と集約）は原典にしか存在しないため独立ファイルとして転記した。リポジトリの AGENTS.md が本書の完了条件と自己劣化検証を完了判定の必須として参照し、転記済み development-build-profiles も性能予算の所有者として AGENTS.md と本書を挙げる。原典が参照するコード（crates/gwt/src/perf/route.rs・budget.rs・self_budget.rs、crates/gwt/tests/perf_regression_test.rs）は移行時点で実在を確認。バジェット値そのものは複製せず計測基盤側を正本とする |
+
 ### F G 記録（出典として記録のみ）
 
 | 原典（docs/ 文書） | 出典として紐づく転記済み仕様（原典 Issue） | 備考 |
@@ -817,6 +824,15 @@ B の番号順処理（第40弾）後に残った 2 件の残件を処理した�
 | docs/diagnostics/issue-6806-input.md | terminal-input-freeze-fix（#6806） | #6806 の不具合経路の決定的証拠（PTY writer ロック順序の回帰）と修復（ペイン単位の入力レーン FIFO・exact ACK 照合）・再開検証の記録。契約は転記済み仕様側が所有する |
 | docs/diagnostics/issue-6819-verification.md | browser-check-preflight-hook-diagnostics（#6622） | #6819 の是正（回復 worker の source authority を live で source-owned な named-pipe broker で証明する）と受入の記録。その規範内容は転記時に FR-013・FR-014 として #6622 の仕様へ取り込み済み（第14弾で照合済み） |
 | docs/gui-envelope-parity.md | gui-gwtd-operation-parity（#7518） | #7518 のパリティ台帳の実物。台帳の保持と乖離検出テストの CI 実行は転記済み仕様の FR-001・FR-004 が所有し、本書は対応表そのものとして docs/ に残る |
+| docs/perf/issue-3820/README.md | performance-improvement-program（#3820） | 計測対象パス inventory の T-006 手動計測（routes P02／P07／P17／P18／P20／P11／P12／P10／P03／P04／P06 の暫定値）の証跡。契約は転記済み仕様が持ち、証跡は転記せず記録のみとする（G 分類） |
+| docs/perf/issue-5333/README.md | issue-monitor-autonomous-mode（#3200） | #3200 の Addendum #5333（issues display naming、「Issue Monitor」表記を「Issues」に統一）の検証記録（2026-11-10 のスクリーンショット証跡）。理由は上と同じ（G 分類） |
+| docs/perf/issue-5379/README.md | performance-improvement-program（#3820） | 子 Issue #5379（GUI イベントループを止める同期処理の排除）の配送証跡と AC 実測（最終 AC-1 は #5816 後に保留という PM 判断の記録を含む）。理由は上と同じ（G 分類） |
+| docs/perf/issue-5379/final-latency/README.md | performance-improvement-program（#3820） | 子 Issue #5379 の最終 AC-1 再計測記録（Run 1 FAIL／Run 2 PASS と根本原因 ProjectOwnerSnapshot の JSON 直列化の記録）。理由は上と同じ（G 分類） |
+| docs/perf/issue-5385/report.md | work-stall-elimination（#5390） | 子 Issue #5385 の実 fleet 観測記録（60 分・RSS 最大 0.899 GiB／平均 CPU 1.93 コアで CPU 予算未達・AC-1 未証明のまま Issue は open）。転記済み仕様の AC-002 が #5385 の実測を条件として参照する。理由は上と同じ（G 分類） |
+| docs/perf/issue-5390/backend-delivery.md | work-stall-elimination（#5390） | #5390 の backend 限定配送スライスの範囲記録（UI 変更は commit 0df66c0e1 に保持し follow-up 化）。同仕様の設計節が子の配送証跡の所在として docs/perf/ 配下の計測資料を指定している。理由は上と同じ（G 分類） |
+| docs/perf/issue-5390/independent-update-cost.md | work-stall-elimination（#5390） | #5390 の保持 UI follow-up の証跡（sparkline mutation の操作数比較・PR inventory 再利用計測の失敗記録、PR #6677）。理由は上と同じ（G 分類） |
+| docs/perf/issue-5390/measurement.md | work-stall-elimination（#5390） | #5390 の主計測・調査記録（有界スライス群の実測と配送調整。親 AC-1／2／3 は未チェックのまま）。理由は上と同じ（G 分類） |
+| docs/perf/issue-5390/pr-list-a-measurement.md | work-stall-elimination（#5390） | #5390 の pr.list スライス A の証跡（inventory の真実性契約の修復、RED／GREEN 記録）。同仕様 AC-006 が docs/perf/issue-5390/pr-list-* を証跡の所在として参照する。理由は上と同じ（G 分類） |
 
 ### F 対象外（実体なし・範囲外）
 
