@@ -10,6 +10,7 @@ issues:
   - 1935
 supersedes_issues:
   - 1935
+  - 1927
 ---
 
 # スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
@@ -373,3 +374,4 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1935 から転記。原典はコメント格納型（2026-11-04 再投稿）。ID 無し要件への付番（FR-201〜FR-215）と SC→AC の通し対応づけを行い、対応は転記注記と各節に記録した。2026-07-28 の supersession note と 2026-11-01 の委譲注記を差異・委譲注記として記録し、原文どおり転記した。
+- 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-3（エージェント起動時の埋め込みスキル配布）・US-4（管理対象 Claude/Codex hook 設定の生成）・US-5（方法論ベースのスキル統合）・US-6（設計フェーズへの DDD 統合）・US-7（アーキテクチャフィードバックループ）の DESIGN ドメイン分を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、配分先として #1935 が明示されている。本仕様の対象範囲（埋め込みスキル bundle の配布、managed hook 設定の生成と self-heal、方法論ベースのスキル群、Coordination Guidance の生成、health/doctor 基盤）がこの配分に対応する。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-2 は docker-devcontainer-ui、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。

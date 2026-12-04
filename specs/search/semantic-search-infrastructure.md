@@ -10,6 +10,8 @@ issues:
   - 1939
 supersedes_issues:
   - 1939
+  - 1927
+  - 1928
 ---
 
 # セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
@@ -383,3 +385,5 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1939 から転記。原典はコメント格納型（2026-11-12 再投稿）。SC/AS→AC の通し対応づけと NFR の重複番号の出現順対応づけを行い、対応は転記注記に記録した。2026-07-28 amendment request の取り込み済みを照合して転記注記に記録した。末尾 Addendum 群は契約要約として設計節へ転記した。
+- 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ）の US-8（検索ランタイムコントラクトの回復、SEARCH ドメイン）を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、配分先として #1939 が明示されており、本仕様の目的節にも「#1927 の Search runtime 部分と #1928 の Phase 8 index lifecycle を統合した SEARCH ドメイン SPEC」と明記されている。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-2 は docker-devcontainer-ui、US-3〜US-7 は skill-system-and-hooks へ束ね）。
+- 束ね記録（2026-12-04、#8148 第29弾）: Issue #1928（SPEC-10: プロジェクトワークスペース — 初期化・クローン・マイグレーション）の Phase 8（index lifecycle、FR-017〜FR-029。ChromaDB、watcher、e5、index lifecycle）を本仕様へ束ねた。根拠は #1928 自身のドメイン分割コメントで、配分先として #1939 が明示されている。#1928 の US-1〜US-5（ワークスペース初期化の CORE-TUI ドメイン）は workspace-initialization（#1934）へ束ね済みであり、#1928 の範囲は全て後継が確定した。#1928 は COMPLETED クローズされたもので、不採用ではない。

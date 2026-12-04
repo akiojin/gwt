@@ -10,6 +10,7 @@ issues:
   - 1938
 supersedes_issues:
   - 1938
+  - 1922
 ---
 
 # GitHub Issue/PR 閲覧 — 検索・詳細・PR ダッシュボード・Agent 起動
@@ -200,3 +201,4 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1938 から転記。原典は本文格納型で、複数の Follow-up / Addendum を含む。2026-07-28 の棚卸しによる食い違い3件を差異注記として記録し、内容は原文どおりとした。
+- 束ね記録（2026-12-04、#8148 第29弾）: Issue #1922（SPEC-4: GitHub 統合 — Issue・PR・Git ビュー・ブランチ連携）を本仕様と git-view-branch-linkage（#1937）へ束ねた。根拠は #1922 自身のドメイン分割コメント（constitution.md の「各 SPEC は厳密に 1 カテゴリに属する」原則による分割の事後通知）で、US 単位の配分が明示されている。照合結果: #1922 の US-1（Issue の閲覧と検索）・US-2（Markdown 付きの Issue 詳細表示）・US-5（PR ステータス、CI チェック、マージ状態の表示）・US-6（Issue 詳細からのエージェント起動）と、FR-001（Issue 一覧）・FR-002（Markdown 詳細）・FR-005（PR ダッシュボード）・FR-006（PR 詳細）・FR-007（PrStatus）・FR-008（GraphQL 主／REST フォールバック）・FR-009（Issue 詳細からの起動）は本仕様（GITHUB ドメイン）が引き継ぐ。US-3・US-4 と FR-003・FR-004 は git-view-branch-linkage が引き継ぐ。#1922 は実装完了のうえ分割先 2 件の確定をもって COMPLETED クローズされたもので、不採用ではない。
