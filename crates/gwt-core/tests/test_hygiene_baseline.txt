@@ -159,9 +159,6 @@ short-wall-clock|crates/gwt/tests/workspace_cli_test.rs|start
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|drop
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|set
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|unset
-unlocked-process-env|crates/gwt/src/cli/update/tests.rs|run_apply_returns_zero_in_ci
-unlocked-process-env|crates/gwt/src/cli/update/tests.rs|run_check_only_returns_zero_in_ci
-unlocked-process-env|crates/gwt/src/gui_single_instance.rs|with_force_env
 unlocked-process-env|crates/gwt/src/index_worker.rs|drop
 unlocked-process-env|crates/gwt/src/index_worker.rs|set
 unlocked-process-env|crates/gwt/tests/hook_workflow_policy_test.rs|actionable_unassigned_agent_can_mutate_without_forced_workspace_affiliation

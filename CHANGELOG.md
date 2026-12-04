@@ -1,6 +1,36 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.183.0] - 2026-12-04
+
+### Bug Fixes
+
+- **monitor:** Policy が差し止めた予約に max_active 枠を占有させない
+- **test:** Honor scoped managed build environment
+
+### Features
+
+- **mobile:** Bound workspace snapshot frames
+
+### Miscellaneous Tasks
+
+- **work:** Record terminal Work events for the HEALTH-TIMEOUT slice (#4740)
+- **work:** Record PR 8159 verification and delivery
+- **work:** Record SPEC 3590 AC-1 acceptance review
+- **work:** Record SPEC 3590 AC-3 withheld claim slice progress
+
+### Testing
+
+- **perf:** Take the detector wait and phase clock tests off the wall clock (#4740)
+- **env:** Isolate registry and settings sync fault fixtures
+- **env:** Isolate CLI update and instance lock fixtures
+- **env:** Isolate remaining agent registry sync faults
+- **env:** Isolate Board and knowledge bridge fixtures
+- **env:** Remove redundant PM Work process home guards
+- **env:** Isolate host contract caller fixtures
+- **env:** Isolate pane session and bridge fixtures
+- **env:** Isolate completion and verification session fixtures
+
 ## [9.182.0] - 2026-12-03
 
 ### Bug Fixes

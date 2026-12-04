@@ -65,7 +65,7 @@ fn run_action<E: CliEnv>(
         &action,
         SkillStateAction::Complete { .. } | SkillStateAction::Abort { .. }
     ) {
-        if let Ok(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV) {
+        if let Ok(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) {
             let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
             if gwt_agent::Session::load(&path)
                 .ok()
@@ -89,7 +89,7 @@ fn run_action<E: CliEnv>(
     if let SkillStateAction::Complete { spec, .. } | SkillStateAction::Abort { spec, .. } = &action
     {
         let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+        let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
         let build_state = gwt_core::skill_state::load(&worktree, SKILL_NAME);
         if let Err(error) = &build_state {
             // An exact Completed execution can confirm its delivery through
@@ -170,7 +170,7 @@ fn run_action<E: CliEnv>(
             .as_ref()
             .is_some_and(|record| !record.quarantined_failures.is_empty())
         {
-            let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -291,7 +291,7 @@ fn run_action<E: CliEnv>(
 /// `build.phase` uses the same ownership judgment as `build.start`: a live
 /// foreign holder is refused, and a gone holder's lifecycle is inherited.
 fn admit_build_phase<E: CliEnv>(env: &E, spec: u64, out: &mut String) -> Option<i32> {
-    let current_session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+    let current_session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
     let current_session_id = current_session_id.trim();
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
     let state = gwt_core::skill_state::load(&worktree, SKILL_NAME).ok()??;
@@ -378,7 +378,7 @@ fn managed_build_start_preflight<E: CliEnv>(
     out: &mut String,
     start_evidence: &mut Option<gwt_core::skill_state::SkillStartEvidence>,
 ) -> bool {
-    let current_session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let current_session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .unwrap_or_default()
         .trim()
         .to_string();
@@ -613,9 +613,9 @@ fn preflight_rejection_reason(code: crate::AgentWorkspaceUpdateErrorCode) -> &'s
 }
 
 fn managed_build_environment_present() -> bool {
-    std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
-        || std::env::var_os(gwt_agent::GWT_HOOK_FORWARD_URL_ENV).is_some()
-        || std::env::var_os(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).is_some()
+    gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
+        || gwt_core::env::var_os(gwt_agent::GWT_HOOK_FORWARD_URL_ENV).is_some()
+        || gwt_core::env::var_os(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).is_some()
 }
 
 fn managed_build_context_present<E: CliEnv>(env: &E) -> bool {
@@ -646,7 +646,7 @@ fn run_after_quarantine_precheck<E: CliEnv>(
             Ok(Some(code)) => return Ok(code),
             Ok(None) => {}
             Err(error) => {
-                let session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+                let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
                 let error = crate::cli::execution_state::terminal_recovery_refusal(
                     env.repo_path(),
                     session.trim(),
@@ -709,7 +709,7 @@ fn run_after_quarantine_precheck<E: CliEnv>(
             })));
         }
         if let Some(spec) = completed_spec {
-            if let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            if let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -786,7 +786,7 @@ fn abort_done_build<E: CliEnv>(
     let SkillStateAction::Abort { spec, reason } = action else {
         return Ok(None);
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
     let session_id = session_id.trim();
     let Some(state) = gwt_core::skill_state::load(env.repo_path(), SKILL_NAME)
         .map_err(|error| error.to_string())?
@@ -921,7 +921,7 @@ fn abort_abandoned_build<E: CliEnv>(
     let SkillStateAction::Abort { spec, .. } = action else {
         return Ok(None);
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
     let Some(state) = gwt_core::skill_state::load(env.repo_path(), SKILL_NAME)
         .map_err(|error| error.to_string())?
     else {
@@ -1148,7 +1148,7 @@ fn missing_build_work_recovery_identity<E: CliEnv>(
     let SkillStateAction::Abort { spec, .. } = action else {
         return None;
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     let session_id = session_id.trim();
     if session_id.is_empty() {
         return None;
@@ -1200,7 +1200,7 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
     if !state.active {
         return Ok(());
     }
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .unwrap_or_default()
         .trim()
         .to_string();
@@ -1401,7 +1401,7 @@ fn record_current_work_terminal_before_finalize_with_lease<E: CliEnv>(
             }
         };
     }
-    if std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
+    if gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
         return Err(
             "managed build terminalization is missing its Host bridge capability; relaunch the Session"
                 .to_string(),

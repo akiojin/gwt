@@ -4384,7 +4384,7 @@ mod tests {
             let original_raw = std::fs::read_to_string(&path).unwrap();
             let marker = first_path.with_extension("parent-sync-fail-once");
             std::fs::write(&marker, b"fail once").unwrap();
-            let failure = gwt_core::test_support::ScopedEnvVar::set(
+            let failure = gwt_core::test_support::ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 first_path,
             );
@@ -4429,7 +4429,7 @@ mod tests {
                 // Keep the same real Prepared migration interrupted after its
                 // updated intent commits, so a second observed drift is reachable.
                 std::fs::write(&marker, b"fail once").unwrap();
-                let failure = gwt_core::test_support::ScopedEnvVar::set(
+                let failure = gwt_core::test_support::ScopedEnvOverride::set(
                     "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                     first_path,
                 );
