@@ -44,13 +44,6 @@ short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_ru
 short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure
 short-wall-clock|crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log
 short-wall-clock|crates/gwt-core/tests/process_console_filter.rs|process_line_events_are_excluded_from_canonical_log_file
-short-wall-clock|crates/gwt-docker/src/container.rs|assert_invocation_recorded
-short-wall-clock|crates/gwt-docker/src/container.rs|compose_service_exec_capture_uses_longer_timeout_than_default_docker_commands
-short-wall-clock|crates/gwt-docker/src/container.rs|compose_up_uses_longer_timeout_than_default_docker_commands
-short-wall-clock|crates/gwt-docker/src/container.rs|read_invocation
-short-wall-clock|crates/gwt-docker/src/detect.rs|container_runtime_kind_times_out_a_stuck_cli_wrapper
-short-wall-clock|crates/gwt-docker/src/detect.rs|resolved_runtime_times_out_a_stuck_known_basename_wrapper
-short-wall-clock|crates/gwt-docker/src/lib.rs|executable_file_busy_is_retried_before_succeeding
 short-wall-clock|crates/gwt-git/src/worktree.rs|run_command_with_timeout_reports_timeout
 short-wall-clock|crates/gwt-github/src/client/fake.rs|resolution_deadline_uses_one_absolute_expiry_and_caps_connect_time
 short-wall-clock|crates/gwt-github/src/client/http.rs|corpus_generation_rejects_an_expired_absolute_deadline
