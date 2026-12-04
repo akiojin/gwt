@@ -31,7 +31,7 @@ mod http_date;
 mod windows_msi;
 
 pub fn is_ci() -> bool {
-    std::env::var("CI")
+    crate::env::var("CI")
         .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
         .unwrap_or(false)
 }

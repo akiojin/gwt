@@ -7906,7 +7906,7 @@ fn atomic_write(path: &Path, content: &[u8], sync_parent: bool) -> io::Result<()
         stage = "parent sync";
         stage_started = renamed;
         #[cfg(test)]
-        if std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
+        if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
             .is_some_and(|target| Path::new(&target) == path)
         {
             let fail_once = path.with_extension("parent-sync-fail-once");
