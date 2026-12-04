@@ -14,6 +14,7 @@ issues:
 supersedes_issues:
   - 2014
   - 1288
+  - 1317
 ---
 
 # Launch Wizard（エージェント起動ウィザード）
@@ -842,4 +843,5 @@ Windows host shell wrapper 経路では `claude` が shell 内で再解決され
 
 - v1 r1: Issue #2014 から初版転記（2026-10-02 再掲の3部構成 spec 成果物が原典）。重複 ID 4組の後発側を付け替え（FR-162〜FR-167、AC-106〜AC-108）、文字 ID（FR-A〜FR-G、FR-PERF-001〜003、SC-A〜SC-E、SC-PERF-001〜004）に番号を付番。FR-143・FR-144 は原典でも欠番。原典内の supersede 関係（effort 既定の3段、FR-042→FR-044、US-19 と US-29 の緊張関係、FR-101→FR-167）は注記として併記した。
 
+- 束ね記録（2026-12-04、#8148 第16弾）: Issue #1317（Launch Agent のデフォルト設定保持（前回成功起動値））を本仕様へ束ねた。照合結果: #1317 の FR-001（表示時に保存済みデフォルト値を初期表示へ適用する）は、本仕様 US-6（前回 Launch Agent 設定を通常フォームへ復元する）と「前回成功した Launch Agent の full profile を初期値として復元する」契約に引き継がれている。FR-002・FR-003（保存は Launch 成功時にのみ行い、Close のみ・起動失敗・キャンセルでは更新しない）は、復元元が repo-local な最新 successful Launch Agent session metadata（previous profile）であるため、成功していない起動からは復元値が生まれない形で構造的に引き継がれている。FR-005（保存対象は起動オプション一式）は US-6 の復元対象（agent、model、reasoning、version、runtime target、Docker service/lifecycle、execution mode、permission/fast mode）に対応する。FR-006（`New Branch` 入力は保存対象外）は、本仕様 FR-012（前回設定復元は selected branch、linked issue、resume session id、live window focus state を復元対象に含めない）に引き継がれている。FR-007〜FR-009（保存データが不正・無効な場合のフォールバック）は、US-6 の受け入れシナリオ（前回 service が存在しない場合は suggested service または safe default へ、前回 Docker runtime は Host へ、前回 model/version が catalog 外の場合は agent の既定値へ）と FR-013 に引き継がれている。FR-004（GUI ローカルストレージへのバージョン付き・グローバル保存）は、保存先が repo-local な session metadata へ変わり、単位もグローバルから repo-local へ変更されたため、方式の置き換えとして引き継がない。#1317 は 2026-03-09 に「Superseded by Unity migration #1545」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
 - 束ね記録（2026-12-04、#8148 第15弾）: Issue #1288（From Issue でブランチ名に prefix が二重表示される問題の修正仕様）を本仕様へ束ねた。照合結果: #1288 の FR-002・FR-003（launch 時に送信する branch 名は `{prefix}issue-{number}` 形式を維持し、`request.branch` と `request.createBranch.name` は同一の full branch name を使う）は、本仕様 FR-025（prefix 選択時に `{prefix}{kind}-{number}` を構築する契約）に引き継がれている。FR-001（prefix セレクトと `issue-<number>` の suffix 専用表示の分離）は、本仕様の seed pre-fill モデル（単一の branch_name 欄へ `{prefix}issue-{number}` を事前入力し、prefix 切替時はユーザー編集済みの suffix を保持して prefix だけを差し替える方式）へ置き換えられたため引き継がない。FR-004（prefix 未選択時の Launch 無効化）は、現行モデルでは prefix 選択が branch_name 構築の起点であり、未選択のまま不正な名前が送信される経路が無いため、前提の消滅により引き継がない。#1288 は 2026-03-09 に「Superseded by Unity migration #1544」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。

@@ -10,6 +10,7 @@ issues:
   - 1936
 supersedes_issues:
   - 1936
+  - 1307
 ---
 
 # Docker/DevContainer UI — 検出・進捗・サービス選択・ポート競合解決
@@ -171,3 +172,4 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1936 から転記。原典はコメント格納型。2026-07-28 の棚卸しによる FR-003 等の食い違いを差異注記として記録し、内容は原文どおりとした。
+- 束ね記録（2026-12-04、#8148 第16弾）: Issue #1307（Windows Docker Launch で `service "dev" is not running` を防止するバグ修正仕様）を本仕様へ束ねた。照合結果: #1307 の FR-001（選択済みサービス名がある場合は `docker compose up` の末尾にサービス名を追加する）は、本仕様 FR-008（selected service が stopped の場合に `docker compose up -d <service>` を実行し、running を確認してから `docker compose exec` へ進む）と FR-019（`Recreate then launch` = `docker compose up -d --force-recreate <service>`）に引き継がれている。FR-002（DevContainer compose 起動時も同じルール）は、本仕様が DevContainer 検出と同一の Docker runtime launch flow を対象とし（FR-006・FR-008）、同じく引き継がれている。FR-003（サービス名が空の場合はサービス未指定の `up` 引数を生成する）は、現行モデルでは Docker runtime launch が常に選択済み service を前提とする（DockerServiceSelect／単一 service の場合は step 省略）ため「サービス名が空」という入力自体が存在せず、前提の消滅により引き継がない。#1307 は 2026-03-09 に「Superseded by Unity migration #1552」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
