@@ -97,7 +97,6 @@ crates/gwt-terminal/src/pty.rs|child_wait_keeps_control_available_and_shares_suc
 crates/gwt-terminal/src/pty.rs|child_wait_keeps_control_available_and_shares_success_or_failure|letresult=completed_rx.recv_timeout(Duration::from_secs(5)).unwrap()|1
 crates/gwt-terminal/src/pty.rs|generation_invalidation_waits_for_the_physical_write_commit_point|assert!(invalidated_rx.recv_timeout(Duration::from_millis(100)).is_err(),)|1
 crates/gwt-terminal/src/pty.rs|generation_invalidation_waits_for_the_physical_write_commit_point|invalidated_rx.recv_timeout(Duration::from_secs(1)).expect()|1
-crates/gwt-terminal/src/pty.rs|kill_of_sighup_resistant_child_returns_without_blocking|assert!(elapsed<Duration::from_millis(80),)|1
 crates/gwt-terminal/src/pty.rs|kill_reaps_child_with_unread_output|assert!(Instant::now()<deadline,)|1
 crates/gwt-terminal/src/pty.rs|kill_reaps_child_with_unread_output|letdeadline=Instant::now()+Duration::from_secs(2)|1
 crates/gwt-terminal/src/pty.rs|releasing_descriptors_ends_a_blocked_reader_after_the_child_is_reaped|assert!(done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),)|1
