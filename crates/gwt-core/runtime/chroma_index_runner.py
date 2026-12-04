@@ -5137,19 +5137,30 @@ def _active_issue_members(db_path: Path) -> Optional[Dict[str, str]]:
     return members
 
 
+# Issue #8112 AC-1: time this process spent re-reading Issue members. A
+# search reports the difference across its own request, like _MODEL_LOAD_MS.
+_VERIFY_MEMBERS_MS = 0.0
+_verify_members_clock = time.monotonic
+
+
 def _verified_issue_members(collection, members: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
     """Only reuse records whose persisted payload still matches their address."""
-    logical_ids = {value: key for key, value in members.items()}
-    ids = list(logical_ids)
-    verified: Dict[str, Dict[str, Any]] = {}
-    for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
-        got = collection.get(ids=ids[start:start + INDEX_RECORD_READ_BATCH],
-                             include=["documents", "metadatas"])
-        for record_id, document, metadata in zip(got["ids"], got["documents"], got["metadatas"]):
-            record = {"id": logical_ids[record_id], "document": document, "metadata": metadata}
-            if _record_source_fingerprint([record]) == record_id:
-                verified[record_id] = record
-    return verified
+    global _VERIFY_MEMBERS_MS
+    started = _verify_members_clock()
+    try:
+        logical_ids = {value: key for key, value in members.items()}
+        ids = list(logical_ids)
+        verified: Dict[str, Dict[str, Any]] = {}
+        for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
+            got = collection.get(ids=ids[start:start + INDEX_RECORD_READ_BATCH],
+                                 include=["documents", "metadatas"])
+            for record_id, document, metadata in zip(got["ids"], got["documents"], got["metadatas"]):
+                record = {"id": logical_ids[record_id], "document": document, "metadata": metadata}
+                if _record_source_fingerprint([record]) == record_id:
+                    verified[record_id] = record
+        return verified
+    finally:
+        _VERIFY_MEMBERS_MS += (_verify_members_clock() - started) * 1000
 
 
 def _open_issue_pool_for_build(db_path: Path, repair: bool):
@@ -10487,14 +10498,18 @@ def _action_search_multi_v2_pinned(
     scope search and batch payload assembly. Scope search includes store open,
     match filtering and per-scope formatting inside the existing search helpers;
     assembly measures combining those results, not their JSON serialization.
+    ``verify_members`` is the Issue member re-read this request paid; it is
+    already contained in ``index_read`` and ``query``, not added to them.
     """
     model_load_started = _MODEL_LOAD_MS
+    verify_members_started = _VERIFY_MEMBERS_MS
     timings_ms = {
         "index_read": 0.0,
         "model_load": 0,
         "query_encode": 0.0,
         "query": 0.0,
         "assemble": 0.0,
+        "verify_members": 0.0,
     }
 
     def timed(phase: str, action: Callable[[], Any]) -> Any:
@@ -10512,6 +10527,7 @@ def _action_search_multi_v2_pinned(
         started = time.monotonic()
         result["model_load_ms"] = _MODEL_LOAD_MS - model_load_started
         timings_ms["model_load"] = result["model_load_ms"]
+        timings_ms["verify_members"] = _VERIFY_MEMBERS_MS - verify_members_started
         result["timings_ms"] = timings_ms
         timings_ms["assemble"] += (time.monotonic() - started) * 1000
         return result
