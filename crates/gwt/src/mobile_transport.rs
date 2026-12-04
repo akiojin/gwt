@@ -1,7 +1,10 @@
-//! Command decoding and event scoping for the authenticated mobile transport.
+//! Command decoding, event scoping, and snapshot framing for the mobile transport.
 
+use std::io::{self, Write};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gwt_core::repo_hash::ProjectKey;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     mobile_host::transport::MAX_FRAME_BYTES,
@@ -9,6 +12,10 @@ use crate::{
     project_runtime::agent_dispatch::collect_running_agents,
     protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
 };
+
+const MAX_WORKSPACE_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+const SNAPSHOT_CHUNK_BYTES: usize = 12_000;
+const MAX_SNAPSHOT_ID_BYTES: usize = 128;
 
 /// Build a delivery candidate from one Host-selected Project tab and the current
 /// pane scope. The caller still checks live authorization at send time.
@@ -102,6 +109,98 @@ pub fn allows_backend_event(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum MobileSnapshotError {
+    #[error("mobile workspace snapshot is outside the authorized scope")]
+    NotAllowed,
+    #[error("invalid mobile snapshot ID")]
+    InvalidId,
+    #[error("mobile workspace snapshot or frame exceeds the byte limit")]
+    TooLarge,
+    #[error("cannot serialize mobile workspace snapshot: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+#[derive(Serialize)]
+struct SnapshotChunk<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    snapshot_id: &'a str,
+    index: usize,
+    count: usize,
+    data_base64: String,
+}
+
+#[derive(Default)]
+struct SnapshotBytes(Vec<u8>);
+
+impl Write for SnapshotBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_WORKSPACE_SNAPSHOT_BYTES - self.0.len() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Frame a candidate from `build_mobile_snapshot` using a unique Host-selected ID.
+/// Outbound frames share the inbound DataChannel byte limit. The caller handles
+/// connection authorization and queue pressure at delivery.
+pub fn encode_mobile_snapshot(
+    event: &BackendEvent,
+    snapshot_id: &str,
+    authorized_project: &ProjectKey,
+    source_project: &ProjectKey,
+    allows_pane: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, MobileSnapshotError> {
+    if !matches!(event, BackendEvent::WorkspaceState { .. })
+        || !allows_backend_event(event, authorized_project, source_project, allows_pane)
+    {
+        return Err(MobileSnapshotError::NotAllowed);
+    }
+    if snapshot_id.is_empty()
+        || snapshot_id.len() > MAX_SNAPSHOT_ID_BYTES
+        || !snapshot_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return Err(MobileSnapshotError::InvalidId);
+    }
+
+    let mut bytes = SnapshotBytes::default();
+    serde_json::to_writer(&mut bytes, event).map_err(|error| {
+        if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+            MobileSnapshotError::TooLarge
+        } else {
+            MobileSnapshotError::Serialize(error)
+        }
+    })?;
+
+    let chunks = bytes.0.chunks(SNAPSHOT_CHUNK_BYTES);
+    let count = chunks.len();
+    chunks
+        .enumerate()
+        .map(|(index, bytes)| {
+            let frame = serde_json::to_string(&SnapshotChunk {
+                kind: "snapshot_chunk",
+                snapshot_id,
+                index,
+                count,
+                data_base64: STANDARD.encode(bytes),
+            })?;
+            if frame.len() > MAX_FRAME_BYTES {
+                return Err(MobileSnapshotError::TooLarge);
+            }
+            Ok(frame)
+        })
+        .collect()
+}
+
 /// Decoded payload. The caller supplies the authenticated session and Project
 /// and authorizes the command before processing it.
 pub enum MobileCommand {
@@ -165,9 +264,13 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
 
 #[cfg(test)]
 mod tests {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     use gwt_core::repo_hash::ProjectKey;
 
-    use super::{allows_backend_event, build_mobile_snapshot, decode_command, MobileCommand};
+    use super::{
+        allows_backend_event, build_mobile_snapshot, decode_command, encode_mobile_snapshot,
+        MobileCommand, MobileSnapshotError,
+    };
     use crate::{
         mobile_host::transport::MAX_FRAME_BYTES,
         persistence::{default_workspace_state, ProjectKind, WindowPlacement},
@@ -309,6 +412,92 @@ mod tests {
         workspace.tabs[0].workspace.windows[0].pm_activity = None;
         workspace.tabs[0].project_key = foreign.to_string();
         assert!(!allows(workspace, &project));
+    }
+
+    #[test]
+    fn round_trips_authorized_snapshot_through_bounded_frames() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let mut tab = project_tab(&project);
+        tab.title = "端末".repeat(3_000);
+        let allows_pane = |id: &str| id == "claude-1";
+        let event = build_mobile_snapshot("1.0.0", &tab, &project, &project, allows_pane).unwrap();
+        let snapshot_id = "gwt-_".repeat(25) + "end";
+        let frames =
+            encode_mobile_snapshot(&event, &snapshot_id, &project, &project, allows_pane).unwrap();
+        assert!(frames.len() > 1);
+
+        let mut assembled = Vec::new();
+        for (index, frame) in frames.iter().enumerate() {
+            assert!(frame.len() <= 16 * 1024);
+            let message: serde_json::Value = serde_json::from_str(frame).unwrap();
+            assert_eq!(message["type"], "snapshot_chunk");
+            assert_eq!(message["snapshot_id"], snapshot_id);
+            assert_eq!(message["index"], index);
+            assert_eq!(message["count"], frames.len());
+            let chunk = STANDARD
+                .decode(message["data_base64"].as_str().unwrap())
+                .unwrap();
+            assert!(chunk.len() <= 12_000);
+            assembled.extend(chunk);
+        }
+        assert_eq!(assembled, serde_json::to_vec(&event).unwrap());
+        let max_frame = frames.iter().map(String::len).max().unwrap();
+        println!(
+            "{} snapshot bytes, {} frames, {max_frame} max frame bytes",
+            assembled.len(),
+            frames.len()
+        );
+
+        assert!(matches!(
+            encode_mobile_snapshot(&event, &snapshot_id, &project, &foreign, allows_pane),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        assert!(matches!(
+            encode_mobile_snapshot(&event, &snapshot_id, &project, &project, |_| false),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        let terminal = BackendEvent::TerminalSnapshot {
+            id: "claude-1".into(),
+            data_base64: "YQ==".into(),
+        };
+        assert!(matches!(
+            encode_mobile_snapshot(&terminal, &snapshot_id, &project, &project, allows_pane),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        for invalid in ["", "line\nbreak", &"a".repeat(129)] {
+            assert!(matches!(
+                encode_mobile_snapshot(&event, invalid, &project, &project, allows_pane),
+                Err(MobileSnapshotError::InvalidId)
+            ));
+        }
+    }
+
+    #[test]
+    fn bounds_serialized_snapshot_at_four_mib() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let tab = project_tab(&project);
+        let mut event = build_mobile_snapshot("1.0.0", &tab, &project, &project, |_| true).unwrap();
+        let remaining_bytes = 4 * 1024 * 1024 - serde_json::to_vec(&event).unwrap().len();
+        let BackendEvent::WorkspaceState { workspace } = &mut event else {
+            panic!("expected a workspace snapshot");
+        };
+        workspace.tabs[0]
+            .title
+            .push_str(&"a".repeat(remaining_bytes));
+        let frames =
+            encode_mobile_snapshot(&event, "snapshot-1", &project, &project, |_| true).unwrap();
+        assert_eq!(frames.len(), 350);
+        assert!(frames.iter().all(|frame| frame.len() <= 16 * 1024));
+
+        let BackendEvent::WorkspaceState { workspace } = &mut event else {
+            panic!("expected a workspace snapshot");
+        };
+        workspace.tabs[0].title.push('a');
+        assert!(matches!(
+            encode_mobile_snapshot(&event, "snapshot-1", &project, &project, |_| true),
+            Err(MobileSnapshotError::TooLarge)
+        ));
     }
 
     #[test]
