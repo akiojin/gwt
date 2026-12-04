@@ -3,7 +3,7 @@ id: terminal-execution-successor-path
 title: terminal な実行の後継経路 — 終了した Work の再開・引き継ぎを正規の経路で行う
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - managed-hooks-v2
@@ -17,7 +17,7 @@ supersedes_issues:
 
 > 転記注記: 原典は Issue #4074 のコメント格納型 SPEC で、2 分割のコメント（ID 6354068707 / 6354068974、2026-10-23）に統合状態が格納されている。本文格納の初版に、複数の追補 Issue の節が累積した構造である。本転記は #3165・#3200・#3431 と同じ要約形で、出典節ごとに全 ID と要件の要点を保持する。
 >
-> **ID 衝突についての注記（改番しない）**: 原典には同一 ID の再定義が存在する。#4314 節の FR-015（および AC-15）と、#4964 節の FR-015 / FR-016（および #4964 節の AC-15）は、番号が同じで内容が異なる別要件である。原典の証跡テキストがこれらの ID を相互参照しているため、転記にあたって改番は行わず、出典節を併記して区別する。以下の FR-015 / FR-016 / AC-015 には出典を明示した。
+> **ID 衝突についての注記（改番しない）**: 原典には同一 ID の再定義が存在する。FR-015 は #4314 節と #4964 節で、FR-016 は #4314 追加監査節と #4964 節で、AC-15 は #4314 節と #4964 節で、それぞれ番号が同じで内容が異なる別要件・別基準である（AC-16 / AC-17 は #4314 節・追加監査節の基準）。原典の証跡テキストがこれらの ID を相互参照しているため、転記にあたって改番は行わず、出典節を併記して区別する。以下の FR-015 / FR-016 / AC-015 には出典を明示した。
 >
 > D8 裁定の注記: FR-001 の `execution.successor` は独立 operation としては実装されず、AC-001 は `issue.monitor.requeue` 経由で充足されることが確定している（原典 D8）。FR-001 の文面は原文どおり保持し、この裁定を差異として記録する。
 >
@@ -64,33 +64,34 @@ Work record が terminal（完了・失敗・中断で終端）になった後�
 - **FR-011**: Discarded Work が通常の再開対象に混入しない。
 - **FR-012**: 破棄と後継の関係が監査できる。
 
-### #4314 追補（FR-013〜FR-015）
+### #4314 追補（FR-013〜FR-016）
 
-- **FR-013**: （#4314 節）後継経路の対象範囲を #4314 のケースへ拡張する。
-- **FR-014**: （#4314 節）拡張されたケースでも文脈引き継ぎと記録の要件は基本節と同一とする。
-- **FR-015**: （#4314 節）#4314 の受け入れ（AC-015 含む）は #4314 節の定義に従う。#4964 節の FR-015 とは別要件（ID 衝突の注記参照）。
+- **FR-013**: （#4314 節）owner が closed の残存 branch を merge-tree と履歴・現行実装・明示裁定で (a)実配信漏れ、(b)等価本体着地済み、(c)採用中止/後続 owner へ移管 に分類し、実測を #4314 に記録する。競合ツリーの差分だけで (a) と断定しない。(a) は既存 owner の再開等で配信経路を確保し、branch は黙って削除しない。
+- **FR-014**: （#4314 節）close の直前に owner work branch の develop への包含を確認する。merge projection に .gwt 以外の差分がある、または検査不能の場合、close 前に Issue に永続警告を記録する。競合・等価実装の誤拒否を避けるため警告経路を採用する。警告の記録失敗時は close を行わない。対象は Monitor settlement と #4249 の issue.close。後者の operation 自体は #4249 が所有し接続順を調整する。
+- **FR-015**: （#4314 節）pr.list は .gwt のみが残る branch を bookkeeping_only_branches / bookkeeping_only_branch_count に分離し、unlanded_branches / unlanded_branch_count から除く。判定不能な枝を記帳のみと見なして隠さない。ahead / owner / 日付 / open PR 有無は両一覧で保持する。#4964 節の FR-015 とは別要件（ID 衝突の注記参照）。
+- **FR-016**: （#4314 追加監査節）owner Issue が CLOSED で open PR が残る組み合わせも配信監査の対象とする。closing_issues が空の branch 名 fallback でも owner の実際の state を確認する。フィールドの正当性は既存 #4141 AC-5 が所有し、本 slice では重複実装しない。#4964 節の FR-016 とは別要件（ID 衝突の注記参照）。
 
 ### #4964 追補（FR-015・FR-016 の再定義）
 
-- **FR-015**: （#4964 節）中断された実行の手動後継（Aborted manual successor）を定義する。#4314 節の FR-015 とは別要件（ID 衝突の注記参照）。
-- **FR-016**: （#4964 節）手動後継の起動条件と引き継ぎ範囲を定める。
+- **FR-015**: （#4964 節）手動Prepared candidateがclose/reclaimされAbortedになった後、新しいユーザー起動は同じpredecessor generationから別のfresh operationとcandidateを既存successor transactionでprepareする。既存のAborted監査は保持する。#4314 節の FR-015 とは別要件（ID 衝突の注記参照）。
+- **FR-016**: （#4964 節）同じ操作の再送は同じrequest/candidateを再利用する。Preparedの応答喪失回復、Activated/replaced successorのCAS保護を維持する。新しいoperationだけを理由に二重起動を許可しない。#4314 追加監査節の FR-016 とは別要件（ID 衝突の注記参照）。
 
 ### #5076 追補（FR-017〜FR-019）
 
-- **FR-017**: （#5076 節）後継経路の追加ケースを定義する。
-- **FR-018**: （#5076 節）追加ケースにおける記録要件を定める。
-- **FR-019**: （#5076 節）追加ケースと基本節の整合を保つ。
+- **FR-017**: （#5076 節）同 owner / 同 container の Done または Discarded Work の次 slice は、新 Session の正規 linked-owner launch 1 回で successor Work と execution binding を既存 transaction 内に確保する。旧 Work・旧 Session・旧 generation の履歴は不変。再試行は同じ valid successor を再利用する。Done に対する直接 ensure / update 拒否は維持する。
+- **FR-018**: （#5076 節）execution.continue の rebound_current は非 terminal な Work の current generation 再束縛に限定する。terminal Work に所属済みの Session は typed RelaunchRequired を返し、新 Session の fresh linked-owner launch を案内する。execution.status は既存 gwt-execute recovery とこの前提を表示し、空の回復案内にしない。fresh coordinator の successor_created は Work 確保を確認できる応答を持つ。
+- **FR-019**: （#5076 節）exact Active launch handshake の競合は typed retryable、authority / identity の恒久拒否は non-retryable とし、既存 ContinueWorkOutcome の error_code / retryable まで分類を保存する。Work / execution binding の保護を弱めない。
 
 ### 個別追補（出典 Issue 番号付き ID を保持）
 
-- **FR-5053**: （#5053 節）当該ケースの後継要件。
-- **FR-5288-R6**: （#5288 節）後継経路の要件 R6。
-- **FR-5288-R7**: （#5288 節）後継経路の要件 R7。
-- **FR-5288-R8**: （#5288 節）後継経路の要件 R8。
-- **FR-5288-R9**: （#5288 節）後継経路の要件 R9。
-- **FR-5696-3**: （#5696 節）当該ケースの後継要件 3。
-- **FR-5713-1**: （#5713 節）当該ケースの後継要件 1。
-- **FR-5713-2**: （#5713 節）当該ケースの後継要件 2。
+- **FR-5053**: （#5053 節）配送元 remote ref の集合を一箇所で定義し、既存 work/ prefix と exact pm/resident を収集する。未知の owner を失敗扱いにしない。分類・JSON 契約は変更しない。
+- **FR-5288-R6**: （#5288 節）An autonomous fresh launch must reconcile the exact exited child of an Active generation through the existing audited Host reaper before evaluating the duplicate-producer gate. Live, unknown, legacy and integrity-invalid authority remain fail-closed.
+- **FR-5288-R7**: （#5288 節）Resume-owner-bleed detection must count distinct canonical branches rather than successive Work lifetimes of the same branch. Authenticated fresh launch restores a missing current owner before ordinary canonical assignment. A foreign-session revival diagnostic must not become fresh-launch authority or a launch blocker.
+- **FR-5288-R8**: （#5288 節）exact absence of a legacy stopped member must allow authenticated supersession or an actionable PM recovery; a leftover sidecar alone must not force the impossible pane.close path.
+- **FR-5288-R9**: （#5288 節）a foreign-owner terminal Work colliding at the branch canonical root must remain unchanged while a fresh, properly canonical owner lifetime is materialized. Ordinary ensure/build lookup must resolve the new assignment.
+- **FR-5696-3**: （#5696 節）When a reopened/requeued owner has terminal Work, the Monitor must use the existing fresh-launch coordinator rather than accept an observation-only Resume as a successful producing launch. The exact terminal-Work predicate is shared with ordinary continuation. Preserve general observation-only Resume, live/native writer identity checks, and fail-closed answered handoff handling.
+- **FR-5713-1**: （#5713 節）A live registered PM may audit-supersede an exact dead invalid successor despite foreign historical Work owners, including completed owners. Prove one canonical local checkout and execution owner independently; preserve recorded owners/events and refuse foreign containers, unrelated lineage, duplicate identities and live/unprovable member runtimes.
+- **FR-5713-2**: （#5713 節）Authenticated fresh activation retains strict owner-conflict rejection and advertises the PM recovery operation. Readers follow an exact terminal supersession audit across the historical owner mismatch; fresh activation then publishes the existing owner-successor Start for a new lifetime.
 
 ## 受け入れ基準
 
@@ -112,42 +113,42 @@ Work record が terminal（完了・失敗・中断で終端）になった後�
 - **AC-011**: Discarded Work が通常の再開対象に混入しない（検証方法：原典 AC-11）。
 - **AC-012**: 破棄と後継の関係が監査できる（検証方法：原典 AC-12）。
 
-### #4314 追補（原典 AC-13〜AC-15）
+### #4314 追補（原典 AC-13〜AC-17）
 
-- **AC-013**: （#4314 節）拡張ケースで後継が起動できる（検証方法：原典 AC-13）。
-- **AC-014**: （#4314 節）拡張ケースで文脈引き継ぎが機能する（検証方法：原典 AC-14）。
-- **AC-015**: （#4314 節）#4314 の受け入れ条件を満たす（検証方法：原典 AC-15。#4964 節の AC-015 とは別基準、ID 衝突の注記参照）。
+- **AC-013**: （#4314 節）#4314 の当初15本＋追加#3698の実測分類が記録され、実配信漏れに再開 owner がある（検証方法：原典 AC-13）。
+- **AC-014**: （#4314 節）develop への PR merge 後に branch に source commit が追加された場合、owner close の直前に永続警告が残る。既存 settlement コメントがある再試行でも検査を省略しない（検証方法：原典 AC-14）。
+- **AC-015**: （#4314 節）.gwt-only / source 差分 / 検査不能の枝が正しい一覧に現れ、.gwt-only だけでは配信警告しない（検証方法：原典 AC-15。#4964 節の AC-015 とは別基準、ID 衝突の注記参照）。
+- **AC-016**: （#4314 節）関連 git/CLI/settlement 回帰、cargo test -p gwt-core -p gwt --all-features、cargo clippy --all-targets --all-features -- -D warnings、fmt が成功する（検証方法：原典 AC-16）。
+- **AC-017**: （#4314 追加監査節）closed owner + open PR の組み合わせを一覧上で検出できる（#4167/#3625、#4223/#4206、#4024/#3972 相当）。#4141 着地後に確認する（検証方法：原典 AC-17）。
 
-### #4964 追補（原典 AC-15 の再定義・AC-16・AC-17）
+### #4964 追補（原典 AC-15 の再定義）
 
-- **AC-015**: （#4964 節）中断された実行の手動後継が起動できる（検証方法：#4964 節の AC-15。#4314 節の AC-015 とは別基準）。
-- **AC-016**: （#4964 節）手動後継の引き継ぎ範囲が定義どおりになる（検証方法：原典 AC-16）。
-- **AC-017**: （#4964 節）手動後継の記録が残る（検証方法：原典 AC-17）。
+- **AC-015**: （#4964 節）#4964 AC1-3をRED→GREEN回帰と隔離headed両テーマで検証し、Aborted後のfresh operation、同一操作の冪等性、Activated/replaced保護を成立させる（検証方法：#4964 節の AC-15。#4314 節の AC-015 とは別基準）。
 
 ### #5076 追補（原典 AC-18〜AC-20）
 
-- **AC-018**: （#5076 節）追加ケースで後継が機能する（検証方法：原典 AC-18）。
-- **AC-019**: （#5076 節）追加ケースの記録要件を満たす（検証方法：原典 AC-19）。
-- **AC-020**: （#5076 節）基本節との整合が保たれる（検証方法：原典 AC-20）。
+- **AC-018**: （#5076 節）#5076 AC-1〜6/8 の回帰で、Done/Discarded predecessor → fresh new Session → successor Work + valid binding → workspace.update を再起動なしで成功させる。旧 Work/Session 不変、再試行再利用、owner/container guard を確認する（検証方法：原典 AC-18）。
+- **AC-019**: （#5076 節）#5076 AC-2/3/5 で terminal Work の status に新 Session 前提が出て、同 Session の continue は rebound せず、nonterminal rebound と fresh successor の応答を区別する（検証方法：原典 AC-19）。
+- **AC-020**: （#5076 節）#5076 AC-9/10 で handshake conflict と恒久 authority refusal の error_code / retryable が応答まで保存される。実機の窓は作らない。AC-7 の workspace clippy / fmt と対象回帰が成功する（検証方法：原典 AC-20）。
 
 ### 個別追補の受け入れ（出典 Issue 番号付き ID を保持）
 
-- **AC-5053**: （#5053 節）当該ケースの受け入れ。
-- **AC-5288-R1**: （#5288 節）受け入れ R1。
-- **AC-5288-R2**: （#5288 節）受け入れ R2。
-- **AC-5288-R3**: （#5288 節）受け入れ R3。
-- **AC-5288-R4**: （#5288 節）受け入れ R4。
-- **AC-5288-R5**: （#5288 節）受け入れ R5。
-- **AC-5288-R6**: （#5288 節）受け入れ R6。
-- **AC-5288-R7**: （#5288 節）受け入れ R7。
-- **AC-5288-R8**: （#5288 節）受け入れ R8。
-- **AC-5288-R9**: （#5288 節）受け入れ R9。
-- **AC-5288-R10**: （#5288 節）受け入れ R10。
-- **AC-5696-3**: （#5696 節）当該ケースの受け入れ 3。
-- **AC-5696-4**: （#5696 節）当該ケースの受け入れ 4。
-- **AC-5713-1**: （#5713 節）当該ケースの受け入れ 1。
-- **AC-5713-2**: （#5713 節）当該ケースの受け入れ 2。
-- **AC-5713-3**: （#5713 節）当該ケースの受け入れ 3。
+- **AC-5053**: （#5053 節）Issue #5053 AC-1〜6 を満たす。実 Git fixture の PM/work 収集、PM owner null、記帳のみの分離、指定 nextest / workspace Clippy の成功を証跡化する。
+- **AC-5288-R1**: （#5288 節）Issue #4783の空container投影、Issue #3824の親リンク欠落、invalid terminal占有を固定し、fresh activationと監査終端・新Assigned Work・ensure/update/verify.runを検証する。ownerless terminalの正常Start chainは既存baseの挙動を維持する。
+- **AC-5288-R2**: （#5288 節）develop配送後、Issue #4783/#4777/#3824の正規Monitor起動を実測する。
+- **AC-5288-R3**: （#5288 節）回復拒否にPMが実行できる正規operationを具体的に示す。live/別owner/別branch/無関係lineageの安全境界は緩和せず、実行しても状態が進まない操作を回復と偽らない。
+- **AC-5288-R4**: （#5288 節）Repaired successor Sessions accept workspace.ensure → workspace.update → verify.plan; cover persisted-detachment cold reload/compaction and the two observed shapes. Record actual Issue #4783 Session 1caffa6a / Issue #4777 Session a81ca1ae operation results separately from regression evidence.
+- **AC-5288-R5**: （#5288 節）Canonical assignment does not alternate between noncanonical and ensure-required refusals. A refusal must name an applicable canonical recovery operation; genuine foreign assignment remains rejected.
+- **AC-5288-R6**: （#5288 節）Reproduce the dead-child Active gate ordering; recommended fresh recovery reaches Prepared/activated successor while live/unknown Active generations remain refused.
+- **AC-5288-R7**: （#5288 節）Reproduce three same-branch Done/successor Resume stamps, intake repair and canonical ensure/build readiness. Preserve actual cross-branch contamination detection and terminal history.
+- **AC-5288-R8**: （#5288 節）Reproduce Issue #3287 member69d99877 (Stopped/no execution binding/legacy sidecar19461, exact old host and child absent), superseded close/fresh activation succeed, live/unknown guards remain fail-closed.
+- **AC-5288-R9**: （#5288 節）Reproduce Issue #2359 canonical branch root Done/owner3350 vs authenticated SPEC-2359; new Work and canonical ensure/build succeed, old terminal history unchanged.
+- **AC-5288-R10**: （#5288 節）Regression proof for both observed shapes, scoped validation, fresh canonical verification and develop delivery before owner acceptance.
+- **AC-5696-3**: （#5696 節）A reopened Completed owner through ResumeIfSafe creates a new Active producing generation, exact Session binding and Assigned successor Work; workspace.update and canonical verify.run succeed.
+- **AC-5696-4**: （#5696 節）Regression evidence covers stopped unbound legacy member, foreign-owner terminal root and reopened Completed Resume; core lineage survives compaction/cold replay, ordinary owner transitions and live/unknown evidence stay rejected, and the source is delivered through a verified Ready PR into develop.
+- **AC-5713-1**: （#5713 節）The advertised PM close succeeds for the reported foreign-owner invalid successor, then fresh activation creates a new producing Work lifetime.
+- **AC-5713-2**: （#5713 節）Recovery advice and PM operation preconditions agree; no new recovery protocol or history rewrite.
+- **AC-5713-3**: （#5713 節）Ordinary agents, live/unprovable runtime, foreign container and unrelated lineage remain rejected; audit survives shared intake/compaction/cold replay and source is delivered to develop.
 
 ## 非機能要件
 
@@ -161,3 +162,4 @@ Work record が terminal（完了・失敗・中断で終端）になった後�
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4074 から転記（#8148 第10弾）。原典の ID 衝突（FR-015 / FR-016 / AC-15 の再定義）は改番せず出典併記で保持し、D8 裁定を差異注記として記録。
+- v1 r2（2026-12-04）：転記破損の修復。プレースホルダ文になっていた FR-013〜FR-019・FR-5053・FR-5288-R6〜R9・FR-5696-3・FR-5713-1／2 と対応する AC を、原典（Issue #4074 の spec コメント 6354068707 / 6354068974）の文面どおりに復元。あわせて原典 #4314 節の FR-016・AC-16・AC-17 の帰属を正し（AC-016 / AC-017 は #4964 節ではなく #4314 節・追加監査節の基準）、ID 衝突の注記を原典の実態に合わせて更新。要件の意味の変更なし。

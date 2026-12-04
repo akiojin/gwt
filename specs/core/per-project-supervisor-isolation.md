@@ -3,7 +3,7 @@ id: per-project-supervisor-isolation
 title: pane / session 監督のプロジェクト単位プロセス分離
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -100,11 +100,31 @@ gwt は 1 台のマシンで複数プロジェクトを同時に開くが、pane
 
 原典の成功基準: 1 プロジェクトを飽和させても他プロジェクトの pane 応答時間が劣化しないこと（AS-01 を自動試験で固定）。1 プロジェクトの supervisor を kill しても他プロジェクトの session が `host_dead` にならないこと（AS-02 を自動試験で固定）。Concern #4234 の `symptom_measurement`（`vmmap -summary` の Physical footprint）に対する `verification_predicate` `footprint_gib <= 4` を分離後に満たすこと。2026-09-28 に PM が 3 回繰り返した誤診経路のうち、gwt が制御できる 2 つ（`errors.list` / `last_error`）が塞がれること。
 
-FR-009 / AC-008 の一次証跡（2026-09-30 実測）: 既定（params なし）の errors.list は scope:"project" のみ 15,836 件を返し AC-004 は充足していたが、呼び出し元プロジェクトへ絞られていないため、自プロジェクトの行が他プロジェクトの行に埋もれた。repo-hash 単位で横断する呼び出しが存在しなかったことが FR-009 の追加理由である。
+背景の一次証跡（原典）: 2026-09-27、`ps ax | grep codex` が 5 本を返し、うち 2 本は unity-cli と event-magazine だった（PM は他プロジェクトの窓を停止する寸前まで行った）。同日、`last_error` が「#3810 Codex hook trust」を出していたが、gwt 側の発生は 4 日前の 1 件で直近 8 件はすべて llmlb のものだった（PM は欠陥として起票する寸前まで行った）。2026-09-28、同じ誤診を 1 セッションで 3 回した（ps / errors.list / last_error）。
 
-配送の記録（原典）: 最終配送は PR #6608（2026-11-01、develop へマージ）。AC-009 の Windows 実プロセス要件は同 PR の Windows CI で確認された。親の限定された独立相関・正式受入は残件であり、Issue は open のままである。
+FR-009 / AC-008 の一次証跡（2026-09-30 実測）: gwt の PM worktree から引数なしで `errors.list` を実行した結果、既定（params なし）は scope:"project" のみ 15,836 件（host/unknown は除外されており AC-004 は充足）、scope:"all" は 17,057 件、project_root 明示の絞り込みは 1,215 件（/Users/akiojin/Workbench/gwt のみ）。2026-09-29 以降の 421 件の内訳は unity-cli 系 206 件（呼び出したプロジェクトではない）、gwt 系 約55 件（PM worktree 36 / Workbench/gwt 15 / work/issue-* 少数）、llmlb 18 件、別プロジェクトの PM worktree 20 件。AC-004 は満たされているが、既定が呼び出し元プロジェクトへ絞られていないため、PM が契約どおり毎サイクル `errors.list` を引いても、自プロジェクトの hook 失敗が他プロジェクトの行に埋もれる。自プロジェクトの行を揃えるには worktree ごとに `project_root` を指定して複数回呼ぶしかなく、repo-hash 単位で横断する呼び出しが存在しない。成功基準の「gwt が制御できる 2 経路が塞がれる」はこの点で未達であり、これが FR-009 の追加理由である。
+
+AC-7 検証証跡（原典、2026-10-26、ヒナ・ホンダ）: PR #6364の最終head 1bd0cf71972e3d4a2f76e2309cab56c94598beaaに対する必須CI13/13 SUCCESS。承認済みpre-PR CI対応表のTest (Rust)/Test (Rust, Windows)とClippy & Rustfmtでworkspace/all-featuresのテスト集合・workspace/all-targets/all-features clippyを確認した。詳細はplan/tasks T-012i配送証跡。親の実所有者移管/隔離ACは未完、Issue OPEN維持。
+
+2026-10-29 Final v12 local acceptance evidence（原典の英語記録のまま）: Fresh canonical vrr-4f5604339e424766b606829118235194 at pushedclean 37f7b878325eae79890e04579dcff242301c3432: all15plannedcommands PASS including final normal gwt+gwtd restoration,0interrupted. Exact actual library199/bin503/current399subset/native3actual+1ownershipcontract/PTY9; fivecommandlocalheadedcaptures execute6cases, dark3/light3/failed0, zero console/pageerrors. Actualcheckoutbins/freshHOME; original A saturation/counter/Bbaseline+500ms/Monitorworkerprogress/exactkill/BSession+Hub/degraded/failedretirementrecovery/Closed-warning/cleanup assertions retained. Allnormalproductionbuilds/restorationPASS. Agent Visual Check: pass, realdark/lightartifactsinspected. User Verification Result: n/a (autonomous). Record/rawXML/trace/PNG/sha/measurements retained under target/gwt4735-final-prepr-v12-*; no olderPASS substituted. Monitorfixture404completion is workerprogressonly, not successfulGitHubscan.
+AC1/2/3/5/6 now have current owner/native/headed isolation/degradation/recovery proof. AC4/7/8 historical checked evidence is retained distinctly; currentstrictClippy and scopedacceptancePASS do notclaim a localworkspacefullmatrix. Required13CI must still provide exacthead fullRust/Windows/frontend/coverage (90core+gwt/80otherdomain excludingoutershell). Localcoverageunmeasured. AC9 Windowsnative+delivery remainsunchecked until samehead requiredCIandconfigureddevelopinclusion proveit; no Mac cfgWindows0test credit. Independent review/ReadyPR/CI/developdelivery are stillnext, not claimedmerged/completed. Fullv1-v8/v10/C/diagnosticFAILs remain preserved separately.
+
+2026-10-29 First PR full-CI failure evidence（原典）: PR #6520 source37f7 first full CI has test failures in all6coverage shards, ordinary Rust workspace and Windows regression source contracts. No coverage summary was exported: current coverage is unmeasured, not a measured threshold miss. Historical AC7 completed proofs remain in their dated notes; the current all-tests AC7 is unchecked until repaired current-head fullCI succeeds. Fresh v12 scoped715Rust/6headed and T022 remain valid scoped evidence only. AC9/regular independent owner verdict/actualdevelop delivery remain incomplete. Complete raw8failedjob logs and22unique nextest failure ledger retained. No blindCIrerun, assertion/identity/permission/deadline waiver or Work revival.
+
+配送の記録（原典、Final delivery — PR #6608、2026-11-01）: Source 38704f5b25b6c957983555c50718e8b7349ff99e は既Ready/auto-merge経路により18:37:15Z、merge 6e1ede914fa392db523a3e13b0dedd25212921d0でdevelopへMERGED。primary PR/commit/ref GETと実fetch origin developの両方で包含を確認し、PR全15 authored filesはhead/merge双方のGit blob・全byteで一致。実origin/develop=6e1ede914fa392db523a3e13b0dedd25212921d0。delivery tree ecf6a55323c87e19194fbd265e0fc008b9f3d53f は実CI checkout 416054cb4c61e71e24a6e98eb918a9ba623bfb4a と同一（parents06996/387）。localHEAD/source/indexは変更していない。
+
+同387の必須13checkは全SUCCESS。全47rollupは42SUCCESS/4SKIPPED/1NEUTRALで、旧head/ドナー結果は採用していない。実Test (Rust)はworkspace all-featuresの6shard inventory/JUnit unionをCI内で照合し、total12402/executed12361/既定ignored41、per-shard2061/2060/2060/2060/2060/2060。core+gwt全対象とshard1のworkspace all-feature doctestsを含む既契約でAC7の全テスト部分を満たし、workspace全target/全feature Clippyは同headのlocal/CIでPASS。
+
+Coverage job124938185727/run41336134805は同387に帰属しSUCCESS。outer shell除外後のgate gwt-core+gwtは393178/426801=92.12%、閾値90%。残りdomain cratesは同除外方針で64896/69880=92.87%、閾値80%。workspace一律90%とは扱わない。local coverageは未測定。
+
+Windows runtime job124936325350は実checkout387でgate close/recreated countsおよびnatural exit/remaining descendantの既exact2casesがPASS。Windows agent job124936325376は実checkout416054c（PRhead387＋base06996）、全15 authored file不変、通常配送treeと同一。codex/claude各ignored実試験は2PASS/0FAIL/0ignoredで、両方のstartup-restored public GUI close acceptance JSONがpublic_close=completed、reader_eof_join=completed、live pane/gate=1/1、survivor IO=pass。単なる非ignored contract/compile成功に置換しない。原source選択と生log・primary job metadata・正常配送を照合してAC9の実行/配送要件を確認した。
+
+Local canonical vrr-78b5379c89ca407b967bb0fa80f5f83d は実27/27 exit0、derived/covered PASS、headed dark3/light3・元console/page error assertion0・6画像実視、通常両bin/最終gwtd復元済み。正本に載せるAC7/9のcheckはこの実測事実の更新であり、親のprotected正式verdictを自己発行するものではない。旧FAIL/歴史的原因UNKNOWN、broader retained-Prepared/cold-GUI境界は保持する。
+
+証拠正本: target/gwt4735-ci-pr6608/materializing-accepted-owner-repair/final-38704f5b/CI-monitor/{required-CI-terminal-proof,normal-delivery-source-proof,coverage-gate-proof,windows-actual-CI-proof,rust-full-CI-proof}.json。残件は既owner/PMの限定qualified independent correlation/正式親受入と、その後の既build/execution終了。Completed Workを再開せず、新Work/ECR/authorityを作らず、正式独立受入を自己承認しない。
 
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4735 から転記（#8148 第12弾）。
-...[truncated 5576 chars]
+- v1 r2（2026-12-04）：転記破損の修復。ファイル末尾に残っていた欠落マーカー（truncated 表記、5,576 字分）を除去し、原典（Issue #4735 の spec コメント 6562243344）と全文突き合わせて欠けていた記録を復元した：背景の一次証跡、FR-009 / AC-008 一次証跡の実測内訳の全量、AC-7 検証証跡、2026-10-29 の Final v12 local acceptance evidence と First PR full-CI failure evidence、PR #6608 Final delivery の全記録。要件・受け入れ基準の意味の変更なし。
+
