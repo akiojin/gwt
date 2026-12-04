@@ -26,7 +26,7 @@ const READ_RECOVERY: &str =
 
 pub(crate) fn caller_session_from_env() -> Option<String> {
     // Session identities are exact; near-miss environment values own separate receipts.
-    std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .filter(|session| !session.is_empty())
 }

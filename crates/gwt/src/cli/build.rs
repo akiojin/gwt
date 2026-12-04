@@ -2371,7 +2371,10 @@ mod tests {
     }
 
     fn run_terminal_fixture_git(args: &[&str], cwd: &Path) {
-        let output = gwt_core::process::run_git_logged(args, Some(cwd)).expect("run fixture git");
+        let output = gwt_core::test_support::fixture_git_command(cwd)
+            .args(args)
+            .output()
+            .expect("run fixture git");
         assert!(
             output.status.success(),
             "git {args:?} failed: {}",
@@ -2802,8 +2805,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let start = fixture.canonical_work().events[0].clone();
         let start_path =
@@ -2972,8 +2974,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.terminalize_canonical_done();
         let mut final_event = gwt_core::workspace_projection::WorkEvent::new(
@@ -3078,8 +3079,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = SplitRootTerminalFixture::new();
         fixture.terminalize_canonical_done();
         let canonical_path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(
@@ -3163,8 +3163,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let git = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         let branch =
@@ -3225,8 +3224,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         assert!(!fixture.canonical_work().is_terminal());
         let server = TerminalBridgeServer::start(
@@ -3324,8 +3322,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.terminalize_canonical(crate::AgentWorkTerminalKind::Discarded);
         assert!(fixture.canonical_work().discarded);
@@ -3550,8 +3547,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.terminalize_canonical_done();
         let work_before =
@@ -3598,8 +3594,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let works_path =
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
@@ -3743,8 +3738,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let diagnosis =
             crate::cli::execution_state::diagnose(&fixture.git.repo, Some(&fixture.session.id));
@@ -3781,8 +3775,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for invalid in [
             "completed_done",
             "blank_reason",
@@ -3932,8 +3925,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for mutation in ["skill", "capability", "runtime"] {
             let fixture = BoundTerminalFixture::blocked_with_done_work();
             let repo = fixture.git.repo.clone();
@@ -3999,8 +3991,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let authority = crate::agent_project_state::snapshot_done_build_abort_authority(
             &fixture.git.repo,
@@ -4049,8 +4040,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::blocked_with_done_work();
         let skill_path = gwt_core::skill_state::state_path(&fixture.git.repo, SKILL_NAME);
         let permissions = std::fs::metadata(&skill_path).unwrap().permissions();
@@ -4151,8 +4141,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let server = TerminalBridgeServer::start(StatusCode::NOT_FOUND, serde_json::Value::Null);
@@ -4186,8 +4175,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let limit = 64 * 1024;
 
         for (label, declared_content_length, body) in [
@@ -4241,8 +4229,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for status in [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED] {
             let fixture = BoundTerminalFixture::new();
             fixture.settle_execution_blocked();
@@ -4284,8 +4271,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, status, body) in [
             (
@@ -4379,8 +4365,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let server = TerminalBridgeServer::start_redirect();
@@ -4414,8 +4399,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for outcome in [
             crate::AgentWorkTerminalizationOutcome::AlreadyMatching,
@@ -4590,8 +4574,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let works_path =
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
@@ -4675,8 +4658,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for ambiguous in [false, true] {
             let fixture = BoundTerminalFixture::new();
@@ -4949,8 +4931,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let mut current =
             gwt_core::workspace_projection::load_workspace_projection(&fixture.git.repo)
@@ -5003,8 +4984,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let mut current =
@@ -5122,8 +5102,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         fixture.settle_execution_blocked();
         let mut docker = fixture.session.clone();
@@ -5178,8 +5157,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let mut docker = fixture.session.clone();
         docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
@@ -5219,8 +5197,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for managed in [false, true] {
             let server = TerminalBridgeServer::start(
@@ -5535,8 +5512,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for (status, invalid) in [
             (StatusCode::NOT_FOUND, "missing"),
             (StatusCode::NOT_FOUND, "terminal"),
@@ -5677,8 +5653,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let rejected = TerminalBridgeServer::start(
             StatusCode::CONFLICT,
@@ -5822,8 +5797,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // Reserve the port without listening so parallel servers cannot claim it.
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -5844,8 +5818,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, url, token) in [
             (
@@ -5883,8 +5856,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, body) in [
             (
@@ -5935,8 +5907,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let server = TerminalBridgeServer::start(
             StatusCode::OK,
             serde_json::json!({"schema_version": 1, "owner_number": 4687, "work_id": "fresh-work"}),
@@ -6255,8 +6226,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         for (label, owner_spec, state_session_id, current_session_id, error_code) in [
             (
@@ -6426,8 +6396,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = BoundTerminalFixture::new();
         let works_path =
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo);
@@ -6523,8 +6492,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let git = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         let branch =
@@ -6594,8 +6562,7 @@ format_version: Some(1),
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("trusted store home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         for action in [
             SkillStateAction::Abort {
                 spec: 3403,

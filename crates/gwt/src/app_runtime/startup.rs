@@ -462,7 +462,7 @@ fn spawn_startup_orphan_intake_prune(plans: Vec<(PathBuf, OrphanIntakePrunePlan)
 pub(super) fn self_heal_managed_hooks_in_worktrees<'a>(
     worktrees: impl IntoIterator<Item = &'a Path>,
 ) {
-    let expected_hook_bin = std::env::var("GWT_HOOK_BIN")
+    let expected_hook_bin = gwt_core::env::var("GWT_HOOK_BIN")
         .ok()
         .filter(|value| !value.is_empty())
         .or_else(|| {

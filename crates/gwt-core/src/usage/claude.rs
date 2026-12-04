@@ -493,7 +493,7 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
 /// Code's own override) before falling back to `~/.claude`, mirroring how
 /// [`super::codex::codex_home`] honors `CODEX_HOME`.
 pub fn claude_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+    if let Ok(dir) = crate::env::var("CLAUDE_CONFIG_DIR") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }

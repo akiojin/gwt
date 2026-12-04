@@ -369,7 +369,7 @@ pub fn parse_codex_session(session_id: &str, jsonl: &str) -> SessionUsage {
 
 /// Resolve the effective Codex home directory.
 pub fn codex_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CODEX_HOME") {
+    if let Ok(dir) = crate::env::var("CODEX_HOME") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }

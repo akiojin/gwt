@@ -72,13 +72,13 @@ crates/gwt-github/src/client/http.rs|delayed_loopback_request|Ok((stream,_))=>br
 crates/gwt-github/src/client/http.rs|delayed_loopback_request|letaccept_deadline=Instant::now()+Duration::from_secs(2)|1
 crates/gwt-github/src/client/http.rs|reqwest_execute_stops_delayed_loopback_response_at_scoped_deadline|assert!(elapsed<Duration::from_millis(750),)|1
 crates/gwt-github/src/client/http.rs|reqwest_execute_with_deadline_uses_earlier_scoped_deadline|assert!(elapsed<Duration::from_millis(750),)|1
+crates/gwt-github/src/client/http.rs|stalled_gh_auth_is_terminated_at_the_absolute_deadline|assert!(started.elapsed()<Duration::from_secs(2))|1
 crates/gwt-github/tests/http_client_test.rs|accept_loopback_with_timeout|Ok((stream,_))=>returnstream,Err(error)iferror.kind()==ErrorKind::WouldBlock&&Instant::now()<deadline=>|1
 crates/gwt-github/tests/http_client_test.rs|accept_loopback_with_timeout|letdeadline=Instant::now()+timeout|1
 crates/gwt-github/tests/http_client_test.rs|expired_owner_deadline_performs_no_http_request|letdeadline=ResolutionDeadline::at(Instant::now()-Duration::from_millis(1),Duration::from_secs(1),)|1
 crates/gwt-github/tests/http_client_test.rs|expired_owner_deadline_rejects_auth_before_spawning_gh|letdeadline=ResolutionDeadline::at(Instant::now()-Duration::from_millis(1),Duration::from_secs(1),)|1
 crates/gwt-github/tests/http_client_test.rs|owner_environment_override_rejects_an_expired_deadline_before_client_construction|letdeadline=ResolutionDeadline::at(Instant::now()-Duration::from_millis(1),Duration::from_secs(1),)|1
 crates/gwt-github/tests/http_client_test.rs|reqwest_owner_read_stops_within_the_absolute_deadline_when_response_stalls|assert!(elapsed<Duration::from_millis(300),)|1
-crates/gwt-github/tests/http_client_test.rs|stalled_gh_auth_is_terminated_at_the_absolute_deadline|assert!(started.elapsed()<Duration::from_secs(2))|1
 crates/gwt-skills/src/codex_hook_trust.rs|concurrent_project_revocation_registration_and_hook_registration_preserve_all_updates|assert!(matches!(rx.recv_timeout(Duration::from_millis(100)),Err(mpsc::RecvTimeoutError::Timeout)))|1
 crates/gwt-skills/src/codex_hook_trust.rs|concurrent_project_revocation_registration_and_hook_registration_preserve_all_updates|rx.recv_timeout(Duration::from_secs(3)).expect().unwrap()|1
 crates/gwt-skills/src/codex_hook_trust.rs|concurrent_project_trust_registrations_preserve_both_exact_entries|assert!(matches!(rx.recv_timeout(Duration::from_millis(100)),Err(mpsc::RecvTimeoutError::Timeout)))|1
@@ -341,7 +341,6 @@ crates/gwt/src/cli/execution_state.rs|leased_active_binding_times_out_session_co
 crates/gwt/src/cli/execution_state.rs|settle_refuses_with_retry_while_lease_is_held|let_=release_rx.recv_timeout(std::time::Duration::from_secs(10))|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|load_user_prompt_board_read_inline_with|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,)|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_board_read_inherits_deadline_and_fails_open|assert!(deadline.saturating_duration_since(std::time::Instant::now())<=USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE)|1
-crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_board_read_returns_at_deadline_while_a_decoder_is_still_busy|assert!(started.elapsed()<std::time::Duration::from_millis(250),,)|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_reminder_state_write_requires_settlement_budget|assert!(!prompt_reminder_write_has_budget(,Some(Instant::now()+std::time::Duration::from_millis(50)),))|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_reminder_state_write_requires_settlement_budget|assert!(prompt_reminder_write_has_budget(,Some(Instant::now()+std::time::Duration::from_millis(150)),))|1
 crates/gwt/src/cli/hook/event_dispatcher.rs|issue_4686_prompt_reads_board_while_the_writer_lock_is_held|release_rx.recv_timeout(Duration::from_secs(30)).expect()|1

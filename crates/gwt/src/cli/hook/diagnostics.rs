@@ -214,7 +214,7 @@ fn normalized_handler(value: &str) -> &'static str {
 }
 
 fn profile_path() -> Option<PathBuf> {
-    std::env::var_os(GWT_HOOK_PROFILE_PATH_ENV).map(PathBuf::from)
+    gwt_core::env::var_os(GWT_HOOK_PROFILE_PATH_ENV).map(PathBuf::from)
 }
 
 fn write_records(path: &Path, records: &[serde_json::Value]) {

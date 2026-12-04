@@ -183,7 +183,7 @@ pub(crate) fn handle_user_prompt_submit_for_session(session: &Session) -> Result
 }
 
 fn current_session_from_env() -> Result<Option<Session>, HookError> {
-    let Some(session_id) = std::env::var_os(GWT_SESSION_ID_ENV) else {
+    let Some(session_id) = gwt_core::env::var_os(GWT_SESSION_ID_ENV) else {
         return Ok(None);
     };
     let session_id = session_id.to_string_lossy();

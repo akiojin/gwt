@@ -963,7 +963,7 @@ fn add_agent_member(repo: &Path, name: String, agent_id: String) -> io::Result<A
             "requires this project's registered PM session; inspect pm.status",
         )
     };
-    let actor = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
+    let actor = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
     let project_dir = peer_project_dir(repo);
     let prefs_path = project_dir.join("project-state/pm.json");
     if !pm_registry::session_is_registered_pm(&prefs_path, &actor) {
@@ -1023,8 +1023,8 @@ fn request_tasks(
     let result = (|| {
         // Resolve authority before touching private task state. Keep the same
         // registration lock as its writers until the result is constructed.
-        let actor =
-            std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| TaskError::Unauthorized)?;
+        let actor = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            .map_err(|_| TaskError::Unauthorized)?;
         let record = peer_registration(repo)
             .map_err(|error| TaskError::Unreadable(error.to_string()))?
             .filter(|record| record.registration.session_id == actor)
@@ -1469,7 +1469,7 @@ fn apply_plan(
     };
     // This protected operation uses the exact ambient identity, never an
     // override or a normalized near-match. A direct user CLI has no PM role.
-    let actor = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
+    let actor = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).map_err(|_| denied())?;
     let record = peer_registration(repo)?
         .filter(|record| record.registration.session_id == actor)
         .ok_or_else(denied)?;
@@ -1547,7 +1547,7 @@ pub(crate) fn peer_context(repo: &Path) -> std::io::Result<String> {
 }
 
 pub(crate) fn ambient_session_id() -> Option<String> {
-    std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -1675,7 +1675,7 @@ fn refusal(message: String) -> SpecOpsError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use std::fs;
 
     #[test]
@@ -1684,9 +1684,9 @@ mod tests {
         let _lock = env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _claude = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path().join("claude"));
-        let _codex = ScopedEnvVar::set("CODEX_HOME", home.path().join("codex"));
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path().join("claude"));
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", home.path().join("codex"));
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let invoke = |repo: &Path, operation: &str, params: Value| {
             let command = crate::cli::json_envelope::parse_operation(operation, &params)
                 .expect("native selection must have a canonical operation");
@@ -1831,7 +1831,7 @@ mod tests {
             );
             assert_eq!(classified.0, 0, "{}", classified.1);
             register("pm-b");
-            let _resumed = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+            let _resumed = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
             assert_eq!(read(selector.clone()).1["turn"]["source_id"], source_id);
             assert_eq!(read(source_selector).1["pending"], false);
             assert_eq!(capture(request.clone()), first);
@@ -1863,7 +1863,7 @@ mod tests {
             );
             fs::write(&state_path, &saved).unwrap();
             for caller in ["pm-a", "foreign-agent"] {
-                let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
+                let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
                 assert_eq!(read(selector.clone()).0, 1);
                 assert_eq!(capture(request.clone()).0, 1);
             }
@@ -1910,7 +1910,7 @@ mod tests {
             (code, serde_json::from_str::<Value>(&output).unwrap())
         };
         register("pm-old");
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
         let absent = invoke(&repo, json!({"kind":"candidates"}));
         assert_eq!(absent.0, 0);
         assert_eq!(absent.1["state"], "absent");
@@ -1926,7 +1926,7 @@ mod tests {
             .unwrap();
         }
         register("pm-new");
-        let _next = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-new");
+        let _next = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-new");
         crate::cli::hook::pm_reporting::handle_user_prompt_submit(
             &worktree,
             r#"{"prompt":"状況は？"}"#,
@@ -2032,7 +2032,7 @@ mod tests {
         assert_eq!(invalid.0, 1);
         assert_eq!(invalid.1["error"]["code"], "invalid_request");
         {
-            let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
+            let _foreign = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
             assert_eq!(invoke(&repo, selector).1["error"]["code"], "unauthorized");
         }
         fs::write(&saved[0].0, &saved[0].1).unwrap();
@@ -2045,7 +2045,7 @@ mod tests {
         assert_eq!(invoke(&repo, json!({"kind":"candidates"})).0, 0);
         assert_eq!(fs::read(task_dir.join("state.json")).unwrap(), b"corrupt");
         {
-            let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
+            let _foreign = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-old");
             let denied = invoke(&repo, json!({"kind":"candidate","id":ids[0]}));
             assert_eq!(denied.1["error"]["code"], "unauthorized");
         }
@@ -2137,7 +2137,7 @@ mod tests {
             "action":{"kind":"decompose","source_id":"source-1","root":{
                 "id":"task-1","title":"Original task","purpose":"Preserve the request",
                 "completion_conditions":["Demonstrate the result"],"issue_numbers":[],"goal_ids":[],"assignee":null},"children":[]}});
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let denied = invoke(&repo, "pm.request_tasks.read", json!({}));
         assert_eq!(denied.0, 1);
         assert_eq!(denied.1["error"]["code"], "unauthorized");
@@ -2166,7 +2166,7 @@ mod tests {
             .unwrap();
         };
         register("pm-a");
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let absent = invoke(&repo, "pm.request_tasks.read", json!({}));
         assert_eq!(absent.0, 0);
         assert_eq!(absent.1["state"], "absent");
@@ -2205,7 +2205,7 @@ mod tests {
         let state_path = peer_project_dir(&repo).join("project-state/request-tasks/state.json");
         let original_bytes = fs::read(&state_path).unwrap();
         for caller in ["implementation-agent", "foreign-pm", " pm-a "] {
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, caller);
             for (operation, params) in [
                 (
                     "pm.request_tasks.read",
@@ -2470,11 +2470,11 @@ mod tests {
             run(&mut env, command, &mut output)
                 .map(|_| serde_json::from_str::<serde_json::Value>(&output).unwrap())
         };
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         assert_eq!(invoke(&repo, PmCommand::PlanStatus).unwrap()["revision"], 0);
         assert!(!planning_path.exists());
         assert!(invoke(&repo, apply()).is_err());
-        let _unregistered = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _unregistered = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         assert!(invoke(&repo, apply()).is_err());
         let register = |id: &str| {
             pm_registry::save_pm_prefs(
@@ -2497,7 +2497,7 @@ mod tests {
         };
         register("pm-a");
         for id in ["implementation-agent", "foreign-pm", " pm-a "] {
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, id);
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, id);
             assert!(invoke(&repo, apply()).is_err(), "refuse {id}");
             assert!(!planning_path.exists());
         }
@@ -2584,7 +2584,7 @@ mod tests {
             invoke(&repo, apply()).is_err(),
             "old PM cannot replay after replacement"
         );
-        let _replacement = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+        let _replacement = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
         assert!(
             invoke(&repo, apply()).is_err(),
             "new PM cannot replay another actor's receipt"
@@ -2955,7 +2955,7 @@ mod tests {
         let live_prefs = fixture.register(0, "fedf798b-live");
         let orphan_prefs = fixture.register(1, "b0801016-orphan");
         fixture.save_session(1, "b0801016-orphan");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "fedf798b-live");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "fedf798b-live");
 
         let report = stop_pm(&fixture.repo, Some("b0801016-orphan")).expect("stop the orphan");
 
@@ -2995,7 +2995,7 @@ mod tests {
         let _lock = env_lock();
         let fixture = Fixture::new(&["store-a"]);
         let prefs = fixture.register(0, "the-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "some-other-agent");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "some-other-agent");
 
         let error = stop_pm(&fixture.repo, Some("the-pm")).expect_err("must refuse");
         let message = error.to_string();
@@ -3018,7 +3018,7 @@ mod tests {
         let _lock = env_lock();
         let fixture = Fixture::new(&["store-a"]);
         fixture.register(0, "the-pm");
-        let _caller = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _caller = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
 
         let error = stop_pm(&fixture.repo, Some("the-pm")).expect_err("must refuse");
         let message = error.to_string();
@@ -3039,7 +3039,7 @@ mod tests {
         let _lock = env_lock();
         let fixture = Fixture::new(&["store-a"]);
         fixture.register(0, "the-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
 
         let error = stop_pm(&fixture.repo, Some("a-pm-somewhere-else")).expect_err("must refuse");
 
@@ -3056,7 +3056,7 @@ mod tests {
         let fixture = Fixture::new(&["store-a"]);
         let prefs = fixture.register(0, "self-retiring-pm");
         fixture.save_session(0, "self-retiring-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "self-retiring-pm");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "self-retiring-pm");
 
         let report = stop_pm(&fixture.repo, None).expect("self stop");
 
@@ -3129,7 +3129,7 @@ mod tests {
         let fixture = Fixture::new(&["store-a"]);
         let prefs = fixture.register(0, "the-pm");
         fixture.save_session(0, "restored-orphan-pm");
-        let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
+        let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "the-pm");
 
         let report = stop_pm(&fixture.repo, Some("restored-orphan-pm")).expect("retire the orphan");
 
