@@ -801,6 +801,10 @@ impl AppRuntime {
         let _phase = gwt::perf::startup::PhaseTimer::start(
             gwt::perf::startup::StartupPhase::ProjectStateLoad,
         );
+        // Issue #8111 AC-1: how much of the startup project-state load was
+        // Work projection I/O on this thread.
+        let _projection_io =
+            gwt::perf::ProjectionIoPhases::for_route(gwt::perf::PerfRoute::Startup);
         if let Err(error) = self.blocking_tasks.try_spawn(|| {
             if let Err(error) = gwt::execution_environments::adopt_signed_in_accounts() {
                 tracing::warn!(%error, "Could not import signed-in execution accounts");
