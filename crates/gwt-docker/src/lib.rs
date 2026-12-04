@@ -74,7 +74,7 @@ pub(crate) fn docker_env_test_lock() -> &'static std::sync::Mutex<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{io, time::Duration};
+    use std::io;
 
     use super::*;
 
@@ -98,7 +98,7 @@ mod tests {
 
         assert_eq!(result, "started");
         assert_eq!(attempts, 3);
-        assert_eq!(waits, vec![Duration::from_millis(10); 2]);
+        assert_eq!(waits, vec![EXECUTABLE_FILE_BUSY_RETRY_DELAY; 2]);
     }
 
     #[test]
