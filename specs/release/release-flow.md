@@ -10,6 +10,7 @@ issues:
   - 1932
 supersedes_issues:
   - 1932
+  - 1302
 ---
 
 # リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
@@ -215,3 +216,5 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 ## 変更履歴
 
 - v1 r1（2026-12-04）：Issue #1932 から転記。原典はコメント格納型（issuecomment-5014660946）で、2026-06-10 改訂（branch-agnostic Prepare Release）・2026-07-19 改訂（protected develop mediation、#3268）・#4339（worktree hook materialization）・#5177（frozen release PR snapshot）の追補を含む。現行ルールとの差異（FR-003 の major 判定、FR-024 の PR source）は転記注記に記録し、内容は原文どおりとした。番号の対応づけは転記注記と `specs/MIGRATION.md` の対応表に記録した。
+
+- 束ね記録（2026-12-04、#8148 第15弾）: Issue #1302（自動更新のレースコンディション修正。原典の仕様 ID は SPEC-1238）を本仕様へ束ねた。照合結果: #1302 の FR-001（GitHub Release をドラフトとして作成し、全アセットのアップロード後にドラフトを解除する）は、本仕様 FR-022（ビルド成果物を GitHub Release にアップロードし、draft 状態を解除）に引き継がれている。FR-003（アセットが存在するキャッシュは 24 時間 TTL）は、installer-and-update（#2041）の FR-001・FR-010（24h TTL キャッシュ）の契約と一致する。FR-002（アセットなしキャッシュの 5 分 TTL）は、ドラフト方式の採用により「アセットのない新バージョンが /releases/latest に見える」状態が通常経路では発生しなくなったため、前提の消滅により引き継がない。#1302 は 2026-03-09 に「Superseded by Unity migration #1553」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
