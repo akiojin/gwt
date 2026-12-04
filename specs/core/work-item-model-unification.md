@@ -11,6 +11,7 @@ issues:
   - 3273
 supersedes_issues:
   - 3273
+  - 3266
 ---
 
 # 作業アイテムモデル統一 — タグのみの SPEC/Issue 区別と Execute/Curate 入口一本化
@@ -116,3 +117,4 @@ Edge Cases（原典）:
 ## 変更履歴
 
 - 2026-12-04: Issue #3273 から転記（version 1, revision 1）
+- 束ね記録（2026-12-04、#8148 第32弾）: Issue #3266（gwt-register-spec の register.phase による spec 番号 bind 記述が実装と不一致）を本仕様へ束ねた。根拠は 2026-08-06 の PM duplicate audit（「Duplicate of #3273 FR-011 / transition alias retirement」）と 2026-08-07 のクローズコメント（「#3273 FR-011 へ統合します。本 Issue を重複として close します。これは修正済み宣言ではなく、完了は #3273 の FR-011 で追跡します」）で、クローズ理由は不採用ではなく重複による統合である。照合結果: #3266 に固有の FR／AC は無く、その修正候補（A: SKILL.md の手順を実装に合わせて訂正する／B: skill_state_runtime の Phase 分岐で owner_spec が placeholder 0 の場合に限り実番号への rebind を許可する）は、gwt-register-spec 自体が FR-011 の transition alias 撤去で消えるため引き継がず、根拠つきで本履歴に記録する。完了の追跡は FR-011（T-905 の legacy alias 削除と T-906 の全検証）が担う。
