@@ -387,7 +387,7 @@ pub fn preflight(stage: &str) -> Result<PreflightOutcome, HostContractDiagnosis>
     };
     let request = request_for(stage);
     let probe = crate::daemon_runtime::fetch_host_contract_via_agent_bridge(&target, &request);
-    let verdict = match std::env::var(gwt_agent::GWT_SESSION_ID_ENV) {
+    let verdict = match gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) {
         Ok(session_id) if !session_id.trim().is_empty() => {
             classify_for_session(probe, &request, session_id.trim())
         }
@@ -459,7 +459,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
 
     fn request() -> AgentHostContractRequest {
         AgentHostContractRequest {
@@ -755,11 +755,11 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let restore = is_host_process();
-        let _url = ScopedEnvVar::set(
+        let _url = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:1/internal/hook-live",
         );
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "token");
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "token");
 
         mark_host_process();
         let outcome = preflight("test").expect("a Host proves nothing to another Host");
@@ -780,8 +780,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let restore = is_host_process();
         HOST_PROCESS.store(false, std::sync::atomic::Ordering::SeqCst);
-        let _url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
 
         assert_eq!(
             preflight("test").expect("an unbridged caller is in scope"),
@@ -981,8 +981,9 @@ mod tests {
     }
 
     fn preflight_against(url: &str) -> Result<PreflightOutcome, HostContractDiagnosis> {
-        let _url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, url);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "capability-token");
+        let _url = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, url);
+        let _token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "capability-token");
         preflight("execution-generation-genesis")
     }
 
@@ -996,7 +997,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let restore = is_host_process();
         HOST_PROCESS.store(false, std::sync::atomic::Ordering::SeqCst);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-wire");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-wire");
 
         let (compatible, _compatible_shutdown) = spawn_host(|request| {
             let receipt = crate::describe_authenticated_host_contract(
@@ -1060,8 +1061,9 @@ mod tests {
         HOST_PROCESS.store(false, std::sync::atomic::Ordering::SeqCst);
 
         let (old, _old_shutdown) = spawn_host(|_| (404, String::new()));
-        let _url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &old);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "capability-token");
+        let _url = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &old);
+        let _token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "capability-token");
 
         let error = require("execution-continuation")
             .expect_err("a Host that predates the contract route is refused");
@@ -1134,7 +1136,7 @@ mod tests {
         // Foreign workers must not follow this fixture into its byte snapshot.
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let session_id = "host-contract-snapshot-session";
-        let _session_env = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session_env = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
         let worktree = tempfile::tempdir().expect("worktree");
         let worktree = worktree.path();
@@ -1143,8 +1145,8 @@ mod tests {
         // Materialize the authority stores while nothing is bridged, so the
         // fixture itself passes the very gate under test.
         {
-            let _url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-            let _token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
             let owner = crate::cli::execution_state::ExecutionOwnerKey {
                 kind: crate::cli::execution_state::ExecutionOwnerKind::Issue,
                 number: 4546,
@@ -1212,8 +1214,8 @@ mod tests {
             ("http://127.0.0.1:1/internal/hook-live", "token"),
             ("http://127.0.0.1:1/internal/hook-live", ""),
         ] {
-            let _url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, url);
-            let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, token);
+            let _url = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, url);
+            let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, token);
 
             require("execution-continuation")
                 .expect_err("a bridged caller with no Host must be refused");
@@ -1245,11 +1247,11 @@ mod tests {
         HOST_PROCESS.store(false, std::sync::atomic::Ordering::SeqCst);
         // Port 1 is privileged and unbound: the connection is refused rather
         // than answered, which is exactly the Unavailable shape.
-        let _url = ScopedEnvVar::set(
+        let _url = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:1/internal/hook-live",
         );
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "token");
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "token");
 
         let verdict = preflight("execution-continuation")
             .expect_err("an unreachable Host cannot prove a contract");

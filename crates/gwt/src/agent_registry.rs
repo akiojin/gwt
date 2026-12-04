@@ -1134,7 +1134,7 @@ fn confirm_durable() -> io::Result<()> {
         .open(&registry_path)?
         .sync_all()?;
     #[cfg(test)]
-    if std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
+    if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
         .is_some_and(|target| Path::new(&target) == registry_path)
     {
         let marker = registry_path.with_extension("parent-sync-fail-once");
@@ -5372,7 +5372,7 @@ pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut IssueMonitorPrefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     fn pm_only_fixture() -> (PathBuf, gwt_agent::Session, crate::pm_registry::PmPrefs) {
         let root = gwt_core::paths::gwt_home().join("pm-only-project");
@@ -7614,7 +7614,7 @@ mod tests {
             crate::try_mutate_issue_monitor_prefs(&project_path, |prefs| {
                 // Inject after acquisition so the first failure is the real commit rename.
                 fs::write(&marker, b"fail once")?;
-                failure = Some(ScopedEnvVar::set(
+                failure = Some(ScopedEnvOverride::set(
                     "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                     &registry_path,
                 ));
@@ -7710,7 +7710,7 @@ mod tests {
         let fail_once = floor.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").unwrap();
         let failure =
-            ScopedEnvVar::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", &floor);
+            ScopedEnvOverride::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", &floor);
         assert!(ensure_active_for_project(&root).is_err());
         drop(failure);
         let before = status(None).unwrap();
@@ -7764,7 +7764,7 @@ mod tests {
             b"fail once",
         )
         .unwrap();
-        let failure = ScopedEnvVar::set(
+        let failure = ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &b_floor,
         );
@@ -7910,7 +7910,7 @@ mod tests {
         let marker = fenced.with_extension("parent-sync-fail-once");
         fs::write(&marker, b"fail canonical sync once").unwrap();
         let failure =
-            ScopedEnvVar::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", fenced);
+            ScopedEnvOverride::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", fenced);
         assert!(ensure_active_for_project(&a_root).is_err());
         drop(failure);
         assert_eq!(status(None).unwrap().phase, RegistryPhase::Prepared);
@@ -9547,7 +9547,7 @@ mod tests {
         let core = fs::read(super::path()).unwrap();
         let record = fs::read(record_path(&a_key)).unwrap();
         let prefs = crate::load_issue_monitor_prefs(&a_path).unwrap();
-        let failure = ScopedEnvVar::set(
+        let failure = ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             super::path(),
         );
@@ -9567,7 +9567,7 @@ mod tests {
         // A crash after the atomic rename can leave schema 3 visible without
         // a successful directory sync. Retrying must confirm it before ACK.
         fs::write(unconfirmed_path(), b"").unwrap();
-        let failure = ScopedEnvVar::set(
+        let failure = ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             super::path(),
         );
@@ -9849,7 +9849,7 @@ mod tests {
         let mut failure = None;
         assert!(crate::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
             fs::write(&marker, b"fail once")?;
-            failure = Some(ScopedEnvVar::set(
+            failure = Some(ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &registry_path,
             ));
@@ -10228,7 +10228,7 @@ mod tests {
         let mirror_before = fs::read(&a_path).unwrap();
         fs::write(record.with_extension("parent-sync-fail-once"), b"").unwrap();
         {
-            let _fail = ScopedEnvVar::set(
+            let _fail = ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &record,
             );
