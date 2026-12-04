@@ -8,6 +8,7 @@ use std::{sync::Arc, time::Instant};
 
 use str0m::{
     change::SdpOffer,
+    channel::{ChannelId, Reliability},
     crypto::{self, Fingerprint},
     Candidate, Event, IceConnectionState, Input, Output, Rtc,
 };
@@ -15,6 +16,9 @@ use uuid::Uuid;
 
 use super::signal::{MAX_CANDIDATES, MAX_PAYLOAD_BYTES};
 use crate::mobile_connection::{HostBinding, PeerBinding};
+
+/// Largest DataChannel frame the Host receives from a mobile peer.
+pub const MAX_FRAME_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HostWebRtcError {
@@ -26,6 +30,8 @@ pub enum HostWebRtcError {
     Transport,
     #[error("unusable mobile WebRTC candidate")]
     Candidate,
+    #[error("invalid mobile WebRTC data channel")]
+    Channel,
 }
 
 /// Owns the RTC so callers cannot change its certificate verification policy.
@@ -37,6 +43,7 @@ pub struct HostWebRtcPeer {
     offered_mid: String,
     remote_candidates: usize,
     dtls_connected: bool,
+    channel_id: Option<ChannelId>,
 }
 
 impl HostWebRtcPeer {
@@ -79,6 +86,7 @@ impl HostWebRtcPeer {
 
         let mut rtc = Rtc::builder()
             .set_crypto_provider(Arc::new(crypto::from_feature_flags()))
+            .set_sctp_max_message_size(MAX_FRAME_BYTES as u32)
             .build(now);
         rtc.add_local_candidate(local_candidate)
             .ok_or(HostWebRtcError::Transport)?;
@@ -95,6 +103,7 @@ impl HostWebRtcPeer {
                 offered_mid,
                 remote_candidates,
                 dtls_connected: false,
+                channel_id: None,
             },
             answer.to_sdp_string(),
         ))
@@ -138,6 +147,25 @@ impl HostWebRtcPeer {
         })?;
         match &output {
             Output::Event(Event::Connected) => self.dtls_connected = true,
+            Output::Event(Event::ChannelOpen(id, _)) => {
+                if self.channel_id.is_some()
+                    || self.peer_binding().is_none()
+                    || !self.rtc.channel(*id).is_some_and(|channel| {
+                        channel.config().is_some_and(|config| {
+                            config.ordered && config.reliability == Reliability::Reliable
+                        })
+                    })
+                {
+                    self.close();
+                    return Err(HostWebRtcError::Channel);
+                }
+                self.channel_id = Some(*id);
+            }
+            Output::Event(Event::ChannelData(data)) if self.channel_id != Some(data.id) => {
+                self.close();
+                return Err(HostWebRtcError::Channel);
+            }
+            Output::Event(Event::ChannelClose(id)) if self.channel_id == Some(*id) => self.close(),
             Output::Event(
                 Event::Closed | Event::IceConnectionStateChange(IceConnectionState::Disconnected),
             ) => self.close(),
@@ -168,6 +196,7 @@ impl HostWebRtcPeer {
 
     pub fn close(&mut self) {
         self.dtls_connected = false;
+        self.channel_id = None;
         self.rtc.disconnect();
     }
 }
@@ -210,13 +239,14 @@ mod tests {
 
     use str0m::{
         change::SdpAnswer,
+        channel::{ChannelConfig, Reliability},
         media::{Direction, MediaKind},
         net::{Receive, Transmit},
-        Candidate, Input, Output, Rtc,
+        Candidate, Event, Input, Output, Rtc,
     };
     use uuid::Uuid;
 
-    use super::{HostWebRtcError, HostWebRtcPeer, MAX_CANDIDATES};
+    use super::{HostWebRtcError, HostWebRtcPeer, MAX_CANDIDATES, MAX_FRAME_BYTES};
     use crate::mobile_connection::{HostBinding, PeerBinding};
 
     fn host_identity() -> HostBinding {
@@ -256,19 +286,30 @@ mod tests {
     fn try_handshake(
         host: &mut HostWebRtcPeer,
         browser: &mut Rtc,
-        mut now: Instant,
+        now: Instant,
     ) -> Result<Option<PeerBinding>, HostWebRtcError> {
+        drive_until(host, browser, now, |host, browser, _| {
+            browser.direct_api().remote_dtls_fingerprint()?;
+            host.peer_binding()
+        })
+    }
+
+    fn drive_until<T>(
+        host: &mut HostWebRtcPeer,
+        browser: &mut Rtc,
+        mut now: Instant,
+        mut observe: impl FnMut(&mut HostWebRtcPeer, &mut Rtc, &Output) -> Option<T>,
+    ) -> Result<Option<T>, HostWebRtcError> {
         let observation_end = now + Duration::from_secs(5);
         // Initialize both ICE clocks before choosing the next deadline.
         host.handle_input(Input::Timeout(now))?;
         browser.handle_input(Input::Timeout(now)).unwrap();
         for _ in 0..256 {
-            if browser.direct_api().remote_dtls_fingerprint().is_some() {
-                if let Some(binding) = host.peer_binding() {
-                    return Ok(Some(binding));
-                }
+            let output = host.poll_output()?;
+            if let Some(result) = observe(host, browser, &output) {
+                return Ok(Some(result));
             }
-            let host_deadline = match host.poll_output()? {
+            let host_deadline = match output {
                 Output::Transmit(packet) => {
                     browser.handle_input(receive(now, &packet)).unwrap();
                     continue;
@@ -293,6 +334,144 @@ mod tests {
             }
         }
         panic!("the RTC stacks did not reach the end of the observation window");
+    }
+
+    #[test]
+    fn admits_one_reliable_ordered_channel_and_retires_the_peer_on_close() {
+        assert_eq!(
+            observe_channels(&[ChannelConfig::default()]),
+            (1, Ok(Some(())), false)
+        );
+    }
+
+    #[test]
+    fn rejects_unordered_partially_reliable_and_additional_channels() {
+        for (configs, expected_opens) in [
+            (
+                vec![ChannelConfig {
+                    ordered: false,
+                    ..ChannelConfig::default()
+                }],
+                0,
+            ),
+            (
+                vec![ChannelConfig {
+                    reliability: Reliability::MaxRetransmits { retransmits: 1 },
+                    ..ChannelConfig::default()
+                }],
+                0,
+            ),
+            (vec![ChannelConfig::default(); 2], 1),
+        ] {
+            let (opens, outcome, still_bound) = observe_channels(&configs);
+            assert_eq!(opens, expected_opens);
+            assert_eq!(outcome, Err(HostWebRtcError::Channel));
+            assert!(!still_bound);
+        }
+    }
+
+    fn observe_channels(
+        configs: &[ChannelConfig],
+    ) -> (usize, Result<Option<()>, HostWebRtcError>, bool) {
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser.add_local_candidate(candidate(40000)).unwrap();
+        let mut changes = browser.sdp_api();
+        let mut first_browser_channel = None;
+        for (index, config) in configs.iter().cloned().enumerate() {
+            let channel = changes.add_channel_with_config(ChannelConfig {
+                label: format!("mobile-{index}"),
+                ..config
+            });
+            first_browser_channel.get_or_insert(channel);
+        }
+        let (offer, pending) = changes.apply().unwrap();
+        let (mut host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            candidate(40001),
+            now,
+        )
+        .unwrap();
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let mut opens = 0;
+        let mut close_requested = false;
+        let outcome = drive_until(&mut host, &mut browser, now, |host, browser, output| {
+            if matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                assert!(host.peer_binding().is_some());
+                opens += 1;
+            }
+            if configs.len() == 1 && opens == 1 && !close_requested {
+                let channel = first_browser_channel.unwrap();
+                if browser.channel(channel).is_some() {
+                    browser.direct_api().close_data_channel(channel);
+                    close_requested = true;
+                }
+            }
+            matches!(output, Output::Event(Event::ChannelClose(_))).then_some(())
+        });
+        (opens, outcome, host.peer_binding().is_some())
+    }
+
+    #[test]
+    fn delivers_a_frame_at_the_limit_and_retires_a_peer_that_exceeds_it() {
+        for heed_host_limit in [true, false] {
+            assert_eq!(
+                send_frame(MAX_FRAME_BYTES, heed_host_limit),
+                (Ok(Some(MAX_FRAME_BYTES)), true)
+            );
+        }
+        // The SCTP stack drops the oversized frame and ends the association.
+        assert_eq!(send_frame(MAX_FRAME_BYTES + 1, false), (Ok(None), false));
+    }
+
+    // A browser that heeds the Host answer cannot send an oversized frame, so
+    // the oversized case drops the advertised limit from the answer it sees.
+    fn send_frame(
+        len: usize,
+        heed_host_limit: bool,
+    ) -> (Result<Option<usize>, HostWebRtcError>, bool) {
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser.add_local_candidate(candidate(40000)).unwrap();
+        let mut changes = browser.sdp_api();
+        let channel = changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let (mut host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            candidate(40001),
+            now,
+        )
+        .unwrap();
+        let limit = format!("a=max-message-size:{MAX_FRAME_BYTES}\r\n");
+        assert!(answer.contains(&limit));
+        let answer = if heed_host_limit {
+            answer
+        } else {
+            answer.replace(&limit, "")
+        };
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let frame = vec![b'x'; len];
+        let mut sent = false;
+        let outcome = drive_until(&mut host, &mut browser, now, |_, browser, output| {
+            if !sent {
+                if let Some(mut channel) = browser.channel(channel) {
+                    sent = channel.write(false, &frame).unwrap();
+                }
+            }
+            match output {
+                Output::Event(Event::ChannelData(data)) => Some(data.data.len()),
+                _ => None,
+            }
+        });
+        (outcome, host.peer_binding().is_some())
     }
 
     fn offer_without_host_candidate(

@@ -1,4 +1,5 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
 
 const GROK_PERMISSION: &str = "\x1b[2J\x1b[HRun command?\r\n1. Yes, and don't ask again for anything\r\n2. No\x1b[24;1H1/2 select  Tab next option  Ctrl+O always-approve  Ctrl+C cancel\x1b[?25l";
 
@@ -112,6 +113,12 @@ fn pm_delivery_owner_fixture_for_launch_route(
     };
     config.launch_route = launch_route;
     config.command = runner.display().to_string();
+    if let Some(Some(home)) = gwt_core::env::override_for("GROK_HOME") {
+        config.env_vars.insert(
+            "GROK_HOME".into(),
+            home.into_string().expect("fixture Grok home is UTF-8"),
+        );
+    }
     let target = control_owner_launch(&owner, "target", config);
     owner_runtime_status_event(&owner, &target, "Working", "SessionStart");
     let target = owner_fixture_block_on(owner.probe(&target.id, target.incarnation)).unwrap();
@@ -419,9 +426,7 @@ fn issue_3706_grok_pm_send_refuses_permission_and_unknown_surfaces_before_body()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _user_home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", temp.path().join(".grok"));
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", temp.path().join(".grok"));
     let fixture =
         pm_delivery_owner_fixture_for_agent(temp.path(), gwt_agent::AgentId::GrokBuild, false);
     // Upstream Options mode has its own shortcut footer and owns Enter.
@@ -483,9 +488,7 @@ fn issue_3706_grok_submit_rechecks_the_current_composer_surface() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _user_home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", temp.path().join(".grok"));
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", temp.path().join(".grok"));
     let fixture =
         pm_delivery_owner_fixture_for_agent(temp.path(), gwt_agent::AgentId::GrokBuild, false);
     let target = &fixture.target;
@@ -576,9 +579,7 @@ fn issue_3706_grok_submit_recovery_refuses_a_focused_permission_card() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _user_home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", temp.path().join(".grok"));
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", temp.path().join(".grok"));
     let fixture =
         pm_delivery_owner_fixture_for_agent(temp.path(), gwt_agent::AgentId::GrokBuild, false);
     let operation = uuid::Uuid::new_v4().to_string();
@@ -631,8 +632,6 @@ fn assert_pm_send_waits_for_exact_target_hook_ack(agent_id: gwt_agent::AgentId) 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _owner_home = ScopedGwtHome::set(temp.path());
     let multiline = agent_id == gwt_agent::AgentId::Codex;
     let fixture = pm_delivery_owner_fixture_for_agent(temp.path(), agent_id, false);
@@ -758,8 +757,6 @@ fn authenticated_pm_send_reports_delivered_when_hook_ack_lands_after_submit_retr
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _owner_home = ScopedGwtHome::set(temp.path());
     let fixture = pm_delivery_owner_fixture(temp.path());
     let repo = fixture.repo.clone();
@@ -867,10 +864,8 @@ fn assert_pm_unconfirmed_delivery_preserves_a_later_draft(agent_id: gwt_agent::A
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _owner_home = ScopedGwtHome::set(temp.path());
-    let _grok_home = ScopedEnvVar::set("GROK_HOME", temp.path().join(".grok"));
+    let _grok_home = ScopedEnvOverride::set("GROK_HOME", temp.path().join(".grok"));
     let fixture = pm_delivery_owner_fixture_for_agent(temp.path(), agent_id.clone(), false);
     let repo = fixture.repo.clone();
     let target_window = fixture.target.id.clone();
@@ -1194,8 +1189,6 @@ fn authenticated_pm_send_replays_verified_receipt_without_a_live_target() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _owner_home = ScopedGwtHome::set(temp.path());
     let fixture = pm_delivery_owner_fixture(temp.path());
     let repo = fixture.repo.clone();
@@ -1266,8 +1259,6 @@ fn concurrent_same_operation_waiters_share_one_prepared_delivery() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _owner_home = ScopedGwtHome::set(temp.path());
     let fixture = pm_delivery_owner_fixture(temp.path());
     let repo = fixture.repo.clone();

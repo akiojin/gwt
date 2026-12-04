@@ -601,8 +601,7 @@ fn workspace_resume_context_prefers_work_item_over_shared_projection() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let project_state_root = temp.path().join("workspace-home");
     let worktree = temp.path().join("workspace-home/work/foo");
     std::fs::create_dir_all(&worktree).expect("worktree dir");
@@ -673,8 +672,7 @@ fn save_workspace_launch_projection_retains_only_live_agents() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
     let mut session = sample_active_agent_session("tab-1", "win-1");
@@ -744,8 +742,7 @@ fn save_shell_work_projection_registers_shell_and_survives_agent_launch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
 

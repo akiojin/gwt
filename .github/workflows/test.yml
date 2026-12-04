@@ -187,8 +187,9 @@ jobs:
     runs-on: ubuntu-latest
     # Issue #4055 / #4191: the step budgets below are the operative limits;
     # this cap only bounds the job as a whole and must cover their sum
-    # including nextest installation, doctests and the live browser check.
-    timeout-minutes: 155
+    # including nextest installation, doctests, the live browser check and
+    # the SPEC #3820 route budget gate.
+    timeout-minutes: 165
     steps:
       - uses: actions/checkout@v7
       # Issue #4191 AC-2: restoring the .deb archive before the install means a
@@ -348,6 +349,22 @@ jobs:
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 10
+      # SPEC #3820 AC-4: the inventory routes already inside their #3700
+      # budget (project open, Shell create, pane close, prompt send,
+      # board.post) are driven on a fresh isolated instance and judged by
+      # perf.summary, so a regression or a lost route sample fails here.
+      - name: Gate in-budget perf routes in both themes
+        if: matrix.shard == 1
+        env:
+          GWT_PLAYWRIGHT_ROUTE_BUDGET_GATE: "1"
+          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/linux-route-budget-headed.json
+        run: |
+          dbus-run-session -- xvfb-run -a bash scripts/run-visual-tests.sh route-inventory-live.spec.ts \
+            --grep 'in-budget inventory routes stay inside their #3700 budgets$' \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
+          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
+        timeout-minutes: 10
       # Issue #7662: the trace and the fixture's attached backend logs
       # (owner gwt.log, daemon stderr) are the only evidence of where a
       # Linux-only launch stalled.
@@ -359,6 +376,7 @@ jobs:
           path: |
             crates/gwt/playwright/test-results/
             ${{ runner.temp }}/linux-operator-hold-headed.json*
+            ${{ runner.temp }}/linux-route-budget-headed.json*
           if-no-files-found: warn
           retention-days: 7
       - name: Voice accuracy regression (optional local dataset)

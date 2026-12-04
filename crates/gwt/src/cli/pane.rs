@@ -1432,7 +1432,7 @@ fn pane_websocket_request(
         return Err("pane WebSocket URL must use the exact /internal/pane-ws path".to_string());
     }
 
-    let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
+    let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
         .ok()
         .map(|token| token.trim().to_string())
         .filter(|token| !token.is_empty())
@@ -1871,7 +1871,7 @@ fn ensure_no_args(args: &[String]) -> Result<(), CliParseError> {
 }
 
 fn pane_websocket_url_from_env() -> Result<String, String> {
-    let url = std::env::var(GWT_PANE_WS_URL_ENV)
+    let url = gwt_core::env::var(GWT_PANE_WS_URL_ENV)
         .ok()
         .map(|url| url.trim().to_string())
         .filter(|url| !url.is_empty())
@@ -1903,7 +1903,7 @@ fn validate_pane_endpoint_home_scope(url: &str) -> Result<(), String> {
         ));
     }
 
-    let runtime_path = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let runtime_path = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .ok_or_else(|| {
@@ -2351,7 +2351,7 @@ fn config_error(message: String) -> SpecOpsError {
 #[cfg(test)]
 mod tests {
     use crate::cli::TestEnv;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     use super::*;
 
@@ -2949,11 +2949,11 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
         let runtime_path = persist_runtime_evidence(home.path());
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/ws");
-        let _hook_url = ScopedEnvVar::set(
+        let _home = ScopedGwtHome::set(home.path());
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _pane_url = ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/ws");
+        let _hook_url = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:45123/internal/hook-live",
         );
@@ -2964,7 +2964,7 @@ mod tests {
         );
 
         let ipv6_url = "ws://[::1]:46234/internal/pane-ws";
-        let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, ipv6_url);
+        let _pane_url = ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, ipv6_url);
         assert_eq!(
             pane_websocket_url_from_env().expect("IPv6 loopback pane endpoint"),
             ipv6_url
@@ -2979,12 +2979,11 @@ mod tests {
         let isolated_home = tempfile::tempdir().expect("isolated home");
         let production_home = tempfile::tempdir().expect("production home");
         let production_runtime = persist_runtime_evidence(production_home.path());
-        let _home = ScopedEnvVar::set("HOME", isolated_home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", isolated_home.path());
+        let _home = ScopedGwtHome::set(isolated_home.path());
         let _runtime =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &production_runtime);
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &production_runtime);
         let _pane_url =
-            ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
+            ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
 
         let error = pane_websocket_url_from_env()
             .expect_err("foreign-HOME Host pane authority must fail closed");
@@ -3025,12 +3024,11 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _pane_url =
-            ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
+            ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
 
-        let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let missing = pane_websocket_url_from_env()
             .expect_err("Host pane authority without runtime evidence must fail closed");
         assert!(missing.contains(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV));
@@ -3043,7 +3041,7 @@ mod tests {
             .expect("malformed runtime directory");
         std::fs::write(&malformed_runtime, "{}").expect("malformed runtime evidence");
         let _runtime =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &malformed_runtime);
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &malformed_runtime);
         let malformed = pane_websocket_url_from_env()
             .expect_err("malformed Host runtime evidence must fail closed");
         assert!(malformed.contains("malformed"), "{malformed}");
@@ -3052,7 +3050,7 @@ mod tests {
         let runtime_directory = home.path().join(".gwt/sessions/runtime/123/session.json");
         std::fs::create_dir_all(&runtime_directory).expect("runtime path directory");
         let _runtime =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_directory);
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_directory);
         let non_file = pane_websocket_url_from_env()
             .expect_err("Host runtime evidence must be a regular file");
         assert!(non_file.contains("malformed"), "{non_file}");
@@ -3064,20 +3062,19 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("container home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime = ScopedEnvVar::set(
+        let _home = ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             "/Users/host/.gwt/sessions/runtime/123/session.json",
         );
 
         for bridge in ["host.docker.internal", "host.containers.internal"] {
             let url = format!("ws://{bridge}:46234/internal/pane-ws");
-            let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, &url);
+            let _pane_url = ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, &url);
             assert_eq!(pane_websocket_url_from_env().unwrap(), url);
         }
 
-        let _pane_url = ScopedEnvVar::set(
+        let _pane_url = ScopedEnvOverride::set(
             GWT_PANE_WS_URL_ENV,
             "ws://example.test:46234/internal/pane-ws",
         );
@@ -3094,14 +3091,15 @@ mod tests {
         let isolated_home = tempfile::tempdir().expect("isolated home");
         let production_home = tempfile::tempdir().expect("production home");
         let repo = tempfile::tempdir().expect("repo");
-        let _home = ScopedEnvVar::set("HOME", isolated_home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", isolated_home.path());
-        let _runtime = ScopedEnvVar::set(
+        let _home = ScopedGwtHome::set(isolated_home.path());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             persist_runtime_evidence(production_home.path()),
         );
-        let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:9/internal/pane-ws");
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "foreign-capability");
+        let _pane_url =
+            ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:9/internal/pane-ws");
+        let _token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "foreign-capability");
         let commands = [
             PaneCommand::List,
             PaneCommand::Read {
@@ -3130,8 +3128,8 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _pane_url = ScopedEnvVar::unset(GWT_PANE_WS_URL_ENV);
-        let _hook_url = ScopedEnvVar::set(
+        let _pane_url = ScopedEnvOverride::unset(GWT_PANE_WS_URL_ENV);
+        let _hook_url = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:61234/internal/hook-live",
         );
@@ -3147,7 +3145,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "agent-capability-secret-sentinel",
         );
@@ -3170,7 +3168,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "agent-capability-secret-sentinel",
         );

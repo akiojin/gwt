@@ -13,7 +13,7 @@ use gwt_agent::{
 use gwt_core::process::hidden_command;
 use gwt_core::{
     paths::gwt_sessions_dir,
-    test_support::{ScopedEnvVar, ScopedGwtHome},
+    test_support::{ScopedEnvOverride, ScopedGwtHome},
     workspace_projection::{
         load_workspace_projection, update_workspace_projection_with_journal,
         WorkspaceProjectionUpdate,
@@ -21,60 +21,19 @@ use gwt_core::{
 };
 use tempfile::TempDir;
 
-fn env_lock() -> &'static gwt_core::test_support::EnvLock {
-    gwt_core::test_support::env_lock()
-}
-
-struct EnvGuard {
-    previous_session_id: Option<std::ffi::OsString>,
-    _home: ScopedGwtHome,
-    _home_env: ScopedEnvVar,
-    _userprofile_env: ScopedEnvVar,
-    _runtime_path_env: ScopedEnvVar,
-    _codex_thread_id_env: ScopedEnvVar,
-    // Declared last so it drops last: the env-lock stays held while the
-    // ScopedEnvVar guards above restore HOME / USERPROFILE, keeping the
-    // process-global env mutation serialized against other tests.
-    _guard: gwt_core::test_support::EnvLockGuard,
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        match self.previous_session_id.take() {
-            Some(value) => std::env::set_var(GWT_SESSION_ID_ENV, value),
-            None => std::env::remove_var(GWT_SESSION_ID_ENV),
-        }
-    }
-}
-
-fn with_temp_env(home: &Path, session_id: &str) -> EnvGuard {
-    let guard = env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let home_guard = ScopedGwtHome::set(home);
-    // Isolate gwt-config's HOME-based resolution as well. `Settings::load()`
-    // (and therefore Board provider selection) reads `$HOME/.gwt/config.toml`,
-    // which `ScopedGwtHome` (a gwt-core thread-local) does not cover. Without
-    // this, a developer machine configured with `board.provider = slack|teams`
-    // makes the SessionStart Board dispatch fail with "<provider> is not signed
-    // in", so the test is non-hermetic. Pointing HOME/USERPROFILE at the temp
-    // home leaves no config there, defaulting the provider to local.
-    let home_env = ScopedEnvVar::set("HOME", home);
-    let userprofile_env = ScopedEnvVar::set("USERPROFILE", home);
-    let previous_session_id = std::env::var_os(GWT_SESSION_ID_ENV);
-    std::env::set_var(GWT_SESSION_ID_ENV, session_id);
+fn with_temp_env(home: &Path, session_id: &str) -> (ScopedGwtHome, [ScopedEnvOverride; 5]) {
+    let home = ScopedGwtHome::set(home);
     let runtime_path = gwt_agent::runtime_state_path(&gwt_sessions_dir(), session_id);
-    let runtime_path_env = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-    let codex_thread_id_env = ScopedEnvVar::unset("CODEX_THREAD_ID");
-    EnvGuard {
-        previous_session_id,
-        _home: home_guard,
-        _home_env: home_env,
-        _userprofile_env: userprofile_env,
-        _runtime_path_env: runtime_path_env,
-        _codex_thread_id_env: codex_thread_id_env,
-        _guard: guard,
-    }
+    (
+        home,
+        [
+            ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id),
+            ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, runtime_path),
+            ScopedEnvOverride::unset("CODEX_THREAD_ID"),
+            ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
+        ],
+    )
 }
 
 fn init_repo(home: &TempDir) -> PathBuf {

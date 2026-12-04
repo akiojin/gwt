@@ -81,10 +81,10 @@ impl ManagedHookHealthInput {
     pub fn new(worktree_root: impl AsRef<Path>) -> Self {
         Self {
             worktree_root: worktree_root.as_ref().to_path_buf(),
-            runtime_state_path: std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            runtime_state_path: gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
                 .map(PathBuf::from),
             profile_path: None,
-            expected_hook_bin: std::env::var("GWT_HOOK_BIN")
+            expected_hook_bin: gwt_core::env::var("GWT_HOOK_BIN")
                 .ok()
                 .filter(|value| !value.is_empty()),
         }
@@ -1169,7 +1169,10 @@ fn watched_surface_paths(worktree: &Path) -> Vec<PathBuf> {
 
 fn surface_fingerprint(surface: &[PathBuf], dependencies: &[PathBuf]) -> SurfaceFingerprint {
     SurfaceFingerprint {
-        env: SURFACE_AUDIT_ENV.iter().map(std::env::var_os).collect(),
+        env: SURFACE_AUDIT_ENV
+            .iter()
+            .map(|key| gwt_core::env::var_os(key))
+            .collect(),
         files: surface
             .iter()
             .chain(dependencies)
@@ -1558,7 +1561,7 @@ fn audit_hook_binary(
 /// PATH-independent resolver, and only accept a hit that actually names the
 /// binary the hook asks for.
 fn resolve_bare_hook_binary(actual: &str) -> Option<PathBuf> {
-    if let Ok(resolved) = which::which(actual) {
+    if let Some(resolved) = crate::cli::gwtd_resolver::hook_binary_on_path(actual) {
         return Some(resolved);
     }
     crate::cli::gwtd_resolver::resolve_gwtd_path()

@@ -563,8 +563,8 @@ impl std::fmt::Display for AgentBridgeRequestError {
 
 impl HookForwardTarget {
     pub fn from_env() -> Option<Self> {
-        let url = std::env::var(GWT_HOOK_FORWARD_URL_ENV).ok()?;
-        let token = std::env::var(GWT_HOOK_FORWARD_TOKEN_ENV).ok()?;
+        let url = gwt_core::env::var(GWT_HOOK_FORWARD_URL_ENV).ok()?;
+        let token = gwt_core::env::var(GWT_HOOK_FORWARD_TOKEN_ENV).ok()?;
         let url = url.trim().to_string();
         let token = token.trim().to_string();
         if url.is_empty() || token.is_empty() {
@@ -574,8 +574,8 @@ impl HookForwardTarget {
     }
 
     pub fn from_env_strict() -> Result<Option<Self>, String> {
-        let url = std::env::var(GWT_HOOK_FORWARD_URL_ENV);
-        let token = std::env::var(GWT_HOOK_FORWARD_TOKEN_ENV);
+        let url = gwt_core::env::var(GWT_HOOK_FORWARD_URL_ENV);
+        let token = gwt_core::env::var(GWT_HOOK_FORWARD_TOKEN_ENV);
         match (url, token) {
             (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => Ok(None),
             (Ok(url), Ok(token)) => {
@@ -786,8 +786,8 @@ struct HostBridgeObservation {
 
 impl HostBridgeObservation {
     fn begin(kind: gwt_agent::HostBridgeKind) -> Self {
-        let observation = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
-            .zip(std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok())
+        let observation = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            .zip(gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok())
             .and_then(|(path, session_id)| {
                 match gwt_agent::SessionBridgeObservation::capture(std::path::Path::new(&path), &session_id) {
                     Ok(observation) => observation,
@@ -1587,7 +1587,7 @@ pub(crate) fn handle_runtime_state_prepared(
     event: &str,
     input: &str,
 ) -> Result<Option<Session>, HookError> {
-    if std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
+    if gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
         return Ok(None);
     }
     let session = runtime_state::handle_with_input_prepared(event, input)?;
@@ -1663,7 +1663,7 @@ pub(crate) fn handle_blocked_stop_runtime_state_owned(
 }
 
 pub fn handle_blocked_stop_runtime_state(input: &str) -> Result<(), HookError> {
-    if std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
+    if gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
         return Ok(());
     }
     runtime_state::record_blocked_stop_from_env()?;
@@ -1766,8 +1766,8 @@ impl RuntimeHookEvent {
         Self {
             kind,
             source_event: source_event.map(str::to_string),
-            gwt_session_id: std::env::var(GWT_SESSION_ID_ENV).ok(),
-            continuation_readiness_nonce: std::env::var(
+            gwt_session_id: gwt_core::env::var(GWT_SESSION_ID_ENV).ok(),
+            continuation_readiness_nonce: gwt_core::env::var(
                 gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
             )
             .ok(),
@@ -1808,7 +1808,7 @@ fn live_event_agent_session_id(
                 .is_none()
             {
                 let gwt_session_id =
-                    std::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
+                    gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
                 let source_event = source_event.unwrap_or("-");
                 let tool_name = hook_event.and_then(RawHookEvent::tool_name).unwrap_or("-");
                 eprintln!(
@@ -1881,7 +1881,7 @@ fn emit_live_event(event: &RuntimeHookEvent) -> Result<(), String> {
     let send = |event: &RuntimeHookEvent| {
         emit_live_event_with_policy(event, &target, HookLiveRetryPolicy::production())
     };
-    match std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV) {
+    match gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV) {
         Some(path) => hook_delivery::deliver(&PathBuf::from(path), event, send),
         None => send(event),
     }
@@ -2227,7 +2227,7 @@ fn parse_hook_event_best_effort(input: &str) -> Option<RawHookEvent> {
 }
 
 fn current_session_from_env() -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let sessions_dir =
         session_dir_from_runtime_path_env().unwrap_or_else(gwt_core::paths::gwt_sessions_dir);
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
@@ -2247,7 +2247,7 @@ fn current_session_from_env() -> Option<Session> {
 }
 
 fn session_dir_from_runtime_path_env() -> Option<PathBuf> {
-    let runtime_path = PathBuf::from(std::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV)?);
+    let runtime_path = PathBuf::from(gwt_core::env::var_os(GWT_SESSION_RUNTIME_PATH_ENV)?);
     gwt_agent::sessions_dir_from_runtime_path(&runtime_path)
 }
 

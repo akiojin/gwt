@@ -1124,7 +1124,7 @@ fn validate_agent_user_mentions(
         .ok()
         .flatten()
         .is_some_and(|session| {
-            std::env::var(GWT_SESSION_ID_ENV).ok().as_deref() == Some(session.id.as_str())
+            gwt_core::env::var(GWT_SESSION_ID_ENV).ok().as_deref() == Some(session.id.as_str())
                 && crate::board_read_receipts::registered_pm(repo_path, &session.id)
         });
     if registered_pm {
@@ -1157,7 +1157,7 @@ fn split_workspace_mentions(values: &[String]) -> (Vec<String>, Vec<String>) {
 }
 
 fn current_session_from_env() -> io::Result<Option<Session>> {
-    let Some(session_id) = std::env::var_os(GWT_SESSION_ID_ENV) else {
+    let Some(session_id) = gwt_core::env::var_os(GWT_SESSION_ID_ENV) else {
         return Ok(None);
     };
     let path = gwt_sessions_dir().join(format!("{}.toml", session_id.to_string_lossy()));
@@ -1238,7 +1238,7 @@ mod tests {
     };
 
     use crate::board_provider::post_entry;
-    use crate::cli::test_support::ScopedEnvVar;
+    use gwt_core::env::ScopedEnvOverride;
     use gwt_core::test_support::ScopedGwtHome;
 
     use super::*;
@@ -1256,7 +1256,7 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path());
         let session = Session::new(tmp.path(), "work/reader", gwt_agent::AgentId::Codex);
         session.save(&gwt_sessions_dir()).unwrap();
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         let mut entries = Vec::new();
         for workspace in ["workspace-current", "workspace-current", "workspace-other"] {
             let entry = BoardEntry::new(
@@ -1394,7 +1394,7 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path());
         let session = Session::new(tmp.path(), "work/agent", AgentId::Codex);
         session.save(&gwt_sessions_dir()).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         let error = run(
             &mut env,
@@ -1444,7 +1444,7 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path());
         let session = Session::new(tmp.path(), "work/pm", AgentId::Codex);
         session.save(&gwt_sessions_dir()).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         issue_3713_register_pm(tmp.path(), &session);
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         assert_eq!(
@@ -1471,7 +1471,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         assert!(run(&mut env, issue_3713_agent_post(false), &mut String::new()).is_err());
         let routed = BoardCommand::Post(Box::new(BoardPostCommand {
@@ -1567,7 +1567,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -1604,7 +1604,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -1656,7 +1656,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -1696,7 +1696,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -1756,7 +1756,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -1802,7 +1802,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -1874,7 +1874,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -1951,7 +1951,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -2030,7 +2030,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -2063,7 +2063,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -2086,7 +2086,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
         let refusal = crate::cli::governance::OperationRefusal::human_required(
@@ -2128,7 +2128,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -2158,7 +2158,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -2190,7 +2190,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -2220,7 +2220,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -2673,7 +2673,7 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path());
         let session = Session::new(tmp.path(), "work/pm", AgentId::Codex);
         session.save(&gwt_sessions_dir()).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         issue_3713_register_pm(tmp.path(), &session);
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
 
@@ -2848,7 +2848,7 @@ mod tests {
         let mut session = Session::new(tmp.path(), "work/20260506-1706", AgentId::Codex);
         session.agent_name = Some("ミオ".into());
         session.save(&sessions_dir).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
 
         let mut out = String::new();
@@ -2902,7 +2902,7 @@ mod tests {
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session = Session::new(&repo, "work/board-audience", AgentId::Codex);
         session.save(&sessions_dir).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         save_projection(
             &repo,
             vec![workspace_agent(
@@ -2954,7 +2954,7 @@ mod tests {
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session = Session::new(&repo, "work/board-audience", AgentId::Codex);
         session.save(&sessions_dir).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         save_projection(
             &repo,
             vec![workspace_agent(
@@ -3031,7 +3031,7 @@ mod tests {
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session = Session::new(&repo, "work/workspace-materialization", AgentId::Codex);
         session.save(&sessions_dir).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         save_projection(
             &repo,
             vec![workspace_agent(
@@ -3102,7 +3102,7 @@ mod tests {
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session = Session::new(&repo, "work/workspace-materialization", AgentId::Codex);
         session.save(&sessions_dir).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         save_projection(
             &repo,
             vec![workspace_agent(
@@ -3167,7 +3167,7 @@ mod tests {
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session = Session::new(&repo, "work/board-audience", AgentId::Codex);
         session.save(&sessions_dir).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         save_projection(
             &repo,
             vec![
@@ -3256,7 +3256,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session_env = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+        let _session_env = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
         let tmp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(tmp.path());
         let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
@@ -3478,7 +3478,7 @@ mod tests {
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session = Session::new(&repo, "work/board-audience", AgentId::Codex);
         session.save(&sessions_dir).unwrap();
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         save_projection(
             &repo,
             vec![workspace_agent(

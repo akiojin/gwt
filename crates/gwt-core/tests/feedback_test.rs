@@ -7,7 +7,6 @@ use gwt_core::feedback::auto_report::{
 use gwt_core::feedback::{
     requires_approval, FeedbackContext, FeedbackInput, FeedbackKind, FeedbackState, FeedbackStore,
 };
-use gwt_core::test_support::ScopedEnvVar;
 use gwt_core::timestamp::UtcTimestamp;
 use time::Duration;
 
@@ -523,19 +522,32 @@ fn context(path: &Path) -> FeedbackContext {
 
 #[test]
 fn approval_uses_local_repository_identity_despite_environment_overrides() {
-    let _guard = gwt_core::test_support::env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    const CHILD: &str = "GWT_TEST_FEEDBACK_IDENTITY_CHILD";
     let dir = tempfile::tempdir().unwrap();
-    let global = dir.path().join("global.gitconfig");
-    fs::write(
-        &global,
-        "[url \"https://github.com/akiojin/gwt\"]\ninsteadOf = https://github.com/acme/app.git\n",
-    )
-    .unwrap();
-    let _global = ScopedEnvVar::set("GIT_CONFIG_GLOBAL", global.to_str().unwrap());
-    let _override = ScopedEnvVar::set("GWT_GITHUB_REPO", "akiojin/gwt");
-    let _remote = ScopedEnvVar::set("GWT_REMOTE", "upstream");
+    if std::env::var_os(CHILD).is_none() {
+        let global = dir.path().join("global.gitconfig");
+        fs::write(
+            &global,
+            "[url \"https://github.com/akiojin/gwt\"]\ninsteadOf = https://github.com/acme/app.git\n",
+        )
+        .unwrap();
+        let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "approval_uses_local_repository_identity_despite_environment_overrides",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CONFIG_GLOBAL", global)
+            .env("GWT_GITHUB_REPO", "akiojin/gwt")
+            .env("GWT_REMOTE", "upstream")
+            .output()
+            .expect("run isolated feedback identity fixture");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated feedback identity fixture failed: {output:?}"
+        );
+        return;
+    }
     repo(dir.path(), "https://github.com/acme/app.git");
     assert!(requires_approval(dir.path()));
     repo(dir.path(), "git@github.com:akiojin/gwt.git");

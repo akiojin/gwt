@@ -493,7 +493,7 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
 /// Code's own override) before falling back to `~/.claude`, mirroring how
 /// [`super::codex::codex_home`] honors `CODEX_HOME`.
 pub fn claude_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+    if let Ok(dir) = crate::env::var("CLAUDE_CONFIG_DIR") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }
@@ -924,9 +924,26 @@ mod tests {
         let p2 = dir.path().join("projects/b");
         fs::create_dir_all(&p1).unwrap();
         fs::create_dir_all(&p2).unwrap();
-        fs::write(p1.join("old.jsonl"), "{}").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Written newest-first with explicit mtimes: only the mtime, not the
+        // write order, decides the result order.
         fs::write(p2.join("new.jsonl"), "{}").unwrap();
+        fs::write(p1.join("old.jsonl"), "{}").unwrap();
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000);
+        for (path, mtime) in [
+            (
+                p2.join("new.jsonl"),
+                base + std::time::Duration::from_secs(60),
+            ),
+            (p1.join("old.jsonl"), base),
+        ] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(mtime))
+                .unwrap();
+        }
         // Non-jsonl files are ignored.
         fs::write(p1.join("note.txt"), "x").unwrap();
         let cutoff = std::time::SystemTime::UNIX_EPOCH;

@@ -98,7 +98,7 @@ fn events_route_by_emission_scope_without_following_the_active_project() {
     let _env = gwt_core::test_support::env_lock().lock().unwrap();
     let fixture = tempfile::tempdir().expect("routing fixture");
     let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(fixture.path());
-    let _rust_log = gwt_core::test_support::ScopedEnvVar::set(
+    let _rust_log = gwt_core::env::ScopedEnvOverride::set(
         "RUST_LOG",
         "logging_project_routing=info,gwt_core::logging::routing_test=info",
     );

@@ -2372,6 +2372,9 @@ pub struct IssueMonitorReleasedFailure {
 /// without bound while the Monitor runs unattended.
 const REQUEUE_AUDIT_CAP: usize = 100;
 
+const DELIVERED_VERIFICATION_HOLD_REASON: &str =
+    "delivered Issue is awaiting PM or main verification, or release verification";
+
 /// Issue #4228: how a persisted launch profile is decoded.
 ///
 /// Before #4228 the pool wrote one `codex_fast_mode` bit whose meaning depended
@@ -17839,6 +17842,15 @@ impl IssueMonitorState {
             item.issue.body.as_deref().unwrap_or(""),
         );
         let declaration = self.verification_declaration(issue_number);
+        // An explicit verification requeue can launch. Once the claim consumes
+        // its release record, the pending delivery carries its requeue reason.
+        let operator_requeued = self
+            .released_failures
+            .get(&issue_number)
+            .is_some_and(|release| release.operator_requested)
+            || self.pending_launch_deliveries.iter().any(|delivery| {
+                delivery.issue_number == issue_number && delivery.requeue_reason.is_some()
+            });
         !criteria.unchecked.is_empty()
             && criteria.unchecked.iter().all(|id| {
                 let mut entries = criteria
@@ -17856,6 +17868,9 @@ impl IssueMonitorState {
                     });
                     text.contains("[main-verification]")
                         || text.contains("(main-verification)")
+                        || (!operator_requeued
+                            && (text.contains("[release-verification]")
+                                || text.contains("(release-verification)")))
                         || pm
                         || declaration.is_some_and(|declaration| {
                             declaration.criteria.iter().any(|criterion| {
@@ -19531,7 +19546,7 @@ impl IssueMonitorState {
             return self.review_dispatch_exclusion_reason(issue_number);
         }
         if self.delivered_verification_launch_held(issue_number) {
-            return Some("delivered Issue is awaiting PM or main verification".into());
+            return Some(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
         self.agent_schedule_launch_exclusion(issue_number)
             .map(|reason| format!("schedule admission: {reason}"))
@@ -22147,7 +22162,7 @@ impl IssueMonitorState {
     fn claim_candidate_exclusions_without_dependencies(&self, issue_number: u64) -> Vec<String> {
         let mut reasons = Vec::new();
         if self.delivered_verification_launch_held(issue_number) {
-            reasons.push("delivered Issue is awaiting PM or main verification".into());
+            reasons.push(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
         if self.autonomous_record(issue_number).is_some_and(|record| {
             record.failed_review_veto() && !record.merged_evidence_reviews.is_empty()
@@ -57393,6 +57408,90 @@ mod tests {
             .push_str("- [ ] AC-3: 別の修正を実装する\n");
         monitor.record_candidate(candidate);
         assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 42);
+    }
+
+    #[test]
+    fn issue_8098_release_verification_holds_launch_after_bookkeeping() {
+        let repo = relaunch_repo();
+        let path = repo.path();
+        let branch = "work/issue-8086";
+        git_in(path, &["switch", "-c", branch]);
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_autonomous_mode(true);
+        monitor.set_gui_connected(true);
+        let mut candidate = checked_issue(8086);
+        candidate.body = Some("## 受け入れ条件\n- [x] AC-1: 修正する\n- [ ] AC-2: [release-verification] 確認主体: オーナー。配信後の実機で確認する\n".into());
+        let now = "2026-11-28T12:00:00Z";
+        scan_queued_candidates(&mut monitor, std::slice::from_ref(&candidate), now);
+        let merge_sha = git_in(path, &["rev-parse", "HEAD"]);
+        monitor.record_merged_issue_settlement(
+            8086,
+            8090,
+            Some(merge_sha.clone()),
+            MergedIssueSettlementAction::ContinueWork {
+                unmet: vec!["AC-2".into()],
+            },
+            now,
+        );
+        monitor.prioritize_launch_now(8086);
+        assert_eq!(
+            issue_monitor_owner_branch_delivery(path, "develop", branch),
+            OwnerBranchDelivery::Delivered
+        );
+        let before_bookkeeping = monitor.clone().next_launch_request(now);
+
+        std::fs::create_dir_all(path.join(".gwt/work")).unwrap();
+        std::fs::write(path.join(".gwt/work/events.jsonl"), "{}\n").unwrap();
+        git_in(path, &["add", ".gwt/work/events.jsonl"]);
+        git_in(path, &["commit", "-m", "chore(work): record settlement"]);
+        assert_eq!(
+            issue_monitor_owner_branch_delivery(path, "develop", branch),
+            OwnerBranchDelivery::Delivered
+        );
+        let mut restored = test_monitor_with_prefs(monitor.config.clone(), monitor.prefs());
+        restored.set_gui_connected(true);
+        scan_queued_candidates(&mut restored, std::slice::from_ref(&candidate), now);
+        restored.prioritize_launch_now(8086);
+        assert!(restored.next_launch_request(now).is_none());
+        assert!(before_bookkeeping.is_none());
+
+        let mut operator = restored.clone();
+        operator.record_merged_issue_settlement(
+            8086,
+            8090,
+            Some(merge_sha),
+            MergedIssueSettlementAction::AwaitVerification {
+                unmet: vec!["AC-2".into()],
+            },
+            now,
+        );
+        let verification_ready = "2026-11-29T00:00:00Z";
+        assert!(matches!(
+            operator.requeue_failed_issue(8086, "release is ready", verification_ready),
+            IssueMonitorRequeueOutcome::Requeued { .. }
+        ));
+        assert!(operator.apply_confirmed_claim(
+            8086,
+            "claim-8086",
+            "host/session",
+            "claim-effect-8086",
+            verification_ready,
+        ));
+        assert_eq!(operator.take_pending_launch_requests().len(), 1);
+
+        candidate
+            .body
+            .as_mut()
+            .unwrap()
+            .push_str("- [ ] AC-3: 別の修正を実装する\n");
+        restored.record_candidate(candidate);
+        assert_eq!(
+            restored.next_launch_request(now).unwrap().issue_number,
+            8086
+        );
     }
 
     #[test]
