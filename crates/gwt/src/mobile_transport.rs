@@ -7,9 +7,11 @@ use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    mobile_host::transport::MAX_FRAME_BYTES,
+    mobile_connection::{AuthorizationError, MobileConnection},
+    mobile_host::transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
+    project_transport::ClientProjectBinding,
     protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
 };
 
@@ -199,6 +201,104 @@ pub fn encode_mobile_snapshot(
             Ok(frame)
         })
         .collect()
+}
+
+/// Encoded frames and the exact pane scope they carry.
+pub struct MobileSnapshotDelivery {
+    project: ProjectKey,
+    pane_ids: Vec<String>,
+    frames: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SnapshotSendError {
+    #[error("mobile snapshot frame index is out of range")]
+    FrameIndex,
+    #[error("mobile snapshot client or pane scope is no longer current")]
+    Scope,
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+    #[error(transparent)]
+    Transport(#[from] HostWebRtcError),
+}
+
+impl MobileSnapshotDelivery {
+    /// Prepare a bounded snapshot from a trusted Host projection before taking
+    /// the session and authorization locks.
+    pub fn new(
+        app_version: &str,
+        tab: &ProjectTabView,
+        snapshot_id: &str,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileSnapshotError> {
+        let event = build_mobile_snapshot(
+            app_version,
+            tab,
+            authorized_project,
+            source_project,
+            &allows_pane,
+        )
+        .ok_or(MobileSnapshotError::NotAllowed)?;
+        let frames = encode_mobile_snapshot(
+            &event,
+            snapshot_id,
+            authorized_project,
+            source_project,
+            allows_pane,
+        )?;
+        let BackendEvent::WorkspaceState { workspace } = event else {
+            return Err(MobileSnapshotError::NotAllowed);
+        };
+        let [tab] = workspace.tabs.as_slice() else {
+            return Err(MobileSnapshotError::NotAllowed);
+        };
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: tab
+                .workspace
+                .windows
+                .iter()
+                .map(|pane| pane.id.clone())
+                .collect(),
+            frames,
+        })
+    }
+
+    pub fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Attempt one write. Backpressure returns false and leaves retry or
+    /// discard to the caller. The caller supplies the binding captured for
+    /// this connection and a current Host pane scope. The scope check runs
+    /// under both fences and must stay synchronous and avoid reentering them.
+    pub fn try_send_frame(
+        &self,
+        index: usize,
+        peer: &mut HostWebRtcPeer,
+        connection: &MobileConnection,
+        client: &ClientProjectBinding,
+        now: impl FnOnce() -> u64,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<bool, SnapshotSendError> {
+        let frame = self
+            .frames
+            .get(index)
+            .ok_or(SnapshotSendError::FrameIndex)?;
+        let binding = peer.peer_binding().ok_or(HostWebRtcError::Channel)?;
+        connection
+            .with_authorized_read(&self.project, &binding, now, || {
+                Ok(client.while_current(&self.project, || {
+                    if !self.pane_ids.iter().all(|id| allows_pane(id)) {
+                        return Err(SnapshotSendError::Scope);
+                    }
+                    Ok(peer.try_send_text(frame)?)
+                }))
+            })?
+            .ok_or(SnapshotSendError::Scope)?
+    }
 }
 
 /// Decoded payload. The caller supplies the authenticated session and Project
