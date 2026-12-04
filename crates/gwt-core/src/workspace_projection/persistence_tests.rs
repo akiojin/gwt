@@ -17857,3 +17857,55 @@ fn exact_close_projection_proof_preserves_replay_and_rejects_divergent_ids() {
     assert_eq!(fs::read(&proof_path).unwrap(), proof_before);
     assert_eq!(fs::read(&closes).unwrap(), closes_before);
 }
+
+/// Issue #8111 AC-1: the routes that contain Work projection I/O attribute
+/// their time to lock wait, load, save and transaction markers.
+#[test]
+fn issue_8111_projection_io_is_attributed_to_phases() {
+    use super::io_profile::{ProjectionIoPhase, ProjectionIoProfileScope};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let works = temp.path().join("project-state/works.json");
+    let at = "2026-12-04T00:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let mut projection = WorkItemsProjection::empty(at);
+    projection.apply_event(sample_work_event("work-1", at));
+
+    let scope = ProjectionIoProfileScope::start();
+    save_workspace_work_items_projection_to_path(&works, &projection).expect("save works.json");
+    load_workspace_work_items_from_path(&works)
+        .expect("load works.json")
+        .expect("items");
+    let totals = scope.finish();
+    // The save re-reads the previous file; that read belongs to the save.
+    assert_eq!(totals.get(ProjectionIoPhase::Save).count, 1);
+    assert_eq!(totals.get(ProjectionIoPhase::Load).count, 1);
+
+    let scope = ProjectionIoProfileScope::start();
+    update_workspace_projection_with_journal_paths(
+        &temp.path().join("project-state/current.json"),
+        &temp.path().join("project-state/journal.jsonl"),
+        &temp.path().join("repo"),
+        WorkspaceProjectionUpdate {
+            title: Some("Attribute projection I/O".to_string()),
+            status_category: Some(WorkspaceStatusCategory::Active),
+            status_text: None,
+            owner: None,
+            next_action: None,
+            summary: None,
+            progress_summary: None,
+            agent_session_id: Some("session-1".to_string()),
+            agent_current_focus: None,
+            agent_title_summary: None,
+        },
+    )
+    .expect("update workspace projection");
+    let totals = scope.finish();
+    // This transaction carries no Work items, so it publishes none.
+    for phase in [ProjectionIoPhase::LockWait, ProjectionIoPhase::Marker] {
+        assert!(
+            totals.get(phase).count >= 1,
+            "{} was not attributed: {totals:?}",
+            phase.name()
+        );
+    }
+}

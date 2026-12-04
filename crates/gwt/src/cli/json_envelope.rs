@@ -142,6 +142,9 @@ pub(super) fn dispatch_input<E: CliEnv>(
     // this is a no-op in tests and in the argv path.
     let read_only = super::hook::workflow_policy::is_read_only_json_envelope_operation(&operation);
     let operation_started = std::time::Instant::now();
+    // Issue #8111 AC-1: attribute the Work projection I/O this process does
+    // for the operation; an operation that touches no projection adds nothing.
+    let projection_io = crate::perf::ProjectionIoPhases::for_operation(&operation);
     // Issue #4850: the warning sink is per thread; clear whatever an earlier
     // operation on this thread left behind before this one runs.
     super::operation_warnings::take();
@@ -218,6 +221,7 @@ pub(super) fn dispatch_input<E: CliEnv>(
     };
     let warnings = super::operation_warnings::take();
     crate::perf::record_operation(&operation, operation_started.elapsed(), read_only);
+    drop(projection_io);
     match outcome {
         Ok(result) => {
             let super::governance::GovernedCommandOutput {

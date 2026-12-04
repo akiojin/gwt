@@ -628,6 +628,9 @@ where
 {
     let mut phases =
         crate::perf::global::RoutePhaseClock::start(crate::perf::PerfRoute::WorkEventsIngest);
+    // Issue #8111 AC-1: how much of this pass was Work projection I/O.
+    let _projection_io =
+        crate::perf::ProjectionIoPhases::for_route(crate::perf::PerfRoute::WorkEventsIngest);
     let mut summary = WorkEventsIngestSummary::default();
     // Current and Works form one startup admission boundary. A failed Current
     // read must not let the subsequent ingest/reconcile create an empty Work.

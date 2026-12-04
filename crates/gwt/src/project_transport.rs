@@ -1763,13 +1763,21 @@ async fn workspace_update_handler(
     let session_id = principal.session_id().to_string();
     let mutation_project_root = project_root.clone();
     let result = tokio::task::spawn_blocking(move || {
-        crate::apply_bound_authenticated_workspace_update_with_operation_id(
+        // Issue #8111 AC-1: `gwtd:workspace.update` is measured in the gwtd
+        // process; the Host records how much of it was this mutation and how
+        // much of the mutation was Work projection I/O.
+        let started = std::time::Instant::now();
+        let projection_io = crate::perf::ProjectionIoPhases::for_host_operation("workspace.update");
+        let result = crate::apply_bound_authenticated_workspace_update_with_operation_id(
             &mutation_project_root,
             &session_id,
             &execution_binding,
             request,
             operation_id.as_deref(),
-        )
+        );
+        drop(projection_io);
+        crate::perf::record_operation_phase("workspace.update", "host_apply", started.elapsed());
+        result
     })
     .await;
 
