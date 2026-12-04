@@ -952,16 +952,30 @@ impl FinalizedAgentCapabilityLaunch<'_> {
         // Issue #5478 AC-3: Monitor must not materialize another producer over
         // an Active owner. Manual concurrent launches retain SPEC #3590, and
         // the projection read also covers generation-less legacy executions.
-        if session.launch_route == gwt_agent::LaunchRoute::Autonomous
-            && crate::cli::execution_state::load(worktree)
-                .map_err(|error| error.to_string())?
-                .is_some_and(|record| {
-                    record.owner_kind == owner.kind
-                        && record.owner_number == owner.number
-                        && record.status
-                            == crate::cli::execution_state::ExecutionControlStatus::Active
-                })
+        if let Some(active) = (session.launch_route == gwt_agent::LaunchRoute::Autonomous)
+            .then(|| crate::cli::execution_state::load(worktree))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten()
+            .filter(|record| {
+                record.owner_kind == owner.kind
+                    && record.owner_number == owner.number
+                    && record.status == crate::cli::execution_state::ExecutionControlStatus::Active
+            })
         {
+            if gwt_agent::validate_session_id_path_component(&active.primary_session_id).is_ok()
+                && matches!(
+                    gwt_agent::inspect_session_path(
+                        &sessions_dir.join(format!("{}.toml", active.primary_session_id))
+                    ),
+                    gwt_agent::SessionPathState::Missing
+                )
+            {
+                return Err(crate::cli::execution_state::missing_monitor_holder_refusal(
+                    owner.number,
+                )
+                .into());
+            }
             return Err(format!(
                 "Issues owner {} #{} already has an Active execution; inspect execution.status and continue the existing holder; if stale, use its recommended recovery before requeueing",
                 owner.kind.as_str(),

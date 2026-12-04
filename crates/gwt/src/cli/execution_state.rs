@@ -838,11 +838,14 @@ pub fn holder_status_permits_generation_reclaim(status: gwt_agent::AgentStatus) 
 /// Issues keys its stranded-hold release on it, so the text has one
 /// source.
 pub const EXECUTION_GENERATION_CONFLICT_PREFIX: &str = "an execution generation already exists for";
+pub(crate) const MISSING_MONITOR_HOLDER_DETAIL: &str =
+    "already has an Active execution: the holder Session is missing.";
 
 /// Whether a launch failure message is the held-generation refusal.
 #[must_use]
 pub fn is_execution_generation_conflict(message: &str) -> bool {
     message.contains(EXECUTION_GENERATION_CONFLICT_PREFIX)
+        || message.contains(MISSING_MONITOR_HOLDER_DETAIL)
 }
 
 /// Issue #3964 AC-1 / AC-4: what still holds an owner's generation, read from
@@ -1101,6 +1104,17 @@ pub fn classify_exact_session_runtime(
     sessions_dir: &Path,
     expected: &gwt_agent::SessionExecutionIdentity,
 ) -> io::Result<ExactSessionRuntimeDisposition> {
+    classify_session_runtime(sessions_dir, &expected.session_id, false, |identity| {
+        identity == expected
+    })
+}
+
+fn classify_session_runtime(
+    sessions_dir: &Path,
+    session_id: &str,
+    require_exact_child: bool,
+    matches_holder: impl Fn(&gwt_agent::SessionExecutionIdentity) -> bool,
+) -> io::Result<ExactSessionRuntimeDisposition> {
     gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
     let runtime_root = sessions_dir.join("runtime");
     let entries = match fs::read_dir(&runtime_root) {
@@ -1132,9 +1146,7 @@ pub fn classify_exact_session_runtime(
         else {
             continue;
         };
-        let sidecar = namespace
-            .path()
-            .join(format!("{}.json", expected.session_id));
+        let sidecar = namespace.path().join(format!("{session_id}.json"));
         match sidecar.try_exists() {
             Ok(false) => continue,
             Ok(true) => saw_sidecar = true,
@@ -1145,7 +1157,7 @@ pub fn classify_exact_session_runtime(
             Err(_) => {
                 // Issue #3934: an unreadable sidecar is ambiguous only while
                 // its Host is still around to be asked.
-                if crate::process::is_host_process_alive(host_pid) {
+                if require_exact_child || crate::process::is_host_process_alive(host_pid) {
                     saw_unknown = true;
                 } else {
                     saw_dead_host = true;
@@ -1160,8 +1172,12 @@ pub fn classify_exact_session_runtime(
         // partial sidecar left by a dead Host made the holder unclassifiable
         // and its generation could never be released.
         let host_alive = sidecar_host_is_alive(host_pid, &runtime);
-        if runtime.execution_identity.as_ref() != Some(expected) {
-            if host_alive {
+        if !runtime
+            .execution_identity
+            .as_ref()
+            .is_some_and(&matches_holder)
+        {
+            if require_exact_child || host_alive {
                 saw_unknown = true;
             } else {
                 saw_dead_host = true;
@@ -1173,7 +1189,7 @@ pub fn classify_exact_session_runtime(
             .zip(runtime.child_started_at)
             .filter(|(pid, started_at)| *pid > 0 && *started_at > 0)
         else {
-            if host_alive {
+            if require_exact_child || host_alive {
                 saw_unknown = true;
             } else {
                 saw_dead_host = true;
@@ -1185,6 +1201,18 @@ pub fn classify_exact_session_runtime(
         gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
         if child_alive {
             return Ok(ExactSessionRuntimeDisposition::Live);
+        }
+        if require_exact_child {
+            match crate::process::host_process_liveness(child_pid) {
+                Some(false) => saw_exited_child = true,
+                Some(true) => match crate::process::host_process_start_time(child_pid) {
+                    Some(started_at) if started_at != child_started_at => saw_exited_child = true,
+                    Some(_) => return Ok(ExactSessionRuntimeDisposition::Live),
+                    None => saw_unknown = true,
+                },
+                None => saw_unknown = true,
+            }
+            continue;
         }
         // Issue #5535: the child identity proves runtime absence even when
         // the sidecar cannot supply a unique successor-fencing proof.
@@ -1220,16 +1248,13 @@ pub fn classify_exact_session_runtime(
                 saw_exited_child = true;
                 continue;
             }
-            let handoff = fs::read(gwt_agent::manual_handoff_path(
-                sessions_dir,
-                &expected.session_id,
-            ))
-            .ok()
-            .and_then(|bytes| {
-                serde_json::from_slice::<gwt_agent::SessionManualHandoffFence>(&bytes).ok()
-            });
+            let handoff = fs::read(gwt_agent::manual_handoff_path(sessions_dir, session_id))
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<gwt_agent::SessionManualHandoffFence>(&bytes).ok()
+                });
             if handoff.as_ref().is_none_or(|handoff| {
-                handoff.execution_identity != *expected
+                !matches_holder(&handoff.execution_identity)
                     || handoff.host_pid != host_pid
                     || handoff.host_started_at != host_started_at
             }) {
@@ -1291,6 +1316,28 @@ pub fn classify_exact_session_runtime(
         ExactSessionRuntimeDisposition::Unknown
     } else {
         ExactSessionRuntimeDisposition::Absent
+    })
+}
+
+fn classify_bound_pty_runtime(
+    sessions_dir: &Path,
+    session_id: &str,
+    ledger: &ExecutionGenerationLedger,
+    generation: &ExecutionGeneration,
+) -> io::Result<ExactSessionRuntimeDisposition> {
+    classify_session_runtime(sessions_dir, session_id, true, |identity| {
+        identity.session_id == session_id
+            && identity.execution_binding.owner_kind == ledger.owner.kind.as_str()
+            && identity.execution_binding.owner_number == ledger.owner.number
+            && dunce::canonicalize(&identity.worktree_path).is_ok_and(|path| {
+                worktree_binding_hash(&path) == generation.identity.worktree_binding_hash
+            })
+            && execution_binding_authorizes_lifecycle_descendant(
+                ledger,
+                generation,
+                session_id,
+                &identity.execution_binding.identity,
+            )
     })
 }
 
@@ -1712,6 +1759,7 @@ pub enum StartupActiveGenerationReapOutcome {
     Unchanged,
 }
 
+const MISSING_SESSION_REAPER_REASON: &str = "missing Session recovery: ";
 const STARTUP_ACTIVE_REAPER_OPERATION_PREFIX: &str = "startup-active-reaper-v1:";
 
 fn startup_active_reaper_operation_id(candidate: &StartupActiveGenerationCandidate) -> String {
@@ -1914,13 +1962,31 @@ pub fn reap_startup_defunct_active_generation(
     expected_session: &gwt_agent::SessionExecutionIdentity,
     protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
 ) -> io::Result<StartupActiveGenerationReapOutcome> {
+    reap_active_generation(
+        candidate,
+        sessions_dir,
+        Some(expected_session),
+        protected_exact_sessions,
+        None,
+    )
+}
+
+fn reap_active_generation(
+    candidate: &StartupActiveGenerationCandidate,
+    sessions_dir: &Path,
+    expected_session: Option<&gwt_agent::SessionExecutionIdentity>,
+    protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
+    snapshot: Option<&crate::IssueMonitorWindowSnapshot>,
+) -> io::Result<StartupActiveGenerationReapOutcome> {
     validate_owner(candidate.owner)?;
     gwt_agent::validate_session_id_path_component(&candidate.session_id)
         .map_err(|error| invalid_generation_data(format!("invalid Session id: {error}")))?;
     if candidate.generation_id != candidate.execution_binding.generation_id
-        || candidate.session_id != expected_session.session_id
-        || expected_session.execution_binding.owner_kind != candidate.owner.kind.as_str()
-        || expected_session.execution_binding.owner_number != candidate.owner.number
+        || expected_session.is_some_and(|expected| {
+            candidate.session_id != expected.session_id
+                || expected.execution_binding.owner_kind != candidate.owner.kind.as_str()
+                || expected.execution_binding.owner_number != candidate.owner.number
+        })
     {
         return Ok(StartupActiveGenerationReapOutcome::Unchanged);
     }
@@ -2008,7 +2074,9 @@ pub fn reap_startup_defunct_active_generation(
                 &strict,
                 &current,
                 &candidate.session_id,
-                &expected_session.execution_binding.identity,
+                expected_session.map_or(&candidate.execution_binding, |expected| {
+                    &expected.execution_binding.identity
+                }),
             )
             || current_generation_has_prepared_transaction(&strict, &current.identity.generation_id)
         {
@@ -2017,51 +2085,111 @@ pub fn reap_startup_defunct_active_generation(
         owner_ledger = strict;
 
         gwt_agent::with_session_path_lease(sessions_dir, &candidate.session_id, |session_state| {
-            let gwt_agent::SessionPathState::Present(session) = session_state else {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            };
-            let Some(exact_session) = gwt_agent::SessionExecutionIdentity::from_session(&session)
-                .ok()
-                .flatten()
-            else {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            };
-            if exact_session != *expected_session
-                || dunce::canonicalize(&session.worktree_path).ok().as_ref()
-                    != Some(&context.worktree)
+            let reason = if let (gwt_agent::SessionPathState::Missing, Some(snapshot)) =
+                (&session_state, snapshot)
             {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            }
-            if protected_exact_sessions
-                .iter()
-                .any(|protected| protected == &exact_session)
-            {
-                return Ok(StartupActiveGenerationReapOutcome::Protected);
-            }
-            // An operator stop revokes its runtime, not the recoverable owner.
-            // Keep that authority while the exact stop's operator hold remains,
-            // including the interval before the host finishes tree teardown.
-            let prefs = crate::load_issue_monitor_prefs(
-                &crate::issue_monitor_prefs_path_for_repo_path(&candidate.worktree),
-            )?;
-            if prefs.monitor_runtime_stop_requests.iter().any(|request| {
-                request.issue_number == candidate.owner.number
-                    && request.execution_identity == exact_session
-            }) && crate::IssueMonitorState::with_prefs(Default::default(), prefs)
-                .stop_only_reason(candidate.owner.number)
-                .is_some()
-            {
-                return Ok(StartupActiveGenerationReapOutcome::Protected);
-            }
-            match gwt_agent::read_session_active_launch_handshake_under_lease(
-                sessions_dir,
-                &exact_session,
-            ) {
-                Ok(None) => {}
-                Ok(Some(_)) | Err(_) => return Ok(StartupActiveGenerationReapOutcome::Unchanged),
-            }
-            let (reason, exact_terminal) =
-                match classify_exact_session_runtime(sessions_dir, &exact_session)? {
+                let fresh = UtcTimestamp::parse_from_rfc3339(&snapshot.observed_at).is_ok_and(
+                    |observed_at| {
+                        let age = (UtcTimestamp::now() - observed_at).whole_seconds();
+                        observed_at > current.identity.activated_at
+                            && (0..=crate::issue_monitor::IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS)
+                                .contains(&age)
+                    },
+                );
+                if !fresh {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                if gwt_agent::active_launch_handshake_path(sessions_dir, &candidate.session_id)
+                    .try_exists()?
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                let mut pane = "absent";
+                for window in &snapshot.windows {
+                    let names_holder =
+                        window.session_id.as_deref() == Some(candidate.session_id.as_str());
+                    if names_holder
+                        || (!window.review_dispatch
+                            && window.issue_number == Some(candidate.owner.number))
+                    {
+                        if crate::issue_monitor::idle_window_is_alive(window.status) {
+                            return Ok(StartupActiveGenerationReapOutcome::Protected);
+                        }
+                        if names_holder {
+                            pane = "terminal";
+                        }
+                    }
+                }
+                let prefs = crate::load_issue_monitor_prefs(
+                    &crate::issue_monitor_prefs_path_for_repo_path(&candidate.worktree),
+                )?;
+                if crate::IssueMonitorState::with_prefs(Default::default(), prefs)
+                    .stop_only_reason(candidate.owner.number)
+                    .is_some()
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                let runtime = classify_bound_pty_runtime(
+                    sessions_dir,
+                    &candidate.session_id,
+                    &owner_ledger,
+                    &current,
+                )?;
+                if runtime != ExactSessionRuntimeDisposition::ChildExited {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                format!("{MISSING_SESSION_REAPER_REASON}holder pane {pane}; recorded PTY PID/start identity has no surviving process")
+            } else {
+                let gwt_agent::SessionPathState::Present(session) = session_state else {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                };
+                let Some(exact_session) =
+                    gwt_agent::SessionExecutionIdentity::from_session(&session)
+                        .ok()
+                        .flatten()
+                else {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                };
+                if Some(&exact_session) != expected_session
+                    || dunce::canonicalize(&session.worktree_path).ok().as_ref()
+                        != Some(&context.worktree)
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                }
+                if protected_exact_sessions
+                    .iter()
+                    .any(|protected| protected == &exact_session)
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                // An operator stop revokes its runtime, not the recoverable owner.
+                // Keep that authority while the exact stop's operator hold remains,
+                // including the interval before the host finishes tree teardown.
+                let prefs = crate::load_issue_monitor_prefs(
+                    &crate::issue_monitor_prefs_path_for_repo_path(&candidate.worktree),
+                )?;
+                if prefs.monitor_runtime_stop_requests.iter().any(|request| {
+                    request.issue_number == candidate.owner.number
+                        && request.execution_identity == exact_session
+                }) && crate::IssueMonitorState::with_prefs(Default::default(), prefs)
+                    .stop_only_reason(candidate.owner.number)
+                    .is_some()
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                match gwt_agent::read_session_active_launch_handshake_under_lease(
+                    sessions_dir,
+                    &exact_session,
+                ) {
+                    Ok(None) => {}
+                    Ok(Some(_)) | Err(_) => {
+                        return Ok(StartupActiveGenerationReapOutcome::Unchanged)
+                    }
+                }
+                let (reason, exact_terminal) = match classify_exact_session_runtime(
+                    sessions_dir,
+                    &exact_session,
+                )? {
                     ExactSessionRuntimeDisposition::Absent => (
                         "startup recovery found no runtime for the exact Active holder",
                         true,
@@ -2089,9 +2217,12 @@ pub fn reap_startup_defunct_active_generation(
                     ExactSessionRuntimeDisposition::Live
                     | ExactSessionRuntimeDisposition::Unknown => ("", false),
                 };
-            if !exact_terminal {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            }
+                if !exact_terminal {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                }
+
+                reason.to_string()
+            };
 
             let current = owner_ledger.current_generation().cloned().ok_or_else(|| {
                 invalid_generation_data("startup reaper current generation disappeared")
@@ -2119,7 +2250,7 @@ pub fn reap_startup_defunct_active_generation(
             )?;
             let recorded_at = UtcTimestamp::now();
             record.status = ExecutionControlStatus::Blocked;
-            record.blocked_reason = Some(reason.to_string());
+            record.blocked_reason = Some(reason.clone());
             record.missing_verification = Some("startup Active holder liveness".to_string());
             record.settled_at = Some(recorded_at);
             let projection = serialized_execution_projection(&record)?;
@@ -2131,7 +2262,7 @@ pub fn reap_startup_defunct_active_generation(
                     from_status: ExecutionControlStatus::Active,
                     to_status: ExecutionControlStatus::Blocked,
                     session_id: candidate.session_id.clone(),
-                    reason: reason.to_string(),
+                    reason,
                     operation_id: Some(operation_id.clone()),
                     recorded_at,
                     execution_control_json: projection.clone(),
@@ -2152,6 +2283,80 @@ pub fn reap_startup_defunct_active_generation(
             Ok(StartupActiveGenerationReapOutcome::Reaped)
         })
     })
+}
+
+/// Recover a missing Session on the native Issues launch path, using the
+/// physical owner's pane census and the same exact PTY probe as the reaper.
+pub(crate) fn recover_missing_monitor_holder(
+    worktree: &Path,
+    sessions_dir: &Path,
+    issue_number: u64,
+    snapshot: &crate::IssueMonitorWindowSnapshot,
+) -> Result<bool, String> {
+    let active = || {
+        load(worktree).ok().flatten().filter(|record| {
+            record.owner_number == issue_number && record.status == ExecutionControlStatus::Active
+        })
+    };
+    let Some(mut record) = active() else {
+        return Ok(false);
+    };
+    let owner = ExecutionOwnerKey {
+        kind: record.owner_kind,
+        number: issue_number,
+    };
+    if !integrity_ok(&record) {
+        // Keep the same authoritative publication repair as launch finalization.
+        let _ = heal_missing_generation_publication(worktree, owner);
+        let Some(healed) = active().filter(integrity_ok) else {
+            return Ok(false);
+        };
+        record = healed;
+    }
+    let session_id = &record.primary_session_id;
+    if gwt_agent::validate_session_id_path_component(session_id).is_err()
+        || !matches!(
+            gwt_agent::inspect_session_path(&sessions_dir.join(format!("{session_id}.toml"))),
+            gwt_agent::SessionPathState::Missing
+        )
+    {
+        return Ok(false);
+    }
+    let Some(ledger) = load_generation_ledger(worktree, owner).ok().flatten() else {
+        // Launch finalization owns legacy or lost publication recovery.
+        return Ok(false);
+    };
+    let Some(current) = ledger
+        .current_generation()
+        .filter(|current| ledger.effective_status_for(current) == ExecutionControlStatus::Active)
+    else {
+        return Ok(false);
+    };
+    let candidate = StartupActiveGenerationCandidate {
+        worktree: dunce::canonicalize(worktree).map_err(|error| error.to_string())?,
+        owner,
+        generation_id: current.identity.generation_id.clone(),
+        session_id: session_id.clone(),
+        execution_binding: execution_binding_for_generation(&ledger, current),
+        replay_operation_id: None,
+    };
+    match reap_active_generation(&candidate, sessions_dir, None, &[], Some(snapshot)) {
+        Ok(
+            StartupActiveGenerationReapOutcome::Reaped
+            | StartupActiveGenerationReapOutcome::Replayed,
+        ) => return Ok(true),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(issue_number, %error, "missing Session holder recovery refused")
+        }
+    }
+    Err(missing_monitor_holder_refusal(issue_number))
+}
+
+pub(crate) fn missing_monitor_holder_refusal(issue_number: u64) -> String {
+    format!(
+        "Issues owner #{issue_number} {MISSING_MONITOR_HOLDER_DETAIL} A fresh launch requires both an absent or terminal pane and confirmed exit of the recorded PTY process tree. The PM must confirm the PTY has exited and close any remaining pane before using issue.monitor.stop with params {{\"number\":{issue_number},\"reason\":\"release stranded execution\"}} for audited operator recovery."
+    )
 }
 
 /// Issue #4200: operation-id prefix for a generation released because the
@@ -3435,6 +3640,28 @@ fn diagnose_owner_with(
                 None
             }
         },
+        None if diagnosis.holder_session_state.as_deref() == Some("missing")
+            && status == ExecutionControlStatus::Blocked
+            && diagnosis.reaped_at.is_some()
+            && ledger
+                .lifecycle_events_for(&current.identity.generation_id)
+                .max_by_key(|event| event.sequence)
+                .is_some_and(|event| {
+                    event.session_id == holder_session_id
+                        && event.reason.starts_with(MISSING_SESSION_REAPER_REASON)
+                }) =>
+        {
+            match classify_bound_pty_runtime(&sessions_dir, &holder_session_id, &ledger, current) {
+                Ok(ExactSessionRuntimeDisposition::Absent) => {
+                    Some(ExactSessionRuntimeDisposition::ChildExited)
+                }
+                Ok(runtime) => Some(runtime),
+                Err(error) => {
+                    diagnosis.warnings.push(error.to_string());
+                    None
+                }
+            }
+        }
         None => None,
     };
     diagnosis.holder_runtime = Some(
@@ -12969,7 +13196,7 @@ fn evaluate_pr_handoff(
     ready_handoff: bool,
     allow_ready_adjudication: bool,
 ) -> Result<Vec<crate::cli::verification_record::VerificationAdjudicationRef>, String> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -14556,7 +14783,7 @@ fn diagnose_with_mode(
             }
         }
         if snapshot.binding_state == ExecutionBindingState::Bound
-            && std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
+            && gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
         {
             match crate::daemon_runtime::HookForwardTarget::from_env_strict() {
                 Ok(Some(_)) => {}
@@ -16767,7 +16994,10 @@ fn repair_corrupt_execution_impl(
             // authority.
             validate_repair_authority_expectation(context, session_id, &authority_expectation)?;
             if let Some(requester) = pm_requester {
-                if std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok().as_deref() != Some(requester)
+                if gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+                    .ok()
+                    .as_deref()
+                    != Some(requester)
                     || !crate::cli::pm::caller_is_registered_pm(&worktree)
                 {
                     return Err(io::Error::new(
@@ -17717,8 +17947,8 @@ fn run_pm_session_repair(
         out.push_str("execution: targeted repair refused — requires this repository's registered PM; inspect pm.status\n");
         return Ok(2);
     }
-    let requester =
-        std::env::var(gwt_agent::GWT_SESSION_ID_ENV).expect("registered PM has an ambient Session");
+    let requester = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+        .expect("registered PM has an ambient Session");
     let context = (|| {
         gwt_agent::validate_session_id_path_component(session_id).map_err(io::Error::other)?;
         let session = gwt_agent::Session::load(
@@ -18328,7 +18558,7 @@ fn run_impl<E: CliEnv>(
         );
     }
     if matches!(&command, ExecutionCommand::Status) {
-        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+        let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
         let snapshot = diagnose(&invocation_scope, session_id.as_deref());
         out.push_str(&serde_json::to_string_pretty(&snapshot).map_err(|error| {
             SpecOpsError::from(ApiError::Unexpected(format!(
@@ -18345,7 +18575,7 @@ fn run_impl<E: CliEnv>(
         ExecutionCommand::Reopen { .. } => Some("reopen"),
         _ => None,
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -19700,7 +19930,7 @@ fn run_adopt_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
 
     #[test]
     fn execution_owner_key_generates_the_canonical_work_owner_label() {
@@ -20055,8 +20285,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let session = gwt_agent::Session::new(home.path(), "work", gwt_agent::AgentId::Codex);
         let sessions = gwt_core::paths::gwt_sessions_dir();
         session.save(&sessions).unwrap();
@@ -20103,8 +20332,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let repo = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -20148,8 +20376,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let repo = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -20195,8 +20422,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20227,8 +20453,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20401,8 +20626,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20499,8 +20723,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20579,8 +20802,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20623,8 +20845,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20696,8 +20917,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20753,8 +20973,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -20875,8 +21094,7 @@ mod tests {
             1_791_187_159,
         );
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -21024,8 +21242,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -21101,8 +21318,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -21198,8 +21414,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, (status, settlement, source)) in [
             (
@@ -21278,8 +21493,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -21348,8 +21562,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -21482,15 +21695,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for activated in [true, false] {
             let iteration_home = home
                 .path()
                 .join(if activated { "activated" } else { "aborted" });
-            let _home = ScopedEnvVar::set("HOME", &iteration_home);
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", &iteration_home);
+            let _home = ScopedGwtHome::set(&iteration_home);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let worktree = dir.path().join("owner-worktree");
@@ -21685,8 +21896,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -21758,8 +21968,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_owner();
@@ -22218,8 +22427,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _session_env = unset_live_session_env();
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().unwrap();
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let session_id = "completed-exact-close-3590";
@@ -22327,8 +22535,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -22401,8 +22608,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -22529,6 +22735,125 @@ mod tests {
         );
     }
 
+    #[test]
+    fn monitor_recovers_missing_session_only_with_dead_pane_and_pty_evidence() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let host_pid = std::process::id();
+        let host_started_at = crate::process::host_process_start_time(host_pid).unwrap();
+
+        for (index, (session_id, child)) in [
+            ("missing-session-dead-pty", Some((i32::MAX as u32, 1))),
+            (
+                "missing-session-live-pty",
+                Some((host_pid, host_started_at)),
+            ),
+            ("missing-session-unknown-pty", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let worktree = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+            let owner = ExecutionOwnerKey {
+                number: generation_owner().number + index as u64,
+                ..generation_owner()
+            };
+            let (candidate, identity) =
+                startup_reaper_active_fixture(worktree.path(), owner, session_id);
+            if let Some((child_pid, child_started_at)) = child {
+                gwt_agent::SessionRuntimeState::for_execution_process(
+                    gwt_agent::AgentStatus::Running,
+                    &identity,
+                    1,
+                    host_started_at,
+                    child_pid,
+                    child_started_at,
+                )
+                .save(&gwt_agent::runtime_state_path_for_pid(
+                    &sessions_dir,
+                    host_pid,
+                    session_id,
+                ))
+                .unwrap();
+            }
+            fs::remove_file(sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+            let snapshot = crate::IssueMonitorWindowSnapshot {
+                project_tab_id: "project".into(),
+                observed_at: UtcTimestamp::now().to_rfc3339(),
+                windows: Vec::new(),
+            };
+            let before = generation_authority_bytes(worktree.path(), owner);
+
+            let result = recover_missing_monitor_holder(
+                worktree.path(),
+                &sessions_dir,
+                owner.number,
+                &snapshot,
+            );
+
+            if session_id == "missing-session-dead-pty" {
+                assert!(result.unwrap());
+                let ledger = load_generation_ledger(worktree.path(), owner)
+                    .unwrap()
+                    .unwrap();
+                let events = ledger
+                    .lifecycle_events_for(&candidate.generation_id)
+                    .collect::<Vec<_>>();
+                assert_eq!(events.len(), 1);
+                assert!(events[0].reason.contains("pane"));
+                assert_eq!(
+                    diagnose_owner(worktree.path(), owner)
+                        .holder_runtime
+                        .as_deref(),
+                    Some("child_exited"),
+                );
+                let inventory =
+                    crate::session_inventory::observe_sessions(worktree.path(), &sessions_dir);
+                assert!(inventory.uncertainties.iter().any(|row| {
+                    row.session_id.as_deref() == Some(session_id)
+                        && row.reason.starts_with("session_unreadable:")
+                }));
+                let observations =
+                    crate::issue_monitor_worker::read_execution_observations_from_inventory(
+                        worktree.path(),
+                        &[owner.number],
+                        &inventory,
+                    );
+                let observation = &observations[&owner.number];
+                assert!(!observation.process_held);
+                assert_eq!(
+                    observation.exited_holder_session_id.as_deref(),
+                    Some(session_id)
+                );
+                assert!(observation.held_holder_session_id.is_none());
+                assert!(ledger.current_generation_reaped_at().is_some());
+                assert!(events[0].reason.contains("PID"));
+                assert_eq!(events[0].to_status, ExecutionControlStatus::Blocked);
+                let request = successor_request(
+                    "missing-session-successor",
+                    "gwt-host-launch",
+                    FRESH_LINKED_OWNER_LAUNCH_SOURCE,
+                );
+                prepare_fresh_linked_owner_launch_successor(worktree.path(), owner, &request)
+                    .expect("dead holder must admit a new genesis launch");
+                let successor = activate_successor(worktree.path(), owner, &request).unwrap();
+                assert_eq!(
+                    load_generation_ledger(worktree.path(), owner)
+                        .unwrap()
+                        .unwrap()
+                        .current_generation_id,
+                    successor.generation_id,
+                );
+            } else {
+                let message = result.unwrap_err();
+                assert!(message.contains("issue.monitor.stop"), "{message}");
+                assert_eq!(generation_authority_bytes(worktree.path(), owner), before);
+            }
+        }
+    }
+
     /// A selected startup restore holder is protected by its complete durable
     /// Session identity. A stale classification alone may not mutate it.
     #[test]
@@ -22537,8 +22862,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -22625,8 +22949,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         for (index, failure_point) in [
@@ -22700,8 +23023,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         for (index, artifact) in ["projection", "pointer"].into_iter().enumerate() {
@@ -22756,8 +23078,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -22808,8 +23129,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         for (index, evidence) in ["live", "unknown"].into_iter().enumerate() {
@@ -22886,8 +23206,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         let worktree = tempfile::tempdir().unwrap();
@@ -23009,8 +23328,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         let worktree = tempfile::tempdir().unwrap();
@@ -23078,8 +23396,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         let worktree = tempfile::tempdir().unwrap();
@@ -23145,8 +23462,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         // Each owner needs its own worktree: the flat execution-control mirror
@@ -23385,8 +23701,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         // Issue #3964 AC-2: a durably Running holder whose every Host is gone
@@ -23488,8 +23803,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -23559,8 +23873,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -23633,8 +23946,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -23699,8 +24011,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -23766,8 +24077,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let project = tempfile::tempdir().unwrap();
         let main = project.path().join("main");
@@ -23833,8 +24143,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -23879,8 +24188,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24000,8 +24308,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24075,8 +24382,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24225,8 +24531,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24271,8 +24576,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24351,8 +24655,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24405,8 +24708,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24441,8 +24743,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24476,8 +24777,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24516,8 +24816,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, kind) in [ExecutionOwnerKind::Issue, ExecutionOwnerKind::Spec]
             .into_iter()
@@ -24678,7 +24977,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -24822,7 +25121,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let project = tempfile::tempdir().unwrap();
         let main = project.path().join("main");
@@ -24958,8 +25257,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -25063,8 +25361,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -25100,8 +25397,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let repo_a = tempfile::tempdir().unwrap();
         let repo_b = tempfile::tempdir().unwrap();
@@ -25157,8 +25453,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
 
@@ -25279,8 +25574,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
 
@@ -25411,8 +25705,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -25483,8 +25776,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -25537,8 +25829,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -25674,8 +25965,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25719,8 +26009,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let predecessor_dir = tempfile::tempdir().unwrap();
         let successor_dir = tempfile::tempdir().unwrap();
@@ -25810,8 +26099,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25850,8 +26138,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25885,8 +26172,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25919,8 +26205,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25982,8 +26267,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let sessions = tempfile::tempdir().unwrap();
 
@@ -26067,8 +26351,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26201,8 +26484,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -26280,8 +26562,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -26350,8 +26631,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -26423,8 +26703,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26485,8 +26764,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let original = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
@@ -26513,8 +26791,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26553,8 +26830,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let original = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
@@ -26582,8 +26858,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26630,8 +26905,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26678,8 +26952,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26717,8 +26990,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, failure_point) in [
             GenerationWriteFailurePoint::AfterLedger,
@@ -26783,8 +27055,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, failure_point) in [
             GenerationWriteFailurePoint::AfterLedger,
@@ -26851,8 +27122,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26885,8 +27155,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let owner = generation_owner();
@@ -26914,8 +27183,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -26964,8 +27232,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let spec_worktree = tempfile::tempdir().unwrap();
         let issue_worktree = tempfile::tempdir().unwrap();
@@ -27009,8 +27276,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27047,8 +27313,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27099,8 +27364,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27173,8 +27437,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27230,8 +27493,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27270,8 +27532,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27333,8 +27594,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27404,8 +27664,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27545,8 +27804,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let owner = generation_owner();
 
@@ -27663,8 +27921,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27705,8 +27962,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27747,8 +28003,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -27922,8 +28177,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28030,8 +28284,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28098,7 +28351,7 @@ mod tests {
     #[test]
     fn issue_3730_session_worktree_io_error_is_not_missing() {
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_owner();
@@ -28144,8 +28397,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28189,8 +28441,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28272,8 +28523,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28337,8 +28587,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28550,8 +28799,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28596,8 +28844,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28696,8 +28943,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let owner = generation_owner();
 
@@ -28776,8 +29022,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -28861,8 +29106,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let unknown_owner = generation_owner();
 
@@ -29249,8 +29493,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -29277,8 +29520,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -29332,8 +29574,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -29414,8 +29655,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -29460,8 +29700,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -29849,7 +30088,7 @@ mod tests {
         // The fixed origin maps every run to the same issue cache root; a
         // private gwt home keeps another run's issue #77 entry out of view.
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _home = ScopedGwtHome::set(home.path());
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         assert_eq!(detect_owner_kind_evidence(dir.path(), 77), None);
 
@@ -29874,15 +30113,16 @@ mod tests {
     mod command {
         use super::*;
         use crate::cli::{run_collect, CliCommand, TestEnv};
+        use gwt_core::test_support::ScopedEnvOverride;
 
         fn run_cmd(
             repo: &Path,
             command: ExecutionCommand,
         ) -> Result<(i32, String), gwt_github::SpecOpsError> {
-            let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
-            let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
+            let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+            let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
             if let ExecutionCommand::Reopen { reason } = &command {
-                if let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+                if let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                     .ok()
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty())
@@ -30145,7 +30385,7 @@ mod tests {
         }
 
         fn status_snapshot(repo: &Path, session_id: &str) -> serde_json::Value {
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let (code, out) =
                 run_cmd(repo, ExecutionCommand::Status).expect("run execution.status");
             assert_eq!(code, 0, "{out}");
@@ -30205,7 +30445,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+            let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let dir = tempfile::tempdir().unwrap();
 
             let (code, out) = run_cmd(dir.path(), ExecutionCommand::Status).unwrap();
@@ -30293,8 +30533,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("sessions home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("worktree fixture");
             let sessions_dir = gwt_core::paths::gwt_sessions_dir();
 
@@ -30345,7 +30584,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("isolated Session ledger");
-            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("worktree fixture");
             let mut session = gwt_agent::Session::new(
                 repo.path(),
@@ -30398,8 +30637,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-route";
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
@@ -30427,10 +30665,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-autonomous";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
 
@@ -30523,10 +30760,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4427-genuine";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
 
@@ -30557,10 +30793,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-genuine";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
 
@@ -30592,10 +30827,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-manual";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Manual);
 
@@ -30626,10 +30860,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-blocked-output";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             prepare_generation_bound_execution(
                 repo.path(),
@@ -30677,10 +30910,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-blocked-issue-output";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             prepare_generation_bound_execution_for_owner(
                 repo.path(),
@@ -30723,8 +30955,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
 
             let matching = tempfile::tempdir().expect("matching fixture");
             let matching_session = "session-status-matching";
@@ -30871,8 +31102,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("active fixture");
             let session_id = "session-status-active-probe-reason";
             prepare_generation_bound_execution(
@@ -30913,8 +31143,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("projectionless blocked fixture");
             let session_id = "session-status-build-abort-without-work-authority";
             prepare_generation_bound_execution(
@@ -31113,8 +31342,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-adopting";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             // This exercises the local adopt path. An ambient Host bridge — the
@@ -31209,8 +31437,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopening";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
@@ -31311,8 +31538,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let original_owner = ExecutionOwnerKey {
@@ -31325,7 +31551,7 @@ exit 1
             };
             let session_id = "session-repair-owner-race";
             let foreign_session_id = "session-foreign-owner";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let mut active = active_record(session_id);
             active.owner_number = original_owner.number;
             save(repo.path(), &active).unwrap();
@@ -31396,10 +31622,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-adopt-satisfied";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             for race_index in 0..3 {
                 let repo = tempfile::tempdir().unwrap();
@@ -31471,10 +31696,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopen-satisfied";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             for race_index in 0..3 {
                 let repo = tempfile::tempdir().unwrap();
@@ -31589,8 +31813,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-repairing";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
@@ -31677,8 +31900,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -31749,8 +31971,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let repair_owner = ExecutionOwnerKey {
@@ -31800,8 +32021,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let repair_owner = ExecutionOwnerKey {
@@ -31813,7 +32033,7 @@ exit 1
                 number: 3284,
             };
             let session_id = "session-repair-generation-race";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let mut active = active_record(session_id);
             active.owner_number = repair_owner.number;
             save(repo.path(), &active).unwrap();
@@ -31872,8 +32092,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
 
             let active_repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(active_repo.path());
@@ -31950,8 +32169,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _live_session_env = unset_live_session_env();
             let owner = ExecutionOwnerKey {
                 kind: ExecutionOwnerKind::Spec,
@@ -32147,8 +32365,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -32224,8 +32441,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -32296,8 +32512,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -32339,8 +32554,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -32474,8 +32688,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -32489,7 +32702,7 @@ exit 1
                 .unwrap();
             persist_generation_session_binding(dir.path(), owner, "sess-status", binding);
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-status");
-            let _runtime = ScopedEnvVar::set(
+            let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 dir.path().join("runtime.json"),
             );
@@ -32528,6 +32741,14 @@ exit 1
                 "{:?}",
                 snapshot.warnings
             );
+            let _runtime = gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            );
+            assert_eq!(
+                diagnose(dir.path(), Some("sess-status")).binding_state,
+                ExecutionBindingState::Bound,
+                "the scoped absence of runtime evidence must skip the host bridge check"
+            );
         }
 
         #[test]
@@ -32536,8 +32757,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             save(dir.path(), &active_record("sess-status")).unwrap();
@@ -32617,8 +32837,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record("blocked-session")).unwrap();
@@ -32726,8 +32945,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -32865,8 +33083,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -32957,8 +33174,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -33037,8 +33253,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let deferred = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(deferred.path());
             save(deferred.path(), &active_record("sess-status")).unwrap();
@@ -33090,10 +33305,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime_env = unset_live_session_env();
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "path-repair-pm");
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "path-repair-pm");
             let pm = tempfile::tempdir().unwrap();
             let target = tempfile::tempdir().unwrap();
             let foreign = tempfile::tempdir().unwrap();
@@ -33227,8 +33441,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime_env = unset_live_session_env();
             let pm = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(pm.path());
@@ -33327,14 +33540,15 @@ exit 1
             };
             let authority_before = generation_authority_bytes(target.path(), owner);
             {
-                let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary-agent");
+                let _caller =
+                    ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary-agent");
                 assert_eq!(invoke().0, 2);
                 assert_eq!(
                     generation_authority_bytes(target.path(), owner),
                     authority_before
                 );
             }
-            let _caller = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "requesting-pm");
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "requesting-pm");
             crate::pm_registry::save_pm_prefs(
                 &crate::pm_registry::pm_prefs_path_for_repo_path(pm.path()),
                 &crate::pm_registry::PmPrefs {
@@ -33675,8 +33889,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
 
             let cases = tempfile::tempdir().unwrap();
             for (index, corrupt_ledger) in [false, true].into_iter().enumerate() {
@@ -33754,8 +33967,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -33807,8 +34019,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -33867,8 +34078,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let trusted_owner = ExecutionOwnerKey {
@@ -33947,8 +34157,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let ecr_owner = ExecutionOwnerKey {
@@ -33998,8 +34207,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -34042,8 +34250,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -34091,8 +34298,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -34141,8 +34347,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -34186,8 +34391,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let canonical_worktree = dunce::canonicalize(dir.path()).unwrap();
@@ -34368,8 +34572,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -34442,8 +34645,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -34546,9 +34748,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -34733,9 +34934,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
             let dir = tempfile::tempdir().unwrap();
             delivered_repo(dir.path());
             let owner = ExecutionOwnerKey {
@@ -34903,8 +35103,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
             let dir = tempfile::tempdir().unwrap();
             delivered_repo(dir.path());
@@ -34943,8 +35142,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -35048,8 +35246,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let cases = tempfile::tempdir().unwrap();
             for (index, reason) in [
@@ -35190,8 +35387,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             let worktree = dir.path().to_path_buf();
@@ -35299,8 +35495,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -35352,9 +35547,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let missing = tempfile::tempdir().unwrap();
             settle_blocked(missing.path(), "sess-reopen");
@@ -35419,9 +35613,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let completed = tempfile::tempdir().unwrap();
             let mut completed_record = active_record("sess-reopen");
@@ -35479,9 +35672,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let explicit_then_derived = tempfile::tempdir().unwrap();
             settle_blocked(explicit_then_derived.path(), "sess-reopen");
@@ -35583,9 +35775,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let malformed = tempfile::tempdir().unwrap();
             let mut malformed_record = settle_blocked(malformed.path(), "sess-reopen");
@@ -35718,8 +35909,7 @@ exit 1
                 (None, false),
             ] {
                 let home = tempfile::tempdir().unwrap();
-                let _home = ScopedEnvVar::set("HOME", home.path());
-                let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+                let _home = ScopedGwtHome::set(home.path());
                 let repo = tempfile::tempdir().unwrap();
                 let owner = prepare_generation_bound_execution(
                     repo.path(),
@@ -35801,8 +35991,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopen-close-race";
             let repo = tempfile::tempdir().unwrap();
             let owner = prepare_generation_bound_execution(
@@ -35853,8 +36042,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopen-usable-work";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
@@ -35942,9 +36130,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             save(dir.path(), &active_record("sess-reopen")).unwrap();
@@ -35980,7 +36167,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             let now = UtcTimestamp::now();
             let mut transitional = active_record("sess-reopen");
@@ -36136,7 +36323,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             settle_blocked(dir.path(), "sess-reopen");
             let path = state_path(dir.path());
@@ -36176,8 +36363,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             use crate::cli::verification_record as vr;
 
@@ -36552,7 +36738,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-t247");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-t247");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-t247")).unwrap();
 
@@ -36617,7 +36803,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-health");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-health");
             let dir = tempfile::tempdir().unwrap();
             let path = state_path(dir.path());
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -36656,7 +36842,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob2");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob2");
             let dir = tempfile::tempdir().unwrap();
 
             // NoRecord path (unlinked launch): blocked still defers.
@@ -36700,7 +36886,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-intruder");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-intruder");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-owner")).unwrap();
 
@@ -36754,8 +36940,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-b");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -36851,8 +37036,7 @@ exit 1
                 // Owner ledgers are repo-scoped, so each owner-kind case
                 // needs a separate trusted HOME even with distinct worktrees.
                 let home = tempfile::tempdir().unwrap();
-                let _home = ScopedEnvVar::set("HOME", home.path());
-                let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+                let _home = ScopedGwtHome::set(home.path());
                 let dir = tempfile::tempdir().unwrap();
                 prepare_generation_bound_execution_for_owner(
                     dir.path(),
@@ -36976,10 +37160,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session_env = unset_live_session_env();
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             prepare_generation_bound_execution_for_owner(
                 dir.path(),
@@ -37019,7 +37202,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             for (build_session, build_owner) in [
                 ("sess-other", Some(3248)),
                 ("sess-op", Some(999)),
@@ -37045,8 +37228,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session_env = unset_live_session_env();
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             for read_failure in [true, false] {
@@ -37193,7 +37375,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-op")).unwrap();
             settle(dir.path(), "sess-op", ExecutionSettlement::Completed).unwrap();
@@ -37422,8 +37604,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
 
             for (case, expected_reason) in [
@@ -37565,8 +37746,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-healthy-repair";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
@@ -37604,8 +37784,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-positive";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
@@ -37719,10 +37898,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session_env = unset_live_session_env();
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
             save(&fixture.repo, &active_record("sess-op")).unwrap();
             save_covering_evidence(&fixture.repo, "sess-op", false);
@@ -37821,8 +37999,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -37870,8 +38047,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-repairable";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
@@ -37926,8 +38102,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -37982,8 +38157,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-terminal";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
@@ -38150,8 +38324,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "monitor-unbound");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "monitor-unbound");
             let repo = tempfile::tempdir().unwrap();
             prepare_generation_bound_execution_for_owner(
                 repo.path(),
@@ -38367,8 +38541,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -38406,8 +38579,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
@@ -38470,8 +38642,7 @@ exit 1
             let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
             let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             // Adopted authority is independent of the host's free disk space.
             gwt_config::Settings::update_global(|settings| {
                 settings.verification.disk_budget_bytes = Some(0);
@@ -38629,8 +38800,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             inherited_terminal_blocked_worktree(dir.path(), "sess-reaped", "sess-relaunched");
@@ -38677,8 +38847,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path();
@@ -38758,8 +38927,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let repo = tempfile::tempdir().unwrap();
             let session_id = "session-work-reopen-probe";
@@ -38830,8 +38998,7 @@ exit 1
             let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
             let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             // Terminal recovery evidence is independent of the host's free disk space.
             gwt_config::Settings::update_global(|settings| {
                 settings.verification.disk_budget_bytes = Some(0);
@@ -38959,8 +39126,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-relaunched");
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
@@ -39047,8 +39213,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
@@ -39116,8 +39281,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
 
             for (index, failure_point) in [
@@ -39203,8 +39367,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
 
             for (index, authority_file) in ["execution-control.json", GENERATION_POINTER_FILE]
@@ -39273,8 +39436,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -39358,7 +39520,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+            let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let dir = tempfile::tempdir().unwrap();
             let err = run_cmd(dir.path(), ExecutionCommand::Complete)
                 .expect_err("missing GWT_SESSION_ID must fail");
@@ -39406,8 +39568,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -39466,8 +39627,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -39497,8 +39657,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -39520,8 +39679,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -39555,8 +39713,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let origin_worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(origin_worktree.path());

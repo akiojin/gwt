@@ -714,21 +714,29 @@ mod tests {
     fn host_process_env_lossily_decodes_non_unicode_entries() {
         use std::os::unix::ffi::OsStringExt;
 
-        let _guard = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        const CHILD: &str = "GWT_TEST_NON_UTF8_PROCESS_ENV_CHILD";
+        const KEY: &str = "GWT_TEST_NON_UTF8_PROCESS_ENV";
         let invalid_value = std::ffi::OsString::from_vec(vec![b'f', b'o', 0x80, b'o']);
         let expected_value = invalid_value.to_string_lossy().into_owned();
-        let _env = gwt_core::test_support::ScopedEnvVar::set(
-            "GWT_TEST_NON_UTF8_PROCESS_ENV",
-            &invalid_value,
-        );
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(host_process_env().get(KEY), Some(&expected_value));
+            return;
+        }
 
-        let env = host_process_env();
-
-        assert_eq!(
-            env.get("GWT_TEST_NON_UTF8_PROCESS_ENV"),
-            Some(&expected_value)
+        let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "environment::tests::host_process_env_lossily_decodes_non_unicode_entries",
+            ])
+            .env(CHILD, "1")
+            .env(KEY, invalid_value)
+            .output()
+            .expect("run non-UTF8 environment child test");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         );
     }
 
@@ -1446,11 +1454,10 @@ mod tests {
 
     #[test]
     fn child_process_does_not_inherit_claude_child_session_marker() {
-        let _lock = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _marker = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CODE_CHILD_SESSION", "1");
-        let (env, remove_env) = LaunchEnvironment::from_base_env(host_process_env()).into_parts();
+        const MARKER: &str = "CLAUDE_CODE_CHILD_SESSION";
+        let mut base_env = host_process_env();
+        base_env.insert(MARKER.into(), "1".into());
+        let (env, remove_env) = LaunchEnvironment::from_base_env(base_env).into_parts();
         #[cfg(not(windows))]
         let mut child = {
             let mut command = gwt_core::process::hidden_command("/bin/sh");
@@ -1467,6 +1474,7 @@ mod tests {
             ]);
             command
         };
+        child.env(MARKER, "1");
         for key in remove_env {
             child.env_remove(key);
         }

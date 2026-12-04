@@ -1,13 +1,15 @@
 // SPEC #3820 T-006d: drive the production routes restored by Issue #8040 and
 // collect their perf-log samples for inventory paths P03 (project switch),
 // P04 (pane create, the synchronous Shell process side) and P06 (prompt send).
-// This is a measurement driver, not a regression gate. It runs only against an
-// isolated browser-check instance and writes raw samples to
-// GWT_PERF_INVENTORY_OUT. See docs/perf/issue-3820/README.md.
+// The first suite is a measurement driver: it runs only against an isolated
+// browser-check instance and writes raw samples to GWT_PERF_INVENTORY_OUT.
+// The second suite is the CI regression gate for the routes already inside
+// their budget (T-016 / AC-4). See docs/perf/issue-3820/README.md.
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { startExactRelaunchFixture } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt, liveGwtProjectUrl, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 
 const SAMPLES = Number(process.env.GWT_PERF_INVENTORY_SAMPLES ?? "10");
@@ -85,7 +87,145 @@ test.describe("SPEC #3820 route inventory", () => {
   });
 });
 
+// SPEC #3820 T-016 / AC-4: the inventory routes whose value is inside the #3700
+// budget, and whose production instrumentation a CI runner can drive, must stay
+// there. Each route is driven on a fresh isolated instance and judged by
+// `perf.summary`, so the budget values stay in crates/gwt/src/perf and a route
+// that stops recording fails as well (the Issue #8040 class). P18 scroll has no
+// #3700 route, so the page measures it against the interaction budget plus one
+// frame. Not gated here: P08 search needs the real embedding model (nightly
+// `real_e5_search_route_stays_within_its_budget`), and P16 hook health keeps
+// its own Rust budget test.
+const GATE_OPENS = 10;
+const GATE_SAMPLES = 20;
+// crates/gwt/src/perf/budget.rs DEFAULT_FRAME_BUDGET_MS; perf.summary does not report it.
+const FRAME_BUDGET_MS = 16;
+const GATED_ROUTES = [
+  { path: "P02", target: "route:project.open", operations: GATE_OPENS },
+  { path: "P04", target: "route:pane.create", operations: GATE_SAMPLES },
+  { path: "P05", target: "route:pane.close", operations: GATE_SAMPLES },
+  { path: "P06", target: "route:prompt.send", operations: GATE_SAMPLES },
+  { path: "P13", target: "gwtd:board.post", operations: GATE_SAMPLES },
+];
+
+test.describe("SPEC #3820 route budget gate", () => {
+  test.skip(process.env.GWT_PLAYWRIGHT_ROUTE_BUDGET_GATE !== "1", "requires checkout gwt/gwtd binaries");
+  test.skip(process.platform === "win32", "the isolated fixture requires POSIX executables");
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("in-budget inventory routes stay inside their #3700 budgets", async ({ page }, info) => {
+    test.setTimeout(600_000);
+    const fixture = await startExactRelaunchFixture(info, {
+      page,
+      // Keep the fixed workload fully sampled while leaving route budgets at their defaults.
+      prepare: async ({ home }) => {
+        await writeFile(join(home, ".gwt", "config.toml"), "[perf]\nself_budget_cpu_percent = 100.0\n");
+      },
+    });
+    try {
+      const theme = info.project.name.endsWith("light") ? "light" : "dark";
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+
+      // P02: every first open of a repository is one route:project.open sample.
+      let projectKey = "";
+      for (let index = 0; index < GATE_OPENS; index += 1) {
+        const { root, key } = await prepareProjectFixture(fixture.home, `gate-${index}`);
+        const opened = fixtureOperation(fixture, "project.open", { path: root });
+        expect(JSON.parse(opened.output).project_key).toBe(key);
+        projectKey = key;
+        if (index + 1 < GATE_OPENS) {
+          await readLiveHubCatalog(page, fixture.url, {
+            send: { kind: "preview_close_project", project_key: projectKey, project_wide: true },
+            until: (catalog, key) => !catalog.projects.some(project =>
+              project.project_key === key && project.execution?.effective_state !== "stopped"),
+            arg: projectKey,
+          });
+        }
+      }
+      await page.bringToFront();
+      await gotoLiveGwt(page, fixture.url, { projectKey, enableTestBridge: true });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await waitOwnerHealthy(page);
+
+      // P04: every Shell creation is one route:pane.create sample.
+      const shells: string[] = [];
+      for (let index = 0; index < GATE_SAMPLES; index += 1) shells.push(await createShell(page));
+
+      // P06: every submit reaching the Shell PTY is one route:prompt.send sample.
+      // Let the 15 s owner attach grace pass so input reaches the resident owner.
+      await page.waitForTimeout(16_000);
+      for (let index = 0; index < GATE_SAMPLES; index += 1) {
+        await sendLiveGwtEvent(page, { kind: "terminal_input", id: shells[shells.length - 1], data: `echo p06-${index}\r` });
+        await page.waitForTimeout(300);
+      }
+
+      // P18: wheel input on the top Shell until the frame presenting the moved viewport.
+      const scroll = await scrollLatency(page, shells[shells.length - 1], GATE_SAMPLES);
+
+      // P05: every accepted close is one route:pane.close sample.
+      for (const id of shells) {
+        await sendLiveGwtEvent(page, { kind: "close_window", id });
+        await expect.poll(async () => (await projectWindows(page)).some(window => window.id === id), { timeout: 30_000 }).toBe(false);
+      }
+
+      // P13: every board.post operation is one gwtd:board.post sample.
+      for (let index = 0; index < GATE_SAMPLES; index += 1) {
+        const posted = fixtureOperation(fixture, "board.post", { kind: "status", body: `Route budget gate ${index}`, broadcast: true });
+        expect(posted.ok, `board.post ${index}: ${JSON.stringify(posted)}`).toBe(true);
+      }
+
+      const summary = () => {
+        const targets: any[] = JSON.parse(fixtureOperation(fixture, "perf.summary").output).targets;
+        return GATED_ROUTES.map(route => ({ ...route, ...targets.find(target => target.target === route.target) }));
+      };
+      // The collector is best effort. Require 90% of the fixed workload so
+      // occasional sample loss is tolerated and a missing route still fails.
+      await expect.poll(() => summary()
+        .filter(route => (route.count ?? 0) < Math.ceil(route.operations * 0.9))
+        .map(route => route.path),
+        { timeout: 30_000, message: "routes below the minimum sample count" }).toEqual([]);
+      const report = JSON.parse(fixtureOperation(fixture, "perf.summary").output);
+      const interaction = report.monitoring_rules.find((rule: any) => rule.budget_source === "interaction_class_default").budget;
+      const gated = [...summary(), { path: "P18", target: "page:terminal.scroll", operations: GATE_SAMPLES, ...scroll,
+        budget: interaction + FRAME_BUDGET_MS, over_budget: !(scroll.p95 <= interaction + FRAME_BUDGET_MS) }];
+      await info.attach(`route-budget-gate-${theme}`, { body: JSON.stringify(gated, null, 2), contentType: "application/json" });
+      const out = process.env.GWT_PERF_INVENTORY_OUT;
+      if (out) {
+        await mkdir(out, { recursive: true });
+        await writeFile(join(out, `route-budget-gate-${theme}.json`), JSON.stringify(gated, null, 2) + "\n");
+      }
+      expect(gated.filter(route => !(route.budget > 0)).map(route => route.path), "routes without a #3700 budget").toEqual([]);
+      // One list, so a single run names every route that left its budget.
+      expect(gated.filter(route => route.over_budget !== false)
+        .map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
+      "routes over budget").toEqual([]);
+      expect(errors, "console and page errors").toEqual([]);
+    } finally {
+      await fixture.stop();
+    }
+  });
+});
+
+function fixtureOperation(fixture: { home: string; project: string }, operation: string, params: Record<string, unknown> = {}) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GWT_")));
+  Object.assign(env, { HOME: fixture.home, USERPROFILE: fixture.home, GIT_CONFIG_NOSYSTEM: "1" });
+  const gwtd = join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT!, "target", "debug", "gwtd");
+  return JSON.parse(execFileSync(gwtd, { cwd: fixture.project, env, encoding: "utf8",
+    input: JSON.stringify({ schema_version: 1, operation, params }) + "\n" }));
+}
+
 async function openFixture(page: Page, base: string, home: string, label: string): Promise<string> {
+  const { root, key } = await prepareProjectFixture(home, label);
+  await readLiveHubCatalog(page, base, {
+    send: { kind: "reopen_recent_project", path: root },
+    until: (catalog, expected) => catalog.projects.some(project => project.project_key === expected), arg: key,
+  });
+  return key;
+}
+
+async function prepareProjectFixture(home: string, label: string) {
   const fixture = await realpath(await mkdtemp(join(home, `perf-3820-route-${label}-`)));
   const source = join(fixture, "source");
   const root = join(fixture, "project");
@@ -96,20 +236,24 @@ async function openFixture(page: Page, base: string, home: string, label: string
     "commit", "--allow-empty", "-qm", "Perf fixture"], { env });
   execFileSync("git", ["-C", source, "worktree", "add", "--detach", "-q", root], { env });
   const gwtd = join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT!, "target", "debug", "gwtd");
-  const status = JSON.parse(execFileSync(gwtd, { cwd: root, env, encoding: "utf8", input: JSON.stringify({
-    schema_version: 1, operation: "issue.monitor.status", params: {},
-  }) + "\n" }));
-  const key: string = status.project_store?.hash;
-  expect(key).toMatch(/^[a-f0-9]{16}$/);
+  // The running instance may still hold the Agent registry transaction of the
+  // previous open, which refuses this read; wait for it to settle.
+  let key = "";
+  await expect.poll(() => {
+    try {
+      key = JSON.parse(execFileSync(gwtd, { cwd: root, env, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], input: JSON.stringify({
+        schema_version: 1, operation: "issue.monitor.status", params: {},
+      }) + "\n" })).project_store?.hash ?? "";
+    } catch (error: any) {
+      return String(error.stderr ?? error.message);
+    }
+    return key;
+  }, { timeout: 30_000, message: "project store hash of the fixture repository" }).toMatch(/^[a-f0-9]{16}$/);
   const projectState = join(home, ".gwt", "projects", key, "project-state");
   await mkdir(projectState, { recursive: true });
   await writeFile(join(projectState, "pm.json"), '{"settings":{"auto_start":false}}');
   await writeFile(join(projectState, "issue-monitor.json"), '{"enabled":false,"max_active_agents":1,"priority_order":[]}');
-  await readLiveHubCatalog(page, base, {
-    send: { kind: "reopen_recent_project", path: root },
-    until: (catalog, expected) => catalog.projects.some(project => project.project_key === expected), arg: key,
-  });
-  return key;
+  return { root, key };
 }
 
 async function waitOwnerHealthy(page: Page) {
@@ -120,11 +264,55 @@ async function waitOwnerHealthy(page: Page) {
   expect(readiness, "GUI presence (Healthy project owner)").toBe("project_owner_health");
 }
 
-async function projectWindows(page: Page): Promise<Array<{ id: string; preset: string }>> {
+async function projectWindows(page: Page): Promise<Array<{ id: string; preset: string; z_index?: number }>> {
   return page.evaluate(() => {
-    const workspace = (window as any).__gwtPlaywrightMessages.findLast((entry: any) => entry.payload.kind === "workspace_state").payload.workspace;
-    return workspace.tabs.flatMap((tab: any) => tab.workspace.windows);
+    // Not the bounded message buffer: 20 Shells emit enough terminal frames to evict the snapshot.
+    const workspace = (window as any).__gwtPlaywrightWorkspaceState?.workspace;
+    return (workspace?.tabs ?? []).flatMap((tab: any) => tab.workspace.windows);
   });
+}
+
+// Inventory P18: the wheel event timeStamp until the callback of the first
+// animation frame that observes the moved xterm viewport, over a 3000-line
+// scrollback.
+async function scrollLatency(page: Page, id: string, samples: number) {
+  // Only the front window lays out its terminal, and only a load picks it up.
+  await sendLiveGwtEvent(page, { kind: "focus_window", id });
+  await expect.poll(async () => (await projectWindows(page)).reduce((top, window) =>
+    !top || (window.z_index || 0) > (top.z_index || 0) ? window : top, null as { id: string; z_index?: number } | null)?.id).toBe(id);
+  await page.reload();
+  await expect(page.locator(`.split-pane .workspace-window[data-id="${id}"]`)).toBeVisible();
+  // Output written before the terminal attaches arrives as a screen snapshot without scrollback.
+  await expect.poll(() => page.evaluate(id => (window as any).__gwtTerminalTestApi.bufferText(id).trim(), id),
+    { timeout: 30_000, message: "prompt of the attached Shell" }).toMatch(/[^\n]+[>$#%]$/);
+  await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: "seq 1 3000\r" });
+  await expect.poll(() => page.evaluate(id => (window as any).__gwtTerminalTestApi.metrics(id).baseY, id),
+    { timeout: 30_000, message: "scrollback of the scrolled Shell" }).toBeGreaterThan(1000);
+  const box = (await page.locator(`.workspace-window[data-id="${id}"] .xterm-screen`).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const values: number[] = [];
+  for (let index = 0; index < samples; index += 1) {
+    const pending = page.evaluate(id => new Promise<number>((resolve, reject) => {
+      const api = (window as any).__gwtTerminalTestApi;
+      const before = api.metrics(id).viewportY;
+      const started = performance.now();
+      let wheel = 0;
+      document.addEventListener("wheel", event => { wheel = event.timeStamp; }, { capture: true, passive: true, once: true });
+      const tick = () => {
+        // Not the frame start time rAF passes: that hides a slow wheel handler.
+        if (wheel > 0 && api.metrics(id).viewportY !== before) return resolve(performance.now() - wheel);
+        if (performance.now() - started > 10_000) return reject(new Error("no frame presented the scrolled viewport"));
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }), id);
+    await page.mouse.wheel(0, index % 2 === 0 ? -400 : 400);
+    values.push(await pending);
+    await page.waitForTimeout(150);
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = (q: number) => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)];
+  return { count: values.length, p50: rank(0.5), p95: rank(0.95), max: sorted[sorted.length - 1] };
 }
 
 async function createShell(page: Page): Promise<string> {

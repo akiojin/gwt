@@ -4482,7 +4482,7 @@ mod tests {
         let key = TargetKey::verification("repo-a", "wt-1");
         let guard = own(&coordinator, &key, JobPriority::ManualRebuild);
         let mut lease = guard
-            .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_millis(50))
+            .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_secs(1))
             .unwrap();
         let first = lease.expires_at_ms().expect("ttl lease has an expiry");
 
@@ -5611,10 +5611,9 @@ mod tests {
             .unwrap();
 
         let root = coordinator.root().to_path_buf();
-        let release_waiter = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release_waiter, release_requested) = std::sync::mpsc::channel();
         let (granted_tx, granted_rx) = std::sync::mpsc::channel();
         let waiter = std::thread::spawn({
-            let release = std::sync::Arc::clone(&release_waiter);
             let waiter_key = waiter_key.clone();
             move || {
                 let coordinator = open(&root);
@@ -5623,9 +5622,8 @@ mod tests {
                     .acquire_heavy_with_ttl(Duration::from_secs(60), Duration::from_secs(60))
                     .expect("the queued waiter must be served once the lease frees");
                 granted_tx.send(()).expect("report the grant");
-                while !release.load(std::sync::atomic::Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                // Also release the lease if the test panics and drops the sender.
+                let _ = release_requested.recv();
                 lease.release().unwrap();
                 guard.complete(JobOutcome::Completed).unwrap();
             }
@@ -5653,7 +5651,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(30))
             .expect("the earliest waiter must be granted the freed lease");
 
-        release_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
+        release_waiter.send(()).expect("release the granted waiter");
         waiter.join().unwrap();
         newcomer.complete(JobOutcome::Completed).unwrap();
         holder.complete(JobOutcome::Completed).unwrap();
@@ -5924,12 +5922,14 @@ mod tests {
             .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_secs(60))
             .unwrap();
 
-        // The first claimant runs out of budget and returns `deferred`.
+        // The first claimant runs out of budget and returns `deferred`. A zero
+        // budget is spent by the first probe of the held lease, so the refusal
+        // follows from the holder rather than from how long the claimant slept.
         let early_key = TargetKey::verification("repo", "early");
         let early = own(&coordinator, &early_key, JobPriority::ManualRebuild);
         assert!(
             matches!(
-                early.acquire_heavy_with_ttl(Duration::from_millis(80), Duration::from_secs(60)),
+                early.acquire_heavy_with_ttl(Duration::ZERO, Duration::from_secs(60)),
                 Err(CoordinatorError::Timeout { .. })
             ),
             "the held lease must defer the first claimant"

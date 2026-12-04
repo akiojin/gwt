@@ -39,7 +39,7 @@ pub fn handle_delivery_acknowledgement(worktree: &Path, input: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
         return;
     };
-    let Some(target_session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let Some(target_session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .filter(|session_id| !session_id.trim().is_empty())
     else {
@@ -2206,10 +2206,16 @@ mod tests {
         })
         .to_string();
         {
-            let _wrong_session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "wrong-session");
+            let _wrong_session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "wrong-session",
+            );
             handle_delivery_acknowledgement(&repo, &input);
         }
-        let _target_session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _target_session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "target-session",
+        );
         let forged = serde_json::json!({
             "prompt": format!("tampered [gwt-delivery:{operation_id}:{body_sha256}]")
         })

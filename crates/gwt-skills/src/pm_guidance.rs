@@ -2006,6 +2006,9 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   failure, operation refusal, and daemon fault. Do not rely on
   `last_error` or GUI toasts; those surfaces drop earlier errors. Keep
   the last-check timestamp in your session notes.
+- At the first cycle of a residency and at least once every 24 hours, run
+  the *Performance budget review* below. It is a standing duty like the
+  error check, on a slower cadence.
 - If the subscribe fails (for example `no daemon registered` — a known
   endpoint-registration gap), do not treat the cycle as failed and do
   not stop early: fall back to polling in the same cycle. Read the
@@ -2145,6 +2148,57 @@ Issues queue changed or became empty:
   baseline stay intact. Use `concern.update` when the summary, measurement
   definition, predicate, owners, or threshold changes; a definition change
   invalidates old verification evidence.
+
+## Performance budget review
+
+gwt records the timing of its own user-facing routes on this host, and writes
+a `violation` record when a route stays over its budget. These records
+describe gwt itself, never the project being developed. Review them so that a
+regression gets an owner before a user has to report it.
+
+- Review at the first cycle of a residency and then at least once every 24 hours.
+  Keep the timestamp of the last review in PM scratch notes; do not repeat
+  the read in every cycle.
+- Read `perf.summary` with `params.stream:"ui"` and `params.since` set to the
+  last review as a full UTC timestamp (24 hours ago for the first review).
+  It is the bounded entry point: one row per target with `count`, `p50`,
+  `p95`, `worst`, `violations` and `over_budget`.
+  Never read unfiltered `perf.violations` in the loop, because it returns every
+  record of the period. Read `perf.violations` only with `params.target`, for a
+  row you are about to act on.
+- A `route:` row needs an owner when it meets the minimum evidence: either
+  `violations` is greater than zero (a violation is already a sustained overrun,
+  never a single sample), or `over_budget` is true on at least 20 samples.
+  A row that is over budget with fewer than 20 samples and no violation is not
+  yet evidence: note it as insufficiently sampled and read it again at the
+  next review.
+  Zero violations do not prove compliance: report the routes in
+  `missing_routes` and the legacy count in `detector_coverage` as unmeasured,
+  never as passing.
+- Search before acting, under the existing search-first rules.
+  One owner per target, never one per violation record. When an open owner
+  exists, add an `issue.comment` with the period, host, sample count, `p95`,
+  `worst`, budget and violation count, and only when those numbers changed
+  materially since your last comment on it.
+- In `akiojin/gwt`, when no open owner exists, register one Issue for the
+  target through the existing intake rules. Put the same evidence in it, state
+  which trigger applied (a recorded violation, or an over-budget `p95` on at
+  least 20 samples), and give it the completion
+  criteria that `docs/perf/README.md` requires. Then follow the PM review
+  procedure in that file for the route inventory.
+- In every other project the overrun still belongs to gwt. Do not register a
+  project Issue for it; report it once per target through `gwt-feedback` with
+  the same evidence.
+- An over-budget route whose owner is open but neither queued nor running is unstarted work.
+  Evaluate it in the semantic priority check of the same cycle: place it
+  through the existing priority operations, or record on the owner why it
+  waits (a dependency, an undefined budget, or an owner decision).
+- State the host and whether heavy verification was running when you report
+  a number. Do not dismiss a violation as load noise without a measurement
+  that shows it.
+- Never relax a budget, register an Issue below that evidence, or close an
+  owner because violations stopped. Budgets change only by owner decision,
+  and an owner closes on its own acceptance criteria.
 
 ## Open PR inventory
 
@@ -2783,7 +2837,7 @@ Read references and project memory by absolute path (the file-read tool or
 - For request intake, Issue ownership, queue order, or launches: [Intake and priority](references/intake-and-priority.md).
 - For agent observation, trust prompts, steering, or recovery: [Agent supervision and input safety](references/agent-supervision.md).
 - For PM identity, checkout isolation, or scratch storage: [Runtime isolation](references/runtime-isolation.md).
-- For subscribe/reconcile cycles and Concern measurements: [Resident loop](references/resident-loop.md).
+- For subscribe/reconcile cycles, Concern measurements, and performance budget review: [Resident loop](references/resident-loop.md).
 - For PR triage, interrupted release, or verification contention: [PR inventory and delivery](references/pr-inventory.md).
 - For NeedsHuman, blocked agents, Issue proposals, reports, or stopping: [Escalation and reporting](references/escalation-and-reporting.md).
 "#;
@@ -4735,6 +4789,46 @@ mod tests {
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }
+    }
+
+    /// SPEC #3820 FR-010 (T-019 / T-020 / T-021): the resident loop reviews
+    /// gwt's own budget violations on a bounded read, gives each over-budget
+    /// route one owner, and carries unstarted owners into the priority check.
+    /// An unfiltered `perf.violations` read returned 1060 records (720 KB) for
+    /// less than one day, so the loop entry point is the per-target summary.
+    #[test]
+    fn contract_connects_perf_violations_to_the_resident_loop() {
+        let review = section("## Performance budget review");
+        for phrase in [
+            "at least once every 24 hours",
+            "`perf.summary` with `params.stream:\"ui\"`",
+            "Never read unfiltered `perf.violations`",
+            "only with `params.target`",
+            "`violations` is greater than zero",
+            "`over_budget` is true on at least 20 samples",
+            "fewer than 20 samples and no violation",
+            "Never relax a budget, register an Issue below that evidence",
+            "`missing_routes`",
+            "One owner per target, never one per violation record",
+            "In `akiojin/gwt`, when no open owner exists, register one Issue",
+            "`docs/perf/README.md`",
+            "report it once per target through `gwt-feedback`",
+            "neither queued nor running is unstarted work",
+        ] {
+            assert!(review.contains(phrase), "missing `{phrase}`");
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        generate_pm_guidance(dir.path()).expect("generate");
+        let resident = std::fs::read_to_string(
+            dir.path()
+                .join(".claude/skills/gwt-pm/references/resident-loop.md"),
+        )
+        .expect("resident loop reference");
+        assert!(
+            resident.contains("## Performance budget review"),
+            "the review must be delivered with the resident loop reference"
+        );
     }
 
     /// Issue #3891 AC-6: the inventory is no longer an unconditional

@@ -1209,7 +1209,7 @@ type OwnerEventCallback =
     dyn Fn(u64, ProjectOwnerIdentity, crate::project_runtime::events::OwnerEvent) + Send + Sync;
 static NEXT_OWNER_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const OWNER_HEALTH_INTERVAL: Duration = Duration::from_secs(2);
-const OWNER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const OWNER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const GUI_QUIT_DELIVERY_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new("GUI_QUIT_DELIVERY", Duration::from_secs(1));
 
@@ -1515,8 +1515,17 @@ pub(crate) async fn inspect_project_owner(
     client: &crate::project_runtime::client::ProjectRuntimeClient,
     endpoint: &DaemonEndpoint,
 ) -> Result<ProjectOwnerIdentity, String> {
+    inspect_project_owner_within(client, endpoint, OWNER_REQUEST_TIMEOUT).await
+}
+
+/// The caller owns the health deadline instead of inheriting the default.
+pub(crate) async fn inspect_project_owner_within(
+    client: &crate::project_runtime::client::ProjectRuntimeClient,
+    endpoint: &DaemonEndpoint,
+    deadline: Duration,
+) -> Result<ProjectOwnerIdentity, String> {
     let value = tokio::time::timeout(
-        OWNER_REQUEST_TIMEOUT,
+        deadline,
         client.command(crate::project_runtime::events::OwnerCommand::Health),
     )
     .await

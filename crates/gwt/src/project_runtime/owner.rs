@@ -56,6 +56,10 @@ fn spawn_owner_worker<T: Send + 'static>(
     let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
     #[cfg(any(test, feature = "test-gh-guard"))]
     let control_budget = crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve();
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let fixture_env = super::test_support::capture_owner_fixture_env();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     thread::spawn(move || {
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
@@ -70,6 +74,13 @@ fn spawn_owner_worker<T: Send + 'static>(
             &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
             control_budget,
         );
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+            wake_budget,
+        );
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let _fixture_env = super::test_support::pin_owner_fixture_env(&fixture_env);
         work()
     })
 }

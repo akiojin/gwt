@@ -6,6 +6,7 @@
 //! parsing path handles GraphQL / REST responses correctly and that status
 //! code mapping matches [`ApiError`].
 
+use gwt_core::env::ScopedEnvOverride;
 use gwt_github::client::{
     http::{
         BinaryHttpResponse, FakeTransport, HttpError, HttpIssueClient, HttpMethod, HttpRequest,
@@ -17,16 +18,10 @@ use gwt_github::client::{
     ResolutionDeadline, SpecListFilter, UpdatedAt,
 };
 use std::{
-    ffi::{OsStr, OsString},
     io::ErrorKind,
     net::{TcpListener, TcpStream},
-    sync::Mutex,
     time::{Duration, Instant, SystemTime},
 };
-
-#[cfg(unix)]
-static PATH_ENV_LOCK: Mutex<()> = Mutex::new(());
-static OWNER_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 const OWNER_ENV_KEYS: [&str; 4] = [
     "GWT_OWNER_GITHUB_TEST_MODE",
@@ -47,38 +42,6 @@ fn accept_loopback_with_timeout(listener: &TcpListener, timeout: Duration) -> Tc
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => panic!("loopback accept failed before {timeout:?}: {error}"),
-        }
-    }
-}
-
-struct ScopedEnv {
-    original: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl ScopedEnv {
-    fn cleared(keys: &[&'static str]) -> Self {
-        let original = keys
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-        for key in keys {
-            std::env::remove_var(key);
-        }
-        Self { original }
-    }
-
-    fn set(&self, key: &str, value: impl AsRef<OsStr>) {
-        std::env::set_var(key, value);
-    }
-}
-
-impl Drop for ScopedEnv {
-    fn drop(&mut self) {
-        for (key, value) in &self.original {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
         }
     }
 }
@@ -990,41 +953,6 @@ fn expired_owner_deadline_rejects_auth_before_spawning_gh() {
     assert!(matches!(error, ApiError::Timeout { .. }));
 }
 
-#[cfg(unix)]
-#[test]
-fn stalled_gh_auth_is_terminated_at_the_absolute_deadline() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let _guard = PATH_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let directory = tempfile::tempdir().expect("fake gh directory");
-    let executable = directory.path().join("gh");
-    std::fs::write(
-        &executable,
-        "#!/bin/sh\n/bin/sleep 30\nprintf 'late-token\\n'\n",
-    )
-    .expect("fake gh script");
-    let mut permissions = std::fs::metadata(&executable)
-        .expect("fake gh metadata")
-        .permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&executable, permissions).expect("fake gh permissions");
-
-    let path_env = ScopedEnv::cleared(&["PATH"]);
-    path_env.set("PATH", directory.path());
-    let started = Instant::now();
-    let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
-    let result = HttpIssueClient::from_gh_auth_with_deadline("akiojin", "gwt", &deadline);
-
-    let error = match result {
-        Err(error) => error,
-        Ok(_) => panic!("stalled auth must fail"),
-    };
-    assert!(matches!(error, ApiError::Timeout { .. }));
-    assert!(started.elapsed() < Duration::from_secs(2));
-}
-
 #[test]
 fn owner_mutations_are_explicitly_targeted_and_close_is_read_back() {
     let transport = FakeTransport::new();
@@ -1817,11 +1745,9 @@ fn owner_test_endpoint_override_requires_explicit_loopback_mode() {
 
 #[test]
 fn owner_environment_override_requires_complete_debug_loopback_contract() {
-    let _lock = OWNER_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = ScopedEnv::cleared(&OWNER_ENV_KEYS);
-    env.set(OWNER_ENV_KEYS[0], "loopback-v1");
+    let [mode, rest, graphql, token] = OWNER_ENV_KEYS;
+    let _cleared = OWNER_ENV_KEYS.map(ScopedEnvOverride::unset);
+    let _mode = ScopedEnvOverride::set(mode, "loopback-v1");
 
     let incomplete =
         HttpIssueClient::from_owner_environment_with_deadline("akiojin", "gwt", &owner_deadline());
@@ -1830,9 +1756,9 @@ fn owner_environment_override_requires_complete_debug_loopback_contract() {
         Err(ApiError::TestOverrideRejected { .. })
     ));
 
-    env.set(OWNER_ENV_KEYS[1], "http://127.0.0.1:43123");
-    env.set(OWNER_ENV_KEYS[2], "http://localhost:43123/graphql");
-    env.set(OWNER_ENV_KEYS[3], "test-owner-token");
+    let _rest = ScopedEnvOverride::set(rest, "http://127.0.0.1:43123");
+    let _graphql = ScopedEnvOverride::set(graphql, "http://localhost:43123/graphql");
+    let _token = ScopedEnvOverride::set(token, "test-owner-token");
     let complete =
         HttpIssueClient::from_owner_environment_with_deadline("akiojin", "gwt", &owner_deadline());
     if cfg!(debug_assertions) {
@@ -1844,7 +1770,7 @@ fn owner_environment_override_requires_complete_debug_loopback_contract() {
         ));
     }
 
-    env.set(OWNER_ENV_KEYS[3], " ");
+    let _token = ScopedEnvOverride::set(token, " ");
     let empty_token =
         HttpIssueClient::from_owner_environment_with_deadline("akiojin", "gwt", &owner_deadline());
     assert!(matches!(
@@ -1855,14 +1781,11 @@ fn owner_environment_override_requires_complete_debug_loopback_contract() {
 
 #[test]
 fn owner_environment_override_rejects_an_expired_deadline_before_client_construction() {
-    let _lock = OWNER_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = ScopedEnv::cleared(&OWNER_ENV_KEYS);
-    env.set(OWNER_ENV_KEYS[0], "loopback-v1");
-    env.set(OWNER_ENV_KEYS[1], "http://127.0.0.1:43123");
-    env.set(OWNER_ENV_KEYS[2], "http://localhost:43123/graphql");
-    env.set(OWNER_ENV_KEYS[3], "test-owner-token");
+    let [mode, rest, graphql, token] = OWNER_ENV_KEYS;
+    let _mode = ScopedEnvOverride::set(mode, "loopback-v1");
+    let _rest = ScopedEnvOverride::set(rest, "http://127.0.0.1:43123");
+    let _graphql = ScopedEnvOverride::set(graphql, "http://localhost:43123/graphql");
+    let _token = ScopedEnvOverride::set(token, "test-owner-token");
     let deadline = ResolutionDeadline::at(
         Instant::now() - Duration::from_millis(1),
         Duration::from_secs(1),

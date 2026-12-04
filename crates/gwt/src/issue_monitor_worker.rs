@@ -913,6 +913,14 @@ pub fn read_execution_observations(
     project_root: &Path,
     issue_numbers: &[u64],
 ) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
+    read_execution_observations_with_panes(project_root, issue_numbers, None)
+}
+
+fn read_execution_observations_with_panes(
+    project_root: &Path,
+    issue_numbers: &[u64],
+    panes: Option<&crate::IssueMonitorWindowSnapshot>,
+) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
     let _timing = IssueMonitorScanTiming::start("execution-observation");
     if issue_numbers.is_empty() {
         return BTreeMap::new();
@@ -930,7 +938,7 @@ pub fn read_execution_observations(
         let _deadline = deadline.map(gwt_core::operation_deadline::ScopedOperationDeadline::enter);
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let inventory = crate::session_inventory::observe_sessions(project_root, &sessions_dir);
-        read_execution_observations_from_inventory(project_root, issue_numbers, &inventory)
+        project_execution_observations(project_root, issue_numbers, &inventory, panes)
     };
     if tokio::runtime::Handle::try_current().is_ok() {
         // Deadline-aware Git uses a synchronous runtime. Keep that work off
@@ -1007,10 +1015,20 @@ fn dead_holder_hosts(
     dead
 }
 
+#[cfg(test)]
 pub(crate) fn read_execution_observations_from_inventory(
     project_root: &Path,
     issue_numbers: &[u64],
     inventory: &crate::session_inventory::SessionInventory,
+) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
+    project_execution_observations(project_root, issue_numbers, inventory, None)
+}
+
+fn project_execution_observations(
+    project_root: &Path,
+    issue_numbers: &[u64],
+    inventory: &crate::session_inventory::SessionInventory,
+    panes: Option<&crate::IssueMonitorWindowSnapshot>,
 ) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
     use crate::cli::execution_state::{
         diagnose_owner, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
@@ -1038,13 +1056,11 @@ pub(crate) fn read_execution_observations_from_inventory(
                     },
                 );
             }
-            let diagnosis = diagnose_owner(
-                project_root,
-                ExecutionOwnerKey {
-                    kind: ExecutionOwnerKind::Issue,
-                    number: *issue_number,
-                },
-            );
+            let owner = ExecutionOwnerKey {
+                kind: ExecutionOwnerKind::Issue,
+                number: *issue_number,
+            };
+            let mut diagnosis = diagnose_owner(project_root, owner);
             // The holder is not necessarily the only agent in this worktree:
             // an unbound/manual Session can already have a live exact PTY.
             let worktree = diagnosis
@@ -1060,6 +1076,32 @@ pub(crate) fn read_execution_observations_from_inventory(
                         })
                         .map(|worktree| worktree.path.as_path())
                 });
+            // A bound row can retain its slot before launch admission runs.
+            // Use only the native owner's pane census to recover it here.
+            if diagnosis.ecr_status == Some(ExecutionControlStatus::Active)
+                && diagnosis.holder_session_state.as_deref() == Some("missing")
+                && worktree.zip(panes).is_some_and(|(worktree, panes)| {
+                    matches!(
+                        crate::cli::execution_state::recover_missing_monitor_holder(
+                            worktree,
+                            &sessions_dir,
+                            *issue_number,
+                            panes,
+                        ),
+                        Ok(true)
+                    )
+                })
+            {
+                let recovered = diagnose_owner(project_root, owner);
+                if recovered.ecr_status == Some(ExecutionControlStatus::Blocked)
+                    && recovered.generation_id == diagnosis.generation_id
+                {
+                    diagnosis.ecr_status = recovered.ecr_status;
+                    diagnosis.holder_runtime = recovered.holder_runtime;
+                    diagnosis.ecr_settled_by_host_reaper = recovered.ecr_settled_by_host_reaper;
+                    diagnosis.reaped_at = recovered.reaped_at;
+                }
+            }
             let belongs_here = |path: &Path, owner: Option<u64>| {
                 worktree.map_or(owner == Some(*issue_number), |target| {
                     normalized(target) == normalized(path)
@@ -1070,8 +1112,15 @@ pub(crate) fn read_execution_observations_from_inventory(
                 .iter()
                 .any(|session| belongs_here(&session.worktree_path, session.issue_number))
                 || diagnosis.holder_runtime.as_deref() == Some("live");
+            let uncertain_runtimes = inventory.uncertainties.iter().filter(|uncertainty| {
+                !(diagnosis.holder_session_state.as_deref() == Some("missing")
+                    && diagnosis.holder_runtime.as_deref() == Some("child_exited")
+                    && diagnosis.holder_session_id.is_some()
+                    && uncertainty.session_id == diagnosis.holder_session_id
+                    && uncertainty.reason.starts_with("session_unreadable:"))
+            });
             let process_held = process_hold_proven
-                || inventory.uncertainties.iter().any(|uncertainty| {
+                || uncertain_runtimes.clone().any(|uncertainty| {
                     uncertainty
                         .session_id
                         .as_deref()
@@ -1167,7 +1216,7 @@ pub(crate) fn read_execution_observations_from_inventory(
                             .sessions
                             .iter()
                             .any(|session| &session.session_id == holder)
-                            || inventory.uncertainties.iter().any(|uncertainty| {
+                            || uncertain_runtimes.clone().any(|uncertainty| {
                                 uncertainty
                                     .session_id
                                     .as_ref()
@@ -1185,8 +1234,19 @@ pub fn refresh_issue_monitor_execution_observations(
     monitor: &mut IssueMonitorState,
     project_root: &Path,
 ) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
-    let settlements =
-        read_execution_observations(project_root, &monitor.execution_settlement_issue_numbers());
+    refresh_issue_monitor_execution_observations_with_panes(monitor, project_root, None)
+}
+
+pub(crate) fn refresh_issue_monitor_execution_observations_with_panes(
+    monitor: &mut IssueMonitorState,
+    project_root: &Path,
+    panes: Option<&crate::IssueMonitorWindowSnapshot>,
+) -> BTreeMap<u64, crate::issue_monitor::IssueMonitorExecutionObservation> {
+    let settlements = read_execution_observations_with_panes(
+        project_root,
+        &monitor.execution_settlement_issue_numbers(),
+        panes,
+    );
     apply_process_holds(monitor, &settlements);
     settlements
 }
@@ -10427,6 +10487,85 @@ exit 1
     /// Issue #7697 AC-1: a scan disarms an auto-merge that something else
     /// requested on a PR whose review has not passed — before the review is
     /// dispatched and while it runs — and leaves a passed or unarmed PR alone.
+    /// Issue #8041 AC-3: the check each open PR shows follows this Monitor's
+    /// own review of it, and a PR it does not review is never passed for it.
+    #[test]
+    fn issue_8041_review_check_follows_the_accepted_verdict_of_each_open_pr() {
+        use crate::issue_monitor_review_check::{desired_review_checks, ReviewCheckState};
+        use crate::{
+            AutonomousPhase, IssueMonitorConfig, IssueMonitorIssue, IssueMonitorIssueState,
+            IssueMonitorPrefs,
+        };
+        let mut monitor = test_monitor_with_prefs(
+            IssueMonitorConfig::default(),
+            IssueMonitorPrefs {
+                autonomous_mode: true,
+                ..IssueMonitorPrefs::default()
+            },
+        );
+        let issue = |number: u64, labels: &[&str]| IssueMonitorIssue {
+            author_login: None,
+            number,
+            title: "t".to_string(),
+            labels: labels.iter().map(|label| label.to_string()).collect(),
+            state: IssueMonitorIssueState::Open,
+            body: None,
+            url: None,
+            readiness: IssueMonitorReadiness::NotApplicable,
+            updated_at: None,
+        };
+        // 50: implementing, PR not bound. 51: under review. 52: passed.
+        // 53: failed. 54: passed an older head. 60: reviewed elsewhere.
+        // 61: outside the review.
+        monitor.record_claimed(issue(50, &["auto-merge"]), "claim-50");
+        monitor.set_autonomous_phase(50, AutonomousPhase::Implementing);
+        monitor.begin_review(51, 510, "sha51");
+        monitor.begin_review(52, 520, "sha52");
+        monitor.record_review_verdict(52, true);
+        monitor.begin_review(53, 530, "sha53");
+        monitor.record_review_verdict(53, false);
+        monitor.begin_review(54, 540, "old54");
+        monitor.record_review_verdict(54, true);
+        let issues = [issue(60, &["Auto-Merge"]), issue(61, &["bug"])];
+        let head = |number: u64, head_ref: &str, head_sha: &str| gwt_git::pr_status::OpenPrHead {
+            number,
+            head_ref: head_ref.to_string(),
+            head_sha: head_sha.to_string(),
+        };
+        let heads = [
+            head(500, "work/issue-50", "sha50"),
+            head(510, "work/issue-51", "sha51"),
+            head(520, "work/issue-52", "sha52"),
+            head(530, "work/issue-53", "sha53"),
+            head(540, "work/issue-54", "new54"),
+            head(600, "work/issue-60", "sha60"),
+            head(610, "work/issue-61", "sha61"),
+            head(620, "work/issue-62", "sha62"),
+            head(700, "dependabot/cargo/serde", "sha70"),
+        ];
+
+        let desired: Vec<_> = desired_review_checks(&monitor, &issues, &heads)
+            .into_iter()
+            .map(|check| (check.pr_number, check.head_sha, check.state))
+            .collect();
+
+        let expect = |pr: u64, sha: &str, state| (pr, sha.to_string(), state);
+        assert_eq!(
+            desired,
+            [
+                expect(500, "sha50", ReviewCheckState::Pending),
+                expect(510, "sha51", ReviewCheckState::Pending),
+                expect(520, "sha52", ReviewCheckState::Passed),
+                expect(530, "sha53", ReviewCheckState::Failed),
+                expect(540, "new54", ReviewCheckState::Pending),
+                // 600 (another host's review) and 620 (unreadable Issue) get
+                // no check from this host.
+                expect(610, "sha61", ReviewCheckState::NotApplicable),
+                expect(700, "sha70", ReviewCheckState::NotApplicable),
+            ]
+        );
+    }
+
     #[test]
     fn issue_7697_scan_holds_auto_merge_requested_before_a_pass_verdict() {
         use crate::{
@@ -10463,6 +10602,7 @@ exit 1
         let inventory = gwt_git::pr_status::OpenPrInventory {
             numbers_by_branch: [(branch, 500)].into_iter().collect(),
             auto_merge_requested: [500, 510, 520].into_iter().collect(),
+            heads: Vec::new(),
         };
 
         hold_unreviewed_auto_merges(&mut monitor, &inventory);

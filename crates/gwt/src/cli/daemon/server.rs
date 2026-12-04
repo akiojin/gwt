@@ -9817,17 +9817,24 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     timing.next("execution-observation");
     // With a native owner, the GUI is only a projection. An automatic
     // restore has no new Monitor launch delivery to publish its pane ID.
-    if let Some(snapshot) = native_owner.and_then(|owner| owner.monitor_window_snapshot()) {
+    let native_panes = native_owner.and_then(|owner| owner.monitor_window_snapshot());
+    if let Some(snapshot) = &native_panes {
         let pid = std::process::id();
         if let Some(started) = crate::process::host_process_start_time(pid) {
-            monitor.record_window_snapshot_from_host(snapshot, pid, started, Default::default());
+            monitor.record_window_snapshot_from_host(
+                snapshot.clone(),
+                pid,
+                started,
+                Default::default(),
+            );
         }
     }
     let window_now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let execution_observations =
-        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations(
+        crate::issue_monitor_worker::refresh_issue_monitor_execution_observations_with_panes(
             &mut monitor,
             &scope.project_root,
+            native_panes.as_ref(),
         );
     crate::issue_monitor_worker::refresh_issue_monitor_child_activity(
         &mut monitor,
@@ -10060,6 +10067,19 @@ fn scan_issue_monitor_with_runtime_reconciliation(
         {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);
         }
+        // Issue #8041 AC-3: report each open PR's review verdict as a check on
+        // its head. After the advance, so a PR bound to its review in this
+        // scan is already shown as waiting for the verdict.
+        timing.next("review-check");
+        crate::issue_monitor_review_check::publish_review_checks(
+            &monitor,
+            &loaded.issues,
+            &format!("{owner}/{repo}"),
+            &scope.project_root,
+            open_pr_inventory
+                .as_ref()
+                .and_then(|inventory| inventory.as_ref().ok()),
+        );
         // Issue #3970 AC-1: a confirmed delivery retires its work branch. The
         // prune is self-reporting and never fails the scan — an unreadable or
         // rate-limited remote just leaves the branches for the next delivery.

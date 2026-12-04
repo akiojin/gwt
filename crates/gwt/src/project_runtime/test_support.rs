@@ -402,11 +402,14 @@ impl ProjectOwnerHarness {
         let home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
+        let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+        let fixture_env = capture_owner_fixture_env();
         let mut fixture = tokio::task::spawn_blocking(move || {
             let _dispatch = tracing::dispatcher::set_default(&dispatch);
             let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
             let _clock = clock.map(gwt_core::operation_deadline::ScopedOperationClock::set);
-            Self::bind(&fixture_root, with_monitor, control_budget)
+            let _fixture_env = pin_owner_fixture_env(&fixture_env);
+            Self::bind(&fixture_root, with_monitor, control_budget, wake_budget)
         })
         .await
         .map_err(|error| error.to_string())??;
@@ -421,9 +424,13 @@ impl ProjectOwnerHarness {
                 "fixture Monitor startup did not complete its initial scan".to_string()
             })??;
         }
-        fixture.client = super::client::ProjectRuntimeClient::from_current_project(
+        // Fixture startup waits for the bound owner's real health reply. The
+        // production five-second budget would fail an outcome fixture on a
+        // loaded runner, so the deadline only guards a wedged owner.
+        fixture.client = super::client::ProjectRuntimeClient::from_current_project_within(
             &root,
             &gwt_core::paths::gwt_home(),
+            gwt_core::deadline_budget::HANG_GUARD,
         )
         .await?;
         Ok(fixture)
@@ -433,6 +440,7 @@ impl ProjectOwnerHarness {
         root: &std::path::Path,
         with_monitor: bool,
         control_budget: std::time::Duration,
+        wake_budget: std::time::Duration,
     ) -> Result<Self, String> {
         // Pin before spawning the actor so cleanup workers inherit the
         // fixture's explicit outcome or deadline-contract budget.
@@ -455,25 +463,10 @@ impl ProjectOwnerHarness {
         if endpoint_path.exists() {
             return Err("fixture project already has an owner endpoint".into());
         }
-        let fixture_home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
-        let executor = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .on_thread_start(move || {
-                // The dedicated fixture executor owns these threads until
-                // shutdown; preserve its captured home across async callbacks.
-                // Initialize the override's TLS dependencies before the TLS
-                // slot owning its guard, so that guard drops before them.
-                let home = gwt_core::test_support::ScopedGwtHome::set(&fixture_home);
-                FIXTURE_HOME.with(|guard| *guard.borrow_mut() = Some(home));
-            })
-            .on_thread_stop(|| {
-                FIXTURE_HOME.with(|guard| {
-                    guard.borrow_mut().take();
-                });
-            })
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
+        let executor = build_fixture_runtime_with_wake_budget(
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2),
+            wake_budget,
+        )?;
         let mut endpoint = gwt_core::daemon::DaemonEndpoint::new(
             scope,
             std::process::id(),
@@ -690,8 +683,83 @@ impl ProjectOwnerHarness {
     }
 }
 
+/// Build a test executor whose worker and blocking threads resolve the fixture HOME.
+pub fn build_fixture_runtime(
+    builder: &mut tokio::runtime::Builder,
+) -> Result<tokio::runtime::Runtime, String> {
+    build_fixture_runtime_with_wake_budget(
+        builder,
+        super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve(),
+    )
+}
+
+fn build_fixture_runtime_with_wake_budget(
+    builder: &mut tokio::runtime::Builder,
+    wake_budget: std::time::Duration,
+) -> Result<tokio::runtime::Runtime, String> {
+    let fixture_home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
+    let fixture_env = capture_owner_fixture_env();
+    builder
+        .on_thread_start(move || {
+            // The dedicated fixture executor owns these threads until
+            // shutdown; preserve its captured home across async callbacks.
+            // Initialize the override's TLS dependencies before the TLS
+            // slot owning its guard, so that guard drops before them.
+            let home = gwt_core::test_support::ScopedGwtHome::set(&fixture_home);
+            let wake = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+                wake_budget,
+            );
+            let env = pin_owner_fixture_env(&fixture_env);
+            FIXTURE_THREAD_GUARDS.with(|guard| *guard.borrow_mut() = Some((home, wake, env)));
+        })
+        .on_thread_stop(|| {
+            FIXTURE_THREAD_GUARDS.with(|guard| {
+                guard.borrow_mut().take();
+            });
+        })
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+pub type OwnerFixtureEnv = Vec<(&'static str, Option<std::ffi::OsString>)>;
+
+pub fn capture_owner_fixture_env() -> OwnerFixtureEnv {
+    [
+        "CODEX_HOME",
+        "GROK_HOME",
+        "PATH",
+        gwt_agent::GWT_SESSION_ID_ENV,
+        gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
+    ]
+    .into_iter()
+    .filter_map(|key| gwt_core::env::override_for(key).map(|value| (key, value)))
+    .collect()
+}
+
+pub fn pin_owner_fixture_env(
+    env: &OwnerFixtureEnv,
+) -> Vec<gwt_core::test_support::ScopedEnvOverride> {
+    use gwt_core::test_support::ScopedEnvOverride;
+    env.iter()
+        .map(|(key, value)| match value {
+            Some(value) => ScopedEnvOverride::set(key, value),
+            None => ScopedEnvOverride::unset(key),
+        })
+        .collect()
+}
+
+type FixtureThreadGuards = (
+    gwt_core::test_support::ScopedGwtHome,
+    gwt_core::deadline_budget::ScopedDeadlineBudget,
+    Vec<gwt_core::test_support::ScopedEnvOverride>,
+);
+
 thread_local! {
-    static FIXTURE_HOME: std::cell::RefCell<Option<gwt_core::test_support::ScopedGwtHome>> = const { std::cell::RefCell::new(None) };
+    static FIXTURE_THREAD_GUARDS: std::cell::RefCell<Option<FixtureThreadGuards>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl Drop for ProjectOwnerHarness {

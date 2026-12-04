@@ -916,6 +916,7 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                                             "Build checkout binaries for the live Issues regression",
                                             "Install Chromium for the live Issues regression",
                                             "Verify Issues operator hold in both themes",
+                                            "Gate in-budget perf routes in both themes",
                                             "Voice accuracy regression (optional local dataset)",
                                         ]
                                         .contains(&n)

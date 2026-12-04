@@ -1,6 +1,156 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.182.0] - 2026-12-03
+
+### Bug Fixes
+
+- **monitor:** Independent Review check の clippy 違反を解消する (#8041)
+- **mobile:** Enforce host data channel admission
+- **issue-monitor:** リリース確認待ちの Issue の再起動を防ぐ (#8098)
+- **launch:** Recover missing session holders with dead PTYs
+- **launch:** Retry missing session holds after recovery
+- **verify:** Pre-pr CI 契約が経路予算ゲートのステップを受け入れるようにする
+- **pm:** 性能見直しの起票に必要な最小証跡を定める (#3820)
+
+### Documentation
+
+- **perf:** PM による inventory の定期見直し手順を定める (#3820)
+- **perf:** 定期見直しの起票条件と起点の記録を揃える (#3820)
+
+### Features
+
+- **mobile:** Accept trickled ICE candidates on host peers
+- **monitor:** 独立レビュー判定を PR head の Independent Review check として発行する (#8041)
+- **mobile:** Bound host data channel frames to 16 KiB
+- **mobile:** Decode bounded mobile command frames
+- **mobile:** Scope outbound events to the authorized project
+- **pm:** 常駐ループに性能バジェットの定期見直しを追加する (#3820)
+- **mobile:** Build scoped project snapshots
+
+### Miscellaneous Tasks
+
+- **work:** SPEC #4072 の後継実行を記録する
+- **work:** Record host ICE candidate slice progress
+- **work:** Record linked search feedback
+- **work:** Issue #8041 の後継実行を記録する
+- **work:** SPEC #4072 T-8 execution_state スライスの進捗を記録する
+- **work:** HUB-SORT の Work イベントを記録する (#4740)
+- **work:** Issue #8098 の後継実行を記録する
+- **work:** Issue #8098 の検証進捗を記録する
+- **work:** #3590 AC-1 スライスの配送を記録する
+- **work:** #3590 AC-1 Session 欠落スライスの後継実行を記録する
+- **work:** Record #3590 launch recovery handoff
+- **work:** Issue #4072 の develop 配送確認を記録する
+- **work:** SPEC #4072 の後継実行を記録する
+- **work:** SPEC #4072 のマージ反映を記録する
+- **work:** SPEC #4072 の配送精算を記録する
+- **work:** T-003l2d の受信 frame 上限の進捗を記録する
+- **work:** SPEC #3820 Phase 4 の Work event を記録する
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** Record SPEC 4072 slice delivery progress
+- **work:** Record SPEC 4072 delivery progress
+- **work:** SPEC #3820 Phase 5 slice の Work event を記録する
+- **work:** Record SPEC 4072 verified delivery boundary
+- **work:** Record terminal Work events for the USAGE-MTIME slice (#4740)
+- **work:** SPEC #3820 Phase 5 完了 slice の Work event を記録する
+- **work:** SPEC #3820 Phase 6 slice の Work event を記録する
+
+### Testing
+
+- **core:** Coordination の HOME fixture をスレッドごとに隔離する
+- **cli:** Execution_state の HOME fixture をスレッドごとに隔離する
+- **index-coordinator:** Signal waiter release through a channel (#4740)
+- **hook:** Codex の thread ID fixture を隔離する (#4072)
+- **slack:** Isolate the shared store home fixture (#4072)
+- **github:** Isolate the gh auth capture fixture (#4072)
+- **index-coordinator:** Defer the early claimant with a zero budget (#4740)
+- **perf:** Gate five inventory route budgets in CI
+- **perf:** 経路予算ゲートが最新の workspace snapshot を見失わないようにする
+- **hook:** Isolate the board reminder home fixture (#4072)
+- **github:** Isolate HTTP client environment fixtures (#4072)
+- **usage:** Pin transcript and rollout mtimes instead of sleeping (#4740)
+- **hook:** Observe board decoder release order
+- **hook:** Document decoder watchdog boundary
+- **hook:** Isolate session and managed hook health fixtures (#4072)
+- **pm:** Pass native fixture environment to the child
+- **pm:** Isolate the delivery acknowledgement session
+- **pm:** Pin fixture budgets across owner workers
+- **runtime:** Scope codex fixtures to owner workers
+- **perf:** P08 検索と P18 スクロールの予算ゲートを追加する (#3820)
+- **env:** Isolate owner launch and monitor fixtures
+- **env:** Isolate startup hook repair fixtures
+- **env:** Inject PATH into startup hook lookup
+- **owner-fixture:** Wait for the bound owner's health reply at fixture startup (#4740)
+- **env:** Isolate Claude and Grok continuation preflight
+- **env:** Isolate PM delivery home fixtures
+- **env:** Pin Board and Work projection home fixtures
+- **env:** Isolate continuation completion home fixtures
+- **env:** Pin workspace resume home fixtures
+- **env:** Isolate startup status home fixtures
+- **env:** Pin startup restore and reaper homes
+- **env:** Isolate remaining UI trace home fixtures
+- **env:** Isolate workspace watcher home fixtures
+- **env:** Isolate execution recovery home fixtures
+- **env:** Isolate terminal lifecycle home fixtures
+- **env:** Isolate remaining workspace resume home fixtures
+- **env:** Isolate PM wake home fixtures
+- **env:** Isolate PM context home fixtures
+- **env:** Isolate PM registration home fixtures
+- **env:** Isolate monitor feedback home fixtures
+- **env:** Isolate managed launch home fixtures
+- **env:** Isolate logging filter fixtures
+- **env:** Isolate workspace transaction logging fixtures
+- **env:** Isolate deadline budget environment fixtures
+- **env:** Use the hidden command wrapper for budget tests
+- **env:** Pass agent environment fixtures directly to children
+- **env:** Carry fixture home across readiness executors
+- **env:** Pin strict-target home across asynchronous fixtures
+- **env:** Isolate Docker binary and timeout fixtures
+- **env:** Isolate Issue Monitor settings home fixtures
+- **env:** Isolate Build workflow home fixtures
+- **env:** Isolate the Board CLI session fixture
+- **env:** Isolate PM CLI and report fixtures
+- **env:** Isolate Knowledge Bridge home fixtures
+- **env:** Isolate trusted verification record fixtures
+- **env:** Isolate daemon publisher home fixtures
+- **env:** Isolate Work event settlement home fixtures
+- **env:** Isolate inherited Codex preflight redaction
+- **env:** Isolate reviewed Git and diagnosis fixtures
+- **env:** Isolate inherited Git process fixtures
+- **env:** Isolate LOCALAPPDATA update fixtures
+- **env:** Isolate pane WebSocket configuration fixtures
+- **env:** Isolate managed assets environment fixtures
+- **env:** Isolate PM fixtures from home and Git config
+- **env:** Isolate Work projection home fixtures
+- **env:** Isolate execution status and blocked session fixtures
+- **env:** Isolate PR authority fixtures from home and Git config
+- **env:** Isolate workspace caller session fixtures
+- **env:** Isolate feedback Git identity overrides
+- **env:** Isolate launch contract home fixtures
+- **env:** Isolate terminal bridge home fixtures
+- **env:** Isolate workspace JSON caller session fixtures
+- **env:** Isolate queued Board home fixtures
+- **env:** Isolate local clone protocol fixture
+- **env:** Isolate Issue Monitor fallback home fixtures
+- **env:** Isolate inherited coordination Git directory
+- **env:** Isolate execution recovery session fixtures
+- **env:** Isolate queued Issue Monitor scan home fixtures
+- **env:** Isolate Issue Monitor local driver home fixtures
+- **env:** Isolate verification authority home fixtures
+- **env:** Isolate execution PR handoff caller session
+- **env:** Remove unused coordination fixture lock import
+- **env:** Isolate agent project authority home fixtures
+- **env:** Isolate duplicate runtime census home fixtures
+- **env:** Isolate concern JSON home fixtures
+- **env:** Isolate registered PM repair caller session
+- **verify:** Isolate drift fixture from global Git excludes
+
+### Ci
+
+- **test:** Rust job の上限を経路予算ゲートを含む step 予算の合計以上に引き上げる
+
 ## [9.181.4] - 2026-12-02
 
 ### Bug Fixes

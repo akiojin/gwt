@@ -483,9 +483,8 @@ pub(crate) fn init_git_repo_with_origin(dir: &Path) {
         ],
         vec!["commit", "--allow-empty", "-qm", "init"],
     ] {
-        let status = gwt_core::process::hidden_command("git")
+        let status = gwt_core::test_support::fixture_git_command(dir)
             .args(&args)
-            .current_dir(dir)
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
@@ -503,9 +502,8 @@ pub(crate) fn init_cargo_repo_with_origin(dir: &Path) {
         vec!["add", "Cargo.toml"],
         vec!["commit", "-qm", "chore: cargo workspace"],
     ] {
-        let status = gwt_core::process::hidden_command("git")
+        let status = gwt_core::test_support::fixture_git_command(dir)
             .args(&args)
-            .current_dir(dir)
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
