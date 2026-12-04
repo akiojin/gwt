@@ -1,0 +1,61 @@
+---
+id: gwtd-envelope-structured-response
+title: "gwtd envelope 応答に構造化 data と error_code 体系を導入する"
+area: core
+version: 1
+revision: 1
+status: current
+depends_on: []
+issues:
+  - 7521
+supersedes_issues:
+  - 7521
+---
+
+## 目的と対象範囲
+
+### 背景
+
+gwtd 徹底監査（§4・§11 H-7/M-2）で、envelope 応答の機械可読性不足が確認された。
+
+- 構造化 data を返すのは pr.checks と verify 系のみで、大半の operation は人間向けテキスト output のみ。pm.operation.execute では三重の JSON パースが必要になる。
+- error_code は ISSUE_CACHE_CONFLICT の1種類のみで、それ以外の失敗は自由文字列のみ。構造化 refusal はガバナンス拒否の場合だけ。
+
+## 対象外
+
+対象外として明記された事項はない。
+
+## 用語
+
+（元の Issue 本文に用語の定義にあたる記述はない）
+
+## 振る舞い
+
+（元の Issue 本文にシナリオ・振る舞いにあたる記述はない）
+
+## 機能要件
+
+- **FR-001**: 主要な読み取り operation（status/list/view 系）は構造化 `data` を返し、`output` は人間向け要約として併記する（交付形で実測された対象：`execution.status`／`pr.list`／`board.show`／`issue.view`／`pr.view`／`pr.current`）
+- **FR-002**: 失敗応答に error_code の体系（カテゴリ＋詳細コード）を定義し、少なくとも主要な失敗（未発見／競合／権限／入力不正／内部状態）で付与する（交付形で実測・固定された例：未発見はカテゴリ `not_found`／詳細 `NOT_FOUND_ISSUE`、入力不正はカテゴリ `input`／詳細 `INPUT_INVALID_ENVELOPE`（exit 2、`operation:null`）、stale queue はカテゴリ `conflict`／詳細 `CONFLICT_LOCAL_STATE`、GitHub 通信はカテゴリ `external`／詳細 `EXTERNAL_NETWORK`。体系は README.md／README.ja.md に記載する）
+- **FR-003**: 入れ子応答（pm.operation.execute）の二重エンコードを解消するか、仕様として明記する（交付形：`data` に監査結果、`data.after` に内側 envelope、`data.after.data` に内側レポートを JSON object として返し、README.md／README.ja.md に仕様として明記する）
+- **FR-004**: 既存の `output`／exit_code／固有 error_code／refusal 形式と PR view 診断は保持する（実装検証コメント 2026-11-17 の確定事項）
+
+（注記：FR-001〜FR-004 は転記時に受け入れ基準・配信検証結果・実装検証コメントの規範的内容から付番したもので、内容は変更していない。対応表は specs/MIGRATION.md を参照。）
+
+## 受け入れ基準
+
+- **AC-001**: 主要な読み取り operation（status/list/view 系）で構造化 data が返り、output は人間向け要約として併記される（検証方法：main 上の配布版 gwtd での実測。[main-verification]）
+- **AC-002**: 失敗応答に error_code の体系（カテゴリ＋詳細）が定義され、少なくとも主要な失敗（未発見／競合／権限／入力不正／内部状態）で付与される（検証方法：main 上の実測とテストによる固定。[main-verification]）
+- **AC-003**: pm.operation.execute のような入れ子応答の二重エンコードが解消されるか、仕様として明記される（検証方法：main 上のテストによる固定と README への明記。[main-verification]）
+
+## 非機能要件
+
+なし
+
+## 依存仕様
+
+なし。GUI の状態変更と envelope operation の対応付けは gui-gwtd-operation-parity が関連として持つ。
+
+## 変更履歴
+
+- v1 r1（2026-12-04）：Issue #7521 から移行（初版）。転記時に受け入れ基準へ AC-001〜AC-003、機能要件へ FR-001〜FR-004 を付番（元は ID なし。元の受け入れ条件の [main-verification] 標記は検証方法の注記として保持）。対応表は specs/MIGRATION.md を参照。
