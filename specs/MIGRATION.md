@@ -75,8 +75,34 @@ A・B の版の状態：現行版らしい 40 件／旧版候補 8 件／要裁�
 | F 第5弾（docs/ 文書 58 件のうち棚卸し記録順の次の10件：docs/perf/issue-5561/README.md・docs/perf/issue-5561/collector-allocation/collector-reproduce.md・docs/perf/issue-5561/git-batch-allocation/README.md・docs/perf/issue-5561/pending-metadata/README.md・docs/perf/issue-5561/save-allocation/README.md・docs/perf/issue-5597/README.md・docs/perf/issue-5598/README.md・docs/perf/issue-5658/report.md・docs/perf/issue-6301/measurement.md・docs/perf/issue-6422/measurement.md） | 0 件移行済み・10 件 G 記録（2026-12-04） | G 記録：docs/perf/issue-5561/README.md・docs/perf/issue-5561/collector-allocation/collector-reproduce.md・docs/perf/issue-5561/git-batch-allocation/README.md・docs/perf/issue-5561/pending-metadata/README.md・docs/perf/issue-5561/save-allocation/README.md（いずれも work-stall-elimination #5390 の子 Issue #5561 の計測・再現証跡）・docs/perf/issue-5597/README.md・docs/perf/issue-5598/README.md・docs/perf/issue-5658/report.md・docs/perf/issue-6301/measurement.md・docs/perf/issue-6422/measurement.md（いずれも work-stall-elimination #5390 の子 Issue の計測・配送・調査証跡）。F の残りは 8 件 |
 | F 第6弾（docs/ 文書 58 件のうち棚卸し記録順の最後の8件：docs/perf/issue-6701/http-connections.md・docs/perf/issue-6743/report.md・docs/perf/issue-6877/measurement.md・docs/perf/issue-6954/measurement.md・docs/perf/issue-6979/measurement.md・docs/spec-catalog-audit.md・docs/troubleshooting.md・docs/voice-eval-benchmarks.md） | 0 件移行済み・5 件 G 記録・2 件対象外・1 件未判定（2026-12-04） | G 記録：docs/perf/issue-6701/http-connections.md（work-stall-elimination #5390 の関連修正の計測記録）・docs/perf/issue-6743/report.md（work-stall-elimination #5390 の子 Issue #6743、FR-051）・docs/perf/issue-6877/measurement.md（github-api-budget #4093 の FR-6877-2〜8 の計測・配送記録）・docs/perf/issue-6954/measurement.md（github-api-budget #4093 の子 Issue #6954 の記録）・docs/perf/issue-6979/measurement.md（semantic-search-infrastructure #1939 の Addendum #6979 の計測記録）。対象外：docs/spec-catalog-audit.md・docs/troubleshooting.md（理由は下の F 対象外表）。未判定：docs/voice-eval-benchmarks.md（理由は下の未判定リスト）。これで F の全 58 件の処理が完了した（累計：移行済み 2・G 記録 50・対象外 4・未判定 2） |
 | B 残件整理（#1322・件数照合） | 0 件移行済み・0 件束ね・1 件未判定・0 件対象外・0 件 G 記録（2026-12-04） | 未判定：#1322（理由は下の未判定リスト）。これで B の母集団 266 件は全件処理済みとなり、B の処理は完了した。第32弾で生じた件数の 3 件差異（機械再構成の残量 96 件 vs 従来の残量計算 93 件）は数え間違いと確定した（詳細は下記「B 残件整理」節） |
+| 残件整理（第1弾の記録補完・E 区分 7 件） | 記録補完のみ（新規転記なし）（2026-12-04） | 独立検証で判明した2件を処理。第1弾（初期変換18件）のうち記録が無かった 5 件（#7505・#7025・#7063・#5876・#7691）の対応を「第1弾の転記と対応表」節に補完（18件全件を一覧化）。E 区分（出典なしの参照 7 件：SPEC-821・SPEC-900・SPEC-902・SPEC-1234・SPEC-3305・SPEC-9999・SPEC-56429）は参照箇所を実物照合し、全件を対象外（テスト fixture・例示のダミー）または欠番（旧 spec artifact のハッシュ ID の接頭辞一致）として「E 区分」節に記録。実在する仕様への参照は無かった |
 | A・B その他 111 件 | 未移行 | 旧版・重複の確定が先 |
 | 要裁定 169 件 | 未仕分け | 目視仕分けが必要 |
+
+## 第1弾（2026-12-03）の転記と対応表
+
+A・B 混在の「現行版らしい 40 件」から選んだ現行仕様 18 件を、Issue から SPEC ファイルへ移行した初期変換（コミット a1df9e0d8）。この時点では弾ごとの対応表を作らなかったため、記録は付番対応表（ID 付番を行った 7 件）や B 残件整理の照合（#4810・#7522・#7524）などに散在していた。独立検証（2026-12-04）で、残り 5 件（#7505・#7025・#7063・#5876・#7691）は出典 Issue 番号もスラッグも本ファイルのどこにも記録されていないことが判明したため、本節で 18 件全件の対応を一覧として記録する（各ファイルの front matter と git 履歴で出典を確認済み。ファイル自体の内容には触れていない）。
+
+| 元 Issue | 新スラッグ（領域） | 基準 ID の対応づけ | 備考 |
+|---|---|---|---|
+| #3760 | backend-reliability（core） | FR 群は原典 ID を保持 | 初期変換で移行。本節で記録を補完 |
+| #4072 | process-env-thread-local-seam（core） | FR 群・AC 群は原典 ID を保持 | 初期変換で移行。#4299 の G 記録の出典としても本ファイルに言及あり |
+| #4810 | gwt-feedback-reporting-path（core） | AC 群は原典 ID を保持 | 初期変換で移行。B 区分の 3 件（#4810・#7522・#7524）の 1 件で、B 残件整理の照合でも言及あり |
+| #5876 | agents-never-stop（monitor） | AC-1〜AC-13 は原典 ID を保持 | 初期変換で移行。**記録漏れだった 5 件の 1 件**（独立検証で判明、本節で補完）。終了条件の扱いは DECISIONS.md の決定（移行先 Issue 番号＋基準 ID の記録、AC-10 は切替後の期間を含む7日計測）に従う |
+| #6943 | gui-react-rendering-migration（gui） | FR 群・AC 群は原典 ID を保持 | 初期変換で移行。Issue 番号は本ファイル内に言及があったが、スラッグとの対応は本節で補完 |
+| #7020 | clean-environment-bootstrap（core） | 転記時に付番（詳細は付番対応表） | 初期変換で移行 |
+| #7022 | setup-prerequisites-discoverability（core） | 転記時に付番（詳細は付番対応表） | 初期変換で移行 |
+| #7025 | hermes-llm-endpoint-selection（core） | AC-1〜AC-4 は原典 ID を保持（要件は散文形式） | 初期変換で移行。**記録漏れだった 5 件の 1 件**（独立検証で判明、本節で補完） |
+| #7026 | custom-agents-removal（core） | AC-1〜AC-5 は原典 ID を保持 | 初期変換で移行。Issue 番号は本ファイル内に言及があったが、スラッグとの対応は本節で補完 |
+| #7053 | common-pm-per-terminal（pm） | 転記時に付番（詳細は付番対応表） | 初期変換で移行 |
+| #7063 | team-development-gex（core） | AC-1〜AC-8 は原典 ID を保持（要件は散文形式） | 初期変換で移行。**記録漏れだった 5 件の 1 件**（独立検証で判明、本節で補完）。PM 一本化は本仕様の拡張として未実装 |
+| #7278 | agent-tool-configuration（core） | 転記時に付番（詳細は付番対応表） | 初期変換で移行 |
+| #7505 | agent-backends-removal（core） | FR-099〜FR-103・AC-1〜AC-6 は原典 ID を保持 | 初期変換で移行。**記録漏れだった 5 件の 1 件**（独立検証で判明、本節で補完） |
+| #7522 | gwtd-help-catalog-generation（core） | 原典 ID を保持 | 初期変換で移行。B 区分の 3 件の 1 件で、B 残件整理の照合でも言及あり |
+| #7524 | observability-live-metrics（monitor） | 転記時に付番（詳細は付番対応表） | 初期変換で移行。B 区分の 3 件の 1 件 |
+| #7543 | pm-launch-self-recovery（pm） | 転記時に付番（詳細は付番対応表） | 初期変換で移行 |
+| #7575 | issue-monitor-history-separation（monitor） | 転記時に付番（詳細は付番対応表） | 初期変換で移行 |
+| #7691 | multi-account-pool-proxy（usage） | FR-001〜FR-022 は原典 ID を保持 | 初期変換で移行。**記録漏れだった 5 件の 1 件**（独立検証で判明、本節で補完） |
 
 ## 付番対応表（2026-12-04、転記時の ID 付番ルールの適用）
 
@@ -903,6 +929,20 @@ G 記録 5 件はいずれも転記済み仕様が契約を所有する Issue �
 | docs/docker-usage.md | 利用ガイドとトラブルシューティングであり、要件・受け入れ基準を持たない。Docker agent bundle 等の記述は実装済み振る舞いの利用者向け説明で、転記済み仕様のいずれもその契約を所有せず、参照も README からの利用案内リンクのみ |
 | docs/spec-catalog-audit.md | 旧ローカル specs/SPEC-* カタログ（D 区分。本移行では現行仕様として復元しない）41 件に対する 2026-04-02 時点の監査結果と正規化ルール・進捗（P0／P1／P2）の記録。正規化ルールは旧形式（specs/SPEC-*/ の spec.md＋metadata.json）専用であり、現行 specs/ の形式・管理は spec-management（#8148）が所有する。転記済み仕様・コードからの参照はなく、歴史的記録として原典のまま残す |
 | docs/troubleshooting.md | 利用者向けトラブルシューティングガイドであり、要件・受け入れ基準を持たない（docs/docker-usage.md と同型）。#1029 の再発確認手順は運用手順の記述であり、#1029 の修正仕様は Issue #1300 側（未判定リスト）で扱う |
+
+### E 区分（出典なしの参照 7 件、2026-12-04 残件整理）
+
+Claude 棚卸しで「コードや文書から参照されているが、対応する仕様 Issue が見つからない番号」として挙がった 7 件（SPEC-821・SPEC-900・SPEC-902・SPEC-1234・SPEC-3305・SPEC-9999・SPEC-56429）。これまで本ファイルにも転記進捗ログにも記録が無く未処理だったため、残件整理で各番号の参照箇所を実物照合した（現行 develop 系ツリーと棚卸し対象コミット a02d9a62 の両方で git grep し、参照件数・ファイル数が棚卸し CSV の記録と全件一致することを確認。同番号の GitHub Issue／PR はいずれも release 作業や無関係な修正で、gwt-spec の仕様 Issue は存在しない）。結論として、実在する仕様への参照は 1 件もなく、全件を対象外または欠番として記録する。転記したものはない。
+
+| 番号 | 判定 | 参照箇所と根拠 |
+|---|---|---|
+| SPEC-821 | 対象外（テスト fixture のダミー表記） | 参照は全てテスト内の文字列 `"SPEC #821 T012c"`（crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs、crates/gwt/src/cli/issue.rs のテスト、crates/gwt/playwright/tests/update-drain-cta-live.spec.ts）で、セッションのラベルとして使われる不透明な fixture 値。仕様の実体への参照ではない（6 件・3 ファイル、棚卸し記録と一致） |
+| SPEC-900 | 対象外（テスト内のダミー名） | crates/gwt/src/issue_monitor/schedule.rs のテスト文字列 `"another project's SPEC 900 does not prefer its former member for local SPEC 900"` のみ（2 件・1 ファイル）。スケジューリング選好テスト用の仮の名前であり、仕様の実体への参照ではない |
+| SPEC-902 | 欠番（旧 spec artifact のハッシュ ID の接頭辞一致） | 参照は CHANGELOG.md の `SPEC-902a89dc`（Worktree パス修復機能、PR #484）のみ（2 件・1 ファイル）。数字部分は Issue 番号ではなく旧 spec-kit 形式のハッシュ ID の接頭辞が棚卸しの機械抽出で拾われたもの。対応する仕様 Issue は無く、旧 specs/ 系譜の ID は現行仕様として復元しない決定（D 区分）に従い欠番とする |
+| SPEC-1234 | 対象外（例示プレースホルダ） | .claude/skills/gwt-register-issue/references/workflow.md と .codex/skills/gwt-register-issue/references/workflow.md の `(- SPEC-1234, or \`- None\` when no owner SPEC applies)` のみ（2 件・2 ファイル）。owner SPEC の書き方の例示であり、実在の仕様への参照ではない |
+| SPEC-3305 | 対象外（テスト fake のダミー表記） | crates/gwt-github/src/client/fake.rs の fake クライアントの fixture タイトル `"SPEC-3305"` のみ（1 件・1 ファイル）。同番号の PR #3305 は無関係な feat で仕様ではない |
+| SPEC-9999 | 対象外（テスト fixture のダミー番号） | crates/gwt/src/app_runtime/tests/issue_monitor_handoff_tests.rs と crates/gwt/src/cli/workspace.rs のテストで、`"Issue #3412"`／`"SPEC #3412"` と対になる fixture 値として使用（3 件・2 ファイル）。実在しない番号のダミーであり、仕様の実体への参照ではない |
+| SPEC-56429 | 欠番（旧 spec artifact のハッシュ ID の接頭辞一致） | 参照は CHANGELOG.md の `SPEC-56429df0`（gwt-sync-base スキル追加）のみ（1 件・1 ファイル）。SPEC-902 と同じくハッシュ ID の接頭辞一致であり、Issue #56429 は存在しない（現在の最大番号は 8,200 番台）。D 区分の決定に従い欠番とする |
 
 ## 未判定リスト（2026-12-04、第2弾・第3弾・第4弾・第5弾・第6弾）
 
