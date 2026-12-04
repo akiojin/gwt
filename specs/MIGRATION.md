@@ -113,14 +113,14 @@ A・B 混在の「現行版らしい 40 件」から選んだ現行仕様 18 件
 | #7278 | 本文（Scope） | 1〜4 | agent-tool-configuration | FR-001〜FR-004 | 本文の前提はコメント側の後続決定で置き換え済み（詳細はファイルの注記）。付番は本文の項目に対して行った |
 | #7278 | 本文（受け入れ条件） | 箇条書き1〜3 | agent-tool-configuration | AC-001〜AC-003 | 同上 |
 | #7020 | 本文（期待する仕様） | 対処案 A〜E | clean-environment-bootstrap | FR-001〜FR-005 | A＝FR-001、B＝FR-002、C＝FR-003、D＝FR-004、E＝FR-005。スコープ確定（下記コメント）で A・E は範囲外、C は最小形が範囲内 |
-| #7020 | 本文（受け入れ条件） | 1〜6 | clean-environment-bootstrap | AC-001〜AC-006 | スコープ確定コメント（2026-11-10、https://github.com/akiojin/gwt/issues/7020#issuecomment-6770990345）で AC 1・2 は範囲外、AC 3〜6 が有効。後から「AC 3」と参照されるため、元の項番と一致する付番とした |
+| #7020 | 本文（受け入れ条件） | 1〜6 | clean-environment-bootstrap | AC-001〜AC-006 | スコープ確定コメント（2026-11-10、<https://github.com/akiojin/gwt/issues/7020#issuecomment-6770990345>）で AC 1・2 は範囲外、AC 3〜6 が有効。後から「AC 3」と参照されるため、元の項番と一致する付番とした |
 | #7022 | 本文（求めること） | 対処案 A〜D | setup-prerequisites-discoverability | FR-001〜FR-004 | A＝FR-001、B＝FR-002、C＝FR-003、D＝FR-004 |
-| #7022 | 本文（受け入れ条件） | 1〜4 | setup-prerequisites-discoverability | AC-001〜AC-004 | コメント（2026-11-10、https://github.com/akiojin/gwt/issues/7022#issuecomment-6771084595）の AC 追加提案3件は未確定の提案のため付番対象外（ファイルに注記） |
+| #7022 | 本文（受け入れ条件） | 1〜4 | setup-prerequisites-discoverability | AC-001〜AC-004 | コメント（2026-11-10、<https://github.com/akiojin/gwt/issues/7022#issuecomment-6771084595>）の AC 追加提案3件は未確定の提案のため付番対象外（ファイルに注記） |
 | #7575 | 本文（受け入れ条件） | 箇条書き1〜4 | issue-monitor-history-separation | AC-001〜AC-004 | 原典の見出しは「受け入れ条件（SPEC 化の時に確定する）」。付番は確定状態を変えない（ファイルに注記） |
 | #7524 | 本文（受け入れ条件） | 箇条書き1〜3 | observability-live-metrics | AC-001〜AC-003 | AC-003 は合否条件ではなく扱いを決める条件（ファイルに注記） |
 | #7053 | 本文（受け入れ条件（初版）） | 1〜5 | common-pm-per-terminal | AC-001〜AC-005 | コメント側の追加・変更なし |
 | #7543 | 本文（求める構造的な対策） | 1〜4 | pm-launch-self-recovery | FR-001〜FR-004 | |
-| #7543 | コメント（本人の要件（受け入れ条件として追加）、2026-11-17、https://github.com/akiojin/gwt/issues/7543#issuecomment-6945012974） | 完了条件1〜2 | pm-launch-self-recovery | AC-001〜AC-002 | 本文に受け入れ基準はなく、コメント側が正本。第3コメント（2026-11-26 の再発記録）は基準の追加ではなく AC-001・AC-002 への実機の反証としての記録 |
+| #7543 | コメント（本人の要件（受け入れ条件として追加）、2026-11-17、<https://github.com/akiojin/gwt/issues/7543#issuecomment-6945012974>） | 完了条件1〜2 | pm-launch-self-recovery | AC-001〜AC-002 | 本文に受け入れ基準はなく、コメント側が正本。第3コメント（2026-11-26 の再発記録）は基準の追加ではなく AC-001・AC-002 への実機の反証としての記録 |
 | #4249 | コメント（#4489 節、2026-11-27 再投稿） | 重複クローズの散文要件 | pm-self-completion-operations | FR-008 | 元は ID なし、転記時に付番（第11弾）。内容・確定状態は変えない |
 | #4249 | コメント（#7361 節、2026-11-27 再投稿） | PM のエージェント登録の散文要件 | pm-self-completion-operations | FR-009 | 元は ID なし、転記時に付番（第11弾）。同上 |
 | #4249 | コメント（#4800 節、2026-11-27 再投稿） | release.status のローカル更新待ち診断の散文要件 | pm-self-completion-operations | FR-010 | 元は ID なし、転記時に付番（第11弾）。同上 |
@@ -862,7 +862,7 @@ B の番号順処理（第40弾）後に残った 2 件の残件を処理した�
 
 G 記録 5 件はいずれも転記済み仕様が契約を所有する Issue の計測・配送証跡である。docs/perf/issue-6743/report.md は work-stall-elimination（#5390）の子 Issue #6743 の記録で、同仕様の FR-051 が子 Issue #6743 を受け入れの所有者として名指しし、原典自身も SPEC #5390 の spec/plan/tasks への登録を明記する。docs/perf/issue-6877/measurement.md は github-api-budget（#4093）の FR-6877-2〜8 の owner Issue #6877 の計測・配送記録、docs/perf/issue-6954/measurement.md は同仕様の設計節に契約要約が転記済みの子 Issue #6954 の記録（原典冒頭が SPEC #4093 FR-003／FR-005／FR-008 を関連仕様と明記）。docs/perf/issue-6979/measurement.md は semantic-search-infrastructure（#1939）の設計節に Addendum 要約が転記済みの #6979 の計測記録。docs/perf/issue-6701/http-connections.md は #5390 の子ではないが、修正が #5390 の rpc-runtime-lifetime スライスの回帰回避を制約として設計され（原典が当該スライス文書へリンクし、Issue コメントでも確認）、同仕様の設計節が配送証跡の所在として docs/perf/ を指定する系譜に連なるため G 記録とした（転記済み仕様に #6701 固有の FR はなく、受け入れ条件は Issue #6701 が保持する）。
 
-対象外 2 件：docs/spec-catalog-audit.md は旧ローカル specs/SPEC-* カタログ（D 区分、現行仕様として復元しない）に対する 2026-04-02 時点の監査・正規化の記録で、正規化ルールは旧形式（spec.md＋metadata.json）専用であり、現行 specs/ の形式・管理は spec-management が所有する。転記済み仕様・コードからの参照もない。docs/troubleshooting.md は利用者向けトラブルシューティングガイドで要件・受け入れ基準を持たない（docs/docker-usage.md と同型）。#1029 の再発確認手順は運用手順の記述であり、#1029 の修正仕様は Issue #1300 側（未判定リスト）で扱う。
+対象外 2 件：docs/spec-catalog-audit.md は旧ローカル specs/SPEC-\* カタログ（D 区分、現行仕様として復元しない）に対する 2026-04-02 時点の監査・正規化の記録で、正規化ルールは旧形式（spec.md＋metadata.json）専用であり、現行 specs/ の形式・管理は spec-management が所有する。転記済み仕様・コードからの参照もない。docs/troubleshooting.md は利用者向けトラブルシューティングガイドで要件・受け入れ基準を持たない（docs/docker-usage.md と同型）。#1029 の再発確認手順は運用手順の記述であり、#1029 の修正仕様は Issue #1300 側（未判定リスト）で扱う。
 
 未判定 1 件：docs/voice-eval-benchmarks.md は音声認識モデル選定の計測スナップショットで、受け入れ先の音声入力仕様 #1940 自体が未判定のため、#1940 の再判定と一体で扱う（理由は下の未判定リスト）。
 
@@ -927,7 +927,7 @@ G 記録 5 件はいずれも転記済み仕様が契約を所有する Issue �
 | --- | --- |
 | docs/architecture.md | 構成の概要説明のみで要件・受け入れ基準を持たず（実体の条件を満たさない）、operation の契約は README を正本と自ら位置づけている。転記済み仕様からの参照もない |
 | docs/docker-usage.md | 利用ガイドとトラブルシューティングであり、要件・受け入れ基準を持たない。Docker agent bundle 等の記述は実装済み振る舞いの利用者向け説明で、転記済み仕様のいずれもその契約を所有せず、参照も README からの利用案内リンクのみ |
-| docs/spec-catalog-audit.md | 旧ローカル specs/SPEC-* カタログ（D 区分。本移行では現行仕様として復元しない）41 件に対する 2026-04-02 時点の監査結果と正規化ルール・進捗（P0／P1／P2）の記録。正規化ルールは旧形式（specs/SPEC-*/ の spec.md＋metadata.json）専用であり、現行 specs/ の形式・管理は spec-management（#8148）が所有する。転記済み仕様・コードからの参照はなく、歴史的記録として原典のまま残す |
+| docs/spec-catalog-audit.md | 旧ローカル specs/SPEC-\* カタログ（D 区分。本移行では現行仕様として復元しない）41 件に対する 2026-04-02 時点の監査結果と正規化ルール・進捗（P0／P1／P2）の記録。正規化ルールは旧形式（specs/SPEC-\*/ の spec.md＋metadata.json）専用であり、現行 specs/ の形式・管理は spec-management（#8148）が所有する。転記済み仕様・コードからの参照はなく、歴史的記録として原典のまま残す |
 | docs/troubleshooting.md | 利用者向けトラブルシューティングガイドであり、要件・受け入れ基準を持たない（docs/docker-usage.md と同型）。#1029 の再発確認手順は運用手順の記述であり、#1029 の修正仕様は Issue #1300 側（未判定リスト）で扱う |
 
 ### E 区分（出典なしの参照 7 件、2026-12-04 残件整理）

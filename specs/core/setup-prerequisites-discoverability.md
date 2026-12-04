@@ -3,7 +3,7 @@ id: setup-prerequisites-discoverability
 title: "初回セットアップの前提条件が発見できない — 必要なツール（npm・Python等）と導入手順が製品内から分からない"
 area: core
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on:
   - clean-environment-bootstrap
@@ -75,7 +75,7 @@ README の Requirements 節に散在している事実は以下。ただし READ
 - **AC-003**: Python 未導入の状態では、インデックス runtime が必要になる前に（または必要になった時点で）Python 3.10+ が必要な旨と導入手順が表示される。
 - **AC-004**: 前提が全て揃った状態では、セットアップ不足に関する表示は出ない（ノイズにならない）。
 
-（注記：Issue #7022 のコメント（2026-11-10、https://github.com/akiojin/gwt/issues/7022#issuecomment-6771084595）で、AC 追加の提案（前提不足中は scan_failure を1件に集約すること、GUI PATH 外（Homebrew / ~/.local/bin）の CLI も検出すること、前提解消後に Monitor が自動で再開すること）があるが、提案のままで決定として確定していないため、付番の対象に含めていない。）
+（注記：Issue #7022 のコメント（2026-11-10、<https://github.com/akiojin/gwt/issues/7022#issuecomment-6771084595>）で、AC 追加の提案（前提不足中は scan_failure を1件に集約すること、GUI PATH 外（Homebrew / ~/.local/bin）の CLI も検出すること、前提解消後に Monitor が自動で再開すること）があるが、提案のままで決定として確定していないため、付番の対象に含めていない。）
 
 ## 非機能要件
 

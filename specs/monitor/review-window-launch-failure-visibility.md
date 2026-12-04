@@ -3,7 +3,7 @@ id: review-window-launch-failure-visibility
 title: レビュー窓が hook 実行前に死んだとき、起動失敗として inbox に出る
 area: monitor
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -20,7 +20,7 @@ supersedes_issues:
 
 ## 目的と対象範囲
 
-#4815 の AC-3 は「実装窓が起動直後に hook 実行前に死んだとき、起動失敗として inbox に出す」を要求したが、その実装では hook で起動失敗を inbox に書く形だったため、hook が走る前に死んだ窓では成り立たず、#4815 自身の検証記録がそれを実証した（`workspace.ensure failed` は hook が走らないうちに起き、hook は 1 回も実行されず、inbox に起動失敗は残らず、状態は `done` と表示された）。本仕様はこの AC-3 を #4815 から切り出して引き継ぎ、レビュー窓（#4815 が対象としたのと同じ review dispatch 機構）について、hook の実行を前提にしない形で成立させる。親 SPEC は #3200（issue-monitor-autonomous-mode）。
+\#4815 の AC-3 は「実装窓が起動直後に hook 実行前に死んだとき、起動失敗として inbox に出す」を要求したが、その実装では hook で起動失敗を inbox に書く形だったため、hook が走る前に死んだ窓では成り立たず、#4815 自身の検証記録がそれを実証した（`workspace.ensure failed` は hook が走らないうちに起き、hook は 1 回も実行されず、inbox に起動失敗は残らず、状態は `done` と表示された）。本仕様はこの AC-3 を #4815 から切り出して引き継ぎ、レビュー窓（#4815 が対象としたのと同じ review dispatch 機構）について、hook の実行を前提にしない形で成立させる。親 SPEC は #3200（issue-monitor-autonomous-mode）。
 
 ## 対象外
 

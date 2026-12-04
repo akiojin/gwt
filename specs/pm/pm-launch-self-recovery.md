@@ -3,7 +3,7 @@ id: pm-launch-self-recovery
 title: "PM 起動が「死んだセッションの reservation の残存」で繰り返し全滅する — PM 起動経路の自己回復を一般化する"
 area: pm
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -49,7 +49,7 @@ supersedes_issues:
 
 ## 受け入れ基準
 
-（元の Issue 本文に受け入れ基準はなく、次の2件は Issue #7543 のコメント「本人の要件（受け入れ条件として追加）」（2026-11-17、https://github.com/akiojin/gwt/issues/7543#issuecomment-6945012974）で本 SPEC の完了条件として追加されたもの。本文ではなくコメント側が正本である。）
+（元の Issue 本文に受け入れ基準はなく、次の2件は Issue #7543 のコメント「本人の要件（受け入れ条件として追加）」（2026-11-17、<https://github.com/akiojin/gwt/issues/7543#issuecomment-6945012974>）で本 SPEC の完了条件として追加されたもの。本文ではなくコメント側が正本である。）
 
 - **AC-001**: どんな状態からでも PM が起動できること：更新・再起動・デーモンの異常終了・予約の残存・移行直後など、状態を問わず PM ensure が最終的に PM の起動へ到達する。起動を永久にブロックする状態を作らない。
 - **AC-002**: gwt 単体で自己復旧できること：復旧に外部のエージェントや手作業のプロセス kill を必要とせず、デーモンの世代交代、stale な予約の回収、PM の再起動まで、製品内部の仕組み（watchdog／ensure／GUI の復旧操作）で完結する。

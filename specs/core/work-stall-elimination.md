@@ -3,7 +3,7 @@ id: work-stall-elimination
 title: 作業停滞の撲滅 — GUI 負荷とバックエンドの待ち・timeout を性能問題として扱う
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -103,7 +103,7 @@ GUI 応答性:
 - **FR-038**: 周期的な host capacity と quota の観測は、複数 project を開いていても UI を応答可能に保つ。unchanged の GUI 通知は producer 側で抑止し、filesystem・prefs locks・capacity/quota の準備は GUI event loop の外へ移す。停止中 Monitor の更新、Manual/Auto authority、expiry、pending quota の再評価は保持する。各 handler は 16ms 以下・1 分あたり 100ms 以下で計測する（原典 FR-5597。子 Issue #5597）。
 - **FR-039**: 並行検索は semantic search・source freshness・typed repair states・host-wide model exclusion を保持したまま、12 同時検索で p95 3 秒以下とする。再利用は canonical IssueCache source-revision を使う不変の Issue/SPEC source snapshots に限り、resident worker には immutable な Issue-generation clients だけを保持する。他の repo scopes は active store を増分更新するため request-scoped のままにする（子 Issue #5598。AC-1〜AC-3 が正本）。
 - **FR-040**: idle 時の GUI 全体 CPU は、ユーザー入力も agent 出力もない状態で平均 0.2 コア以下とし、12 pane・30 分で応答可能な操作を保つ（子 Issue #5658。AC-1〜AC-3 が正本。PR #5734 で同条件 12 窓・30 分 0.158 コアを実測し配送）。付随する限定 slice: 変更のない vt100 状態の snapshot 直列化の memo 化（mutation は process_bytes と成功した resize のみ）、census の DirEntry metadata 再利用、poll 内の重複作業（broker.inspect と同一 path fingerprint）の poll 内限定再利用、capacity sensor の CPU counter 初期化を GUI roots に限定（Windows のみ選択的 refresh とする。他 platform は従来の単一 refresh を保持）。
-- **FR-041**: Windows の Node ESM loader がドライブ文字付き絶対パスを URL scheme と解釈する問題に対し、web/__tests__ のファイルパス動的 import を `pathToFileURL(...).href` に揃え、再発を回帰検査で検出する。製品 UI と製品 JS は対象外（子 Issue #5470。PR #5676 で配送）。
+- **FR-041**: Windows の Node ESM loader がドライブ文字付き絶対パスを URL scheme と解釈する問題に対し、`web/__tests__` のファイルパス動的 import を `pathToFileURL(...).href` に揃え、再発を回帰検査で検出する。製品 UI と製品 JS は対象外（子 Issue #5470。PR #5676 で配送）。
 
 本 Issue 自身の有限スライスと後続の子:
 

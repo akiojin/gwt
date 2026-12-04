@@ -3,7 +3,7 @@ id: gwt-feedback-reporting-path
 title: "gwt 由来の問題を他プロジェクトから gwt へ報告するフィードバック経路 — 他リポジトリは承認制、gwt 自体は強制起票"
 area: core
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -20,7 +20,7 @@ supersedes_issues:
 
 > gwt を利用して開発している gwt 以外のプロジェクトで gwt 由来の問題が発生した場合に、
 > gwt の Issue に自動的に登録する Hook も対応しておいてもらいたい
-
+>
 > PM だけではなく、実装エージェントも同じですし、Issue に起票するかどうかは
 > ユーザーの承認を得るようにして下さい。ただし、gwt 自体の開発の場合は、
 > 強制的に起票するようにして下さい。また、gwtd で専用のコマンドを追加しても

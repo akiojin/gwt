@@ -3,7 +3,7 @@ id: process-env-thread-local-seam
 title: "ScopedEnvVar による process-global env 差し替えを variable 非依存の thread-local seam に一般化し、テストからの std::env::set_var を CI で禁止する"
 area: core
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -67,9 +67,9 @@ supersedes_issues:
 
 ### #5339: 全体設定の実 HOME 保護
 
-#5322 のテストで Settings の HOME 直読みが既存 ScopedGwtHome を迂回し、実 config.toml を上書きした。FR-003 の読み手 seam 修正を config/core で共有し、事前 IO guard と番兵検証を追加する限定sliceとして #5339 で配送する。親の一般化 env guard・他変数の移行・AC-1〜9 全体の完了は含めない。成功基準は `python3 scripts/test-home-isolation.py` が指定3crate全テストと、実 config/番兵の内容・mtime の両 PASS を返すこと。
+\#5322 のテストで Settings の HOME 直読みが既存 ScopedGwtHome を迂回し、実 config.toml を上書きした。FR-003 の読み手 seam 修正を config/core で共有し、事前 IO guard と番兵検証を追加する限定sliceとして #5339 で配送する。親の一般化 env guard・他変数の移行・AC-1〜9 全体の完了は含めない。成功基準は `python3 scripts/test-home-isolation.py` が指定3crate全テストと、実 config/番兵の内容・mtime の両 PASS を返すこと。
 
-#5339 pending-update保護の補足: AC-11の事前guardはpending-updateのmanifest.lock作成より先に適用する。AC-13では既存pending-update/manifest.jsonも内容とmtimeを読み取り比較し、変更・復元しない。更新mockは隔離されたdirを受け取る既存*_in APIを使う。
+\#5339 pending-update保護の補足: AC-11の事前guardはpending-updateのmanifest.lock作成より先に適用する。AC-13では既存pending-update/manifest.jsonも内容とmtimeを読み取り比較し、変更・復元しない。更新mockは隔離されたdirを受け取る既存*_in APIを使う。
 
 ## 機能要件
 

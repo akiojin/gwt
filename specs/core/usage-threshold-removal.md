@@ -3,7 +3,7 @@ id: usage-threshold-removal
 title: usage_threshold_percent の撤去（GUI / JSON 操作 / 観測面 / prefs）
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - launch-profile-candidate-pool
@@ -19,7 +19,7 @@ supersedes_issues:
 
 ## 目的と対象範囲
 
-#4908 の裁定（ユーザー指示 2026-10-02:「閾値とか不要でレートリミットがかかった時点で切り替えて下さい」）により、provider 切り替えは使用率のしきい値ではなく拒否の観測そのもので起きるようになった。`select_launch_profile` から `usage`／`threshold_percent` 引数が削除され、しきい値による降格と `limit_reached` 除外が無くなるため、`usage_threshold_percent` はどこからも読まれない設定になる。本仕様は、その死んだ設定を GUI・JSON 操作・観測面・prefs の全表面から撤去し、「設定できるが何も起きない」面を利用者に誤認させないことを定める。撤去対象は次の 4 面である。
+\#4908 の裁定（ユーザー指示 2026-10-02:「閾値とか不要でレートリミットがかかった時点で切り替えて下さい」）により、provider 切り替えは使用率のしきい値ではなく拒否の観測そのもので起きるようになった。`select_launch_profile` から `usage`／`threshold_percent` 引数が削除され、しきい値による降格と `limit_reached` 除外が無くなるため、`usage_threshold_percent` はどこからも読まれない設定になる。本仕様は、その死んだ設定を GUI・JSON 操作・観測面・prefs の全表面から撤去し、「設定できるが何も起きない」面を利用者に誤認させないことを定める。撤去対象は次の 4 面である。
 
 ```text
 GUI            Settings の「Usage threshold (%)」入力欄

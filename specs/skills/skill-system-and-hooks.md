@@ -3,7 +3,7 @@ id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -15,7 +15,7 @@ supersedes_issues:
 
 # スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 
-> 転記注記：出典は Issue #1935 のコメントに再投稿された SPEC 本体（2026-11-04 再投稿、コメント issuecomment-6623555470 / 6623555809 / 6623556045。本文の節索引と一致することを確認済みで、これを登録済み現行版とする）。原典は本体（US-1〜US-6、FR-001〜FR-033 系、SC-001〜SC-022、NFR-001〜002）に多数の日付付き Update / Addendum が積み重なった形である。機能要件は原典 ID をすべて保持し原典の出現順に転記した（FR-001〜FR-107、FR-014 系・FR-033 系の枝番、FR-101〜FR-107、FR-HUX2-*、FR-HBIN-*、FR-BC-*、FR-PANE-*、FR-WHOOK-*、FR-DISCUSS-4956-*、FR-HBIN-5270-*、FR-4267-*、FR-PUBLISH-5609-*、FR-LC-*。原典の「FR-014e の例外」は契約の部分訂正としてその位置に転記）。成功基準・受け入れ基準（SC-*、SC-HUX2-*、SC-HBIN-*、SC-PANE-*、SC-WHOOK-*、SC-LC-*、チェック形式の AC-3839-H* / AC-5270-* / AC-R*-5270 / AC-901〜907）は AC-001〜AC-107 へ通しで対応づけ、各行に原典 ID を併記した。チェック欄は持ち越さない。非機能要件 NFR-001〜002 と NFR-HBIN-001〜004 は NF-001〜NF-006 へ対応づけた。ID を持たない散文形式の追加要件（#4172、#4195、#4798、#3810 の各 Addendum）は FR-201〜FR-215 を転記時に付番した（対応は当該節に記載）。#4125 の FR-014r 明確化は新 ID を振らず FR-014r の注記として記録した。原典後半の配送証跡記録（2026-11-03 の各 finite slice 配送記録等）は要件ではないため転記対象外とし、状態注記に要約した。
+> 転記注記：出典は Issue #1935 のコメントに再投稿された SPEC 本体（2026-11-04 再投稿、コメント issuecomment-6623555470 / 6623555809 / 6623556045。本文の節索引と一致することを確認済みで、これを登録済み現行版とする）。原典は本体（US-1〜US-6、FR-001〜FR-033 系、SC-001〜SC-022、NFR-001〜002）に多数の日付付き Update / Addendum が積み重なった形である。機能要件は原典 ID をすべて保持し原典の出現順に転記した（FR-001〜FR-107、FR-014 系・FR-033 系の枝番、FR-101〜FR-107、FR-HUX2-*、FR-HBIN-*、FR-BC-*、FR-PANE-*、FR-WHOOK-*、FR-DISCUSS-4956-*、FR-HBIN-5270-*、FR-4267-*、FR-PUBLISH-5609-*、FR-LC-*。原典の「FR-014e の例外」は契約の部分訂正としてその位置に転記）。成功基準・受け入れ基準（SC-*、SC-HUX2-*、SC-HBIN-*、SC-PANE-*、SC-WHOOK-*、SC-LC-*、チェック形式の AC-3839-H\* / AC-5270-\* / AC-R\*-5270 / AC-901〜907）は AC-001〜AC-107 へ通しで対応づけ、各行に原典 ID を併記した。チェック欄は持ち越さない。非機能要件 NFR-001〜002 と NFR-HBIN-001〜004 は NF-001〜NF-006 へ対応づけた。ID を持たない散文形式の追加要件（#4172、#4195、#4798、#3810 の各 Addendum）は FR-201〜FR-215 を転記時に付番した（対応は当該節に記載）。#4125 の FR-014r 明確化は新 ID を振らず FR-014r の注記として記録した。原典後半の配送証跡記録（2026-11-03 の各 finite slice 配送記録等）は要件ではないため転記対象外とし、状態注記に要約した。
 >
 > 差異注記（2026-07-28 supersession note、コメント c3）：FR-022 と FR-014s は SPEC #3273 により既に supersede されている。lane 依存の managed-hook 部分（intake completion stop-check、lane-based guidance selection、reduced skill set、lane-based code-edit guard）は lane 廃止により除去され、Stop チェーンは 8 段から 7 段になった。FR-033i の "Workspace" 語彙はユーザー向け概念についてのみ #3214 FR-036 に supersede される。あわせて、#3248 の FR-020〜023 は INTAKE_WORK_SECTION_EN にのみ存在し #3165 への移設が必要という注意が記録されている。これらは原文どおり転記したうえで本注記で示す。
 >

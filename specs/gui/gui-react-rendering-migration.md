@@ -3,7 +3,7 @@ id: gui-react-rendering-migration
 title: "GUI の描画層を React に移す — Issue #5016 の状態モデルを React で描画し、全 UI 面を宣言的コンポーネントへ段階移行する"
 area: gui
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -119,7 +119,7 @@ React を採る理由:
 - Issue #4499（Issues の Kanban 化）
 - Issue #6476（モバイルから安全に gwt を操作する）
 - `crates/gwt/web/`、`crates/gwt/src/embedded_web_tests.rs`、`crates/gwt/playwright/tests/`
-- https://github.com/meta/astryx（参考: React 19 + StyleX のデザインシステム）
+- <https://github.com/meta/astryx>（参考: React 19 + StyleX のデザインシステム）
 
 ### 影響範囲（2026-11-09 PM 調査、origin/develop 2af1efd1c2 時点）
 

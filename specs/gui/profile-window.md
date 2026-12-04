@@ -3,7 +3,7 @@ id: profile-window
 title: Profile ウィンドウ — プロファイル管理と環境変数グリッド
 area: gui
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - settings-and-profiles
@@ -56,7 +56,7 @@ supersedes_issues:
 3. Mode は Use OS / Override / Disabled を提供し、Use OS は OS value を使い、Override は Profile value を使い、Disabled は最終環境から除外する。
 4. Profile value を入力した行は自動で Override に切り替わり、空文字も有効な Override 値として保存される。
 5. OS に存在しない Profile 追加変数は一覧下部、最下行の + Add variable の直前に並ぶ。
-6. + Add variable 行を押すと、一覧内の末尾に空の追加行が作成される。key が空の追加行は保存対象にしない。
+6. \+ Add variable 行を押すと、一覧内の末尾に空の追加行が作成される。key が空の追加行は保存対象にしない。
 7. 追加行の key が既存 OS 環境変数と一致した場合、重複行を作らず対象 OS 行の Override として扱う。
 8. 従来の Save Now ボタンは表示せず、変更は debounce 付きでリアルタイム保存される。
 9. 従来の Merged preview セクションは Result 列に統合し、別セクションとしては表示しない。

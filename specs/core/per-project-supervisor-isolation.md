@@ -3,7 +3,7 @@ id: per-project-supervisor-isolation
 title: pane / session 監督のプロジェクト単位プロセス分離
 area: core
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -127,4 +127,3 @@ Local canonical vrr-78b5379c89ca407b967bb0fa80f5f83d は実27/27 exit0、derived
 
 - v1 r1（2026-12-04）：初版。Issue #4735 から転記（#8148 第12弾）。
 - v1 r2（2026-12-04）：転記破損の修復。ファイル末尾に残っていた欠落マーカー（truncated 表記、5,576 字分）を除去し、原典（Issue #4735 の spec コメント 6562243344）と全文突き合わせて欠けていた記録を復元した：背景の一次証跡、FR-009 / AC-008 一次証跡の実測内訳の全量、AC-7 検証証跡、2026-10-29 の Final v12 local acceptance evidence と First PR full-CI failure evidence、PR #6608 Final delivery の全記録。要件・受け入れ基準の意味の変更なし。
-
