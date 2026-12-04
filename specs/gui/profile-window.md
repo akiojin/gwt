@@ -11,6 +11,7 @@ issues:
   - 2015
 supersedes_issues:
   - 2015
+  - 2010
 ---
 
 # Profile ウィンドウ — プロファイル管理と環境変数グリッド
@@ -109,3 +110,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2015 から転記。本体＋2026-05-28 follow-up（環境変数グリッド統合）を含む。SPEC-1921 Phase 52 の委譲（T231）が未取り込みであることを転記注記に記録した。
+- 束ね記録（2026-12-04、#8148 第30弾）: Issue #2010（GUI SPEC: Knowledge Workspace Windows）を本仕様と memo-window（#2016）・knowledge-bridge-window（#2017）へ束ねた。根拠は #2010 本文自身の SUPERSEDED 宣言（#2015・#2016・#2017 への分割）とクローズコメント（issuecomment-4249404025）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2010 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Settings & Profile ウィンドウ分（ドメイン所有 #1933）は本仕様が引き継ぎ、ドメイン所有の対応は本仕様の depends_on（settings-and-profiles）に残る。

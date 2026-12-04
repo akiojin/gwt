@@ -11,6 +11,7 @@ issues:
   - 2019
 supersedes_issues:
   - 2019
+  - 2011
 ---
 
 # Logs & 診断ウィンドウ — ログ表示・フィルタリング・通知・severity
@@ -114,3 +115,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2019 から転記。本体＋2026-05-20 Update（Process Console Facet）を含む。
+- 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と board-window（#2018）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Logs & 診断ウィンドウ分（ドメイン所有 #1924）は本仕様が引き継ぎ、#2011 の plan が定めた原則（error／notification を window 単位で回復可能に扱う）は本仕様の通知・severity 契約が担う。

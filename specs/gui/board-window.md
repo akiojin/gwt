@@ -11,6 +11,7 @@ issues:
   - 2018
 supersedes_issues:
   - 2018
+  - 2011
 ---
 
 # Board ウィンドウ — chat timeline・投稿・Board 優先スクロール
@@ -172,3 +173,4 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2018 から転記。本体（2026-05-06）に 2026-05-01／05-04／05-07（2件）／05-09／05-11 の各更新を含む。
+- 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と logs-window（#2019）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Board ウィンドウ分（ドメイン所有 #1974）は本仕様が引き継ぎ、ドメイン所有の対応は本仕様の depends_on（coordination-domain）に残る。

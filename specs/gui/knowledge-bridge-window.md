@@ -12,6 +12,7 @@ issues:
   - 2017
 supersedes_issues:
   - 2017
+  - 2010
 ---
 
 # ナレッジブリッジウィンドウ — SPEC/Issue Kanban View 刷新
@@ -235,3 +236,4 @@ Kanban / D&D 系（新）：
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2017 から転記。本体（Kanban 刷新）に 2026-05-13 の2つの追補と 2026-06-16 Addendum を含む。FR-001〜FR-012 等の既存維持範囲は本文が現行 artifact に残っていないことを転記注記に記録し、FR-036／FR-037／AC-025〜AC-027 の #3273 FR-008 への supersession を差異注記として記録した。
+- 束ね記録（2026-12-04、#8148 第30弾）: Issue #2010（GUI SPEC: Knowledge Workspace Windows）を本仕様と profile-window（#2015）・memo-window（#2016）へ束ねた。根拠は #2010 本文自身の SUPERSEDED 宣言（#2015・#2016・#2017 への分割）とクローズコメント（issuecomment-4249404025）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2010 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Knowledge Bridge ウィンドウ分（ドメイン所有 #1938・#1930）は本仕様が引き継ぎ、#2010 の plan が定めた原則（refresh／save semantics を GitHub API -> cache -> GUI に統一し、GUI に parallel storage や direct GitHub render path を追加しない）は本仕様の cache-backed 契約が担う。
