@@ -129,9 +129,6 @@ short-wall-clock|crates/gwt/src/index_worker.rs|run_coordinated_index_job_coales
 short-wall-clock|crates/gwt/src/main.rs|frontend_timing_warns_for_receive_latency_without_logging_input
 short-wall-clock|crates/gwt/src/main.rs|wait_for_active_work_projection
 short-wall-clock|crates/gwt/src/main.rs|wait_for_recorded_event
-short-wall-clock|crates/gwt/src/perf/global.rs|a_phase_clock_records_each_mark_as_the_span_since_the_previous_mark
-short-wall-clock|crates/gwt/src/perf/global.rs|collection_stays_inside_its_own_cpu_budget_over_a_burst
-short-wall-clock|crates/gwt/src/perf/store.rs|a_briefly_held_detector_still_evaluates_the_sample
 short-wall-clock|crates/gwt/src/project_index_bootstrap.rs|duplicate_full_status_refresh_requests_collapse_without_queued_second_probe
 short-wall-clock|crates/gwt/src/project_index_bootstrap.rs|failed_background_bootstrap_reports_error_and_releases_in_flight_slot
 short-wall-clock|crates/gwt/src/project_index_bootstrap.rs|full_status_refresh_retries_after_startup_bootstrap_coalesces

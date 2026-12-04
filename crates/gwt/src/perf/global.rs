@@ -543,9 +543,16 @@ mod tests {
         let _gwt_home = ScopedGwtHome::set(home.path());
         assert!(install(&PerfConfig::default()) || is_installed());
 
+        // Start the clock in the past instead of sleeping: the first span and
+        // the total are then at least `HEAD_START` however fast the host is.
+        const HEAD_START: Duration = Duration::from_secs(5);
         let mut clock = RoutePhaseClock::start(PerfRoute::PaneCreate);
-        let initial_mark = clock.last_mark;
-        std::thread::sleep(Duration::from_millis(20));
+        let initial_mark = clock
+            .started
+            .checked_sub(HEAD_START)
+            .expect("the monotonic clock is past the head start");
+        clock.started = initial_mark;
+        clock.last_mark = initial_mark;
         clock.mark("worktree");
         let first_mark = clock.last_mark;
         clock.mark("docker");
@@ -575,7 +582,7 @@ mod tests {
             .find(|record| record.target == "phase:pane.create.launch_thread")
             .expect("total sample");
         assert!(
-            total.value >= 20.0,
+            total.value >= HEAD_START.as_secs_f64() * 1000.0,
             "the total spans every mark, not just the last one: {}",
             total.value
         );
@@ -685,6 +692,7 @@ mod tests {
 
         let started = Instant::now();
         for _ in 0..2_000 {
+            // test-hygiene: allow-short-duration synthetic measurement value recorded as data; nothing waits on it
             runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
         }
         let elapsed = started.elapsed();
