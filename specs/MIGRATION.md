@@ -68,6 +68,7 @@ A・B の版の状態：現行版らしい 40 件／旧版候補 8 件／要裁�
 | B 第38弾（和集合 266 件の未処理分から番号順の次の10件：#5176・#5394・#5562・#5630・#6020・#6039・#6106・#6124・#6145・#6315） | 0 件移行済み・0 件束ね・0 件未判定・6 件対象外・4 件 G 記録（2026-12-04） | 対象外：#6020・#6039・#6145（gwt-feedback の一次報告で、PM 仕分けにより修正 owner #7493 へ集約・重複クローズ）、#6106（#6010 の重複）、#6124（実行 owner #7322 へ集約）、#6315（#6117 の重複）。理由は第38弾の対応表。G 記録：#5176・#5394・#5562・#5630（仕様の出典となる修正・機能 Issue。転記せず記録のみ）。B の残り未処理は 23 件 |
 | B 第39弾（和集合 266 件の未処理分から番号順の次の10件：#6363・#6430・#6431・#6448・#6489・#6577・#6620・#6623・#6669・#6769） | 0 件移行済み・0 件束ね・0 件未判定・9 件対象外・1 件 G 記録（2026-12-04） | 対象外：#6363（修正 owner #7493 へ集約・重複）、#6430（#6431 の重複）、#6431（実行 owner #7341 へ集約）、#6448（実行 owner #7342 へ集約）、#6489（既存 SPEC #3431 へ証拠として関連付け・重複）、#6577・#6623（いずれも #6448 の重複）、#6620（#6456 の重複）、#6669（自動報告の単発で実体なし）。いずれも gwt-feedback の一次報告。理由は第39弾の対応表。G 記録：#6769（installer-and-update の FR-6769-1〜3 の出典となる機能 Issue。転記せず記録のみ）。B の残り未処理は 13 件 |
 | B 第40弾（和集合 266 件の未処理分から番号順の最後の12件：#6880・#7322・#7341・#7342・#7450・#7451・#7518・#7519・#7521・#7825・#7942・#8006） | 4 件移行済み・0 件束ね・1 件未判定・0 件対象外・7 件 G 記録（2026-12-04） | 移行済み：#7518（core/gui-gwtd-operation-parity）・#7519（monitor/derived-metrics-single-path）・#7521（core/gwtd-envelope-structured-response）・#7942（monitor/slice-pr-review-scope）。未判定：#7825（理由は下の未判定リスト）。G 記録：#6880・#7322・#7450・#7451・#8006（issue-auto-improve-monitor #3165 の出典）、#7341（未判定 #1930 の再判定材料）、#7342（spec-registration-skill #2784 の出典）。転記せず記録のみ。B の残り未処理は 1 件（#1322 は第17弾で D 区分として読み飛ばされた残件で、最終盤の残件整理で別途扱う）。これで B の番号順処理は完了 |
+| F 第1弾（docs/ 文書 58 件のうち棚卸し記録順の最初の10件） | 1 件移行済み・6 件 G 記録・2 件対象外・1 件専用工程へ繰り延べ（2026-12-04） | 移行済み：docs/build-profiles.md（ci/development-build-profiles）。G 記録：docs/archive/spec-1939-phase-12-manual-smoke.md（semantic-search-infrastructure #1939 の出典）・docs/archive/spec-2041-phase-19-manual-smoke.md（installer-and-update #2041 の出典）・docs/diagnostics/issue-4172.md（skill-system-and-hooks #1935 の出典）・docs/diagnostics/issue-6806-input.md（terminal-input-freeze-fix #6806 の出典）・docs/diagnostics/issue-6819-verification.md（browser-check-preflight-hook-diagnostics #6622 の出典）・docs/gui-envelope-parity.md（gui-gwtd-operation-parity #7518 の台帳の実物）。対象外：docs/architecture.md・docs/docker-usage.md（理由は下の F 対象外表）。繰り延べ：docs/design/issue-7007/README.md（理由は下の未判定リスト）。F の残りは 48 件 |
 | B 残件整理（#1322・件数照合） | 0 件移行済み・0 件束ね・1 件未判定・0 件対象外・0 件 G 記録（2026-12-04） | 未判定：#1322（理由は下の未判定リスト）。これで B の母集団 266 件は全件処理済みとなり、B の処理は完了した。第32弾で生じた件数の 3 件差異（機械再構成の残量 96 件 vs 従来の残量計算 93 件）は数え間違いと確定した（詳細は下記「B 残件整理」節） |
 | A・B その他 111 件 | 未移行 | 旧版・重複の確定が先 |
 | 要裁定 169 件 | 未仕分け | 目視仕分けが必要 |
@@ -800,6 +801,30 @@ B の番号順処理（第40弾）後に残った 2 件の残件を処理した�
 
 件数の照合結果：第32弾で記録した 3 件差異の原因は、重複でも処理漏れでもなく数え間違いと確定した。母集団の和集合（Claude 棚卸し B 142 件＋corpus 棚卸し B 17 件＋要裁定 169 件の和集合 266 件）を再構成し、本表の対応表から B の各弾（第15〜40弾）の処理済みを機械抽出したところ 262 件で重複は無く、和集合との差分は #1322・#4810・#7522・#7524 の 4 件だった。#4810・#7522・#7524 の 3 件は初期変換（第1弾）で処理済みであり、各転記ファイル（core/gwt-feedback-reporting-path、core/gwtd-help-catalog-generation、monitor/observability-live-metrics）の front matter と、第1弾の記録（上記「第1弾の 18 件には B 区分の #4810・#7522・#7524 が含まれる」）で確認した。第32弾の機械再構成は「処理済み」を各弾の見出しからのみ数えた（第31弾までで 170 件）ため、初期変換の 3 件を含まず残量が 96 件と出たもので、従来の残量計算（266 − 173 = 93 件）が正しい。第33弾の照合（見出し 180 件＋初期変換 3 件＝処理済み 183 件、残り 83 件）以降はこの数え方で一致していたことも確認した。本残件整理で #1322 を処理したことにより、B の処理済みは 266 件（母集団の全件）となり、B の処理は完了した。
 
+### F 第1弾（docs/architecture.md・docs/archive/spec-1939-phase-12-manual-smoke.md・docs/archive/spec-2041-phase-19-manual-smoke.md・docs/build-profiles.md・docs/design/issue-7007/README.md・docs/diagnostics/issue-4172.md・docs/diagnostics/issue-6806-input.md・docs/diagnostics/issue-6819-verification.md・docs/docker-usage.md・docs/gui-envelope-parity.md）
+
+| 原典（docs/ 文書） | 移行先 | 基準 ID 対応 | 備考 |
+| --- | --- | --- | --- |
+| docs/build-profiles.md | development-build-profiles（ci） | 原典は ID なし → FR-001〜FR-007・AC-001〜AC-003（新規付番） | Issue #4824 の設計・計測記録から転記。採用済みの Cargo dev／test プロファイル（workspace は debug = "line-tables-only"、依存は debug = false）と Windows MSVC の rust-lld、採用基準（ペア冷間サンプルの 10% しきい値、片サンプルでも悪化なら不採用）と CI 観測（scripts/measure-build-profile.py、非ブロッキング・15 分上限、無効な比較は証拠にしない）の契約。設定は移行時点で Cargo.toml／.cargo/config.toml に実在を確認 |
+
+### F G 記録（出典として記録のみ）
+
+| 原典（docs/ 文書） | 出典として紐づく転記済み仕様（原典 Issue） | 備考 |
+| --- | --- | --- |
+| docs/archive/spec-1939-phase-12-manual-smoke.md | semantic-search-infrastructure（#1939） | SPEC-1939 Phase 12／13 タスク T-IDX-111／T-IDX-112 の手動スモーク手順。完了記録をもって follow-up #2584 を閉じる受け入れ証跡の手順であり、振る舞いの契約は #1939 側が所有する |
+| docs/archive/spec-2041-phase-19-manual-smoke.md | installer-and-update（#2041） | Gate 3 manual smoke のチェックリスト。installer-and-update の FR-066 が本手順の通過を完了条件として必須化しており、その受け入れ証跡の手順そのもの |
+| docs/diagnostics/issue-4172.md | skill-system-and-hooks（#1935） | Windows 入力停滞の診断・最小修正の記録。hook health の tracked 判定からの不要な同期 Git 照会の除去と error ledger snapshot の共有が内容で、恒久計装は SPEC #1935 のタスクに紐づく（転記済み FR-203 が hook health 集計の計測契約を所有）。managed-hooks-v2（#3248）の hook health／Gate Doctor 面とも関係する |
+| docs/diagnostics/issue-6806-input.md | terminal-input-freeze-fix（#6806） | #6806 の不具合経路の決定的証拠（PTY writer ロック順序の回帰）と修復（ペイン単位の入力レーン FIFO・exact ACK 照合）・再開検証の記録。契約は転記済み仕様側が所有する |
+| docs/diagnostics/issue-6819-verification.md | browser-check-preflight-hook-diagnostics（#6622） | #6819 の是正（回復 worker の source authority を live で source-owned な named-pipe broker で証明する）と受入の記録。その規範内容は転記時に FR-013・FR-014 として #6622 の仕様へ取り込み済み（第14弾で照合済み） |
+| docs/gui-envelope-parity.md | gui-gwtd-operation-parity（#7518） | #7518 のパリティ台帳の実物。台帳の保持と乖離検出テストの CI 実行は転記済み仕様の FR-001・FR-004 が所有し、本書は対応表そのものとして docs/ に残る |
+
+### F 対象外（実体なし・範囲外）
+
+| 原典（docs/ 文書） | 理由 |
+| --- | --- |
+| docs/architecture.md | 構成の概要説明のみで要件・受け入れ基準を持たず（実体の条件を満たさない）、operation の契約は README を正本と自ら位置づけている。転記済み仕様からの参照もない |
+| docs/docker-usage.md | 利用ガイドとトラブルシューティングであり、要件・受け入れ基準を持たない。Docker agent bundle 等の記述は実装済み振る舞いの利用者向け説明で、転記済み仕様のいずれもその契約を所有せず、参照も README からの利用案内リンクのみ |
+
 ## 未判定リスト（2026-12-04、第2弾・第3弾・第4弾・第5弾・第6弾）
 
 転記も束ねも確定できなかったもの。理由が解消されたら再判定する。
@@ -944,4 +969,5 @@ B の番号順処理（第40弾）後に残った 2 件の残件を処理した�
 | #4613 | spec セクション書き込みの索引整合性の契約（host-local の直列化＋fresh 全文比較＋guarded rollback、書込み後の全索引参照の解決確認と IndexIntegrity エラー、`issue.spec.lint` による索引外 artifact の検出）。実体ありで PR #4621 で着地し COMPLETED クローズされた。しかしこの契約の置き場は未判定 #1930 の裁定対象である gwtd の `issue.spec.*` 振る舞い面そのもので、転記済み仕様のいずれも所有していない。#4250・#4390 と同系の Issue ベース SPEC ストア機構の振る舞いである | #1930・#4250・#4390 の再判定と合わせて、段0のコード照合で現行の SPEC ストア（spec_ops）の契約の置き場を確認し、置き場の仕様への G 記録／束ね／独立転記として再判定。#4838 と一体に扱う |
 | #4838 | issue.spec.repair の自己拒否の解消と、issue.spec.edit の結果契約（書き込み確定後の失敗を `committed_unverified` として区別、マーカーを含む本文の書込み前拒否、破損 SPEC の Monitor 観測）。実体ありで PR #4841・#6665・#6695・#6731 で着地し、AC-3 は #4613 の host-local 裁定に従う形へ改訂のうえ全 AC 充足し COMPLETED クローズされた。しかしこの契約の置き場は #4613 と同じく gwtd の `issue.spec.*` 振る舞い面であり、未判定 #1930 の裁定対象で転記済み仕様のいずれも所有していない | #1930・#4613 の再判定と合わせて、段0のコード照合で置き場を確認し、置き場の仕様への G 記録／束ね／独立転記として再判定 |
 | #7825 | 見出しの無い gwt-spec Issue 本文を spec section 群と section index へ包み直す新規 gwtd operation の契約（readback 検証つき）と、`issue.spec.edit` のエラーが原因（section index の不存在）を述べ使うべき operation を名指しすること、残留コメントの掃除の案内。AC-1〜AC-4 を持つ実体ありで PR #7964 で着地し全 AC 充足し COMPLETED クローズされた。しかしこの契約の置き場は未判定 #1930 の裁定対象である gwtd の `issue.spec.*` 振る舞い面そのもので、転記済み仕様のいずれも所有していない（spec-structured-schema-domain-api #3060 は構造化編集スキーマが主題でこの契約を持たない）。section の parse・修復契約を持つ未判定 #4390、索引整合性の #4613、repair／edit の結果契約の #4838 と同系の Issue ベース SPEC ストア機構の振る舞いである | #1930・#4390・#4613・#4838 の再判定と合わせて、段0のコード照合で現行の SPEC ストア（spec_ops）の契約の置き場を確認し、置き場の仕様への G 記録／束ね／独立転記として再判定 |
+| docs/design/issue-7007/README.md | GUI 刷新（#7007）の設計正本（設計項目群、250 件超）。#7007 の転記済み仕様 gui-full-refresh は項目の要約までの転記で、項目単位の仕様化は未了。F の通常バッチ（文書単位の判定）では処理せず、専用工程で項目単位に棚卸しして specs/ へ取り込む対象として繰り延べる | 専用工程の起ち上げ（項目数の確定と項目単位の対応表の作成を含む） |
 | #1322 | GitView in Worktree Summary Panel（原典仕様 ID は SPEC-735cbc5d）。FR-001〜FR-021・NFR-001〜NFR-004・SC-001〜SC-014 を持つ実体あり。2026-03-09 に「Superseded by Unity migration #1543」で閉じられたが、Unity 移行系列は不採用のため束ね先にならない。対象面（Worktree Summary パネルの Git タブ）は現行モデルに存在せず、レイアウト親仕様 SPEC-d6949f99（#1356）自体が未判定で、契約の核（Changes／Commits／Stash の 3 タブ構成、基準ブランチ選択・自動判定と統計バー、統一 diff の展開・切り捨て表示、ヘッダー要約、基準ブランチ切替時の最新リクエスト優先とエラー封じ込め）の引き継ぎを転記済み仕様に確認できない。転記済みの git-view-branch-linkage（#1937）は TUI 管理パネルの Git View で別面であり、その差異注記も GUI に同等の面が無いことを記録している | #1356 の再判定（#1938・#3075 との要件対応表）と合わせて Git タブの契約の引き継ぎを判定し、引き継がれたものは束ね、残る契約があれば独立転記、面ごと廃止が確定すれば不採用として再判定。あわせて段0のコード照合で現行コードに Git 表示面が残るかを確認する |
