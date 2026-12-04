@@ -31,6 +31,7 @@ use crate::{
 };
 
 use super::identity::{canonical_work_branch_identity, canonical_worktree_identity};
+use super::io_profile::ProjectionIoPhase;
 use super::work_items::non_empty_clone;
 use super::*;
 
@@ -4739,6 +4740,7 @@ fn classify_json_decode_error(context: &'static str, error: serde_json::Error) -
 }
 
 pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     ensure_supported_workspace_layout(path)?;
     match fs::read(path) {
         Ok(bytes) => {
@@ -4754,6 +4756,7 @@ fn decode_workspace_work_items(
     bytes: &[u8],
     detachments: &ContainerDetachments,
 ) -> Result<WorkItemsProjection> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     #[cfg(any(test, feature = "test-support"))]
     run_before_work_items_decode();
     #[cfg(debug_assertions)]
@@ -5106,6 +5109,7 @@ impl WorkItemsIntakeSnapshot {
         inherit: bool,
         compact: bool,
     ) -> Result<PreparedWorkItemsPublication> {
+        let _io = io_profile::span(ProjectionIoPhase::Save);
         if compact {
             self.apply_detachments(&mut projection)?;
         }
@@ -5143,6 +5147,7 @@ impl WorkItemsIntakeSnapshot {
 }
 
 fn read_intake_snapshot_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -5435,6 +5440,7 @@ fn save_workspace_work_items_projection_with_close_proofs(
     projection: &WorkItemsProjection,
     inherit: bool,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Save);
     ensure_supported_workspace_layout(path)?;
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
@@ -5555,6 +5561,10 @@ fn with_workspace_work_items_locks_profiled<T>(
         );
         locks.push(lock);
     }
+    io_profile::add(
+        ProjectionIoPhase::LockWait,
+        Duration::from_micros(lock_wait_micros),
+    );
     drop(acquisition_deadline);
     let held = HeldWorkspaceWorkItemsLocks::register(lock_paths);
     let result = operation(lock_wait_micros);
@@ -6040,6 +6050,7 @@ fn write_workspace_state_transaction_markers(
     transaction: &PendingWorkspaceStateTransaction,
     cleanup_on_error: bool,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Marker);
     ensure_supported_workspace_layout(&transaction.current_path)?;
     ensure_supported_workspace_layout(&transaction.work_items_path)?;
     if let Some(path) = transaction.journal_path.as_deref() {
@@ -9643,6 +9654,7 @@ fn read_machine_local_workspace_work_events_from_path(path: &Path) -> Result<Vec
 pub fn read_machine_local_workspace_work_events_from_path_read_only(
     path: &Path,
 ) -> Result<Vec<WorkEvent>> {
+    let _io = io_profile::span(ProjectionIoPhase::CloseStreamLoad);
     let content = match fs::read(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -9968,6 +9980,7 @@ fn publish_work_items_with_close_proofs(
     path: &Path,
     prepared: &PreparedWorkItemsPublication,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Save);
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
     // Preserve both current and next proof before publishing Works. A failed

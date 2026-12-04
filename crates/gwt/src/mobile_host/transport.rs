@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::signal::{MAX_CANDIDATES, MAX_PAYLOAD_BYTES};
 use crate::mobile_connection::{HostBinding, PeerBinding};
 
-/// Largest DataChannel frame the Host receives from a mobile peer.
+/// Largest DataChannel frame the Host sends or receives.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -32,6 +32,8 @@ pub enum HostWebRtcError {
     Candidate,
     #[error("invalid mobile WebRTC data channel")]
     Channel,
+    #[error("mobile WebRTC data channel frame exceeds the size limit")]
+    TooLarge,
 }
 
 /// Owns the RTC so callers cannot change its certificate verification policy.
@@ -194,6 +196,24 @@ impl HostWebRtcPeer {
         .ok()
     }
 
+    /// Try once to enqueue a text frame on the verified, open channel.
+    /// Insufficient SCTP buffer space returns `Ok(false)` without accepting the frame.
+    /// The caller must hold the live authorization fence for the frame.
+    pub fn try_send_text(&mut self, frame: &str) -> Result<bool, HostWebRtcError> {
+        if frame.len() > MAX_FRAME_BYTES {
+            return Err(HostWebRtcError::TooLarge);
+        }
+        let id = self.channel_id.ok_or(HostWebRtcError::Channel)?;
+        let Some(mut channel) = self.rtc.channel(id) else {
+            self.close();
+            return Err(HostWebRtcError::Channel);
+        };
+        channel.write(false, frame.as_bytes()).map_err(|_| {
+            self.close();
+            HostWebRtcError::Transport
+        })
+    }
+
     pub fn close(&mut self) {
         self.dtls_connected = false;
         self.channel_id = None;
@@ -297,8 +317,18 @@ mod tests {
     fn drive_until<T>(
         host: &mut HostWebRtcPeer,
         browser: &mut Rtc,
+        now: Instant,
+        observe: impl FnMut(&mut HostWebRtcPeer, &mut Rtc, &Output) -> Option<T>,
+    ) -> Result<Option<T>, HostWebRtcError> {
+        drive_with_browser_events(host, browser, now, observe, |_| None)
+    }
+
+    fn drive_with_browser_events<T>(
+        host: &mut HostWebRtcPeer,
+        browser: &mut Rtc,
         mut now: Instant,
         mut observe: impl FnMut(&mut HostWebRtcPeer, &mut Rtc, &Output) -> Option<T>,
+        mut observe_browser: impl FnMut(Event) -> Option<T>,
     ) -> Result<Option<T>, HostWebRtcError> {
         let observation_end = now + Duration::from_secs(5);
         // Initialize both ICE clocks before choosing the next deadline.
@@ -319,7 +349,11 @@ mod tests {
             };
             match browser.poll_output().unwrap() {
                 Output::Transmit(packet) => host.handle_input(receive(now, &packet))?,
-                Output::Event(_) => {}
+                Output::Event(event) => {
+                    if let Some(result) = observe_browser(event) {
+                        return Ok(Some(result));
+                    }
+                }
                 Output::Timeout(browser_deadline) => {
                     now = now.max(host_deadline.min(browser_deadline));
                     if now > observation_end {
@@ -426,6 +460,44 @@ mod tests {
         }
         // The SCTP stack drops the oversized frame and ends the association.
         assert_eq!(send_frame(MAX_FRAME_BYTES + 1, false), (Ok(None), false));
+    }
+
+    #[test]
+    fn sends_only_bounded_text_on_the_admitted_channel_and_reports_backpressure() {
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let mut frame = "é".repeat(MAX_FRAME_BYTES / 2);
+        frame.push('x');
+        assert_eq!(host.try_send_text("early"), Err(HostWebRtcError::Channel));
+
+        let received = drive_with_browser_events(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, output| {
+                if matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                    assert_eq!(host.try_send_text(&frame), Err(HostWebRtcError::TooLarge));
+                    let exact = &frame[..MAX_FRAME_BYTES];
+                    assert_eq!(host.try_send_text(exact), Ok(true));
+                    // With no packet pumping inside this callback, SCTP must
+                    // report its full buffer without accepting another frame.
+                    assert!((0..64).any(|_| !host.try_send_text(exact).unwrap()));
+                    assert_eq!(host.try_send_text(exact), Ok(false));
+                }
+                None
+            },
+            |event| match event {
+                Event::ChannelData(data) => Some(data),
+                _ => None,
+            },
+        )
+        .unwrap()
+        .expect("the browser should receive a text frame");
+        assert!(!received.binary);
+        assert_eq!(received.data, &frame.as_bytes()[..MAX_FRAME_BYTES]);
+
+        host.close();
+        assert_eq!(host.try_send_text("late"), Err(HostWebRtcError::Channel));
     }
 
     // A browser that heeds the Host answer cannot send an oversized frame, so
