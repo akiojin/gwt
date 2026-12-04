@@ -300,7 +300,7 @@ mod tests {
     use super::super::{execution_state as execution, verification_record as verification};
     use crate::cli::{CliEnv, SkillStateAction, TestEnv};
 
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use gwt_git::pr_status::PrState;
     use std::path::Path;
 
@@ -449,7 +449,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let session_id = "completion-pr-reverified-receipt";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), session_id);
         let mut env = TestEnv::new(repo.path().into());
@@ -526,7 +526,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let session_id = "completion-pr-inherited-receipt";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), session_id);
         let mut env = TestEnv::new(repo.path().into());
@@ -571,7 +571,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let session_id = "completion-pr-relaunch-history";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), session_id);
         let mut env = TestEnv::new(repo.path().into());
@@ -633,7 +633,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let session_id = "completion-pr-reverified-product";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), session_id);
         let mut env = TestEnv::new(repo.path().into());
@@ -688,7 +688,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-slices");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-slices");
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-slices");
         let mut env = TestEnv::new(repo.path().into());
@@ -789,7 +790,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let session_id = "completion-pr-design-only";
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), session_id);
         let mut env = TestEnv::new(repo.path().into());
@@ -855,7 +856,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-ambiguous");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-ambiguous");
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-ambiguous");
         let mut env = TestEnv::new(repo.path().into());
@@ -924,7 +926,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-positive");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-positive");
         for (draft, state, ci_headed) in [
             (true, PrState::Open, false),
             (false, PrState::Open, false),
@@ -941,6 +944,42 @@ mod tests {
                     "User Verification Result: n/a (autonomous)\nHeaded Evidence: CI\nAgent Visual Check: pending (CI headed)\n".into();
             }
             let mut out = String::new();
+            if draft {
+                use crate::cli::action_obligation::{self, ObligationKind};
+
+                let session_id = "completion-pr-positive";
+                assert!(
+                    action_obligation::mark_from_prompt(repo.path(), session_id, "実装して",)
+                        .unwrap()
+                );
+                let error = super::admit(&mut env, session_id, None, None, &mut out).unwrap_err();
+                assert!(error.contains("canonical pr.ready gate refused"), "{error}");
+                assert!(
+                    out.contains("open action obligations [implementation]"),
+                    "{out}"
+                );
+                assert!(env.pr_ready_call_log.is_empty());
+                action_obligation::settle_kinds_best_effort(
+                    repo.path(),
+                    session_id,
+                    &[ObligationKind::Implementation],
+                    "fixture implementation complete",
+                );
+                out.clear();
+                assert!(action_obligation::mark_from_prompt(
+                    repo.path(),
+                    session_id,
+                    "PRを作成してください",
+                )
+                .unwrap());
+                let error = super::admit(&mut env, session_id, None, None, &mut out).unwrap_err();
+                assert!(
+                    error.contains("wait for CI, auto-merge and confirmed merge"),
+                    "{error}"
+                );
+                assert!(action_obligation::open_kinds(repo.path(), session_id).is_empty());
+                out.clear();
+            }
             let code =
                 execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap();
             assert_eq!(
@@ -980,7 +1019,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-repairs");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-repairs");
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-repairs");
         for condition in [
@@ -1036,7 +1076,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-manual");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-manual");
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-manual");
         let path = gwt_core::paths::gwt_sessions_dir().join("completion-pr-manual.toml");
@@ -1060,7 +1101,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-race");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-race");
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-race");
         let mut env = TestEnv::new(repo.path().into());
@@ -1088,10 +1129,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let _session =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-legacy-build");
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-legacy-build");
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-legacy-build");
         std::fs::remove_file(execution::state_path(repo.path())).unwrap();
@@ -1144,7 +1185,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(
+        let _session = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "completion-pr-ready-state-race",
         );
@@ -1190,7 +1231,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-execution");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-execution");
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-execution");
         let mut env = TestEnv::new(repo.path().into());
@@ -1213,7 +1255,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-build");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "completion-pr-build");
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-build");
         let state = gwt_core::skill_state::SkillState {

@@ -7906,7 +7906,7 @@ fn atomic_write(path: &Path, content: &[u8], sync_parent: bool) -> io::Result<()
         stage = "parent sync";
         stage_started = renamed;
         #[cfg(test)]
-        if std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
+        if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
             .is_some_and(|target| Path::new(&target) == path)
         {
             let fail_once = path.with_extension("parent-sync-fail-once");
@@ -16445,7 +16445,7 @@ impl IssueMonitorState {
         let occupied = self.occupied_slot_count();
         let free_slots = max_active
             .saturating_sub(occupied)
-            .saturating_sub(self.pending_claim_issue_numbers().len());
+            .saturating_sub(self.slot_reserving_claim_count());
         let rows = backlog
             .iter()
             .take(8)
@@ -22149,6 +22149,23 @@ impl IssueMonitorState {
             .collect()
     }
 
+    /// SPEC #3590 AC-3: pending claims the Project policy withholds. The
+    /// effect executor never submits them, so they are not live launches.
+    fn policy_withheld_claim_count(&self) -> usize {
+        self.pending_claim_issue_numbers()
+            .into_iter()
+            .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
+            .count()
+    }
+
+    /// Pending claims that reserve a `max_active` slot: every pending claim
+    /// except the ones the Project policy withholds.
+    fn slot_reserving_claim_count(&self) -> usize {
+        self.pending_claim_issue_numbers()
+            .len()
+            .saturating_sub(self.policy_withheld_claim_count())
+    }
+
     /// Shared by the claim planner and its row diagnostics. Delivery
     /// annotations deliberately do not appear here: they are not holds.
     fn claim_candidate_exclusions(&self, issue_number: u64) -> Vec<String> {
@@ -22270,10 +22287,9 @@ impl IssueMonitorState {
         if !self.config.enabled || max_active == 0 {
             return (0, Vec::new());
         }
-        let pending_claims = self.pending_claim_issue_numbers();
         let available = max_active
             .saturating_sub(self.occupied_slot_count())
-            .saturating_sub(pending_claims.len());
+            .saturating_sub(self.slot_reserving_claim_count());
         if available == 0 {
             return (0, Vec::new());
         }
@@ -22352,6 +22368,11 @@ impl IssueMonitorState {
             return Ok(0);
         }
 
+        // SPEC #3590 AC-3: a claim the Project policy withholds takes no slot.
+        // It is still journaled so the row names the hold (#7665 AC-5), but
+        // at most `max_active` of them, so a refused queue cannot pile up.
+        let withheld_cap = self.effective_max_active_agents().min(active_cap);
+        let mut withheld_claims = self.policy_withheld_claim_count();
         let mut prepared = 0;
         for issue_number in candidates {
             if available == 0 {
@@ -22366,6 +22387,13 @@ impl IssueMonitorState {
             let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
                 continue;
             };
+            let withheld = self.wait_project_root.as_deref().is_some_and(|root| {
+                crate::project_execution_policy::admission(root, &[format!("issue:{issue_number}")])
+                    .is_err()
+            });
+            if withheld && withheld_claims >= withheld_cap {
+                continue;
+            }
             match completed_probe(issue_number)? {
                 // Issue #3928 AC-2: an unread candidate keeps its queue slot for
                 // the scan after the window instead of taking the pass down.
@@ -22401,7 +22429,11 @@ impl IssueMonitorState {
                 .is_some()
             {
                 prepared += 1;
-                available -= 1;
+                if withheld {
+                    withheld_claims += 1;
+                } else {
+                    available -= 1;
+                }
             }
         }
         Ok(prepared)
@@ -46984,6 +47016,67 @@ mod tests {
             reason(43)
         );
         assert!(!reason(42).contains("claim_withheld_by_project_policy"));
+    }
+
+    /// SPEC #3590 AC-3: a claim the Project policy withholds is never
+    /// submitted, so it is not a live launch and holds no `max_active` slot.
+    /// The admitted Issue behind it is claimed in the same pass, and the
+    /// withheld reservations kept for the row reason stay bounded by the cap.
+    #[test]
+    fn claims_withheld_by_project_policy_hold_no_max_active_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        gwt_core::project_execution_policy::choose(
+            temp.path(),
+            &gwt_core::project_execution_policy::ChoiceRequest {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 0,
+                generation: 1,
+                choice: gwt_core::project_execution_policy::Choice::Continue,
+                consent_source_id: "human-continue".into(),
+                actor: "human".into(),
+                authorized_work_lineage: vec!["issue:99".into()],
+            },
+        )
+        .unwrap();
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            max_active: 2,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_wait_project_root(temp.path());
+        monitor.set_gui_connected(true);
+        scan_queued_candidates(
+            &mut monitor,
+            &[issue(43), issue(44), issue(45), issue(99)],
+            "2026-07-27T00:00:00Z",
+        );
+
+        monitor
+            .prepare_claim_effects_with_probe("host/session", "2026-07-27T00:00:01Z", 2, |_| false);
+        let pending = monitor.pending_claim_issue_numbers();
+        assert!(
+            pending.contains(&99),
+            "the admitted Issue is claimed behind withheld reservations: {pending:?}"
+        );
+        assert_eq!(
+            pending.iter().filter(|number| **number != 99).count(),
+            2,
+            "withheld reservations stay bounded by max_active: {pending:?}"
+        );
+        assert_ne!(
+            monitor.stall_reason_at("2026-07-27T00:00:02Z"),
+            Some(IssueMonitorStallReason::MaxActiveSaturated),
+            "withheld reservations do not saturate max_active"
+        );
+
+        monitor
+            .prepare_claim_effects_with_probe("host/session", "2026-07-27T00:00:03Z", 2, |_| false);
+        assert_eq!(
+            monitor.pending_claim_issue_numbers(),
+            pending,
+            "a later pass adds no further withheld reservation"
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ use std::{
 };
 
 use gwt_config::PerfConfig;
+use gwt_core::workspace_projection::io_profile::{ProjectionIoProfileScope, ProjectionIoTotals};
 
 use super::{
     budget::PerfBudgets,
@@ -142,6 +143,43 @@ impl PerfRuntime {
         );
     }
 
+    /// Record one phase of a gwtd operation (Issue #8111 AC-1): an unbudgeted
+    /// sample next to `gwtd:<operation>`, like a route phase.
+    pub fn record_operation_phase(&mut self, operation: &str, phase: &str, elapsed: Duration) {
+        self.record(
+            PerfStream::Op,
+            operation_phase_target(operation, phase),
+            None,
+            elapsed.as_secs_f64() * 1_000.0,
+            None,
+        );
+    }
+
+    /// Record the Work projection I/O one scope observed (Issue #8111 AC-1):
+    /// one phase sample per phase that ran, so the count per measured interval
+    /// is bounded by the number of phases.
+    pub fn record_projection_io(
+        &mut self,
+        target: &ProjectionIoTarget,
+        totals: &ProjectionIoTotals,
+    ) {
+        for (phase, total) in totals.recorded() {
+            match target {
+                ProjectionIoTarget::Route(route) => {
+                    self.record_route_phase(*route, phase.name(), total.elapsed)
+                }
+                ProjectionIoTarget::Operation(operation) => {
+                    self.record_operation_phase(operation, phase.name(), total.elapsed)
+                }
+                ProjectionIoTarget::HostOperation(operation) => self.record_operation_phase(
+                    operation,
+                    &format!("host_{}", phase.name()),
+                    total.elapsed,
+                ),
+            }
+        }
+    }
+
     fn record(
         &mut self,
         stream: PerfStream,
@@ -176,6 +214,23 @@ impl PerfRuntime {
         self.governor
             .observe_cost(collection_started.elapsed(), wall);
     }
+}
+
+/// The perf-log `target` for one named phase of a gwtd operation.
+fn operation_phase_target(operation: &str, phase: &str) -> String {
+    format!("phase:{OPERATION_TARGET_PREFIX}{operation}.{phase}")
+}
+
+/// What a [`ProjectionIoPhases`] interval is a part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectionIoTarget {
+    Route(PerfRoute),
+    /// The part of a gwtd operation that runs in the `gwtd` process.
+    Operation(String),
+    /// The part of a gwtd operation the Host executes on its behalf. Both
+    /// processes append to one perf log, so the Host phases carry a `host_`
+    /// prefix instead of blending into the caller's.
+    HostOperation(String),
 }
 
 fn with_role(record: PerfRecord, role: Option<&'static str>) -> PerfRecord {
@@ -262,6 +317,11 @@ pub fn record_route_metric(route: PerfRoute, metric: &str, value: f64, unit: Per
     with_runtime(|runtime| runtime.record_route_metric(route, metric, value, unit));
 }
 
+/// Record one phase of a gwtd operation, or do nothing when uninstalled.
+pub fn record_operation_phase(operation: &str, phase: &str, elapsed: Duration) {
+    with_runtime(|runtime| runtime.record_operation_phase(operation, phase, elapsed));
+}
+
 /// Record one gwtd operation measurement, or do nothing when uninstalled.
 pub fn record_operation(operation: &str, elapsed: Duration, read_only: bool) {
     with_runtime(|runtime| runtime.record_operation(operation, elapsed, read_only));
@@ -299,6 +359,51 @@ impl RouteTimer {
 impl Drop for RouteTimer {
     fn drop(&mut self) {
         record_route(self.route, self.started.elapsed());
+    }
+}
+
+/// Attributes the Work projection I/O of the current thread to a route or a
+/// gwtd operation until it is dropped (Issue #8111 AC-1).
+///
+/// The interval must stay on the thread that created the guard: projection
+/// I/O done elsewhere is not observed. With collection disabled the guard
+/// collects nothing, so the measured path reads no extra clock.
+pub struct ProjectionIoPhases {
+    target: ProjectionIoTarget,
+    scope: Option<ProjectionIoProfileScope>,
+}
+
+impl ProjectionIoPhases {
+    /// Attribute to the phases of `route`.
+    pub fn for_route(route: PerfRoute) -> Self {
+        Self::start(ProjectionIoTarget::Route(route))
+    }
+
+    /// Attribute to the phases of the gwtd operation named `operation`.
+    pub fn for_operation(operation: &str) -> Self {
+        Self::start(ProjectionIoTarget::Operation(operation.to_string()))
+    }
+
+    /// Attribute to the Host-side phases of the gwtd operation `operation`.
+    pub fn for_host_operation(operation: &str) -> Self {
+        Self::start(ProjectionIoTarget::HostOperation(operation.to_string()))
+    }
+
+    fn start(target: ProjectionIoTarget) -> Self {
+        Self {
+            target,
+            scope: is_enabled().then(ProjectionIoProfileScope::start),
+        }
+    }
+}
+
+impl Drop for ProjectionIoPhases {
+    fn drop(&mut self) {
+        let Some(scope) = self.scope.take() else {
+            return;
+        };
+        let totals = scope.finish();
+        with_runtime(|runtime| runtime.record_projection_io(&self.target, &totals));
     }
 }
 
@@ -465,6 +570,73 @@ mod tests {
         assert_eq!(violations[0].consecutive_count, Some(3));
     }
 
+    /// Issue #8111 AC-1: Work projection I/O lands as unbudgeted phases of the
+    /// operation or route that contained it, one sample per phase that ran.
+    #[test]
+    fn projection_io_lands_as_phases_of_its_operation_and_route() {
+        use gwt_core::workspace_projection::{
+            load_workspace_work_items_from_path, save_workspace_work_items_projection_to_path,
+            WorkItemsProjection,
+        };
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = ScopedGwtHome::set(home.path());
+        let mut runtime =
+            PerfRuntime::from_config(&PerfConfig::default()).expect("create perf runtime");
+        let works = home.path().join("fixture/project-state/works.json");
+        let projection = WorkItemsProjection::empty(gwt_core::timestamp::UtcTimestamp::now());
+
+        let scope = ProjectionIoProfileScope::start();
+        save_workspace_work_items_projection_to_path(&works, &projection).expect("save");
+        load_workspace_work_items_from_path(&works).expect("load");
+        let totals = scope.finish();
+        runtime.record_projection_io(
+            &ProjectionIoTarget::Operation("workspace.update".to_string()),
+            &totals,
+        );
+        runtime.record_projection_io(
+            &ProjectionIoTarget::HostOperation("workspace.update".to_string()),
+            &totals,
+        );
+        runtime.record_projection_io(
+            &ProjectionIoTarget::Route(PerfRoute::WorkEventsIngest),
+            &totals,
+        );
+        runtime.record_projection_io(
+            &ProjectionIoTarget::Route(PerfRoute::Startup),
+            &ProjectionIoTotals::default(),
+        );
+
+        let records = read_all();
+        assert!(records.iter().all(|record| record.is_sample()));
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.stream.as_str(), record.target.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("op", "phase:gwtd:workspace.update.projection_load"),
+                ("op", "phase:gwtd:workspace.update.projection_save"),
+                ("op", "phase:gwtd:workspace.update.host_projection_load"),
+                ("op", "phase:gwtd:workspace.update.host_projection_save"),
+                ("ui", "phase:work_events.ingest.projection_load"),
+                ("ui", "phase:work_events.ingest.projection_save"),
+            ],
+            "only the phases that ran, and nothing for an interval without projection I/O"
+        );
+        for record in &records {
+            assert_eq!(
+                crate::perf::summary::budget_for_target(
+                    &record.target,
+                    record.role.as_deref(),
+                    runtime.budgets()
+                ),
+                None,
+                "phases carry no budget of their own"
+            );
+        }
+    }
+
     /// Issue #4283 AC-5: the pane-create route records which preparation
     /// phase was dominant, so the next regression is attributed from the perf
     /// stream instead of guessed. Phases are unbudgeted: a slow phase never
@@ -543,9 +715,16 @@ mod tests {
         let _gwt_home = ScopedGwtHome::set(home.path());
         assert!(install(&PerfConfig::default()) || is_installed());
 
+        // Start the clock in the past instead of sleeping: the first span and
+        // the total are then at least `HEAD_START` however fast the host is.
+        const HEAD_START: Duration = Duration::from_secs(5);
         let mut clock = RoutePhaseClock::start(PerfRoute::PaneCreate);
-        let initial_mark = clock.last_mark;
-        std::thread::sleep(Duration::from_millis(20));
+        let initial_mark = clock
+            .started
+            .checked_sub(HEAD_START)
+            .expect("the monotonic clock is past the head start");
+        clock.started = initial_mark;
+        clock.last_mark = initial_mark;
         clock.mark("worktree");
         let first_mark = clock.last_mark;
         clock.mark("docker");
@@ -575,7 +754,7 @@ mod tests {
             .find(|record| record.target == "phase:pane.create.launch_thread")
             .expect("total sample");
         assert!(
-            total.value >= 20.0,
+            total.value >= HEAD_START.as_secs_f64() * 1000.0,
             "the total spans every mark, not just the last one: {}",
             total.value
         );
@@ -685,6 +864,7 @@ mod tests {
 
         let started = Instant::now();
         for _ in 0..2_000 {
+            // test-hygiene: allow-short-duration synthetic measurement value recorded as data; nothing waits on it
             runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
         }
         let elapsed = started.elapsed();

@@ -44,13 +44,6 @@ short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_ru
 short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure
 short-wall-clock|crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log
 short-wall-clock|crates/gwt-core/tests/process_console_filter.rs|process_line_events_are_excluded_from_canonical_log_file
-short-wall-clock|crates/gwt-docker/src/container.rs|assert_invocation_recorded
-short-wall-clock|crates/gwt-docker/src/container.rs|compose_service_exec_capture_uses_longer_timeout_than_default_docker_commands
-short-wall-clock|crates/gwt-docker/src/container.rs|compose_up_uses_longer_timeout_than_default_docker_commands
-short-wall-clock|crates/gwt-docker/src/container.rs|read_invocation
-short-wall-clock|crates/gwt-docker/src/detect.rs|container_runtime_kind_times_out_a_stuck_cli_wrapper
-short-wall-clock|crates/gwt-docker/src/detect.rs|resolved_runtime_times_out_a_stuck_known_basename_wrapper
-short-wall-clock|crates/gwt-docker/src/lib.rs|executable_file_busy_is_retried_before_succeeding
 short-wall-clock|crates/gwt-git/src/worktree.rs|run_command_with_timeout_reports_timeout
 short-wall-clock|crates/gwt-github/src/client/fake.rs|resolution_deadline_uses_one_absolute_expiry_and_caps_connect_time
 short-wall-clock|crates/gwt-github/src/client/http.rs|corpus_generation_rejects_an_expired_absolute_deadline
@@ -129,9 +122,6 @@ short-wall-clock|crates/gwt/src/index_worker.rs|run_coordinated_index_job_coales
 short-wall-clock|crates/gwt/src/main.rs|frontend_timing_warns_for_receive_latency_without_logging_input
 short-wall-clock|crates/gwt/src/main.rs|wait_for_active_work_projection
 short-wall-clock|crates/gwt/src/main.rs|wait_for_recorded_event
-short-wall-clock|crates/gwt/src/perf/global.rs|a_phase_clock_records_each_mark_as_the_span_since_the_previous_mark
-short-wall-clock|crates/gwt/src/perf/global.rs|collection_stays_inside_its_own_cpu_budget_over_a_burst
-short-wall-clock|crates/gwt/src/perf/store.rs|a_briefly_held_detector_still_evaluates_the_sample
 short-wall-clock|crates/gwt/src/project_index_bootstrap.rs|duplicate_full_status_refresh_requests_collapse_without_queued_second_probe
 short-wall-clock|crates/gwt/src/project_index_bootstrap.rs|failed_background_bootstrap_reports_error_and_releases_in_flight_slot
 short-wall-clock|crates/gwt/src/project_index_bootstrap.rs|full_status_refresh_retries_after_startup_bootstrap_coalesces
@@ -162,9 +152,6 @@ short-wall-clock|crates/gwt/tests/workspace_cli_test.rs|start
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|drop
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|set
 unlocked-process-env|crates/gwt/src/app_runtime/tests.rs|unset
-unlocked-process-env|crates/gwt/src/cli/update/tests.rs|run_apply_returns_zero_in_ci
-unlocked-process-env|crates/gwt/src/cli/update/tests.rs|run_check_only_returns_zero_in_ci
-unlocked-process-env|crates/gwt/src/gui_single_instance.rs|with_force_env
 unlocked-process-env|crates/gwt/src/index_worker.rs|drop
 unlocked-process-env|crates/gwt/src/index_worker.rs|set
 unlocked-process-env|crates/gwt/tests/hook_workflow_policy_test.rs|actionable_unassigned_agent_can_mutate_without_forced_workspace_affiliation

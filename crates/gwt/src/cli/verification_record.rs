@@ -7427,7 +7427,7 @@ pub(super) fn run_with_response<E: CliEnv>(
     out: &mut String,
     response: &mut Option<RunResponse>,
 ) -> Result<i32, SpecOpsError> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
