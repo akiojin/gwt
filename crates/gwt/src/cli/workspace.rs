@@ -8516,7 +8516,6 @@ pub(crate) mod tests {
 
     #[test]
     fn managed_workspace_update_accepts_host_2xx_when_local_authority_is_unavailable() {
-        let _guard = env_guard();
         let gwt_home = tempfile::tempdir().expect("gwt home");
         let _home = ScopedHome::set(gwt_home.path());
         let temp = tempfile::tempdir().expect("tempdir");
@@ -8529,17 +8528,19 @@ pub(crate) mod tests {
             WorkspaceUpdateBridgeAuthoritySnapshot::Unavailable
         ));
         let probe = WorkspaceUpdateSuccessProbe::start("host-authoritative-work");
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
-        let _forward_url = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
+        let _forward_url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             &probe.forward_url,
         );
-        let _forward_token = gwt_core::test_support::ScopedEnvVar::set(
+        let _forward_token = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "container-host-token",
         );
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             repo.join("managed-runtime.json"),
         );
@@ -8575,7 +8576,6 @@ pub(crate) mod tests {
 
     #[test]
     fn managed_docker_workspace_update_keeps_host_bridge_authoritative_for_runtime_path() {
-        let _guard = env_guard();
         let gwt_home = tempfile::tempdir().expect("gwt home");
         let _home = ScopedHome::set(gwt_home.path());
         let temp = tempfile::tempdir().expect("tempdir");
@@ -8587,17 +8587,19 @@ pub(crate) mod tests {
         crate::cli::trusted_store::init_git_repo_with_origin(&runtime_repo);
 
         let probe = WorkspaceUpdateSuccessProbe::start("host-authoritative-docker-work");
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
-        let _forward_url = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
+        let _forward_url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             &probe.forward_url,
         );
-        let _forward_token = gwt_core::test_support::ScopedEnvVar::set(
+        let _forward_token = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "docker-host-token",
         );
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_repo.join("managed-runtime.json"),
         );
