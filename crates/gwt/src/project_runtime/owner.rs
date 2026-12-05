@@ -14250,6 +14250,8 @@ mod tests {
         caller.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
         let token = state.issuer.issue(root.path(), &caller.id).unwrap().token;
         let grant = state.issuer.grant_for_test(&token).unwrap();
+        // The requester stays connected, so acceptance proceeds as before.
+        state.clients.register_pane_for_test("origin".into());
         state.dispatch_agent_frontend(
             "origin".into(),
             grant,
@@ -16946,6 +16948,105 @@ mod tests {
         assert!(
             owner_retained_pane,
             "unaccepted self-close transferred the live pane"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_peer_close_is_not_run_after_its_requester_disconnects() {
+        use super::super::agent_frontend::{
+            set_owner_agent_dispatch_test_hook, OwnerAgentDispatchTestStage,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        state.project_key = gwt_core::paths::project_scope_hash(root.path()).to_string();
+        let id = format!("{}::pane", state.project_key);
+        let registry = state.agent_registry.as_ref().unwrap();
+        let row = super::super::agent_dispatch::owned_process_window_state(
+            root.path(),
+            &id,
+            Some(&snapshot),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        super::super::agent_dispatch::publish_owned_process_window(
+            registry,
+            root.path(),
+            &id,
+            None,
+            row,
+            &AtomicBool::new(true),
+        )
+        .map_err(|error| error.detail)
+        .unwrap();
+        state.refresh_registry_projection();
+        state
+            .install_pane(id.clone(), 1, pane, Arc::new(AtomicBool::new(true)))
+            .unwrap();
+        let caller = gwt_agent::Session::new(
+            root.path(),
+            "main",
+            gwt_agent::AgentId::Custom("caller".into()),
+        );
+        caller.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let token = state.issuer.issue(root.path(), &caller.id).unwrap().token;
+        let grant = state.issuer.grant_for_test(&token).unwrap();
+        let requester = "expired-peer-close";
+        state.clients.register_pane_for_test(requester.into());
+        let (entered, wait_for_worker) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel::<()>();
+        let _hook = set_owner_agent_dispatch_test_hook(
+            &grant,
+            OwnerAgentDispatchTestStage::BeforeDispatch,
+            move || {
+                let _ = entered.send(());
+                let _ = wait_for_release.recv();
+            },
+        );
+        state.dispatch_agent_frontend(
+            requester.into(),
+            grant,
+            crate::agent_capability::AgentFrontendRequest::CloseWindow {
+                id: id.clone(),
+                request_id: None,
+                responder: None,
+            },
+        );
+        gwt_core::test_support::recv_event(&wait_for_worker, "peer close worker entered");
+        // The requester gave up while the worker was stalled before acceptance.
+        state.clients.unregister(requester);
+        drop(release);
+        let completion = loop {
+            match receiver
+                // test-hygiene: allow-wall-clock-deadline Hang guard for the real dispatch completion, not an elapsed-time assertion.
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+            {
+                OwnerMessage::AgentDispatchFinished(completion) => break completion,
+                _ => continue,
+            }
+        };
+        let accepted = completion
+            .close
+            .as_ref()
+            .is_some_and(|close| close.accepted);
+        state.agent_dispatch_finished(*completion);
+        let owner_retained_pane =
+            state.runtimes.contains_key(&id) && !state.closing.contains_key(&id);
+        let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture shutdown after releasing the worker.
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.shutdown())
+            .await
+            .unwrap();
+        actor.join().unwrap();
+        assert!(!accepted, "abandoned peer close ran after its deadline");
+        assert!(
+            owner_retained_pane,
+            "abandoned peer close took the live pane from the Owner"
         );
     }
 
