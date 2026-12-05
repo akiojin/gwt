@@ -993,7 +993,7 @@ mod tests {
             {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(100));
         }
         pane.last_exit()
             .cloned()
@@ -1295,7 +1295,7 @@ mod tests {
                 );
                 return;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(100));
         }
         panic!("killed child was not reaped");
     }
@@ -2668,6 +2668,7 @@ mod tests {
         let mut pane = test_pane("test-exit-once", exit_code_command(3));
 
         let first = wait_for_exit(&mut pane);
+        // test-hygiene: allow-short-duration lets the clock advance so a re-stamp would differ; no ordering depends on it
         std::thread::sleep(Duration::from_millis(20));
         let _ = pane.check_status();
 
@@ -2831,6 +2832,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "child did not exit within {within:?}"
             );
+            // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
             std::thread::sleep(Duration::from_millis(5));
         }
     }

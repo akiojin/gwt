@@ -967,7 +967,7 @@ fn terminal_auto_tier_summary(
 /// Provider-native tool identity, never the inherited gwt Session or a durable
 /// root read back as caller evidence. Only Codex currently establishes actor identity.
 pub(crate) fn native_primary_provider_session_id() -> Option<String> {
-    std::env::var("CODEX_THREAD_ID")
+    gwt_core::env::var("CODEX_THREAD_ID")
         .ok()
         .filter(|value| !value.trim().is_empty())
 }
@@ -6926,8 +6926,9 @@ pub(crate) mod tests {
         let _guard = env_guard();
         let gwt_home = tempfile::tempdir().expect("gwt home");
         let _home = ScopedHome::set(gwt_home.path());
-        let _session =
-            crate::cli::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _session = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         let temp = tempfile::tempdir().expect("tempdir");
         let project_root = temp.path().join("workspace-home");
         let worktree = project_root.join("work").join("20260629-0915");
@@ -8119,7 +8120,7 @@ pub(crate) mod tests {
         )
         .expect("workspace.update after reload");
         assert_eq!(update.work_id, work_id);
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             current_session,
         );
@@ -9718,8 +9719,10 @@ pub(crate) mod tests {
         let project_root = temp.path().join("workspace-home");
         let worktree = project_root.join("work").join("issue-3412");
         let session_id = "session-successor-work";
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         write_bound_projectionless_session(session_id, &worktree, &project_root, 3412);
         let predecessor_id = seed_exact_workspace_work(
             &project_root,
@@ -10034,9 +10037,11 @@ pub(crate) mod tests {
         let primary = "private-terminal-canonical-thread";
         session.agent_session_id = Some(primary.to_string());
         session.save(&sessions).expect("record primary identity");
-        let _session =
-            crate::cli::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
-        let _native = crate::cli::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", primary);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
+        let _native = gwt_core::test_support::ScopedEnvOverride::set("CODEX_THREAD_ID", primary);
         let mut current = WorkspaceProjection::default_for_project(&project_root);
         current.id = done.work_item_id.clone();
         let mut agent = assigned_agent_with_window(session_id, "project::agent-1", &worktree);
@@ -10277,8 +10282,10 @@ pub(crate) mod tests {
             "identity recovery must not reopen execution"
         );
 
-        let _session =
-            crate::cli::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
         let mut env = crate::cli::TestEnv::new(worktree.clone());
         let (plan_code, plan_out) = crate::cli::run_collect(
             &mut env,
@@ -13187,7 +13194,7 @@ pub(crate) mod tests {
             ));
             projection.agents[0].workspace_id = Some(canonical_id);
             save_workspace_projection(&repo, &projection).unwrap();
-            let _session = crate::cli::test_support::ScopedEnvVar::set(
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_ID_ENV,
                 session_id,
             );

@@ -1107,41 +1107,13 @@ mod tests {
         f(&script_path)
     }
 
+    /// The docker call under test returns only after the fake docker exited,
+    /// so its log is complete by the time a test reads it. Issue #2349's empty
+    /// reads were a stray probe truncating the log (fixed by appending), which
+    /// no amount of waiting repairs; a retry here only hid a missing record.
     fn read_invocation(path: &PathBuf) -> String {
-        // Issue #2349: `compose_restart_invokes_docker_with_expected_arguments`
-        // (and a few sibling compose_* tests using the same fake-docker
-        // pattern) flake intermittently. The leading hypothesis is FS
-        // flush latency between the fake docker shell script's `> file`
-        // close and the parent test's read — kernels generally make
-        // writes-via-closed-fd visible to a subsequent read on the same
-        // host, but slow CI runners or APFS / tmpfs eventual-consistency
-        // edge cases occasionally observe an empty file.
-        //
-        // Retry up to 50 times × 10 ms (= 500 ms total) before giving
-        // up. The healthy path returns on the first attempt; the retry
-        // tail is invisible during normal runs and only kicks in when
-        // the file genuinely needs the OS a moment longer to settle.
-        for attempt in 0..50 {
-            match fs::read_to_string(path) {
-                Ok(content) if !content.is_empty() => return content,
-                Ok(_) => {
-                    // File exists but empty — fake docker may not have
-                    // flushed yet. Wait and retry.
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    // File doesn't exist yet — same FS flush window.
-                }
-                Err(err) => panic!(
-                    "read invocation log {} (attempt {attempt}): {err}",
-                    path.display()
-                ),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!(
-            "read invocation log: file at {} still empty / missing after 500ms",
-            path.display()
-        );
+        fs::read_to_string(path)
+            .unwrap_or_else(|err| panic!("read invocation log {}: {err}", path.display()))
     }
 
     fn invocation_lines_recorded(content: &str, expected: &str) -> bool {
@@ -1169,17 +1141,10 @@ mod tests {
     /// and this assertion checks that the expected invocation block was
     /// recorded rather than requiring it to be the only one.
     fn assert_invocation_recorded(path: &Path, expected: &str) {
-        for _ in 0..50 {
-            if let Ok(content) = fs::read_to_string(path) {
-                if invocation_lines_recorded(&content, expected) {
-                    return;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
         let content = fs::read_to_string(path).unwrap_or_default();
-        panic!(
-            "expected invocation {expected:?} not recorded at {} within 500ms; log: {content:?}",
+        assert!(
+            invocation_lines_recorded(&content, expected),
+            "expected invocation {expected:?} not recorded at {}; log: {content:?}",
             path.display()
         );
     }
@@ -1377,6 +1342,7 @@ mod tests {
             let compose_up_timeout = docker_compose_up_timeout();
             let result = compose_up(&compose_path, "app");
 
+            // test-hygiene: allow-short-duration parsed override under comparison; nothing waits on it
             assert_eq!(default_timeout, std::time::Duration::from_millis(1));
             assert_eq!(compose_up_timeout, std::time::Duration::from_secs(30));
             result.expect("compose up should use compose-up timeout");
@@ -1826,6 +1792,7 @@ mod tests {
             let result =
                 compose_service_exec_capture(&compose_path, "app", None, &["true".to_string()]);
 
+            // test-hygiene: allow-short-duration parsed override under comparison; nothing waits on it
             assert_eq!(default_timeout, std::time::Duration::from_millis(1));
             assert_eq!(compose_exec_timeout, std::time::Duration::from_secs(30));
             result.expect("compose exec capture should use compose-exec timeout");

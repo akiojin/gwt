@@ -1,6 +1,114 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.184.0] - 2026-12-05
+
+### Bug Fixes
+
+- **test:** Honor scoped sessions in ready pr obligations
+- **specs:** Markdownlint と surface-naming の CI 失敗を直す
+- **core:** Close proof base store が却下済みの close を確認しないようにする (#8111)
+
+### Documentation
+
+- **design:** GUI刷新の最終版モック（v4）と仕様カバレッジ対応表を追加する
+- **specs:** 仕様のファイル管理の土台を追加する（#8148）
+- **specs:** 現行仕様18件を Issue から SPEC ファイルへ移行する（#8148）
+- **specs:** 転記形式を量産前の合意に合わせる（supersedes_issues一覧化・設計節・チェック欄なし）
+- **specs:** FR-010とFR-011の並びを番号順に直す
+- **specs:** 変換済み仕様から受け入れ基準のチェック欄を全て外す（#8148）
+- **specs:** IDなし7件に転記時の付番ルールを適用する（#8148）
+- **specs:** A の未転記分10件を処理（#8148 第2弾）
+- **specs:** A の未転記分10件を処理（#8148 第3弾）
+- **specs:** A の未転記分10件を処理（#8148 第4弾）
+- **specs:** A の未転記分10件を処理（#8148 第5弾）
+- **specs:** A の未転記分10件を処理（#8148 第6弾）
+- **specs:** A の未転記分10件を処理（#8148 第7弾）
+- **specs:** A の未転記分10件を処理（#8148 第8弾）
+- **specs:** A の未転記分10件を処理（#8148 第9弾）
+- **specs:** A の未転記分10件を処理（#8148 第10弾）
+- **specs:** A の未転記分10件を処理（#8148 第11弾）
+- **specs:** A の未転記分10件を処理（#8148 第12弾）
+- **specs:** A の未転記分10件を処理（#8148 第13弾）
+- **specs:** A の未転記分10件を処理（#8148 第14弾）
+- **specs:** B の未処理分10件を処理（#8148 第15弾）
+- **specs:** B の未処理分10件を処理（#8148 第16弾）
+- **specs:** 転記破損2件を原典どおりに修復する（#8148）
+- **specs:** B の未処理分10件を処理（#8148 第17弾）
+- **specs:** B の未処理分10件を処理（#8148 第18弾）
+- **specs:** B の未処理分10件を処理（#8148 第19弾）
+- **specs:** B の未処理分10件を処理（#8148 第20弾）
+- **specs:** B の未処理分10件を処理（#8148 第21弾）
+- **specs:** B の未処理分10件を処理（#8148 第22弾）
+- **specs:** B の未処理分10件を処理（#8148 第23弾）
+- **specs:** B の未処理分10件を処理（#8148 第24弾）
+- **specs:** B の未処理分10件を処理（#8148 第25弾）
+- **specs:** B の未処理分10件を処理（#8148 第26弾）
+- **specs:** B の未処理分10件を処理（#8148 第27弾）
+- **specs:** B の未処理分10件を処理（#8148 第28弾）
+- **specs:** B の未処理分10件を処理（#8148 第29弾）
+- **specs:** B の未処理分10件を処理（#8148 第30弾）
+- **specs:** B の未処理分10件を処理（#8148 第31弾）
+- **specs:** B の未処理分10件を処理（#8148 第32弾）
+- **specs:** B の未処理分10件を処理（#8148 第33弾）
+- **specs:** B の未処理分10件を処理（#8148 第34弾）
+- **specs:** B の未処理分10件を処理（#8148 第35弾）
+- **specs:** B の未処理分10件を処理（#8148 第36弾）
+- **specs:** B の未処理分10件を処理（#8148 第37弾）
+- **specs:** B の未処理分10件を処理（#8148 第38弾）
+- **specs:** B の未処理分10件を処理（#8148 第39弾）
+- **specs:** B の未処理分12件を処理（#8148 第40弾）
+- **specs:** B の残件整理として #1322 を未判定に記録し件数の3件差異を照合（#8148 残件整理）
+- **specs:** F 第1弾として docs/ 文書10件を判定し build-profiles を転記する（#8148 F 第1弾）
+- **specs:** F 第2弾として docs/perf 配下10件を判定し完了契約を転記（#8148 F 第2弾）
+- **specs:** F 第3弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第3弾）
+- **specs:** F 第4弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第4弾）
+- **specs:** F 第5弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第5弾）
+- **specs:** F 第6弾として残り8件を判定し G 記録5件・対象外2件・未判定1件とする（#8148 F 第6弾）
+- **specs:** 第1弾の記録漏れ5件を補完し E 区分7件を判定して記録する（#8148 残件整理）
+- **perf:** Work projection I/O の配分の実測を記録する (#8111)
+
+### Features
+
+- **perf:** Work projection I/O の phase 計測を追加する (#8111)
+- **mobile:** Add bounded DataChannel text writes
+- **mobile:** Authorize each snapshot frame before sending
+- **perf:** Index heavy lease 待ちの原因種別と Issue member 検証の phase 計測を追加する (#8112)
+- **core:** Close proof の compaction 済み identity を Work 単位の base store に持つ (#8111)
+- **mobile:** Send authorized terminal snapshots
+
+### Miscellaneous Tasks
+
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal Work events for the PERF-CLOCK slice (#4740)
+- **work:** Record SPEC 4072 slice delivery for PR 8185
+- **work:** Record mobile snapshot PR delivery
+- **work:** Record mobile DataChannel PR delivery
+- **work:** Record pr 8191 delivery
+- **work:** Record workspace fixture slice
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal Work events for the DOCKER-CLOCK slice (#4740)
+- **work:** Record Work events for the TERMINAL-CLOCK slice (#4740)
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal diagnosis fixture delivery
+- **work:** Settle mobile snapshot delivery
+- **work:** Issue #8111 の Work event を記録する
+
+### Performance
+
+- **core:** Work projection の保存で旧 publication の decode を 1 回にする (#8111)
+- **index:** Issue member の検索を ids だけの query にして種別絞り込みの数秒を除く (#8112)
+
+### Testing
+
+- **docker:** Take the gwt-docker fixture and probe tests off the wall clock (#4740)
+- **workspace:** Scope synchronous session fixtures
+- **terminal:** Use a true binary that exists on macOS in the gated fd test (#4740)
+- **terminal:** Take the gwt-terminal PTY tests off the wall clock (#4740)
+- **workspace:** Scope terminal diagnosis identity fixtures
+- **index:** Issue member 検証時間の比較を丸め誤差に耐える形にする (#8112)
+
 ## [9.183.0] - 2026-12-04
 
 ### Bug Fixes

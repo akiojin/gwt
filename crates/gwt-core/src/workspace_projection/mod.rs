@@ -19,6 +19,7 @@
 
 mod agents;
 mod identity;
+pub mod io_profile;
 mod lifecycle;
 mod persistence;
 mod projection;

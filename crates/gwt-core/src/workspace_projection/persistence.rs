@@ -5,7 +5,7 @@
 //! stale-detection / classify / prune pipeline.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -31,6 +31,7 @@ use crate::{
 };
 
 use super::identity::{canonical_work_branch_identity, canonical_worktree_identity};
+use super::io_profile::ProjectionIoPhase;
 use super::work_items::non_empty_clone;
 use super::*;
 
@@ -4739,6 +4740,7 @@ fn classify_json_decode_error(context: &'static str, error: serde_json::Error) -
 }
 
 pub fn load_workspace_work_items_from_path(path: &Path) -> Result<Option<WorkItemsProjection>> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     ensure_supported_workspace_layout(path)?;
     match fs::read(path) {
         Ok(bytes) => {
@@ -4754,6 +4756,7 @@ fn decode_workspace_work_items(
     bytes: &[u8],
     detachments: &ContainerDetachments,
 ) -> Result<WorkItemsProjection> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     #[cfg(any(test, feature = "test-support"))]
     run_before_work_items_decode();
     #[cfg(debug_assertions)]
@@ -5106,19 +5109,24 @@ impl WorkItemsIntakeSnapshot {
         inherit: bool,
         compact: bool,
     ) -> Result<PreparedWorkItemsPublication> {
+        let _io = io_profile::span(ProjectionIoPhase::Save);
         if compact {
             self.apply_detachments(&mut projection)?;
         }
-        let previous = self.files[0].1.as_deref();
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
-        let accepted =
-            projected_close_events_for_publication(&projection, previous, proofs, inherit)?;
+        let replaced = self.files[0].1.as_deref().map(|previous| {
+            let raw = ReplacedWorkItemsPublication::decode_projection(previous);
+            ReplacedWorkItemsPublication::new(previous, raw, proofs)
+        });
+        let (mut accepted, promotable) =
+            projected_close_events_for_publication(&projection, replaced.as_ref(), inherit)?;
+        let base_appends = plan_close_proof_base(&self.files[0].0, &mut accepted, promotable)?;
         if compact {
             projection.compact_inline_events();
         }
         let bytes = serde_json::to_vec_pretty(&projection)
             .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-        prepare_work_items_publication(bytes, accepted, previous, proofs)
+        prepare_work_items_publication(bytes, accepted, replaced, base_appends)
     }
 
     /// The caller strictly decoded the snapshot (or proved complete-source
@@ -5143,6 +5151,7 @@ impl WorkItemsIntakeSnapshot {
 }
 
 fn read_intake_snapshot_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    let _io = io_profile::span(ProjectionIoPhase::Load);
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -5417,7 +5426,6 @@ pub fn save_workspace_work_items_projection_to_path(
 ) -> Result<()> {
     // Callers already hold the non-reentrant Workspace transaction lock.
     // Validate before every ordinary write, including a GUI default snapshot.
-    validate_existing_workspace_state::<WorkItemsProjection>(path)?;
     save_workspace_work_items_projection_with_close_proofs(path, projection, true)
 }
 
@@ -5435,11 +5443,41 @@ fn save_workspace_work_items_projection_with_close_proofs(
     projection: &WorkItemsProjection,
     inherit: bool,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Save);
+    // An ordinary save refuses a syntactically corrupt file before anything
+    // else. Issue #8111: that strict decode is also the only decode of the
+    // replaced projection, which grows with the Work history.
+    let strict = if inherit {
+        let bytes = read_intake_snapshot_file(path)?;
+        let raw = bytes
+            .as_deref()
+            .map(|bytes| {
+                count_replaced_projection_decode();
+                serde_json::from_slice::<WorkItemsProjection>(bytes)
+                    .map_err(|error| WorkspaceStateLoadError::json(path, error))
+            })
+            .transpose()?;
+        Some((bytes, raw))
+    } else {
+        None
+    };
     ensure_supported_workspace_layout(path)?;
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
-    let previous_bytes = read_intake_snapshot_file(path)?;
+    let (previous_bytes, raw) = match strict {
+        Some(strict) => strict,
+        None => {
+            let bytes = read_intake_snapshot_file(path)?;
+            let raw = bytes
+                .as_deref()
+                .and_then(ReplacedWorkItemsPublication::decode_projection);
+            (bytes, raw)
+        }
+    };
     let previous_proofs = read_intake_snapshot_file(&proofs_path)?;
+    let replaced = previous_bytes
+        .as_deref()
+        .map(|bytes| ReplacedWorkItemsPublication::new(bytes, raw, previous_proofs.as_deref()));
     let detachments = load_container_detachments(path)?;
     let has_detached_refs = projection.work_items.iter().any(|item| {
         detachments.get(&item.id).is_some_and(|removed| {
@@ -5450,12 +5488,9 @@ fn save_workspace_work_items_projection_with_close_proofs(
             })
         })
     });
-    let accepted = projected_close_events_for_publication(
-        projection,
-        previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
-        inherit,
-    )?;
+    let (mut accepted, promotable) =
+        projected_close_events_for_publication(projection, replaced.as_ref(), inherit)?;
+    let base_appends = plan_close_proof_base(path, &mut accepted, promotable)?;
     // Issue #4508: the projection is the file's only writer, so capping the
     // inline history here is what actually stops works.json from growing with
     // uptime. A projection already inside the cap is written without the copy.
@@ -5471,12 +5506,7 @@ fn save_workspace_work_items_projection_with_close_proofs(
     };
     let bytes = serde_json::to_vec_pretty(projection)
         .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-    let prepared = prepare_work_items_publication(
-        bytes,
-        accepted,
-        previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
-    )?;
+    let prepared = prepare_work_items_publication(bytes, accepted, replaced, base_appends)?;
     publish_work_items_with_close_proofs(path, &prepared)
 }
 
@@ -5555,6 +5585,10 @@ fn with_workspace_work_items_locks_profiled<T>(
         );
         locks.push(lock);
     }
+    io_profile::add(
+        ProjectionIoPhase::LockWait,
+        Duration::from_micros(lock_wait_micros),
+    );
     drop(acquisition_deadline);
     let held = HeldWorkspaceWorkItemsLocks::register(lock_paths);
     let result = operation(lock_wait_micros);
@@ -6040,6 +6074,7 @@ fn write_workspace_state_transaction_markers(
     transaction: &PendingWorkspaceStateTransaction,
     cleanup_on_error: bool,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Marker);
     ensure_supported_workspace_layout(&transaction.current_path)?;
     ensure_supported_workspace_layout(&transaction.work_items_path)?;
     if let Some(path) = transaction.journal_path.as_deref() {
@@ -9643,6 +9678,7 @@ fn read_machine_local_workspace_work_events_from_path(path: &Path) -> Result<Vec
 pub fn read_machine_local_workspace_work_events_from_path_read_only(
     path: &Path,
 ) -> Result<Vec<WorkEvent>> {
+    let _io = io_profile::span(ProjectionIoPhase::CloseStreamLoad);
     let content = match fs::read(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -9775,6 +9811,32 @@ struct CloseProjectionProofs {
 pub(crate) struct PreparedWorkItemsPublication {
     projection: Vec<u8>,
     proofs: Vec<u8>,
+    /// Base-store promotions the root proof in `proofs` already binds.
+    base_appends: Vec<CloseProofBaseAppend>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Issue #8111: how often this thread strictly decoded a projection that a
+    /// publication replaces, and how many proof snapshots it materialized.
+    pub(super) static PUBLICATION_DECODE_COUNTS: std::cell::Cell<(u32, u32)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+fn count_replaced_projection_decode() {
+    #[cfg(test)]
+    PUBLICATION_DECODE_COUNTS.with(|counts| {
+        let (projections, snapshots) = counts.get();
+        counts.set((projections + 1, snapshots));
+    });
+}
+
+fn count_materialized_proof_snapshots(_materialized: usize) {
+    #[cfg(test)]
+    PUBLICATION_DECODE_COUNTS.with(|counts| {
+        let (projections, snapshots) = counts.get();
+        counts.set((projections, snapshots + _materialized as u32));
+    });
 }
 
 fn workspace_close_projection_proofs_path(works_path: &Path) -> PathBuf {
@@ -9811,22 +9873,165 @@ fn matching_close_projection_snapshot(
     let (Some(projection), Some(proofs)) = (projection, proofs) else {
         return Ok(None);
     };
-    let proofs: CloseProjectionProofs = serde_json::from_slice(proofs).map_err(|error| {
+    close_projection_snapshot_for_hash(&close_projection_hash(projection), proofs)
+}
+
+/// A proof snapshot whose accepted identities are still undecoded text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndecodedCloseProjectionSnapshot<'a> {
+    projection_hash: String,
+    #[serde(borrow)]
+    events: &'a serde_json::value::RawValue,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndecodedCloseProjectionProofs<'a> {
+    version: u32,
+    #[serde(borrow)]
+    snapshots: Vec<UndecodedCloseProjectionSnapshot<'a>>,
+}
+
+/// Type-checks accepted identities without keeping them.
+struct CloseProjectionEventsShape;
+
+impl<'de> Deserialize<'de> for CloseProjectionEventsShape {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Shape<const NESTED: bool>;
+        struct Text;
+        impl serde::de::Visitor<'_> for Text {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string")
+            }
+            fn visit_str<E>(self, _: &str) -> std::result::Result<(), E> {
+                Ok(())
+            }
+        }
+        impl<'de> serde::de::DeserializeSeed<'de> for Text {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<(), D::Error> {
+                deserializer.deserialize_str(self)
+            }
+        }
+        impl<'de, const NESTED: bool> serde::de::DeserializeSeed<'de> for Shape<NESTED> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<(), D::Error> {
+                deserializer.deserialize_map(self)
+            }
+        }
+        impl<'de, const NESTED: bool> serde::de::Visitor<'de> for Shape<NESTED> {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<(), A::Error> {
+                while map.next_key_seed(Text)?.is_some() {
+                    if NESTED {
+                        map.next_value_seed(Shape::<false>)?;
+                    } else {
+                        map.next_value_seed(Text)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        deserializer.deserialize_map(Shape::<true>).map(|()| Self)
+    }
+}
+
+/// Issue #8111: the proof file holds every accepted close identity of two
+/// projections, so it grows with the Work history. Only the snapshot that
+/// authenticates `hash` is materialized; the other one is type-checked in
+/// place, which keeps a malformed file as refused as a full decode would.
+fn close_projection_snapshot_for_hash(
+    hash: &str,
+    proofs: &[u8],
+) -> Result<Option<CloseProjectionSnapshot>> {
+    let malformed = |error: serde_json::Error| {
         GwtError::Other(format!("malformed close projection proof: {error}; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild"))
-    })?;
+    };
+    let proofs: UndecodedCloseProjectionProofs<'_> =
+        serde_json::from_slice(proofs).map_err(malformed)?;
+    let mut matching = Vec::new();
+    for snapshot in &proofs.snapshots {
+        if snapshot.projection_hash == hash {
+            count_materialized_proof_snapshots(1);
+            matching.push(
+                serde_json::from_str::<ProjectedCloseEvents>(snapshot.events.get())
+                    .map_err(malformed)?,
+            );
+        } else {
+            serde_json::from_str::<CloseProjectionEventsShape>(snapshot.events.get())
+                .map_err(malformed)?;
+        }
+    }
     if proofs.version != 1 || proofs.snapshots.len() > 2 {
         return Err(GwtError::Other("unsupported close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
-    let hash = close_projection_hash(projection);
-    let mut matching = proofs
-        .snapshots
-        .into_iter()
-        .filter(|snapshot| snapshot.projection_hash == hash);
+    let mut matching = matching.into_iter();
     let found = matching.next();
     if matching.next().is_some() {
         return Err(GwtError::Other("ambiguous close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
-    Ok(found)
+    Ok(found.map(|events| CloseProjectionSnapshot {
+        projection_hash: hash.to_string(),
+        events,
+    }))
+}
+
+/// The publication a save replaces, decoded once (Issue #8111). The
+/// projection and its proof both grow with the Work history, so every
+/// additional decode of either is paid again on each Work update.
+struct ReplacedWorkItemsPublication {
+    hash: String,
+    /// The strictly decoded bytes with the close identities they project (or
+    /// why those are refused); `None` when the bytes are not a projection.
+    raw: Option<(
+        WorkItemsProjection,
+        std::result::Result<ProjectedCloseEvents, String>,
+    )>,
+    /// The usable proof snapshot that authenticates exactly these bytes.
+    proof: Option<CloseProjectionSnapshot>,
+}
+
+impl ReplacedWorkItemsPublication {
+    fn decode_projection(bytes: &[u8]) -> Option<WorkItemsProjection> {
+        count_replaced_projection_decode();
+        serde_json::from_slice(bytes).ok()
+    }
+
+    fn new(bytes: &[u8], raw: Option<WorkItemsProjection>, proofs: Option<&[u8]>) -> Self {
+        let hash = close_projection_hash(bytes);
+        let raw = raw.map(|raw| {
+            let mut events = BTreeMap::new();
+            let events = collect_projected_close_events(&raw, &mut events)
+                .map(|()| events)
+                .map_err(|error| match error {
+                    GwtError::Other(message) => message,
+                    other => other.to_string(),
+                });
+            (raw, events)
+        });
+        let proof = proofs.and_then(|proofs| {
+            close_projection_snapshot_for_hash(&hash, proofs)
+                .ok()
+                .flatten()
+        });
+        Self { hash, raw, proof }
+    }
 }
 
 fn collect_projected_close_events(
@@ -9862,98 +10067,356 @@ fn collect_projected_close_events(
     Ok(())
 }
 
+/// Issue #8111 (SPEC #2359 FR-8111): the root proof entry of a Work that
+/// authenticates its base store. The key is not an event identity, so a
+/// binary that predates the base store carries it like any inherited identity
+/// and drops it exactly when it drops that Work's inherited proof.
+const CLOSE_PROOF_BASE_BINDING: &str = "~base";
+
+/// FR-8111-5 (stage 1): the root proof keeps every base identity, so a binary
+/// that predates the base store still confirms terminal state from the root
+/// proof alone. Stage 2 (FR-8111-6) turns this off once the owner has set the
+/// supported-version floor.
+const ROOT_PROOF_RETAINS_BASE_IDENTITIES: bool = true;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn root_proof_retains_base_identities() -> bool {
+    #[cfg(test)]
+    if let Some(retains) = ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE.with(std::cell::Cell::get) {
+        return retains;
+    }
+    ROOT_PROOF_RETAINS_BASE_IDENTITIES
+}
+
+/// Work id -> identities the published projection no longer replays.
+type PromotableCloseIdentities = BTreeMap<String, BTreeSet<String>>;
+
+/// The state of one Work's base store that a root-proof snapshot vouches for:
+/// its first `count` identities, whose running digest is `chain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CloseProofBaseBinding {
+    count: u64,
+    chain: String,
+    /// Whether the snapshot that carries this binding also lists the base
+    /// identities themselves.
+    root_retains: bool,
+}
+
+impl CloseProofBaseBinding {
+    fn parse(value: &str) -> Option<Self> {
+        let mut parts = value.split(':');
+        let count = parts.next()?.parse().ok()?;
+        let chain = parts.next()?;
+        let root_retains = match parts.next()? {
+            "full" => true,
+            "pruned" => false,
+            _ => return None,
+        };
+        (parts.next().is_none() && chain.len() == 64).then(|| Self {
+            count,
+            chain: chain.to_string(),
+            root_retains,
+        })
+    }
+
+    fn encode(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.count,
+            self.chain,
+            if self.root_retains { "full" } else { "pruned" }
+        )
+    }
+}
+
+fn close_proof_base_chain(previous: &str, event_id: &str, digest: &str) -> String {
+    close_projection_hash(format!("{previous}\n{event_id}\n{digest}").as_bytes())
+}
+
+fn close_proof_base_chain_start() -> String {
+    close_projection_hash(b"")
+}
+
+fn workspace_close_proof_base_path(works_path: &Path, work_id: &str) -> PathBuf {
+    works_path.with_extension("close-proofs.base").join(format!(
+        "{}.jsonl",
+        close_projection_hash(work_id.as_bytes())
+    ))
+}
+
+fn close_proof_base_line(event_id: &str, digest: &str) -> Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(&(event_id, digest))
+        .map_err(|error| GwtError::Other(format!("close proof base json: {error}")))?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// The identities `binding` vouches for, or `None` when the file does not hold
+/// exactly that prefix. A longer file is fine: its tail belongs to a
+/// publication that was interrupted, or to the other root-proof snapshot.
+fn read_close_proof_base(
+    path: &Path,
+    binding: &CloseProofBaseBinding,
+) -> Result<Option<BTreeMap<String, String>>> {
+    validate_workspace_local_close_path(path)?;
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(WorkspaceStateLoadError::io(path, error).into()),
+    };
+    let mut identities = BTreeMap::new();
+    let mut chain = close_proof_base_chain_start();
+    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
+    for _ in 0..binding.count {
+        let Some((event_id, digest)) = lines
+            .next()
+            .filter(|line| line.ends_with(b"\n"))
+            .and_then(|line| serde_json::from_slice::<(String, String)>(line).ok())
+        else {
+            return Ok(None);
+        };
+        chain = close_proof_base_chain(&chain, &event_id, &digest);
+        identities.insert(event_id, digest);
+    }
+    Ok((chain == binding.chain).then_some(identities))
+}
+
+/// Identities to add to one Work's base store behind its first `keep` lines.
+pub(crate) struct CloseProofBaseAppend {
+    path: PathBuf,
+    keep: u64,
+    lines: Vec<u8>,
+}
+
+/// Move promotable identities into the base store and bind it in `accepted`.
+///
+/// Nothing is written here: the caller may still lose its compare-and-swap,
+/// so the appends travel with the prepared publication. A Work whose root
+/// proof already lists exactly its base identities costs one comparison.
+fn plan_close_proof_base(
+    works_path: &Path,
+    accepted: &mut ProjectedCloseEvents,
+    promotable: PromotableCloseIdentities,
+) -> Result<Vec<CloseProofBaseAppend>> {
+    let root_retains = root_proof_retains_base_identities();
+    let mut appends = Vec::new();
+    for (work_id, identities) in promotable {
+        let Some(events) = accepted.get_mut(&work_id) else {
+            continue;
+        };
+        let path = workspace_close_proof_base_path(works_path, &work_id);
+        let bound = match events.get(CLOSE_PROOF_BASE_BINDING) {
+            Some(binding) => match CloseProofBaseBinding::parse(binding) {
+                Some(bound) => Some(bound),
+                // An accepted event carries the binding key as its identity.
+                // Its digest is proof, so this Work stays in the root proof.
+                None => continue,
+            },
+            None => None,
+        };
+        // A root proof that already dropped its base identities cannot claim
+        // to list them again: the binding only ever moves from full to pruned.
+        let root_retains = root_retains && bound.as_ref().is_none_or(|bound| bound.root_retains);
+        let (mut count, mut chain, based) = match bound {
+            // The root proof lists the base identities, so equal counts mean
+            // equal sets and the base store is not read at all.
+            Some(binding) if binding.root_retains => {
+                if binding.count == identities.len() as u64 {
+                    (binding.count, binding.chain, Some(identities.clone()))
+                } else {
+                    match read_close_proof_base(&path, &binding)? {
+                        Some(base) => (
+                            binding.count,
+                            binding.chain,
+                            Some(base.into_keys().collect::<BTreeSet<_>>()),
+                        ),
+                        None => (0, close_proof_base_chain_start(), None),
+                    }
+                }
+            }
+            // The root proof lists none of them: everything here is new.
+            Some(binding) => (binding.count, binding.chain, None),
+            None => (0, close_proof_base_chain_start(), None),
+        };
+        let keep = count;
+        let mut lines = Vec::new();
+        for event_id in &identities {
+            if based.as_ref().is_some_and(|based| based.contains(event_id)) {
+                continue;
+            }
+            let Some(digest) = events.get(event_id) else {
+                continue;
+            };
+            lines.extend(close_proof_base_line(event_id, digest)?);
+            chain = close_proof_base_chain(&chain, event_id, digest);
+            count += 1;
+        }
+        if !lines.is_empty() {
+            appends.push(CloseProofBaseAppend { path, keep, lines });
+        }
+        if !root_retains {
+            for event_id in &identities {
+                events.remove(event_id);
+            }
+        }
+        events.insert(
+            CLOSE_PROOF_BASE_BINDING.to_string(),
+            CloseProofBaseBinding {
+                count,
+                chain,
+                root_retains,
+            }
+            .encode(),
+        );
+    }
+    Ok(appends)
+}
+
+/// Durably extend one Work's base store, discarding any unbound tail first.
+fn append_close_proof_base(append: &CloseProofBaseAppend) -> Result<()> {
+    validate_workspace_local_close_path(&append.path)?;
+    let existing = match fs::read(&append.path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(WorkspaceStateLoadError::io(&append.path, error).into()),
+    };
+    let mut kept = 0usize;
+    let mut lines = existing.split_inclusive(|byte| *byte == b'\n');
+    for _ in 0..append.keep {
+        match lines.next().filter(|line| line.ends_with(b"\n")) {
+            Some(line) => kept += line.len(),
+            None => {
+                return Err(GwtError::Other(format!(
+                    "close proof base store {} is shorter than its root proof binding; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild",
+                    append.path.display()
+                )))
+            }
+        }
+    }
+    let mut bytes = existing;
+    bytes.truncate(kept);
+    bytes.extend_from_slice(&append.lines);
+    write_atomic(&append.path, &bytes)
+}
+
 fn projected_close_events_for_publication(
     projection: &WorkItemsProjection,
-    previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    replaced: Option<&ReplacedWorkItemsPublication>,
     inherit: bool,
-) -> Result<ProjectedCloseEvents> {
+) -> Result<(ProjectedCloseEvents, PromotableCloseIdentities)> {
     // Replayed inline events may lose acceptance during chronological refold.
     // Only an explicitly preserved compacted base can retain older proof; all
     // replayable close identities are regenerated from the resulting fold.
     let mut accepted = BTreeMap::new();
-    if inherit {
-        if let Some(previous) = previous {
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                let mut raw_close_events = BTreeMap::new();
-                collect_projected_close_events(&raw, &mut raw_close_events)?;
-                let old_proof = matching_close_projection_snapshot(Some(previous), proofs)
-                    .ok()
-                    .flatten()
-                    .map(|snapshot| snapshot.events)
-                    .unwrap_or_default();
-                let mut decoded = raw.clone();
-                decoded.compact_inline_events();
-                for old in &decoded.work_items {
-                    let Some(boundary) = old.events_compacted_through() else {
-                        continue;
-                    };
-                    let Some(current) = projection.work_items.iter().find(|item| item.id == old.id)
-                    else {
-                        continue;
-                    };
-                    if current.events_compacted_through() != Some(boundary) {
-                        continue;
-                    }
-                    let replayable = old
-                        .events
+    // Identities the published projection no longer replays. They, and only
+    // they, were accepted by a projection that is known to be published.
+    let mut promotable = PromotableCloseIdentities::new();
+    if let Some((replaced, (raw, raw_close_events))) = replaced
+        .filter(|_| inherit)
+        .and_then(|replaced| Some((replaced, replaced.raw.as_ref()?)))
+    {
+        let raw_close_events = raw_close_events
+            .as_ref()
+            .map_err(|message| GwtError::Other(message.clone()))?;
+        let old_proof = replaced.proof.as_ref().map(|snapshot| &snapshot.events);
+        let mut decoded = raw.clone();
+        decoded.compact_inline_events();
+        for old in &decoded.work_items {
+            let Some(boundary) = old.events_compacted_through() else {
+                continue;
+            };
+            let Some(current) = projection.work_items.iter().find(|item| item.id == old.id) else {
+                continue;
+            };
+            if current.events_compacted_through() != Some(boundary) {
+                continue;
+            }
+            let replayable = old
+                .events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<HashSet<_>>();
+            let inherited = accepted.entry(old.id.clone()).or_insert_with(BTreeMap::new);
+            if let Some(proven) = old_proof.and_then(|proof| proof.get(&old.id)) {
+                inherited.extend(
+                    proven
                         .iter()
-                        .map(|event| event.id.as_str())
-                        .collect::<HashSet<_>>();
-                    let inherited = accepted.entry(old.id.clone()).or_insert_with(BTreeMap::new);
-                    if let Some(proven) = old_proof.get(&old.id) {
-                        inherited.extend(
-                            proven
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
-                        );
-                    }
-                    // Raw persisted history may predate read-time compaction.
-                    // Capture only the actual folded prefix that decode drops.
-                    if let Some(raw_events) = raw_close_events.get(&old.id) {
-                        inherited.extend(
-                            raw_events
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
-                        );
-                    }
-                }
+                        .filter(|(id, _)| !replayable.contains(id.as_str()))
+                        .map(|(id, digest)| (id.clone(), digest.clone())),
+                );
+            }
+            // Raw persisted history may predate read-time compaction.
+            // Capture only the actual folded prefix that decode drops.
+            if let Some(raw_events) = raw_close_events.get(&old.id) {
+                inherited.extend(
+                    raw_events
+                        .iter()
+                        .filter(|(id, _)| !replayable.contains(id.as_str()))
+                        .map(|(id, digest)| (id.clone(), digest.clone())),
+                );
+            }
+            // A close the replaced projection replayed and this fold dropped
+            // is no longer accepted. The root proof forgets it below; the base
+            // store may still list it from before it returned to the inline
+            // history, so the base store stops vouching for this Work.
+            let folded = current
+                .events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<HashSet<_>>();
+            if raw_close_events.get(&old.id).is_some_and(|raw_events| {
+                raw_events
+                    .keys()
+                    .any(|id| replayable.contains(id.as_str()) && !folded.contains(id.as_str()))
+            }) {
+                inherited.remove(CLOSE_PROOF_BASE_BINDING);
+                continue;
+            }
+            let identities = inherited
+                .keys()
+                .filter(|id| id.as_str() != CLOSE_PROOF_BASE_BINDING)
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            if !identities.is_empty() {
+                promotable.insert(old.id.clone(), identities);
             }
         }
     }
     collect_projected_close_events(projection, &mut accepted)?;
-    Ok(accepted)
+    Ok((accepted, promotable))
 }
 
 fn prepare_work_items_publication(
     projection: Vec<u8>,
     accepted: ProjectedCloseEvents,
-    previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    replaced: Option<ReplacedWorkItemsPublication>,
+    base_appends: Vec<CloseProofBaseAppend>,
 ) -> Result<PreparedWorkItemsPublication> {
     let next = CloseProjectionSnapshot {
         projection_hash: close_projection_hash(&projection),
         events: accepted,
     };
     let mut snapshots = Vec::new();
-    if let Some(previous) = previous {
-        if close_projection_hash(previous) != next.projection_hash {
-            let mut old = matching_close_projection_snapshot(Some(previous), proofs)
-                .ok()
-                .flatten()
-                .unwrap_or(CloseProjectionSnapshot {
-                    projection_hash: close_projection_hash(previous),
-                    events: BTreeMap::new(),
-                });
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                if collect_projected_close_events(&raw, &mut old.events).is_err() {
-                    old.events.clear();
+    if let Some(replaced) = replaced.filter(|replaced| replaced.hash != next.projection_hash) {
+        let mut old = replaced.proof.unwrap_or(CloseProjectionSnapshot {
+            projection_hash: replaced.hash,
+            events: BTreeMap::new(),
+        });
+        match replaced.raw.map(|(_, raw_close_events)| raw_close_events) {
+            Some(Ok(raw_close_events)) => {
+                for (work_id, events) in raw_close_events {
+                    old.events.entry(work_id).or_default().extend(events);
                 }
             }
-            snapshots.push(old);
+            Some(Err(_)) => old.events.clear(),
+            None => {}
         }
+        snapshots.push(old);
     }
     snapshots.push(next);
     let proofs = serde_json::to_vec_pretty(&CloseProjectionProofs {
@@ -9961,15 +10424,25 @@ fn prepare_work_items_publication(
         snapshots,
     })
     .map_err(|error| GwtError::Other(format!("close projection proof json: {error}")))?;
-    Ok(PreparedWorkItemsPublication { projection, proofs })
+    Ok(PreparedWorkItemsPublication {
+        projection,
+        proofs,
+        base_appends,
+    })
 }
 
 fn publish_work_items_with_close_proofs(
     path: &Path,
     prepared: &PreparedWorkItemsPublication,
 ) -> Result<()> {
+    let _io = io_profile::span(ProjectionIoPhase::Save);
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
+    // The root proof binds the base store, so the base store is durable first.
+    // An interrupted publication leaves only an unbound tail behind it.
+    for append in &prepared.base_appends {
+        append_close_proof_base(append)?;
+    }
     // Preserve both current and next proof before publishing Works. A failed
     // Works write leaves current evidence usable; a completed write selects
     // next evidence. Existing transaction recovery needs no new wire fields.
@@ -9994,6 +10467,7 @@ fn validate_exact_work_machine_local_close_events_read_only(
         }
     }
     let mut compacted_proof = None;
+    let mut compacted_base = None;
     for durable_event in read_machine_local_workspace_work_events_from_path_read_only(path)? {
         let projected_event = projected_events.get(durable_event.id.as_str());
         if projected_event.is_none() && durable_event.work_item_id != item.id {
@@ -10010,12 +10484,34 @@ fn validate_exact_work_machine_local_close_events_read_only(
                     proofs.as_deref(),
                 )?);
             }
-            let accepted = compacted_proof
+            let proven = compacted_proof
                 .as_ref()
                 .and_then(Option::as_ref)
-                .and_then(|snapshot| snapshot.events.get(&item.id))
-                .and_then(|events| events.get(&durable_event.id));
-            if accepted == Some(&close_event_projection_digest(&durable_event)?) {
+                .and_then(|snapshot| snapshot.events.get(&item.id));
+            let digest = close_event_projection_digest(&durable_event)?;
+            if proven.and_then(|events| events.get(&durable_event.id)) == Some(&digest) {
+                continue;
+            }
+            if compacted_base.is_none() {
+                compacted_base = Some(
+                    match proven
+                        .and_then(|events| events.get(CLOSE_PROOF_BASE_BINDING))
+                        .and_then(|binding| CloseProofBaseBinding::parse(binding))
+                    {
+                        Some(binding) => read_close_proof_base(
+                            &workspace_close_proof_base_path(works_path, &item.id),
+                            &binding,
+                        )?,
+                        None => None,
+                    },
+                );
+            }
+            if compacted_base
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|base| base.get(&durable_event.id))
+                == Some(&digest)
+            {
                 continue;
             }
             return Err(GwtError::Other(format!(

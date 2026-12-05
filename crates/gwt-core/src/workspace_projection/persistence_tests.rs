@@ -17857,3 +17857,389 @@ fn exact_close_projection_proof_preserves_replay_and_rejects_divergent_ids() {
     assert_eq!(fs::read(&proof_path).unwrap(), proof_before);
     assert_eq!(fs::read(&closes).unwrap(), closes_before);
 }
+
+/// Issue #8111 AC-1: the routes that contain Work projection I/O attribute
+/// their time to lock wait, load, save and transaction markers.
+#[test]
+fn issue_8111_projection_io_is_attributed_to_phases() {
+    use super::io_profile::{ProjectionIoPhase, ProjectionIoProfileScope};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let works = temp.path().join("project-state/works.json");
+    let at = "2026-12-04T00:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let mut projection = WorkItemsProjection::empty(at);
+    projection.apply_event(sample_work_event("work-1", at));
+
+    let scope = ProjectionIoProfileScope::start();
+    save_workspace_work_items_projection_to_path(&works, &projection).expect("save works.json");
+    load_workspace_work_items_from_path(&works)
+        .expect("load works.json")
+        .expect("items");
+    let totals = scope.finish();
+    // The save re-reads the previous file; that read belongs to the save.
+    assert_eq!(totals.get(ProjectionIoPhase::Save).count, 1);
+    assert_eq!(totals.get(ProjectionIoPhase::Load).count, 1);
+
+    let scope = ProjectionIoProfileScope::start();
+    update_workspace_projection_with_journal_paths(
+        &temp.path().join("project-state/current.json"),
+        &temp.path().join("project-state/journal.jsonl"),
+        &temp.path().join("repo"),
+        WorkspaceProjectionUpdate {
+            title: Some("Attribute projection I/O".to_string()),
+            status_category: Some(WorkspaceStatusCategory::Active),
+            status_text: None,
+            owner: None,
+            next_action: None,
+            summary: None,
+            progress_summary: None,
+            agent_session_id: Some("session-1".to_string()),
+            agent_current_focus: None,
+            agent_title_summary: None,
+        },
+    )
+    .expect("update workspace projection");
+    let totals = scope.finish();
+    // This transaction carries no Work items, so it publishes none.
+    for phase in [ProjectionIoPhase::LockWait, ProjectionIoPhase::Marker] {
+        assert!(
+            totals.get(phase).count >= 1,
+            "{} was not attributed: {totals:?}",
+            phase.name()
+        );
+    }
+}
+
+/// Issue #8111 AC-2: one save decodes the projection it replaces once and
+/// materializes only the proof snapshot that authenticates it. Both files
+/// grow with the Work history, so every extra decode is paid on each update.
+#[test]
+fn issue_8111_save_decodes_the_replaced_publication_once() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let works = temp.path().join("project-state/works.json");
+    let at = "2026-12-05T00:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let mut projection = WorkItemsProjection::empty(at);
+    // Three publications leave the proof file with its two snapshots.
+    for id in ["work-1", "work-2", "work-3"] {
+        projection.apply_event(sample_work_event(id, at));
+        save_workspace_work_items_projection_to_path(&works, &projection).expect("save");
+    }
+
+    projection.apply_event(sample_work_event("work-4", at));
+    PUBLICATION_DECODE_COUNTS.with(|counts| counts.set((0, 0)));
+    save_workspace_work_items_projection_to_path(&works, &projection).expect("save");
+    let (projections, snapshots) = PUBLICATION_DECODE_COUNTS.with(std::cell::Cell::get);
+
+    assert_eq!(projections, 1, "replaced projection decodes");
+    assert_eq!(snapshots, 1, "materialized proof snapshots");
+    let proofs = fs::read(workspace_close_projection_proofs_path(&works)).unwrap();
+    assert!(
+        matching_close_projection_snapshot(Some(&fs::read(&works).unwrap()), Some(&proofs))
+            .expect("proof")
+            .is_some(),
+        "the published projection keeps its proof"
+    );
+}
+
+/// Issue #8111 (SPEC #2359 FR-8111): a Work whose Update closes are all in the
+/// machine-local close stream and partly compacted out of the inline history.
+/// Returns the projection path, the close stream and the next free second.
+fn issue_8111_compacted_close_fixture(root: &Path) -> (PathBuf, PathBuf, i64) {
+    let works = root.join("works.json");
+    let closes = root.join("work-events-closed.jsonl");
+    let mut projection = WorkItemsProjection::empty(issue_8111_at(0));
+    projection.apply_event(sample_work_event("w", issue_8111_at(0)));
+    save_workspace_work_items_projection_to_path(&works, &projection).unwrap();
+    let mut second = 1;
+    // The first publication compacts; the second one inherits what it dropped.
+    for batch in [60, 1] {
+        issue_8111_publish_updates(&works, &closes, &mut second, batch);
+    }
+    (works, closes, second)
+}
+
+fn issue_8111_at(second: i64) -> UtcTimestamp {
+    UtcTimestamp::from_unix_seconds(1_800_000_000 + second).unwrap()
+}
+
+fn issue_8111_publish_updates(works: &Path, closes: &Path, second: &mut i64, count: usize) {
+    let mut projection = load_workspace_work_items_from_path(works).unwrap().unwrap();
+    for _ in 0..count {
+        let event = WorkEvent::new(WorkEventKind::Update, "w", issue_8111_at(*second));
+        *second += 1;
+        append_workspace_work_events_to_path(closes, std::slice::from_ref(&event)).unwrap();
+        projection.apply_event(event);
+    }
+    save_workspace_work_items_projection_to_path(works, &projection).unwrap();
+}
+
+fn issue_8111_confirm(works: &Path, closes: &Path) -> Result<()> {
+    let stored = load_workspace_work_items_from_path(works).unwrap().unwrap();
+    validate_exact_work_machine_local_close_events_read_only(&stored.work_items[0], works, closes)
+}
+
+/// The root-proof identities of Work `w` in the snapshot of the published
+/// projection, without the base binding.
+fn issue_8111_root_identities(works: &Path) -> BTreeSet<String> {
+    let proofs = fs::read(workspace_close_projection_proofs_path(works)).unwrap();
+    matching_close_projection_snapshot(Some(&fs::read(works).unwrap()), Some(&proofs))
+        .unwrap()
+        .expect("snapshot of the published projection")
+        .events
+        .remove("w")
+        .unwrap_or_default()
+        .into_keys()
+        .filter(|id| id != CLOSE_PROOF_BASE_BINDING)
+        .collect()
+}
+
+fn issue_8111_base_identities(works: &Path) -> BTreeSet<String> {
+    fs::read_to_string(workspace_close_proof_base_path(works, "w"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<(String, String)>(line).unwrap().0)
+        .collect()
+}
+
+struct Issue8111RootProofMode;
+
+impl Issue8111RootProofMode {
+    fn pruned() -> Self {
+        ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE.with(|mode| mode.set(Some(false)));
+        Self
+    }
+}
+
+impl Drop for Issue8111RootProofMode {
+    fn drop(&mut self) {
+        ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE.with(|mode| mode.set(None));
+    }
+}
+
+/// FR-8111-5: a state that only has the version 1 root proof migrates on the
+/// next publication, and the root proof keeps confirming on its own.
+#[test]
+fn issue_8111_root_proof_only_state_migrates_into_the_base_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let (works, closes, mut second) = issue_8111_compacted_close_fixture(temp.path());
+    // What a binary that predates the base store leaves behind.
+    fs::remove_dir_all(works.with_extension("close-proofs.base")).unwrap();
+    let proofs_path = workspace_close_projection_proofs_path(&works);
+    let mut proofs: serde_json::Value =
+        serde_json::from_slice(&fs::read(&proofs_path).unwrap()).unwrap();
+    for snapshot in proofs["snapshots"].as_array_mut().unwrap() {
+        snapshot["events"]["w"]
+            .as_object_mut()
+            .unwrap()
+            .remove(CLOSE_PROOF_BASE_BINDING);
+    }
+    fs::write(&proofs_path, serde_json::to_vec_pretty(&proofs).unwrap()).unwrap();
+    let inherited_before = issue_8111_root_identities(&works);
+
+    issue_8111_publish_updates(&works, &closes, &mut second, 1);
+
+    let base = issue_8111_base_identities(&works);
+    assert!(
+        !base.is_empty(),
+        "inherited identities reach the base store"
+    );
+    let root = issue_8111_root_identities(&works);
+    assert!(
+        base.is_subset(&root),
+        "stage 1 keeps them in the root proof"
+    );
+    assert!(base.is_subset(&inherited_before));
+    issue_8111_confirm(&works, &closes).expect("confirm with the base store");
+    fs::remove_dir_all(works.with_extension("close-proofs.base")).unwrap();
+    issue_8111_confirm(&works, &closes).expect("confirm from the root proof alone");
+}
+
+/// FR-8111-6: once the root proof stops listing base identities, confirmation
+/// comes from the bound base store and fails closed without it.
+#[test]
+fn issue_8111_pruned_root_proof_confirms_through_the_bound_base_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let (works, closes, mut second) = issue_8111_compacted_close_fixture(temp.path());
+    let mode = Issue8111RootProofMode::pruned();
+    for _ in 0..3 {
+        issue_8111_publish_updates(&works, &closes, &mut second, 1);
+    }
+    drop(mode);
+
+    let base = issue_8111_base_identities(&works);
+    let root = issue_8111_root_identities(&works);
+    assert!(
+        base.len() >= 12,
+        "compacted identities are in the base store"
+    );
+    assert!(
+        root.is_disjoint(&base),
+        "the root proof no longer lists base identities"
+    );
+    assert!(
+        root.len() <= MAX_INLINE_WORK_EVENTS + 1,
+        "the root proof is bounded by the inline history: {}",
+        root.len()
+    );
+    issue_8111_confirm(&works, &closes).expect("confirm through the base store");
+
+    // A retaining writer after a pruned one keeps the binding pruned: the
+    // root proof cannot claim identities it no longer lists.
+    for _ in 0..2 {
+        issue_8111_publish_updates(&works, &closes, &mut second, 1);
+    }
+    issue_8111_confirm(&works, &closes).expect("confirm after a retaining publication");
+    assert!(issue_8111_root_identities(&works).is_disjoint(&issue_8111_base_identities(&works)));
+    let mode = Issue8111RootProofMode::pruned();
+    issue_8111_publish_updates(&works, &closes, &mut second, 1);
+    drop(mode);
+    issue_8111_confirm(&works, &closes).expect("confirm after pruning again");
+
+    fs::remove_dir_all(works.with_extension("close-proofs.base")).unwrap();
+    let error = issue_8111_confirm(&works, &closes).expect_err("no base store, no proof");
+    assert!(
+        error.to_string().contains("close projection proof"),
+        "{error}"
+    );
+}
+
+/// FR-8111-2/5: a binary that predates the base store adds inherited
+/// identities to the root proof only; the next publication promotes them.
+#[test]
+fn issue_8111_identities_added_by_an_older_writer_are_promoted() {
+    let temp = tempfile::tempdir().unwrap();
+    let (works, closes, mut second) = issue_8111_compacted_close_fixture(temp.path());
+    let proofs_path = workspace_close_projection_proofs_path(&works);
+    let mut proofs: serde_json::Value =
+        serde_json::from_slice(&fs::read(&proofs_path).unwrap()).unwrap();
+    for snapshot in proofs["snapshots"].as_array_mut().unwrap() {
+        snapshot["events"]["w"]
+            .as_object_mut()
+            .unwrap()
+            .insert("older-writer".to_string(), "d".repeat(64).into());
+    }
+    fs::write(&proofs_path, serde_json::to_vec_pretty(&proofs).unwrap()).unwrap();
+    assert!(!issue_8111_base_identities(&works).contains("older-writer"));
+
+    issue_8111_publish_updates(&works, &closes, &mut second, 1);
+
+    assert!(issue_8111_base_identities(&works).contains("older-writer"));
+    issue_8111_confirm(&works, &closes).expect("confirm");
+}
+
+/// FR-8111-3: a complete-source rebuild publishes no binding, so a base store
+/// left on disk cannot keep vouching for a close the rebuild excludes.
+#[test]
+fn issue_8111_rebuild_unbinds_the_base_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let (works, closes, mut second) = issue_8111_compacted_close_fixture(temp.path());
+    let mode = Issue8111RootProofMode::pruned();
+    issue_8111_publish_updates(&works, &closes, &mut second, 1);
+    drop(mode);
+    issue_8111_confirm(&works, &closes).expect("confirm before the rebuild");
+    assert!(!issue_8111_base_identities(&works).is_empty());
+
+    let rebuilt = load_workspace_work_items_from_path(&works)
+        .unwrap()
+        .unwrap();
+    save_workspace_work_items_projection_after_rebuild(&works, &rebuilt).unwrap();
+
+    assert!(!issue_8111_base_identities(&works).is_empty());
+    issue_8111_confirm(&works, &closes).expect_err("the rebuild replaced acceptance");
+}
+
+/// FR-8111-2/7: a prepared publication that never replaces `works.json`
+/// promotes nothing, and the published projection stays confirmable.
+#[test]
+fn issue_8111_unpublished_identities_are_not_promoted() {
+    let temp = tempfile::tempdir().unwrap();
+    let (works, closes, second) = issue_8111_compacted_close_fixture(temp.path());
+    let base_before = fs::read(workspace_close_proof_base_path(&works, "w")).unwrap();
+    let snapshot = WorkItemsIntakeSnapshot::capture(&works, Some(&closes)).unwrap();
+    let mut next = load_workspace_work_items_from_path(&works)
+        .unwrap()
+        .unwrap();
+    let unpublished = WorkEvent::new(WorkEventKind::Update, "w", issue_8111_at(second));
+    let unpublished_id = unpublished.id.clone();
+    next.apply_event(unpublished);
+
+    let prepared = snapshot.prepare(next).unwrap();
+
+    assert_eq!(
+        fs::read(workspace_close_proof_base_path(&works, "w")).unwrap(),
+        base_before,
+        "preparing writes no base identity"
+    );
+    // The publication stops after the root proof, before `works.json`.
+    for append in &prepared.base_appends {
+        append_close_proof_base(append).unwrap();
+    }
+    assert!(
+        !issue_8111_base_identities(&works).contains(&unpublished_id),
+        "the unpublished identity stays out of the base store"
+    );
+    fs::write(
+        workspace_close_projection_proofs_path(&works),
+        &prepared.proofs,
+    )
+    .unwrap();
+    issue_8111_confirm(&works, &closes).expect("the published projection stays confirmable");
+}
+
+/// FR-8111-3: a compacted close that returned to the inline history and was
+/// then dropped by a later fold is refused, as the root proof alone refuses
+/// it, even though the base store still lists it.
+#[test]
+fn issue_8111_base_store_does_not_vouch_for_a_rejected_replayed_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let (works, closes, _) = issue_8111_compacted_close_fixture(temp.path());
+    let base = issue_8111_base_identities(&works);
+    let compacted = read_machine_local_workspace_work_events_from_path_read_only(&closes)
+        .unwrap()
+        .into_iter()
+        .find(|event| base.contains(&event.id))
+        .expect("a compacted close");
+    let only_compacted = temp.path().join("only").join("work-events-closed.jsonl");
+    fs::create_dir_all(only_compacted.parent().unwrap()).unwrap();
+    append_workspace_work_events_to_path(&only_compacted, std::slice::from_ref(&compacted))
+        .unwrap();
+    let publish = |edit: &dyn Fn(&mut Vec<WorkEvent>)| {
+        let mut projection = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        edit(&mut projection.work_items[0].events);
+        save_workspace_work_items_projection_to_path(&works, &projection).unwrap();
+    };
+    // Leave room in the inline window, then replay the compacted close.
+    publish(&|events| drop(events.drain(..events.len() - 10)));
+    publish(&|events| events.push(compacted.clone()));
+    issue_8111_confirm(&works, &only_compacted).expect("the replayed close is projected");
+
+    publish(&|events| events.retain(|event| event.id != compacted.id));
+
+    assert!(issue_8111_base_identities(&works).contains(&compacted.id));
+    issue_8111_confirm(&works, &only_compacted).expect_err("the fold dropped the close");
+}
+
+/// An event identity equal to the binding key keeps its Work in the root proof
+/// only: the binding never replaces the digest of an accepted close.
+#[test]
+fn issue_8111_event_identity_equal_to_the_binding_key_stays_confirmable() {
+    let temp = tempfile::tempdir().unwrap();
+    let works = temp.path().join("works.json");
+    let closes = temp.path().join("work-events-closed.jsonl");
+    let mut projection = WorkItemsProjection::empty(issue_8111_at(0));
+    projection.apply_event(sample_work_event("w", issue_8111_at(0)));
+    let mut colliding = WorkEvent::new(WorkEventKind::Update, "w", issue_8111_at(1));
+    colliding.id = CLOSE_PROOF_BASE_BINDING.to_string();
+    append_workspace_work_events_to_path(&closes, std::slice::from_ref(&colliding)).unwrap();
+    projection.apply_event(colliding);
+    save_workspace_work_items_projection_to_path(&works, &projection).unwrap();
+    let mut second = 2;
+
+    for batch in [60, 1, 1] {
+        issue_8111_publish_updates(&works, &closes, &mut second, batch);
+    }
+
+    issue_8111_confirm(&works, &closes).expect("every accepted close stays confirmable");
+}
