@@ -5113,16 +5113,19 @@ impl WorkItemsIntakeSnapshot {
         if compact {
             self.apply_detachments(&mut projection)?;
         }
-        let previous = self.files[0].1.as_deref();
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
+        let replaced = self.files[0].1.as_deref().map(|previous| {
+            let raw = ReplacedWorkItemsPublication::decode_projection(previous);
+            ReplacedWorkItemsPublication::new(previous, raw, proofs)
+        });
         let accepted =
-            projected_close_events_for_publication(&projection, previous, proofs, inherit)?;
+            projected_close_events_for_publication(&projection, replaced.as_ref(), inherit)?;
         if compact {
             projection.compact_inline_events();
         }
         let bytes = serde_json::to_vec_pretty(&projection)
             .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-        prepare_work_items_publication(bytes, accepted, previous, proofs)
+        prepare_work_items_publication(bytes, accepted, replaced)
     }
 
     /// The caller strictly decoded the snapshot (or proved complete-source
@@ -5422,7 +5425,6 @@ pub fn save_workspace_work_items_projection_to_path(
 ) -> Result<()> {
     // Callers already hold the non-reentrant Workspace transaction lock.
     // Validate before every ordinary write, including a GUI default snapshot.
-    validate_existing_workspace_state::<WorkItemsProjection>(path)?;
     save_workspace_work_items_projection_with_close_proofs(path, projection, true)
 }
 
@@ -5441,11 +5443,40 @@ fn save_workspace_work_items_projection_with_close_proofs(
     inherit: bool,
 ) -> Result<()> {
     let _io = io_profile::span(ProjectionIoPhase::Save);
+    // An ordinary save refuses a syntactically corrupt file before anything
+    // else. Issue #8111: that strict decode is also the only decode of the
+    // replaced projection, which grows with the Work history.
+    let strict = if inherit {
+        let bytes = read_intake_snapshot_file(path)?;
+        let raw = bytes
+            .as_deref()
+            .map(|bytes| {
+                count_replaced_projection_decode();
+                serde_json::from_slice::<WorkItemsProjection>(bytes)
+                    .map_err(|error| WorkspaceStateLoadError::json(path, error))
+            })
+            .transpose()?;
+        Some((bytes, raw))
+    } else {
+        None
+    };
     ensure_supported_workspace_layout(path)?;
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
-    let previous_bytes = read_intake_snapshot_file(path)?;
+    let (previous_bytes, raw) = match strict {
+        Some(strict) => strict,
+        None => {
+            let bytes = read_intake_snapshot_file(path)?;
+            let raw = bytes
+                .as_deref()
+                .and_then(ReplacedWorkItemsPublication::decode_projection);
+            (bytes, raw)
+        }
+    };
     let previous_proofs = read_intake_snapshot_file(&proofs_path)?;
+    let replaced = previous_bytes
+        .as_deref()
+        .map(|bytes| ReplacedWorkItemsPublication::new(bytes, raw, previous_proofs.as_deref()));
     let detachments = load_container_detachments(path)?;
     let has_detached_refs = projection.work_items.iter().any(|item| {
         detachments.get(&item.id).is_some_and(|removed| {
@@ -5456,12 +5487,7 @@ fn save_workspace_work_items_projection_with_close_proofs(
             })
         })
     });
-    let accepted = projected_close_events_for_publication(
-        projection,
-        previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
-        inherit,
-    )?;
+    let accepted = projected_close_events_for_publication(projection, replaced.as_ref(), inherit)?;
     // Issue #4508: the projection is the file's only writer, so capping the
     // inline history here is what actually stops works.json from growing with
     // uptime. A projection already inside the cap is written without the copy.
@@ -5477,12 +5503,7 @@ fn save_workspace_work_items_projection_with_close_proofs(
     };
     let bytes = serde_json::to_vec_pretty(projection)
         .map_err(|error| GwtError::Other(format!("workspace work items json: {error}")))?;
-    let prepared = prepare_work_items_publication(
-        bytes,
-        accepted,
-        previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
-    )?;
+    let prepared = prepare_work_items_publication(bytes, accepted, replaced)?;
     publish_work_items_with_close_proofs(path, &prepared)
 }
 
@@ -9789,6 +9810,30 @@ pub(crate) struct PreparedWorkItemsPublication {
     proofs: Vec<u8>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Issue #8111: how often this thread strictly decoded a projection that a
+    /// publication replaces, and how many proof snapshots it materialized.
+    pub(super) static PUBLICATION_DECODE_COUNTS: std::cell::Cell<(u32, u32)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+fn count_replaced_projection_decode() {
+    #[cfg(test)]
+    PUBLICATION_DECODE_COUNTS.with(|counts| {
+        let (projections, snapshots) = counts.get();
+        counts.set((projections + 1, snapshots));
+    });
+}
+
+fn count_materialized_proof_snapshots(_materialized: usize) {
+    #[cfg(test)]
+    PUBLICATION_DECODE_COUNTS.with(|counts| {
+        let (projections, snapshots) = counts.get();
+        counts.set((projections, snapshots + _materialized as u32));
+    });
+}
+
 fn workspace_close_projection_proofs_path(works_path: &Path) -> PathBuf {
     works_path.with_extension("close-proofs.json")
 }
@@ -9823,22 +9868,165 @@ fn matching_close_projection_snapshot(
     let (Some(projection), Some(proofs)) = (projection, proofs) else {
         return Ok(None);
     };
-    let proofs: CloseProjectionProofs = serde_json::from_slice(proofs).map_err(|error| {
+    close_projection_snapshot_for_hash(&close_projection_hash(projection), proofs)
+}
+
+/// A proof snapshot whose accepted identities are still undecoded text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndecodedCloseProjectionSnapshot<'a> {
+    projection_hash: String,
+    #[serde(borrow)]
+    events: &'a serde_json::value::RawValue,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndecodedCloseProjectionProofs<'a> {
+    version: u32,
+    #[serde(borrow)]
+    snapshots: Vec<UndecodedCloseProjectionSnapshot<'a>>,
+}
+
+/// Type-checks accepted identities without keeping them.
+struct CloseProjectionEventsShape;
+
+impl<'de> Deserialize<'de> for CloseProjectionEventsShape {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Shape<const NESTED: bool>;
+        struct Text;
+        impl serde::de::Visitor<'_> for Text {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string")
+            }
+            fn visit_str<E>(self, _: &str) -> std::result::Result<(), E> {
+                Ok(())
+            }
+        }
+        impl<'de> serde::de::DeserializeSeed<'de> for Text {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<(), D::Error> {
+                deserializer.deserialize_str(self)
+            }
+        }
+        impl<'de, const NESTED: bool> serde::de::DeserializeSeed<'de> for Shape<NESTED> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<(), D::Error> {
+                deserializer.deserialize_map(self)
+            }
+        }
+        impl<'de, const NESTED: bool> serde::de::Visitor<'de> for Shape<NESTED> {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<(), A::Error> {
+                while map.next_key_seed(Text)?.is_some() {
+                    if NESTED {
+                        map.next_value_seed(Shape::<false>)?;
+                    } else {
+                        map.next_value_seed(Text)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        deserializer.deserialize_map(Shape::<true>).map(|()| Self)
+    }
+}
+
+/// Issue #8111: the proof file holds every accepted close identity of two
+/// projections, so it grows with the Work history. Only the snapshot that
+/// authenticates `hash` is materialized; the other one is type-checked in
+/// place, which keeps a malformed file as refused as a full decode would.
+fn close_projection_snapshot_for_hash(
+    hash: &str,
+    proofs: &[u8],
+) -> Result<Option<CloseProjectionSnapshot>> {
+    let malformed = |error: serde_json::Error| {
         GwtError::Other(format!("malformed close projection proof: {error}; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild"))
-    })?;
+    };
+    let proofs: UndecodedCloseProjectionProofs<'_> =
+        serde_json::from_slice(proofs).map_err(malformed)?;
+    let mut matching = Vec::new();
+    for snapshot in &proofs.snapshots {
+        if snapshot.projection_hash == hash {
+            count_materialized_proof_snapshots(1);
+            matching.push(
+                serde_json::from_str::<ProjectedCloseEvents>(snapshot.events.get())
+                    .map_err(malformed)?,
+            );
+        } else {
+            serde_json::from_str::<CloseProjectionEventsShape>(snapshot.events.get())
+                .map_err(malformed)?;
+        }
+    }
     if proofs.version != 1 || proofs.snapshots.len() > 2 {
         return Err(GwtError::Other("unsupported close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
-    let hash = close_projection_hash(projection);
-    let mut matching = proofs
-        .snapshots
-        .into_iter()
-        .filter(|snapshot| snapshot.projection_hash == hash);
+    let mut matching = matching.into_iter();
     let found = matching.next();
     if matching.next().is_some() {
         return Err(GwtError::Other("ambiguous close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
-    Ok(found)
+    Ok(found.map(|events| CloseProjectionSnapshot {
+        projection_hash: hash.to_string(),
+        events,
+    }))
+}
+
+/// The publication a save replaces, decoded once (Issue #8111). The
+/// projection and its proof both grow with the Work history, so every
+/// additional decode of either is paid again on each Work update.
+struct ReplacedWorkItemsPublication {
+    hash: String,
+    /// The strictly decoded bytes with the close identities they project (or
+    /// why those are refused); `None` when the bytes are not a projection.
+    raw: Option<(
+        WorkItemsProjection,
+        std::result::Result<ProjectedCloseEvents, String>,
+    )>,
+    /// The usable proof snapshot that authenticates exactly these bytes.
+    proof: Option<CloseProjectionSnapshot>,
+}
+
+impl ReplacedWorkItemsPublication {
+    fn decode_projection(bytes: &[u8]) -> Option<WorkItemsProjection> {
+        count_replaced_projection_decode();
+        serde_json::from_slice(bytes).ok()
+    }
+
+    fn new(bytes: &[u8], raw: Option<WorkItemsProjection>, proofs: Option<&[u8]>) -> Self {
+        let hash = close_projection_hash(bytes);
+        let raw = raw.map(|raw| {
+            let mut events = BTreeMap::new();
+            let events = collect_projected_close_events(&raw, &mut events)
+                .map(|()| events)
+                .map_err(|error| match error {
+                    GwtError::Other(message) => message,
+                    other => other.to_string(),
+                });
+            (raw, events)
+        });
+        let proof = proofs.and_then(|proofs| {
+            close_projection_snapshot_for_hash(&hash, proofs)
+                .ok()
+                .flatten()
+        });
+        Self { hash, raw, proof }
+    }
 }
 
 fn collect_projected_close_events(
@@ -9876,62 +10064,56 @@ fn collect_projected_close_events(
 
 fn projected_close_events_for_publication(
     projection: &WorkItemsProjection,
-    previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    replaced: Option<&ReplacedWorkItemsPublication>,
     inherit: bool,
 ) -> Result<ProjectedCloseEvents> {
     // Replayed inline events may lose acceptance during chronological refold.
     // Only an explicitly preserved compacted base can retain older proof; all
     // replayable close identities are regenerated from the resulting fold.
     let mut accepted = BTreeMap::new();
-    if inherit {
-        if let Some(previous) = previous {
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                let mut raw_close_events = BTreeMap::new();
-                collect_projected_close_events(&raw, &mut raw_close_events)?;
-                let old_proof = matching_close_projection_snapshot(Some(previous), proofs)
-                    .ok()
-                    .flatten()
-                    .map(|snapshot| snapshot.events)
-                    .unwrap_or_default();
-                let mut decoded = raw.clone();
-                decoded.compact_inline_events();
-                for old in &decoded.work_items {
-                    let Some(boundary) = old.events_compacted_through() else {
-                        continue;
-                    };
-                    let Some(current) = projection.work_items.iter().find(|item| item.id == old.id)
-                    else {
-                        continue;
-                    };
-                    if current.events_compacted_through() != Some(boundary) {
-                        continue;
-                    }
-                    let replayable = old
-                        .events
+    if let Some((replaced, (raw, raw_close_events))) = replaced
+        .filter(|_| inherit)
+        .and_then(|replaced| Some((replaced, replaced.raw.as_ref()?)))
+    {
+        let raw_close_events = raw_close_events
+            .as_ref()
+            .map_err(|message| GwtError::Other(message.clone()))?;
+        let old_proof = replaced.proof.as_ref().map(|snapshot| &snapshot.events);
+        let mut decoded = raw.clone();
+        decoded.compact_inline_events();
+        for old in &decoded.work_items {
+            let Some(boundary) = old.events_compacted_through() else {
+                continue;
+            };
+            let Some(current) = projection.work_items.iter().find(|item| item.id == old.id) else {
+                continue;
+            };
+            if current.events_compacted_through() != Some(boundary) {
+                continue;
+            }
+            let replayable = old
+                .events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<HashSet<_>>();
+            let inherited = accepted.entry(old.id.clone()).or_insert_with(BTreeMap::new);
+            if let Some(proven) = old_proof.and_then(|proof| proof.get(&old.id)) {
+                inherited.extend(
+                    proven
                         .iter()
-                        .map(|event| event.id.as_str())
-                        .collect::<HashSet<_>>();
-                    let inherited = accepted.entry(old.id.clone()).or_insert_with(BTreeMap::new);
-                    if let Some(proven) = old_proof.get(&old.id) {
-                        inherited.extend(
-                            proven
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
-                        );
-                    }
-                    // Raw persisted history may predate read-time compaction.
-                    // Capture only the actual folded prefix that decode drops.
-                    if let Some(raw_events) = raw_close_events.get(&old.id) {
-                        inherited.extend(
-                            raw_events
-                                .iter()
-                                .filter(|(id, _)| !replayable.contains(id.as_str()))
-                                .map(|(id, digest)| (id.clone(), digest.clone())),
-                        );
-                    }
-                }
+                        .filter(|(id, _)| !replayable.contains(id.as_str()))
+                        .map(|(id, digest)| (id.clone(), digest.clone())),
+                );
+            }
+            // Raw persisted history may predate read-time compaction.
+            // Capture only the actual folded prefix that decode drops.
+            if let Some(raw_events) = raw_close_events.get(&old.id) {
+                inherited.extend(
+                    raw_events
+                        .iter()
+                        .filter(|(id, _)| !replayable.contains(id.as_str()))
+                        .map(|(id, digest)| (id.clone(), digest.clone())),
+                );
             }
         }
     }
@@ -9942,30 +10124,28 @@ fn projected_close_events_for_publication(
 fn prepare_work_items_publication(
     projection: Vec<u8>,
     accepted: ProjectedCloseEvents,
-    previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    replaced: Option<ReplacedWorkItemsPublication>,
 ) -> Result<PreparedWorkItemsPublication> {
     let next = CloseProjectionSnapshot {
         projection_hash: close_projection_hash(&projection),
         events: accepted,
     };
     let mut snapshots = Vec::new();
-    if let Some(previous) = previous {
-        if close_projection_hash(previous) != next.projection_hash {
-            let mut old = matching_close_projection_snapshot(Some(previous), proofs)
-                .ok()
-                .flatten()
-                .unwrap_or(CloseProjectionSnapshot {
-                    projection_hash: close_projection_hash(previous),
-                    events: BTreeMap::new(),
-                });
-            if let Ok(raw) = serde_json::from_slice::<WorkItemsProjection>(previous) {
-                if collect_projected_close_events(&raw, &mut old.events).is_err() {
-                    old.events.clear();
+    if let Some(replaced) = replaced.filter(|replaced| replaced.hash != next.projection_hash) {
+        let mut old = replaced.proof.unwrap_or(CloseProjectionSnapshot {
+            projection_hash: replaced.hash,
+            events: BTreeMap::new(),
+        });
+        match replaced.raw.map(|(_, raw_close_events)| raw_close_events) {
+            Some(Ok(raw_close_events)) => {
+                for (work_id, events) in raw_close_events {
+                    old.events.entry(work_id).or_default().extend(events);
                 }
             }
-            snapshots.push(old);
+            Some(Err(_)) => old.events.clear(),
+            None => {}
         }
+        snapshots.push(old);
     }
     snapshots.push(next);
     let proofs = serde_json::to_vec_pretty(&CloseProjectionProofs {
