@@ -9069,6 +9069,15 @@ pub(crate) mod tests {
         stored_owner: &str,
         session_id: &str,
     ) {
+        use gwt_core::test_support::ScopedEnvOverride;
+
+        // Other tests replace Git through the process PATH under this lock.
+        let _git_env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let gwt_home = tempfile::tempdir().expect("gwt home");
         let _home = ScopedHome::set(gwt_home.path());
         let temp = tempfile::tempdir().expect("tempdir");
@@ -9159,10 +9168,7 @@ pub(crate) mod tests {
             "owner canonicalization must be byte-idempotent across both tracked stores"
         );
 
-        let _session = crate::cli::test_support::ScopedEnvVar::set(
-            gwt_agent::session::GWT_SESSION_ID_ENV,
-            session_id,
-        );
+        let _session = ScopedEnvOverride::set(gwt_agent::session::GWT_SESSION_ID_ENV, session_id);
         let mut env = TestEnv::new(worktree.clone());
         let mut update_out = String::new();
         let update_code = run(
@@ -9193,15 +9199,13 @@ pub(crate) mod tests {
             })
             .expect("serialize Host Work materialization receipt"),
         );
-        let _forward_url = gwt_core::test_support::ScopedEnvVar::set(
-            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
-            &probe.forward_url,
-        );
-        let _forward_token = gwt_core::test_support::ScopedEnvVar::set(
+        let _forward_url =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, &probe.forward_url);
+        let _forward_token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "legacy-owner-build-token",
         );
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             worktree.join("managed-runtime.json"),
         );
@@ -9228,7 +9232,6 @@ pub(crate) mod tests {
 
     #[test]
     fn workspace_ensure_canonicalizes_legacy_issue_owner_to_durable_spec_once() {
-        let _guard = env_guard();
         assert_workspace_ensure_canonicalizes_legacy_owner_to_durable_spec_once(
             "Issue #3412",
             "session-legacy-issue-owner",
@@ -9239,7 +9242,6 @@ pub(crate) mod tests {
     /// Current, WorkItems, and the tracked claim before continuing execution.
     #[test]
     fn workspace_ensure_canonicalizes_legacy_spec_hash_owner_to_durable_spec_once() {
-        let _guard = env_guard();
         assert_workspace_ensure_canonicalizes_legacy_owner_to_durable_spec_once(
             "SPEC #3412",
             "session-legacy-spec-hash-owner",
