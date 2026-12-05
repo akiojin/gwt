@@ -3,7 +3,7 @@ id: notification-toast-center
 title: 通知トースト統一 — 共有 toast-host primitive と通知センター
 area: gui
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - operator-design-system
@@ -114,6 +114,11 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 状態注記：通知センターのドロワー内の行の作りはユーザー裁定（2026-09-05）でトリアージ案が採用された。#3852 節（AC-016）と #6659 節（AC-017）と #6729 節（AC-018）は原典で完了として記録されている。#6932 節（AC-019）と #7520 節（AC-020）の受け入れは原典時点で未完了のまま残る。2026-07-28 コメントで、本 SPEC は autonomous_mode における無人運用の最低要件になることが記録されている。
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B19）
+
+- **FR-022**: 通知画面では、通知を「判断」「完了報告」「情報」の3分類で扱い、各通知に分類が読める形（分類のバッジ）を付け、分類ごとの件数を出す。同一の通知は1行にまとめ、その発生回数を併記する（履歴行への集約は FR-021 の単一ルールに従う）（#7007 項目211）。
+- **FR-023**: 通知画面の案内文は、実在する設定項目（通知のタイミングと静かな時間）への案内に合わせ、実在しない設定項目への案内を置かない（#7007 項目140の是正単位 (k)）。
+
 ## 受け入れ基準
 
 - **AC-001**: alerts 単一スタック（v1・実装済み）— 完了 / 注意 / メンションのトーストが同時に発火しても、右下の単一の管理スタックに newest-on-top で積まれ、手動オフセットに起因する重なりが発生しない（原典 受け入れシナリオ 1）。
@@ -137,6 +142,11 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - **AC-019**: #6932 — Issue #6932 AC-1 through AC-5 are implemented, verified in focused Node tests and isolated headed Chromium dark/light with zero console/page errors, and delivered into origin/develop（原典 AC-6932。原典時点で未完了）。
 - **AC-020**: #7520 — The steering aggregation above passes focused Node tests and isolated headed Chromium dark/light with zero console/page errors, and is delivered into origin/develop（原典 AC-7520。原典時点で未完了）。
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B19）
+
+- **AC-021**: 通知画面で各通知に分類（判断／完了報告／情報）のバッジが付き、分類ごとの件数が表示され、同一の通知は1行に発生回数つきでまとまっている（検証方法：通知画面の表示確認）（#7007 項目211）。
+- **AC-022**: 通知画面の案内文が、実在する設定項目（通知のタイミング、静かな時間）への案内だけになっている（検証方法：通知画面と設定画面の表示確認）（#7007 項目140の是正単位 (k)）。
+
 ## 非機能要件
 
 なし（原典に非機能要件の節はない）。
@@ -154,3 +164,4 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3206 から転記。受け入れシナリオ・成功基準・後続 Issue 節の受け入れへ AC 番号を対応づけた。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目211 と項目140の是正単位 (k) を統合し、FR-022・FR-023・AC-021・AC-022 を追記した。対応表は specs/MIGRATION.md を参照。
