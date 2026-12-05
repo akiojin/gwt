@@ -9071,6 +9071,10 @@ pub(crate) mod tests {
     ) {
         use gwt_core::test_support::ScopedEnvOverride;
 
+        // Other tests replace Git through the process PATH under this lock.
+        let _git_env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
         let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
         let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
