@@ -805,9 +805,45 @@ class SearchMultiContractTests(unittest.TestCase):
                 phases = measured["timings_ms"]
                 self.assertEqual(set(phases), {
                     "index_read", "model_load", "query_encode", "query", "assemble",
+                    "verify_members",
                 })
                 self.assertEqual(phases["model_load"], measured["model_load_ms"])
+                self.assertEqual(phases["verify_members"], 0)
                 self.assertTrue(all(value >= 0 for value in phases.values()), phases)
+
+    def test_search_multi_reports_issue_member_verification_time(self):
+        """Issue #8112 AC-1: the per-search re-read of every Issue member is
+        reported as its own phase, per request rather than per worker."""
+        now = [50.0]
+
+        class _SlowPool:
+            def get(self, ids, include):
+                now[0] += 1.5
+                return {"ids": [], "documents": [], "metadatas": []}
+
+        def search(*_args, **_kwargs):
+            runner._verified_issue_members(_SlowPool(), {"issue:1": "record-1"})
+            return {"issueResults": []}
+
+        with mock.patch.object(
+            runner, "_verify_members_clock", lambda: now[0]
+        ), mock.patch.object(
+            runner, "_classify_scope_for_search", return_value=("fresh", {})
+        ), mock.patch.object(runner, "_search_scope_collection", side_effect=search):
+            payloads = [
+                runner.action_search_multi_v2(
+                    repo_hash=REPO_HASH,
+                    worktree_hash=None,
+                    project_root=None,
+                    query="alpha",
+                    n_results=5,
+                    scopes=["issues"],
+                )
+                for _ in range(2)
+            ]
+        for payload in payloads:
+            self.assertTrue(payload.get("ok"), payload)
+            self.assertEqual(payload["timings_ms"]["verify_members"], 1500, payload)
 
     def test_search_multi_dispatch_forwards_explicit_file_index_protocol(self):
         args = argparse.Namespace(
