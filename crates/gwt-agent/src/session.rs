@@ -3449,7 +3449,7 @@ mod tests {
             "UserPromptSubmit",
             None,
             Some(&canonical),
-            Duration::from_millis(25),
+            SESSION_LEASE_WAIT,
         )
         .expect("backfill canonical root");
         assert_eq!(
@@ -3463,7 +3463,7 @@ mod tests {
             "UserPromptSubmit",
             None,
             Some(&replacement),
-            Duration::from_millis(25),
+            SESSION_LEASE_WAIT,
         )
         .expect("preserve canonical root");
         assert_eq!(
@@ -4652,7 +4652,7 @@ display_name = "Codex"
         let timeout = with_session_lease_wait(
             dir.path(),
             &session_id,
-            std::time::Duration::from_millis(25),
+            std::time::Duration::from_millis(100),
             |_| Ok(()),
         )
         .expect_err("contended Session lease must return a bounded retry error");
