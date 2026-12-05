@@ -10073,11 +10073,11 @@ fn collect_projected_close_events(
 /// and drops it exactly when it drops that Work's inherited proof.
 const CLOSE_PROOF_BASE_BINDING: &str = "~base";
 
-/// FR-8111-5 (stage 1): the root proof keeps every base identity, so a binary
-/// that predates the base store still confirms terminal state from the root
-/// proof alone. Stage 2 (FR-8111-6) turns this off once the owner has set the
-/// supported-version floor.
-const ROOT_PROOF_RETAINS_BASE_IDENTITIES: bool = true;
+/// FR-8111-6 (stage 2): the root proof lists only the identities the base
+/// store does not hold yet. A binary that predates the base store reader then
+/// fails exact terminal confirmation closed, so this ships only in a release
+/// after the one that carries the reader (FR-8111-5, stage 1, wrote `true`).
+const ROOT_PROOF_RETAINS_BASE_IDENTITIES: bool = false;
 
 #[cfg(test)]
 thread_local! {
