@@ -18159,11 +18159,9 @@ fn issue_8111_unpublished_identities_are_not_promoted() {
     let mut next = load_workspace_work_items_from_path(&works)
         .unwrap()
         .unwrap();
-    next.apply_event(WorkEvent::new(
-        WorkEventKind::Update,
-        "w",
-        issue_8111_at(second),
-    ));
+    let unpublished = WorkEvent::new(WorkEventKind::Update, "w", issue_8111_at(second));
+    let unpublished_id = unpublished.id.clone();
+    next.apply_event(unpublished);
 
     let prepared = snapshot.prepare(next).unwrap();
 
@@ -18176,10 +18174,72 @@ fn issue_8111_unpublished_identities_are_not_promoted() {
     for append in &prepared.base_appends {
         append_close_proof_base(append).unwrap();
     }
+    assert!(
+        !issue_8111_base_identities(&works).contains(&unpublished_id),
+        "the unpublished identity stays out of the base store"
+    );
     fs::write(
         workspace_close_projection_proofs_path(&works),
         &prepared.proofs,
     )
     .unwrap();
     issue_8111_confirm(&works, &closes).expect("the published projection stays confirmable");
+}
+
+/// FR-8111-3: a compacted close that returned to the inline history and was
+/// then dropped by a later fold is refused, as the root proof alone refuses
+/// it, even though the base store still lists it.
+#[test]
+fn issue_8111_base_store_does_not_vouch_for_a_rejected_replayed_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let (works, closes, _) = issue_8111_compacted_close_fixture(temp.path());
+    let base = issue_8111_base_identities(&works);
+    let compacted = read_machine_local_workspace_work_events_from_path_read_only(&closes)
+        .unwrap()
+        .into_iter()
+        .find(|event| base.contains(&event.id))
+        .expect("a compacted close");
+    let only_compacted = temp.path().join("only").join("work-events-closed.jsonl");
+    fs::create_dir_all(only_compacted.parent().unwrap()).unwrap();
+    append_workspace_work_events_to_path(&only_compacted, std::slice::from_ref(&compacted))
+        .unwrap();
+    let publish = |edit: &dyn Fn(&mut Vec<WorkEvent>)| {
+        let mut projection = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        edit(&mut projection.work_items[0].events);
+        save_workspace_work_items_projection_to_path(&works, &projection).unwrap();
+    };
+    // Leave room in the inline window, then replay the compacted close.
+    publish(&|events| drop(events.drain(..events.len() - 10)));
+    publish(&|events| events.push(compacted.clone()));
+    issue_8111_confirm(&works, &only_compacted).expect("the replayed close is projected");
+
+    publish(&|events| events.retain(|event| event.id != compacted.id));
+
+    assert!(issue_8111_base_identities(&works).contains(&compacted.id));
+    issue_8111_confirm(&works, &only_compacted).expect_err("the fold dropped the close");
+}
+
+/// An event identity equal to the binding key keeps its Work in the root proof
+/// only: the binding never replaces the digest of an accepted close.
+#[test]
+fn issue_8111_event_identity_equal_to_the_binding_key_stays_confirmable() {
+    let temp = tempfile::tempdir().unwrap();
+    let works = temp.path().join("works.json");
+    let closes = temp.path().join("work-events-closed.jsonl");
+    let mut projection = WorkItemsProjection::empty(issue_8111_at(0));
+    projection.apply_event(sample_work_event("w", issue_8111_at(0)));
+    let mut colliding = WorkEvent::new(WorkEventKind::Update, "w", issue_8111_at(1));
+    colliding.id = CLOSE_PROOF_BASE_BINDING.to_string();
+    append_workspace_work_events_to_path(&closes, std::slice::from_ref(&colliding)).unwrap();
+    projection.apply_event(colliding);
+    save_workspace_work_items_projection_to_path(&works, &projection).unwrap();
+    let mut second = 2;
+
+    for batch in [60, 1, 1] {
+        issue_8111_publish_updates(&works, &closes, &mut second, batch);
+    }
+
+    issue_8111_confirm(&works, &closes).expect("every accepted close stays confirmable");
 }

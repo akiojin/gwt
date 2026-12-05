@@ -10210,9 +10210,15 @@ fn plan_close_proof_base(
             continue;
         };
         let path = workspace_close_proof_base_path(works_path, &work_id);
-        let bound = events
-            .get(CLOSE_PROOF_BASE_BINDING)
-            .and_then(|binding| CloseProofBaseBinding::parse(binding));
+        let bound = match events.get(CLOSE_PROOF_BASE_BINDING) {
+            Some(binding) => match CloseProofBaseBinding::parse(binding) {
+                Some(bound) => Some(bound),
+                // An accepted event carries the binding key as its identity.
+                // Its digest is proof, so this Work stays in the root proof.
+                None => continue,
+            },
+            None => None,
+        };
         // A root proof that already dropped its base identities cannot claim
         // to list them again: the binding only ever moves from full to pruned.
         let root_retains = root_retains && bound.as_ref().is_none_or(|bound| bound.root_retains);
@@ -10353,6 +10359,23 @@ fn projected_close_events_for_publication(
                         .filter(|(id, _)| !replayable.contains(id.as_str()))
                         .map(|(id, digest)| (id.clone(), digest.clone())),
                 );
+            }
+            // A close the replaced projection replayed and this fold dropped
+            // is no longer accepted. The root proof forgets it below; the base
+            // store may still list it from before it returned to the inline
+            // history, so the base store stops vouching for this Work.
+            let folded = current
+                .events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<HashSet<_>>();
+            if raw_close_events.get(&old.id).is_some_and(|raw_events| {
+                raw_events
+                    .keys()
+                    .any(|id| replayable.contains(id.as_str()) && !folded.contains(id.as_str()))
+            }) {
+                inherited.remove(CLOSE_PROOF_BASE_BINDING);
+                continue;
             }
             let identities = inherited
                 .keys()

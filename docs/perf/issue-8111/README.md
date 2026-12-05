@@ -261,7 +261,8 @@ load average 3.9〜4.6、未統制）。各条件とも、移行を含む最初�
 - 段階 1 は §5 の変更と同じ所要時間で、base store の追加による劣化は無い。保存時間は短くならない。
 - 段階 2 では `works.close-proofs.json` が 161 MB から 10 MB になり、保存は p50 で約 538 ms になる。
   10 MB は inline event の close identity（約 44,000 件 × 2 snapshot）で、close stream の行数には比例しない。
-  base store は 67 MB（追記のみ、保存時には読まない）。
+  base store は 67 MB。内容は追記のみで、identity が増えない Work の file は保存時に読まない。
+  identity が増えた Work の file だけを読み、束縛された先頭と新しい行で atomic に書き直す。
 - **段階 2 でも保存だけでバジェット（500 ms）を超える**。残りは `works.json`（70 MB）の decode、hash、
   serialize で、Work の件数に比例する。close proof とは別の対象である。
 
