@@ -17909,3 +17909,34 @@ fn issue_8111_projection_io_is_attributed_to_phases() {
         );
     }
 }
+
+/// Issue #8111 AC-2: one save decodes the projection it replaces once and
+/// materializes only the proof snapshot that authenticates it. Both files
+/// grow with the Work history, so every extra decode is paid on each update.
+#[test]
+fn issue_8111_save_decodes_the_replaced_publication_once() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let works = temp.path().join("project-state/works.json");
+    let at = "2026-12-05T00:00:00Z".parse::<UtcTimestamp>().unwrap();
+    let mut projection = WorkItemsProjection::empty(at);
+    // Three publications leave the proof file with its two snapshots.
+    for id in ["work-1", "work-2", "work-3"] {
+        projection.apply_event(sample_work_event(id, at));
+        save_workspace_work_items_projection_to_path(&works, &projection).expect("save");
+    }
+
+    projection.apply_event(sample_work_event("work-4", at));
+    PUBLICATION_DECODE_COUNTS.with(|counts| counts.set((0, 0)));
+    save_workspace_work_items_projection_to_path(&works, &projection).expect("save");
+    let (projections, snapshots) = PUBLICATION_DECODE_COUNTS.with(std::cell::Cell::get);
+
+    assert_eq!(projections, 1, "replaced projection decodes");
+    assert_eq!(snapshots, 1, "materialized proof snapshots");
+    let proofs = fs::read(workspace_close_projection_proofs_path(&works)).unwrap();
+    assert!(
+        matching_close_projection_snapshot(Some(&fs::read(&works).unwrap()), Some(&proofs))
+            .expect("proof")
+            .is_some(),
+        "the published projection keeps its proof"
+    );
+}

@@ -151,9 +151,83 @@ Host 側は、実データの projection に検証用の Work を 1 件加え、
 | P14 Work 更新 | Host の適用の約 79%、gwtd 側で約 12% | はい（保存が最大） |
 | P15 Work event 取込 | route の 0.2〜1.1% | いいえ（worktree の走査と intake の再導出） |
 
-## 5. 次の作業
+## 5. P14 の保存: 置き換える publication の decode を 1 回にする（AC-2 の一部）
 
-1. AC-2 の対象は P14 の projection I/O（保存、読み込みの重複、marker）である。
-2. P01 と P15 は、projection の読み書きを変えてもバジェットに届かない。主要因は症状側の
+§4 で主要因と確認した P14 の保存を、段階ごとに測り直した。保存の時間の大半は
+ディスクへの書き込みではなく、置き換える publication の decode だった。
+
+改善前の保存 1 回の内訳（下の fixture、release build、各 1 回の代表値）:
+
+| 段階 | ms | 内容 |
+|---|---:|---|
+| 旧 `works.json` の検証 | 38 | 全体を decode して捨てる |
+| 引き継ぐ close identity の算出 | 602 | 旧 `works.json` を再 decode、close proof の両 snapshot を decode |
+| 新 `works.json` の serialize | 42 | |
+| close proof の組み立て | 891 | 旧 `works.json` を 3 回目の decode、close proof の両 snapshot を再 decode、serialize |
+| 2 ファイルの書き込み（fsync 込み） | 63 | 約 230 MB |
+
+1 回の保存で旧 `works.json` を 3 回、close proof を 2 回 decode していた。close proof は
+2 つの projection の snapshot を持つが、保存が使うのは旧 `works.json` に一致する 1 つだけである。
+
+変更: 旧 `works.json` の decode を検証と兼ねて 1 回にし、close proof は一致する snapshot だけを
+実体化する（もう一方は型の検査だけを行う）。ファイルの形式、書き込む内容、拒否する条件は変えていない。
+
+### 実測（control / treatment）
+
+- 経路の区間: P14 のうち `projection_save` に当たる保存 1 回（`works.json` と close proof の publish）。
+  P14 全体（`gwtd:workspace.update` の起点から終点まで）の値ではない。
+- fixture: `crates/gwt-core/examples/work_items_save_probe.rs` の `generate` が作る合成 projection。
+  2,700 Work、inline event 約 44,000 件（各約 1 KB）、close identity 約 64 万件。
+  `works.json` 70.0 MB、`works.close-proofs.json` 80.7 MB（保存後は 2 snapshot で 161 MB）。
+  §4 の実データ（52.9 MB / 151.9 MB、close identity 約 64 万件 × 2 snapshot）と同じ規模にした。
+  本 slice の実行環境では実データの複製が許可されなかったため、実データでは測っていない。
+- 負荷: 1 回ごとに 1 つの Work の summary を変えて保存する。control と treatment は
+  同じ内容の fixture を別々に持ち、control → treatment の順で 2 巡した。
+- host・OS: Apple M5 Max（18 core）、macOS 27.2.1。他 agent が同時に稼働（load average 3.9〜5.4、未統制）。
+- p50 / p95 は nearest-rank。
+
+| 条件 | 対象 SHA / version | host・OS | fixture・負荷 | n | p50 ms | p95 ms | 最悪 ms | 成功/失敗の内訳 | 外部 API 消費量 |
+|---|---|---|---|---:|---:|---:|---:|---|---|
+| control（1 巡目） | origin/develop `6a0c7bf712` 相当、release | 上記 | 上記 | 20 | 1522.0 | 1721.7 | 1724.8 | 20/0 | なし |
+| treatment（1 巡目） | control + 本変更、release | 上記 | 上記 | 20 | 817.8 | 836.8 | 845.5 | 20/0 | なし |
+| control（2 巡目） | 同上 | 上記 | 上記 | 20 | 1513.9 | 1551.2 | 1557.7 | 20/0 | なし |
+| treatment（2 巡目） | 同上 | 上記 | 上記 | 20 | 816.5 | 844.0 | 859.3 | 20/0 | なし |
+
+- 保存は p50 で約 46% 短くなった（1,518 ms → 817 ms、2 巡の平均）。読み込みは変わらない
+  （p50 32 ms 前後）。
+- **バジェットは未達**である。保存だけで P14 のバジェット（500 ms）を超えたままで、
+  AC-3 の経路全体の測定と AC-4 は未チェックのまま残す。
+- 合成 fixture の control（1,518 ms）は §4 の実データの保存（735 ms）より遅い。
+  fixture の `works.json` が実データより 32% 大きいことが一因だが、差の全体は説明していない。
+  短縮率が実データでも同じになるかは未測定である。
+
+### 残る時間の所在
+
+改善後の内訳（代表値）は、置き換える publication の読み込みと decode が約 590〜660 ms、
+引き継ぐ identity の算出が約 190〜300 ms、serialize と close proof の組み立てが約 440 ms だった
+（測定時の負荷が高く、合計は上の表の値より大きい）。いずれも close proof が持つ約 64 万件の
+identity を decode・複製・serialize する時間で、書き込みそのものは 65 ms 前後である。
+
+close proof は、compaction で inline から落ちた close identity を Work ごとに持ち続ける。
+件数は machine-local の close stream（`work-events-closed.jsonl`）の行数に比例し、保存のたびに
+全件を書き直す。これが保存時間を Work 履歴の量に比例させている。形式を変えない範囲の
+削減は本節の変更までで、履歴の量に比例しない保存（AC-2）には close proof の持ち方の変更が要る。
+
+### 再現手順
+
+```text
+cargo build --release -p gwt-core --example work_items_save_probe
+target/release/examples/work_items_save_probe generate <dir>/project-state/works.json
+target/release/examples/work_items_save_probe measure  <dir>/project-state/works.json 20
+```
+
+control は、変更前の source で同じ example を build した binary を使う。
+
+## 6. 次の作業
+
+1. AC-2 の残り: close proof を保存のたびに全件書き直さない持ち方へ変える。旧 binary が同じ
+   ファイルを読み書きするため、形式の変更と移行の方針は SPEC #2359 の設計と PM の裁定を要する。
+2. P14 の他の projection I/O（1 回の適用で 3 回の読み込み、gwtd 側の読み込み、marker）は未着手。
+3. P01 と P15 は、projection の読み書きを変えてもバジェットに届かない。主要因は症状側の
    Issue（#8105、#8109）で扱う必要があり、本 Issue の AC-4 の範囲は PM の裁定を要する。
-3. Host に計測入りの version が導入された後、P14 の Host 側を共有 perf log で照合する。
+4. Host に計測入りの version が導入された後、P14 の Host 側を共有 perf log で照合する。
