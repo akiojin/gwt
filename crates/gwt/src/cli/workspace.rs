@@ -1218,7 +1218,7 @@ pub(super) fn run<E: CliEnv>(
                 ));
                 return Ok(0);
             }
-            if std::env::var_os(gwt_agent::session::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
+            if gwt_core::env::var_os(gwt_agent::session::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
                 return Err(string_error(
                     "managed workspace.update is missing its Host bridge capability; relaunch the Session"
                         .to_string(),
@@ -8606,23 +8606,20 @@ pub(crate) mod tests {
         let mut env = TestEnv::new(runtime_repo.clone());
         let mut output = String::new();
 
-        let code = run(
-            &mut env,
-            WorkspaceCommand::Update {
-                title: None,
-                status: None,
-                status_text: None,
-                summary: Some("Authenticated Host owns Docker mutation".to_string()),
-                progress_summary: None,
-                next_action: None,
-                owner: None,
-                agent_session: None,
-                current_focus: None,
-                title_summary: None,
-            },
-            &mut output,
-        )
-        .expect("Docker runtime path must retain authenticated Host 2xx compatibility");
+        let command = WorkspaceCommand::Update {
+            title: None,
+            status: None,
+            status_text: None,
+            summary: Some("Authenticated Host owns Docker mutation".to_string()),
+            progress_summary: None,
+            next_action: None,
+            owner: None,
+            agent_session: None,
+            current_focus: None,
+            title_summary: None,
+        };
+        let code = run(&mut env, command.clone(), &mut output)
+            .expect("Docker runtime path must retain authenticated Host 2xx compatibility");
 
         assert_eq!(code, 0, "{output}");
         assert!(output.contains("workspace updated: fake-host-journal"));
@@ -8631,6 +8628,19 @@ pub(crate) mod tests {
             "container client must not materialize local Work authority"
         );
         probe.expect_request();
+
+        let _no_forward_url =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _no_forward_token =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let error = run(&mut env, command, &mut String::new())
+            .expect_err("the managed runtime must reject a missing Host bridge");
+        assert!(
+            error
+                .to_string()
+                .contains("managed workspace.update is missing its Host bridge capability"),
+            "{error}"
+        );
     }
 
     #[test]
