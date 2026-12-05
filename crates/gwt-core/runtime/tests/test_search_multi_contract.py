@@ -843,7 +843,10 @@ class SearchMultiContractTests(unittest.TestCase):
             ]
         for payload in payloads:
             self.assertTrue(payload.get("ok"), payload)
-            self.assertEqual(payload["timings_ms"]["verify_members"], 1500, payload)
+            # The phase is a difference of a float accumulated across the
+            # process, so earlier re-reads leave a rounding error behind.
+            self.assertAlmostEqual(
+                payload["timings_ms"]["verify_members"], 1500, places=6, msg=payload)
 
     def test_search_multi_dispatch_forwards_explicit_file_index_protocol(self):
         args = argparse.Namespace(
