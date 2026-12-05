@@ -641,6 +641,36 @@ mod tests {
             Err(MobileReadError::TooLarge)
         ));
 
+        let preview_event = BackendEvent::TerminalPreview {
+            id: "claude-1".into(),
+            text: "端末\nready".into(),
+        };
+        let prepare_preview = |event, source, allows: fn(&str) -> bool| {
+            MobileReadDelivery::from_terminal_preview(event, &project, source, allows)
+        };
+        let preview = prepare_preview(&preview_event, &project, allows_pane).unwrap();
+        assert_eq!(preview.frame_count(), 1);
+        assert!(matches!(
+            prepare_preview(&preview_event, &foreign_project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_preview(&preview_event, &project, |_| false),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_preview(&output_event, &project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        let oversized_preview = BackendEvent::TerminalPreview {
+            id: "claude-1".into(),
+            text: "\\".repeat(MAX_FRAME_BYTES / 2),
+        };
+        assert!(matches!(
+            prepare_preview(&oversized_preview, &project, allows_pane),
+            Err(MobileReadError::TooLarge)
+        ));
+
         let clients = ClientHub::default();
         clients.register_scoped("phone".into(), ClientScope::Project(project.clone()));
         let client = clients.capture_project_binding("phone").unwrap();
@@ -727,6 +757,21 @@ mod tests {
                         assert_eq!(send_output(index), Ok(true));
                     }
 
+                    let mut send_preview = || {
+                        preview.try_send_frame(
+                            0,
+                            host,
+                            &connection,
+                            &client,
+                            || NOW,
+                            |id| pane_allowed.get() && allows_pane(id),
+                        )
+                    };
+                    pane_allowed.set(false);
+                    assert_eq!(send_preview(), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    assert_eq!(send_preview(), Ok(true));
+
                     pane_allowed.set(false);
                     let mut send = |index, connection: &MobileConnection, client| {
                         snapshot.try_send_frame(
@@ -774,7 +819,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(received.len(), 3 + output.frame_count());
+        assert_eq!(received.len(), 4 + output.frame_count());
         let mut terminal_bytes = Vec::new();
         for (index, frame) in received[..2].iter().enumerate() {
             assert_eq!(frame["type"], "snapshot_chunk");
@@ -786,7 +831,9 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(terminal_bytes, serde_json::to_vec(&terminal_event).unwrap());
-        let (workspace_frame, output_frames) = received[2..].split_last().unwrap();
+        let (workspace_frame, terminal_frames) = received[2..].split_last().unwrap();
+        let (preview_frame, output_frames) = terminal_frames.split_last().unwrap();
+        assert_eq!(*preview_frame, serde_json::to_value(preview_event).unwrap());
         assert_eq!(workspace_frame["type"], "snapshot_chunk");
         assert_eq!(workspace_frame["snapshot_id"], "snapshot-1");
         assert_eq!(workspace_frame["index"], 0);

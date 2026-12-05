@@ -349,6 +349,30 @@ impl MobileReadDelivery {
         })
     }
 
+    /// Prepare one bounded preview from a trusted Host Project.
+    pub fn from_terminal_preview(
+        event: &BackendEvent,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileReadError> {
+        let BackendEvent::TerminalPreview { id, text } = event else {
+            return Err(MobileReadError::NotAllowed);
+        };
+        if !allows_backend_event(event, authorized_project, source_project, allows_pane) {
+            return Err(MobileReadError::NotAllowed);
+        }
+        if id.len().saturating_add(text.len()) > MAX_FRAME_BYTES {
+            return Err(MobileReadError::TooLarge);
+        }
+        let frame = encode_text_frame(event)?;
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: vec![id.clone()],
+            frames: vec![frame],
+        })
+    }
+
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
