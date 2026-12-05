@@ -1,0 +1,122 @@
+---
+id: workspace-persistence
+title: ワークスペース永続化 — スキーマ・復元・マイグレーション・pause ルール
+area: workspace
+version: 1
+revision: 1
+status: current
+depends_on:
+  - project-tab-management
+issues:
+  - 2020
+supersedes_issues:
+  - 2020
+---
+
+# ワークスペース永続化 — スキーマ・復元・マイグレーション・pause ルール
+
+> 転記注記：出典は Issue #2020 の本文に格納された SPEC 本体（`artifact:spec`）。原典の成功基準 SC-001〜SC-005 は AC-001〜AC-005 へ、NFR-001〜NFR-003 は NF-001〜NF-003 へ対応づけた。FR-001〜FR-008 は原典 ID を保持する。原典の tasks 節は転記対象外。コメント側に残る PoC 期の旧版仕様（2026-04-15、`~/.gwt/poc/terminal/workspace.json` 単一ファイルに `PersistedAppState` として保存する形）は、本文版で project-scoped 分割（セッション状態は #2013、workspace 本体は本仕様）に置き換え済みであり、旧版のセッション／タブ部分は project-tab-management（#2013）が引き継ぐ。本ファイルは本文版を現行形として転記し、旧版は変更履歴に記録する。
+
+## 目的と対象範囲
+
+gwt の GUI canvas workspace では、canvas viewport・ウィンドウ配置・z-order・各ウィンドウの永続化可能 state を保存し、再起動後に復元する必要がある。本仕様は **project-scoped な workspace state** だけを責務とする。アプリ全体の tab/recent/active 状態は #2013 が管理し、`~/.gwt/session.json` に保存する。各タブに対応する workspace 本体は `~/.gwt/projects/<repo-hash>/workspace.json` に分離して保存する。横断 SPEC として全ウィンドウ SPEC に影響する。親 SPEC は #1784。
+
+## 対象外
+
+- アプリ全体の tab/recent/active 状態の保存（#2013 の範囲）。
+- Agent 系 window の exact session resume の判定（persistence load 後の委譲先は SPEC-1921。下記の Clarification を参照）。
+
+## 用語
+
+- **project-scoped workspace state**：プロジェクト単位で分離された workspace の永続化状態。`PersistedWorkspaceState` として保存される。
+- **repo-hash**：プロジェクトを識別するスコープハッシュ。非 Git directory では path hash にフォールバックする（`project_scope_hash()`）。
+- **pause ルール**：restore 時に process window（Shell / Agent 系）を自動再 spawn せず、`Exited` に正規化する規則。
+
+## 振る舞い
+
+### US-1: プロジェクトごとの workspace を自動保存できる (P0)
+
+1. ある project tab 上でウィンドウ位置・サイズ・z-order を変更すると、対応する `~/.gwt/projects/<repo-hash>/workspace.json` に保存される。
+2. canvas viewport の offset / zoom を変更すると、同じ project-scoped `workspace.json` に保存される。
+3. 別の project tab の workspace を保存しても、他プロジェクトの `workspace.json` を上書きしない。
+
+### US-2: 再起動後に workspace を安全に復元できる (P0)
+
+1. `workspace.json` に viewport とウィンドウ群が保存されている状態で gwt を再起動すると、同じ viewport とウィンドウ配置が復元される。
+2. `workspace.json` に Shell / Agent window が含まれている場合、restore 用ロードではそれらの window status は `Exited` に正規化され、自動再起動しない。
+3. 対応する `workspace.json` が存在しない場合、空の workspace state にフォールバックする。
+
+### US-3: 旧 schema / 旧保存先から互換復元できる (P1)
+
+1. `viewport`, `minimized`, `maximized`, `pre_maximize_geometry` がない旧 payload は、`serde(default)` により不足フィールドが default 埋めされて読み込める。
+2. 旧 `~/.gwt/poc/terminal/workspace.json` がある場合、起動時 migration で project-scoped `workspace.json` に分割保存される。
+3. 破損した JSON は読み込み側へエラーが返され、呼び出し元がフォールバックや通知を決定できる。
+
+### エッジケース
+
+- `workspace.json` が存在しない場合は `empty_workspace_state()` を返す。
+- 非 Git directory では `project_scope_hash()` が path hash にフォールバックし、保存先を決定する。
+- restore では process window を再起動せず、状態だけ復元する。
+- migration 時に既存の新 `workspace.json` がある場合は上書きしない。
+
+### 2026-05-27 Clarification: Agent Exact Restore Delegation
+
+本仕様は project-scoped workspace persistence と、復元された process window を stopped placeholder に正規化する安全側の既定を引き続き所有する。Shell window は常にこの paused-placeholder ルールの対象である。Agent 系 window（`Agent`, `Claude`, `Codex`）は persistence load の後に SPEC-1921 へ委譲される：exact な provider session id と一致する lifecycle 証拠が存在する場合、AppRuntime は stopped placeholder を same-session resume launch に置き換えてよい。そうでない場合は stopped placeholder が残り、Continue / latest / new-session へのフォールバックは許可されない。
+
+## 機能要件
+
+- **FR-001**: `PersistedWorkspaceState` は `viewport`, `windows`, `next_z_index` を保持する。
+- **FR-002**: `PersistedWindowState` は `id`, `title`, `preset`, `geometry`, `z_index`, `status`, `minimized`, `maximized`, `pre_maximize_geometry`, `persist` を保持する。
+- **FR-003**: `workspace_state_path(project_root: &Path)` は `~/.gwt/projects/<repo-hash>/workspace.json` を返す。
+- **FR-004**: `load_workspace_state(path)` はファイル未存在時に `empty_workspace_state()` を返す。
+- **FR-005**: `load_restored_workspace_state(project_root)` は project-scoped `workspace.json` を読み込み、process window を `Exited` に正規化して返す。
+- **FR-006**: `save_workspace_state(path, state)` は保存先 directory を作成し、pretty JSON で `workspace.json` を書き出す。
+- **FR-007**: schema 拡張で追加したフィールドは `serde(default)` または同等の default 関数で後方互換を維持する。
+- **FR-008**: 旧 PoC `workspace.json` の migration は #2013 の session migration と連動し、project-scoped `workspace.json` を生成する。
+
+## 受け入れ基準
+
+- **AC-001**: workspace が `~/.gwt/projects/<repo-hash>/workspace.json` に保存される（原典 SC-001）。
+- **AC-002**: `load_restored_workspace_state()` 経由の restore で process window が自動再起動しない（原典 SC-002）。
+- **AC-003**: 旧 payload でも新フィールドが default 埋めされて読み込める（原典 SC-003）。
+- **AC-004**: 非 Git path でも project-scoped 保存先が安定して決まる（原典 SC-004）。
+- **AC-005**: `persistence::tests` の互換・restore・path テストが通過する（原典 SC-005）。
+
+## 非機能要件
+
+- **NF-001**: 保存単位は project-scoped であり、複数プロジェクトの workspace が単一ファイルに混在しない（原典 NFR-001）。
+- **NF-002**: restore は layout/state の復元と process 再起動を分離し、起動時に追加プロセスを増やさない（原典 NFR-002）。
+- **NF-003**: schema 追加時も既存 `workspace.json` を読み込める後方互換を維持する（原典 NFR-003）。
+
+## 依存仕様
+
+- プロジェクトタブ管理（`project-tab-management`、#2013）：`~/.gwt/session.json`（tab/recent/active）の owner。旧 PoC workspace の migration は本仕様の workspace 分割と連動する。
+- エージェント管理（#1921、未転記）：Agent 系 window の exact restore 委譲先。front matter の depends_on には未転記のため入れず、本文（Clarification）で言及する。
+
+## 設計
+
+原典の実装詳細（永続化モデルと保存境界）：
+
+```text
+PersistedWorkspaceState
+  ├── viewport: CanvasViewport { x, y, zoom }
+  ├── windows: Vec<PersistedWindowState>
+  │     ├── id: String
+  │     ├── title: String
+  │     ├── preset: WindowPreset
+  │     ├── geometry: WindowGeometry
+  │     ├── z_index: u32
+  │     ├── status: WindowProcessStatus
+  │     ├── minimized: bool
+  │     ├── maximized: bool
+  │     ├── pre_maximize_geometry: Option<WindowGeometry>
+  │     └── persist: bool
+  └── next_z_index: u32
+```
+
+- `~/.gwt/session.json` は #2013 が owner であり、tab/recent/active だけを持つ。
+- `~/.gwt/projects/<repo-hash>/workspace.json` は本仕様が owner であり、workspace layout/state だけを持つ。
+
+## 変更履歴
+
+- v1（2026-12-04、#8148）：Issue #2020 から転記。本文版（project-scoped 分割後の現行形）を正とし、PoC 期の旧版仕様（2026-04-15 コメント、単一ファイル `PersistedAppState` 形式）は本文版に置き換え済みとして記録する。2026-05-10 の completion reconciliation で project-scoped path・missing-file default・schema 互換・legacy PoC migration split・上書き guard・legacy Memo drop・restore pause・process 自動起動境界が検証済み（persistence::tests 18/18、restored_process_window 2/2）。

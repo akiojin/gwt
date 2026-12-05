@@ -1,0 +1,116 @@
+---
+id: github-api-budget
+title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
+area: core
+version: 1
+revision: 1
+status: current
+depends_on: []
+issues:
+  - 4093
+supersedes_issues:
+  - 4093
+---
+
+# GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
+
+> 転記注記: 原典は Issue #4093 のコメント格納型 SPEC（spec=コメント ID 6206262278、2026-10-16。plan=コメント ID 5565047929、tasks=コメント ID 6283091442）。基底の FR-001〜FR-008 と AC-1〜AC-12 に、原典内の子 Issue 節（#4308・#5603・#5730・#5737・#5738・#6746・#6877・#6954）の FR・受け入れ参照を含む統合状態を転記する。Issue 番号付き FR（FR-4308-1〜3、FR-5603-1〜4、FR-6877-2〜8）と AC-4308-1〜3 は原典 ID を保持し、原典 AC-1〜AC-12 を AC-001〜AC-012 へ対応づけた（原典のチェック欄は持ち越さない）。#5730・#5737・#5738・#6746・#6954 の各節は FR 番号を持たない散文要件のため、振る舞いと設計へ出典付きで要約し、受け入れは各 owner Issue が保持する。原典の成功基準は設計節へ要約転記した。原典に独立した非機能要件の節はないため「なし」と明記する。状態注記: Issue は open。子 Issue 節のうち #4308・#5603・#5738 は配信済み、#6954 は実装配信済みだが運用受け入れ（AC-1／AC-2）が未完、#6877 は各 FR が順次配信され owner の運用受け入れは未完。
+
+## 目的と対象範囲
+
+Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地したが、消費の根本原因（#3821 = `--limit 999` の毎 scan 実行）は未着地で、予算ゲートを完全にバイパスする経路が残る。2026-09-06 だけで GraphQL spawn 2,682 回、`remaining=0` の拒否 31 件を error ledger に記録した。本仕様は、GitHub API 消費をポイントコストで会計し、hot path を REST へ移し、差分取得と条件付きリクエストで消費を定数上限化し、全経路を単一の予算ゲートへ収束させる。
+
+## 対象外
+
+- provider（Codex / Claude）側の usage / rate limit（#3914 / #3721 / #2970）
+- Issue cache の full refresh 停止そのものの修正（#4087 が単独 fix として先行。本仕様は FR-007 の status 露出で整合を取る）
+- 非 gwt リポジトリ向け `gh` 許可（#2896）
+
+## 用語
+
+- **GitHub 予算（github budget）**: `crates/gwt-core/src/github_budget.rs`（#3891 / #3928）。`~/.gwt/github-budget/` の `spawns.jsonl`（消費 spawn の台帳）/ `probe.json`（`gh api rate_limit` の最新値）/ `block.json`（refusal window）をマシン内の全プロセス（GUI / gwtd / 全 worktree）で共有する。
+- **GraphQL ポイントコスト**: GitHub GraphQL の 5000/h は呼び出し回数ではなくポイント課金。`--limit 999` のような大ページは 1 呼び出しで数百点を消費する。REST core は独立した 5000 req/h で、1 ページ = 1 リクエスト（コスト固定）。
+- **choke point**: `crates/gwt-core/src/process_console/spawn.rs` の `ProcessKind::Gh` spawn 前ゲート（`suppressed_spawn_detail` → `record_spawn_from`）と spawn 後の refusal 検知。
+- **ThrottlePolicy**: `reserve_fraction 0.2` / `burst_calls_per_minute 60` / `probe_max_age_secs 900`（ハードコード。FR-007 で settings 化する）。
+- **merge reconciliation**: Monitor scan の `reconcile_issue_monitor_merges` が毎 scan `gh pr list --state merged --limit 999` を撃つ経路。
+- **completion probe**: gwt-spec Issue ごとに `fetch_linked_prs_via_gh` で 1 GraphQL timeline query を撃つ経路（N+1）。
+- **条件付きリクエスト**: ETag / `If-None-Match` / 304。GitHub REST の 304 応答は rate limit を消費しない。
+
+## 振る舞い
+
+- US-1: オーナーとして、Monitor scan / PM 周回 / agent の PR 操作が同時に走っても GitHub GraphQL が 1 時間の途中で枯渇せず、Monitor が止まらないでほしい。
+- US-2: PM として、`issue.monitor.status` から「今どの経路が何ポイント消費しているか」「backoff 中ならいつ明けるか」を読めてほしい。
+- US-3: 実装 agent として、SPEC の読み書き（`issue.spec.*`）が backoff window 中に他プロセスの予算を食い潰さないでほしい。
+- シナリオ 1（AS-1、大ページクエリの検知）: 1 呼び出しで 500 点以上消費する GraphQL クエリを scan が発行したとき、台帳が cost を記録し、reserve をポイント基準で評価する。残ポイントが reserve を下回る前に後続の非本質読みが抑止され、`issue.monitor.status` の `github_budget` に cost 内訳が出る。
+- シナリオ 2（AS-2、merged PR の差分取得）: merged PR が 1,500 件あるリポジトリで Monitor scan が 5 分ごとに走るとき、reconciliation が最後に観測した merge 以降だけを取得し、1 scan あたりの GitHub 消費が merged PR 総数に比例せず、上限が定数で固定される。
+- シナリオ 3（AS-3、単一ゲート）: `block.json` に GraphQL の refusal window が開いているとき、agent が `issue.spec.section` を呼ぶ（`gwt-github` の reqwest 経路）と、window 中は抑止（または cache 応答）され、その消費と refusal が台帳と window に反映される。
+- 子 Issue 節の振る舞い要約: #5730（失敗した Issue cache refresh は成功取得済みの一般 REST ページを 15 分 freshness 内で再利用し、成功 freshness は最古の寄与ページ取得時刻とする。予算の source 内訳は issue-cache.refresh / issue-monitor.open-issues / issue-monitor.queued-issues / Monitor PR inventories を区別する）。#5737（GraphQL 応答が示した低い remaining を、同一 reset window 内の REST rate_limit 観測で上書きしない。観測順序で window を再開しない）。#6746（completion readback は既存の per-readback 予算を使い launch reserve を保持する。bulk timeline の timeout では完了済みの timeline を保持し、未確認候補だけを遅延する）。
+
+## 機能要件
+
+- **FR-001**: ポイントコスト会計: gwt が発行する全 GraphQL クエリに `rateLimit { cost remaining resetAt nodeCount }` を含め、`SpawnRecord` に `cost` を追加して台帳を「呼び出し回数」から「消費ポイント」へ切り替える。`ThrottlePolicy` の burst / reserve をポイント基準で再定義する。`gh` CLI 経由で cost を得られない経路は FR-002 / FR-004 で段階的に置換する。
+- **FR-002**: hot path の REST 化: `pr list --state merged`（→ `GET /repos/{o}/{r}/pulls?state=closed&per_page=100`）、`issue list --state all`（→ `GET /repos/{o}/{r}/issues?state=all&since=`）、open PR inventory を REST core 予算へ移す。`classify_gh_args` に REST 経路の選択肢を実装し、`pr` / `issue` / `search` / `project` を無条件 GraphQL に倒す分類を解く。
+- **FR-003**: 差分取得と条件付きリクエスト: ETag / `If-None-Match` を `~/.gwt/github-budget/` 隣に永続化し 304 を無課金として扱う。merged PR は最後に見た merge 以降の差分取得（`since` / cursor 前進）に置き換え、`--limit 999` の全件再取得を廃止する（#3821 の恒久解）。
+- **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。
+- **FR-005**: N+1 の除去: completion probe を Issue ごとの timeline query から 1 回の bulk query（GraphQL alias 束ね、または merged PR 側 `closingIssuesReferences` の再利用）へ置き換え、候補数に対してクエリ数が線形に増えない契約をテストで固定する。
+- **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。復帰時に `last_error` をクリアする（#3737）。
+- **FR-007**: 予算の可観測性と可変性: cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
+- **FR-008**: 非本質読みの抑止: `pr.list` / `issue.view` の `refresh:true` にも reserve / backoff を効かせる（明示 override は理由付きで 1 段階のみ、open window 中は不可）。変化ゼロの PM 周回は park する（#3879）。`verify.run` が `GWT_ALLOW_REAL_GH` を child test に継承しない（#3850）。
+- **FR-4308-1**: （#4308）snapshot TTL 経過後も updatedAt と head SHA が一致する空 rollup を再利用する。変更と未取得の要求フィールドは再 hydration する。
+- **FR-4308-2**: （#4308）実行中 CI のみ checks_refresh_secs（既定600秒）で再取得する。cache_ttl_secs（既定300秒）とは独立して [pr_inventory] settings で調整する。
+- **FR-4308-3**: （#4308）hydration は最大30件/読み、同時最大5件とし、hydrated / skipped_unchanged を応答に含める。
+- **FR-5603-1**: （#5603）Resource reserve の判定は reset_at > now を要求する。GraphQL 向けの応答で core の枯渇を延長しない。期限切れの観測は unknown として fresh な無料 probe の対象にする。復旧のために operator cache ファイルを削除しない。
+- **FR-5603-2**: （#5603）候補の読み込みは既存の scan deadline と request/page 上限の範囲内に収める。有効な cache／条件付き REST 読みを再利用して未変更のネットワーク取得の繰り返しを避けつつ、完全性と起動前の live 確認は保持する。
+- **FR-5603-3**: （#5603）CLI と GUI は同じ budget 理由と判明している解放時刻を出す。Reserve による一時停止は resource reset を報告し、budget payload が消えた・無い場合は GUI の一時停止表示を消す。既存の Monitor pill と Operator design token を再利用する。
+- **FR-5603-4**: （#5603、02:42Z follow-up）merge reconciliation は既存の bounded readback 予算内で実行し、既存の launch reserve をそのまま残す。読み取り失敗や deadline 到達時は、その stage の以前の Monitor 状態を保持し、型付きの劣化を既存の continued_with_previous_candidates 診断で出す。scan は同じパスで fresh に独立確認できた候補を評価し続ける。reconciliation の変更は成功完了後にだけ取り込む。未知の active slot を解放したり、未確認の merged/completion 結果を記録したりしない。最終 scan deadline と live prelaunch guard は引き続き強制する。
+- **FR-6877-2**: （#6877）成功した current-authority claim renewal は通常保守であり、同じ bounded periodic scan read policy を使う。失われた claim（NotRenewed）、stale receipt、明示制御、その他の mutation settlement は fresh readback を保持する。
+- **FR-6877-3**: （#6877）共有 REST page の回収は、起動した reader の freshness ではなく、既存 consumer の最大保持 900 秒を使う。call ごとの 120/600/900 秒 freshness 確認、取得時刻、失敗取得の伝播、known-format/regular-file/key-hash/lock 保護は変更しない。新規 cache schema や namespace は不要。
+- **FR-6877-4**: （#6877）GUI/indexer/knowledge の stale-only Issue refresh は、成功取得済みの一般 REST ページを既存の 900 秒上限内で再利用し、Monitor retry と同じ repository cache を共有する。明示的な forced refresh と完全な queue overlay は live のままにする。最古の取得時刻、より新しい targeted snapshot、失敗の伝播、full-refresh の error-ledger 報告を保持する。
+- **FR-6877-5**: （#6877）review head の訂正を待つ periodic scan は、PR ごとの headRefOid 読みを spawn せず、既存の bounded open-pulls REST cache から head.sha を再利用する。明示 scan と実際の review dispatch は fresh な head 証跡を保持する。欠落・不正な discovery 証跡では dispatch を許可しない。review ladder、slot admission、dispatch authority の確認を保持する。
+- **FR-6877-6**: （#6877）Reviewing に reviewed SHA が無い、または独立 review verdict が無い間は、入力を組み立てられない GitHub branch-protection/CI/head/mergeability gate readback を skip する。Some(false) は完了した拒否 verdict であり pending ではない。両方の local field が揃ったら、現在の fresh gate 読み、CI hold、受け入れ比較、権限確認、prepared effects を保持する。新規 cache、TTL、deadline、state schema なしに既存の autonomous_gate_inputs readiness 契約を保持する。
+- **FR-6877-7**: （#6877）再開可能な linked-PR timeline reader は、各ページを alias 上限まで同じ種別の queued Issue で埋め、深い timeline の継続が 1 回の GraphQL 呼び出しを共有する。継続は first page と同じページを共有しない（失敗した深い履歴が first page を飢えさせないという #6954 の規則を保持）。complete-history の公開、cursor 検証、retry 意味論は変更しない。
+- **FR-6877-8**: （#6877、2026-11-13）任意の open-PR association discovery は、この端末へ入れる open Issue に限定する: 保存済みの local queue member、urgent label または保存済みの present urgent grant、退役した membership を復元しうる保存済み merged settlement、端末の auto-refill が有効な間の全 open 候補。global な gwt-queued label だけでは local admission は得られず、timeline/lifecycle 読みを起動しない。urgent/refill の照合前に安全な superset を保持し、既存の complete-history 公開、unknown/prior hold の保持、periodic freshness、明示 scan、live prelaunch 確認、全 authority 確認を保持する。
+
+## 受け入れ基準
+
+- **AC-001**: `spawns.jsonl` の各レコードに `cost` が記録され、`issue.monitor.status` の `github_budget` に `points_last_hour` / `cost` 内訳（source 別）が出る。`reserve` 判定がポイント基準で行われることを 500 点クエリの fixture で検証する（検証方法：原典 AC-1）。
+- **AC-002**: merged PR reconciliation が `--limit 999` の全件取得ではなく最後に観測した merge 以降の差分取得になり、merged PR 1,500 件の fixture で 1 scan の消費が定数上限（PR 本文に明記）を超えない（検証方法：原典 AC-2）。
+- **AC-003**: `gh pr list --state merged` / `gh issue list --state all` / open PR inventory が REST core 経路で取得でき、`classify_gh_args` が REST 経路を返す。GraphQL 予算が 0 でも scan が完走する統合テストが GREEN（検証方法：原典 AC-3）。
+- **AC-004**: REST 読み取りが ETag / `If-None-Match` を送り、304 応答が台帳で無課金として扱われる（304 fixture テスト）（検証方法：原典 AC-4）。
+- **AC-005**: `gwt-github` の `HttpIssueClient` が `github_budget` の window / 台帳に接続され、open window 中の `issue.spec.section` が抑止（または cache 応答）され、その refusal が `block.json` に反映される（検証方法：原典 AC-5）。
+- **AC-006**: agent pane の `gh` 実行が hook 経由で台帳に計上され、`sources_last_minute` に agent 由来の source が現れる（検証方法：原典 AC-6）。
+- **AC-007**: completion probe が bulk query になり、候補 N 件に対する GraphQL 呼び出し数が定数（PR 本文に明記）で固定されるテストが GREEN（検証方法：原典 AC-7）。
+- **AC-008**: backoff の `reset_at` 経過後の最初の tick で scan が再開し、backoff 中の `launch_now` が再開予定時刻を返し、復帰時に `last_error` がクリアされる（#3737 の再現テスト）（検証方法：原典 AC-8）。
+- **AC-009**: `ThrottlePolicy` の 3 値が settings で変更でき、変更が次の spawn から効く（検証方法：原典 AC-9）。
+- **AC-010**: `pr.list` / `issue.view` の `refresh:true` が open window 中は抑止され、window 外でも reserve を尊重する（2026-09-06 の 31 件拒否シナリオの回帰テスト）（検証方法：原典 AC-10）。
+- **AC-011**: `verify.run` が child `cargo test` に `GWT_ALLOW_REAL_GH` を継承しない（#3850 の再現テスト）（検証方法：原典 AC-11）。
+- **AC-012**: 変化ゼロの PM 周回が park し、同一スナップショットで live read を繰り返さない（#3879 の再現テスト）（検証方法：原典 AC-12）。
+- **AC-4308-1**: #4308 AC-1〜AC-3 の fixture、設定反映、実行中 CI 間隔が回帰テストで成功する（検証方法：原典 AC-4308-1）。
+- **AC-4308-2**: #4308 AC-4〜AC-5 の 5 並列・35 件中 5 変更・件数出力を検証し、perf.summary の計測結果を記録する（検証方法：原典 AC-4308-2）。
+- **AC-4308-3**: #4308 AC-6 の Cargo tests/clippy/fmt を検証する（検証方法：原典 AC-4308-3）。
+
+子 Issue 節（#5603・#5730・#5737・#5738・#6746・#6954・#6877）の受け入れ基準は各 owner Issue が保持する（本仕様には取り込まない）。
+
+## 非機能要件
+
+なし（原典に独立した非機能要件の節はない。計測可能な目標は設計節の成功基準に記録する）。
+
+## 依存仕様
+
+なし。関連する既存 Issue: 折り込み（本仕様着地で close）#3821（+ #3818）、#3737、#3879、#3850。先行して着地済み #3604・#3675・#3891・#3928・#3933・#3963・#4041。並走 #4087（cache full refresh 停止）、#4086（index job の lease 先取り）。子 Issue 節の owner: #4308・#5603・#5730・#5737・#5738・#6746・#6877・#6954。
+
+## 設計
+
+原典の成功基準: 通常運用（Monitor 5 分 scan + PM 周回 + 3 agent）で GraphQL の `remaining=0` 拒否が 1 日 0 件になる（error ledger で計測）。1 scan あたりの GitHub 消費（ポイント + REST リクエスト）が merged PR 数 / queue 長に比例せず定数上限を持つ。全 GraphQL / REST 消費が 1 つの台帳に載り、`issue.monitor.status` から内訳と backoff 残時間が読める。
+
+原典の調査事実（要約）: 台帳 `SpawnRecord` は `at` / `resource` / `source` のみで、`rateLimit { cost }` を要求するクエリはコード中に 0 件だった。`crates/gwt-github/` は `github_budget` / `github_quota` を 1 箇所も import しておらず、`HttpIssueClient` は GraphQL を reqwest で直叩きしていた。ETag / `If-None-Match` / 304 は GitHub 文脈でヒット 0。`ThrottlePolicy` の非デフォルト構築は 0 件で settings に knob が無かった。
+
+PM default ruling（原典 Notes）: 実装順は FR-003（差分取得）→ FR-002（REST 化）→ FR-001（cost 会計）→ FR-004（単一ゲート）→ FR-005 → FR-006 → FR-007 → FR-008。agent pane の `gh` は Phase 1 では「計上のみ」とし抑止しない。折り込み Issue（#3821 / #3737 / #3879 / #3850）は起票時に pointer コメント付きで close し queue から外す。stale branch は削除しない。実装 agent は Codex を優先する（ユーザー指示）。
+
+Issue #5738 の契約（原典節の要約）: 専用 REST list-page cache への通常アクセス時に、期限切れの既知形式エントリだけを回収する。fresh/future エントリ、未知形式、非通常ファイルは保持する。cleanup は best-effort で、取得失敗を隠したり queue の live read を変えたりしない。PR #5746 で配信済み。
+
+Issue #6954 の契約（原典節の要約）: launch-discovery の timeline 取得を scan あたり 1 小 GraphQL ページに bound し、完了した観測と pending pagination を scan を跨いで保持し、readback が劣化しても launch admission と既知の PR hold を保持する。budget により遅延した任意 readback は error ledger 行ではなく logs/metrics で観測可能にし、劣化が 3 回連続したら 1 回だけ warn し、復旧でリセットする。実装は PR #6973 で配信済み。運用受け入れ AC-1/AC-2 は稼働中バイナリでの 1 時間計測が未完のため owner Issue は open のまま。
+
+## 変更履歴
+
+- v1 r1（2026-12-04）：初版。Issue #4093 から転記（#8148 第11弾）。子 Issue 節（#4308・#5603・#5730・#5737・#5738・#6746・#6877・#6954）を含む統合状態を転記。

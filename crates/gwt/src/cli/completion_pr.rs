@@ -944,6 +944,42 @@ mod tests {
                     "User Verification Result: n/a (autonomous)\nHeaded Evidence: CI\nAgent Visual Check: pending (CI headed)\n".into();
             }
             let mut out = String::new();
+            if draft {
+                use crate::cli::action_obligation::{self, ObligationKind};
+
+                let session_id = "completion-pr-positive";
+                assert!(
+                    action_obligation::mark_from_prompt(repo.path(), session_id, "実装して",)
+                        .unwrap()
+                );
+                let error = super::admit(&mut env, session_id, None, None, &mut out).unwrap_err();
+                assert!(error.contains("canonical pr.ready gate refused"), "{error}");
+                assert!(
+                    out.contains("open action obligations [implementation]"),
+                    "{out}"
+                );
+                assert!(env.pr_ready_call_log.is_empty());
+                action_obligation::settle_kinds_best_effort(
+                    repo.path(),
+                    session_id,
+                    &[ObligationKind::Implementation],
+                    "fixture implementation complete",
+                );
+                out.clear();
+                assert!(action_obligation::mark_from_prompt(
+                    repo.path(),
+                    session_id,
+                    "PRを作成してください",
+                )
+                .unwrap());
+                let error = super::admit(&mut env, session_id, None, None, &mut out).unwrap_err();
+                assert!(
+                    error.contains("wait for CI, auto-merge and confirmed merge"),
+                    "{error}"
+                );
+                assert!(action_obligation::open_kinds(repo.path(), session_id).is_empty());
+                out.clear();
+            }
             let code =
                 execution::run(&mut env, execution::ExecutionCommand::Complete, &mut out).unwrap();
             assert_eq!(

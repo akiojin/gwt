@@ -107,9 +107,9 @@ __pycache__/
 *.py[cod]
 
 
-# SPEC-12: local specs/ directory abolished in favor of GitHub Issues
-# (gwt-spec label). Prevent accidental recreation by legacy scripts.
-/specs/
+# SPEC-12 で廃止した local specs/ の再作成防止だったが、再設計（#8153）で
+# 仕様の正本を specs/ のファイルへ戻す決定に伴い、この ignore は解除する。
+# 仕様管理の正本は specs/core/spec-management.md（#8148）。
 tasks/spec-*/
 package-lock.json
 # SPEC #6943 AC-2: the React layer builds from a committed, pinned lockfile.

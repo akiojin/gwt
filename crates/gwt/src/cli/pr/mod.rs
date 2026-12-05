@@ -834,7 +834,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         // T-247: a Ready handoff with unsettled non-PR obligations is
         // premature; edits remain available while implementation continues.
         if is_ready_handoff {
-            if let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            if let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -1247,7 +1247,7 @@ pub(super) fn run_with_data<E: CliEnv>(
     }
     if cmd_settles_pr_obligation && code == 0 {
         // P11: successful PR mutations settle open PR obligations.
-        if let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+        if let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())

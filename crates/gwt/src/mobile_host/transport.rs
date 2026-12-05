@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::signal::{MAX_CANDIDATES, MAX_PAYLOAD_BYTES};
 use crate::mobile_connection::{HostBinding, PeerBinding};
 
-/// Largest DataChannel frame the Host receives from a mobile peer.
+/// Largest DataChannel frame the Host sends or receives.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -32,6 +32,8 @@ pub enum HostWebRtcError {
     Candidate,
     #[error("invalid mobile WebRTC data channel")]
     Channel,
+    #[error("mobile WebRTC data channel frame exceeds the size limit")]
+    TooLarge,
 }
 
 /// Owns the RTC so callers cannot change its certificate verification policy.
@@ -194,6 +196,24 @@ impl HostWebRtcPeer {
         .ok()
     }
 
+    /// Try once to enqueue a text frame on the verified, open channel.
+    /// Insufficient SCTP buffer space returns `Ok(false)` without accepting the frame.
+    /// The caller must hold the live authorization fence for the frame.
+    pub fn try_send_text(&mut self, frame: &str) -> Result<bool, HostWebRtcError> {
+        if frame.len() > MAX_FRAME_BYTES {
+            return Err(HostWebRtcError::TooLarge);
+        }
+        let id = self.channel_id.ok_or(HostWebRtcError::Channel)?;
+        let Some(mut channel) = self.rtc.channel(id) else {
+            self.close();
+            return Err(HostWebRtcError::Channel);
+        };
+        channel.write(false, frame.as_bytes()).map_err(|_| {
+            self.close();
+            HostWebRtcError::Transport
+        })
+    }
+
     pub fn close(&mut self) {
         self.dtls_connected = false;
         self.channel_id = None;
@@ -297,8 +317,18 @@ mod tests {
     fn drive_until<T>(
         host: &mut HostWebRtcPeer,
         browser: &mut Rtc,
+        now: Instant,
+        observe: impl FnMut(&mut HostWebRtcPeer, &mut Rtc, &Output) -> Option<T>,
+    ) -> Result<Option<T>, HostWebRtcError> {
+        drive_with_browser_events(host, browser, now, observe, |_| None)
+    }
+
+    fn drive_with_browser_events<T>(
+        host: &mut HostWebRtcPeer,
+        browser: &mut Rtc,
         mut now: Instant,
         mut observe: impl FnMut(&mut HostWebRtcPeer, &mut Rtc, &Output) -> Option<T>,
+        mut observe_browser: impl FnMut(Event) -> Option<T>,
     ) -> Result<Option<T>, HostWebRtcError> {
         let observation_end = now + Duration::from_secs(5);
         // Initialize both ICE clocks before choosing the next deadline.
@@ -319,7 +349,11 @@ mod tests {
             };
             match browser.poll_output().unwrap() {
                 Output::Transmit(packet) => host.handle_input(receive(now, &packet))?,
-                Output::Event(_) => {}
+                Output::Event(event) => {
+                    if let Some(result) = observe_browser(event) {
+                        return Ok(Some(result));
+                    }
+                }
                 Output::Timeout(browser_deadline) => {
                     now = now.max(host_deadline.min(browser_deadline));
                     if now > observation_end {
@@ -426,6 +460,198 @@ mod tests {
         }
         // The SCTP stack drops the oversized frame and ends the association.
         assert_eq!(send_frame(MAX_FRAME_BYTES + 1, false), (Ok(None), false));
+    }
+
+    #[test]
+    fn sends_only_bounded_text_on_the_admitted_channel_and_reports_backpressure() {
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let mut frame = "é".repeat(MAX_FRAME_BYTES / 2);
+        frame.push('x');
+        assert_eq!(host.try_send_text("early"), Err(HostWebRtcError::Channel));
+
+        let received = drive_with_browser_events(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, output| {
+                if matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                    assert_eq!(host.try_send_text(&frame), Err(HostWebRtcError::TooLarge));
+                    let exact = &frame[..MAX_FRAME_BYTES];
+                    assert_eq!(host.try_send_text(exact), Ok(true));
+                    // With no packet pumping inside this callback, SCTP must
+                    // report its full buffer without accepting another frame.
+                    assert!((0..64).any(|_| !host.try_send_text(exact).unwrap()));
+                    assert_eq!(host.try_send_text(exact), Ok(false));
+                }
+                None
+            },
+            |event| match event {
+                Event::ChannelData(data) => Some(data),
+                _ => None,
+            },
+        )
+        .unwrap()
+        .expect("the browser should receive a text frame");
+        assert!(!received.binary);
+        assert_eq!(received.data, &frame.as_bytes()[..MAX_FRAME_BYTES]);
+
+        host.close();
+        assert_eq!(host.try_send_text("late"), Err(HostWebRtcError::Channel));
+    }
+
+    #[test]
+    fn sends_snapshot_frames_only_while_the_read_scope_is_current() {
+        use std::{
+            cell::Cell,
+            sync::{Arc, RwLock},
+        };
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{MobileSnapshotDelivery, SnapshotSendError},
+            persistence::{default_workspace_state, ProjectKind},
+            project_transport::{ClientHub, ClientScope},
+            protocol::{ProjectTabView, WorkspaceView},
+        };
+
+        const NOW: u64 = 1_000_000;
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let tab = ProjectTabView {
+            id: "tab-1".into(),
+            project_key: project.to_string(),
+            title: "Project".repeat(2_000),
+            project_root: "/project".into(),
+            project_scope: project.to_string(),
+            kind: ProjectKind::Git,
+            workspace: WorkspaceView {
+                windows: default_workspace_state().windows,
+                work_items: Vec::new(),
+            },
+            running_agent_count: 0,
+            running_agents: Vec::new(),
+            execution: None,
+        };
+        let allows_pane = |id: &str| id == "claude-1";
+        let snapshot = MobileSnapshotDelivery::new(
+            "1.0.0",
+            &tab,
+            "snapshot-1",
+            &project,
+            &project,
+            allows_pane,
+        )
+        .unwrap();
+        assert_eq!(snapshot.frame_count(), 2);
+
+        let clients = ClientHub::default();
+        clients.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = clients.capture_project_binding("phone").unwrap();
+        clients.register_scoped("closed".into(), ClientScope::Project(project.clone()));
+        let closed_client = clients.capture_project_binding("closed").unwrap();
+        clients.unregister("closed");
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+        let authenticate = |peer: &PeerBinding, connection_id| {
+            let session = {
+                let mut auth = authorization.write().unwrap();
+                auth.claim_reconnect(device.id(), connection_id, NOW)
+                    .unwrap();
+                let challenge = auth
+                    .challenge_peer_bound(device.id(), &project, peer, NOW)
+                    .unwrap();
+                let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                auth.authenticate_peer_bound(&challenge.id, peer, proof.as_ref(), NOW)
+                    .unwrap()
+            };
+            MobileConnection::new(authorization.clone(), session)
+        };
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let mut received = Vec::new();
+        drive_with_browser_events::<()>(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, output| {
+                if matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                    let peer = host.peer_binding().unwrap();
+                    let connection = authenticate(&peer, host.connection_id);
+                    let foreign_id = Uuid::new_v4();
+                    let foreign_peer =
+                        PeerBinding::new(host_identity(), foreign_id, [1; 32], [2; 32]).unwrap();
+                    let foreign_connection = authenticate(&foreign_peer, foreign_id);
+                    let pane_allowed = Cell::new(false);
+                    let mut send = |index, connection: &MobileConnection, client| {
+                        snapshot.try_send_frame(
+                            index,
+                            host,
+                            connection,
+                            client,
+                            || NOW,
+                            |id| {
+                                assert!(authorization.try_write().is_err());
+                                pane_allowed.get() && allows_pane(id)
+                            },
+                        )
+                    };
+                    assert_eq!(send(0, &connection, &client), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    assert_eq!(
+                        send(0, &foreign_connection, &client),
+                        Err(SnapshotSendError::Authorization(
+                            AuthorizationError::WrongPeer
+                        ))
+                    );
+                    assert_eq!(
+                        send(0, &connection, &closed_client),
+                        Err(SnapshotSendError::Scope)
+                    );
+                    assert_eq!(send(0, &connection, &client), Ok(true));
+                    authorization.write().unwrap().revoke(device.id()).unwrap();
+                    assert_eq!(
+                        send(1, &connection, &client),
+                        Err(SnapshotSendError::Authorization(
+                            AuthorizationError::Revoked
+                        ))
+                    );
+                }
+                None
+            },
+            |event| {
+                if let Event::ChannelData(data) = event {
+                    assert!(!data.binary);
+                    received.push(serde_json::from_slice::<serde_json::Value>(&data.data).unwrap());
+                }
+                None
+            },
+        )
+        .unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0]["type"], "snapshot_chunk");
+        assert_eq!(received[0]["snapshot_id"], "snapshot-1");
+        assert_eq!(received[0]["index"], 0);
+        assert_eq!(received[0]["count"], 2);
     }
 
     // A browser that heeds the Host answer cannot send an oversized frame, so

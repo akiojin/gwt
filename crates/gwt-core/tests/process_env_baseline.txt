@@ -580,15 +580,10 @@ process-env-write|crates/gwt/src/cli/verification_record.rs|work_event_dirty_pat
 process-env-write|crates/gwt/src/cli/verification_record/driver.rs|configured_and_command_output_drivers_require_pinning
 process-env-write|crates/gwt/src/cli/workspace.rs|assert_workspace_ensure_canonicalizes_legacy_owner_to_durable_spec_once
 process-env-write|crates/gwt/src/cli/workspace.rs|assert_workspace_ensure_canonicalizes_legacy_work_agent_identity_once
-process-env-write|crates/gwt/src/cli/workspace.rs|detached_container_operation_isolation
 process-env-write|crates/gwt/src/cli/workspace.rs|env_guard
 process-env-write|crates/gwt/src/cli/workspace.rs|managed_docker_workspace_update_keeps_host_bridge_authoritative_for_runtime_path
 process-env-write|crates/gwt/src/cli/workspace.rs|managed_workspace_update_accepts_host_2xx_when_local_authority_is_unavailable
-process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_and_update_use_successor_of_discarded_work
-process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_blocked_binding_restores_identity_before_verified_reopen
-process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_rebinds_continued_session_to_existing_canonical_work_once
 process-env-write|crates/gwt/src/cli/workspace.rs|workspace_ensure_rejects_terminal_canonical_work_without_mutation
-process-env-write|crates/gwt/src/cli/workspace.rs|workspace_update_keeps_existing_purpose_when_transient_activity_rejected
 process-env-write|crates/gwt/src/daemon_runtime.rs|execution_continuation_never_follows_redirects_or_forwards_its_bearer
 process-env-write|crates/gwt/src/daemon_runtime.rs|execution_continuation_preserves_bounded_safe_rejection_diagnostics
 process-env-write|crates/gwt/src/daemon_runtime.rs|forward_hook_ignores_corrupt_session_metadata

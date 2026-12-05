@@ -1,0 +1,120 @@
+---
+id: work-item-model-unification
+title: 作業アイテムモデル統一 — タグのみの SPEC/Issue 区別と Execute/Curate 入口一本化
+area: core
+version: 1
+revision: 1
+status: current
+depends_on:
+  - intake-lane-removal
+issues:
+  - 3273
+supersedes_issues:
+  - 3273
+  - 3266
+---
+
+# 作業アイテムモデル統一 — タグのみの SPEC/Issue 区別と Execute/Curate 入口一本化
+
+> 転記注記: 原典は Issue #3273 の本文格納型 SPEC（`artifact:spec`、本文に Current Baseline（2026-08-07）を含む。data-model／plan／quickstart／research はコメント側の別 artifact で、data-model は設計節へ要約、plan／research／quickstart／tasks は転記対象外）。FR-001〜FR-012 は原典 ID を保持し、受け入れシナリオ AS-1〜AS-8 を AC-001〜AC-008 へ、成功基準 6 項目を AC-009〜AC-014 へ対応づけた。原典に非機能要件の節はないため「なし」と明記する。状態注記: Issue は open。入口一本化の主要部は PR #3279 で配信済みで、2026-07-28 の検証コメント（FR-003／FR-005／FR-006／FR-010／FR-011 が develop v9.69.1 で未達のため close 不可）と同日のスコープ確定（残スコープを FR-011 に限定）、2026-08-06／08-07 の PM 監査（task 全件完了・実装残件なし、残るのは FR-011 の alias 撤去と最終検証）により、現行の実効要件は FR-011 のみであることを原典の Current Baseline と合わせて記録する。
+
+## 目的と対象範囲
+
+Execute レーンの入口が gwt-build-spec と gwt-fix-issue の 2 本に分かれており、どちらを使うべきか分かりにくいというユーザーフィードバックから、gwt-discussion（4 方面並列調査と完全性監査）で現状を精査した。
+
+調査で確定した事実:
+
+- gwt-fix-issue は既に実装本体を gwt-build-spec の Standalone mode へ委譲する設計で、実体は root cause 調査ゲート・Spec Status 分類・closure comment のラッパーである。TDD 規則・gwt-verify・gwt-manage-pr の PR ゲートは両者で完全に共通
+- 本質的に残る差分は 3 点のみ（完了記録先、入口の調査ゲート、Stop-block の有無）
+- SPEC と plain Issue の区別は gwt-spec ラベルから導出され、コード上は LinkedIssueKind として 5 系統の表面分岐（起動プロンプト・branch prefix・owner gate・Bridge 2 ビュー・deep fetch）を生んでいる
+- gwt-spec ラベル判定は 5 箇所に重複実装され、1 箇所のみ case-insensitive という潜在不整合がある
+- 検索層は既に ChromaDB のセマンティック検索で SPEC と Issue を統合済みであり、区別は scope フィルタ（タグ相当）のみ
+- Issue Monitor の inbox は非永続（毎ポーリング再構築）で、プロンプトとブランチは起動時に再生成されるため、統一によるキュー互換問題は存在しない
+- branch prefix（work/issue-N と feature/spec-N）を parse する production コードは存在せず、GitHub workflows も prefix 非依存
+
+結論として、SPEC と Issue は本質的に同一の作業アイテム（GitHub Issue）であり、残すべき区別は「設計成果物を要するか」という状態のみである。区別を「2 つの種別」から「1 つの Issue の状態（タグ）」へ再定義し、入口・プロンプト・ブランチ・ビューの表面分岐を全廃する。
+
+## 対象外
+
+- issue.spec.* JSON operation の名称変更（動作と API は維持）
+- 検索 scope（specs・issues）の再編（検索は既に統合済み）
+- 既存ブランチと worktree の rename・migration
+- gwtd の build verb と skill-state ファイル名（build-spec.json）の改称
+- lane 機構の撤去そのもの（2026-07-31 改訂: 行動レーンはユーザー裁定 2026-07-28/29 で廃止済み。撤去の owner は #3245「Intake レーン廃止」であり、lane 視覚識別 FR は supersede 済みで維持しない）
+
+## 用語
+
+- 作業アイテム（Work Item）: すべての作業単位。実体は GitHub Issue
+- 設計要タグ: gwt-spec ラベル。意味を「種別」から「設計成果物を要する・持つ状態」へ再定義する
+- 段階的成果物: spec・plan・tasks セクション。設計が必要な Issue にのみ添付される
+- gwt-execute: Execute レーンの統一入口スキル
+- design-gated mode: 設計要タグ付き Issue の実行モード。plan と tasks の完備が実装の前提
+- direct mode: タグ無し Issue の実行モード。root cause 証明と closure comment の規律を維持
+- standalone mode: Issue に紐づかないタスク直接実行モード（現行を維持）
+
+## 振る舞い
+
+US-1: Execute レーンの利用者（人間・エージェント・Issue Monitor）は、作業の種別を意識せず単一の入口で作業を開始できる。具体的な受け入れシナリオは受け入れ基準 AC-001〜AC-008 のとおり。
+
+Edge Cases（原典）:
+
+- Existing feature/spec-N branches and worktrees must remain usable and must not be renamed automatically.
+- Existing serialized linked_issue_kind values of spec and issue must continue to deserialize during the transition.
+- gwt-spec label matching must be case-insensitive, including labels such as GWT-SPEC or Gwt-Spec.
+- A gwt-spec-tagged Issue without complete plan/tasks artifacts must be blocked before implementation and routed to gwt-plan-spec.
+- Older Issue Monitor payloads without launch_plan must fall back to the same unified branch and prompt as backend-generated payloads.
+- Legacy prompts ($gwt-build-spec SPEC-N and $gwt-fix-issue #N) must route through aliases during the transition instead of failing abruptly.
+
+## 機能要件
+
+- **FR-001**: Execute レーンの統一入口スキル gwt-execute を提供し、owner Issue の設計要タグと成果物状態から design-gated・direct・standalone の 3 mode を自動導出しなければならない
+- **FR-002**: 起動プロンプト生成は単一形式「$gwt-execute #N」に統一し、種別による分岐（issue_monitor_launch_prompt の kind match と web 側 issue-monitor-surface.js の二重定義）を削除しなければならない
+- **FR-003**: SPEC-N という別名参照体系を廃止し、owner_label・Board 表示・起動プロンプトの参照を #N に統一しなければならない（過去文書・履歴の既存言及は残置する）
+- **FR-004**: 新規起動のブランチ名は一律 work/issue-N とし、LinkedIssueKind による prefix 分岐を削除しなければならない。既存ブランチと worktree の rename は行わない
+- **FR-005**: LinkedIssueKind の表面分岐を全廃しなければならない。wire と persist の互換のため serde 値 spec・issue の受理は維持し、挙動のみ統一する
+- **FR-006**: gwt-spec タグ判定を単一ヘルパーに集約し、大文字小文字の扱いを case-insensitive に統一しなければならない
+- **FR-007**: workflow-policy の owner gate は「設計要タグ有り かつ plan・tasks いずれかが未完なら実装ブロック」として再定義し、拒否メッセージの案内先を統一入口に更新しなければならない（intake から到達不能な gwt-fix-issue 案内の摩擦を解消する）
+- **FR-008**: Knowledge Bridge は `Issue` を唯一の可視入口とする単一ビューとタグフィルタに統合し、is_spec_entry による 2 ビュー分割と独立した `SPEC` カードを廃止しなければならない。persist 互換の WindowPreset::Spec は読み込み可能なまま `Issue` 画面へ転送し、`Issue` 自体を削除または `Work Items` へ改名してはならない
+- **FR-009**: Curate レーンの登録入口を gwt-register-issue に一本化し、gwt-register-spec の安全な create から edit への roundtrip 機能を設計成果物付き登録モードとして吸収しなければならない
+- **FR-010**: 統一入口の lifecycle と Stop-block gate は単一系統に統一し、SPEC-1935 FR-014s（gwt-fix-issue の Stop-block 禁止）を supersede しなければならない（SPEC-3248 FR-034 の方向と整合）
+- **FR-011**: 旧スキル名（gwt-build-spec・gwt-fix-issue・gwt-register-spec）は 1 リリースサイクルの間 alias 転送スキルとして維持し、その後削除しなければならない
+- **FR-012**: AGENTS.md・README 2 種・関連スキルの routing 記述・parity と managed_assets と issue_monitor と Playwright のテスト群を統一後の名称と挙動に全面更新しなければならない
+
+## 受け入れ基準
+
+- **AC-001**（原典 AS-1）: Given gwt-spec タグ付きで plan と tasks が完備された Issue、when 「$gwt-execute #N」で起動する、then design-gated mode が自動選択され tasks 駆動の TDD 実装と進捗チェックボックス更新が行われる
+- **AC-002**（原典 AS-2）: Given タグ無しの Issue、when 「$gwt-execute #N」で起動する、then direct mode が自動選択され root cause 調査ゲートと Spec Status 分類を経て closure comment まで完了する
+- **AC-003**（原典 AS-3）: Given gwt-spec タグ付きだが plan または tasks が未完の Issue、when 実装を開始しようとする、then workflow-policy が実装をブロックし gwt-plan-spec への誘導を返す
+- **AC-004**（原典 AS-4）: Given Issue Monitor の自律起動、when タグ有り・無しいずれの Issue を起動する、then 単一のプロンプト形式「$gwt-execute #N」とブランチ形式 work/issue-N が使われる
+- **AC-005**（原典 AS-5）: Given 移行期間中に旧形式プロンプト（$gwt-build-spec SPEC-N または $gwt-fix-issue #N）を受けたエージェント、when スキルを解決する、then alias スキルが統一入口へ転送し同一動作となる
+- **AC-006**（原典 AS-6）: Given 新規作業の登録、when gwt-register-issue で登録する、then 常に Issue が作成され、設計が必要な場合のみ成果物添付と設計要タグ付与が行われる（旧 gwt-register-spec の機能を吸収）
+- **AC-007**（原典 AS-7）: Given Add Window または Knowledge Bridge、when 作業アイテム一覧を開く、then `Issue` が唯一の可視入口として残り、`SPEC` の独立カードは表示されず、gwt-spec 付き Issue は同じ一覧内でタグ／フィルタにより識別される
+- **AC-008**（原典 AS-8）: Given 既存の feature/spec-N ブランチと worktree、when 統一後のバイナリで操作する、then 既存ブランチはそのまま動作し rename は要求されない
+- **AC-009**（原典 成功基準）: Execute レーンの入口が 1 つになり、利用者が SPEC か Issue かを判断せずに作業を開始できる
+- **AC-010**（原典 成功基準）: 設計要タグ付き Issue は plan と tasks が完備されるまで実装がブロックされ、設計先行の規律が維持される
+- **AC-011**（原典 成功基準）: タグ無し Issue は root cause 証明と closure comment の規律が維持される
+- **AC-012**（原典 成功基準）: Issue Monitor の自律起動がタグ有無に関わらず単一経路で成功する
+- **AC-013**（原典 成功基準）: 既存 SPEC 資産（セクション構造と成果物）が引き続き読み書きできる
+- **AC-014**（原典 成功基準）: 全テスト（Rust・frontend・Playwright・parity）が green で、clippy と fmt が clean
+
+## 非機能要件
+
+なし（原典に非機能要件の節はない）
+
+## 依存仕様
+
+- intake-lane-removal（#3245: Intake レーン廃止の owner。本 SPEC の入口一本化は lane-free モデルの上に実装する。#3245 FR-005 は本 SPEC FR-009 の一本化後は統一スキル 1 本に読み替え）
+- skill-system-and-hooks（#1935: 本 SPEC はその FR-022（register と fix の 2 スキル分割）および FR-014s（gwt-fix-issue の Stop-block 禁止）を supersede する）
+- managed-hooks-v2（#3248: Execution Control Record の entrypoint 2 値前提を、統一入口と設計状態の組へ再設計する（adjusts））
+- autonomous-work-model（#3214: 概念モデルの定義 owner。所有境界（2026-07-31 確定）は、概念モデル定義は #3214、lane 機構撤去は #3245、登録・実行入口スキルの一本化の実装は本 SPEC、autonomous ゲートは #3200）
+- Issue #3133（SPEC-1935 準拠の gwt-fix-issue prose 整合作業）は統一により不要化するため本 SPEC に吸収し close する
+- session-kind-hooks-guidance（#3247）は superseded reference（2026-07-28 の superseding note で撤去決定済み）
+
+## 設計
+
+原典の data-model（コメント ID 4934464048）の要約: 作業アイテムは GitHub Issue そのものであり、永続化される区別は gwt-spec ラベル（設計要タグ）の有無のみ。LinkedIssueKind の serde 値（spec／issue）は wire／persist 互換のため受理を維持し、挙動分岐には使わない。起動時に生成されるプロンプト（`$gwt-execute #N`）とブランチ（work/issue-N）はタグ状態から導出され、永続化されない。
+
+## 変更履歴
+
+- 2026-12-04: Issue #3273 から転記（version 1, revision 1）
+- 束ね記録（2026-12-04、#8148 第32弾）: Issue #3266（gwt-register-spec の register.phase による spec 番号 bind 記述が実装と不一致）を本仕様へ束ねた。根拠は 2026-08-06 の PM duplicate audit（「Duplicate of #3273 FR-011 / transition alias retirement」）と 2026-08-07 のクローズコメント（「#3273 FR-011 へ統合します。本 Issue を重複として close します。これは修正済み宣言ではなく、完了は #3273 の FR-011 で追跡します」）で、クローズ理由は不採用ではなく重複による統合である。照合結果: #3266 に固有の FR／AC は無く、その修正候補（A: SKILL.md の手順を実装に合わせて訂正する／B: skill_state_runtime の Phase 分岐で owner_spec が placeholder 0 の場合に限り実番号への rebind を許可する）は、gwt-register-spec 自体が FR-011 の transition alias 撤去で消えるため引き継がず、根拠つきで本履歴に記録する。完了の追跡は FR-011（T-905 の legacy alias 削除と T-906 の全検証）が担う。

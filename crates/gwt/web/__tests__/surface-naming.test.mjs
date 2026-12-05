@@ -71,7 +71,11 @@ test("user and agent copy uses the Issues name across shipped surfaces", () => {
     ":(exclude).gwt/**", ":(exclude)docs/design/**",
     // Issue #7928: CHANGELOG.md is generated from past commit subjects at
     // release time; it records history and is not rewritten to the current name.
-    ":(exclude)CHANGELOG.md"], { cwd: root, encoding: "utf8" })
+    ":(exclude)CHANGELOG.md",
+    // Issue #8148: specs/ files are design records that preserve the wording
+    // of their time, including retired surface names in titles and history;
+    // they are not shipped copy, so they are not rewritten to the current name.
+    ":(exclude)specs/**"], { cwd: root, encoding: "utf8" })
     .split("\0")
     .filter((path) => /\.(?:rs|md|js|mjs|ts|html|css|py|ps1|yml)$/.test(path));
   const remaining = paths.filter((path) => oldName.test(readFileSync(resolve(root, path), "utf8")));
