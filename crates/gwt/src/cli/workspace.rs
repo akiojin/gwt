@@ -967,7 +967,7 @@ fn terminal_auto_tier_summary(
 /// Provider-native tool identity, never the inherited gwt Session or a durable
 /// root read back as caller evidence. Only Codex currently establishes actor identity.
 pub(crate) fn native_primary_provider_session_id() -> Option<String> {
-    std::env::var("CODEX_THREAD_ID")
+    gwt_core::env::var("CODEX_THREAD_ID")
         .ok()
         .filter(|value| !value.trim().is_empty())
 }
@@ -10037,9 +10037,11 @@ pub(crate) mod tests {
         let primary = "private-terminal-canonical-thread";
         session.agent_session_id = Some(primary.to_string());
         session.save(&sessions).expect("record primary identity");
-        let _session =
-            crate::cli::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
-        let _native = crate::cli::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", primary);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
+        let _native = gwt_core::test_support::ScopedEnvOverride::set("CODEX_THREAD_ID", primary);
         let mut current = WorkspaceProjection::default_for_project(&project_root);
         current.id = done.work_item_id.clone();
         let mut agent = assigned_agent_with_window(session_id, "project::agent-1", &worktree);
