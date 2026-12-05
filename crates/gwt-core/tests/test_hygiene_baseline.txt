@@ -53,16 +53,6 @@ short-wall-clock|crates/gwt-github/tests/http_client_test.rs|expired_owner_deadl
 short-wall-clock|crates/gwt-github/tests/http_client_test.rs|expired_owner_deadline_rejects_auth_before_spawning_gh
 short-wall-clock|crates/gwt-github/tests/http_client_test.rs|owner_environment_override_rejects_an_expired_deadline_before_client_construction
 short-wall-clock|crates/gwt-github/tests/http_client_test.rs|reqwest_owner_read_stops_within_the_absolute_deadline_when_response_stalls
-short-wall-clock|crates/gwt-terminal/src/pane.rs|check_status_captures_the_exit_receipt_once
-short-wall-clock|crates/gwt-terminal/src/pane.rs|process_exit_probe_does_not_treat_display_error_as_child_exit
-short-wall-clock|crates/gwt-terminal/src/pane.rs|wait_for_exit
-short-wall-clock|crates/gwt-terminal/src/pane.rs|wait_for_exit_without_reader
-short-wall-clock|crates/gwt-terminal/src/pty.rs|kill_of_sighup_resistant_child_returns_without_blocking
-short-wall-clock|crates/gwt-terminal/src/pty.rs|released_descriptors_reject_io_but_keep_the_exit_status_readable
-short-wall-clock|crates/gwt-terminal/src/pty.rs|wait_for_process_exit
-short-wall-clock|crates/gwt-terminal/tests/pty_lifecycle_test.rs|wait_for_exit
-short-wall-clock|crates/gwt-terminal/tests/pty_start_gate_test.rs|start_gate_policy_lowers_target_and_grandchild_priority
-short-wall-clock|crates/gwt-terminal/tests/pty_start_gate_test.rs|wait_for_path
 short-wall-clock|crates/gwt/src/app_runtime/persist_dispatcher.rs|suppresses_identical_snapshot_while_pending
 short-wall-clock|crates/gwt/src/app_runtime/persist_dispatcher.rs|worker_waits_full_coalesce_window_before_writing
 short-wall-clock|crates/gwt/src/app_runtime/tests.rs|wait_for_active_work_prepare_completions
