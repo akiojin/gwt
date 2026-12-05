@@ -15,7 +15,7 @@ use crate::{
     protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
 };
 
-const MAX_WORKSPACE_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 const SNAPSHOT_CHUNK_BYTES: usize = 12_000;
 const MAX_SNAPSHOT_ID_BYTES: usize = 128;
 
@@ -113,13 +113,13 @@ pub fn allows_backend_event(
 
 #[derive(Debug, thiserror::Error)]
 pub enum MobileSnapshotError {
-    #[error("mobile workspace snapshot is outside the authorized scope")]
+    #[error("mobile snapshot is outside the authorized scope")]
     NotAllowed,
     #[error("invalid mobile snapshot ID")]
     InvalidId,
-    #[error("mobile workspace snapshot or frame exceeds the byte limit")]
+    #[error("mobile snapshot or frame exceeds the byte limit")]
     TooLarge,
-    #[error("cannot serialize mobile workspace snapshot: {0}")]
+    #[error("cannot serialize mobile snapshot: {0}")]
     Serialize(#[from] serde_json::Error),
 }
 
@@ -138,7 +138,7 @@ struct SnapshotBytes(Vec<u8>);
 
 impl Write for SnapshotBytes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_WORKSPACE_SNAPSHOT_BYTES - self.0.len() {
+        if bytes.len() > MAX_SNAPSHOT_BYTES - self.0.len() {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         self.0.extend_from_slice(bytes);
@@ -165,6 +165,13 @@ pub fn encode_mobile_snapshot(
     {
         return Err(MobileSnapshotError::NotAllowed);
     }
+    encode_snapshot_chunks(event, snapshot_id)
+}
+
+fn encode_snapshot_chunks(
+    event: &BackendEvent,
+    snapshot_id: &str,
+) -> Result<Vec<String>, MobileSnapshotError> {
     if snapshot_id.is_empty()
         || snapshot_id.len() > MAX_SNAPSHOT_ID_BYTES
         || !snapshot_id
@@ -262,6 +269,30 @@ impl MobileSnapshotDelivery {
                 .iter()
                 .map(|pane| pane.id.clone())
                 .collect(),
+            frames,
+        })
+    }
+
+    /// Prepare one terminal snapshot from a trusted Host Project. The caller
+    /// assigns a unique snapshot ID across both workspace and pane snapshots.
+    pub fn from_terminal_snapshot(
+        event: &BackendEvent,
+        snapshot_id: &str,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileSnapshotError> {
+        let BackendEvent::TerminalSnapshot { id, .. } = event else {
+            return Err(MobileSnapshotError::NotAllowed);
+        };
+        if !allows_backend_event(event, authorized_project, source_project, allows_pane) {
+            return Err(MobileSnapshotError::NotAllowed);
+        }
+
+        let frames = encode_snapshot_chunks(event, snapshot_id)?;
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: vec![id.clone()],
             frames,
         })
     }

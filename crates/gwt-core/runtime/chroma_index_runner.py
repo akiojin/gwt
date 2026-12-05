@@ -8552,9 +8552,12 @@ def _query_active_layers(
             if len(eligible) <= fetch_n:
                 items = _search_complete_issue_members(collection, eligible, query, query_embedding)
             else:
+                # Issue #8112: the verified metadata already selected the
+                # kind. Chroma answers `ids` alone in milliseconds; adding
+                # `where` to the same ids took seconds per scope.
                 items = _search_collection_v2(
                     collection, query, fetch_n, query_embedding=query_embedding,
-                    ids=list(members.values()), **_scope_record_filter(scope),
+                    ids=list(eligible),
                 )
             logical_ids = {value: key for key, value in members.items()}
             for item in items:
