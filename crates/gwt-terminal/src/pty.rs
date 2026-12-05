@@ -2781,7 +2781,7 @@ mod tests {
             if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(100));
         }
         false
     }
@@ -2823,7 +2823,7 @@ mod tests {
             if handle.try_wait().expect("try_wait").is_some() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(100));
         }
 
         handle.release_descriptors();
@@ -3224,42 +3224,73 @@ mod tests {
     /// Issue #3705 AC-2: `portable-pty` waits up to ~200ms after SIGHUP before
     /// SIGKILL. A TUI that installs a SIGHUP handler (Codex at a usage-limit
     /// prompt) made that wait land on the GUI event loop and freeze pane.*.
+    ///
+    /// A kill that waits out the SIGHUP grace takes at least that long on
+    /// every attempt, while load can only make a non-blocking kill slower.
+    /// So one attempt returning inside the grace proves the kill does not
+    /// wait, and a descheduled attempt is retried instead of failing.
     #[cfg(unix)]
     #[test]
     fn kill_of_sighup_resistant_child_returns_without_blocking() {
+        const SIGHUP_GRACE: Duration = Duration::from_millis(200);
+        const ATTEMPTS: usize = 5;
+
         let _pty_guard = lock_pty_test();
-        let handle = PtyHandle::spawn(SpawnConfig {
-            command: "/bin/sh".to_string(),
-            args: vec![
-                "-c".to_string(),
-                "trap '' HUP; exec /bin/sleep 60".to_string(),
-            ],
-            cols: 80,
-            rows: 24,
-            env: HashMap::new(),
-            remove_env: Vec::new(),
-            cwd: None,
-        })
-        .expect("spawn failed");
-        std::thread::sleep(Duration::from_millis(50));
-        let started = Instant::now();
-        handle.kill().expect("kill should succeed");
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(80),
-            "PtyHandle::kill blocked for {elapsed:?}; live PTY close must not wait for SIGHUP reap"
-        );
-        let mut exited = false;
-        for _ in 0..50 {
-            if let Ok(Some(_)) = handle.try_wait() {
-                exited = true;
-                break;
+        let mut observed = Vec::new();
+        for _ in 0..ATTEMPTS {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let ready = temp.path().join("ready");
+            let handle = PtyHandle::spawn(SpawnConfig {
+                command: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    "trap '' HUP; printf ready > \"$GWT_TEST_READY\"; exec /bin/sleep 60"
+                        .to_string(),
+                ],
+                cols: 80,
+                rows: 24,
+                env: HashMap::from([("GWT_TEST_READY".into(), ready.display().to_string())]),
+                remove_env: Vec::new(),
+                cwd: None,
+            })
+            .expect("spawn failed");
+            // The trap is installed before the marker is written, so the kill
+            // below always meets a child that ignores SIGHUP.
+            let mut trapped = false;
+            for _ in 0..100 {
+                if ready.exists() {
+                    trapped = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(trapped, "child must install its SIGHUP trap");
+
+            let started = Instant::now();
+            handle.kill().expect("kill should succeed");
+            let elapsed = started.elapsed();
+
+            let mut exited = false;
+            for _ in 0..50 {
+                if let Ok(Some(_)) = handle.try_wait() {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(
+                exited,
+                "SIGHUP-resistant child must still be reaped after non-blocking kill"
+            );
+
+            // test-hygiene: allow-wall-clock-deadline the SIGHUP grace is the contract under test; any one attempt inside it proves kill does not wait
+            if elapsed < SIGHUP_GRACE {
+                return;
+            }
+            observed.push(elapsed);
         }
-        assert!(
-            exited,
-            "SIGHUP-resistant child must still be reaped after non-blocking kill"
+        panic!(
+            "PtyHandle::kill took {observed:?} on every attempt; live PTY close must not wait for SIGHUP reap"
         );
     }
 

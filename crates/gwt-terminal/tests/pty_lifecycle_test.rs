@@ -30,6 +30,7 @@ fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
         if !is_alive(pid) {
             return true;
         }
+        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
         std::thread::sleep(Duration::from_millis(50));
     }
     false

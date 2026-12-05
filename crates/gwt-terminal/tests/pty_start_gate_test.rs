@@ -67,6 +67,7 @@ fn wait_for_path(path: &Path, timeout: Duration) -> bool {
         if path.exists() {
             return true;
         }
+        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
         thread::sleep(Duration::from_millis(10));
     }
     false
@@ -345,6 +346,7 @@ fn start_gate_policy_lowers_target_and_grandchild_priority() {
             Instant::now() < deadline,
             "target priority {target:?} / grandchild priority {grandchild:?}, expected {expected:?}"
         );
+        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
         thread::sleep(Duration::from_millis(20));
     }
     drop(handle);
