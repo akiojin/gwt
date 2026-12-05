@@ -3077,6 +3077,12 @@ mod tests {
     };
     use tempfile::tempdir;
 
+    /// How often the probe fixtures look for the child's exit. Each probe is
+    /// bounded by its own `timeout`; this only sets how soon an exit that has
+    /// already happened is noticed, so no assertion reads it.
+    // test-hygiene: allow-short-duration polling interval inside a deadline-bounded wait, not an ordering assertion
+    const TEST_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
     fn resolved_test_docker_runtime(
         directory: &Path,
     ) -> gwt_docker::detect::ResolvedContainerRuntime {
@@ -4261,7 +4267,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4617,7 +4623,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4659,7 +4665,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4711,7 +4717,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4765,7 +4771,7 @@ fi
                     remove_env: &[],
                     cwd: None,
                     timeout: Duration::from_secs(1),
-                    poll_interval: Duration::from_millis(10),
+                    poll_interval: TEST_PROBE_POLL_INTERVAL,
                 },
                 &hub,
             )
@@ -4821,7 +4827,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4872,7 +4878,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -4947,7 +4953,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -5004,7 +5010,7 @@ fi
                 remove_env: &[],
                 cwd: None,
                 timeout: Duration::from_secs(2),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );
@@ -5014,7 +5020,7 @@ fi
             .expect("numeric descendant pid");
         let exit_deadline = Instant::now() + Duration::from_secs(1);
         while unix_process_exists(pid) && Instant::now() < exit_deadline {
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(TEST_PROBE_POLL_INTERVAL);
         }
         let still_running = unix_process_exists(pid);
         if still_running {
@@ -5269,7 +5275,7 @@ fi
                 remove_env: &[],
                 cwd: Some(temp.path().to_path_buf()),
                 timeout: Duration::from_millis(500),
-                poll_interval: Duration::from_millis(10),
+                poll_interval: TEST_PROBE_POLL_INTERVAL,
             },
             &hub,
         );

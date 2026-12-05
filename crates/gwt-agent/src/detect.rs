@@ -466,7 +466,7 @@ mod tests {
         let detected = (0..8)
             .find_map(|_| {
                 AgentDetector::detect_by_command("git").or_else(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                     None
                 })
             })

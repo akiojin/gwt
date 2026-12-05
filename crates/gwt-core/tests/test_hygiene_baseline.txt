@@ -10,25 +10,6 @@
 # Entries are keyed by enclosing function rather than by line number, so
 # unrelated edits above a violation do not churn this file. Once a listed
 # context stops violating, its row must be deleted or the gate fails.
-short-wall-clock|crates/gwt-agent/src/codex_shared_state.rs|concurrent_shared_codex_spawns_are_paced_apart
-short-wall-clock|crates/gwt-agent/src/codex_shared_state.rs|pacing_tolerance
-short-wall-clock|crates/gwt-agent/src/codex_shared_state.rs|spacing_short_by_more_than_the_tolerance_is_rejected
-short-wall-clock|crates/gwt-agent/src/codex_shared_state.rs|sub_millisecond_timer_jitter_is_not_a_pacing_failure
-short-wall-clock|crates/gwt-agent/src/codex_shared_state.rs|the_first_shared_codex_spawn_is_not_delayed
-short-wall-clock|crates/gwt-agent/src/codex_shared_state.rs|unpaced_spawns_are_still_rejected
-short-wall-clock|crates/gwt-agent/src/detect.rs|detect_by_command_preserves_the_absolute_which_path_off_windows
-short-wall-clock|crates/gwt-agent/src/prepare.rs|assert_completed_runner_probe_reaps_stdio_detached_descendant
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_capture_is_bounded_for_large_unbroken_output
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_does_not_inherit_ansi_split_secret_launch_environment
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_does_not_inherit_secret_launch_environment
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_does_not_inherit_url_environment_value
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_forwards_failed_stderr_to_agent_console
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_never_exposes_nonstandard_secret_environment_names
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_sync_entrypoint_is_safe_inside_tokio_runtime
-short-wall-clock|crates/gwt-agent/src/prepare.rs|runner_probe_trace_and_failure_surfaces_never_expose_command_metadata_secrets
-short-wall-clock|crates/gwt-agent/src/prepare.rs|windows_runner_probe_job_kills_dead_root_pipe_descendant_before_marker
-short-wall-clock|crates/gwt-agent/src/session.rs|hook_metadata_backfills_project_state_root_without_overwriting_authority
-short-wall-clock|crates/gwt-agent/src/session.rs|session_lease_contention_returns_retryable_timeout_then_succeeds
 short-wall-clock|crates/gwt-core/src/index_coordinator.rs|wait_until
 short-wall-clock|crates/gwt-core/src/operation_deadline.rs|contended_file_lock_stops_at_the_shared_deadline
 short-wall-clock|crates/gwt-core/src/process_console/spawn.rs|wait_for_process_exit
