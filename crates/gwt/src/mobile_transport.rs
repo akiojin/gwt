@@ -1,4 +1,4 @@
-//! Command decoding, event scoping, and snapshot framing for the mobile transport.
+//! Command decoding, event scoping, and outbound framing for the mobile transport.
 
 use std::io::{self, Write};
 
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     mobile_connection::{AuthorizationError, MobileConnection},
     mobile_host::transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+    pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
     project_transport::ClientProjectBinding,
@@ -16,7 +17,7 @@ use crate::{
 };
 
 const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
-const SNAPSHOT_CHUNK_BYTES: usize = 12_000;
+const FRAME_CHUNK_BYTES: usize = 12_000;
 const MAX_SNAPSHOT_ID_BYTES: usize = 128;
 
 /// Build a delivery candidate from one Host-selected Project tab and the current
@@ -112,16 +113,20 @@ pub fn allows_backend_event(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum MobileSnapshotError {
-    #[error("mobile snapshot is outside the authorized scope")]
+pub enum MobileReadError {
+    #[error("mobile read event is outside the authorized scope")]
     NotAllowed,
     #[error("invalid mobile snapshot ID")]
     InvalidId,
-    #[error("mobile snapshot or frame exceeds the byte limit")]
+    #[error("mobile read event or frame exceeds the byte limit")]
     TooLarge,
-    #[error("cannot serialize mobile snapshot: {0}")]
+    #[error("invalid mobile terminal output encoding")]
+    InvalidTerminalOutput,
+    #[error("cannot serialize mobile read event: {0}")]
     Serialize(#[from] serde_json::Error),
 }
+
+pub use MobileReadError as MobileSnapshotError;
 
 #[derive(Serialize)]
 struct SnapshotChunk<'a> {
@@ -190,38 +195,44 @@ fn encode_snapshot_chunks(
         }
     })?;
 
-    let chunks = bytes.0.chunks(SNAPSHOT_CHUNK_BYTES);
+    let chunks = bytes.0.chunks(FRAME_CHUNK_BYTES);
     let count = chunks.len();
     chunks
         .enumerate()
         .map(|(index, bytes)| {
-            let frame = serde_json::to_string(&SnapshotChunk {
+            encode_text_frame(&SnapshotChunk {
                 kind: "snapshot_chunk",
                 snapshot_id,
                 index,
                 count,
                 data_base64: STANDARD.encode(bytes),
-            })?;
-            if frame.len() > MAX_FRAME_BYTES {
-                return Err(MobileSnapshotError::TooLarge);
-            }
-            Ok(frame)
+            })
         })
         .collect()
 }
 
+fn encode_text_frame(payload: &impl Serialize) -> Result<String, MobileReadError> {
+    let frame = serde_json::to_string(payload)?;
+    if frame.len() > MAX_FRAME_BYTES {
+        return Err(MobileReadError::TooLarge);
+    }
+    Ok(frame)
+}
+
 /// Encoded frames and the exact pane scope they carry.
-pub struct MobileSnapshotDelivery {
+pub struct MobileReadDelivery {
     project: ProjectKey,
     pane_ids: Vec<String>,
     frames: Vec<String>,
 }
 
+pub use MobileReadDelivery as MobileSnapshotDelivery;
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SnapshotSendError {
-    #[error("mobile snapshot frame index is out of range")]
+pub enum MobileReadSendError {
+    #[error("mobile read frame index is out of range")]
     FrameIndex,
-    #[error("mobile snapshot client or pane scope is no longer current")]
+    #[error("mobile read client or pane scope is no longer current")]
     Scope,
     #[error(transparent)]
     Authorization(#[from] AuthorizationError),
@@ -229,7 +240,9 @@ pub enum SnapshotSendError {
     Transport(#[from] HostWebRtcError),
 }
 
-impl MobileSnapshotDelivery {
+pub use MobileReadSendError as SnapshotSendError;
+
+impl MobileReadDelivery {
     /// Prepare a bounded snapshot from a trusted Host projection before taking
     /// the session and authorization locks.
     pub fn new(
@@ -297,6 +310,45 @@ impl MobileSnapshotDelivery {
         })
     }
 
+    /// Prepare independently decodable frames for one trusted Host output batch.
+    pub fn from_terminal_output(
+        event: &BackendEvent,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileReadError> {
+        let BackendEvent::TerminalOutput { id, data_base64 } = event else {
+            return Err(MobileReadError::NotAllowed);
+        };
+        if !allows_backend_event(event, authorized_project, source_project, allows_pane) {
+            return Err(MobileReadError::NotAllowed);
+        }
+        if id.len() > MAX_FRAME_BYTES || data_base64.len() > OUTPUT_BATCH_MAX_BYTES.div_ceil(3) * 4
+        {
+            return Err(MobileReadError::TooLarge);
+        }
+        let bytes = STANDARD
+            .decode(data_base64)
+            .map_err(|_| MobileReadError::InvalidTerminalOutput)?;
+        if bytes.len() > OUTPUT_BATCH_MAX_BYTES {
+            return Err(MobileReadError::TooLarge);
+        }
+        let frames = bytes
+            .chunks(FRAME_CHUNK_BYTES)
+            .map(|chunk| {
+                encode_text_frame(&BackendEvent::TerminalOutput {
+                    id: id.clone(),
+                    data_base64: STANDARD.encode(chunk),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: vec![id.clone()],
+            frames,
+        })
+    }
+
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
@@ -313,22 +365,22 @@ impl MobileSnapshotDelivery {
         client: &ClientProjectBinding,
         now: impl FnOnce() -> u64,
         allows_pane: impl Fn(&str) -> bool,
-    ) -> Result<bool, SnapshotSendError> {
+    ) -> Result<bool, MobileReadSendError> {
         let frame = self
             .frames
             .get(index)
-            .ok_or(SnapshotSendError::FrameIndex)?;
+            .ok_or(MobileReadSendError::FrameIndex)?;
         let binding = peer.peer_binding().ok_or(HostWebRtcError::Channel)?;
         connection
             .with_authorized_read(&self.project, &binding, now, || {
                 Ok(client.while_current(&self.project, || {
                     if !self.pane_ids.iter().all(|id| allows_pane(id)) {
-                        return Err(SnapshotSendError::Scope);
+                        return Err(MobileReadSendError::Scope);
                     }
                     Ok(peer.try_send_text(frame)?)
                 }))
             })?
-            .ok_or(SnapshotSendError::Scope)?
+            .ok_or(MobileReadSendError::Scope)?
     }
 }
 
