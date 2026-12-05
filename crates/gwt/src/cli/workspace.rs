@@ -8293,19 +8293,19 @@ pub(crate) mod tests {
         let state_before_bridge = workspace_recovery_state_bytes(&state_paths);
         let probe = WorkspaceUpdateSuccessProbe::start(&work_id);
         {
-            let _session = gwt_core::test_support::ScopedEnvVar::set(
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_ID_ENV,
                 session_id,
             );
-            let _forward_url = gwt_core::test_support::ScopedEnvVar::set(
+            let _forward_url = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
                 &probe.forward_url,
             );
-            let _forward_token = gwt_core::test_support::ScopedEnvVar::set(
+            let _forward_token = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
                 "fake-host-token",
             );
-            let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+            let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 worktree.join("managed-runtime.json"),
             );
