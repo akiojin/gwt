@@ -8,7 +8,7 @@ use std::{
 };
 
 use gwt_core::index_coordinator::{
-    IndexCoordinator, TargetKey, INTERACTIVE_SEARCH_ADMISSION_DEADLINE,
+    HeavyWaitCause, IndexCoordinator, TargetKey, INTERACTIVE_SEARCH_ADMISSION_DEADLINE,
 };
 use serde_json::Value;
 
@@ -373,6 +373,8 @@ pub(crate) fn search_project_index_attempt(
                 "query_encode",
                 "query",
                 "assemble",
+                // Issue #8112 AC-1: contained in index_read + query.
+                "verify_members",
             ] {
                 if let Some(elapsed) = timings
                     .get(phase)
@@ -1235,42 +1237,73 @@ fn search_transport_unavailable(worker_dir: &Path, fallback: &str) -> IndexSearc
 /// Admission shares the search attempt's absolute deadline. If the slot is
 /// unavailable, return the existing retryable error without starting model
 /// work alongside the current holder.
+///
+/// The second value is the holder this search waited behind (Issue #8112
+/// AC-1): `None` when the lease was free or was never requested.
 fn acquire_search_heavy_lease(
     project_root: &Path,
     repo_hash: &str,
     worktree_hash: Option<&str>,
-) -> Result<gwt_core::index_coordinator::HeavyLease, IndexSearchAttemptError> {
-    let deadline = gwt_core::operation_deadline::ensure_remaining("search heavy admission")
-        .map_err(|_| search_unavailable_error("search admission deadline expired"))?;
+) -> (
+    Result<gwt_core::index_coordinator::HeavyLease, IndexSearchAttemptError>,
+    Option<HeavyWaitCause>,
+) {
+    let deadline = match gwt_core::operation_deadline::ensure_remaining("search heavy admission") {
+        Ok(deadline) => deadline,
+        Err(_) => {
+            return (
+                Err(search_unavailable_error(
+                    "search admission deadline expired",
+                )),
+                None,
+            )
+        }
+    };
     let timeout = deadline.map_or(INTERACTIVE_SEARCH_ADMISSION_DEADLINE, |deadline| {
         INTERACTIVE_SEARCH_ADMISSION_DEADLINE
             .min(deadline.saturating_duration_since(Instant::now()))
     });
-    let coordinator = IndexCoordinator::open_default()
-        .map_err(|_| search_unavailable_error("search coordinator unavailable"))?;
+    let coordinator = match IndexCoordinator::open_default() {
+        Ok(coordinator) => coordinator,
+        Err(_) => {
+            return (
+                Err(search_unavailable_error("search coordinator unavailable")),
+                None,
+            )
+        }
+    };
     let key = TargetKey::search(repo_hash, worktree_hash);
-    coordinator
-        .acquire_interactive_search_heavy(&key, timeout)
-        .map(|mut heavy| {
+    match coordinator.acquire_interactive_search_heavy(&key, timeout) {
+        Ok(mut heavy) => {
             heavy.record_runner_context(project_root, "search-multi", "interactive");
-            heavy
-        })
-        .map_err(|error| {
+            let waited_behind = heavy.waited_behind();
+            (Ok(heavy), waited_behind)
+        }
+        Err(error) => {
             tracing::debug!(
                 target: "gwt::index",
                 %error,
                 "search heavy admission failed"
             );
-            IndexSearchAttemptError::Unavailable(IndexSearchUnavailable {
-                reason: "search heavy lease unavailable".to_string(),
-                retry_after_ms: SEARCH_RETRY_AFTER_MS,
-                holder: coordinator
-                    .heavy_lease_status()
-                    .ok()
-                    .and_then(|status| crate::index_resources::index_runner_holder(&status))
-                    .map(Box::new),
-            })
-        })
+            let status = coordinator.heavy_lease_status().ok();
+            let waited_behind = status
+                .as_ref()
+                .and_then(|status| status.wait_cause())
+                .or(Some(HeavyWaitCause::Other));
+            (
+                Err(IndexSearchAttemptError::Unavailable(
+                    IndexSearchUnavailable {
+                        reason: "search heavy lease unavailable".to_string(),
+                        retry_after_ms: SEARCH_RETRY_AFTER_MS,
+                        holder: status
+                            .and_then(|status| crate::index_resources::index_runner_holder(&status))
+                            .map(Box::new),
+                    },
+                )),
+                waited_behind,
+            )
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1298,12 +1331,18 @@ fn run_batch_scope_search(
     // pending interactive claimant is also what makes a running background
     // build hand the lease back at its next document checkpoint.
     let admission_started = Instant::now();
-    let heavy = acquire_search_heavy_lease(project_root, repo_hash, worktree_hash);
-    crate::perf::record_route_phase(
-        crate::perf::PerfRoute::Search,
-        "admission",
-        admission_started.elapsed(),
-    );
+    let (heavy, waited_behind) = acquire_search_heavy_lease(project_root, repo_hash, worktree_hash);
+    let admission = admission_started.elapsed();
+    crate::perf::record_route_phase(crate::perf::PerfRoute::Search, "admission", admission);
+    // Issue #8112 AC-1: the same wait again under the holder that caused it,
+    // only for a search that actually waited.
+    if let Some(cause) = waited_behind {
+        crate::perf::record_route_phase(
+            crate::perf::PerfRoute::Search,
+            &format!("admission.{}", cause.as_str()),
+            admission,
+        );
+    }
     let _heavy = heavy?;
     let worker_dir = search_worker_dir();
     let deadline = gwt_core::operation_deadline::current()
@@ -3375,14 +3414,17 @@ mod tests {
             Instant::now() + Duration::from_millis(100),
         );
 
-        let error = match acquire_search_heavy_lease(
-            &temp.path().join("request-project"),
-            "request-repo",
-            None,
-        ) {
+        let (admission, waited_behind) =
+            acquire_search_heavy_lease(&temp.path().join("request-project"), "request-repo", None);
+        let error = match admission {
             Ok(_) => panic!("foreign holder must block admission"),
             Err(error) => error,
         };
+        // Issue #8112 AC-1: the refused wait is attributed to its holder.
+        assert_eq!(
+            waited_behind,
+            Some(gwt_core::index_coordinator::HeavyWaitCause::BackgroundIssueIndex)
+        );
         assert_eq!(error.error_code(), Some("SEARCH_UNAVAILABLE"));
         let diagnostic = error.to_string();
         assert!(
