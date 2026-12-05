@@ -507,6 +507,7 @@ mod tests {
             sync::{Arc, RwLock},
         };
 
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
         use gwt_core::repo_hash::ProjectKey;
         use ring::{
             rand::SystemRandom,
@@ -515,10 +516,10 @@ mod tests {
 
         use crate::{
             mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
-            mobile_transport::{MobileSnapshotDelivery, SnapshotSendError},
+            mobile_transport::{MobileSnapshotDelivery, MobileSnapshotError, SnapshotSendError},
             persistence::{default_workspace_state, ProjectKind},
             project_transport::{ClientHub, ClientScope},
-            protocol::{ProjectTabView, WorkspaceView},
+            protocol::{BackendEvent, ProjectTabView, WorkspaceView},
         };
 
         const NOW: u64 = 1_000_000;
@@ -549,6 +550,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(snapshot.frame_count(), 2);
+        let terminal_event = BackendEvent::TerminalSnapshot {
+            id: "claude-1".into(),
+            data_base64: STANDARD.encode(vec![b'a'; 10_000]),
+        };
+        let terminal_snapshot = MobileSnapshotDelivery::from_terminal_snapshot(
+            &terminal_event,
+            "terminal-1",
+            &project,
+            &project,
+            allows_pane,
+        )
+        .unwrap();
+        assert_eq!(terminal_snapshot.frame_count(), 2);
+        let foreign_project = ProjectKey::parse("fedcba9876543210").unwrap();
+        assert!(matches!(
+            MobileSnapshotDelivery::from_terminal_snapshot(
+                &terminal_event,
+                "terminal-1",
+                &project,
+                &foreign_project,
+                allows_pane,
+            ),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        assert!(matches!(
+            MobileSnapshotDelivery::from_terminal_snapshot(
+                &terminal_event,
+                "terminal-1",
+                &project,
+                &project,
+                |_| false,
+            ),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        assert!(matches!(
+            MobileSnapshotDelivery::from_terminal_snapshot(
+                &BackendEvent::TerminalOutput {
+                    id: "claude-1".into(),
+                    data_base64: "YQ==".into(),
+                },
+                "terminal-1",
+                &project,
+                &project,
+                allows_pane,
+            ),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
 
         let clients = ClientHub::default();
         clients.register_scoped("phone".into(), ClientScope::Project(project.clone()));
@@ -601,7 +649,24 @@ mod tests {
                     let foreign_peer =
                         PeerBinding::new(host_identity(), foreign_id, [1; 32], [2; 32]).unwrap();
                     let foreign_connection = authenticate(&foreign_peer, foreign_id);
-                    let pane_allowed = Cell::new(false);
+                    let pane_allowed = Cell::new(true);
+                    let mut send_terminal = |index| {
+                        terminal_snapshot.try_send_frame(
+                            index,
+                            host,
+                            &connection,
+                            &client,
+                            || NOW,
+                            |id| pane_allowed.get() && allows_pane(id),
+                        )
+                    };
+                    assert_eq!(send_terminal(0), Ok(true));
+                    pane_allowed.set(false);
+                    assert_eq!(send_terminal(1), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    assert_eq!(send_terminal(1), Ok(true));
+
+                    pane_allowed.set(false);
                     let mut send = |index, connection: &MobileConnection, client| {
                         snapshot.try_send_frame(
                             index,
@@ -641,17 +706,29 @@ mod tests {
             |event| {
                 if let Event::ChannelData(data) = event {
                     assert!(!data.binary);
+                    assert!(data.data.len() <= MAX_FRAME_BYTES);
                     received.push(serde_json::from_slice::<serde_json::Value>(&data.data).unwrap());
                 }
                 None
             },
         )
         .unwrap();
-        assert_eq!(received.len(), 1);
-        assert_eq!(received[0]["type"], "snapshot_chunk");
-        assert_eq!(received[0]["snapshot_id"], "snapshot-1");
-        assert_eq!(received[0]["index"], 0);
-        assert_eq!(received[0]["count"], 2);
+        assert_eq!(received.len(), 3);
+        let mut terminal_bytes = Vec::new();
+        for (index, frame) in received[..2].iter().enumerate() {
+            assert_eq!(frame["type"], "snapshot_chunk");
+            assert_eq!(frame["snapshot_id"], "terminal-1");
+            assert_eq!(frame["index"], index);
+            assert_eq!(frame["count"], 2);
+            STANDARD
+                .decode_vec(frame["data_base64"].as_str().unwrap(), &mut terminal_bytes)
+                .unwrap();
+        }
+        assert_eq!(terminal_bytes, serde_json::to_vec(&terminal_event).unwrap());
+        assert_eq!(received[2]["type"], "snapshot_chunk");
+        assert_eq!(received[2]["snapshot_id"], "snapshot-1");
+        assert_eq!(received[2]["index"], 0);
+        assert_eq!(received[2]["count"], 2);
     }
 
     // A browser that heeds the Host answer cannot send an oversized frame, so
