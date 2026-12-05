@@ -3,7 +3,7 @@ id: terminal-emulation
 title: ターミナルエミュレーション — vt100 レンダリング、scrollback、選択
 area: terminal
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -226,6 +226,15 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - **FR-6860**: A ready GUI terminal must parse queued RAW output and in-flight xterm writes at their existing grid before applying a new fitted grid. Relative CSI erases must leave only the current spinner line after resize and dense output. Preserve snapshot recovery and input behavior.（#6860）
 - **FR-7221**: The vendored xterm browser process shim must not classify the browser as Node. macOS Option+drag must force local selection without PTY mouse reports; Windows/Linux Shift+drag and existing wheel/copy behavior remain unchanged.（#7221）
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+#7007 のターミナル表示の項目（58・185・192）と、項目140の是正単位 (e) のターミナル表示側を統合する。
+
+- **FR-016**: ターミナル表示の要件は、browser-terminal（bt）で実際に起きて解決した描画問題が再発しないこととして定める。問題を再現したり許容したりする前提にしない。要件は次のとおり。(1) 出力のスケジューリング：フレーム合流とバッチ書き込みにより、大量の出力が流れても入力と描画が詰まらない。(2) スクロールの性能が時間とともに劣化しない（蓄積型の重さが出ない）。(3) ワイド文字の残像や文字の重なりが出ない。(4) スクロールバックの再生（再接続時の再送）が途中で切れない。(5) 端末への問い合わせに対する応答（前景色・背景色の応答、一次 DA 等）が正しく、入力欄の帯のような表示崩れが出ない。(6) セッションがサーバー再起動等で消えても固着せず、自動で復帰する（入力が無言で捨てられない）（#7007 項目58）
+- **FR-017**: FR-016 の6要件の合否は、数値基準ではなく、実機での再現手順（bt で実証された問題の再現手順を実機で踏み、起きないことを確認する手順）を要件に含めて判定する。実装スライス T-036（#7654、v3 総合 E2E）の合格基準は、この再現手順と対応させる（#7007 項目185。項目58の補足）
+- **FR-018**: ターミナル表示は「見るだけ」の表示ではなく、bt と同じく入力もできる実ターミナルとして扱う。権限「通常（都度確認）」の確認は、ツール自身の確認プロンプトにターミナルの中で答える形とし、gwt 側の別の確認 UI は作らない。サインイン用シェル・ツールのセットアップ・セッションの再開も、この入力できる前提で扱う。FR-016 の描画要件は維持する（#7007 項目192）
+- **FR-019**: ターミナル表示に出る推論レベル・速度は、ツール側の実際の段階の表記ではなく、共通語彙（推論レベルは低め／標準／高め／最大、速度は通常／速め／最速）で出す。語彙とツール側の段階との対応付け自体は agent-registry（#7007 項目181、バッチ B21 で作成）が持つ（#7007 項目140の是正単位 (e)）
+
 ## 受け入れ基準
 
 - **AC-001**: 既存の 17 以上のキーバインドおよびビューポートテストが引き続き通る。（検証方法：テスト実行。原典 SC-001）
@@ -280,6 +289,13 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - **AC-050**: reproduce old-width wrap plus relative cursor-up/erase concurrent with resize; verify no stale rows in isolated headed Chromium dark/light, capture screenshots and zero console/page errors. Audit v9.154.0 and Issues #6806/#6730 history.（検証方法：実機検証。#6860 の Acceptance）
 - **AC-051**: A deterministic platform regression and macOS headed Chromium dark/light exercise this contract.（検証方法：テスト実行と実機検証。#7221 の Acceptance）
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **AC-052**: bt で実証された描画問題の再現手順を実機で踏み、FR-016 の6要件（出力のスケジューリング、スクロール性能の非劣化、ワイド文字の残像・重なりなし、スクロールバック再生の完走、端末問い合わせ応答の正常、セッション消失時の自動復帰）のいずれも起きないことを確認する。（検証方法：実機検証）（#7007 項目58）
+- **AC-053**: FR-016 の6要件の合否判定が数値基準ではなく実機の再現手順で行われ、その再現手順が要件として保持され、実装スライス T-036（#7654）の合格基準と対応付けられている。（検証方法：要件と合格基準の対応確認）（#7007 項目185）
+- **AC-054**: ターミナル表示で入力ができ、権限「通常（都度確認）」の確認にツール自身の確認プロンプトへターミナルの中で答えられ、gwt 側の別の確認 UI が出ない。サインイン用シェル・ツールのセットアップ・セッションの再開も入力できるターミナルとして扱われる。（検証方法：実機検証）（#7007 項目192）
+- **AC-055**: ターミナル表示に出る推論レベル・速度が共通語彙（低め／標準／高め／最大、通常／速め／最速）で表示され、ツール側の実際の段階の表記が出ない。（検証方法：表示確認）（#7007 項目140の是正単位 (e)）
+
 ## 非機能要件
 
 - **NF-001**: 60fps の視覚的滑らかさを維持するため、1 フレームあたりのレンダリング遅延は 16ms 未満とする。（測定条件：レンダリングパス計測。原典 NFR-001）
@@ -302,3 +318,4 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 ## 変更履歴
 
 - v1 r1（2026-12-04）：Issue #1919 から転記。原典はコメント格納型（issuecomment-6858689951／6858690364 の統合版）で、後続 Issue #3350・#4104・#6693・#6730・#6860・#7221 の追補を含む。番号の付け替え（冒頭節 FR→FR-013〜FR-015、SC→AC、本体 NFR→NF）は転記注記と `specs/MIGRATION.md` の対応表に記録した。内容の変更はしていない。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目58・185・192 と項目140の是正単位 (e) を統合し、FR-016〜FR-019・AC-052〜AC-055 を追記した。対応表は specs/MIGRATION.md を参照。
