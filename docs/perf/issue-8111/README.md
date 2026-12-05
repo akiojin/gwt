@@ -223,11 +223,54 @@ target/release/examples/work_items_save_probe measure  <dir>/project-state/works
 
 control は、変更前の source で同じ example を build した binary を使う。
 
-## 6. 次の作業
+## 6. close proof の base store（AC-2、SPEC #2359 FR-8111）
 
-1. AC-2 の残り: close proof を保存のたびに全件書き直さない持ち方へ変える。旧 binary が同じ
-   ファイルを読み書きするため、形式の変更と移行の方針は SPEC #2359 の設計と PM の裁定を要する。
-2. P14 の他の projection I/O（1 回の適用で 3 回の読み込み、gwtd 側の読み込み、marker）は未着手。
-3. P01 と P15 は、projection の読み書きを変えてもバジェットに届かない。主要因は症状側の
+§5 で残った時間の所在は、保存のたびに全件を書き直す close proof だった。compaction で inline から
+落ちた close identity を Work 単位の追記 file（base store、`works.close-proofs.base/`）へ移し、
+root proof（従来の `works.close-proofs.json`、version 1 のまま）には Work ごとに base store の状態を
+束縛する entry を 1 件だけ持たせる。設計と受け入れシナリオは SPEC #2359 の「Issue #8111: close proof
+base store」にある。
+
+配送は 2 段階に分ける。版の違う binary が同じ project-state を読み書きするためである
+（単体の gwtd も `workspace.ensure` や PR の metadata 同期で `works.json` と close proof を自分で書く）。
+
+| 段階 | root proof に書く内容 | base store より古い binary への影響 |
+|---|---|---|
+| 1 | 従来どおり全件（加えて base store と束縛） | なし |
+| 2 | inline の identity、未昇格の identity、束縛だけ | compaction 済みの close を持つ Work の Done 確認が失敗する |
+
+段階 2 は、Host と各 worktree の checkout が段階 1 以降になってから入れる。時期は owner の裁定を要する。
+
+### 実測（保存 1 回）
+
+条件は §5 と同じ（同じ合成 fixture を条件ごとに複製、Apple M5 Max、macOS 27.2.1、release build、
+load average 3.9〜4.6、未統制）。各条件とも、移行を含む最初の 2 回を測定から除いた。
+段階 2 の値は、段階を選ぶ定数を一時的に反転した build で測った参考値で、配送する挙動ではない。
+
+| 条件 | 対象 SHA / version | host・OS | fixture・負荷 | n | p50 ms | p95 ms | 最悪 ms | 成功/失敗の内訳 | 外部 API 消費量 |
+|---|---|---|---|---:|---:|---:|---:|---|---|
+| control（1 巡目） | origin/develop `6a0c7bf712` 相当 | 上記 | §5 と同じ | 20 | 1657.7 | 2181.0 | 2314.6 | 20/0 | なし |
+| §5 の変更（1 巡目） | control + §5 | 上記 | 同上 | 20 | 876.7 | 912.8 | 927.4 | 20/0 | なし |
+| 段階 1（1 巡目） | control + §5 + base store | 上記 | 同上 | 20 | 865.9 | 897.6 | 917.1 | 20/0 | なし |
+| 段階 2（1 巡目、参考） | 段階 1 の定数を反転 | 上記 | 同上 | 20 | 539.4 | 552.4 | 554.6 | 20/0 | なし |
+| control（2 巡目） | 同上 | 上記 | 同上 | 20 | 1496.9 | 1526.3 | 1561.5 | 20/0 | なし |
+| §5 の変更（2 巡目） | 同上 | 上記 | 同上 | 20 | 862.1 | 892.9 | 902.0 | 20/0 | なし |
+| 段階 1（2 巡目） | 同上 | 上記 | 同上 | 20 | 865.0 | 894.1 | 898.6 | 20/0 | なし |
+| 段階 2（2 巡目、参考） | 同上 | 上記 | 同上 | 20 | 537.6 | 548.9 | 550.8 | 20/0 | なし |
+
+- 段階 1 は §5 の変更と同じ所要時間で、base store の追加による劣化は無い。保存時間は短くならない。
+- 段階 2 では `works.close-proofs.json` が 161 MB から 10 MB になり、保存は p50 で約 538 ms になる。
+  10 MB は inline event の close identity（約 44,000 件 × 2 snapshot）で、close stream の行数には比例しない。
+  base store は 67 MB（追記のみ、保存時には読まない）。
+- **段階 2 でも保存だけでバジェット（500 ms）を超える**。残りは `works.json`（70 MB）の decode、hash、
+  serialize で、Work の件数に比例する。close proof とは別の対象である。
+
+## 7. 次の作業
+
+1. 段階 2（root proof から base identity を落とす）: 対応 version の下限についての owner の裁定後に、
+   定数の反転と P14 の測定を別 PR で行う。
+2. `works.json` の全体読み書き: 段階 2 の後に残る保存時間の所在。Work の件数に比例する。未着手。
+3. P14 の他の projection I/O（1 回の適用で 3 回の読み込み、gwtd 側の読み込み、marker）は未着手。
+4. P01 と P15 は、projection の読み書きを変えてもバジェットに届かない。主要因は症状側の
    Issue（#8105、#8109）で扱う必要があり、本 Issue の AC-4 の範囲は PM の裁定を要する。
-4. Host に計測入りの version が導入された後、P14 の Host 側を共有 perf log で照合する。
+5. Host に計測入りの version が導入された後、P14 の Host 側を共有 perf log で照合する。
