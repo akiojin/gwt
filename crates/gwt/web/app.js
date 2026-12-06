@@ -1981,6 +1981,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (routeProjectMissing || generation !== socketReceiveDispatcherGeneration) return;
           send({
             kind: "startup_auto_resume_ready",
+            // Issue #8105: lets the backend leave out the time before this page was opened.
+            navigation_ms: performance.now(),
           });
         };
         // Background tabs may suspend frames; readiness must still reach the backend.
