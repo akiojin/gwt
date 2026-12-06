@@ -8,12 +8,14 @@ import math
 from pathlib import Path
 
 HERE = Path(__file__).parent
-# r11-r13 measure the delivered change and were declared as the judging set
-# before they ran. r3-r10 measured an earlier treatment that opened only the
-# Project connection early (see README.md).
+# r14-r16 measure the delivered change and were declared as the judging set
+# before they ran. r11-r13 measured it without the deferred terminals, and
+# r3-r10 an earlier treatment that opened only the Project connection early
+# (see README.md).
 EARLIER_LOADED = ["r3", "r4", "r5", "r6", "r7"]
 EARLIER = ["r8", "r9", "r10"]
-JUDGING = ["r11", "r12", "r13"]
+WITHOUT_DEFERRED_TERMINALS = ["r11", "r12", "r13"]
+JUDGING = ["r14", "r15", "r16"]
 
 
 def rank(values, q):
@@ -29,12 +31,14 @@ def p03(name):
     return next(route for route in json.loads((HERE / name).read_text()) if route["path"] == "P03")
 
 
-for title, rounds in (("judging set r11-r13", JUDGING), ("earlier treatment r8-r10", EARLIER),
+for title, rounds in (("judging set r14-r16", JUDGING),
+                      ("treatment without deferred terminals r11-r13", WITHOUT_DEFERRED_TERMINALS),
+                      ("earlier treatment r8-r10", EARLIER),
                       ("earlier treatment under load r3-r7", EARLIER_LOADED),
                       ("earlier treatment r3-r10", EARLIER_LOADED + EARLIER)):
     print(f"\n### {title}\n\n| run | n | p50 ms | p95 ms | max ms |\n|---|---:|---:|---:|---:|")
     for arm in ("control", "treatment"):
-        every, empty, shells, transferred, early = [], [], [], [], 0
+        every, empty, shells, transferred, early, parsing, terminals = [], [], [], [], 0, 0, []
         for round_name in rounds:
             both = []
             for theme in ("dark", "light"):
@@ -46,6 +50,10 @@ for title, rounds in (("judging set r11-r13", JUDGING), ("earlier treatment r8-r
                 shells += samples[1::2]
                 transferred += [switch["transferred_bytes"] for switch in route["switches"]]
                 early += sum(switch["socket_ms"] < switch["app_js_ms"] for switch in route["switches"])
+                # Recorded from r14 on.
+                parsing += sum(switch.get("socket_while_parsing", False) for switch in route["switches"])
+                terminals += [switch["terminals_before_first_frame"] for switch in route["switches"]
+                              if "terminals_before_first_frame" in switch]
             every += both
             if len(rounds) <= 5:
                 row(f"{arm} {round_name}", both)
@@ -54,3 +62,6 @@ for title, rounds in (("judging set r11-r13", JUDGING), ("earlier treatment r8-r
         row(f"{arm}, to the Project with 20 Shells", shells)
         print(f"<!-- {arm}: transferred per switch {min(transferred)}..{max(transferred)} bytes; "
               f"connection before app.js in {early}/{len(transferred)} switches -->")
+        if terminals:
+            print(f"<!-- {arm}: connection while the document was parsing in {parsing}/{len(transferred)} switches; "
+                  f"terminals opened before the first frame {min(terminals)}..{max(terminals)} -->")
