@@ -342,8 +342,9 @@ impl EmbeddedServer {
             .route(
                 "/p/{repo_hash}",
                 get(
-                    |axum::extract::Path(repo_hash): axum::extract::Path<String>| async move {
-                        embedded_web::project_route_response(&repo_hash)
+                    |axum::extract::Path(repo_hash): axum::extract::Path<String>,
+                     headers: HeaderMap| async move {
+                        embedded_web::project_route_response(&repo_hash, &headers)
                     },
                 ),
             )
@@ -490,7 +491,9 @@ fn route_root_js_modules(mut router: Router<ServerState>) -> Router<ServerState>
         let asset = *asset;
         router = router.route(
             asset.path,
-            get(move || async move { embedded_web::root_js_module_response(asset) }),
+            get(move |headers: HeaderMap| async move {
+                embedded_web::root_js_module_response(asset, &headers)
+            }),
         );
     }
     router
@@ -502,7 +505,9 @@ fn route_static_assets(mut router: Router<ServerState>) -> Router<ServerState> {
     for asset in embedded_web::static_assets() {
         router = router.route(
             asset.route,
-            get(move || async move { embedded_web::static_asset_response(asset) }),
+            get(move |headers: HeaderMap| async move {
+                embedded_web::static_asset_response(asset, &headers)
+            }),
         );
     }
     router

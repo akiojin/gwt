@@ -1302,7 +1302,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // A restarted backend has its own restore gate, even when this page survives.
         startupAutoResumeReadySent = false;
         setConnectionState(true, recoverSnapshots);
-        send({ kind: "frontend_ready" });
+        if (socket !== earlyReadySocket) send({ kind: "frontend_ready" });
+        earlyReadySocket = null;
         closeProjectController.reconnect();
         if (socketProjectKey) projectPageMetadata.reportAttention();
         let replayedReleaseNotesId = null;
@@ -1464,7 +1465,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (hubSocket && hubSocket.readyState <= WebSocket.OPEN) return;
         if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
         hubReconnectTimer = null;
-        const connection = new WebSocket(websocketUrl(null));
+        const earlyHub = takeEarlyHubSocket();
+        const connection = earlyHub ? earlyHub.socket : new WebSocket(websocketUrl(null));
         hubSocket = connection;
         const dispatcher = createSocketReceiveDispatcher({
           receive: (event) => {
@@ -1477,20 +1479,28 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             source: `receive:${eventKind || "unknown"}`, error,
           }),
         });
-        connection.addEventListener("open", () => {
+        const handleHubOpen = () => {
           if (hubSocket !== connection) return;
           if (socket === connection) handleSocketOpen();
-          else connection.send(JSON.stringify({ kind: "frontend_ready" }));
+          // The page already asked on a connection it opened (Issue #8106).
+          else if (!earlyHub) connection.send(JSON.stringify({ kind: "frontend_ready" }));
           const replayedCloneSearchQueries = [];
           for (const message of pendingHubMessages.splice(0)) {
             connection.send(JSON.stringify(message));
             if (message.kind === "github_repository_search") replayedCloneSearchQueries.push(message.query);
           }
           resyncCloneProjectSearch(replayedCloneSearchQueries);
-        });
+        };
+        connection.addEventListener("open", handleHubOpen);
         connection.addEventListener("message", (event) => {
           if (hubSocket === connection) dispatcher.handle(event);
         });
+        if (earlyHub && connection.readyState === WebSocket.OPEN) {
+          handleHubOpen();
+          for (const event of earlyHub.events) {
+            if (hubSocket === connection) dispatcher.handle(event);
+          }
+        }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
           clearPickerPending();
@@ -1527,10 +1537,51 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (previousSocket && previousSocket !== hubSocket && socketProjectKey
           && previousSocket !== socketInputHandoff?.socket) previousSocket.close();
         socketProjectKey = projectKey;
-        socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;
+        const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
+        if (early) socket = early.socket;
+        else socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;
         setConnectionState(false);
         if (projectKey) installSocketEventHandlers(socket, force === true);
         else if (socket.readyState === WebSocket.OPEN) handleSocketOpen();
+        if (early) {
+          earlyReadySocket = socket;
+          if (socket.readyState === WebSocket.OPEN) {
+            // It opened before this module ran: deliver what it buffered, in order.
+            handleSocketOpen(force === true);
+            for (const event of early.events) {
+              if (socket === early.socket) handleSocketMessage(event);
+            }
+          }
+        }
+      }
+
+      // Issue #8106: index.html opens the Project connection before this module
+      // loads and asks for its snapshot. It serves the first connection of the
+      // page load, whose open handler therefore does not ask again.
+      let earlyReadySocket = null;
+      function takeEarlyProjectSocket(projectKey) {
+        const early = window.__gwtEarlyProjectSocket;
+        if (!early) return null;
+        window.__gwtEarlyProjectSocket = null;
+        const events = early.events;
+        early.events = null;
+        if (early.projectKey !== projectKey || early.socket.readyState > WebSocket.OPEN) {
+          try { early.socket.close(); } catch { /* already closed */ }
+          return null;
+        }
+        return { socket: early.socket, events };
+      }
+
+      // The page opens the Hub connection first so both are created in the
+      // order this module creates them. It is adopted once, while still usable.
+      function takeEarlyHubSocket() {
+        const early = window.__gwtEarlyHubSocket;
+        if (!early) return null;
+        window.__gwtEarlyHubSocket = null;
+        const events = early.events;
+        early.events = null;
+        if (early.socket.readyState > WebSocket.OPEN) return null;
+        return { socket: early.socket, events };
       }
 
       function emptyWorkspace() {
@@ -2854,6 +2905,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (!worksSurface.isVisible(windowId)) worksSurface.reveal(windowId);
         }
         splitSurfaces?.focusWindow(windowId);
+        openDeferredTerminal(windowId);
         const targetElement = windowMap.get(windowId);
         if (focusedId === windowId && targetElement?.classList.contains("focused")) {
           return;
@@ -3464,6 +3516,56 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (replacedSession) requestSocketSnapshots();
 
         return runtime;
+      }
+
+      // Issue #8106: opening a terminal costs about a millisecond of main
+      // thread time. The first workspace render of a page opens only the
+      // frontmost window's terminal; the others open once that frame has been
+      // presented. Their output and snapshots wait in the queues that already
+      // cover a window without a runtime, so nothing is lost. Later renders
+      // and windows created afterwards open their terminal at once.
+      const deferredTerminalMounts = new Map();
+      let initialTerminalMounts = "pending";
+      function mountWindowTerminal(windowData, terminalRoot) {
+        const id = windowData.id;
+        if (initialTerminalMounts !== "pending" || id === focusedId || id === frontmostTerminalWindowId()) {
+          deferredTerminalMounts.delete(id);
+          return frontendUnits.terminalHost.createRuntime(id, terminalRoot);
+        }
+        if (deferredTerminalMounts.size === 0) {
+          // After the frame that presents the workspace (and its report).
+          requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(drainDeferredTerminalMounts, 0)));
+        }
+        deferredTerminalMounts.set(id, terminalRoot);
+        return null;
+      }
+      function frontmostTerminalWindowId() {
+        let front = null;
+        for (const data of activeWorkspace().windows || []) {
+          if (surfaceForWindow(data) !== "terminal" || isContainedPlacement(data)) continue;
+          if (!front || (data.z_index ?? 0) >= (front.z_index ?? 0)) front = data;
+        }
+        return front?.id ?? null;
+      }
+      function openDeferredTerminal(id) {
+        const terminalRoot = deferredTerminalMounts.get(id);
+        if (!terminalRoot) return;
+        deferredTerminalMounts.delete(id);
+        const data = workspaceWindowById(id);
+        // A window that left this body in the meantime is mounted by its new host.
+        if (!data || !terminalRoot.isConnected || isContainedPlacement(data) || worksHost
+            || terminalMap.get(id)?.terminalContainer === terminalRoot) return;
+        frontendUnits.terminalHost.createRuntime(id, terminalRoot);
+      }
+      function drainDeferredTerminalMounts() {
+        initialTerminalMounts = "draining";
+        const started = performance.now();
+        for (const id of [...deferredTerminalMounts.keys()]) {
+          openDeferredTerminal(id);
+          if (performance.now() - started > 8) break;
+        }
+        if (deferredTerminalMounts.size) requestAnimationFrame(drainDeferredTerminalMounts);
+        else initialTerminalMounts = "done";
       }
 
       // SPEC-2008 Phase 26.A / FR-057: run the initial fit + replay
@@ -4440,7 +4542,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           // this inactive surface body. Mounting it here would steal the live terminal
           // away from the visible host.
           if (!isContainedPlacement(windowData)) {
-            frontendUnits.terminalHost.createRuntime(windowData.id, terminalRoot);
+            mountWindowTerminal(windowData, terminalRoot);
           }
           // SPEC #3885 FR-011: an Issue-bound agent gets its Issue header above the
           // terminal it already owns; the terminal itself stays interactive.
@@ -4680,9 +4782,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const terminalRoot = element.querySelector(".window-body .terminal-root");
           if (
             terminalRoot &&
-            terminalMap.get(windowData.id)?.terminalContainer !== terminalRoot
+            terminalMap.get(windowData.id)?.terminalContainer !== terminalRoot &&
+            deferredTerminalMounts.get(windowData.id) !== terminalRoot
           ) {
-            frontendUnits.terminalHost.createRuntime(windowData.id, terminalRoot);
+            mountWindowTerminal(windowData, terminalRoot);
           }
         }
         // SPEC #3885 FR-011: the Issue header follows the same live state the row's
@@ -5181,6 +5284,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectViewReadiness.rendered();
         sendStartupAutoResumeReady();
         startupMetrics.onWorkspaceRendered();
+        // Only the first workspace render of the page defers terminals.
+        if (initialTerminalMounts === "pending" && deferredTerminalMounts.size === 0) initialTerminalMounts = "done";
       });
 
       function receive(event) {
