@@ -112,7 +112,7 @@ function fixture({ routeProjectKey = null } = {}) {
     generateId: () => `release-${++releaseRequestSequence}`,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["activeProjectTab", "websocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "takeEarlyProjectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady"]) {
+  for (const name of ["activeProjectTab", "websocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "takeEarlyProjectSocket", "takeEarlyHubSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -318,6 +318,27 @@ test("Project tab adopts a still connecting early connection without asking twic
   socket.open();
   assert.equal(socket.sent.filter(message => message.kind === "frontend_ready").length, 1);
   assert.deepEqual(context.connectionStates, [false, true]);
+});
+
+test("Project tab adopts the Hub connection its page opened first without asking twice", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const hub = new context.WebSocket(routeWebSocketUrl("http://localhost:1234/", null));
+  hub.readyState = 1;
+  hub.sent.push({ kind: "frontend_ready" }); // the page's own open listener
+  context.window.__gwtEarlyHubSocket = { socket: hub, events: [] };
+  earlyProjectSocket(context);
+  context.connectSocket();
+  assert.equal(context.hubSocket, hub);
+  assert.deepEqual(sockets.map(entry => new URL(entry.url).search !== ""), [false, true],
+    "the Hub connection is still created before the Project connection, and neither twice");
+  assert.equal(hub.sent.filter(message => message.kind === "frontend_ready").length, 1);
+  assert.equal(context.window.__gwtEarlyHubSocket, null);
+
+  hub.close();
+  context.reconnectCallbacks.shift()();
+  const next = sockets.at(-1);
+  next.open();
+  assert.equal(next.sent[0].kind, "frontend_ready", "a reconnected Hub asks for its own state");
 });
 
 test("Project tab discards an early connection that closed or belongs to another Project", () => {

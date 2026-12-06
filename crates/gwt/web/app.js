@@ -1465,7 +1465,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (hubSocket && hubSocket.readyState <= WebSocket.OPEN) return;
         if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
         hubReconnectTimer = null;
-        const connection = new WebSocket(websocketUrl(null));
+        const earlyHub = takeEarlyHubSocket();
+        const connection = earlyHub ? earlyHub.socket : new WebSocket(websocketUrl(null));
         hubSocket = connection;
         const dispatcher = createSocketReceiveDispatcher({
           receive: (event) => {
@@ -1478,20 +1479,28 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             source: `receive:${eventKind || "unknown"}`, error,
           }),
         });
-        connection.addEventListener("open", () => {
+        const handleHubOpen = () => {
           if (hubSocket !== connection) return;
           if (socket === connection) handleSocketOpen();
-          else connection.send(JSON.stringify({ kind: "frontend_ready" }));
+          // The page already asked on a connection it opened (Issue #8106).
+          else if (!earlyHub) connection.send(JSON.stringify({ kind: "frontend_ready" }));
           const replayedCloneSearchQueries = [];
           for (const message of pendingHubMessages.splice(0)) {
             connection.send(JSON.stringify(message));
             if (message.kind === "github_repository_search") replayedCloneSearchQueries.push(message.query);
           }
           resyncCloneProjectSearch(replayedCloneSearchQueries);
-        });
+        };
+        connection.addEventListener("open", handleHubOpen);
         connection.addEventListener("message", (event) => {
           if (hubSocket === connection) dispatcher.handle(event);
         });
+        if (earlyHub && connection.readyState === WebSocket.OPEN) {
+          handleHubOpen();
+          for (const event of earlyHub.events) {
+            if (hubSocket === connection) dispatcher.handle(event);
+          }
+        }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
           clearPickerPending();
@@ -1560,6 +1569,18 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           try { early.socket.close(); } catch { /* already closed */ }
           return null;
         }
+        return { socket: early.socket, events };
+      }
+
+      // The page opens the Hub connection first so both are created in the
+      // order this module creates them. It is adopted once, while still usable.
+      function takeEarlyHubSocket() {
+        const early = window.__gwtEarlyHubSocket;
+        if (!early) return null;
+        window.__gwtEarlyHubSocket = null;
+        const events = early.events;
+        early.events = null;
+        if (early.socket.readyState > WebSocket.OPEN) return null;
         return { socket: early.socket, events };
       }
 

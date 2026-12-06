@@ -23,8 +23,8 @@
         }
       })();
     </script>
-    <!-- Issue #8106: a Project route starts its module graph and its scoped
-         connection while the stylesheets load; app.js adopts the connection. -->
+    <!-- Issue #8106: a Project route starts its module graph and its Hub and
+         Project connections while the stylesheets load; app.js adopts both. -->
     <link rel="modulepreload" href="/frontend-bootstrap.js" />
     <script>
       (function () {
@@ -35,9 +35,18 @@
         projectApp.href = "/app.js";
         document.head.append(projectApp);
         try {
-          var socket = new WebSocket(
-            (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host + "/ws?repo_hash=" + match[1]
-          );
+          var origin = (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host;
+          // The Hub connection is created first, as app.js creates them.
+          var hubSocket = new WebSocket(origin + "/ws");
+          var earlyHub = { socket: hubSocket, events: [] };
+          hubSocket.addEventListener("open", function () {
+            hubSocket.send('{"kind":"frontend_ready"}');
+          });
+          hubSocket.addEventListener("message", function (event) {
+            if (earlyHub.events) earlyHub.events.push(event);
+          });
+          window.__gwtEarlyHubSocket = earlyHub;
+          var socket = new WebSocket(origin + "/ws?repo_hash=" + match[1]);
           var early = { projectKey: match[1], socket: socket, events: [] };
           socket.addEventListener("open", function () {
             socket.send('{"kind":"frontend_ready"}');

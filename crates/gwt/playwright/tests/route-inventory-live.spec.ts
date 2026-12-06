@@ -226,6 +226,8 @@ test.describe("SPEC #3820 route budget gate", () => {
         budget: interaction + FRAME_BUDGET_MS, over_budget: !(scroll.p95 <= interaction + FRAME_BUDGET_MS) }];
       const observed = { path: "P03", target: "route:project.switch", judged: false, switches,
         ...await routeSamples(fixture.home, "route:project.switch", switchesFrom, GATE_SAMPLES) };
+      // The attachment is retained only for a failed run; the log always has the time.
+      console.log(`P03 route:project.switch ${theme} (observed, not judged): n ${observed.n} p50 ${observed.p50_ms}ms p95 ${observed.p95_ms}ms max ${observed.max_ms}ms`);
       const evidence = JSON.stringify([...gated, observed], null, 2);
       await info.attach(`route-budget-gate-${theme}`, { body: evidence, contentType: "application/json" });
       const out = process.env.GWT_PERF_INVENTORY_OUT;

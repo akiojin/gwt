@@ -8,10 +8,12 @@ import math
 from pathlib import Path
 
 HERE = Path(__file__).parent
-# r3-r7 explored the host's load; r8-r10 were declared as the judging set
-# before they ran (see README.md).
-EXPLORATION = ["r3", "r4", "r5", "r6", "r7"]
-JUDGING = ["r8", "r9", "r10"]
+# r11-r13 measure the delivered change and were declared as the judging set
+# before they ran. r3-r10 measured an earlier treatment that opened only the
+# Project connection early (see README.md).
+EARLIER_LOADED = ["r3", "r4", "r5", "r6", "r7"]
+EARLIER = ["r8", "r9", "r10"]
+JUDGING = ["r11", "r12", "r13"]
 
 
 def rank(values, q):
@@ -27,7 +29,9 @@ def p03(name):
     return next(route for route in json.loads((HERE / name).read_text()) if route["path"] == "P03")
 
 
-for title, rounds in (("judging set r8-r10", JUDGING), ("exploration r3-r7", EXPLORATION), ("all rounds", EXPLORATION + JUDGING)):
+for title, rounds in (("judging set r11-r13", JUDGING), ("earlier treatment r8-r10", EARLIER),
+                      ("earlier treatment under load r3-r7", EARLIER_LOADED),
+                      ("earlier treatment r3-r10", EARLIER_LOADED + EARLIER)):
     print(f"\n### {title}\n\n| run | n | p50 ms | p95 ms | max ms |\n|---|---:|---:|---:|---:|")
     for arm in ("control", "treatment"):
         every, empty, shells, transferred, early = [], [], [], [], 0
