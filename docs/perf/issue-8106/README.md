@@ -144,23 +144,27 @@ CI の `SPEC #3820 route budget gate`（`test.yml` の `Gate in-budget perf rout
 P03 の切替 20 回を追加し、遅さの原因だった仕組みを毎回判定する。
 
 - 切替 1 回で取得する JS / CSS が 256 KiB 未満であること（control 3,147,761 バイト、変更後 27,600 バイト）。
-- Project 用の WebSocket が `app.js` の受信完了より前に生成されること。
+- Project 用の WebSocket が、文書の解析中（module が動く前）に生成されること。
+  当初は「`app.js` の受信完了より前」で判定したが、再検証された `app.js` は接続の生成と
+  0.1ms 差で届くことがあり、CI で 1 回逆転して失敗したため、決定的な条件に替えた。
 
 P03 の所要時間は同じ実行で採取し、CI のログに 1 行出力する
 （`P03 route:project.switch <theme> (observed, not judged): …`）。判定には使わない。
-経路が予算を満たしておらず、共有 CI runner の速度で 100ms を安定して判定できないため。
+経路が予算を満たしておらず、共有 CI runner では値が大きく違うため
+（PR #8223 の CI 実行で p50 338〜340ms、p95 436〜437ms）。
 切替ごとの値を含む証跡（`route-budget-gate-<theme>`）はテスト結果に添付されるが、
 CI が成果物として保存するのは job が失敗した時だけ。
 
 意図的に劣化させた実装での RED: control のバイナリ（`5ca319b763`）で同じ gate を実行すると、
-`switches that downloaded their assets again` で失敗する（20 回すべて 3,147,761 バイト、
-接続の生成は `app.js` の受信後）。r3〜r13 の control 22 実行はすべて FAIL、
-treatment 22 実行はすべて PASS だった。
+`switches that downloaded their assets again` で失敗する（20 回すべて 3,147,761 バイト）。
+接続の条件も 20 回すべて満たさない（生成は文書の解析後）。r3〜r13 の control 22 実行は
+すべて FAIL、treatment 22 実行はすべて PASS だった（接続の条件は当時の形での判定）。
 
 ## ファイル
 
 - `r<N>-<control|treatment>-<dark|light>.json`: gate の証跡。`path: "P03"` の要素が
   `samples_ms`（切替順。偶数番目が空の Project、奇数番目が Shell 20 個の Project）と、
-  切替ごとの `transferred_bytes` / `socket_ms` / `app_js_ms` を持つ。
+  切替ごとの `transferred_bytes` / `socket_ms` / `app_js_ms` を持つ
+  （`socket_while_parsing` は r13 より後に追加した項目で、これらのファイルには無い）。
 - `runs.txt`: 各実行の開始時刻、load average、gate の結果。
 - `summarize.py`: 上の表の集計。

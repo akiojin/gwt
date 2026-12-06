@@ -168,20 +168,24 @@ test.describe("SPEC #3820 route budget gate", () => {
       // P03 (Issue #8106): a Project switch is a page navigation. Its value is over
       // the #3700 budget on a loaded host, so the route is reported here, not
       // judged. What made it slow is judged: a switch revalidates its assets
-      // instead of downloading them again, and the Project connection opens
-      // before app.js has arrived. Half of the switches land on the 20 Shells.
+      // instead of downloading them again, and the page opens the Project
+      // connection while the document is still parsing, before any module runs.
+      // Half of the switches land on the 20 Shells.
       await readLiveHubCatalog(page, fixture.url, {
         send: { kind: "reopen_recent_project", path: other.root },
         until: (catalog, expected) => catalog.projects.some(project => project.project_key === expected), arg: other.key,
       });
       await page.addInitScript(() => {
         window.WebSocket = new Proxy(window.WebSocket, { construct(Target, args) {
-          if (String(args[0]).includes("repo_hash=")) (window as any).__gwtProjectSocketAt ??= performance.now();
+          if (String(args[0]).includes("repo_hash=") && (window as any).__gwtProjectSocketAt === undefined) {
+            (window as any).__gwtProjectSocketAt = performance.now();
+            (window as any).__gwtProjectSocketWhileParsing = document.readyState === "loading";
+          }
           return new Target(...args as ConstructorParameters<typeof WebSocket>);
         } });
       });
       const switchesFrom = new Date();
-      const switches: Array<{ transferred_bytes: number; socket_ms: number; app_js_ms: number }> = [];
+      const switches: Array<{ transferred_bytes: number; socket_ms: number; socket_while_parsing: boolean; app_js_ms: number }> = [];
       for (let index = 0; index < GATE_SAMPLES; index += 1) {
         await page.goto(liveGwtProjectUrl(fixture.url, index % 2 === 0 ? other.key : projectKey), { referer: page.url() });
         await page.waitForLoadState("load");
@@ -191,6 +195,7 @@ test.describe("SPEC #3820 route budget gate", () => {
             .filter(entry => /\.(m?js|css)$/.test(new URL(entry.name).pathname));
           return { transferred_bytes: assets.reduce((sum, entry) => sum + entry.transferSize, 0),
             socket_ms: (window as any).__gwtProjectSocketAt,
+            socket_while_parsing: (window as any).__gwtProjectSocketWhileParsing === true,
             app_js_ms: assets.find(entry => entry.name.endsWith("/app.js"))!.responseEnd };
         }));
       }
@@ -237,7 +242,8 @@ test.describe("SPEC #3820 route budget gate", () => {
       }
       expect(gated.filter(route => !(route.budget > 0)).map(route => route.path), "routes without a #3700 budget").toEqual([]);
       expect(switches.filter(sample => !(sample.transferred_bytes < 256 * 1024)), "switches that downloaded their assets again").toEqual([]);
-      expect(switches.filter(sample => !(sample.socket_ms < sample.app_js_ms)), "switches that connected after app.js arrived").toEqual([]);
+      // Not socket_ms < app_js_ms: a revalidated app.js can arrive within 0.1 ms of the connection.
+      expect(switches.filter(sample => !sample.socket_while_parsing), "switches that connected only after the document was parsed").toEqual([]);
       // One list, so a single run names every route that left its budget.
       expect(gated.filter(route => route.over_budget !== false)
         .map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
