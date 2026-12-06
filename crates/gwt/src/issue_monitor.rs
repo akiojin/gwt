@@ -1249,8 +1249,10 @@ pub struct IssueMonitorPrefs {
         deserialize_with = "deserialize_launching_issues"
     )]
     pub launching_issues: Vec<IssueMonitorLaunchingIssue>,
-    /// SPEC #3200 FR-052: launch deliveries remain durable until the GUI
-    /// returns the matching delivery id in a Launched/LaunchFailed ACK.
+    /// SPEC #3200 FR-052: replayable deliveries survive until the GUI returns
+    /// the matching Launched/LaunchFailed ACK. Expiry also retires a delivery
+    /// after the windowless deadline (Issue #5140) or with terminal pane
+    /// evidence after the claim TTL (SPEC #3590 AC-3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_launch_deliveries: Vec<PendingIssueMonitorLaunchDelivery>,
     /// SPEC #3165 FR-100/FR-101: one-shot strategy for an issue's next launch.
@@ -15429,8 +15431,8 @@ impl IssueMonitorState {
     ///
     /// Issue #5140: a delivery with no created or observed window must release
     /// its slot after 120 seconds, even while its materializer is alive.
-    /// Created windows retain the ACK-driven contract: only a dead materializer
-    /// and an elapsed claim TTL allow the existing recovery path to requeue them.
+    /// Created windows retain the ACK grace period. After the claim TTL, a dead
+    /// materializer or a fresh terminal observation of its pane permits recovery.
     pub fn expire_stale_unbound_launches_with(
         &mut self,
         now: &str,
@@ -15465,25 +15467,7 @@ impl IssueMonitorState {
                 continue;
             }
             if let Some(diagnostic) = self.windowless_launch_stall_at(issue_number, now) {
-                if let Some(delivery) = self
-                    .pending_launch_deliveries
-                    .iter()
-                    .find(|delivery| delivery.issue_number == issue_number)
-                {
-                    // A scan rebase can replace the delivery while the local
-                    // claim identity still describes its predecessor.
-                    ensure_claim_release_effect(
-                        &mut self.pending_effects,
-                        self.effect_authority_epoch,
-                        &delivery.delivery_id,
-                        issue_number,
-                        &delivery.claim_id,
-                        &delivery.claim_owner,
-                    );
-                    self.claim_identities.remove(&issue_number);
-                } else {
-                    self.release_confirmed_claim_for_issue(issue_number);
-                }
+                self.release_expired_unbound_claim(issue_number);
                 self.clear_active_tracking(issue_number);
                 self.record_launch_failed_at(
                     issue_number,
@@ -15508,6 +15492,7 @@ impl IssueMonitorState {
                     .is_some_and(|pid| !is_process_alive(pid));
                 let stale = rfc3339_elapsed_secs(&delivery.created_at, now)
                     .is_some_and(|elapsed| elapsed >= ttl);
+                let terminal_pane = stale && self.observes_terminal_delivery_pane(delivery, now);
                 // Issue #4802 AC-1: a stale launch whose pane is running lost
                 // its ACK, not its launch. Bind the pane; never requeue an
                 // Issue that is already being worked.
@@ -15519,7 +15504,20 @@ impl IssueMonitorState {
                 {
                     continue;
                 }
-                if !(materializer_dead && stale) {
+                if !stale {
+                    continue;
+                }
+                if terminal_pane {
+                    self.release_expired_unbound_claim(issue_number);
+                    self.requeue_released_launch(
+                        issue_number,
+                        "materialized pane stopped before launch acknowledgement",
+                        now,
+                    );
+                    expired.push(issue_number);
+                    continue;
+                }
+                if !materializer_dead {
                     continue;
                 }
                 self.pending_launch_deliveries
@@ -15555,6 +15553,61 @@ impl IssueMonitorState {
             }
         }
         expired
+    }
+
+    fn observes_terminal_delivery_pane(
+        &self,
+        delivery: &PendingIssueMonitorLaunchDelivery,
+        now: &str,
+    ) -> bool {
+        let Some(window_id) = delivery.materialized_window_id.as_deref() else {
+            return false;
+        };
+        let Some((host_pid, _)) = self.window_snapshot_host else {
+            return false;
+        };
+        let Some(snapshot) = self.fresh_window_snapshot(now) else {
+            return false;
+        };
+        let Some((created_at, observed_at)) =
+            parse_rfc3339_utc(&delivery.created_at).zip(parse_rfc3339_utc(&snapshot.observed_at))
+        else {
+            return false;
+        };
+        delivery.materializer_window_id.as_deref() == Some(window_id)
+            && delivery.materializer_pid == Some(host_pid)
+            && created_at < observed_at
+            && parse_rfc3339_utc(now).is_some_and(|now| observed_at <= now)
+            && !self.has_observed_monitor_runtime(delivery.issue_number)
+            && self.monitor_canvas_windows().any(|pane| {
+                pane.window_id == window_id
+                    && pane.issue_number == Some(delivery.issue_number)
+                    && pane.monitor_owned
+                    && !pane.review_dispatch
+                    && !idle_window_is_alive(pane.status)
+            })
+    }
+
+    fn release_expired_unbound_claim(&mut self, issue_number: u64) {
+        if let Some(delivery) = self
+            .pending_launch_deliveries
+            .iter()
+            .find(|delivery| delivery.issue_number == issue_number)
+        {
+            // A scan rebase can replace the delivery while the local
+            // claim identity still describes its predecessor.
+            ensure_claim_release_effect(
+                &mut self.pending_effects,
+                self.effect_authority_epoch,
+                &delivery.delivery_id,
+                issue_number,
+                &delivery.claim_id,
+                &delivery.claim_owner,
+            );
+            self.claim_identities.remove(&issue_number);
+        } else {
+            self.release_confirmed_claim_for_issue(issue_number);
+        }
     }
 
     fn expire_saved_switch_resume(
@@ -32807,11 +32860,14 @@ mod tests {
         );
     }
 
-    /// Issue #3712 AC-2: an already-created window keeps the ACK-driven
-    /// contract until the materializer dies and the claim TTL has lapsed.
+    /// Issue #3712 AC-2 and SPEC #3590 AC-3: preserve the ACK grace period and
+    /// recover a dead materializer or an exactly observed terminal pane.
     #[test]
-    fn a_pending_delivery_whose_materializer_died_expires_after_claim_ttl() {
-        let mut monitor = test_monitor(IssueMonitorConfig::default());
+    fn a_pending_delivery_with_a_dead_materializer_or_pane_expires_after_claim_ttl() {
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            max_active: 1,
+            ..IssueMonitorConfig::default()
+        });
         scan_queued_candidates(&mut monitor, &[issue(42)], "2026-07-02T00:00:00Z");
         assert!(monitor.apply_confirmed_claim(
             42,
@@ -32834,6 +32890,12 @@ mod tests {
             "gui-a",
             "tab-1::agent-42",
         ));
+        assert!(monitor.mark_launch_delivery_workspace_durable(
+            42,
+            "launch:effect-42",
+            "gui-a",
+            "tab-1::agent-42",
+        ));
         assert_eq!(monitor.active_count(), 1);
 
         // Before the TTL a dead materializer changes nothing: the GUI may be
@@ -32848,13 +32910,44 @@ mod tests {
             .expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |pid| pid == 101)
             .is_empty());
         assert_eq!(monitor.active_count(), 1);
+        assert!(!monitor.has_capacity_for_monitor_spawn(43, false));
 
-        // After the TTL with the materializer gone the slot is released.
+        let mut dead_materializer = monitor.clone();
         assert_eq!(
-            monitor.expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| false),
+            dead_materializer.expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| false),
+            vec![42]
+        );
+
+        // A foreign canvas cannot prove that the pane on the materializer stopped.
+        let stopped = live_pane_observation("tab-1::agent-42", 42, WindowState::Stopped);
+        monitor.record_window_snapshot_from_host(
+            pane_snapshot("2026-07-02T00:30:59Z", vec![stopped.clone()]),
+            202,
+            1,
+            BTreeSet::new(),
+        );
+        assert!(monitor
+            .expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| true)
+            .is_empty());
+
+        monitor.record_window_snapshot_from_host(
+            pane_snapshot("2026-07-02T00:30:59Z", vec![stopped]),
+            101,
+            1,
+            BTreeSet::new(),
+        );
+        // Even if the GUI is still running, its stopped pane holds no slot.
+        assert_eq!(
+            monitor.expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| true),
             vec![42]
         );
         assert_eq!(monitor.active_count(), 0, "slot released");
+        assert!(monitor.has_capacity_for_monitor_spawn(43, false));
+        assert!(!monitor.complete_active_launch_delivery(
+            42,
+            "tab-1::agent-42",
+            Some("launch:effect-42"),
+        ));
         assert!(
             monitor.prefs().pending_launch_deliveries.is_empty(),
             "the dead delivery is dropped, not replayed"
