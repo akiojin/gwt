@@ -25,6 +25,7 @@ fn evaluate_bash_command_without_observation(
         .or_else(|| block_file_ops::evaluate_bash_command(command, worktree_root))
         .or_else(|| block_git_dir_override::evaluate_bash_command_in(command, command_cwd))
         .or_else(|| evaluate_long_pr_ci_polling_sleep(command))
+        .or_else(|| evaluate_review_check_key_access(command))
         .or_else(|| github_mutation_policy(command));
     if decision.is_none() {
         record_agent_gh_spend(command, &gwt_core::github_budget::BudgetLedger::global());
@@ -38,7 +39,7 @@ fn evaluate_bash_command_without_observation(
 /// Counted only, never refused here — refusing an agent's PR operation
 /// would break the Ready PR gate (PM ruling on SPEC #4093).
 fn record_agent_gh_spend(command: &str, ledger: &gwt_core::github_budget::BudgetLedger) {
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     for segment in super::segments::split_command_segments(command) {
         let tokens = command_tokens(&segment);
         let Some(first) = tokens.first().copied() else {
@@ -101,8 +102,8 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
 }
 
 fn evaluate_github_workflow_cli(command: &str) -> Option<HookOutput> {
-    for segment in super::segments::split_command_segments(command) {
-        let tokens = command_tokens(&segment);
+    for words in github_execution_commands(command) {
+        let tokens: Vec<_> = words.iter().map(String::as_str).collect();
         let Some(command_name) = tokens.first().copied() else {
             continue;
         };
@@ -142,6 +143,24 @@ fn evaluate_github_workflow_cli(command: &str) -> Option<HookOutput> {
                     return Some(github_workflow_block_decision(command));
                 }
                 "pr" if is_blocked_pr_subcommand(verb) => {
+                    let trailing: Vec<_> = args.collect();
+                    let creates_draft = verb == Some("create")
+                        && trailing
+                            .iter()
+                            .any(|arg| matches!(*arg, "--draft" | "-d" | "--draft=true"));
+                    let converts_to_draft = verb == Some("ready")
+                        && trailing
+                            .iter()
+                            .any(|arg| matches!(*arg, "--undo" | "--undo=true"));
+                    if creates_draft || converts_to_draft {
+                        return Some(HookOutput::pre_tool_use_permission(
+                            "Draft PRs are prohibited",
+                            format!(
+                                "{}\n\nBlocked command: {command}",
+                                crate::cli::pr::DRAFT_PR_REFUSAL
+                            ),
+                        ));
+                    }
                     return Some(github_workflow_block_decision(command));
                 }
                 "run" if is_blocked_run_subcommand(verb) => {
@@ -156,8 +175,262 @@ fn evaluate_github_workflow_cli(command: &str) -> Option<HookOutput> {
 
 /// Pure policy diagnosis shared by enforcement and external-skill advisories.
 /// It deliberately does not record budget spend or effect observations.
+/// Issue #8041 AC-3: the independent review check is signed with a GitHub App
+/// key the daemon reads from the Keychain. An agent that could read the key
+/// could pass its own review, so the `security` tool may neither name that
+/// item nor dump the Keychain.
+fn evaluate_review_check_key_access(command: &str) -> Option<HookOutput> {
+    let service = crate::issue_monitor_review_check::REVIEW_CHECK_KEYCHAIN_SERVICE;
+    github_execution_commands(command)
+        .iter()
+        .any(|words| {
+            words
+                .first()
+                .is_some_and(|first| normalize_command_name(first) == "security")
+                && words[1..].iter().any(|word| {
+                    word == "dump-keychain" || word.to_ascii_lowercase().contains(service)
+                })
+        })
+        .then(|| {
+            HookOutput::pre_tool_use_permission(
+                "\u{1F6AB} The review check signing key is not readable by agents",
+                format!(
+                    "The `{service}` Keychain item signs the Independent Review check and belongs to the gwt daemon (Issue #8041). Agents do not read, change, or dump it.\n\nBlocked command: {command}"
+                ),
+            )
+        })
+}
+
 pub(crate) fn github_mutation_policy(command: &str) -> Option<HookOutput> {
     evaluate_github_workflow_cli(command).or_else(|| evaluate_github_mutation_sinks(command))
+}
+
+/// Inspect executable positions, not arbitrary arguments containing `gh`.
+/// Keep quote-aware segmentation ahead of unquoting so quoted search/body data
+/// cannot become shell commands. Only actual interpreter command bodies reenter
+/// segmentation; each wrapper consumes words, so nested wrappers terminate.
+fn github_execution_commands(command: &str) -> Vec<Vec<String>> {
+    let mut pending = vec![command.to_string()];
+    let mut commands = Vec::new();
+    while let Some(command) = pending.pop() {
+        for segment in super::segments::split_command_segments(&command) {
+            let segment = segment
+                .trim_start_matches(['(', '{'])
+                .trim()
+                .trim_end_matches([')', '}'])
+                .trim();
+            let mut words = github_command_words(segment);
+            let mut index = 0;
+            while let Some(word) = words.get_mut(index) {
+                *word = word.trim_start_matches(['(', '{']).to_string();
+                if word.is_empty()
+                    || is_env_assignment(word)
+                    || matches!(
+                        word.as_str(),
+                        "do" | "then" | "if" | "elif" | "else" | "while" | "until" | "!"
+                    )
+                {
+                    index += 1;
+                    continue;
+                }
+                let name = normalize_command_name(word);
+                if matches!(
+                    name.as_str(),
+                    "bash" | "sh" | "zsh" | "dash" | "pwsh" | "powershell"
+                ) {
+                    // Preserve the existing PowerShell HTTP sink diagnosis as
+                    // well as inspecting gh calls inside its script argument.
+                    commands.push(words[index..].to_vec());
+                    let powershell = matches!(name.as_str(), "pwsh" | "powershell");
+                    let mut flag = index + 1;
+                    while let Some(arg) = words.get(flag) {
+                        let lowered = arg.to_ascii_lowercase();
+                        if (!powershell
+                            && arg.starts_with('-')
+                            && !arg.starts_with("--")
+                            && arg.contains('c'))
+                            || (powershell && matches!(lowered.as_str(), "-c" | "-command"))
+                        {
+                            if let Some(script) = words.get(flag + 1) {
+                                pending.push(if powershell {
+                                    powershell_policy_script(&words[flag + 1..].join(" "))
+                                } else {
+                                    script.clone()
+                                });
+                            }
+                            break;
+                        }
+                        if !arg.starts_with('-') || arg == "--" {
+                            break; // script filename: subsequent words are data
+                        }
+                        flag += 1 + usize::from(matches!(
+                            lowered.as_str(),
+                            "-o" | "--rcfile"
+                                | "--init-file"
+                                | "-executionpolicy"
+                                | "-workingdirectory"
+                                | "-inputformat"
+                                | "-outputformat"
+                                | "-windowstyle"
+                                | "-version"
+                        ));
+                    }
+                    break;
+                }
+                if !matches!(
+                    name.as_str(),
+                    "timeout" | "env" | "nice" | "command" | "exec" | "nohup" | "xargs"
+                ) {
+                    commands.push(words[index..].to_vec());
+                    break;
+                }
+                index += 1;
+                let mut discovery = false;
+                while let Some(arg) = words.get(index).filter(|arg| arg.starts_with('-')) {
+                    index += 1;
+                    if arg == "--" {
+                        break;
+                    }
+                    if name == "command"
+                        && !arg.starts_with("--")
+                        && (arg.contains('v') || arg.contains('V'))
+                    {
+                        discovery = true;
+                        break;
+                    }
+                    if name == "env"
+                        && (matches!(arg.as_str(), "-S" | "--split-string")
+                            || arg.starts_with("--split-string="))
+                    {
+                        let (value, end) = if let Some(value) = arg.strip_prefix("--split-string=")
+                        {
+                            (value.to_string(), index)
+                        } else if let Some(value) = words.get(index) {
+                            (value.clone(), index + 1)
+                        } else {
+                            break;
+                        };
+                        // env -S splits argv; it does not evaluate shell operators.
+                        words.splice(index - 1..end, github_command_words(&value));
+                        index -= 1;
+                        continue;
+                    }
+                    let takes_value = match name.as_str() {
+                        "timeout" => {
+                            matches!(arg.as_str(), "-k" | "--kill-after" | "-s" | "--signal")
+                        }
+                        "env" => matches!(arg.as_str(), "-u" | "--unset" | "-C" | "--chdir"),
+                        "nice" => matches!(arg.as_str(), "-n" | "--adjustment"),
+                        "exec" => arg == "-a",
+                        "xargs" => matches!(
+                            arg.as_str(),
+                            "-I" | "-n"
+                                | "-L"
+                                | "-P"
+                                | "-s"
+                                | "-a"
+                                | "-d"
+                                | "-E"
+                                | "--max-args"
+                                | "--max-lines"
+                                | "--max-procs"
+                                | "--max-chars"
+                                | "--arg-file"
+                                | "--delimiter"
+                        ),
+                        _ => false,
+                    };
+                    if takes_value {
+                        index += 1;
+                    }
+                }
+                if discovery {
+                    break;
+                }
+                if name == "timeout" {
+                    index += 1; // duration, after any timeout options
+                }
+            }
+        }
+    }
+    commands
+}
+
+/// Translate PowerShell escapes only inside an actual PowerShell command
+/// body. Shared shell segmentation can then keep escaped quotes/semicolons
+/// inside their argument instead of manufacturing a second command from data.
+fn powershell_policy_script(script: &str) -> String {
+    let mut normalized = String::new();
+    let mut quote = None;
+    let mut chars = script.chars();
+    while let Some(ch) = chars.next() {
+        if quote != Some('\'') && ch == '`' {
+            if let Some(escaped) = chars.next() {
+                normalized.push('\\');
+                normalized.push(escaped);
+            }
+            continue;
+        }
+        if quote != Some('\'') && ch == '\\' {
+            normalized.push('\\'); // backslashes are literal in PowerShell
+        } else if Some(ch) == quote {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        }
+        normalized.push(ch);
+    }
+    normalized
+}
+
+/// Shell quoting differs from the verification runner's direct-process argv
+/// format: an escaped quote must not turn a valid command into an opaque one.
+fn github_command_words(segment: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut chars = segment.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && quote != Some('\'') {
+            let next = chars.peek().copied();
+            let windows_path = quote.is_none() && word.as_bytes().get(1) == Some(&b':');
+            if (!windows_path && quote.is_none())
+                || (quote == Some('"') && matches!(next, Some('"' | '\\' | '$' | '`' | '\n')))
+            {
+                let Some(escaped) = chars.next() else {
+                    word.push(ch);
+                    break;
+                };
+                if escaped != '\n' {
+                    word.push(escaped);
+                    started = true;
+                }
+                continue;
+            }
+        }
+        if Some(ch) == quote {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            started = true;
+        } else if quote.is_none() && ch.is_whitespace() {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(ch);
+            started = true;
+        }
+    }
+    // Preserve a determined executable/verb even when argument quoting is
+    // opaque (e.g. PowerShell's backtick escapes). Body data must not erase a
+    // known write. Unfinished quoted data remains one argument, not commands.
+    if started {
+        words.push(word);
+    }
+    words
 }
 
 /// The inherited repository flag may precede either the category or its verb.
@@ -282,10 +555,7 @@ fn is_blocked_repo_subcommand(subcommand: Option<&str>, nested: Option<&str>) ->
 }
 
 fn is_blocked_pr_subcommand(subcommand: Option<&str>) -> bool {
-    // "draft" does not exist as a gh subcommand (the real reverse of
-    // `gh pr ready` is `gh pr ready --undo`, already covered by "ready");
-    // it is intercepted anyway so an agent guessing it by symmetry with the
-    // `pr.draft` JSON operation gets redirected instead of a gh usage error.
+    // Intercept guessed mutation verbs as well as actual gh commands.
     matches!(
         subcommand,
         Some(
@@ -312,15 +582,17 @@ fn github_workflow_block_decision(command: &str) -> HookOutput {
         format!(
             "GitHub reads may use direct `gh` commands. Route GitHub writes through gwt JSON-envelope operations so workflow gates and audit state see them.\n\n\
 Recommended alternatives:\n\
-- Permission stage: instruction_or_approval for bounded PM operations. Pass a scoped instruction_id or approval_id to the canonical operation; obtain native approval with pm.approval.request. An id never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
+- Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
 - Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
 - Required checks: JSON operation `repository.required_checks.update` (develop/main contexts only)\n\
+- Branch protection toggles: JSON operation `repository.branch_protection.update` (develop/main; allow_force_pushes, required_conversation_resolution, enforce_admins, strict only)\n\
 - Repository settings/archive: JSON operation `repository.settings.set` (typed reversible fields; fixed repository)\n\
 - Release metadata: JSON operation `release.metadata.set`; publishing/assets/latest use the existing gated release workflow\n\
 - Automatic updates: JSON operation `update.settings.set`\n\
 - Issues/SPECs: JSON operations `issue.create`, `issue.edit`, `issue.comment`, `issue.close`, `issue.reopen`, `issue.spec.*`\n\
-- PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.draft`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
+- PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
 - Merges: existing merge automation and CI/review gates decide delivery; gwtd has no direct merge operation\n\
+- External fork PRs: a delegated PM can use `pr.auto_merge.enable` with the exact PR number, reviewed_head_sha; no instruction or approval id is needed. Repository automation may exclude external forks; if this authorized route is unavailable, a human must merge the PR.\n\
 - Actions: JSON operations `actions.rerun` (`run_id` + `failed_only`, or `job_id`) and `actions.cancel` (`run_id`)\n\
 Use the corresponding JSON-envelope operation for other writes.\n\n\
 Blocked command: {command}"
@@ -339,8 +611,9 @@ Blocked command: {command}"
 /// path (classified as a mutation sink but policed by the PR gates, not
 /// here). Approved wrapper intents and `hub` coverage are T-217 follow-ups.
 fn evaluate_github_mutation_sinks(command: &str) -> Option<HookOutput> {
-    for segment in super::segments::split_command_segments(command) {
-        let tokens = command_tokens(&segment);
+    for words in github_execution_commands(command) {
+        let segment = words.join(" ");
+        let tokens: Vec<_> = words.iter().map(String::as_str).collect();
         let Some(first) = tokens.first().copied() else {
             continue;
         };
@@ -689,11 +962,12 @@ fn github_mutation_block_decision(command: &str) -> HookOutput {
         format!(
             "GitHub writes must go through the canonical gwt operations so the completion/PR gates and audit state see them (SPEC-3248 P10, T-217).\n\n\
 Recommended alternatives:\n\
-- Permission stage: instruction_or_approval for bounded PM operations. Pass a scoped instruction_id or approval_id to the canonical operation; obtain native approval with pm.approval.request. An id never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
+- Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
 - Repository settings/archive: JSON operation `repository.settings.set` (typed reversible fields; fixed repository)\n\
 - Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
 - Required checks: JSON operation `repository.required_checks.update` (develop/main contexts only)\n\
-- PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.draft`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
+- Branch protection toggles: JSON operation `repository.branch_protection.update` (develop/main; allow_force_pushes, required_conversation_resolution, enforce_admins, strict only)\n\
+- PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
 - Issues/SPECs: JSON operations `issue.create`, `issue.edit`, `issue.comment`, `issue.close`, `issue.reopen`, `issue.spec.*`\n\
 - Actions: JSON operations `actions.rerun` and `actions.cancel`\n\
 - lifecycle state: JSON operations `intake.outcome.record`, `execution.*`, `verify.*`\n\
@@ -778,7 +1052,7 @@ mod agent_gh_ledger_tests {
             "gh api repos/o/r/commits/abc/status && gh pr checks 12",
             &ledger,
         );
-        let snapshot = ledger.snapshot(chrono::Utc::now());
+        let snapshot = ledger.snapshot(gwt_core::timestamp::UtcTimestamp::now());
         assert_eq!(snapshot.local["core"].calls_last_minute, 1);
         assert_eq!(
             snapshot.local["core"].sources_last_minute["agent gh api repos"],
@@ -815,7 +1089,7 @@ mod agent_gh_ledger_tests {
                 "{command}"
             );
             record_agent_gh_spend(command, &ledger);
-            let snapshot = ledger.snapshot(chrono::Utc::now());
+            let snapshot = ledger.snapshot(gwt_core::timestamp::UtcTimestamp::now());
             assert_eq!(
                 snapshot.local[resource].sources_last_minute[source], 1,
                 "{command}"
@@ -875,7 +1149,7 @@ mod tests {
         ] {
             let decision = github_mutation_policy(command)
                 .unwrap_or_else(|| panic!("expected canonical-write block: {command}"));
-            assert!(decision.detail().contains("instruction_or_approval"));
+            assert!(decision.detail().contains("Permission stage: autonomous"));
             assert!(decision.detail().contains("repository.settings.set"));
         }
         for command in [
@@ -943,7 +1217,7 @@ mod tests {
         ] {
             let decision = github_mutation_policy(command).expect("GitHub write is blocked");
             for route in [
-                "instruction_or_approval",
+                "Permission stage: autonomous",
                 "repository.settings.set",
                 "release.metadata.set",
                 "pr.reopen",

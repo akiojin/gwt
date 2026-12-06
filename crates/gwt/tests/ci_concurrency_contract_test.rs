@@ -12,7 +12,7 @@
 //! Two GitHub Actions features contain this: a per-PR `concurrency` group with
 //! `cancel-in-progress` so a product push supersedes the previous run, and a
 //! path filter that keeps docs-only changes off the heavy Windows jobs and the
-//! WebView E2E job. These tests pin both, plus the property that the filter
+//! WebView E2E job (before it became required). These tests pin both, plus the property that the filter
 //! never touches a required status check.
 //!
 //! Issue #4872 removes the cause rather than containing it: develop lands
@@ -29,8 +29,11 @@ use std::path::PathBuf;
 const WORKFLOWS: &str = ".github/workflows";
 const TEST_WORKFLOW: &str = "test.yml";
 const RELEASE_WORKFLOW: &str = "release.yml";
-const CHANGES_JOB: &str = "changes";
-const DOCS_ONLY_OUTPUT: &str = "needs.changes.outputs.docs_only";
+/// Issue #5170: the file classification lives in the one Test gate job. A
+/// separate gate job waited for its own runner and enqueued the jobs reading
+/// it behind the rest of the run, which put the long ones at the queue's tail.
+const CHANGES_JOB: &str = "source-sync";
+const DOCS_ONLY_OUTPUT: &str = "needs.source-sync.outputs.docs_only";
 
 /// Mirror of the develop branch protection `required_status_checks.contexts`
 /// (`gh api repos/akiojin/gwt/branches/develop/protection`, 2026-09-07). A job
@@ -44,6 +47,7 @@ const REQUIRED_CHECKS: &[&str] = &[
     "Build",
     "Test (Python runner)",
     "Test (Rust, Windows)",
+    "Test (Frontend + WebView E2E)",
     "Cargo Deny (advisories + sources)",
     "Check (Windows)",
     "Check (macOS)",
@@ -54,11 +58,11 @@ const REQUIRED_CHECKS: &[&str] = &[
 ];
 
 /// Heavy, non-required jobs in `test.yml` that a documentation edit cannot
-/// affect: the Windows agent launch E2E job and the WebView E2E job. The
+/// affect: the Windows agent launch E2E job. The
 /// three-pass Windows default-parallel job used to be listed here; Issue #4134
 /// AC-1 moved it out of the pull-request path into `nightly.yml`, where a
 /// per-PR path filter has nothing to skip.
-const DOCS_SKIPPABLE_JOBS: &[&str] = &["test-windows-agent-launch-e2e", "test-frontend"];
+const DOCS_SKIPPABLE_JOBS: &[&str] = &["test-windows-agent-launch-e2e"];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -96,6 +100,296 @@ fn workflow(name: &str) -> Value {
         .find(|(file, _)| file == name)
         .map(|(_, doc)| doc)
         .unwrap_or_else(|| panic!("{WORKFLOWS}/{name} must exist"))
+}
+
+#[test]
+fn windows_diagnostic_is_a_fixed_private_output_workflow() {
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        diagnostic_selftest_failure(
+            br#"{"phase":"probe_wait","native_stage":7,"win32":5,"child_exit":-1}"#
+        ),
+        Some("phase=probe_wait; native_stage=7; win32=5; child_exit=-1".to_string())
+    );
+    assert_eq!(
+        diagnostic_selftest_failure(
+            br#"{"phase":"entry","native_stage":0,"win32":0,"child_exit":null}"#
+        ),
+        Some("phase=entry; native_stage=0; win32=0; child_exit=unobserved".to_string())
+    );
+    assert_eq!(
+        diagnostic_selftest_failure(
+            br#"{"phase":"cleanup_fixture_cleanup_false_assert","native_stage":0,"win32":0,"child_exit":null}"#
+        ),
+        Some("phase=cleanup_fixture_cleanup_false_assert; native_stage=0; win32=0; child_exit=unobserved".to_string())
+    );
+    for rejected in [
+        br#"{"phase":"cleanup_fixture_private_assert","native_stage":0,"win32":0,"child_exit":null}"#.as_slice(),
+        br#"{"phase":"cleanup_fixture_setup_private","native_stage":0,"win32":0,"child_exit":null}"#,
+        br#"{"phase":"private-secret-sentinel","native_stage":0,"win32":0,"child_exit":null}"#.as_slice(),
+        br#"{"phase":"C:\\private\\sentinel","native_stage":0,"win32":0,"child_exit":null}"#,
+        br#"{"phase":"entry","native_stage":0,"win32":0,"child_exit":null,"message":"private-secret-sentinel"}"#,
+        br#"{"phase":"entry","native_stage":10,"win32":0,"child_exit":null}"#,
+        br#"{"phase":"entry","native_stage":0,"win32":4294967296,"child_exit":null}"#,
+        br#"{"phase":"entry","native_stage":0,"win32":0,"child_exit":2147483648}"#,
+        br#"{"phase":"entry","native_stage":0,"win32":0,"child_exit":1.5}"#,
+        b"private-secret-sentinel\nC:\\private\\sentinel",
+    ] {
+        assert_eq!(diagnostic_selftest_failure(rejected), None);
+    }
+    let doc = workflow("windows-diagnostic.yml");
+    let inputs = triggers(&doc)["workflow_dispatch"]["inputs"]
+        .as_mapping()
+        .expect("fixed diagnostic inputs");
+    let mut names: Vec<_> = inputs.keys().map(|key| key.as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "expected_profile_digest",
+            "expected_workflow_commit",
+            "request_id"
+        ]
+    );
+    assert_eq!(doc["permissions"]["contents"].as_str(), Some("read"));
+    assert_eq!(
+        doc["concurrency"]["cancel-in-progress"].as_bool(),
+        Some(false)
+    );
+    let job = &doc["jobs"]["diagnostic"];
+    assert_eq!(job["runs-on"].as_str(), Some("windows-latest"));
+    assert_eq!(job["timeout-minutes"].as_u64(), Some(110));
+    let steps = job["steps"].as_sequence().expect("diagnostic steps");
+    let first_step = steps[0]["run"]
+        .as_str()
+        .expect("byte-preserving checkout setup");
+    assert!(first_step.contains("git config --global core.autocrlf false"));
+    assert!(first_step.contains("git config --global core.eol lf"));
+    let checkouts: Vec<_> = steps
+        .iter()
+        .filter(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("actions/checkout@"))
+        })
+        .collect();
+    assert_eq!(checkouts.len(), 2);
+    assert_eq!(
+        checkouts[0]["with"]["ref"].as_str(),
+        Some("${{ github.sha }}")
+    );
+    assert_eq!(
+        checkouts[1]["with"]["ref"].as_str(),
+        Some("f351dc97c6a3ef805ecac75987dd43246b268c22")
+    );
+    for checkout in checkouts {
+        assert_eq!(
+            checkout["with"]["persist-credentials"].as_bool(),
+            Some(false)
+        );
+    }
+    let attributes = gwt_core::process::hidden_command("git")
+        .current_dir(repo_root())
+        .args([
+            "-c",
+            "core.autocrlf=true",
+            "check-attr",
+            "text",
+            "eol",
+            "--",
+            ".github/workflows/windows-diagnostic.yml",
+            ".github/diagnostics/windows/4777-restore-f351-v1/profile.json",
+            ".github/diagnostics/windows/4777-restore-f351-v1/diagnostic.patch",
+            ".github/diagnostics/windows/4777-restore-f351-v1/run.ps1",
+        ])
+        .output()
+        .expect("read fixed-asset checkout attributes");
+    assert!(attributes.status.success());
+    let attributes = String::from_utf8(attributes.stdout).unwrap();
+    assert_eq!(
+        attributes
+            .lines()
+            .filter(|line| line.ends_with(": text: set"))
+            .count(),
+        4
+    );
+    assert_eq!(
+        attributes
+            .lines()
+            .filter(|line| line.ends_with(": eol: lf"))
+            .count(),
+        4
+    );
+    let upload = steps
+        .iter()
+        .find(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("actions/upload-artifact@"))
+        })
+        .expect("safe result upload");
+    assert_eq!(
+        upload["with"]["path"].as_str(),
+        Some("${{ runner.temp }}/gwt-diagnostic-result/result.json")
+    );
+    let root = repo_root().join(".github/diagnostics/windows/4777-restore-f351-v1");
+    let profile: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("profile.json")).unwrap()).unwrap();
+    assert_eq!(
+        profile["source_commit"],
+        "f351dc97c6a3ef805ecac75987dd43246b268c22"
+    );
+    assert_eq!(
+        profile["source_tree"],
+        "0feeb960e85a754d0470c07fbb896f9151028602"
+    );
+    assert_eq!(profile["retry"], 0);
+    assert_eq!(profile["providers_concurrent"], true);
+    let patch = fs::read(root.join("diagnostic.patch")).unwrap();
+    assert_eq!(patch.len(), 7535);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&patch)),
+        "8cf3285aa97e628d0d52bd95924bec5ce71461302e3ada5de4daa5e39cd3fc98"
+    );
+    let script = fs::read_to_string(root.join("run.ps1")).unwrap();
+    let publisher =
+        fs::read_to_string(repo_root().join("crates/gwt/src/cli/actions/diagnostic.rs")).unwrap();
+    let publisher: String = publisher.split_whitespace().collect();
+    for required in [
+        "SetFileAttributesW(PCWSTR(from.as_ptr()),FILE_ATTRIBUTE_NORMAL)",
+        "MOVEFILE_WRITE_THROUGH|MOVEFILE_REPLACE_EXISTING",
+    ] {
+        assert!(
+            publisher.contains(required),
+            "missing private Windows publisher contract: {required}"
+        );
+    }
+    let ci = fs::read_to_string(repo_root().join(WORKFLOWS).join(TEST_WORKFLOW)).unwrap();
+    assert!(ci.contains("node scripts/ci-windows-tests.mjs run-runtime gwt test ci_contracts ci_concurrency_contract_test::windows_diagnostic_selftest_keeps_secret_sentinels_private -- --exact --test-threads=1"), "the controlled Win32 launcher SelfTest must execute in required Windows CI");
+    for required in [
+        "CREATE_SUSPENDED",
+        "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
+        "AssignProcessToJobObject",
+        "TerminateJobObject",
+        "ActiveProcesses",
+        "EnvironmentBlock",
+        "observation_started",
+        "NoStartVerified",
+        "SelfTest",
+        "Get-SelfTestFailure",
+        "Marshal.GetLastWin32Error()",
+        "NativeStage",
+        "Win32Error",
+        "CleanupObserved",
+        "Test-LaunchFailureCleanup",
+        "launch_unobserved",
+    ] {
+        assert!(script.contains(required), "missing {required}");
+    }
+    for forbidden in [
+        "Get-Process",
+        "Stop-Process",
+        "taskkill",
+        "Get-ChildItem Env:",
+        "Write-Host $",
+        "Get-Content $raw",
+        "::error::$",
+    ] {
+        assert!(
+            !script.contains(forbidden),
+            "unsafe diagnostic surface: {forbidden}"
+        );
+    }
+}
+
+fn diagnostic_selftest_failure(stderr: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(stderr).ok()?;
+    let object = value.as_object()?;
+    if object.len() != 4 {
+        return None;
+    }
+    let phase = object.get("phase")?.as_str()?;
+    let fixture_phase = phase
+        .strip_prefix("cleanup_fixture_")
+        .is_some_and(|fixture| {
+            matches!(
+                fixture,
+                "bootstrap" | "init" | "add" | "commit" | "head" | "tree" | "inputs"
+            ) || fixture.rsplit_once('_').is_some_and(|(scenario, step)| {
+                matches!(
+                    scenario,
+                    "setup"
+                        | "compile"
+                        | "contracts"
+                        | "providers"
+                        | "cleanup_false"
+                        | "cleanup_throw"
+                        | "dispose_throw"
+                        | "restore_failure"
+                        | "launch_unobserved"
+                        | "deadline_cancel"
+                ) && matches!(step, "prepare" | "restore" | "assert" | "receipt")
+            })
+        });
+    if !fixture_phase
+        && !matches!(
+            phase,
+            "entry"
+                | "launcher"
+                | "environment"
+                | "probe_spawn"
+                | "probe_wait"
+                | "probe_projection"
+                | "failure_projection"
+                | "timeout_spawn"
+                | "partial_provider"
+                | "cleanup_fixture"
+                | "no_start"
+                | "final_cleanup"
+        )
+    {
+        return None;
+    }
+    let stage = object.get("native_stage")?.as_u64()?;
+    if stage > 9 {
+        return None;
+    }
+    let win32 = u32::try_from(object.get("win32")?.as_u64()?).ok()?;
+    let exit = object.get("child_exit")?;
+    let exit = if exit.is_null() {
+        "unobserved".to_string()
+    } else {
+        i32::try_from(exit.as_i64()?).ok()?.to_string()
+    };
+    Some(format!(
+        "phase={phase}; native_stage={stage}; win32={win32}; child_exit={exit}"
+    ))
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_diagnostic_selftest_keeps_secret_sentinels_private() {
+    let output = gwt_core::process::hidden_command("pwsh")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+        .arg(repo_root().join(".github/diagnostics/windows/4777-restore-f351-v1/run.ps1"))
+        .arg("-SelfTest")
+        .env(
+            "GWT_DIAGNOSTIC_SECRET_SENTINEL",
+            "private-diagnostic-sentinel",
+        )
+        .output()
+        .expect("Windows PowerShell diagnostic SelfTest");
+    assert!(
+        output.status.success(),
+        "diagnostic SelfTest failed ({})",
+        diagnostic_selftest_failure(&output.stderr).unwrap_or_else(|| "unobserved".to_string())
+    );
+    assert!(
+        std::str::from_utf8(&output.stdout)
+            .is_ok_and(|stdout| stdout.trim() == "Windows diagnostic SelfTest PASS"),
+        "diagnostic SelfTest returned an invalid success marker"
+    );
+    assert!(output.stderr.is_empty(), "diagnostic SelfTest wrote stderr");
 }
 
 /// The `on:` block. YAML 1.1 parsers resolve the bare key `on` to `true`, so
@@ -220,7 +514,7 @@ fn pull_request_workflows_cancel_the_superseded_run_of_the_same_pr() {
                         && key.contains("github.event.pull_request.number")
                 );
                 assert!(key.ends_with(id), "job groups must be independent: {id}");
-                if matches!(id, "source-sync" | "changes") {
+                if id == "source-sync" {
                     assert!(
                         cancel_in_progress(id, policy),
                         "short classifiers remain replaceable"
@@ -229,8 +523,8 @@ fn pull_request_workflows_cancel_the_superseded_run_of_the_same_pr() {
                     assert!(needs(body).iter().any(|need| need == "source-sync"));
                     assert_eq!(
                         policy.get("cancel-in-progress").and_then(Value::as_str),
-                        Some("${{ needs.source-sync.outputs.base_only == 'false' }}"),
-                        "{id}: actual pushes cancel running work; proven base sync and unknown history preserve it"
+                        Some("${{ needs.source-sync.outputs.cancel_running == 'true' }}"),
+                        "{id}: cancel proven product pushes or duplicate source; preserve changed base trees and unknown history"
                     );
                 }
             }
@@ -268,6 +562,56 @@ fn required_ci_workflows_run_on_develop_pushes() {
             );
         }
     }
+}
+
+/// Issue #5170: one gate job classifies both the synchronization and the
+/// changed files, so every gated job is enqueued with the rest of the run. The
+/// classify step runs even when the history comparison fails, so the
+/// path filter and the flake target selection stay independent of it.
+#[test]
+fn the_test_workflow_has_one_gate_job_that_classifies_changed_files() {
+    let doc = workflow(TEST_WORKFLOW);
+    assert!(
+        doc["jobs"].get("changes").is_none(),
+        "{TEST_WORKFLOW}: a separate `changes` gate job re-queues the jobs that read it"
+    );
+    let gate = job(&doc, CHANGES_JOB);
+    assert_eq!(gate["runs-on"].as_str(), Some("ubuntu-slim"));
+    assert_eq!(gate["timeout-minutes"].as_u64(), Some(5));
+    for permission in ["contents", "actions"] {
+        assert_eq!(gate["permissions"][permission].as_str(), Some("read"));
+    }
+    assert_eq!(
+        gate["permissions"]["pull-requests"].as_str(),
+        Some("read"),
+        "{TEST_WORKFLOW}: the classifier reads the pull request's files"
+    );
+    for output in ["base_only", "cancel_running", "docs_only", "flake_targets"] {
+        assert!(
+            gate["outputs"].get(output).is_some(),
+            "{TEST_WORKFLOW}: `{CHANGES_JOB}` must publish `{output}`"
+        );
+    }
+    assert_eq!(
+        gate["outputs"]["cancel_running"].as_str(),
+        Some("${{ steps.relation.outputs.cancel_running }}")
+    );
+    let steps = gate["steps"].as_sequence().unwrap();
+    let relation = steps
+        .iter()
+        .position(|step| step["id"].as_str() == Some("relation"))
+        .unwrap();
+    let classify = steps
+        .iter()
+        .position(|step| step["id"].as_str() == Some("classify"))
+        .unwrap();
+    assert!(relation < classify);
+    assert_eq!(
+        steps[classify]["if"].as_str(),
+        Some("${{ !cancelled() }}"),
+        "{TEST_WORKFLOW}: classification must not depend on the history comparison"
+    );
+    assert_ne!(steps[classify]["continue-on-error"].as_bool(), Some(true));
 }
 
 /// Issue #5169 AC-1: push runs have no PR files API; classify their own diff.
@@ -436,13 +780,13 @@ fn release_workflow_never_cancels_an_in_flight_release() {
     );
 }
 
-/// AC-2: a `changes` job classifies the PR once and exposes `docs_only`; the
+/// AC-2: the gate job classifies the PR once and exposes `docs_only`; the
 /// heavy non-required jobs depend on it and skip when the PR only touches
 /// documentation. The condition is written with `!cancelled()` so a failed
 /// classification (for example an API error) falls open to running the jobs,
 /// never to silently skipping them.
 #[test]
-fn docs_only_changes_skip_the_heavy_windows_and_webview_jobs() {
+fn docs_only_changes_skip_the_optional_heavy_windows_jobs() {
     let doc = workflow(TEST_WORKFLOW);
     let changes = job(&doc, CHANGES_JOB);
     let output = changes
@@ -477,7 +821,7 @@ fn docs_only_changes_skip_the_heavy_windows_and_webview_jobs() {
 
 /// AC-2: the path filter must not change what branch protection gates on.
 /// Every required check still exists under its protected name, and none of
-/// them depends on or conditions on the `changes` job.
+/// them conditions on the path filter.
 #[test]
 fn required_checks_are_never_gated_by_the_path_filter() {
     let mut seen = Vec::new();
@@ -490,12 +834,8 @@ fn required_checks_are_never_gated_by_the_path_filter() {
             }
             seen.push(display.to_string());
             assert!(
-                !needs(body).iter().any(|n| n == CHANGES_JOB),
-                "{file}: required check `{display}` (job `{id}`) must not depend on `{CHANGES_JOB}`"
-            );
-            assert!(
-                !condition(body).contains(CHANGES_JOB),
-                "{file}: required check `{display}` (job `{id}`) must not condition on `{CHANGES_JOB}`"
+                !condition(body).contains("outputs.docs_only"),
+                "{file}: required check `{display}` (job `{id}`) must not condition on the path filter"
             );
         }
     }

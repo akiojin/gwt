@@ -71,6 +71,24 @@ pub enum CleanupReadinessReason {
     NoChanges,
 }
 
+impl From<crate::merge_verdict_cache::ReadinessReason> for CleanupReadinessReason {
+    fn from(reason: crate::merge_verdict_cache::ReadinessReason) -> Self {
+        match reason {
+            crate::merge_verdict_cache::ReadinessReason::Merged => Self::Merged,
+            crate::merge_verdict_cache::ReadinessReason::NoChanges => Self::NoChanges,
+        }
+    }
+}
+
+impl From<CleanupReadinessReason> for crate::merge_verdict_cache::ReadinessReason {
+    fn from(reason: CleanupReadinessReason) -> Self {
+        match reason {
+            CleanupReadinessReason::Merged => Self::Merged,
+            CleanupReadinessReason::NoChanges => Self::NoChanges,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupReadinessTarget {
     pub target: MergeTargetRef,
@@ -94,17 +112,33 @@ pub fn is_branch_merged_into(repo_path: &Path, branch: &str, base: &str) -> Resu
     is_branch_merged_into_existing_refs(repo_path, branch, base)
 }
 
+/// Issue #6877 AC-3: resolve both tips once and let the persistent verdict
+/// cache decide, so `merge-base` and `git cherry` run only for a branch tip it
+/// has not seen.
 fn is_branch_merged_into_existing_refs(repo_path: &Path, branch: &str, base: &str) -> Result<bool> {
-    let output = gwt_core::process::run_git_logged(&["cherry", base, branch], Some(repo_path))
-        .map_err(|e| GwtError::Git(format!("cherry: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        return Err(GwtError::Git(format!("cherry {base} {branch}: {stderr}")));
+    // Issue #8121: tips taken from a ref snapshot are already commit SHAs, so
+    // resolving them again would only cost one `rev-parse` per pair.
+    let (branch_sha, base_sha) = if is_full_commit_sha(branch) && is_full_commit_sha(base) {
+        (branch.to_string(), base.to_string())
+    } else {
+        let Some(pair) = crate::merge_verdict_cache::resolve_commit_pair(repo_path, branch, base)?
+        else {
+            return Ok(false);
+        };
+        pair
+    };
+    if branch_sha == base_sha {
+        return Ok(true);
     }
+    crate::merge_verdict_cache::is_merged_cached(repo_path, &branch_sha, &base_sha)
+}
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_cherry_output(&stdout))
+/// A complete 40-digit object name in the lowercase form `git rev-parse` prints.
+fn is_full_commit_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Resolves the canonical cleanup target for `branch`.
@@ -304,22 +338,44 @@ impl CleanupReadinessCache {
             let reason = if let Some(reason) = self.verdicts.get(&key) {
                 *reason
             } else {
-                // Use the captured SHAs, so a ref moving during this scan
-                // cannot store a newer result under the older cache key.
-                let reason = if is_branch_merged_into_existing_refs(
+                // Issue #8121: a positive verdict stored by an earlier process
+                // answers before any git runs.
+                let persisted = crate::merge_verdict_cache::cached_readiness(
                     repo_path,
                     &branch_tip.sha,
                     &base_tip.sha,
-                )? {
-                    Some(CleanupReadinessReason::Merged)
-                } else if branch_has_no_changes_against_existing_refs(
-                    repo_path,
-                    &branch_tip.sha,
-                    &base_tip.sha,
-                )? {
-                    Some(CleanupReadinessReason::NoChanges)
+                );
+                let reason = if let Some(persisted) = persisted {
+                    Some(CleanupReadinessReason::from(persisted))
                 } else {
-                    None
+                    // Use the captured SHAs, so a ref moving during this scan
+                    // cannot store a newer result under the older cache key.
+                    let computed = if is_branch_merged_into_existing_refs(
+                        repo_path,
+                        &branch_tip.sha,
+                        &base_tip.sha,
+                    )? {
+                        Some(CleanupReadinessReason::Merged)
+                    } else if branch_has_no_changes_against_existing_refs(
+                        repo_path,
+                        &branch_tip.sha,
+                        &base_tip.sha,
+                    )? {
+                        Some(CleanupReadinessReason::NoChanges)
+                    } else {
+                        None
+                    };
+                    // Only positive verdicts are persisted; "not ready" stays
+                    // in this process-local cache.
+                    if let Some(reason) = computed {
+                        crate::merge_verdict_cache::store_readiness(
+                            repo_path,
+                            &branch_tip.sha,
+                            &base_tip.sha,
+                            reason.into(),
+                        );
+                    }
+                    computed
                 };
                 // Prune obsolete tips only on insertion, keeping warm lookups constant-time.
                 let current_shas: HashSet<&str> =
@@ -456,14 +512,9 @@ fn ref_exists(repo_path: &Path, refname: &str) -> Result<bool> {
 /// Parse `git cherry` output. The branch is fully merged when the output is
 /// empty or contains only `-` lines (commits already in the upstream side).
 /// Any `+` line indicates an unmerged commit.
+#[cfg(test)]
 fn parse_cherry_output(stdout: &str) -> bool {
-    for line in stdout.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('+') {
-            return false;
-        }
-    }
-    true
+    crate::merge_verdict_cache::unmatched_cherry_commits(stdout).is_empty()
 }
 
 /// Ahead/behind divergence between a branch and its upstream.
@@ -891,14 +942,51 @@ mod tests {
 
         run(&["update-ref", "refs/remotes/origin/develop", "HEAD"], repo);
         let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+        // Issue #8121: identical tips are merged by definition, and snapshot
+        // SHAs no longer cost a `rev-parse` to say so.
         let before = gwt_core::process::thread_git_spawn_count();
         assert_eq!(cache.base_target(repo, "work/cache", &tips).unwrap(), first);
-        assert!(gwt_core::process::thread_git_spawn_count() > before);
+        assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 0);
         assert_eq!(
             cache.verdicts.len(),
             1,
             "obsolete SHA pairs must be evicted"
         );
+    }
+
+    /// Issue #8121: a positive readiness verdict outlives the process-local
+    /// cache. A fresh `CleanupReadinessCache` (a restart) answers from the
+    /// persisted verdict without spawning git.
+    #[test]
+    fn cleanup_readiness_fresh_cache_answers_from_persisted_verdict() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["checkout", "-b", "develop"], repo);
+        make_commit(repo, "a.txt", "base\n", "feat: base");
+        run(
+            &["update-ref", "refs/remotes/origin/develop", "develop"],
+            repo,
+        );
+        run(&["checkout", "-b", "work/no-changes", "develop"], repo);
+        make_commit(repo, "a.txt", "changed\n", "feat: temporary change");
+        make_commit(repo, "a.txt", "base\n", "revert: temporary change");
+        let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+
+        let first = CleanupReadinessCache::default()
+            .base_target(repo, "work/no-changes", &tips)
+            .unwrap()
+            .expect("empty net diff branch is cleanup-ready");
+        assert_eq!(first.reason, CleanupReadinessReason::NoChanges);
+
+        let before = gwt_core::process::thread_git_spawn_count();
+        let restarted = CleanupReadinessCache::default()
+            .base_target(repo, "work/no-changes", &tips)
+            .unwrap();
+        assert_eq!(restarted, Some(first));
+        assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 0);
     }
 
     #[test]
@@ -942,6 +1030,144 @@ mod tests {
         assert!(is_branch_merged_into(repo, "feature/sq", "main").unwrap());
     }
 
+    /// Issue #6877 AC-3: an unchanged branch tip never pays for `git cherry`
+    /// twice. The second verdict comes from the persistent cache, so it spawns
+    /// fewer git processes than the first and the cache file names the tip.
+    #[test]
+    fn is_branch_merged_into_reuses_verdict_for_unchanged_tip() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["checkout", "-b", "feature/cached"], repo);
+        make_commit(repo, "a.txt", "unmerged", "feat: unmerged");
+        run(&["checkout", "main"], repo);
+
+        let before = gwt_core::process::thread_git_spawn_count();
+        assert!(!is_branch_merged_into(repo, "feature/cached", "main").unwrap());
+        let first = gwt_core::process::thread_git_spawn_count() - before;
+
+        let before = gwt_core::process::thread_git_spawn_count();
+        assert!(!is_branch_merged_into(repo, "feature/cached", "main").unwrap());
+        let second = gwt_core::process::thread_git_spawn_count() - before;
+        assert!(
+            second < first,
+            "cached verdict must skip git cherry: first={first} second={second}"
+        );
+
+        let tip = String::from_utf8(
+            gwt_core::process::hidden_command("git")
+                .args(["rev-parse", "feature/cached"])
+                .current_dir(repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::merge_verdict_cache::cached_branch_tips(repo),
+            vec![tip.trim().to_string()],
+            "the verdict is keyed by the branch tip"
+        );
+    }
+
+    /// Issue #6877 AC-3: when only the base advanced, the cached verdict is
+    /// brought forward from the gained commits' patch ids. A squash merge that
+    /// landed after the first verdict is still detected.
+    #[test]
+    fn is_branch_merged_into_advances_cached_verdict_when_base_moves() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["checkout", "-b", "feature/later"], repo);
+        make_commit(
+            repo, "a.txt", "a
+", "feat: a",
+        );
+        run(&["checkout", "main"], repo);
+        assert!(!is_branch_merged_into(repo, "feature/later", "main").unwrap());
+
+        // Unrelated base progress keeps the branch unmerged.
+        make_commit(
+            repo, "c.txt", "c
+", "feat: c",
+        );
+        assert!(!is_branch_merged_into(repo, "feature/later", "main").unwrap());
+
+        // A squash merge afterwards: the tip is unchanged, the base advanced.
+        run(&["merge", "--squash", "feature/later"], repo);
+        run(&["commit", "-m", "feat: squashed a"], repo);
+        assert!(is_branch_merged_into(repo, "feature/later", "main").unwrap());
+        // One lineage per tip, carried forward across base SHAs.
+        assert_eq!(
+            crate::merge_verdict_cache::cached_branch_tips(repo).len(),
+            1
+        );
+    }
+
+    /// Issue #6877: a branch checked against `develop` and then `main` keeps a
+    /// lineage for each base. `main` contains the old `develop` tip after a
+    /// release, so advancing the `main` verdict must not consume the `develop`
+    /// lineage; otherwise every pass re-runs `git cherry` for both bases. An
+    /// unchanged pair answers from the cache with only the ref lookups.
+    #[test]
+    fn is_branch_merged_into_keeps_one_lineage_per_base_across_releases() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["branch", "develop"], repo);
+        run(&["checkout", "-b", "feature/both"], repo);
+        make_commit(repo, "a.txt", "a\n", "feat: a");
+        run(&["checkout", "develop"], repo);
+        make_commit(repo, "d1.txt", "d1\n", "feat: d1");
+        let release = |repo: &Path| {
+            run(&["checkout", "main"], repo);
+            run(&["merge", "--no-ff", "-m", "release", "develop"], repo);
+            run(&["checkout", "develop"], repo);
+        };
+        release(repo);
+
+        assert!(!is_branch_merged_into(repo, "feature/both", "develop").unwrap());
+        assert!(!is_branch_merged_into(repo, "feature/both", "main").unwrap());
+
+        make_commit(repo, "d2.txt", "d2\n", "feat: d2");
+        release(repo);
+        assert!(!is_branch_merged_into(repo, "feature/both", "develop").unwrap());
+        assert!(!is_branch_merged_into(repo, "feature/both", "main").unwrap());
+
+        let tip_of = |reference: &str| {
+            String::from_utf8(
+                gwt_core::process::hidden_command("git")
+                    .args(["rev-parse", reference])
+                    .current_dir(repo)
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string()
+        };
+        let bases = crate::merge_verdict_cache::cached_lineage_bases(repo, &tip_of("feature/both"));
+        assert!(
+            bases.contains(&tip_of("develop")) && bases.contains(&tip_of("main")),
+            "each base keeps its own lineage: {bases:?}"
+        );
+
+        let before = gwt_core::process::thread_git_spawn_count();
+        assert!(!is_branch_merged_into(repo, "feature/both", "develop").unwrap());
+        assert_eq!(
+            gwt_core::process::thread_git_spawn_count() - before,
+            3,
+            "an unchanged pair costs only the two ref checks and one rev-parse"
+        );
+    }
+
     #[test]
     fn is_branch_merged_into_false_for_unmerged() {
         let tmp = tempfile::tempdir().unwrap();
@@ -971,6 +1197,20 @@ mod tests {
         run(
             &["update-ref", "refs/remotes/origin/develop", "develop"],
             repo,
+        );
+
+        // Issue #3447: delivery may delete the remote work branch. Cleanup
+        // must compare the local branch to the base without requiring it.
+        run(
+            &["update-ref", "refs/remotes/origin/work/sq", "work/sq"],
+            repo,
+        );
+        let before_remote_delete = cleanup_readiness_base_target(repo, "work/sq").unwrap();
+        assert!(before_remote_delete.is_some());
+        run(&["update-ref", "-d", "refs/remotes/origin/work/sq"], repo);
+        assert_eq!(
+            cleanup_readiness_base_target(repo, "work/sq").unwrap(),
+            before_remote_delete
         );
 
         let target = merged_base_target(repo, "work/sq").unwrap();

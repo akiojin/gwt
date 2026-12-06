@@ -16,12 +16,45 @@ import { parseHTML } from "linkedom";
 
 import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
 import { createUiStateStore } from "../ui-state-store.js";
+import { projectPm } from "../app-chrome.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
 const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
 const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
+
+test("Issue #3823: PM titles use only their own typed operation activity", () => {
+  const definitions = ["windowDisplayTitle", "windowTitleTooltip"].map(name =>
+    appJs.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
+  let roster = { project_key: "p1", revision: "1", members: [] };
+  const { title, tooltip } = new Function("PM_WINDOW_TITLE", "projectPm", "rosterModel", `${definitions};
+    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager", projectPm, { read: () => roster });
+  const foreign = {
+    is_pm: true, agent_name: "Maple", title: "Another agent failed",
+    dynamic_title: "Board: workspace.ensure refused", purpose_title: "Fix worker",
+    dynamic_title_detail: "Other agent's blocked report", status: "error",
+  };
+  assert.equal(title(foreign), "Project Manager · Maple — Starting");
+  assert.equal(tooltip(foreign), title(foreign), "a tooltip must not reintroduce worker text");
+  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager · Maple — Reconciling");
+  assert.equal(title({ ...foreign, pm_activity: "driving_pr" }), "Project Manager · Maple — Driving PRs");
+  assert.equal(title({ ...foreign, pm_activity: "registering_issue" }), "Project Manager · Maple — Registering issues");
+  assert.equal(title({ ...foreign, pm_activity: "deciding" }), "Project Manager · Maple — Making a decision");
+  assert.equal(title({ ...foreign, pm_activity: "waiting" }), "Project Manager · Maple — Waiting for work");
+  // Issue #7922 AC-4: a PM whose periodic wake has not arrived for several
+  // intervals says so instead of repeating its last operation.
+  assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager · Maple — Not receiving wakes");
+  assert.equal(title({ ...foreign, pm_activity: "Other agent's failure", agent_name: null }), "Project Manager — Starting");
+  assert.equal(title({ ...foreign, pm_activity: "reconciling", status: "idle" }),
+    title({ ...foreign, pm_activity: "reconciling", status: "running" }), "runtime state belongs to badges");
+  // Issue #8012: the ledger's PM names the pane, and nothing names it before
+  // the ledger loads, so a reload never paints the window's catalog name.
+  roster = { ...roster, members: [{ member_id: "o", name: "Ozawa", pm_project_key: "p1" }] };
+  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager · Ozawa — Reconciling");
+  roster = { project_key: "p1", revision: null, members: [] };
+  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager — Reconciling");
+});
 
 function doc() {
   return parseHTML(html).document;
@@ -48,10 +81,18 @@ test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail 
   const start = appJs.indexOf("      function focusOrSpawnPreset(");
   const end = appJs.indexOf("      document.addEventListener", start);
   const document = doc();
+  const windows = [{ id: "pm-settings", preset: "settings", surface_owner: "pm" }], sent = [], focused = [];
   const open = new Function("normalizeSurfacePreset", "document", "CustomEvent", "activeWorkspace",
+    "isSingletonSurfacePreset", "openExistingSurfaceWindow", "windowCatalogModel", "frontendUnits",
     `${appJs.slice(start, end)}; return focusOrSpawnPreset;`)(value => value, document,
-    document.defaultView.CustomEvent, () => ({ windows: [{ id: "pm-settings", preset: "settings", surface_owner: "pm" }] }));
+    document.defaultView.CustomEvent, () => ({ windows }), () => true, data => focused.push(data.id),
+    { update: reducer => reducer({ catalog: { appState: { active_tab_id: "tab" } } }) },
+    { socketTransport: { send: message => sent.push(message) } });
   assert.equal(open("issue"), null);
+  assert.deepEqual(sent, [{ kind: "create_window", preset: "issue" }]);
+  windows.push({ id: "issue", preset: "issue" });
+  assert.equal(open("issue"), "issue");
+  assert.deepEqual(focused, ["issue"]);
 });
 
 test("FR-018: PM launcher は rail の Navigate グループ先頭にある", () => {
@@ -177,10 +218,13 @@ test("FR-021: rail の PM 状態は running / stopped / absent を持つ", () =>
 test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   const document = doc();
   const start = appJs.indexOf("      const pmLauncherModel = createUiStateStore(");
-  const end = appJs.indexOf("      let pendingPmFrame = false;", start);
+  const end = appJs.indexOf("      function openHomeDecisions()", start);
   assert.ok(start >= 0 && end > start);
   const { update, setPaused } = new Function("document", "createUiStateStore", "isWindowWithinViewport", `
-    let pmWindowId;
+    let pmWindowId = null;
+    const readPmWindowState = () => ({ windows: {} });
+    const applyPmDecisions = () => {};
+    const applyPmReviewAttention = () => {};
     ${appJs.slice(start, end)}
     return {
       update: updatePmLauncher,
@@ -209,37 +253,14 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\) \}\)\)/);
 });
 
-test("FR-019: PM クリックはローカルの camera-focus 経路を使う", () => {
-  // 実機検証（2026-08-06）で判明した欠陥の回帰固定。
-  //
-  // 初版は focusWindowRemotely(id, { center: true }) を使っていた。これは
-  // bounds をバックエンドへ送り、バックエンドが計算した viewport が
-  // workspace_state で返ってくるのを待つ「サーバー主導」の契約だが、
-  // SPEC-2008 FR-095 でカメラは per-viewer になり、viewport-sync は
-  // scope ごとに最初の 1 回しかサーバー viewport を採用しなくなった
-  // （それ以降は握り潰す）。PM ボタンが押せる時点でその 1 回は必ず
-  // 使い切られているため、計算結果は 100% 捨てられ、カメラは動かない。
-  //
-  // 動作している他の導線（minimap / Windows リスト / cycleFocus など）は
-  // すべてローカルの frameWindow() を使っている。PM もそちらに揃える。
-  assert.match(
-    appJs,
-    /function openPmAgent\(\)\s*\{[\s\S]*?requestWindowFrame\(pmWindowId\)/,
-    "既存 PM はローカル経路でフレーミングする",
-  );
-  // 起動要求に bounds は付けない（バックエンドの center 計算は届かない）。
-  assert.match(
-    appJs,
-    /function openPmAgent\(\)[\s\S]*?send\(\{\s*kind:\s*"open_pm_agent"\s*\}\)/,
-  );
-  // 起動後にマウントされた PM を必ずフレーミングする（PM は固定ワールド
-  // 座標に生えるので、カメラをパンしていると画面外に出現する）。
-  assert.match(appJs, /pendingPmFrame/);
+test("The PM rail opens Agents, which frames the exact PM terminal", () => {
+  assert.match(appJs, /getElementById\(id\)\?\.addEventListener\("click",[\s\S]*?openAgents\("ledger"\)/);
+  assert.match(appJs, /if \(pm\?\.is_pm && pm\.session_id === sessionId\) requestWindowFrame\(windowId\)/);
 });
 
 test("FR-019: 死んだ server-driven center 契約は残さない", () => {
   // center オプションが残っている限り 4 つ目の誤用が生まれる。実際、
-  // PM 以外に Runtime Health と Issue Monitor の Focus も同じ理由で
+  // PM 以外に Runtime Health と Issues の Focus も同じ理由で
   // 効いていなかった。
   assert.doesNotMatch(
     appJs,
@@ -253,14 +274,7 @@ test("FR-019: 死んだ server-driven center 契約は残さない", () => {
   );
 });
 
-test("FR-022: 閉じる確認は PM の停止が自動復帰しないことを明示する", () => {
-  const modal = readFileSync(resolve(here, "../window-close-confirm-modal.js"), "utf8");
-  assert.match(modal, /state\.isPm/, "PM かどうかで文言を分岐する");
-  assert.match(
-    modal,
-    /will not restart on its own/,
-    "クラッシュ時の自動復帰と区別できる文言にする",
-  );
-  // 実際に PM フラグが確認ダイアログへ渡っていること。
-  assert.match(appJs, /isPm:\s*Boolean\(windowData\.is_pm\)/);
+test("PM fixed surface cannot close or restart its resident session (Issue #4777 AC13)", () => {
+  assert.doesNotMatch(appJs, /requestCloseWindow|kind:\s*"close_window"/);
+  assert.match(appJs, /!isAgentWindow \|\| windowData\.is_pm \|\| windowData\.preset === "shell"/);
 });

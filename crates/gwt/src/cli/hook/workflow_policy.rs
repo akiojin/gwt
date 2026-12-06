@@ -19,6 +19,7 @@ use std::{io::Read, path::Path};
 
 use gwt_agent::session::{Session, GWT_SESSION_ID_ENV};
 use gwt_core::{paths::gwt_sessions_dir, workspace_projection::load_workspace_projection};
+use gwt_skills::coordination_guidance::PANE_NAME_FIRST_ACTION_OPERATION;
 
 use crate::discussion_resume::PendingDiscussionGoal;
 use crate::pm_registry::pm_identity_exempt_session_for_worktree;
@@ -253,8 +254,8 @@ Required command shape:\n\
 Good example: \"purpose\":\"Agent title improvement\"\n\
 Bad example: \"purpose\":\"Agent title improvement complete\"\n\n\
 Use the configured narrative language for the purpose. Keep progress, completion, blocker state, and long detail in current_focus, summary, or Board body.\n\n\
-workspace.ensure accepts purpose alone; include current_focus to describe the current activity. If it is refused on authority grounds, inspect execution.status and follow its available recovery before retrying ensure. Run each operation as a single-segment gwtd command.\n\n\
-While the gate is closed you may also run execution.adopt, execution.repair, execution.reopen, execution.release_prepared, and memory.add, and escalate with board.post kind:\"blocked\" or issue.comment. If recovery cannot proceed, record execution.blocked with params.reason. Completion, shell commits and pushes stay blocked until the gate is lifted.",
+workspace.ensure accepts purpose alone; include current_focus to describe the current activity. If it is refused on authority grounds, inspect execution.status and follow its available recovery before retrying ensure. Run each operation as its own gwtd invocation.\n\n\
+While the gate is closed you may also run execution.adopt, execution.repair, execution.reopen, workspace.reopen, workspace.repair_close_proof, execution.release_prepared, and memory.add, and escalate with board.post kind:\"blocked\" or issue.comment. If recovery cannot proceed, record execution.blocked with params.reason. Completion, shell commits and pushes stay blocked until the gate is lifted.",
         ));
     }
 
@@ -329,6 +330,7 @@ fn is_review_dispatch_denied_operation(operation: &str) -> bool {
         return false;
     }
     operation.starts_with("execution.")
+        || operation.starts_with("agent.registry.")
         || operation.starts_with("workspace.")
         || operation.starts_with("build.")
         || operation.starts_with("pr.")
@@ -610,11 +612,17 @@ fn is_identity_gate_exempt_event(event: &HookEvent) -> bool {
     if event.tool_name.as_deref() != Some("Bash") {
         return false;
     }
-    event
-        .command()
-        .and_then(json_envelope_operation)
+    let Some(command) = event.command() else {
+        return false;
+    };
+    json_envelope_operation(command)
         .as_deref()
-        .is_some_and(is_identity_gate_exempt_operation)
+        .is_some_and(|operation| {
+            is_identity_gate_exempt_operation(operation)
+                // Naming must not carry a file write past the identity gate.
+                && (operation != PANE_NAME_FIRST_ACTION_OPERATION
+                    || !has_file_output_redirection(command))
+        })
 }
 
 /// Issue #4533: the operations a session may run while the Agent Workspace
@@ -625,7 +633,7 @@ fn is_identity_gate_exempt_event(event: &HookEvent) -> bool {
 /// not threaten that, and refusing them is what closed the interlock #4533
 /// reports:
 ///
-/// - `execution.adopt` / `execution.repair` / `execution.reopen` /
+/// - `execution.adopt` / `execution.repair` / `execution.reopen` / `workspace.reopen` /
 ///   `execution.release_prepared` are recovery-only. They are exactly what
 ///   `execution.status` advertises in `available_recoveries`, and a session
 ///   that cannot set its title is the only kind of session that ever needs
@@ -656,10 +664,19 @@ fn is_identity_gate_exempt_event(event: &HookEvent) -> bool {
 /// [`crate::cli::verification_record::work_event_settlement_blocker_description`]
 /// now spells out in the refusal itself (AC-1).
 pub(crate) fn is_identity_gate_exempt_operation(operation: &str) -> bool {
-    matches!(
-        operation,
-        "execution.adopt"
+    // Issue #5705: the canonical startup operation must run before identity.
+    operation == PANE_NAME_FIRST_ACTION_OPERATION
+        || matches!(
+            operation,
+            "execution.adopt"
             | "execution.repair"
+            // Repair proves an existing Work's immutable source history;
+            // a broken assignment must not prevent its own bounded recovery.
+            | "workspace.work_repair"
+            // Work-only recovery authenticates the current primary actor and
+            // exact Done event; it must remain reachable before identity repair.
+            | "workspace.reopen"
+            | "workspace.repair_close_proof"
             | "execution.reopen"
             | "execution.release_prepared"
             | "execution.release-prepared"
@@ -676,8 +693,16 @@ pub(crate) fn is_identity_gate_exempt_operation(operation: &str) -> bool {
             | "execution.settle_delivered"
             | "pr.create_from_ci"
             | "execution.blocked"
+            // Issue #4363: waiting must remain reportable before identity
+            // recovery; the operation still checks for a live owner itself.
+            | "issue.monitor.wait"
             | "memory.add"
-    )
+            // Feedback retains its own source identity and native consent.
+            // A broken Work assignment must not prevent reporting that fault.
+            | "feedback.create"
+            | "feedback.process"
+            | "feedback.retry"
+        )
 }
 
 /// Issue #5078 (AC-3): the PM escalation path never waits for the identity.
@@ -751,15 +776,49 @@ pub(crate) fn identity_gate_admits_operation(operation: &str) -> bool {
 
 fn is_workspace_identity_update_command(command: &str) -> bool {
     let segments = super::segments::split_command_segments(command);
-    if segments.len() == 1
-        && segments
-            .first()
-            .is_some_and(|segment| is_gwtd_only_segment(segment))
-        && is_workspace_identity_update_json_segment(command)
+    let payload = match segments.as_slice() {
+        [segment] if is_gwtd_only_segment(segment) => Some(command),
+        [_, segment] if matches!(segment.as_str(), r#""$GWT_BIN""# | r#""${GWT_BIN}""#) => {
+            resolved_gwtd_heredoc_body(command, segment)
+        }
+        _ => None,
+    };
+    payload.is_some_and(|payload| {
+        !has_file_output_redirection(command) && is_workspace_identity_update_json_segment(payload)
+    })
+}
+
+fn resolved_gwtd_heredoc_body<'a>(command: &'a str, binary: &str) -> Option<&'a str> {
+    let (assignment, invocation) = command.trim_start().split_once('\n')?;
+    let value = assignment.trim_end().strip_prefix("GWT_BIN=")?;
+    let quoted_path = ['\'', '"']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote));
+    let path = quoted_path.unwrap_or(value);
+    // Accept a literal resolved path without admitting shell expansions.
+    if !path.starts_with('/')
+        || !path.ends_with("/gwtd")
+        || !path.chars().all(|ch| {
+            ch.is_alphanumeric()
+                || matches!(ch, '/' | '.' | '_' | '-')
+                || (ch == ' ' && quoted_path.is_some())
+        })
     {
-        return true;
+        return None;
     }
-    false
+
+    let (header, body) = invocation.split_once('\n')?;
+    let delimiter = header
+        .trim()
+        .strip_prefix(binary)?
+        .trim_start()
+        .strip_prefix("<<")?;
+    if delimiter.trim() != "'JSON'" {
+        return None;
+    }
+    body.split_once("\nJSON\n")
+        .map(|(body, _)| body)
+        .or_else(|| body.strip_suffix("\nJSON"))
 }
 
 fn is_gwtd_only_segment(segment: &str) -> bool {
@@ -844,7 +903,9 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
     }
     matches!(
         operation,
-        "workspace.candidates"
+        "agent.registry.status"
+            | "workspace.candidates"
+            | "feedback.status"
             | "workspace.receipt"
             | "workspace.projection_list"
             | "workspace.projection-list"
@@ -852,6 +913,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "board.config.show"
             | "board.config-show"
             | "concern.list"
+            | "decision.list"
             | "issue.view"
             | "issue.comments"
             | "issue.linked_prs"
@@ -862,6 +924,8 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "issue.spec.audit"
             | "issue.monitor.status"
             | "update.settings.status"
+            | "actions.release_policy.status"
+            | "actions.diagnostic.policy.status"
             | "issue.monitor.profiles"
             | "issue.monitor.tiers"
             | "pr.current"
@@ -883,14 +947,21 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "execution.status"
             | "execution.continue"
             | "hook.health"
+            | "fleet.inventory"
+            | "fleet.orphans"
             | "pane.list"
+            | "pane.health"
             | "pane.read"
             | "perf.summary"
             | "perf.startup"
             | "perf.violations"
             | "pm.capabilities"
+            | "pm.plan.status"
+            | "pm.request_tasks.read"
             | "pm.status"
+            | "project.execution.status"
             | "pm.report.list"
+            | "pm.theme.list"
             | "search"
     )
 }
@@ -1267,6 +1338,19 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn release_policy_json_status_is_read_only() {
+        assert!(is_read_only_json_envelope_operation(
+            "actions.release_policy.status"
+        ));
+        assert!(!is_read_only_json_envelope_operation(
+            "actions.release_policy.add"
+        ));
+        assert!(!is_read_only_json_envelope_operation(
+            "actions.release_policy.rollback"
+        ));
+    }
+
     // Issue #3265: the `.gwt/` bookkeeping allowance resolves the redirect
     // word the hook sees, which is *before* the shell expands it. Anything
     // that could still expand elsewhere fails closed.
@@ -1442,6 +1526,7 @@ mod tests {
             "pr.checks",
             "workspace.candidates",
             "verify.lease.status",
+            "agent.registry.status",
         ] {
             assert!(
                 !is_review_dispatch_denied_operation(operation),
@@ -1454,6 +1539,7 @@ mod tests {
             "verify.adjudicate",
             "verify.lease.acquire",
             "build.complete",
+            "agent.registry.reconcile",
         ] {
             assert!(
                 is_review_dispatch_denied_operation(operation),
@@ -1926,6 +2012,27 @@ mod tests {
     }
 
     #[test]
+    fn feedback_is_reportable_when_workspace_identity_is_unavailable() {
+        let repo = tempfile::tempdir().unwrap();
+        let context = WorkflowContext::unknown().with_title_summary_missing(true);
+        for operation in [
+            "feedback.create",
+            "feedback.process",
+            "feedback.retry",
+            "feedback.status",
+        ] {
+            let command = envelope_command(operation, "{}");
+            assert_eq!(
+                evaluate_with_context(&bash_event(&command), repo.path(), &context).unwrap(),
+                HookOutput::Silent,
+                "{operation}"
+            );
+        }
+        assert!(is_read_only_json_envelope_operation("feedback.status"));
+        assert!(!is_read_only_json_envelope_operation("feedback.create"));
+    }
+
+    #[test]
     fn issue_4188_queued_diagnostic_is_read_only_through_the_hook() {
         let repo = tempfile::tempdir().expect("repo");
         let context = WorkflowContext::unknown().with_title_summary_missing(true);
@@ -1950,6 +2057,38 @@ mod tests {
             evaluate_with_context(&bash_event(&command), repo.path(), &context).expect("policy"),
             HookOutput::Silent,
             "receipt recovery must stay available before Work identity is set"
+        );
+    }
+
+    #[test]
+    fn agent_registry_status_is_read_only_but_reconcile_requires_workspace_identity() {
+        assert!(is_read_only_json_envelope_operation(
+            "agent.registry.status"
+        ));
+        assert!(!is_read_only_json_envelope_operation(
+            "agent.registry.reconcile"
+        ));
+        let repo = tempfile::tempdir().unwrap();
+        let context = WorkflowContext::unknown().with_title_summary_missing(true);
+        let status = envelope_command("agent.registry.status", "{}");
+        assert_eq!(
+            evaluate_with_context(&bash_event(&status), repo.path(), &context).unwrap(),
+            HookOutput::Silent,
+            "registry diagnosis must remain reachable before workspace identity",
+        );
+        let reconcile = envelope_command("agent.registry.reconcile", "{}");
+        let refusal =
+            evaluate_with_context(&bash_event(&reconcile), repo.path(), &context).unwrap();
+        assert!(refusal.summary().contains("workspace.ensure"));
+        assert_eq!(
+            evaluate_with_context(
+                &bash_event(&reconcile),
+                repo.path(),
+                &WorkflowContext::unknown(),
+            )
+            .unwrap(),
+            HookOutput::Silent,
+            "legitimate reconciliation remains available after workspace identity",
         );
     }
 
@@ -2096,6 +2235,64 @@ mod tests {
             evaluate_title_summary_guard(&bash_event(&update), true).unwrap(),
             HookOutput::PreToolUsePermission { .. }
         ));
+    }
+
+    #[test]
+    fn title_summary_guard_allows_resolved_binary_workspace_ensure() {
+        let ensure = envelope_command(
+            "workspace.ensure",
+            r#"{"purpose":"Identity recovery","current_focus":"Inspect owner"}"#,
+        );
+        let command = ensure.replacen(
+            "gwtd",
+            "GWT_BIN='/Applications/GWT.app/Contents/MacOS/gwtd'\n\"$GWT_BIN\"",
+            1,
+        );
+        assert_eq!(
+            evaluate_title_summary_guard(&bash_event(&command), true).unwrap(),
+            HookOutput::Silent
+        );
+        let pretty = r#"GWT_BIN=/Applications/GWT.app/Contents/MacOS/gwtd
+"${GWT_BIN}" <<'JSON'
+{
+  "schema_version": 1,
+  "operation": "workspace.ensure",
+  "params": {
+    "purpose": "Identity recovery"
+  }
+}
+JSON"#;
+        assert_eq!(
+            evaluate_title_summary_guard(&bash_event(pretty), true).unwrap(),
+            HookOutput::Silent
+        );
+        for rejected in [
+            format!("{command}\ncargo test -p gwt"),
+            format!("{command}\n> source.txt"),
+            format!("{ensure}\n> source.txt"),
+        ] {
+            assert!(matches!(
+                evaluate_title_summary_guard(&bash_event(&rejected), true).unwrap(),
+                HookOutput::PreToolUsePermission { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn title_summary_guard_rejects_work_attached_to_pane_name() {
+        let name = envelope_command("pane.name", "{}");
+        for command in [
+            format!("{name}\ncargo test -p gwt"),
+            name.replacen("gwtd", "gwtd > source.txt", 1),
+        ] {
+            assert!(
+                matches!(
+                    evaluate_title_summary_guard(&bash_event(&command), true).unwrap(),
+                    HookOutput::PreToolUsePermission { .. }
+                ),
+                "startup exemption must not admit work: {command}"
+            );
+        }
     }
 
     #[test]
@@ -2250,6 +2447,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pm_plan_operations_preserve_identity_and_mutation_boundaries() {
+        for (operation, admitted) in [
+            ("pm.plan.status", true),
+            ("pm.plan.apply", false),
+            ("pm.request_tasks.read", true),
+            ("pm.request_tasks.apply", false),
+            ("pm.request_tasks.capture", false),
+        ] {
+            let event = HookEvent {
+                tool_name: Some("Bash".to_string()),
+                tool_input: Some(serde_json::json!({
+                    "command": envelope_command(operation, "{}")
+                })),
+                transcript_path: None,
+                active_skill: None,
+                active_plugin: None,
+                cwd: None,
+            };
+            assert_eq!(is_read_only_json_envelope_operation(operation), admitted);
+            assert_eq!(identity_gate_admits_operation(operation), admitted);
+            assert_eq!(
+                evaluate_title_summary_guard(&event, true).expect("guard output")
+                    == HookOutput::Silent,
+                admitted,
+                "{operation}"
+            );
+        }
+    }
+
     /// Issue #4533 (AC-5/AC-6): the operations `execution.status` advertises in
     /// `available_recoveries` must survive the gate. Denying them closed the
     /// interlock the issue reports — the refusal text named the exit and the
@@ -2271,6 +2498,15 @@ mod tests {
             envelope_command(
                 "execution.release_prepared",
                 r#"{"reason":"stale fence","operation_id":"op-1"}"#,
+            ),
+            envelope_command("workspace.work_repair", r#"{"work_id":"existing-work"}"#),
+            envelope_command(
+                "workspace.reopen",
+                r#"{"reason":"resume premature completion","observed_done_event_id":"done-event"}"#,
+            ),
+            envelope_command(
+                "workspace.repair_close_proof",
+                r#"{"reason":"restore durable close proof"}"#,
             ),
         ] {
             assert_eq!(

@@ -11,6 +11,7 @@ pub mod diff;
 pub mod gh_rest;
 pub mod issue;
 pub mod merge_conflict;
+mod merge_verdict_cache;
 pub mod merged_branch_prune;
 pub mod merged_pr_sync;
 pub mod migration;
@@ -19,6 +20,7 @@ pub mod refs;
 pub mod release_status;
 pub mod repository;
 pub mod worktree;
+mod worktree_inventory;
 
 pub use branch::{
     delete_local_branch, detect_cleanable_target, detect_cleanable_target_with_remote_names,
@@ -50,3 +52,17 @@ pub use repository::{
     GitHubProjectCloneTarget, RepoType, Repository,
 };
 pub use worktree::{sibling_worktree_path, RemoteDeleteOutcome, WorktreeInfo, WorktreeManager};
+
+#[cfg(test)]
+fn shift_test_timestamp(
+    timestamp: gwt_core::timestamp::UtcTimestamp,
+    offset: time::Duration,
+) -> gwt_core::timestamp::UtcTimestamp {
+    let at = std::time::SystemTime::from(timestamp);
+    let elapsed = offset.unsigned_abs();
+    if offset.is_negative() {
+        (at - elapsed).into()
+    } else {
+        (at + elapsed).into()
+    }
+}

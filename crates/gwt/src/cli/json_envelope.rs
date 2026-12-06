@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use gwt_agent::session::GWT_SESSION_ID_ENV;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -104,7 +106,30 @@ pub(super) fn dispatch_input<E: CliEnv>(
     let parsed = match parse(input) {
         Ok(parsed) => parsed,
         Err(err) => {
-            let _ = writeln!(env.stderr(), "{prog}: {err}");
+            let redact = !matches!(
+                err,
+                CliParseError::InvalidVerificationMode | CliParseError::InvalidParams(_)
+            ) && super::feedback::safe_intake_required(env.repo_path());
+            let (code, message) = if redact {
+                // Malformed input cannot reliably identify an operation, and
+                // serde diagnostics may contain secrets supplied by the caller.
+                ("INPUT_INVALID_ENVELOPE", "invalid JSON envelope; check schema_version, operation and params with gwtd --help".into())
+            } else {
+                let code = match err {
+                    CliParseError::UnknownSubcommand(_) => "INPUT_UNKNOWN_OPERATION",
+                    CliParseError::InvalidJson(_) => "INPUT_INVALID_ENVELOPE",
+                    _ => "INPUT_INVALID_PARAMS",
+                };
+                (code, err.to_string())
+            };
+            let payload = serde_json::json!({
+                "ok": false, "operation": null, "exit_code": 2,
+                "error_category": "input", "error_code": code, "error": message,
+            });
+            if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
+                return report_undelivered_response(env, prog, "envelope", &error);
+            }
+            let _ = writeln!(env.stderr(), "{prog}: {message}");
             return 2;
         }
     };
@@ -117,12 +142,42 @@ pub(super) fn dispatch_input<E: CliEnv>(
     // this is a no-op in tests and in the argv path.
     let read_only = super::hook::workflow_policy::is_read_only_json_envelope_operation(&operation);
     let operation_started = std::time::Instant::now();
+    // Issue #8111 AC-1: attribute the Work projection I/O this process does
+    // for the operation; an operation that touches no projection adds nothing.
+    let projection_io = crate::perf::ProjectionIoPhases::for_operation(&operation);
     // Issue #4850: the warning sink is per thread; clear whatever an earlier
     // operation on this thread left behind before this one runs.
     super::operation_warnings::take();
     let mut pr_checks_data = None;
+    let mut operation_data = None;
     let mut verification_response = None;
     let outcome = match parsed.command {
+        command @ (CliCommand::Issue(_) | CliCommand::Pr(_))
+            if !matches!(command, CliCommand::Pr(PrCommand::Checks { .. })) =>
+        {
+            let mut output = String::new();
+            let result = match command {
+                CliCommand::Issue(command) => {
+                    super::issue::run_with_data(env, command, &mut output, &mut operation_data)
+                }
+                CliCommand::Pr(command) => {
+                    super::pr::run_with_data(env, command, &mut output, &mut operation_data)
+                }
+                _ => unreachable!(),
+            };
+            result
+                .map(|exit_code| super::governance::GovernedCommandOutput {
+                    exit_code,
+                    output,
+                    refusal: None,
+                })
+                .map_err(|error| {
+                    Box::new(super::governance::GovernedCommandFailure {
+                        error,
+                        refusal: None,
+                    })
+                })
+        }
         CliCommand::Verify(command) => {
             let mut output = String::new();
             super::verification_record::run_with_response(
@@ -166,6 +221,7 @@ pub(super) fn dispatch_input<E: CliEnv>(
     };
     let warnings = super::operation_warnings::take();
     crate::perf::record_operation(&operation, operation_started.elapsed(), read_only);
+    drop(projection_io);
     match outcome {
         Ok(result) => {
             let super::governance::GovernedCommandOutput {
@@ -179,7 +235,21 @@ pub(super) fn dispatch_input<E: CliEnv>(
                 "exit_code": code,
                 "output": output,
             });
+            if let Some(data) = operation_data.or_else(|| {
+                serde_json::from_str::<Value>(&output)
+                    .ok()
+                    .filter(|data| data.is_object() || data.is_array())
+            }) {
+                payload["data"] = data;
+            }
             if code == 0 {
+                crate::pm_activity::record_successful_operation(
+                    requested_project_root
+                        .as_deref()
+                        .map(Path::new)
+                        .unwrap_or_else(|| env.repo_path()),
+                    &operation,
+                );
                 match operation.as_str() {
                     "issue.view" | "issue.monitor.status" => payload["kind"] = "issue".into(),
                     "pr.view" | "pr.list" => payload["kind"] = "pull_request".into(),
@@ -204,6 +274,31 @@ pub(super) fn dispatch_input<E: CliEnv>(
             if !warnings.is_empty() {
                 payload["warnings"] =
                     serde_json::to_value(&warnings).expect("operation warnings must serialize");
+            }
+            if code != 0 && (operation.starts_with("workspace.") || operation.starts_with("build."))
+            {
+                if let Ok(error) = serde_json::from_str::<crate::AgentWorkspaceUpdateError>(&output)
+                {
+                    payload["error_code"] = serde_json::to_value(error.code).unwrap_or(Value::Null);
+                    payload["error"] = Value::String(error.message);
+                    if let Some(reason) = error.diagnostic_reason {
+                        payload["diagnostic_reason"] = Value::String(reason);
+                    }
+                    if !error.mismatched_fields.is_empty() {
+                        payload["mismatched_fields"] =
+                            serde_json::to_value(error.mismatched_fields).unwrap();
+                    }
+                    if !error.recovery_operations.is_empty() {
+                        payload["recovery_operations"] =
+                            serde_json::to_value(error.recovery_operations).unwrap();
+                    }
+                    if let Some(details) = error.details {
+                        payload["details"] = serde_json::to_value(details).unwrap_or(Value::Null);
+                    }
+                }
+            }
+            if code != 0 {
+                attach_error_metadata(&mut payload, None);
             }
             attach_project_store(&mut payload);
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
@@ -249,6 +344,9 @@ pub(super) fn dispatch_input<E: CliEnv>(
                 "exit_code": 1,
                 "error": message,
             });
+            if matches!(failure.error, gwt_github::SpecOpsError::CacheConflict(_)) {
+                payload["error_code"] = "ISSUE_CACHE_CONFLICT".into();
+            }
             if operation == "verify.run" {
                 attach_verification_error(&mut payload, &message);
             }
@@ -256,6 +354,7 @@ pub(super) fn dispatch_input<E: CliEnv>(
                 payload["refusal"] = serde_json::to_value(refusal)
                     .expect("operation refusal metadata must serialize");
             }
+            attach_error_metadata(&mut payload, Some(&failure.error));
             attach_project_store(&mut payload);
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
                 return report_undelivered_response(env, prog, &operation, &err);
@@ -275,6 +374,79 @@ pub(super) fn dispatch_input<E: CliEnv>(
             }
             1
         }
+    }
+}
+
+/// Stable categories come from typed failures, never human-message matching.
+/// Keep operation-specific codes and refusal/recovery metadata additive.
+fn attach_error_metadata(payload: &mut Value, error: Option<&gwt_github::SpecOpsError>) {
+    use gwt_github::{ApiError, SpecOpsError};
+    let (category, code) = match error {
+        Some(SpecOpsError::LocalIo(error)) => match error.kind() {
+            std::io::ErrorKind::NotFound => ("not_found", "NOT_FOUND_LOCAL_RESOURCE"),
+            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::WouldBlock => {
+                ("conflict", "CONFLICT_LOCAL_STATE")
+            }
+            std::io::ErrorKind::PermissionDenied => ("permission", "PERMISSION_DENIED"),
+            std::io::ErrorKind::InvalidInput => ("input", "INPUT_INVALID_PARAMS"),
+            _ => ("internal", "INTERNAL_LOCAL_IO"),
+        },
+        Some(SpecOpsError::Api(ApiError::NotFound(_))) => ("not_found", "NOT_FOUND_ISSUE"),
+        Some(SpecOpsError::Api(ApiError::CommentNotFound(_))) => ("not_found", "NOT_FOUND_COMMENT"),
+        Some(SpecOpsError::SectionNotFound(_)) => ("not_found", "NOT_FOUND_SECTION"),
+        Some(SpecOpsError::CacheConflict(_)) => ("conflict", "ISSUE_CACHE_CONFLICT"),
+        Some(SpecOpsError::ConcurrentWrite) => ("conflict", "CONFLICT_CONCURRENT_WRITE"),
+        Some(SpecOpsError::ReadbackMismatch { .. }) => ("conflict", "CONFLICT_READBACK_MISMATCH"),
+        Some(SpecOpsError::Api(ApiError::Unauthorized)) => {
+            ("permission", "PERMISSION_AUTHENTICATION_REQUIRED")
+        }
+        Some(SpecOpsError::Api(ApiError::PermissionDenied { .. })) => {
+            ("permission", "PERMISSION_DENIED")
+        }
+        Some(SpecOpsError::Api(ApiError::RepositoryMismatch { .. })) => {
+            ("permission", "PERMISSION_REPOSITORY_MISMATCH")
+        }
+        Some(SpecOpsError::Validation(_)) => ("input", "INPUT_VALIDATION_FAILED"),
+        Some(SpecOpsError::Api(ApiError::BodyTooLarge)) => ("input", "INPUT_BODY_TOO_LARGE"),
+        Some(SpecOpsError::Api(ApiError::PullRequestInsteadOfIssue(_))) => {
+            ("input", "INPUT_RESOURCE_KIND")
+        }
+        Some(SpecOpsError::Api(ApiError::RateLimited { .. })) => {
+            ("external", "EXTERNAL_RATE_LIMITED")
+        }
+        Some(SpecOpsError::Api(ApiError::Timeout { .. })) => ("external", "EXTERNAL_TIMEOUT"),
+        Some(SpecOpsError::Api(ApiError::Network(_))) => ("external", "EXTERNAL_NETWORK"),
+        Some(SpecOpsError::Api(ApiError::PartialPage { .. })) => {
+            ("external", "EXTERNAL_PARTIAL_PAGE")
+        }
+        Some(SpecOpsError::IndexIntegrity(_)) => ("internal", "INTERNAL_INDEX_INTEGRITY"),
+        Some(SpecOpsError::Cache(_)) => ("internal", "INTERNAL_CACHE"),
+        Some(_) => ("internal", "INTERNAL_OPERATION_FAILED"),
+        None => match payload["error_code"].as_str() {
+            Some("invalid_request") => ("input", "INPUT_INVALID_REQUEST"),
+            Some("identity_conflict" | "transaction_conflict") => ("conflict", "CONFLICT_STATE"),
+            Some(
+                "primary_actor_required" | "execution_binding_mismatch" | "provenance_mismatch",
+            ) => ("permission", "PERMISSION_AUTHORITY"),
+            Some("internal") => ("internal", "INTERNAL_OPERATION_FAILED"),
+            _ => ("operation", "OPERATION_FAILED"),
+        },
+    };
+    // Governance is authoritative even when a legacy error wrapper has lost
+    // the underlying cause (for example an identity refusal in Unexpected).
+    let (category, code) = match payload["refusal"]["governance"]["cause"].as_str() {
+        Some("authority" | "managed_identity" | "structural_governance") => {
+            ("permission", "PERMISSION_AUTHORITY")
+        }
+        Some("integrity") => ("internal", "INTERNAL_INTEGRITY"),
+        Some("domain_invalid") => ("input", "INPUT_DOMAIN_INVALID"),
+        Some("transient_governance" | "not_ready") => ("conflict", "CONFLICT_NOT_READY"),
+        Some("external_wait") => ("external", "EXTERNAL_WAIT"),
+        _ => (category, code),
+    };
+    payload["error_category"] = category.into();
+    if payload.get("error_code").is_none() {
+        payload["error_code"] = code.into();
     }
 }
 
@@ -477,6 +649,59 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
     let params = params_object(&envelope.params)?;
     let recording = param_audit::Recording::start();
     let command = match envelope.operation.as_str() {
+        "agent.registry.restore_schema3" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::RestoreSchema3)
+        }
+        "agent.registry.status" => {
+            reject_unknown_params(params, &["source_key"], &envelope.operation)?;
+            let source_key: Option<String> = serde_json::from_value(
+                lookup(params, "source_key").cloned().unwrap_or(Value::Null),
+            )
+            .map_err(|error| CliParseError::InvalidJson(format!("source_key: {error}")))?;
+            if let Some(key) = &source_key {
+                gwt_core::repo_hash::ProjectKey::parse(key)
+                    .map_err(|error| CliParseError::InvalidJson(format!("source_key: {error}")))?;
+            }
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::Status { source_key })
+        }
+        "agent.registry.reconcile" => {
+            reject_unknown_params(
+                params,
+                &[
+                    "expected_phase",
+                    "expected_registry_revision",
+                    "source_key",
+                    "expected_transaction_id",
+                    "expected_source_sha256",
+                    "expected_floor_sha256",
+                    "action",
+                ],
+                &envelope.operation,
+            )?;
+            let request: crate::agent_registry::RegistryReconcileRequest =
+                serde_json::from_value(Value::Object(params.clone()))
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            gwt_core::repo_hash::ProjectKey::parse(&request.source_key)
+                .map_err(|error| CliParseError::InvalidJson(format!("source_key: {error}")))?;
+            CliCommand::AgentRegistry(super::AgentRegistryCommand::Reconcile(Box::new(request)))
+        }
+        "feedback.create" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            let input = serde_json::from_value(Value::Object(params.clone()))
+                .map_err(|err| CliParseError::InvalidJson(err.to_string()))?;
+            CliCommand::Feedback(super::feedback::FeedbackCommand::Create(Box::new(input)))
+        }
+        "feedback.status" | "feedback.retry" | "feedback.process" => {
+            reject_unknown_params(params, &["id"], &envelope.operation)?;
+            let id = required_string(params, "id")?;
+            let command = match envelope.operation.as_str() {
+                "feedback.status" => super::feedback::FeedbackCommand::Status { id },
+                "feedback.retry" => super::feedback::FeedbackCommand::Retry { id },
+                _ => super::feedback::FeedbackCommand::Process { id },
+            };
+            CliCommand::Feedback(command)
+        }
         "concern.create" | "concern.update" | "concern.list" | "concern.measure"
         | "concern.resolve" => {
             // These decode the whole `params` object through serde with
@@ -510,6 +735,30 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "workspace.join" => workspace_join(params)?,
         "workspace.create" => workspace_create(params)?,
         "workspace.ensure" => workspace_ensure(params)?,
+        "workspace.events_reconcile" => {
+            reject_unknown_params(
+                params,
+                &["reference", "dry_run"],
+                "workspace.events_reconcile",
+            )?;
+            CliCommand::Workspace(WorkspaceCommand::EventsReconcile {
+                reference: required_string(params, "reference")?,
+                dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
+            })
+        }
+        "workspace.repair_close_proof" => {
+            reject_unknown_params(params, &["reason"], "workspace.repair_close_proof")?;
+            CliCommand::Workspace(WorkspaceCommand::RepairCloseProof {
+                reason: required_nonempty_workspace_reopen_string(params, "reason")?,
+            })
+        }
+        "workspace.reopen" => CliCommand::Workspace(WorkspaceCommand::Reopen {
+            reason: required_nonempty_workspace_reopen_string(params, "reason")?,
+            observed_done_event_id: required_nonempty_workspace_reopen_string(
+                params,
+                "observed_done_event_id",
+            )?,
+        }),
         "workspace.projection_list" | "workspace.projection-list" => {
             CliCommand::Workspace(WorkspaceCommand::ProjectionList {
                 stale: optional_bool(params, "stale")?.unwrap_or(false),
@@ -520,6 +769,28 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             CliCommand::Workspace(WorkspaceCommand::ProjectionPrune {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(false),
                 ids: optional_string_vec(params, "ids")?,
+            })
+        }
+        "workspace.project_scan" => {
+            reject_unknown_params(params, &[], "workspace.project_scan")?;
+            CliCommand::Workspace(WorkspaceCommand::ProjectScan)
+        }
+        "workspace.project_prune" => {
+            reject_unknown_params(
+                params,
+                &["dry_run", "manifest_hash"],
+                "workspace.project_prune",
+            )?;
+            CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
+                dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
+                manifest_hash: optional_string(params, "manifest_hash")?,
+            })
+        }
+        "workspace.work_repair" => {
+            reject_unknown_params(params, &["work_id", "dry_run"], "workspace.work_repair")?;
+            CliCommand::Workspace(WorkspaceCommand::WorkRepair {
+                work_id: required_string(params, "work_id")?,
+                dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
             })
         }
         "workspace.work_prune" | "workspace.work-prune" => {
@@ -576,6 +847,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             CliCommand::Branch(crate::cli::branch::BranchCommand::PruneMerged {
                 // Deleting remote branches is not reversible from here, so an
                 // unqualified call only reports candidates (Issue #3970 AC-3).
+                dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
+                base: optional_string(params, "base")?,
+                branches: optional_string_vec(params, "branches")?,
+            })
+        }
+        "worktree.remove_merged" | "worktree.remove-merged" => {
+            reject_unknown_params(
+                params,
+                &["dry_run", "base", "branches"],
+                "worktree.remove_merged",
+            )?;
+            CliCommand::Worktree(crate::cli::worktree_gc::WorktreeCommand::RemoveMerged {
+                // Removing a worktree drops its directory and local branch, so
+                // an unqualified call only reports candidates (Issue #7324).
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 base: optional_string(params, "base")?,
                 branches: optional_string_vec(params, "branches")?,
@@ -644,6 +929,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }),
         "issue.spec.repair" => CliCommand::Issue(IssueCommand::SpecRepair {
             number: required_u64(params, "number")?,
+            archive_comments: optional_u64_vec(params, "archive_comments")?,
+            wrap_body: optional_bool(params, "wrap_body")?.unwrap_or(false),
         }),
         "issue.cache.repair" => CliCommand::Issue(IssueCommand::CacheRepair {
             number: required_u64(params, "number")?,
@@ -684,11 +971,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .transpose()?,
         }),
         "issue.label" => issue_label(params)?,
-        "issue.close" => CliCommand::Issue(IssueCommand::Close {
-            number: required_u64(params, "number")?,
-            reason: issue_close_reason(params)?,
-            comment: optional_string(params, "comment")?,
-        }),
+        "issue.close" => {
+            let number = required_u64(params, "number")?;
+            CliCommand::Issue(IssueCommand::Close {
+                number,
+                reason: issue_close_reason(params, number)?,
+                comment: optional_string(params, "comment")?,
+            })
+        }
         "issue.reopen" => CliCommand::Issue(IssueCommand::Reopen {
             number: required_u64(params, "number")?,
             comment: optional_string(params, "comment")?,
@@ -702,6 +992,15 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 issue_number: required_u64(params, "issue_number")?,
                 reviewed_sha: required_string(params, "reviewed_sha")?,
                 verdict_raw: required_string(params, "verdict_raw")?,
+                evidence_review_token: optional_string(params, "evidence_review_token")?,
+            })
+        }
+        "issue.monitor.review_merged_evidence" => {
+            CliCommand::Issue(IssueCommand::MonitorReviewMergedEvidence {
+                issue_number: required_u64(params, "issue_number")?,
+                pr_number: required_u64(params, "pr_number")?,
+                reviewed_sha: required_string(params, "reviewed_sha")?,
+                evidence_revision: required_string(params, "evidence_revision")?,
             })
         }
         "update.settings.status" => CliCommand::Update(super::UpdateCommand::SettingsStatus {
@@ -710,6 +1009,51 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "issue.monitor.status" => CliCommand::Issue(IssueCommand::MonitorStatus {
             project_root: optional_path(params, "project_root")?,
         }),
+        "issue.monitor.recovery.record" => {
+            let number = required_u64(params, "number")?;
+            let recovery_id = required_string(params, "recovery_id")?;
+            let body = required_string(params, "body")?;
+            let recovered_at = required_string(params, "recovered_at")?;
+            let recovered_at = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&recovered_at)
+                .map_err(|_| {
+                    CliParseError::InvalidJson(
+                        "recovered_at must be an RFC3339 timestamp of the actual intervention"
+                            .into(),
+                    )
+                })?
+                .to_rfc3339();
+            if number == 0
+                || body.trim().is_empty()
+                || recovery_id.is_empty()
+                || recovery_id.len() > 128
+                || !recovery_id.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                })
+            {
+                return Err(CliParseError::InvalidJson(
+                    "recovery.record requires a positive Issue number, a nonempty body and a stable ASCII recovery_id (1–128 letters, digits, -, _, . or :)".into(),
+                ));
+            }
+            let key = format!("{number}:{recovery_id}");
+            CliCommand::Board(BoardCommand::RecoveryPost {
+                intent_id: format!("manual-recovery:{key}"),
+                manual_recovery: true,
+                command: Box::new(BoardPostCommand {
+                    kind: "decision".into(),
+                    body: Some(body),
+                    topics: vec![
+                        format!("{}{key}", super::reliability::MANUAL_RECOVERY_TOPIC),
+                        format!(
+                            "{}{recovered_at}",
+                            super::reliability::MANUAL_RECOVERY_AT_TOPIC
+                        ),
+                    ],
+                    owners: vec![number.to_string()],
+                    broadcast: true,
+                    ..Default::default()
+                }),
+            })
+        }
         "issue.monitor.questions" => CliCommand::Issue(IssueCommand::MonitorQuestions {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -722,6 +1066,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "issue.monitor.priority.move" | "issue.monitor.priority-move" => {
             CliCommand::Issue(IssueCommand::MonitorPriorityMove {
+                reason: lookup(params, "reason")
+                    .map(|_| required_string(params, "reason"))
+                    .transpose()?,
+                expected_priority_order: lookup(params, "expected_priority_order")
+                    .map(|_| required_u64_vec(params, "expected_priority_order"))
+                    .transpose()?,
                 project_root: optional_path(params, "project_root")?,
                 number: required_u64(params, "number")?,
                 position: issue_monitor_priority_position(params)?,
@@ -729,8 +1079,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "issue.monitor.launch_now" | "issue.monitor.launch-now" => {
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                expected_queue_order: lookup(params, "expected_queue_order")
+                    .map(|_| required_u64_vec(params, "expected_queue_order"))
+                    .transpose()?,
                 project_root: optional_path(params, "project_root")?,
                 number: required_u64(params, "number")?,
+                expected_priority_order: lookup(params, "expected_priority_order")
+                    .map(|_| required_u64_vec(params, "expected_priority_order"))
+                    .transpose()?,
             })
         }
         "issue.monitor.stop" => CliCommand::Issue(IssueCommand::MonitorStop {
@@ -784,6 +1140,29 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 reason: required_string(params, "reason")?,
             })
         }
+        "issue.monitor.verification.declare" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Assignment {
+                id: String,
+                verifier: String,
+            }
+            let criteria: Vec<Assignment> =
+                serde_json::from_value(lookup(params, "criteria").cloned().unwrap_or(Value::Null))
+                    .map_err(|error| {
+                        CliParseError::InvalidJson(format!(
+                            "criteria must contain {{id, verifier}} assignments: {error}"
+                        ))
+                    })?;
+            CliCommand::Issue(IssueCommand::MonitorVerificationDeclare {
+                project_root: optional_path(params, "project_root")?,
+                number: required_u64(params, "number")?,
+                criteria: criteria
+                    .into_iter()
+                    .map(|entry| (entry.id, entry.verifier))
+                    .collect(),
+            })
+        }
         "issue.monitor.wait" => {
             let clear = optional_bool(params, "clear")?.unwrap_or(false);
             let (reason, resume_condition) = if clear {
@@ -817,10 +1196,93 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "issue.monitor.priority.set" | "issue.monitor.priority-set" => {
             CliCommand::Issue(IssueCommand::MonitorPrioritySet {
+                reason: lookup(params, "reason")
+                    .map(|_| required_string(params, "reason"))
+                    .transpose()?,
+                expected_priority_order: lookup(params, "expected_priority_order")
+                    .map(|_| required_u64_vec(params, "expected_priority_order"))
+                    .transpose()?,
                 project_root: optional_path(params, "project_root")?,
                 issue_numbers: required_u64_vec(params, "issue_numbers")?,
             })
         }
+        "issue.monitor.switch.read" => CliCommand::Issue(IssueCommand::MonitorSwitch {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::issue_monitor::AgentSwitchAction::Read { request_id: None },
+        }),
+        "issue.monitor.switch.request" => {
+            use crate::issue_monitor::AgentSwitchDisposition;
+            let disposition = lookup(params, "disposition")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|error| CliParseError::InvalidJson(format!("disposition: {error}")))?
+                .unwrap_or_default();
+            let target_issue_number = match disposition {
+                AgentSwitchDisposition::SwitchToTarget => {
+                    Some(required_u64(params, "target_issue_number")?)
+                }
+                AgentSwitchDisposition::SaveAndReturn => {
+                    if lookup(params, "target_issue_number").is_some() {
+                        return Err(CliParseError::InvalidJson(
+                            "save_and_return does not accept target_issue_number".into(),
+                        ));
+                    }
+                    None
+                }
+            };
+            if !disposition.permits_target(target_issue_number) {
+                return Err(CliParseError::InvalidJson(
+                    "target_issue_number must be a positive Issue number".into(),
+                ));
+            }
+            CliCommand::Issue(IssueCommand::MonitorSwitch {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::issue_monitor::AgentSwitchAction::Request {
+                    operation_id: required_string(params, "operation_id")?,
+                    member_id: required_string(params, "member_id")?,
+                    expected_roster_revision: required_u64(params, "expected_roster_revision")?,
+                    disposition,
+                    target_issue_number,
+                },
+            })
+        }
+        "issue.monitor.switch.cancel" => CliCommand::Issue(IssueCommand::MonitorSwitch {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::issue_monitor::AgentSwitchAction::Cancel {
+                operation_id: required_string(params, "operation_id")?,
+            },
+        }),
+        "issue.monitor.switch.ack" => CliCommand::Issue(IssueCommand::MonitorSwitchAck {
+            operation_id: required_string(params, "operation_id")?,
+            head: required_string(params, "head")?,
+            work_id: required_string(params, "work_id")?,
+            board_entry_id: required_string(params, "board_entry_id")?,
+            resume_condition: lookup(params, "resume_condition")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|error| {
+                    CliParseError::InvalidJson(format!("resume_condition: {error}"))
+                })?,
+        }),
+        "issue.monitor.schedule.read" => CliCommand::Issue(IssueCommand::MonitorSchedule {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::issue_monitor::AgentScheduleAction::Read,
+        }),
+        "issue.monitor.schedule.reassign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::issue_monitor::AgentScheduleAction::Reassign {
+                issue_number: required_u64(params, "issue_number")?,
+                source_member_id: required_string(params, "source_member_id")?,
+                target_member_id: required_string(params, "target_member_id")?,
+                expected_roster_revision: required_u64(params, "expected_roster_revision")?,
+                expected_queue_revision: required_string(params, "expected_queue_revision")?,
+                expected_schedule_revision: required_u64(params, "expected_schedule_revision")?,
+            },
+        }),
+        "issue.monitor.queue.adopt" => CliCommand::Issue(IssueCommand::MonitorQueueAdopt {
+            project_root: optional_path(params, "project_root")?,
+            terminal: required_string(params, "terminal")?,
+        }),
         "issue.monitor.queue.list" => CliCommand::Issue(IssueCommand::MonitorQueueList {
             project_root: optional_path(params, "project_root")?,
             terminal: optional_string(params, "terminal")?,
@@ -833,16 +1295,26 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }),
         "issue.monitor.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
+            expected_queue_order: lookup(params, "expected_queue_order")
+                .map(|_| required_u64_vec(params, "expected_queue_order"))
+                .transpose()?,
             issue_numbers: required_u64_vec(params, "numbers")?,
+            all_terminals: optional_bool(params, "all_terminals")?.unwrap_or(false),
         }),
         "issue.monitor.queue.move" => CliCommand::Issue(IssueCommand::MonitorQueueMove {
             project_root: optional_path(params, "project_root")?,
+            expected_queue_order: lookup(params, "expected_queue_order")
+                .map(|_| required_u64_vec(params, "expected_queue_order"))
+                .transpose()?,
             number: required_u64(params, "number")?,
             position: required_usize(params, "position")?,
         }),
         "issue.monitor.queue.auto_refill" => {
             CliCommand::Issue(IssueCommand::MonitorQueueAutoRefill {
                 project_root: optional_path(params, "project_root")?,
+                expected_config_token: lookup(params, "expected_config_token")
+                    .map(|_| required_string(params, "expected_config_token"))
+                    .transpose()?,
                 enabled: optional_bool(params, "enabled")?
                     .ok_or(CliParseError::MissingFlag("enabled"))?,
                 limit: required_usize(params, "limit")?,
@@ -851,22 +1323,34 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "issue.monitor.queue.urgent_limit" => {
             CliCommand::Issue(IssueCommand::MonitorQueueUrgentLimit {
                 project_root: optional_path(params, "project_root")?,
+                expected_config_token: lookup(params, "expected_config_token")
+                    .map(|_| required_string(params, "expected_config_token"))
+                    .transpose()?,
                 limit: required_usize(params, "limit")?,
             })
         }
         "issue.monitor.queue.demote" => CliCommand::Issue(IssueCommand::MonitorQueueDemote {
             project_root: optional_path(params, "project_root")?,
+            expected_urgent_queue_token: lookup(params, "expected_urgent_queue_token")
+                .map(|_| required_string(params, "expected_urgent_queue_token"))
+                .transpose()?,
             number: required_u64(params, "number")?,
         }),
         "discussion.create"
+        | "actions.release_policy.add"
+        | "actions.release_policy.rollback"
+        | "actions.diagnostic.policy.add"
+        | "actions.diagnostic.policy.rollback"
         | "board.config.set"
         | "repository.required_checks.update"
         | "repository.settings.set"
+        | "repository.branch_protection.update"
         | "release.metadata.set"
         | "pr.reopen"
         | "pr.review.submit"
+        | "pr.auto_merge.enable"
         | "update.settings.set"
-        | "pm.approval.request"
+        | "project.execution.choose"
         | "pm.approval.status"
         | "pm.approval.revoke"
         | "pm.operation.execute" => {
@@ -877,9 +1361,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )?)
         }
         "issue.monitor.config.set" | "issue.monitor.config-set" => {
+            let expected_config_token = lookup(params, "expected_config_token")
+                .map(|_| required_string(params, "expected_config_token"))
+                .transpose()?;
             if lookup(params, "auto_apply_updates").is_some() {
                 return Err(CliParseError::InvalidJson(
-                    "unknown parameter auto_apply_updates; use JSON operation update.settings.set with instruction_id or approval_id (also available in Settings > System)"
+                    "unknown parameter auto_apply_updates; use JSON operation update.settings.set (also available in Settings > System)"
                         .to_string(),
                 ));
             }
@@ -932,6 +1419,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 ));
             }
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token,
                 project_root: optional_path(params, "project_root")?,
                 allowed_labels,
                 enabled,
@@ -962,6 +1450,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 })?;
             CliCommand::Issue(IssueCommand::MonitorTiersSet {
                 project_root: optional_path(params, "project_root")?,
+                expected_config_token: lookup(params, "expected_config_token")
+                    .map(|_| required_string(params, "expected_config_token"))
+                    .transpose()?,
                 auto,
                 tiers,
             })
@@ -972,6 +1463,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             })?;
             CliCommand::Issue(IssueCommand::MonitorTierSet {
                 project_root: optional_path(params, "project_root")?,
+                expected_config_token: lookup(params, "expected_config_token")
+                    .map(|_| required_string(params, "expected_config_token"))
+                    .transpose()?,
                 number: required_u64(params, "number")?,
                 tier,
             })
@@ -1002,6 +1496,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             })?;
             CliCommand::Issue(IssueCommand::MonitorProfilesSet {
                 project_root: optional_path(params, "project_root")?,
+                expected_profiles_token: lookup(params, "expected_profiles_token")
+                    .map(|_| required_string(params, "expected_profiles_token"))
+                    .transpose()?,
                 profiles,
                 usage_threshold_percent: None,
             })
@@ -1081,14 +1578,22 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 },
             ))
         }
-        "pr.create" => CliCommand::Pr(PrCommand::CreateBody {
-            base: required_string(params, "base")?,
-            head: optional_string(params, "head")?,
-            title: required_string(params, "title")?,
-            body: required_string(params, "body")?,
-            labels: optional_string_vec(params, "labels")?,
-            draft: optional_bool(params, "draft")?.unwrap_or(false),
-        }),
+        "pr.create" => {
+            if optional_bool(params, "draft")?.unwrap_or(false) {
+                return Err(CliParseError::InvalidValue {
+                    flag: "draft",
+                    reason: crate::cli::pr::DRAFT_PR_REFUSAL,
+                });
+            }
+            CliCommand::Pr(PrCommand::CreateBody {
+                base: required_string(params, "base")?,
+                head: optional_string(params, "head")?,
+                title: required_string(params, "title")?,
+                body: required_string(params, "body")?,
+                labels: optional_string_vec(params, "labels")?,
+                draft: false,
+            })
+        }
         "pr.edit" => {
             let number = required_u64(params, "number")?;
             let base = optional_string(params, "base")?;
@@ -1121,9 +1626,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "pr.ready" => CliCommand::Pr(PrCommand::Ready {
             number: required_u64(params, "number")?,
         }),
-        "pr.draft" => CliCommand::Pr(PrCommand::Draft {
-            number: required_u64(params, "number")?,
-        }),
         "pr.close" => CliCommand::Pr(PrCommand::Close {
             number: required_u64(params, "number")?,
             comment: optional_string(params, "comment")?,
@@ -1150,7 +1652,38 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             CliCommand::Pr(PrCommand::ReviewThreadsReplyAndResolveBody {
                 number: required_u64(params, "number")?,
                 body: required_string(params, "body")?,
+                thread_id: lookup(params, "thread_id")
+                    .map(|_| required_string(params, "thread_id"))
+                    .transpose()?,
             })
+        }
+        "actions.diagnostic.request"
+        | "actions.diagnostic.observe"
+        | "actions.diagnostic.cancel" => {
+            // Decode the closed contract before the general key audit so a
+            // private caller-controlled key is never copied into diagnostics.
+            let command = super::actions::diagnostic::parse(&envelope.operation, &envelope.params)?;
+            let keys: &[&str] = match envelope.operation.as_str() {
+                "actions.diagnostic.request" => &[
+                    "request_id",
+                    "profile_id",
+                    "expected_profile_digest",
+                    "preexecution_of",
+                    "expected_predecessor_revision",
+                ],
+                "actions.diagnostic.observe" => &["request_id", "profile_id"],
+                _ => &["request_id", "expected_run_id", "expected_revision"],
+            };
+            reject_unknown_params(params, keys, &envelope.operation)?;
+            CliCommand::Actions(ActionsCommand::Diagnostic(command))
+        }
+        "actions.diagnostic.policy.status" => {
+            super::actions::release_policy::parse_status(&envelope.params)?;
+            CliCommand::Actions(ActionsCommand::DiagnosticPolicyStatus)
+        }
+        "actions.release_policy.status" => {
+            super::actions::release_policy::parse_status(&envelope.params)?;
+            CliCommand::Actions(ActionsCommand::ReleasePolicyStatus)
         }
         "actions.dispatch" => {
             reject_unknown_params(params, &["workflow", "ref", "inputs"], "actions.dispatch")?;
@@ -1230,7 +1763,17 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .unwrap_or(IndexScope::All),
         }),
         "diagnostics.cpu" => CliCommand::Diagnostics(DiagnosticsCommand::Cpu { json: true }),
-        "daemon.start" => CliCommand::Daemon(DaemonCommand::Start),
+        "daemon.start" => CliCommand::Daemon(DaemonCommand::Start {
+            startup_intent: match optional_string(params, "startup_intent")?.as_deref() {
+                None | Some("standalone") => gwt_core::daemon::DaemonStartIntent::Standalone,
+                Some("gui_managed") => gwt_core::daemon::DaemonStartIntent::GuiManaged,
+                Some(_) => {
+                    return Err(CliParseError::InvalidJson(
+                        "daemon.start startup_intent must be standalone or gui_managed".into(),
+                    ))
+                }
+            },
+        }),
         "daemon.status" => CliCommand::Daemon(DaemonCommand::Status),
         "daemon.subscribe" => daemon_subscribe(params)?,
         "hook.register_codex_managed_hook_trust" | "hook.register-codex-managed-hook-trust" => {
@@ -1241,6 +1784,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "hook.health" => hook_health(params)?,
         "hook.doctor" => hook_doctor(params)?,
         "memory.add" => memory_add(params)?,
+        "decision.register" | "decision.list" | "decision.attach" | "decision.merge"
+        | "decision.answer" | "decision.defer" => {
+            decision_operation(envelope.operation.as_str(), params)?
+        }
         "discussion.update" => discussion_update(params)?,
         "discuss.resolve" => discuss_proposal(params, DiscussEnvelopeAction::Resolve)?,
         "discuss.park" => discuss_proposal(params, DiscussEnvelopeAction::Park)?,
@@ -1317,7 +1864,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             let derive = optional_bool(params, "derive")?.unwrap_or(false);
             let generated_outputs = optional_string_vec(params, "generated_outputs")?;
             let quarantines = verification_quarantine_requests(params)?;
-            let mode = optional_string(params, "mode")?.unwrap_or_else(|| "full".into());
+            let mode = optional_string(params, "mode")
+                .map_err(|_| CliParseError::InvalidVerificationMode)?
+                .unwrap_or_else(|| "full".into());
+            if mode != "full" && mode != "pre-pr" {
+                return Err(CliParseError::InvalidVerificationMode);
+            }
             let acceptance_commands = optional_string_vec(params, "acceptance_commands")?;
             if mode == "pre-pr" {
                 if !derive {
@@ -1332,8 +1884,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     quarantines,
                 })
             } else {
-                if mode != "full" || !acceptance_commands.is_empty() {
-                    return Err(CliParseError::InvalidJson("verify.plan mode must be full or pre-pr; acceptance_commands requires mode pre-pr".into()));
+                if !acceptance_commands.is_empty() {
+                    return Err(CliParseError::InvalidJson(
+                        "acceptance_commands requires mode pre-pr".into(),
+                    ));
                 }
                 if commands.is_empty() && !derive {
                     return Err(CliParseError::MissingFlag("commands"));
@@ -1389,13 +1943,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             // diagnosis; `issue` or `spec` asks about any owner in this
             // repository, which is how an operator finds out who holds a
             // generation that keeps refusing the queue.
+            reject_unknown_params(params, &["issue", "spec"], "execution.status")?;
             let issue = optional_u64(params, "issue")?;
             let spec = optional_u64(params, "spec")?;
-            if params.len() > usize::from(issue.is_some()) + usize::from(spec.is_some()) {
-                return Err(CliParseError::InvalidJson(
-                    "execution.status accepts only issue or spec".to_string(),
-                ));
-            }
             match (issue, spec) {
                 (Some(_), Some(_)) => {
                     return Err(CliParseError::InvalidJson(
@@ -1443,9 +1993,18 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             })
         }
         "execution.repair" => {
-            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Repair {
-                reason: required_string(params, "reason")?,
-            })
+            let reason = required_string(params, "reason")?;
+            let command = match lookup(params, "session_id")
+                .map(|_| required_string(params, "session_id"))
+                .transpose()?
+            {
+                Some(session_id) => crate::cli::execution_state::ExecutionCommand::RepairSession {
+                    session_id,
+                    reason,
+                },
+                None => crate::cli::execution_state::ExecutionCommand::Repair { reason },
+            };
+            CliCommand::Execution(command)
         }
         "execution.continue" => {
             let operation_id = required_string(params, "operation_id")?;
@@ -1527,9 +2086,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "build.start" => skill_state(params, SkillActionKind::Start).map(CliCommand::Build)?,
         "build.phase" => skill_state(params, SkillActionKind::Phase).map(CliCommand::Build)?,
-        "build.complete" => {
-            skill_state(params, SkillActionKind::Complete).map(CliCommand::Build)?
-        }
+        "build.complete" => CliCommand::Build(SkillStateAction::Complete {
+            spec: required_u64(params, "spec")?,
+            pr: optional_u64(params, "pr")?,
+        }),
         "build.abort" => skill_state(params, SkillActionKind::Abort).map(CliCommand::Build)?,
         "plan.start" => skill_state(params, SkillActionKind::Start).map(CliCommand::Plan)?,
         "plan.phase" => skill_state(params, SkillActionKind::Phase).map(CliCommand::Plan)?,
@@ -1560,7 +2120,64 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 min_reset_wait_secs: optional_u64(params, "min_reset_wait_secs")?.unwrap_or(86400),
             })
         }
+        "fleet.inventory" | "fleet.orphans" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::Fleet(if envelope.operation == "fleet.orphans" {
+                super::fleet_disposition::FleetCommand::Orphans
+            } else {
+                super::fleet_disposition::FleetCommand::Inventory
+            })
+        }
+        "fleet.disposition" | "fleet.orphan.terminate" => {
+            reject_unknown_params(params, &["targets", "allow_unknown"], &envelope.operation)?;
+            let targets =
+                super::fleet_disposition::parse_targets(lookup(params, "targets").ok_or_else(
+                    || CliParseError::InvalidJson("fleet targets are required".into()),
+                )?)?;
+            if envelope.operation == "fleet.orphan.terminate"
+                && targets
+                    .iter()
+                    .any(|target| !target.id.starts_with("process:"))
+            {
+                return Err(CliParseError::InvalidJson(
+                    "orphan termination accepts only explicit process targets".into(),
+                ));
+            }
+            CliCommand::Fleet(super::fleet_disposition::FleetCommand::Disposition {
+                targets,
+                allow_unknown: optional_bool(params, "allow_unknown")?.unwrap_or(false),
+                orphan_only: envelope.operation == "fleet.orphan.terminate",
+            })
+        }
         "pane.list" => CliCommand::Pane(PaneCommand::List),
+        "pane.health" => {
+            reject_unknown_params(params, &["id"], "pane.health")?;
+            CliCommand::Pane(PaneCommand::Health {
+                id: optional_string(params, "id")?,
+            })
+        }
+        "pane.layout.place" => {
+            let lane_id = required_string(params, "lane_id")?;
+            let lane_id = serde_json::from_value(Value::String(lane_id)).map_err(|_| {
+                CliParseError::InvalidValue {
+                    flag: "lane_id",
+                    reason: "expected plan, active, blocked, or done",
+                }
+            })?;
+            let order = optional_u64(params, "order")?
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| CliParseError::InvalidValue {
+                    flag: "order",
+                    reason: "expected a 32-bit unsigned integer",
+                })?;
+            CliCommand::ProjectControl(super::open::ProjectControlCommand::PlacePane {
+                id: required_string(params, "id")?,
+                board_id: required_string(params, "board_id")?,
+                lane_id,
+                order,
+            })
+        }
         "pane.name" => {
             reject_unknown_params(params, &["candidate"], "pane.name")?;
             CliCommand::Pane(PaneCommand::Name {
@@ -1594,12 +2211,126 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             id: optional_string(params, "id")?,
             text: required_string(params, "text")?,
         }),
-        "pm.message.send" | "pm.pane.send" => CliCommand::Pane(PaneCommand::PmSend {
-            project_root: optional_string(params, "project_root")?,
-            id: required_string(params, "id")?,
-            text: required_string(params, "text")?,
+        "pm.message.send" | "pm.pane.send" => {
+            // An explicitly supplied identity must never become a fresh delivery.
+            let operation_id = match lookup(params, "operation_id") {
+                None => None,
+                Some(Value::String(value))
+                    if uuid::Uuid::parse_str(value)
+                        .is_ok_and(|id| id.hyphenated().to_string() == value.as_str()) =>
+                {
+                    Some(value.clone())
+                }
+                Some(_) => return Err(CliParseError::InvalidValue {
+                    flag: "operation_id",
+                    reason:
+                        "must be a canonical hyphenated UUID exactly as reported by pm.message.send",
+                }),
+            };
+            CliCommand::Pane(PaneCommand::PmSend {
+                project_root: optional_string(params, "project_root")?,
+                id: required_string(params, "id")?,
+                text: required_string(params, "text")?,
+                operation_id,
+            })
+        }
+        "project.execution.status" => {
+            let operation_id = optional_string(params, "operation_id")?;
+            if operation_id.as_ref().is_some_and(|id| {
+                !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == *id)
+            }) {
+                return Err(CliParseError::InvalidJson(
+                    "operation_id must be a canonical lowercase UUID".into(),
+                ));
+            }
+            CliCommand::Pm(crate::cli::pm::PmCommand::ProjectExecutionStatus { operation_id })
+        }
+        "project.open" => CliCommand::ProjectControl(super::open::ProjectControlCommand::Open {
+            path: required_string(params, "path")?.into(),
         }),
+        "pm.agent.add" => {
+            reject_unknown_params(params, &["name", "agent_id"], &envelope.operation)?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::AgentAdd {
+                name: required_string(params, "name")?,
+                agent_id: required_string(params, "agent_id")?,
+            })
+        }
         "pm.capabilities" => CliCommand::Pm(crate::cli::pm::PmCommand::Capabilities),
+        "pm.request_tasks.read" => {
+            reject_unknown_params(params, &["selector"], "pm.request_tasks.read")?;
+            let selector: crate::cli::pm::RequestTaskSelector = lookup(params, "selector")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|error| CliParseError::InvalidJson(error.to_string()))?
+                .unwrap_or(crate::cli::pm::RequestTaskSelector::Summary {});
+            selector
+                .validate()
+                .map_err(|error| CliParseError::InvalidJson(error.into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRead { selector })
+        }
+        "pm.request_tasks.capture" => {
+            reject_unknown_params(
+                params,
+                &[
+                    "operation_id",
+                    "expected_revision",
+                    "reason",
+                    "provider",
+                    "conversation_id",
+                    "id",
+                    "prompt_sha256",
+                ],
+                "pm.request_tasks.capture",
+            )?;
+            let request: crate::cli::pm::NativeCaptureRequest =
+                serde_json::from_value(Value::Object(params.clone()))
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            request
+                .validate()
+                .map_err(|error| CliParseError::InvalidJson(error.into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksCapture {
+                request: Box::new(request),
+            })
+        }
+        "pm.request_tasks.apply" => {
+            reject_unknown_params(
+                params,
+                &["operation_id", "expected_revision", "reason", "action"],
+                "pm.request_tasks.apply",
+            )?;
+            let request: gwt_core::pm_request_tasks::Request =
+                serde_json::from_value(Value::Object(params.clone()))
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            if matches!(
+                request.action,
+                gwt_core::pm_request_tasks::Action::Capture { .. }
+            ) {
+                return Err(CliParseError::InvalidJson("Capture requires authenticated native intake; pm.request_tasks.apply only changes tracking state".into()));
+            }
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksApply {
+                request: Box::new(request),
+            })
+        }
+        "pm.plan.status" => {
+            reject_unknown_params(params, &[], "pm.plan.status")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanStatus)
+        }
+        "pm.plan.apply" => {
+            reject_unknown_params(
+                params,
+                &["action", "expected_revision", "reason", "idempotency_key"],
+                "pm.plan.apply",
+            )?;
+            let request: crate::pm_planning::PlanningApplyRequest =
+                serde_json::from_value(Value::Object(params.clone()))
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            request
+                .validate()
+                .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanApply {
+                request: Box::new(request),
+            })
+        }
         "pm.peer.send" => {
             reject_unknown_params(
                 params,
@@ -1627,42 +2358,98 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             })
         }
         "pm.report.post" => {
-            let kind: gwt_core::pm_report::PmReportKind = serde_json::from_value(Value::String(
-                required_string(params, "kind")?,
-            ))
-            .map_err(|_| CliParseError::InvalidValue {
-                flag: "kind",
-                reason: "expected one of: progress, decision, blocker, qa",
-            })?;
-            let question = if kind == gwt_core::pm_report::PmReportKind::Qa {
-                Some(required_string(params, "question")?)
-            } else {
-                optional_string(params, "question")?
-            };
-            let instruction = lookup(params, "instruction")
-                .map(|value| {
-                    serde_json::from_value::<gwt_core::user_instruction::UserInstructionInput>(
-                        value.clone(),
-                    )
-                    .map(Box::new)
-                    .map_err(|error| {
-                        CliParseError::InvalidJson(format!("invalid instruction capture: {error}"))
-                    })
+            if let Some(value) = lookup(params, "submission") {
+                reject_unknown_params(params, &["submission", "project_root"], "pm.report.post")?;
+                let submission: gwt_core::pm_report::Submission =
+                    serde_json::from_value(value.clone()).map_err(|error| {
+                        CliParseError::InvalidJson(format!("invalid report submission: {error}"))
+                    })?;
+                submission
+                    .validate()
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+                CliCommand::Pm(crate::cli::pm::PmCommand::ReportBatch {
+                    project_root: optional_string(params, "project_root")?,
+                    submission: Box::new(submission),
                 })
-                .transpose()?;
-            if instruction.is_some() && kind != gwt_core::pm_report::PmReportKind::Qa {
-                return Err(CliParseError::InvalidValue {
-                    flag: "instruction",
-                    reason: "requires kind: qa",
-                });
+            } else {
+                let kind: gwt_core::pm_report::PmReportKind =
+                    serde_json::from_value(Value::String(required_string(params, "kind")?))
+                        .map_err(|_| CliParseError::InvalidValue {
+                            flag: "kind",
+                            reason: "expected one of: progress, decision, blocker, qa",
+                        })?;
+                let question = if kind == gwt_core::pm_report::PmReportKind::Qa {
+                    Some(required_string(params, "question")?)
+                } else {
+                    optional_string(params, "question")?
+                };
+                let instruction = lookup(params, "instruction")
+                    .map(|value| {
+                        serde_json::from_value::<gwt_core::user_instruction::UserInstructionInput>(
+                            value.clone(),
+                        )
+                        .map(Box::new)
+                        .map_err(|error| {
+                            CliParseError::InvalidJson(format!(
+                                "invalid instruction capture: {error}"
+                            ))
+                        })
+                    })
+                    .transpose()?;
+                if instruction.is_some() && kind != gwt_core::pm_report::PmReportKind::Qa {
+                    return Err(CliParseError::InvalidValue {
+                        flag: "instruction",
+                        reason: "requires kind: qa",
+                    });
+                }
+                CliCommand::Pm(crate::cli::pm::PmCommand::ReportPost {
+                    project_root: optional_string(params, "project_root")?,
+                    kind,
+                    question,
+                    body: required_string(params, "body")?,
+                    instruction,
+                })
             }
-            CliCommand::Pm(crate::cli::pm::PmCommand::ReportPost {
-                project_root: optional_string(params, "project_root")?,
-                kind,
-                question,
-                body: required_string(params, "body")?,
-                instruction,
+        }
+        "pm.theme.record" => {
+            reject_unknown_params(
+                params,
+                &[
+                    "original", "decision", "title", "summary", "number", "note", "reason",
+                ],
+                "pm.theme.record",
+            )?;
+            let text = |key: &'static str| required_nonempty_workspace_reopen_string(params, key);
+            let decision = match text("decision")?.as_str() {
+                "create" => crate::themes::ThemeDecision::Create {
+                    title: text("title")?,
+                    summary: text("summary")?,
+                },
+                "update" => crate::themes::ThemeDecision::Update {
+                    number: required_u64(params, "number")?,
+                    note: text("note")?,
+                },
+                "none" => crate::themes::ThemeDecision::None {
+                    reason: text("reason")?,
+                },
+                "declined" => crate::themes::ThemeDecision::Declined {
+                    reason: text("reason")?,
+                },
+                _ => {
+                    return Err(CliParseError::InvalidValue {
+                        flag: "decision",
+                        reason: "expected one of: create, update, none, declined",
+                    })
+                }
+            };
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeRecord {
+                original: required_string(params, "original")?,
+                decision,
             })
+        }
+        "pm.theme.list" => {
+            reject_unknown_params(params, &[], "pm.theme.list")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeList)
         }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
             project_root: optional_string(params, "project_root")?,
@@ -1670,6 +2457,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "pm.status" => CliCommand::Pm(crate::cli::pm::PmCommand::Status {
             project_root: optional_string(params, "project_root")?,
         }),
+        "pm.branch_freshness.refresh" => {
+            reject_unknown_params(params, &[], "pm.branch_freshness.refresh")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::BranchFreshnessRefresh)
+        }
         "pm.status.set" => {
             reject_unknown_params(
                 params,
@@ -1695,6 +2486,11 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 input,
             })
         }
+        "pm.auto_start.set" => CliCommand::Pm(crate::cli::pm::PmCommand::SetAutoStart {
+            project_root: optional_string(params, "project_root")?,
+            enabled: optional_bool(params, "enabled")?
+                .ok_or(CliParseError::MissingFlag("enabled"))?,
+        }),
         "pm.pause" | "pm.resume" => CliCommand::Pm(crate::cli::pm::PmCommand::SetPaused {
             project_root: optional_string(params, "project_root")?,
             paused: envelope.operation == "pm.pause",
@@ -1875,12 +2671,32 @@ fn workspace_ensure(params: &Map<String, Value>) -> Result<CliCommand, CliParseE
     }))
 }
 
+fn required_nonempty_workspace_reopen_string(
+    params: &Map<String, Value>,
+    key: &'static str,
+) -> Result<String, CliParseError> {
+    let value = required_string(params, key)?;
+    if value.trim().is_empty() {
+        return Err(CliParseError::InvalidValue {
+            flag: key,
+            reason: "must not be empty",
+        });
+    }
+    Ok(value)
+}
+
 fn board_show(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
     reject_unknown_params(
         params,
-        &["workspace", "all", "limit", "unresolved"],
+        &["workspace", "all", "limit", "unresolved", "unread"],
         "board.show",
     )?;
+    if optional_bool(params, "unread")?.unwrap_or(false) {
+        reject_unknown_params(params, &["unread", "limit"], "board.show unread")?;
+        return Ok(CliCommand::Board(BoardCommand::ShowUnread {
+            limit: optional_usize(params, "limit")?.unwrap_or(20),
+        }));
+    }
     Ok(CliCommand::Board(BoardCommand::Show {
         json: true,
         workspace: optional_string(params, "workspace")?,
@@ -1930,7 +2746,11 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
     });
     Ok(CliCommand::Board(match intent_id {
-        Some(intent_id) => BoardCommand::RecoveryPost { intent_id, command },
+        Some(intent_id) => BoardCommand::RecoveryPost {
+            intent_id,
+            command,
+            manual_recovery: false,
+        },
         None => BoardCommand::Post(command),
     }))
 }
@@ -1974,6 +2794,78 @@ fn issue_spec_create(params: &Map<String, Value>) -> Result<CliCommand, CliParse
         body: required_string(params, "body")?,
         labels: optional_string_vec(params, "labels")?,
     }))
+}
+
+/// Issue #7742: `decision.*`. Registration fields stay optional here so the
+/// queue itself reports every missing field of the kind in one refusal.
+fn decision_operation(
+    operation: &str,
+    params: &Map<String, Value>,
+) -> Result<CliCommand, CliParseError> {
+    use crate::cli::decision::DecisionCommand;
+    let command = match operation {
+        "decision.register" => {
+            reject_unknown_params(
+                params,
+                &[
+                    "issue",
+                    "kind",
+                    "target",
+                    "question",
+                    "materials",
+                    "options",
+                    "recommendation",
+                    "reason",
+                ],
+                operation,
+            )?;
+            DecisionCommand::Register(Box::new(gwt_core::decision_queue::Registration {
+                issue: optional_u64(params, "issue")?,
+                kind: optional_string(params, "kind")?,
+                target: optional_string(params, "target")?,
+                question: optional_string(params, "question")?,
+                materials: optional_string(params, "materials")?,
+                options: optional_string_vec(params, "options")?,
+                recommendation: optional_string(params, "recommendation")?,
+                reason: optional_string(params, "reason")?,
+                session_id: None,
+            }))
+        }
+        "decision.list" => {
+            reject_unknown_params(params, &["issue", "include_closed"], operation)?;
+            DecisionCommand::List {
+                issue: optional_u64(params, "issue")?,
+                include_closed: optional_bool(params, "include_closed")?.unwrap_or(false),
+            }
+        }
+        "decision.attach" => {
+            reject_unknown_params(params, &["id"], operation)?;
+            DecisionCommand::Attach {
+                id: required_string(params, "id")?,
+            }
+        }
+        "decision.merge" => {
+            reject_unknown_params(params, &["into", "ids"], operation)?;
+            DecisionCommand::Merge {
+                into: required_string(params, "into")?,
+                ids: optional_string_vec(params, "ids")?,
+            }
+        }
+        "decision.answer" => {
+            reject_unknown_params(params, &["id", "answer"], operation)?;
+            DecisionCommand::Answer {
+                id: required_string(params, "id")?,
+                answer: required_string(params, "answer")?,
+            }
+        }
+        _ => {
+            reject_unknown_params(params, &["id"], operation)?;
+            DecisionCommand::Defer {
+                id: required_string(params, "id")?,
+            }
+        }
+    };
+    Ok(CliCommand::Decision(command))
 }
 
 fn memory_add(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
@@ -2059,8 +2951,22 @@ fn hook_health(params: &Map<String, Value>) -> Result<CliCommand, CliParseError>
 }
 
 fn hook_doctor(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
+    let purpose = match optional_string(params, "purpose")?.as_deref() {
+        None => None,
+        Some("managed_browser") => Some(super::hook::health::HookDoctorPurpose::ManagedBrowser),
+        Some(_) => {
+            return Err(CliParseError::InvalidJson(
+                "unknown hook.doctor purpose".to_string(),
+            ))
+        }
+    };
+    let runtime_state_path = optional_path(params, "runtime_state_path")?;
+    if purpose.is_some() && runtime_state_path.is_some() {
+        return Err(CliParseError::InvalidJson("managed_browser resolves the current source internally; runtime_state_path is not accepted".to_string()));
+    }
     Ok(CliCommand::Hook(HookCommand::Doctor {
-        runtime_state_path: optional_path(params, "runtime_state_path")?,
+        purpose,
+        runtime_state_path,
         profile_path: optional_path(params, "profile_path")?,
         expected_hook_bin: optional_string(params, "expected_hook_bin")?,
         repair: optional_bool(params, "repair")?.unwrap_or(false),
@@ -2172,7 +3078,7 @@ fn skill_state(
             spec,
             label: required_string(params, "label")?,
         }),
-        SkillActionKind::Complete => Ok(SkillStateAction::Complete { spec }),
+        SkillActionKind::Complete => Ok(SkillStateAction::Complete { spec, pr: None }),
         SkillActionKind::Abort => Ok(SkillStateAction::Abort {
             spec,
             reason: optional_string(params, "reason")?,
@@ -2314,7 +3220,7 @@ fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, C
 }
 
 fn workspace_update_session(params: &Map<String, Value>) -> Result<String, CliParseError> {
-    let ambient = std::env::var(GWT_SESSION_ID_ENV)
+    let ambient = gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or(CliParseError::MissingFlag("GWT_SESSION_ID"))?;
@@ -2560,18 +3466,39 @@ fn issue_monitor_priority_position(
 /// because a dropped reason closes the Issue with the wrong rationale.
 fn issue_close_reason(
     params: &Map<String, Value>,
+    number: u64,
 ) -> Result<Option<gwt_github::client::IssueCloseReason>, CliParseError> {
-    let Some(raw) = optional_string(params, "reason")? else {
+    use gwt_github::client::{IssueCloseReason, IssueNumber};
+
+    let raw = optional_string(params, "reason")?;
+    let duplicate_issue_number = optional_u64(params, "duplicate_issue_number")?;
+    if raw
+        .as_deref()
+        .is_some_and(|reason| reason.trim().eq_ignore_ascii_case("duplicate"))
+    {
+        let target = duplicate_issue_number
+            .filter(|target| *target != 0 && *target != number)
+            .ok_or(CliParseError::InvalidValue {
+                flag: "duplicate_issue_number",
+                reason: "required for reason duplicate and must identify a different issue",
+            })?;
+        return Ok(Some(IssueCloseReason::Duplicate(IssueNumber(target))));
+    }
+    if duplicate_issue_number.is_some() {
+        return Err(CliParseError::InvalidValue {
+            flag: "duplicate_issue_number",
+            reason: "only accepted with reason duplicate",
+        });
+    }
+    let Some(raw) = raw else {
         return Ok(None);
     };
-    gwt_github::client::IssueCloseReason::parse(&raw)
-        .map(Some)
-        .ok_or_else(|| {
-            CliParseError::InvalidJson(format!(
-                "reason must be one of {:?}",
-                gwt_github::client::IssueCloseReason::ACCEPTED
-            ))
-        })
+    IssueCloseReason::parse(&raw).map(Some).ok_or_else(|| {
+        CliParseError::InvalidJson(format!(
+            "reason must be one of {:?}",
+            IssueCloseReason::ACCEPTED
+        ))
+    })
 }
 
 /// Issue #4037 AC-5 / #3906 AC-3: `update_drain` is the operator bool or the
@@ -2720,11 +3647,84 @@ fn verification_quarantine_requests(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_feedback_parse_diagnostics_do_not_echo_unknown_secrets() {
+        let _guard = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        crate::save_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(repo.path()),
+            &crate::IssueMonitorPrefs {
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let base = serde_json::json!({"operation":"feedback.create","params":{
+            "title":"ignored", "kind":"bug", "operation":"workspace.update",
+            "refusal":"ignored", "reproduction":"ignored"
+        }});
+        for scenario in ["unknown_key", "unknown_kind", "wrong_type", "broken_json"] {
+            let mut observations = Vec::new();
+            for secret in ["unmarked confidential phrase", "未知の情報えひも"] {
+                let mut input = base.clone();
+                match scenario {
+                    "unknown_key" => input["params"][secret] = serde_json::json!(secret),
+                    "unknown_kind" => input["params"]["kind"] = serde_json::json!(secret),
+                    "wrong_type" => input["params"]["labels"] = serde_json::json!(secret),
+                    _ => {}
+                }
+                let input = if scenario == "broken_json" {
+                    format!("{{\"operation\":\"feedback.create\",\"params\":{{\"{secret}\"")
+                } else {
+                    input.to_string()
+                };
+                let mut env = crate::cli::TestEnv::new(repo.path().join("cache"));
+                env.repo_path = repo.path().to_path_buf();
+                assert_ne!(crate::cli::dispatch_json_input(&mut env, "gwtd", &input), 0);
+                let output = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&env.stdout),
+                    String::from_utf8_lossy(&env.stderr)
+                );
+                assert!(
+                    !output.contains(secret),
+                    "{scenario}: diagnostic exposed raw input"
+                );
+                observations.push(output);
+            }
+            assert_eq!(
+                observations[0], observations[1],
+                "{scenario}: secret changed diagnostics"
+            );
+        }
+    }
+
+    #[test]
+    fn feedback_create_accepts_structured_evidence() {
+        let input = serde_json::json!({"schema_version":1,"operation":"feedback.create","params":{
+            "title":"Host bridge refusal", "kind":"bug", "operation":"workspace.update",
+            "refusal":"  exact\r\nrefusal  ", "reproduction":"unconfirmed", "workaround":null
+        }});
+        assert!(
+            super::parse(&input.to_string()).is_ok(),
+            "feedback.create must accept a structured report"
+        );
+        for forbidden in ["approved", "repo", "project_root"] {
+            let mut forged = input.clone();
+            forged["params"][forbidden] = serde_json::json!(true);
+            assert!(super::parse(&forged.to_string()).is_err());
+        }
+    }
+
     use super::{
-        parse, report_undelivered_response, write_response, ActionsCommand, CliCommand,
-        CliParseError, DaemonCommand, DiagnosticsCommand, HookCommand, IndexCommand, IndexScope,
-        IssueCommand, PaneCommand, PerfCommand, PrCommand, SkillStateAction, WorkflowBypassMode,
-        WorkflowCommand, WorkspaceCommand, RESPONSE_NOT_DELIVERED_EXIT,
+        parse, parse_operation, report_undelivered_response, write_response, ActionsCommand,
+        CliCommand, CliParseError, DaemonCommand, DiagnosticsCommand, HookCommand, IndexCommand,
+        IndexScope, IssueCommand, PaneCommand, PerfCommand, PrCommand, SkillStateAction,
+        WorkflowBypassMode, WorkflowCommand, WorkspaceCommand, RESPONSE_NOT_DELIVERED_EXIT,
     };
     use crate::cli::verification_lease::VerificationLeaseCommand;
     use crate::cli::{dispatch_json_input, TestEnv};
@@ -2743,8 +3743,12 @@ mod tests {
             r#"{"schema_version":1,"operation":"search","params":{"query":"admission","project_root":"/elsewhere"}}"#,
         ] {
             assert_eq!(dispatch_json_input(&mut env, "gwtd", input), 2);
-            assert!(env.stdout.is_empty());
+            let reply: Value = serde_json::from_slice(&env.stdout).unwrap();
+            assert_eq!(reply["ok"], false);
+            assert_eq!(reply["error_category"], "input");
+            assert!(reply["error_code"].as_str().is_some());
             assert!(String::from_utf8_lossy(&env.stderr).starts_with("gwtd: "));
+            env.stdout.clear();
             env.stderr.clear();
         }
 
@@ -2853,6 +3857,8 @@ mod tests {
         );
         let reply: Value = serde_json::from_slice(&env.stdout).unwrap();
         let result: Value = serde_json::from_str(reply["output"].as_str().unwrap()).unwrap();
+        assert_eq!(reply["data"], result);
+        assert_eq!(reply["data"]["after"]["data"]["dry_run"], true);
         assert_eq!(result["after"]["operation"], "worktree.gc_build_artifacts");
         assert_eq!(result["after"]["ok"], true);
         let report: Value =
@@ -2947,6 +3953,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let mut env = TestEnv::new(repo.path().to_path_buf());
         env.client.seed(gwt_github::client::IssueSnapshot {
+            author_login: None,
             number: gwt_github::client::IssueNumber(42),
             title: "typed resource".into(),
             body: "".into(),
@@ -2967,8 +3974,121 @@ mod tests {
             assert_eq!(super::dispatch(&mut env, "gwtd"), 0);
             let response: Value = serde_json::from_slice(&env.stdout).unwrap();
             assert_eq!(response["kind"], kind);
+            assert_eq!(response["data"]["number"], number);
+            assert_eq!(response["data"]["title"], "typed resource");
             assert!(response["output"].as_str().unwrap().starts_with(header));
         }
+    }
+
+    #[test]
+    fn issue_7521_status_and_list_expose_json_data_without_changing_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let mut env = TestEnv::new(temp.path().join("repo"));
+        for operation in ["execution.status", "pr.list", "board.show"] {
+            env.stdout.clear();
+            env.stdin = envelope(operation, json!({}));
+            assert_eq!(super::dispatch(&mut env, "gwtd"), 0, "{operation}");
+            let reply: Value = serde_json::from_slice(&env.stdout).unwrap();
+            let legacy: Value = serde_json::from_str(reply["output"].as_str().unwrap()).unwrap();
+            assert!(legacy.is_object() || legacy.is_array(), "{operation}");
+            assert_eq!(reply["data"], legacy, "{operation}");
+        }
+    }
+
+    #[test]
+    fn issue_7521_typed_failures_have_stable_categories_and_preserve_legacy_codes() {
+        use gwt_github::{ApiError, IssueNumber, SpecOpsError};
+        for (error, category, code) in [
+            (
+                SpecOpsError::Api(ApiError::NotFound(IssueNumber(1))),
+                "not_found",
+                "NOT_FOUND_ISSUE",
+            ),
+            (
+                SpecOpsError::ConcurrentWrite,
+                "conflict",
+                "CONFLICT_CONCURRENT_WRITE",
+            ),
+            (
+                SpecOpsError::Api(ApiError::PermissionDenied {
+                    message: "policy".into(),
+                }),
+                "permission",
+                "PERMISSION_DENIED",
+            ),
+            (
+                SpecOpsError::Validation("body".into()),
+                "input",
+                "INPUT_VALIDATION_FAILED",
+            ),
+            (
+                SpecOpsError::IndexIntegrity("index".into()),
+                "internal",
+                "INTERNAL_INDEX_INTEGRITY",
+            ),
+        ] {
+            let mut reply = json!({"ok":false,"error":error.to_string()});
+            super::attach_error_metadata(&mut reply, Some(&error));
+            assert_eq!(reply["error_category"], category);
+            assert_eq!(reply["error_code"], code);
+        }
+        let mut reply = json!({"ok":false,"error_code":"ISSUE_CACHE_CONFLICT"});
+        super::attach_error_metadata(
+            &mut reply,
+            Some(&SpecOpsError::CacheConflict(IssueNumber(1))),
+        );
+        assert_eq!(reply["error_category"], "conflict");
+        assert_eq!(reply["error_code"], "ISSUE_CACHE_CONFLICT");
+        let legacy = SpecOpsError::Api(ApiError::Unexpected("missing identity".into()));
+        for error in [None, Some(&legacy)] {
+            let refusal = json!({"governance":{"cause":"managed_identity"}});
+            let mut reply = json!({"ok":false,"refusal":refusal});
+            super::attach_error_metadata(&mut reply, error);
+            assert_eq!(reply["error_category"], "permission");
+            assert_eq!(reply["error_code"], "PERMISSION_AUTHORITY");
+            assert_eq!(reply["refusal"], refusal);
+        }
+    }
+
+    #[test]
+    fn issue_7521_stale_queue_order_is_a_conflict_through_the_handler() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        crate::save_issue_monitor_prefs(&path, &Default::default()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut env = TestEnv::new(repo);
+        env.stdin = envelope(
+            "issue.monitor.queue.move",
+            json!({
+                "number":42, "position":0, "expected_queue_order":[42]
+            }),
+        );
+        assert_eq!(super::dispatch(&mut env, "gwtd"), 1);
+        let reply: Value = serde_json::from_slice(&env.stdout).unwrap();
+        assert_eq!(reply["error_category"], "conflict");
+        assert_eq!(reply["error_code"], "CONFLICT_LOCAL_STATE");
+        assert!(reply["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("network error: queue_order changed"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn issue_7521_linked_pr_transport_failure_remains_external() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let mut env = TestEnv::new(temp.path().join("repo"));
+        env.linked_pr_errors.insert(42, "connection reset".into());
+        env.stdin = envelope("issue.linked_prs", json!({"number":42,"refresh":true}));
+        assert_eq!(super::dispatch(&mut env, "gwtd"), 1);
+        let reply: Value = serde_json::from_slice(&env.stdout).unwrap();
+        assert_eq!(reply["error_category"], "external");
+        assert_eq!(reply["error_code"], "EXTERNAL_NETWORK");
     }
 
     #[test]
@@ -3011,6 +4131,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn issue_7518_project_and_pane_operations_accept_typed_params() {
+        let _ = ok("project.open", json!({"path": "./project"}));
+        let _ = ok(
+            "pane.layout.place",
+            json!({"id":"tab::agent","board_id":"tab::board","lane_id":"active","order":0}),
+        );
+        let _ = err("project.open", json!({"path": ""}));
+        let _ = err(
+            "pane.layout.place",
+            json!({"id":"tab::agent","board_id":"tab::board","lane_id":"unknown"}),
+        );
+        let _ = err(
+            "pane.layout.place",
+            json!({"id":"tab::agent","board_id":"tab::board","lane_id":"active","project_key":"foreign"}),
+        );
+    }
+
     fn concern_call(env: &mut TestEnv, operation: &str, params: Value) -> Value {
         env.stdout.clear();
         env.stderr.clear();
@@ -3051,19 +4189,92 @@ mod tests {
         }
     }
 
+    /// Issue #7259: under the fail-closed safe intake (auto mode), a rejected
+    /// `concern.measure` must name the missing/unknown param instead of a bare
+    /// `invalid JSON envelope`, without echoing caller-controlled keys/values,
+    /// and the documented shape must still be accepted.
+    #[test]
+    fn concern_measure_under_safe_intake_names_the_rejected_param() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        crate::save_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
+            &crate::IssueMonitorPrefs {
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut env = TestEnv::new(repo);
+        let created = concern_call(&mut env, "concern.create", concern_create_params());
+        let id = created["concern"]["id"].clone();
+
+        let rejected = |env: &mut TestEnv, params: Value| -> String {
+            env.stdout.clear();
+            env.stderr.clear();
+            env.stdin = envelope("concern.measure", params);
+            assert_eq!(super::dispatch(env, "gwtd"), 2);
+            String::from_utf8_lossy(&env.stderr).into_owned()
+        };
+        let stderr = rejected(&mut env, json!({}));
+        assert!(stderr.contains("`id`"), "{stderr}");
+        assert!(!stderr.contains("invalid JSON envelope"), "{stderr}");
+
+        let stderr = rejected(
+            &mut env,
+            json!({"id":id,"cycle_id":"x","measurement":{"cpu_percent":45.6}}),
+        );
+        assert!(stderr.contains("concern.measure"), "{stderr}");
+        assert!(stderr.contains("`owner_progress`"), "{stderr}");
+        assert!(!stderr.contains("invalid JSON envelope"), "{stderr}");
+
+        let stderr = rejected(
+            &mut env,
+            json!({"id":id,"cycle_id":"x","measurement":{},"owner_progress":[],
+                   "private-key-value":"private-secret-value"}),
+        );
+        assert!(stderr.contains("`owner_progress`"), "{stderr}");
+        assert!(!stderr.contains("private-key-value"), "{stderr}");
+        assert!(!stderr.contains("private-secret-value"), "{stderr}");
+
+        let stderr = rejected(
+            &mut env,
+            json!({"id":id,"cycle_id":"x","measurement":{},"owner_progress":"private-secret-value"}),
+        );
+        assert!(stderr.contains("concern.measure"), "{stderr}");
+        assert!(!stderr.contains("private-secret-value"), "{stderr}");
+        assert!(!stderr.contains("invalid JSON envelope"), "{stderr}");
+
+        let measured = concern_call(
+            &mut env,
+            "concern.measure",
+            json!({
+                "id":id,"cycle_id":"x","measurement":{"cpu_percent":45.6},
+                "owner_progress":concern_owner_progress("open")
+            }),
+        );
+        assert_eq!(
+            measured["concern"]["last_measurement"],
+            json!({"cpu_percent":45.6})
+        );
+    }
+
     fn concern_owner_progress(state: &str) -> Value {
         json!([{"number":4059,"state":state,"queue_position":3,"status":"queued","pull_requests":[]}])
     }
 
     #[test]
     fn concern_roundtrip_requires_measurement_evidence_despite_closed_owners() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let mut env = TestEnv::new(repo.clone());
@@ -3150,13 +4361,11 @@ mod tests {
 
     #[test]
     fn concern_duplicate_report_returns_remeasurement_and_preserves_baseline() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = TestEnv::new(home.path().join("repo"));
         let created = concern_call(&mut env, "concern.create", concern_create_params());
         let mut report = concern_create_params();
@@ -3176,13 +4385,11 @@ mod tests {
 
     #[test]
     fn concern_escalates_after_ten_cycles_without_owner_progress() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = TestEnv::new(home.path().join("repo"));
         let created = concern_call(&mut env, "concern.create", concern_create_params());
         let id = created["concern"]["id"].clone();
@@ -3236,13 +4443,11 @@ mod tests {
 
     #[test]
     fn concern_definition_update_cannot_reuse_previous_verification() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = TestEnv::new(home.path().join("repo"));
         let created = concern_call(&mut env, "concern.create", concern_create_params());
         let id = created["concern"]["id"].clone();
@@ -3273,7 +4478,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&env.stdout).contains("measurement"));
         assert!(matches!(
             err("concern.update", json!({"id":id,"state":"verified"})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -3305,7 +4510,7 @@ mod tests {
     fn every_named_pr_default_action_operation_is_callable() {
         use gwt_git::pr_status::{classify_pr_lifecycle, PrInventoryFields};
 
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let mut seen_update_branch = false;
         for (mergeable, merge_state_status, ci_status, is_draft) in [
             ("MERGEABLE", "BEHIND", "SUCCESS", true),
@@ -3329,6 +4534,8 @@ mod tests {
                 url: "https://example.com/pr/4139".to_string(),
                 is_draft,
                 head_ref_name: "work/issue-4131".to_string(),
+                head_sha: None,
+                is_cross_repository: None,
                 updated_at: Some(now),
                 mergeable: mergeable.to_string(),
                 merge_state_status: merge_state_status.to_string(),
@@ -3504,9 +4711,9 @@ mod tests {
         #[test]
         fn guidance_operation_names_flag_an_operation_that_does_not_exist() {
             let operations = dispatched_operations();
-            assert!(operations.contains("pr.draft"), "{operations:?}");
+            assert!(operations.contains("pr.ready"), "{operations:?}");
             let text = "Disable auto-merge through `pr.merge`, or run workspace.prune. \
-                Keep `pr.draft`, `params.body`, `plan.md`, `issue.spec.*`, a `verify.lease` \
+                Keep `pr.ready`, `params.body`, `plan.md`, `issue.spec.*`, a `verify.lease` \
                 holder, and github.com.";
             assert_eq!(
                 unresolved_operation_names(text, &operations),
@@ -3575,6 +4782,55 @@ mod tests {
                 unresolved.join("\n")
             );
         }
+    }
+
+    #[test]
+    fn agent_registry_operations_parse_strict_recovery_identity() {
+        assert!(parse_operation("agent.registry.restore_schema3", &json!({})).is_ok());
+        assert!(parse_operation("agent.registry.restore_schema3", &json!({"force":true})).is_err());
+        assert!(parse_operation("agent.registry.status", &json!({})).is_ok());
+        assert!(parse_operation(
+            "agent.registry.status",
+            &json!({"source_key":"aaaaaaaaaaaaaaaa"}),
+        )
+        .is_ok());
+        let request = json!({
+            "expected_phase":"active",
+            "expected_registry_revision":7,
+            "source_key":"aaaaaaaaaaaaaaaa",
+            "expected_transaction_id":"transaction-7",
+            "expected_source_sha256":"a".repeat(64),
+            "action":"quarantine_replay_mirror",
+        });
+        assert!(parse_operation("agent.registry.reconcile", &request).is_ok());
+        let mut prepared = request.clone();
+        prepared["expected_phase"] = json!("prepared");
+        prepared["action"] = json!("refresh_prepared_source");
+        assert!(parse_operation("agent.registry.reconcile", &prepared).is_ok());
+        let mut observed_floor = request.clone();
+        observed_floor["expected_floor_sha256"] = json!("b".repeat(64));
+        assert!(
+            parse_operation("agent.registry.reconcile", &observed_floor).is_ok(),
+            "explicit recovery floor observations must reach the typed recovery API",
+        );
+
+        assert!(parse_operation("agent.registry.status", &json!({"source_key":""})).is_err());
+        assert!(
+            parse_operation("agent.registry.status", &json!({"source_key":"../foreign"}),).is_err()
+        );
+        assert!(parse_operation("agent.registry.status", &json!({"apply":true})).is_err());
+        let mut missing = request.clone();
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("expected_transaction_id");
+        assert!(parse_operation("agent.registry.reconcile", &missing).is_err());
+        let mut unknown = request.clone();
+        unknown["force"] = json!(true);
+        assert!(parse_operation("agent.registry.reconcile", &unknown).is_err());
+        let mut invalid = request;
+        invalid["source_key"] = json!("../foreign");
+        assert!(parse_operation("agent.registry.reconcile", &invalid).is_err());
     }
 
     /// Issue #3913: `verify.run` accepts a bound on its host admission wait.
@@ -3738,6 +4994,45 @@ mod tests {
                     .contains("verify.run"));
             }
         }
+    }
+
+    #[test]
+    fn issue_cache_conflict_has_a_machine_readable_error_code() {
+        fn replace_after_fetch(
+            client: gwt_github::client::fake::FakeIssueClient,
+            root: std::path::PathBuf,
+            snapshot: gwt_github::IssueSnapshot,
+            remaining: usize,
+        ) {
+            if remaining == 0 {
+                return;
+            }
+            let next = client.clone();
+            client.after_next_fetch(move || {
+                gwt_github::Cache::new(root.clone())
+                    .write_snapshot(&snapshot)
+                    .unwrap();
+                replace_after_fetch(next, root, snapshot, remaining - 1);
+            });
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut env = TestEnv::new(temp.path().to_path_buf());
+        // The fake's create supplies a complete, ordinary Issue fixture.
+        let snapshot =
+            gwt_github::IssueClient::create_issue(&env.client, "title", "body", &[]).unwrap();
+        replace_after_fetch(
+            env.client.clone(),
+            env.cache_root.clone(),
+            snapshot.clone(),
+            3,
+        );
+        env.stdin = envelope("issue.view", json!({"number": snapshot.number.0}));
+        assert_eq!(super::dispatch(&mut env, "gwtd"), 1);
+        let payload: Value = serde_json::from_slice(&env.stdout).unwrap();
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["error_code"], "ISSUE_CACHE_CONFLICT", "{payload}");
+        assert!(!payload["error"].as_str().unwrap().contains("network error"));
     }
 
     #[test]
@@ -3921,6 +5216,8 @@ mod tests {
         assert_eq!(payload["ok"], json!(false));
         assert_eq!(payload["operation"], json!("issue.view"));
         assert_eq!(payload["exit_code"], json!(1));
+        assert_eq!(payload["error_category"], "not_found");
+        assert_eq!(payload["error_code"], "NOT_FOUND_ISSUE");
         assert!(
             payload["error"]
                 .as_str()
@@ -3940,6 +5237,79 @@ mod tests {
             }),
             "operation refusal must land in the error ledger: {listed:?}"
         );
+    }
+
+    /// Issue #4171 AC-1/3/4: a failed read after a successful POST must not
+    /// invite a duplicate POST or classify it as an operation refusal.
+    #[test]
+    fn issue_comment_preserves_success_when_postprocessing_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("gwt-home"));
+        let mut env = TestEnv::new(temp.path().join("cache"));
+        let issue =
+            gwt_github::IssueClient::create_issue(&env.client, "title", "body", &[]).unwrap();
+        env.client.fail_next_fetch(gwt_github::ApiError::Parse {
+            operation: "graphql query".into(),
+            message: "GitHub GraphQL returned an unclassified error".into(),
+        });
+        env.stdin = envelope(
+            "issue.comment",
+            json!({"number": issue.number.0, "body": "evidence"}),
+        );
+
+        assert_eq!(super::dispatch(&mut env, "gwtd"), 0);
+        let payload: Value = serde_json::from_slice(&env.stdout).unwrap();
+        assert_eq!(payload["ok"], true, "{payload}");
+        let comments = env.client.comments(issue.number);
+        assert_eq!(comments.len(), 1);
+        assert!(payload["output"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("created comment {} ", comments[0].id.0)));
+        assert_eq!(
+            payload["warnings"][0]["code"],
+            "issue_comment_postprocessing_failed"
+        );
+        assert!(payload["warnings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("GitHub GraphQL"));
+        let rows = gwt_core::error_ledger::list_since(None).unwrap();
+        assert!(rows.iter().any(|row| row.kind
+            == gwt_core::error_ledger::ErrorKind::CacheRefreshFailure
+            && row.target.issue == Some(issue.number.0)));
+        assert!(!rows
+            .iter()
+            .any(|row| row.kind == gwt_core::error_ledger::ErrorKind::OperationRefusal));
+    }
+
+    #[test]
+    fn issue_comment_creation_failure_stays_an_operation_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("gwt-home"));
+        let mut env = TestEnv::new(temp.path().join("cache"));
+        let issue =
+            gwt_github::IssueClient::create_issue(&env.client, "title", "body", &[]).unwrap();
+        env.client.fail_create_comment_after(0);
+        env.stdin = envelope(
+            "issue.comment",
+            json!({"number": issue.number.0, "body": "evidence"}),
+        );
+
+        assert_eq!(super::dispatch(&mut env, "gwtd"), 1);
+        let payload: Value = serde_json::from_slice(&env.stdout).unwrap();
+        assert_eq!(payload["ok"], false, "{payload}");
+        assert!(payload["error"]
+            .as_str()
+            .unwrap()
+            .contains("injected create_comment failure"));
+        assert!(env.client.comments(issue.number).is_empty());
+        assert!(!env
+            .client
+            .call_log()
+            .iter()
+            .any(|call| call.starts_with("fetch:")));
+        assert!(payload.get("warnings").is_none());
     }
 
     #[test]
@@ -4106,7 +5476,7 @@ mod tests {
 
         let code = super::dispatch(&mut env, "gwtd");
 
-        assert_eq!(code, 0, "the resident PM may turn the Issue Monitor on");
+        assert_eq!(code, 0, "the resident PM may turn Issues on");
         let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs after the PM's ON");
         assert!(prefs.enabled, "the PM's ON must persist");
         assert!(prefs.autonomous_mode, "the PM's autonomous ON must persist");
@@ -4281,6 +5651,25 @@ mod tests {
         }
     }
 
+    /// Issue #7324: an unqualified `worktree.remove_merged` is a dry run.
+    #[test]
+    fn worktree_remove_merged_defaults_to_a_dry_run() {
+        match ok("worktree.remove_merged", json!({})) {
+            CliCommand::Worktree(crate::cli::worktree_gc::WorktreeCommand::RemoveMerged {
+                dry_run,
+                base,
+                branches,
+            }) => {
+                assert!(dry_run);
+                assert!(base.is_none());
+                assert!(branches.is_empty());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let error = err("worktree.remove_merged", json!({ "force": true }));
+        assert!(format!("{error}").contains("force"), "{error}");
+    }
+
     #[test]
     fn worktree_gc_build_artifacts_rejects_an_unknown_param() {
         let error = err("worktree.gc_build_artifacts", json!({ "force": true }));
@@ -4292,7 +5681,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
@@ -4326,8 +5715,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
 
         match err(
             "workspace.update",
@@ -4346,7 +5736,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -4372,7 +5762,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "../escaped-session",
         );
@@ -4399,7 +5789,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -4426,8 +5816,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         let _provider_actor =
             gwt_core::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", RAW_PROVIDER_ACTOR_ID);
 
@@ -4449,7 +5840,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -4514,8 +5905,10 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::session::GWT_SESSION_ID_ENV, "s");
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+            "s",
+        );
         for label in [
             "browser-check purpose overwrite guard",
             "Fix browser check",
@@ -4551,8 +5944,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         match err("workspace.update", json!({"current_focus": "x"})) {
             CliParseError::MissingFlag(flag) => assert_eq!(flag, "GWT_SESSION_ID"),
             other => panic!("unexpected error: {other:?}"),
@@ -4644,6 +6038,26 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn project_store_maintenance_json_defaults_to_dry_run_and_rejects_unknown_scope() {
+        assert!(matches!(
+            ok("workspace.project_prune", json!({})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
+                dry_run: true,
+                manifest_hash: None
+            })
+        ));
+        assert!(matches!(
+            ok("workspace.project_scan", json!({})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectScan)
+        ));
+        assert!(
+            err("workspace.project_prune", json!({"ids": ["unexpected"]}))
+                .to_string()
+                .contains("ids")
+        );
+    }
+
     /// Issue #4465 AC-8: `workspace.work_prune` mutates durable Work state, so
     /// an unqualified call only reports candidates. The first call used to be
     /// an immediate `APPLIED` across every Work on the machine (1100 rows,
@@ -4657,6 +6071,61 @@ mod tests {
         assert!(matches!(
             ok("workspace.work-prune", json!({"dry_run": false})),
             CliCommand::Workspace(WorkspaceCommand::WorkPrune { dry_run: false, .. })
+        ));
+    }
+
+    #[test]
+    fn workspace_work_repair_requires_work_and_defaults_to_dry_run() {
+        assert!(matches!(
+            ok("workspace.work_repair", json!({"work_id":"work-test"})),
+            CliCommand::Workspace(WorkspaceCommand::WorkRepair { dry_run: true, .. })
+        ));
+        assert!(matches!(
+            ok(
+                "workspace.work_repair",
+                json!({"work_id":"work-test", "dry_run":false})
+            ),
+            CliCommand::Workspace(WorkspaceCommand::WorkRepair { dry_run: false, .. })
+        ));
+        assert!(matches!(
+            err("workspace.work_repair", json!({})),
+            CliParseError::MissingFlag("work_id")
+        ));
+        assert!(matches!(
+            err(
+                "workspace.work_repair",
+                json!({"work_id":"work-test", "project_root":"/foreign"})
+            ),
+            CliParseError::InvalidJson(_)
+        ));
+    }
+
+    #[test]
+    fn workspace_events_reconcile_requires_reference_and_defaults_to_dry_run() {
+        assert!(matches!(
+            ok(
+                "workspace.events_reconcile",
+                json!({"reference":"origin/develop"})
+            ),
+            CliCommand::Workspace(WorkspaceCommand::EventsReconcile { dry_run: true, .. })
+        ));
+        assert!(matches!(
+            ok(
+                "workspace.events_reconcile",
+                json!({"reference":"origin/develop", "dry_run":false})
+            ),
+            CliCommand::Workspace(WorkspaceCommand::EventsReconcile { dry_run: false, .. })
+        ));
+        assert!(matches!(
+            err("workspace.events_reconcile", json!({})),
+            CliParseError::MissingFlag("reference")
+        ));
+        assert!(matches!(
+            err(
+                "workspace.events_reconcile",
+                json!({"reference":"origin/develop", "force":true})
+            ),
+            CliParseError::InvalidJson(_)
         ));
     }
 
@@ -4702,6 +6171,7 @@ mod tests {
                 issue_number,
                 reviewed_sha,
                 verdict_raw,
+                evidence_review_token: _,
             }) => {
                 assert_eq!(issue_number, 42);
                 assert_eq!(reviewed_sha, "abc123");
@@ -4727,12 +6197,288 @@ mod tests {
             "issue.monitor.tiers.set",
             json!({"auto": true, "tiers": [[{"agent_id":"codex"}]]}),
         );
+        ok(
+            "issue.monitor.tiers.set",
+            json!({"auto": true, "expected_config_token": "observed-config"}),
+        );
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(2),
+            json!([]),
+            json!(""),
+            json!(" "),
+        ] {
+            err(
+                "issue.monitor.tiers.set",
+                json!({"auto": true, "expected_config_token": invalid}),
+            );
+        }
         ok("issue.monitor.tier.set", json!({"number":4774, "tier":1}));
+        ok(
+            "issue.monitor.tier.set",
+            json!({"number":4774, "tier":1, "expected_config_token":"observed-config"}),
+        );
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(2),
+            json!([]),
+            json!(""),
+            json!(" "),
+        ] {
+            err(
+                "issue.monitor.tier.set",
+                json!({"number":4774, "tier":1, "expected_config_token":invalid}),
+            );
+        }
         assert!(
             !err("issue.monitor.tier.set", json!({"number":4774, "tier":256}))
                 .to_string()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn issue_monitor_tiers_set_refuses_stale_config_and_returns_saved_observation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
+        let mut env = TestEnv::new(repo);
+        let mut invoke = |operation, params| {
+            let CliCommand::Issue(command) = ok(operation, params) else {
+                panic!("issue command")
+            };
+            let mut out = String::new();
+            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
+        };
+        let observed: Value =
+            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
+        let initial = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert_eq!(observed["saved_config"], initial.config_observation());
+        assert_eq!(observed["config_token"], initial.config_token());
+        invoke("issue.monitor.tiers.set", json!({"auto": true})).unwrap();
+        let auto_token = crate::load_issue_monitor_prefs(&path)
+            .unwrap()
+            .config_token();
+        assert_ne!(auto_token, initial.config_token());
+        invoke(
+            "issue.monitor.tiers.set",
+            json!({"auto": true, "tiers": [[{"agent_id":"codex"}]]}),
+        )
+        .unwrap();
+        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert_ne!(changed.config_token(), auto_token);
+        let before = std::fs::read(&path).unwrap();
+        let error = invoke(
+            "issue.monitor.tiers.set",
+            json!({
+                "auto": false, "expected_config_token": observed["config_token"]
+            }),
+        )
+        .expect_err("stale tier configuration must be refused");
+        assert!(error.to_string().contains("config changed"), "{error}");
+        assert!(
+            error.to_string().contains("issue.monitor.status"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let fresh: Value =
+            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
+        let reply: Value = serde_json::from_str(
+            &invoke(
+                "issue.monitor.tiers.set",
+                json!({
+                    "auto": false, "expected_config_token": fresh["config_token"]
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert!(!saved.launch_auto);
+        assert!(
+            saved.launch_tiers.is_empty(),
+            "omitted tiers restore defaults"
+        );
+        assert_eq!(
+            saved.effect_authority_epoch,
+            changed.effect_authority_epoch + 1
+        );
+        assert_eq!(reply["auto"], false);
+        assert_eq!(reply["configured_tiers"], json!([]));
+        assert_eq!(reply["tiers"], json!(saved.effective_launch_tiers()));
+        assert_eq!(reply["saved_config"], saved.config_observation());
+        assert_eq!(reply["config_token"], saved.config_token());
+        assert_ne!(reply["config_token"], fresh["config_token"]);
+    }
+
+    #[test]
+    fn issue_monitor_tier_set_refuses_unobserved_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let mut prefs = crate::IssueMonitorPrefs::default();
+        prefs.tier_overrides.insert(777, 1);
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let mut env = TestEnv::new(repo);
+        let mut invoke = |operation, params| {
+            let CliCommand::Issue(command) = ok(operation, params) else {
+                panic!("issue command")
+            };
+            let mut out = String::new();
+            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
+        };
+        let observed: Value =
+            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
+        invoke(
+            "issue.monitor.tiers.set",
+            json!({"auto":true, "tiers":[[{"agent_id":"claude"}],[{"agent_id":"codex"}]]}),
+        )
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let error = invoke(
+            "issue.monitor.tier.set",
+            json!({"number":4774, "tier":1, "expected_config_token":observed["config_token"]}),
+        )
+        .expect_err("unobserved tier configuration must be refused");
+        assert!(error.to_string().contains("config changed"), "{error}");
+        assert!(
+            error.to_string().contains("issue.monitor.status"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
+        let fresh: Value =
+            serde_json::from_str(&invoke("issue.monitor.tiers", json!({})).unwrap()).unwrap();
+        let reply: Value = serde_json::from_str(
+            &invoke(
+                "issue.monitor.tier.set",
+                json!({"number":4774, "tier":1, "expected_config_token":fresh["config_token"]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert_eq!(
+            saved.effect_authority_epoch,
+            changed.effect_authority_epoch + 1
+        );
+        assert_eq!(reply["tier_overrides"]["4774"], 1);
+        assert_eq!(reply["tier_overrides"]["777"], 1);
+        assert_eq!(reply["tiers"], json!(saved.effective_launch_tiers()));
+        assert_eq!(reply["saved_config"], saved.config_observation());
+        assert_eq!(reply["config_token"], saved.config_token());
+        // Configuration CAS does not version overrides; merging stays monotonic.
+        invoke(
+            "issue.monitor.tier.set",
+            json!({"number":4774, "tier":0, "expected_config_token":fresh["config_token"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::load_issue_monitor_prefs(&path)
+                .unwrap()
+                .tier_overrides[&4774],
+            1
+        );
+    }
+
+    #[test]
+    fn issue_monitor_profiles_set_accepts_only_nonblank_supplied_observation_guards() {
+        for operation in ["issue.monitor.profiles.set", "issue.monitor.profiles-set"] {
+            ok(
+                operation,
+                json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":"observed-pool"}),
+            );
+            for invalid in [json!(null), json!(""), json!(" "), json!(2), json!(false)] {
+                err(
+                    operation,
+                    json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":invalid}),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn issue_monitor_profiles_set_refuses_unobserved_pool_and_recovers_from_fresh_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let mut prefs = crate::IssueMonitorPrefs::default();
+        prefs.set_launch_profile_pool(vec![serde_json::from_value(json!({
+            "agent_id":"codex", "model":"observed-model"
+        }))
+        .unwrap()]);
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let mut env = TestEnv::new(repo);
+        let mut invoke = |operation, params| {
+            let CliCommand::Issue(command) = ok(operation, params) else {
+                panic!("issue command")
+            };
+            let mut out = String::new();
+            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
+        };
+        let observed: Value =
+            serde_json::from_str(&invoke("issue.monitor.profiles", json!({})).unwrap()).unwrap();
+        assert!(observed["profiles_token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty()));
+        prefs.allowed_labels.push("unrelated-config".into());
+        prefs.last_scan_at = Some("2026-10-23T00:00:00Z".into());
+        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let unrelated: Value =
+            serde_json::from_str(&invoke("issue.monitor.profiles", json!({})).unwrap()).unwrap();
+        assert_eq!(unrelated["profiles_token"], observed["profiles_token"]);
+        let fresh: Value = serde_json::from_str(
+            &invoke(
+                "issue.monitor.profiles.set",
+                json!({"profiles":[{"agent_id":"codex", "model":"competing-model"}]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_ne!(fresh["profiles_token"], observed["profiles_token"]);
+        let before = std::fs::read(&path).unwrap();
+        let error = invoke(
+            "issue.monitor.profiles.set",
+            json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":observed["profiles_token"]}),
+        ).expect_err("a pool changed since observation must be refused");
+        assert!(
+            error.to_string().contains("issue.monitor.profiles"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("reconsider"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let changed = crate::load_issue_monitor_prefs(&path).unwrap();
+        let reply: Value = serde_json::from_str(&invoke(
+            "issue.monitor.profiles-set",
+            json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":fresh["profiles_token"]}),
+        ).unwrap()).unwrap();
+        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert_eq!(
+            saved.effect_authority_epoch,
+            changed.effect_authority_epoch + 1
+        );
+        assert_eq!(reply["launch_profiles"][0]["model"], "competing-model");
+        assert_eq!(reply["profiles_token"], fresh["profiles_token"]);
+        assert!(reply["changes"]
+            .as_array()
+            .is_some_and(|changes| !changes.is_empty()));
+        // The raw head is part of sparse inheritance even with an explicit pool.
+        let mut head_changed = saved;
+        head_changed.launch_profile.as_mut().unwrap().model = Some("changed-head".into());
+        crate::save_issue_monitor_prefs(&path, &head_changed).unwrap();
+        let head: Value =
+            serde_json::from_str(&invoke("issue.monitor.profiles", json!({})).unwrap()).unwrap();
+        assert_eq!(head["launch_profiles"], reply["launch_profiles"]);
+        assert_ne!(head["profiles_token"], reply["profiles_token"]);
     }
 
     #[test]
@@ -4752,6 +6498,7 @@ mod tests {
         );
         let CliCommand::Issue(IssueCommand::MonitorProfilesSet {
             project_root,
+            expected_profiles_token,
             profiles,
             usage_threshold_percent,
         }) = parsed
@@ -4759,6 +6506,7 @@ mod tests {
             panic!("expected MonitorProfilesSet, got {parsed:?}");
         };
         assert_eq!(project_root, None);
+        assert_eq!(expected_profiles_token, None);
         assert_eq!(usage_threshold_percent, None);
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[0].profile.agent_id, "codex");
@@ -4889,6 +6637,7 @@ mod tests {
                 json!({"enabled": true, "max_active": 7})
             ),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token: None,
                 allowed_labels: None,
                 project_root: None,
                 enabled: Some(true),
@@ -4903,6 +6652,7 @@ mod tests {
         assert_eq!(
             ok("issue.monitor.config.set", json!({"autonomous_mode": true})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token: None,
                 allowed_labels: None,
                 project_root: None,
                 enabled: None,
@@ -4920,6 +6670,7 @@ mod tests {
                 json!({"auto_close_merged_issues": false})
             ),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token: None,
                 allowed_labels: None,
                 project_root: None,
                 enabled: None,
@@ -4932,6 +6683,30 @@ mod tests {
             }),
             "Issue #3917 AC-5: the auto-close override is settable on its own"
         );
+    }
+
+    #[test]
+    fn issue_monitor_config_set_guard_is_presence_aware() {
+        for operation in ["issue.monitor.config.set", "issue.monitor.config-set"] {
+            ok(operation, json!({"max_active": 3}));
+            let CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token,
+                ..
+            }) = ok(
+                operation,
+                json!({"max_active": 3, "expected_config_token": "observed-config"}),
+            )
+            else {
+                panic!("expected config command")
+            };
+            assert_eq!(expected_config_token.as_deref(), Some("observed-config"));
+            for invalid in [json!(null), json!(false), json!(2), json!([]), json!("")] {
+                err(
+                    operation,
+                    json!({"max_active": 3, "expected_config_token": invalid}),
+                );
+            }
+        }
     }
 
     #[test]
@@ -4951,6 +6726,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn release_policy_status_is_read_only_and_has_a_fixed_target() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = TestEnv::new(repo);
+        env.stdin = envelope("actions.release_policy.status", json!({}));
+        assert_eq!(super::dispatch(&mut env, "gwtd"), 0);
+        let reply: Value = serde_json::from_slice(&env.stdout).unwrap();
+        let status: Value = serde_json::from_str(reply["output"].as_str().unwrap()).unwrap();
+        assert_eq!(status["workflow"], "prepare-release.yml");
+        assert_eq!(status["repository"], "owner/repo");
+        assert_eq!(status["allowed"], false);
+        assert_eq!(status["requirement"]["permission_stage"], "autonomous");
+        assert_eq!(status["token"].as_str().unwrap().len(), 64);
+        assert!(!gwt_core::paths::gwt_config_path().exists());
+        assert!(
+            crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                "actions.release_policy.status"
+            )
+        );
+        assert!(
+            !crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                "actions.release_policy.add"
+            )
+        );
+        assert!(
+            !crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                "actions.release_policy.rollback"
+            )
+        );
+        std::fs::create_dir_all(gwt_core::paths::gwt_home()).unwrap();
+        std::fs::write(
+            gwt_core::paths::gwt_config_path(),
+            "private_metadata = 'POLICY_SECRET_SENTINEL'\n",
+        )
+        .unwrap();
+        env.stdin = envelope("actions.release_policy.status", json!({}));
+        env.stdout.clear();
+        assert_eq!(super::dispatch(&mut env, "gwtd"), 0);
+        assert!(!String::from_utf8_lossy(&env.stdout).contains("POLICY_SECRET_SENTINEL"));
+    }
+
+    #[test]
+    fn release_policy_contract_is_fixed_and_strict() {
+        ok("actions.release_policy.status", json!({}));
+        let request = json!({
+            "request_id": "b4ae91f1-98f3-4fa6-929c-8ce5e3510597",
+            "expected_token": "a".repeat(64),
+            "reason": "Enable the release workflow",
+            "approval_id": "recorded-approval"
+        });
+        ok("actions.release_policy.add", request.clone());
+        for (key, value) in [
+            ("repo", json!("another/repository")),
+            ("workflow", json!("other.yml")),
+            ("ref", json!("main")),
+            ("approved", json!(true)),
+            ("request_id", json!("../receipt")),
+            ("expected_token", json!("HEAD")),
+            ("reason", json!("")),
+        ] {
+            let mut invalid = request.clone();
+            invalid[key] = value;
+            err("actions.release_policy.add", invalid);
+        }
+        err(
+            "actions.release_policy.status",
+            json!({"repo":"another/repository"}),
+        );
+        let mut rollback = request;
+        rollback["added_by"] = json!("cbd15e96-bc2b-478c-a354-302baf307de4");
+        ok("actions.release_policy.rollback", rollback);
     }
 
     #[test]
@@ -5019,6 +6870,7 @@ mod tests {
         assert_eq!(
             ok("issue.monitor.config.set", json!({"update_drain": true})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token: None,
                 allowed_labels: None,
                 project_root: None,
                 enabled: None,
@@ -5033,6 +6885,7 @@ mod tests {
         assert_eq!(
             ok("issue.monitor.config.set", json!({"update_drain": false})),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token: None,
                 allowed_labels: None,
                 project_root: None,
                 enabled: None,
@@ -5058,6 +6911,7 @@ mod tests {
                 json!({"launch_agent": "claude"})
             ),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token: None,
                 allowed_labels: None,
                 project_root: None,
                 enabled: None,
@@ -5075,6 +6929,52 @@ mod tests {
                 "allowed_labels|enabled|autonomous_mode|max_active|auto_close_merged_issues|launch_agent|update_drain"
             )
         ));
+    }
+
+    #[test]
+    fn issue_monitor_queue_demote_guard_parses() {
+        let CliCommand::Issue(IssueCommand::MonitorQueueDemote { .. }) = ok(
+            "issue.monitor.queue.demote",
+            json!({"number": 2, "expected_urgent_queue_token": "observed-urgent"}),
+        ) else {
+            panic!("demote command")
+        };
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(2),
+            json!([]),
+            json!(""),
+            json!(" "),
+        ] {
+            err(
+                "issue.monitor.queue.demote",
+                json!({"number": 2, "expected_urgent_queue_token": invalid}),
+            );
+        }
+    }
+
+    #[test]
+    fn issue_monitor_queue_urgent_limit_config_guard_parses() {
+        let CliCommand::Issue(IssueCommand::MonitorQueueUrgentLimit { .. }) = ok(
+            "issue.monitor.queue.urgent_limit",
+            json!({"limit": 0, "expected_config_token": "observed-config"}),
+        ) else {
+            panic!("urgent limit command")
+        };
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(2),
+            json!([]),
+            json!(""),
+            json!(" "),
+        ] {
+            err(
+                "issue.monitor.queue.urgent_limit",
+                json!({"limit": 0, "expected_config_token": invalid}),
+            );
+        }
     }
 
     #[test]
@@ -5096,7 +6996,7 @@ mod tests {
         let mut env = TestEnv::new(repo);
         let command = ok(
             "issue.monitor.queue.auto_refill",
-            json!({"enabled": true, "limit": 3}),
+            json!({"enabled": true, "limit": 0}),
         );
         let CliCommand::Issue(command) = command else {
             panic!("issue command")
@@ -5104,10 +7004,72 @@ mod tests {
         let mut out = String::new();
         crate::cli::issue::run(&mut env, command, &mut out).expect("auto refill config");
         let prefs = crate::load_issue_monitor_prefs(&path).expect("prefs");
+        let reply: Value = serde_json::from_str(&out).expect("auto refill reply");
         assert!(prefs.terminal_queue_auto_refill);
         assert_eq!(prefs.terminal_queue_auto_refill_limit, 3);
+        assert_eq!(reply["saved_config"]["terminal_queue_auto_refill"], true);
+        assert_eq!(reply["saved_config"]["terminal_queue_auto_refill_limit"], 3);
         assert!(prefs.enabled);
         assert_eq!(prefs.priority_order, vec![7, 42]);
+
+        let mut invoke = |params| {
+            let CliCommand::Issue(command) = ok("issue.monitor.queue.auto_refill", params) else {
+                panic!("issue command")
+            };
+            let mut out = String::new();
+            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
+        };
+        let token = prefs.config_token();
+        // An intervening writer changes only the observed refill limit.
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.terminal_queue_auto_refill_limit = 4;
+            Ok(())
+        })
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let error = invoke(json!({
+            "enabled": false, "limit": 0, "expected_config_token": token
+        }))
+        .expect_err("stale refill configuration must be refused");
+        assert!(error.to_string().contains("config changed"), "{error}");
+        assert!(
+            error.to_string().contains("issue.monitor.status"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let token = crate::load_issue_monitor_prefs(&path)
+            .unwrap()
+            .config_token();
+        let reply: Value = serde_json::from_str(
+            &invoke(json!({
+                "enabled": false, "limit": 0, "expected_config_token": token
+            }))
+            .expect("fresh observation must succeed"),
+        )
+        .unwrap();
+        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert!(!saved.terminal_queue_auto_refill);
+        assert_eq!(saved.terminal_queue_auto_refill_limit, 0);
+        assert!(saved.enabled);
+        assert_eq!(saved.priority_order, vec![7, 42]);
+        assert_eq!(reply["enabled"], false);
+        assert_eq!(reply["limit"], 0);
+        assert_eq!(reply["saved_config"], saved.config_observation());
+        assert_eq!(reply["config_token"], saved.config_token());
+        assert_ne!(reply["config_token"], token);
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(2),
+            json!([]),
+            json!(""),
+            json!(" "),
+        ] {
+            err(
+                "issue.monitor.queue.auto_refill",
+                json!({"enabled": true, "limit": 3, "expected_config_token": invalid}),
+            );
+        }
         let _ = err("issue.monitor.queue.auto_refill", json!({"enabled": true}));
         let _ = err("issue.monitor.queue.auto_refill", json!({"limit": 3}));
     }
@@ -5120,6 +7082,8 @@ mod tests {
         assert_eq!(
             ok("issue.monitor.launch_now", json!({"number": 42})),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                expected_queue_order: None,
+                expected_priority_order: None,
                 project_root: None,
                 number: 42,
             })
@@ -5130,6 +7094,8 @@ mod tests {
                 json!({"project_root": "/tmp/project", "number": 7})
             ),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                expected_queue_order: None,
+                expected_priority_order: None,
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
                 number: 7,
             })
@@ -5290,6 +7256,29 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn issue_7536_verification_declaration_requires_typed_assignments() {
+        assert_eq!(
+            ok(
+                "issue.monitor.verification.declare",
+                json!({"number":42,"criteria":[{"id":"AC-1","verifier":"PM"}]})
+            ),
+            CliCommand::Issue(IssueCommand::MonitorVerificationDeclare {
+                project_root: None,
+                number: 42,
+                criteria: vec![("AC-1".into(), "PM".into())]
+            })
+        );
+        for params in [
+            json!({"number":42}),
+            json!({"number":42,"criteria":[{"id":"AC-1"}]}),
+            json!({"number":42,"criteria":[{"id":"AC-1","verifier":"PM","text":"caller supplied"}]}),
+            json!({"number":42,"criteria":[{"id":"AC-1","verifier":"PM"}],"verifier":"extra"}),
+        ] {
+            let _ = err("issue.monitor.verification.declare", params);
+        }
+    }
+
     /// Issue #4286 AC-1/AC-2: the PM invalidates one wait declaration. The
     /// target and the reason are mandatory because an unexplained
     /// invalidation is exactly the record AC-2 says must exist.
@@ -5433,8 +7422,63 @@ mod tests {
                 project_root: None,
                 id: "tab-1::agent-1".to_string(),
                 text: "please report status".to_string(),
+                operation_id: None,
             })
         );
+        assert_ne!(
+            ok(
+                "pm.message.send",
+                json!({
+                    "id": "tab-1::agent-1",
+                    "text": "please report status",
+                    "operation_id": "72fc3cd4-ad49-43e3-bf3d-d791357643c2"
+                })
+            ),
+            ok(
+                "pm.message.send",
+                json!({"id": "tab-1::agent-1", "text": "please report status"})
+            ),
+            "same-operation recovery must preserve the caller's operation identity"
+        );
+        ok(
+            "pm.operation.execute",
+            json!({
+                "operation": "pm.message.send",
+                "params": {
+                    "id": "tab-1::agent-1",
+                    "text": "please report status",
+                    "operation_id": "72fc3cd4-ad49-43e3-bf3d-d791357643c2"
+                },
+                "approval_id": "scoped-authority"
+            }),
+        );
+        for operation_id in [
+            json!(""),
+            json!("not-a-uuid"),
+            json!("72FC3CD4-AD49-43E3-BF3D-D791357643C2"),
+            json!("72fc3cd4ad4943e3bf3dd791357643c2"),
+            Value::Null,
+        ] {
+            assert!(matches!(
+                err(
+                    "pm.message.send",
+                    json!({"id": "tab-1::agent-1", "text": "status", "operation_id": operation_id})
+                ),
+                CliParseError::InvalidValue {
+                    flag: "operation_id",
+                    ..
+                }
+            ));
+            assert!(parse(&envelope(
+                "pm.operation.execute",
+                json!({
+                    "operation": "pm.message.send",
+                    "params": {"id": "tab-1::agent-1", "text": "status", "operation_id": operation_id},
+                    "approval_id": "scoped-authority"
+                })
+            ))
+            .is_err());
+        }
         assert!(matches!(
             err("pm.message.send", json!({"text": "hello"})),
             CliParseError::MissingFlag("id")
@@ -5504,6 +7548,150 @@ mod tests {
     }
 
     #[test]
+    fn manual_recovery_record_uses_the_exact_board_delivery_path() {
+        let command = ok(
+            "issue.monitor.recovery.record",
+            json!({
+                "number":5876, "recovery_id":"incident-a", "body":"停止窓を再投入した",
+                "recovered_at":"2026-10-20T10:00:00+09:00"
+            }),
+        );
+        assert!(matches!(command,
+            CliCommand::Board(BoardCommand::RecoveryPost { intent_id, command, manual_recovery: true })
+            if intent_id == "manual-recovery:5876:incident-a"
+                && command.kind == "decision"
+                && command.owners == ["5876"]
+                && command.topics == ["gwt-manual-recovery:5876:incident-a", "gwt-manual-recovery-at:2026-10-20T01:00:00+00:00"]
+                && command.body.as_deref() == Some("停止窓を再投入した")
+        ));
+        for mut params in [
+            json!({"number":5876,"body":"recovered"}),
+            json!({"number":5876,"recovery_id":" ","body":"recovered"}),
+            json!({"number":0,"recovery_id":"incident","body":"recovered"}),
+            json!({"number":5876,"recovery_id":"incident","body":" "}),
+            json!({"number":5876,"recovery_id":"incident","body":"recovered","session_id":"fake"}),
+        ] {
+            params["recovered_at"] = json!("2026-10-20T01:00:00Z");
+            let _ = err("issue.monitor.recovery.record", params);
+        }
+    }
+
+    #[test]
+    fn issue_monitor_switch_operations_require_typed_self_acknowledgements() {
+        let read = ok("issue.monitor.switch.read", json!({}));
+        assert!(format!("{read:?}").contains("MonitorSwitch"));
+        let request = json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "member_id":"member", "expected_roster_revision":3, "target_issue_number":42});
+        let parsed = ok("issue.monitor.switch.request", request.clone());
+        assert!(format!("{parsed:?}").contains("expected_roster_revision: 3"));
+        for field in [
+            "operation_id",
+            "member_id",
+            "expected_roster_revision",
+            "target_issue_number",
+        ] {
+            let mut incomplete = request.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            let _ = err("issue.monitor.switch.request", incomplete);
+        }
+        let _ = ok(
+            "issue.monitor.switch.cancel",
+            json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),
+        );
+        let ack = json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "head":"a".repeat(40), "work_id":"work", "board_entry_id":"board"});
+        let parsed = ok("issue.monitor.switch.ack", ack.clone());
+        assert!(format!("{parsed:?}").contains("MonitorSwitchAck"));
+        for field in ["operation_id", "head", "work_id", "board_entry_id"] {
+            let mut incomplete = ack.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            let _ = err("issue.monitor.switch.ack", incomplete);
+        }
+        for field in ["project_root", "session_id", "capability", "command"] {
+            let mut forged = ack.clone();
+            forged[field] = json!("untrusted");
+            let _ = err("issue.monitor.switch.ack", forged);
+        }
+    }
+
+    #[test]
+    fn issue_monitor_switch_save_and_return_accepts_no_target_and_typed_resume_condition() {
+        let mut request = json!({
+            "operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "member_id": "member",
+            "expected_roster_revision": 3,
+            "disposition": "save_and_return"
+        });
+        let _ = ok("issue.monitor.switch.request", request.clone());
+        request["target_issue_number"] = json!(42);
+        let _ = err("issue.monitor.switch.request", request.clone());
+        request["target_issue_number"] = json!(null);
+        let _ = err("issue.monitor.switch.request", request);
+
+        let mut ack = json!({
+            "operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "head": "a".repeat(40),
+            "work_id": "work",
+            "board_entry_id": "board",
+            "resume_condition": {
+                "blocker_numbers": [42],
+                "reason": "waiting for dependency",
+                "next_action": "resume saved Work"
+            }
+        });
+        let _ = ok("issue.monitor.switch.ack", ack.clone());
+        ack["resume_condition"]["claim_id"] = json!("forged");
+        let _ = err("issue.monitor.switch.ack", ack);
+    }
+
+    #[test]
+    fn issue_monitor_schedule_operations_require_complete_reassignment_observation() {
+        assert_eq!(
+            ok("issue.monitor.schedule.read", json!({})),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                project_root: None,
+                action: crate::issue_monitor::AgentScheduleAction::Read,
+            })
+        );
+        let reassignment = json!({
+            "project_root": "/tmp/project",
+            "issue_number": 42,
+            "source_member_id": "member-a",
+            "target_member_id": "member-b",
+            "expected_roster_revision": 3,
+            "expected_queue_revision": "observed-queue",
+            "expected_schedule_revision": 2,
+        });
+        assert_eq!(
+            ok("issue.monitor.schedule.reassign", reassignment.clone()),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                project_root: Some(std::path::PathBuf::from("/tmp/project")),
+                action: crate::issue_monitor::AgentScheduleAction::Reassign {
+                    issue_number: 42,
+                    source_member_id: "member-a".into(),
+                    target_member_id: "member-b".into(),
+                    expected_roster_revision: 3,
+                    expected_queue_revision: "observed-queue".into(),
+                    expected_schedule_revision: 2,
+                },
+            })
+        );
+        for required in [
+            "issue_number",
+            "source_member_id",
+            "target_member_id",
+            "expected_roster_revision",
+            "expected_queue_revision",
+            "expected_schedule_revision",
+        ] {
+            let mut incomplete = reassignment.clone();
+            incomplete.as_object_mut().unwrap().remove(required);
+            let _ = err("issue.monitor.schedule.reassign", incomplete);
+        }
+        let mut invalid = reassignment;
+        invalid["expected_schedule_revision"] = Value::Null;
+        let _ = err("issue.monitor.schedule.reassign", invalid);
+    }
+
+    #[test]
     fn issue_monitor_queue_operations_parse() {
         assert_eq!(
             ok("issue.monitor.status", json!({})),
@@ -5521,6 +7709,8 @@ mod tests {
         assert_eq!(
             ok("issue.monitor.priority.move", json!({"number": 42})),
             CliCommand::Issue(IssueCommand::MonitorPriorityMove {
+                reason: None,
+                expected_priority_order: None,
                 project_root: None,
                 number: 42,
                 position: IssueMonitorPriorityPosition::Head,
@@ -5532,6 +7722,8 @@ mod tests {
                 json!({"project_root": "/tmp/project", "number": 42, "position": 3})
             ),
             CliCommand::Issue(IssueCommand::MonitorPriorityMove {
+                reason: None,
+                expected_priority_order: None,
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
                 number: 42,
                 position: IssueMonitorPriorityPosition::Index(3),
@@ -5543,6 +7735,8 @@ mod tests {
                 json!({"issue_numbers": [9, 4, 7]})
             ),
             CliCommand::Issue(IssueCommand::MonitorPrioritySet {
+                reason: None,
+                expected_priority_order: None,
                 project_root: None,
                 issue_numbers: vec![9, 4, 7],
             })
@@ -5553,6 +7747,7 @@ mod tests {
                 json!({"enabled": false, "autonomous_mode": false, "max_active": 3})
             ),
             CliCommand::Issue(IssueCommand::MonitorConfigSet {
+                expected_config_token: None,
                 allowed_labels: None,
                 project_root: None,
                 enabled: Some(false),
@@ -5564,6 +7759,62 @@ mod tests {
                 update_drain: None,
             })
         );
+    }
+
+    #[test]
+    fn issue_monitor_priority_guard_parsing_preserves_presence() {
+        for (operation, mut params) in [
+            ("issue.monitor.priority-move", json!({"number":42})),
+            ("issue.monitor.priority-set", json!({"issue_numbers":[42]})),
+            ("issue.monitor.launch_now", json!({"number":42})),
+            ("issue.monitor.launch-now", json!({"number":42})),
+        ] {
+            let unconditional = ok(operation, params.clone());
+            params["expected_priority_order"] = json!([]);
+            assert_ne!(ok(operation, params.clone()), unconditional);
+            for invalid in [Value::Null, json!("1,2")] {
+                params["expected_priority_order"] = invalid;
+                assert!(matches!(
+                    err(operation, params.clone()),
+                    CliParseError::InvalidJson(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn issue_monitor_queue_guard_parsing_preserves_presence() {
+        for (operation, mut params) in [
+            (
+                "issue.monitor.queue.move",
+                json!({"number":42,"position":0}),
+            ),
+            ("issue.monitor.queue.remove", json!({"numbers":[42]})),
+            ("issue.monitor.launch_now", json!({"number":42})),
+            ("issue.monitor.launch-now", json!({"number":42})),
+        ] {
+            let unconditional = ok(operation, params.clone());
+            params["expected_queue_order"] = json!([]);
+            assert_ne!(ok(operation, params.clone()), unconditional);
+            params["expected_queue_order"] = json!([42]);
+            let numeric = ok(operation, params.clone());
+            params["expected_queue_order"] = json!(["42"]);
+            assert_eq!(ok(operation, params.clone()), numeric);
+            for invalid in [
+                Value::Null,
+                json!("1,2"),
+                json!([null]),
+                json!([true]),
+                json!([1.5]),
+                json!([-1]),
+            ] {
+                params["expected_queue_order"] = invalid;
+                assert!(matches!(
+                    err(operation, params.clone()),
+                    CliParseError::InvalidJson(_)
+                ));
+            }
+        }
     }
 
     #[test]
@@ -5585,6 +7836,25 @@ mod tests {
             err("issue.monitor.priority.set", json!({})),
             CliParseError::MissingFlag("issue_numbers")
         ));
+    }
+
+    #[test]
+    fn managed_browser_doctor_accepts_only_internal_current_source_resolution() {
+        assert!(matches!(
+            ok("hook.doctor", json!({"purpose":"managed_browser"})),
+            CliCommand::Hook(HookCommand::Doctor {
+                purpose: Some(super::super::hook::health::HookDoctorPurpose::ManagedBrowser),
+                ..
+            })
+        ));
+        for params in [
+            json!({"purpose":"unknown"}),
+            json!({"purpose":"managed_browser","runtime_state_path":"/arbitrary/runtime.json"}),
+            json!({"purpose":"managed_browser","session_id":"self-reported"}),
+            json!({"purpose":"managed_browser","authority_hash":"self-reported"}),
+        ] {
+            let _ = err("hook.doctor", params);
+        }
     }
 
     #[test]
@@ -5847,11 +8117,31 @@ mod tests {
                 "{reason}"
             );
         }
-        // Duplicate closure needs a canonical issue ID; tracked in #4489.
+        let duplicate = ok(
+            "issue.close",
+            json!({"number": 7, "reason": "duplicate", "duplicate_issue_number": 9}),
+        );
         assert!(matches!(
-            err("issue.close", json!({"number": 7, "reason": "duplicate"})),
-            CliParseError::InvalidJson(_)
+            duplicate,
+            CliCommand::Issue(IssueCommand::Close {
+                reason: Some(gwt_github::client::IssueCloseReason::Duplicate(
+                    gwt_github::client::IssueNumber(9)
+                )),
+                ..
+            })
         ));
+        for params in [
+            json!({"number": 7, "reason": "duplicate"}),
+            json!({"number": 7, "reason": "duplicate", "duplicate_issue_number": 0}),
+            json!({"number": 7, "reason": "duplicate", "duplicate_issue_number": 7}),
+            json!({"number": 7, "reason": "completed", "duplicate_issue_number": 9}),
+        ] {
+            let error = err("issue.close", params);
+            assert!(
+                error.to_string().contains("duplicate_issue_number"),
+                "{error}"
+            );
+        }
         match err("issue.close", json!({"number": 7, "reason": "wontfix"})) {
             CliParseError::InvalidJson(message) => {
                 assert!(message.contains("not_planned"), "{message}")
@@ -5951,6 +8241,33 @@ mod tests {
     }
 
     #[test]
+    fn issue_spec_repair_accepts_explicit_archive_comments() {
+        assert!(matches!(
+            ok(
+                "issue.spec.repair",
+                json!({"number": 3590, "archive_comments": [5565328835u64]})
+            ),
+            CliCommand::Issue(IssueCommand::SpecRepair { number: 3590, archive_comments, wrap_body: false })
+                if archive_comments == vec![5565328835]
+        ));
+    }
+
+    #[test]
+    fn issue_spec_repair_accepts_wrap_body() {
+        assert!(matches!(
+            ok(
+                "issue.spec.repair",
+                json!({"number": 7691, "wrap_body": true})
+            ),
+            CliCommand::Issue(IssueCommand::SpecRepair {
+                number: 7691,
+                wrap_body: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn issue_operations_parse() {
         for op in [
             "issue.view",
@@ -5996,6 +8313,22 @@ mod tests {
             ok("issue.comment", json!({"number": 1, "body": "b"})),
             CliCommand::Issue(IssueCommand::CommentBody { .. })
         ));
+    }
+
+    #[test]
+    fn fleet_operations_accept_only_explicit_generation_targets() {
+        let inventory = ok("fleet.inventory", json!({}));
+        assert!(!format!("{inventory:?}").is_empty());
+        let target = json!({"id":"pane:agent-1","session_id":"session-1",
+            "child_pid":123,"child_started_at":456});
+        let disposition = ok("fleet.disposition", json!({"targets":[target]}));
+        assert!(!format!("{disposition:?}").is_empty());
+        assert!(err("fleet.disposition", json!({"state":"delivered"}))
+            .to_string()
+            .contains("state"));
+        assert!(err("fleet.disposition", json!({"targets":[]}))
+            .to_string()
+            .contains("target"));
     }
 
     #[test]
@@ -6183,6 +8516,29 @@ mod tests {
     }
 
     #[test]
+    fn pm_report_structured_submission_parser_preserves_typed_contract() {
+        let input = json!({"submission": {
+            "schema_version":1,"request_id":"tick-1","events":[{
+                "episode_id":"wait-1","event_id":"worker","expected_revision":0,"kind":"progress",
+                "state":{"status":"waiting","severity":"routine","impact":"project"},
+                "summary":{"result":"Waiting for CI"},"details":"Full failure remains open","refs":[]
+            }]
+        }});
+        assert!(matches!(
+            ok("pm.report.post", input.clone()),
+            CliCommand::Pm(_)
+        ));
+        let mut mixed = input.clone();
+        mixed["body"] = json!("legacy bypass");
+        assert!(parse(&envelope("pm.report.post", mixed)).is_err());
+        for (key, value) in [("schema_version", json!(2)), ("unknown", json!(true))] {
+            let mut bad = input.clone();
+            bad["submission"][key] = value;
+            assert!(parse(&envelope("pm.report.post", bad)).is_err());
+        }
+    }
+
+    #[test]
     fn pm_report_post_requires_pm_authority_except_for_direct_cli() {
         use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
         let _lock = crate::env_test_lock()
@@ -6227,6 +8583,14 @@ mod tests {
         assert_eq!(saved["report"]["kind"], "qa");
         assert_eq!(saved["report"]["question"], "Can we ship?");
         assert_eq!(saved["report"]["body"], "Checks passed.");
+        // Issue #7642: the saved report is recorded on the Board as it is saved.
+        let board_id = format!("pm-report-{}", saved["report"]["id"].as_str().unwrap());
+        assert!(gwt_core::coordination::load_snapshot(&repo)
+            .unwrap()
+            .board
+            .entries
+            .iter()
+            .any(|entry| entry.id == board_id));
         let broker = gwt_core::index::broker::RefreshBroker::open_default().unwrap();
         let scope = serde_json::from_str("\"reports\"").expect("Reports refresh scope");
         let hash = crate::index_worker::detect_repo_hash(&repo).unwrap();
@@ -6258,6 +8622,9 @@ mod tests {
         .unwrap();
         let error = crate::cli::pm::run(&mut env, post(), &mut output).unwrap_err();
         assert!(error.to_string().contains("instruction"), "{error}");
+        // Joined PM capture is tested with real native-message identity in
+        // pm_reporting. This fixture exercises explicit direct-CLI compatibility.
+        drop(_agent);
         let capture = || match ok(
             "pm.report.post",
             json!({"kind":"qa", "question":"Can we ship?", "body":"Checks passed.",
@@ -6700,6 +9067,29 @@ mod tests {
     }
 
     #[test]
+    fn workspace_reopen_requires_observed_terminal_event_and_reason() {
+        let input = envelope(
+            "workspace.reopen",
+            json!({
+                "reason": "Recover unintended helper completion",
+                "observed_done_event_id": "done-event-3725"
+            }),
+        );
+        assert!(
+            parse(&input).is_ok(),
+            "explicit Work recovery must be reachable"
+        );
+        assert!(parse(&envelope("workspace.reopen", json!({"reason": "recover"}))).is_err());
+        assert!(parse(&envelope(
+            "workspace.reopen",
+            json!({
+                "observed_done_event_id": "done-event-3725", "reason": "  "
+            })
+        ))
+        .is_err());
+    }
+
+    #[test]
     fn pm_status_variants() {
         assert!(matches!(
             ok("pm.status", json!({})),
@@ -6710,6 +9100,276 @@ mod tests {
                 assert_eq!(project_root.as_deref(), Some("/tmp/elsewhere"));
             }
             other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pm_request_tasks_operations_parse_only_project_local_typed_requests() {
+        for selector in [
+            json!({"kind":"summary"}),
+            json!({"kind":"pending"}),
+            json!({"kind":"tasks","limit":100}),
+            json!({"kind":"pending","limit":1,"after":"source-1","expected_revision":2}),
+            json!({"kind":"tasks","after":"task-1","expected_revision":2}),
+            json!({"kind":"source","id":"source-1"}),
+            json!({"kind":"task","id":"task-1"}),
+            json!({"kind":"receipt","operation_id":"operation-1"}),
+        ] {
+            ok("pm.request_tasks.read", json!({"selector":selector}));
+        }
+        ok("pm.request_tasks.read", json!({}));
+        let request = json!({"operation_id":"classify-1","expected_revision":1,
+            "reason":"A question, not a work request",
+            "action":{"kind":"classify_non_task","source_id":"source-1"}});
+        ok("pm.request_tasks.apply", request.clone());
+        for field in ["actor", "project_root", "project_key", "path"] {
+            assert!(matches!(
+                err("pm.request_tasks.read", json!({field:"forged"})),
+                CliParseError::InvalidJson(_)
+            ));
+            let mut forged = request.clone();
+            forged[field] = json!("forged");
+            assert!(matches!(
+                err("pm.request_tasks.apply", forged),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        for selector in [
+            json!({"kind":"source","id":" "}),
+            json!({"kind":"summary","id":"unexpected"}),
+            json!({"kind":"pending","limit":0}),
+            json!({"kind":"tasks","limit":101}),
+            json!({"kind":"pending","limit":-1}),
+            json!({"kind":"tasks","after":"task-1"}),
+            json!({"kind":"pending","after":" ","expected_revision":2}),
+            json!({"kind":"tasks","expected_revision":"2"}),
+            json!({"kind":"pending","actor":"forged"}),
+        ] {
+            assert!(matches!(
+                err("pm.request_tasks.read", json!({"selector":selector})),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        let mut capture = request;
+        capture["action"] = json!({"kind":"capture","source":{
+            "id":"forged","project_key":"project","original":"forged",
+            "authority":{"session_id":"pm","turn_id":"turn","prompt_sha256":"hash"}}});
+        assert!(matches!(
+            err("pm.request_tasks.apply", capture),
+            CliParseError::InvalidJson(_)
+        ));
+        for operation in ["pm.request_tasks.read", "pm.request_tasks.apply"] {
+            assert!(crate::cli::pm::capabilities_report()
+                .capabilities
+                .iter()
+                .any(|row| row.operation == operation && row.executable));
+        }
+    }
+
+    #[test]
+    fn pm_request_tasks_native_selection_cannot_supply_provenance() {
+        let selection = json!({"provider":"codex", "conversation_id":"conversation", "id":"turn"});
+        ok(
+            "pm.request_tasks.read",
+            json!({"selector":{"kind":"native_turns"}}),
+        );
+        let mut detail = selection.clone();
+        detail["kind"] = json!("native_turn");
+        ok("pm.request_tasks.read", json!({"selector":detail}));
+        let mut capture = selection;
+        capture["operation_id"] = json!("capture-1");
+        capture["expected_revision"] = json!(0);
+        capture["reason"] = json!("Preserve this native request for classification");
+        capture["prompt_sha256"] = json!("a".repeat(64));
+        ok("pm.request_tasks.capture", capture.clone());
+        for field in [
+            "actor",
+            "authority",
+            "source",
+            "original",
+            "project_root",
+            "path",
+        ] {
+            let mut forged = capture.clone();
+            forged[field] = json!("forged");
+            assert!(matches!(
+                err("pm.request_tasks.capture", forged),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        for field in [
+            "provider",
+            "conversation_id",
+            "id",
+            "prompt_sha256",
+            "operation_id",
+            "reason",
+        ] {
+            let mut invalid = capture.clone();
+            invalid[field] = json!(" ");
+            assert!(matches!(
+                err("pm.request_tasks.capture", invalid),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        for field in [
+            "provider",
+            "conversation_id",
+            "id",
+            "prompt_sha256",
+            "expected_revision",
+        ] {
+            let mut missing = capture.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(matches!(
+                err("pm.request_tasks.capture", missing),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn pm_request_tasks_candidate_selectors_are_bounded_and_path_free() {
+        let id = format!(
+            "{}/{}",
+            "a".repeat(64),
+            "12345678-1234-4234-8234-123456789abc"
+        );
+        let digest = "b".repeat(64);
+        for selector in [
+            json!({"kind":"candidates"}),
+            json!({"kind":"candidates","limit":100,"after":id,"expected_inventory_sha256":digest}),
+            json!({"kind":"candidate","id":id}),
+            json!({"kind":"candidate_chunk","id":id}),
+            json!({"kind":"candidate_chunk","id":id,"offset":u64::MAX}),
+        ] {
+            ok("pm.request_tasks.read", json!({"selector":selector}));
+        }
+        for selector in [
+            json!({"kind":"candidates","limit":0}),
+            json!({"kind":"candidates","limit":101}),
+            json!({"kind":"candidates","after":id}),
+            json!({"kind":"candidates","expected_inventory_sha256":"invalid"}),
+            json!({"kind":"candidates","after":"../foreign","expected_inventory_sha256":digest}),
+            json!({"kind":"candidate","id":"../foreign"}),
+            json!({"kind":"candidate","id":id.to_uppercase()}),
+            json!({"kind":"candidate","id":id,"session_id":"forged"}),
+            json!({"kind":"candidate_chunk","id":"../foreign"}),
+            json!({"kind":"candidate_chunk","id":id,"offset":-1}),
+            json!({"kind":"candidate_chunk","id":id,"offset":1.5}),
+            json!({"kind":"candidate_chunk","id":id,"limit":1000000}),
+            json!({"kind":"candidates","path":"/tmp/foreign"}),
+        ] {
+            assert!(matches!(
+                err("pm.request_tasks.read", json!({"selector":selector})),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn pm_plan_status_accepts_only_empty_params() {
+        assert!(matches!(
+            ok("pm.plan.status", json!({})),
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanStatus)
+        ));
+        for params in [
+            json!({"project_root": "/tmp/foreign"}),
+            json!({"path": "/tmp/planning.json"}),
+            json!({"actor": "another-pm"}),
+            json!({"unexpected": true}),
+        ] {
+            assert!(matches!(
+                err("pm.plan.status", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        let report = crate::cli::pm::capabilities_report();
+        for operation in ["pm.plan.status", "pm.plan.apply"] {
+            assert!(report
+                .capabilities
+                .iter()
+                .any(|row| row.operation == operation && row.executable));
+        }
+    }
+
+    #[test]
+    fn pm_plan_apply_parses_each_typed_action() {
+        for kind in [
+            "goal",
+            "milestone",
+            "risk",
+            "decision",
+            "policy",
+            "recurring",
+            "link",
+        ] {
+            let params = json!({
+                "action": {"kind": kind, "value": {"id": kind}},
+                "expected_revision": 0,
+                "reason": "Record the approved plan",
+                "idempotency_key": format!("planning-{kind}")
+            });
+            let CliCommand::Pm(crate::cli::pm::PmCommand::PlanApply { request }) =
+                ok("pm.plan.apply", params)
+            else {
+                panic!("expected a typed planning apply command for {kind}");
+            };
+            assert_eq!(request.expected_revision, 0);
+            assert_eq!(request.idempotency_key, format!("planning-{kind}"));
+            let action = serde_json::to_value(request.action).unwrap();
+            assert_eq!(action["kind"], kind);
+            assert_eq!(action["value"]["id"], kind);
+        }
+    }
+
+    #[test]
+    fn pm_plan_apply_rejects_invalid_and_scope_overrides() {
+        let valid = json!({
+            "action": {"kind": "goal", "value": {"id": "goal-1"}},
+            "expected_revision": 0,
+            "reason": "Record the approved plan",
+            "idempotency_key": "planning-1"
+        });
+        for field in ["action", "expected_revision", "reason", "idempotency_key"] {
+            let mut params = valid.clone();
+            params.as_object_mut().unwrap().remove(field);
+            assert!(matches!(
+                err("pm.plan.apply", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        for (field, value) in [
+            ("project_root", json!("/tmp/foreign")),
+            ("path", json!("/tmp/planning.json")),
+            ("actor", json!("another-pm")),
+            ("session_id", json!("another-pm")),
+            ("unexpected", json!(true)),
+            ("expected_revision", json!(-1)),
+            ("expected_revision", json!(1.5)),
+            ("expected_revision", json!("0")),
+            ("reason", json!(" ")),
+            ("idempotency_key", json!("")),
+            (
+                "action",
+                json!({"kind": "delete", "value": {"id": "goal-1"}}),
+            ),
+            (
+                "action",
+                json!({"kind": "goal", "value": {"id": "goal-1", "unknown": true}}),
+            ),
+            (
+                "action",
+                json!({"kind": "goal", "value": {"id": "goal-1"}, "unknown": true}),
+            ),
+            ("action", json!({"kind": "goal", "value": {"id": " "}})),
+        ] {
+            let mut params = valid.clone();
+            params[field] = value;
+            assert!(matches!(
+                err("pm.plan.apply", params),
+                CliParseError::InvalidJson(_)
+            ));
         }
     }
 
@@ -6800,6 +9460,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pm_auto_start_set_requires_an_explicit_boolean() {
+        let _ = ok("pm.auto_start.set", json!({"enabled": false}));
+        for params in [
+            json!({}),
+            json!({"enabled": null}),
+            json!({"enabled": "false"}),
+            json!({"enabled": false, "session_id": "resident"}),
+        ] {
+            let error = err("pm.auto_start.set", params);
+            assert!(!matches!(error, CliParseError::UnknownSubcommand(_)));
+        }
+    }
+
+    #[test]
+    fn pm_auto_start_set_preserves_residency_and_requires_pm_authority() {
+        use crate::pm_registry;
+        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("state"));
+        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = TestEnv::new(repo.clone());
+        let path = pm_registry::pm_prefs_path_for_repo_path(&repo);
+        let original: pm_registry::PmPrefs = serde_json::from_value(json!({
+            "settings": {"auto_start": true, "paused": true, "loop_interval_secs": 90},
+            "registration": {"session_id":"resident", "agent_id":"codex", "worktree_path":repo}
+        }))
+        .unwrap();
+        pm_registry::save_pm_prefs(&path, &original).unwrap();
+
+        let set = |enabled| ok("pm.auto_start.set", json!({"enabled": enabled}));
+        let (_, output) = crate::cli::run_collect(&mut env, set(false)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap()["auto_start"],
+            false
+        );
+        let mut expected = original.clone();
+        expected.settings.auto_start = false;
+        assert_eq!(pm_registry::load_pm_prefs(&path).unwrap(), expected);
+
+        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "unrelated-agent");
+        assert!(crate::cli::run_collect(&mut env, set(true)).is_err());
+        assert_eq!(pm_registry::load_pm_prefs(&path).unwrap(), expected);
+
+        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
+        let (_, output) = crate::cli::run_collect(
+            &mut env,
+            ok(
+                "pm.auto_start.set",
+                json!({"enabled": true, "project_root": repo}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap()["auto_start"],
+            true
+        );
+        assert_eq!(pm_registry::load_pm_prefs(&path).unwrap(), original);
+    }
+
     // Issue #4249 FR-003: the PM self-description is a read-only diagnostic.
     #[test]
     fn pm_capabilities_parses_and_stays_read_only() {
@@ -6812,6 +9538,151 @@ mod tests {
                 "pm.capabilities"
             )
         );
+    }
+
+    #[test]
+    fn pm_agent_add_is_published_and_registers_one_member() {
+        use crate::{agent_names, pm_registry};
+        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("state"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let pm_worktree = pm_registry::pm_worktree_path_for_repo_path(&repo);
+        std::fs::create_dir_all(&pm_worktree).unwrap();
+        let mut env = TestEnv::new(pm_worktree.clone());
+        let (_, output) =
+            crate::cli::run_collect(&mut env, ok("pm.capabilities", json!({}))).unwrap();
+        let catalog: Value = serde_json::from_str(&output).unwrap();
+        assert!(
+            catalog["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["operation"] == "pm.agent.add" && row["executable"] == true),
+            "the published catalog must offer member registration"
+        );
+
+        let monitor_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let before = agent_names::read_project_roster(&repo, &sessions).unwrap();
+        let monitor_before = std::fs::read(&monitor_path).unwrap();
+        let pm_path = pm_registry::pm_prefs_path_for_repo_path(&repo);
+        let pm_prefs = serde_json::from_value(json!({
+            "registration": {
+                "session_id": "resident", "agent_id": "codex", "worktree_path": pm_worktree
+            }
+        }))
+        .unwrap();
+        pm_registry::save_pm_prefs(&pm_path, &pm_prefs).unwrap();
+        let pm_before = std::fs::read(&pm_path).unwrap();
+        let params = json!({"name": "Additional teammate", "agent_id": "codex"});
+        let add = || ok("pm.agent.add", params.clone());
+        let registry_path = crate::agent_registry::path();
+        let registry_before = std::fs::read(&registry_path).unwrap();
+        {
+            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "another-agent");
+            assert!(crate::cli::run_collect(&mut env, add()).is_err());
+            assert_eq!(std::fs::read(&registry_path).unwrap(), registry_before);
+        }
+
+        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
+        assert!(crate::cli::run_collect(
+            &mut env,
+            ok(
+                "pm.agent.add",
+                json!({"name": "Other teammate", "agent_id": "unregistered-tool"})
+            )
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&registry_path).unwrap(), registry_before);
+        let (_, output) = crate::cli::run_collect(&mut env, add()).unwrap();
+        let member: agent_names::AgentMember = serde_json::from_str(&output).unwrap();
+        assert_eq!(member.name, "Additional teammate");
+        assert_eq!(member.agent_id.as_deref(), Some("codex"));
+        assert!(member.implementation_eligible());
+        assert!(member.assignment.is_none());
+        let key = gwt_core::paths::project_scope_hash(&repo);
+        let persisted = crate::agent_registry::SessionMemberSnapshot::load()
+            .unwrap()
+            .project_snapshot(&key)
+            .unwrap()
+            .agent_roster
+            .unwrap();
+        assert_eq!(
+            persisted.members.split_last(),
+            Some((&member, before.members.as_slice()))
+        );
+        let registry_after = std::fs::read(&registry_path).unwrap();
+        assert!(crate::cli::run_collect(&mut env, add()).is_err());
+        assert_eq!(std::fs::read(&registry_path).unwrap(), registry_after);
+        assert_eq!(std::fs::read(monitor_path).unwrap(), monitor_before);
+        assert_eq!(std::fs::read(pm_path).unwrap(), pm_before);
+    }
+
+    #[test]
+    fn project_execution_policy_operations_are_typed_and_project_fixed() {
+        assert!(matches!(
+            ok("project.execution.status", json!({})),
+            CliCommand::Pm(crate::cli::pm::PmCommand::ProjectExecutionStatus {
+                operation_id: None
+            })
+        ));
+        match ok(
+            "project.execution.status",
+            json!({"operation_id":"00000000-0000-4000-8000-000000000001"}),
+        ) {
+            CliCommand::Pm(crate::cli::pm::PmCommand::ProjectExecutionStatus { operation_id }) => {
+                assert_eq!(
+                    operation_id.as_deref(),
+                    Some("00000000-0000-4000-8000-000000000001")
+                );
+            }
+            _ => panic!("expected typed ProjectExecutionStatus"),
+        }
+        let choice = json!({
+            "operation_id":"00000000-0000-4000-8000-000000000001",
+            "expected_revision":0,"expected_generation":1,"choice":"continue",
+            "instruction_id":"human-instruction"
+        });
+        let _ = ok("project.execution.choose", choice.clone());
+        assert!(
+            crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                "project.execution.status"
+            )
+        );
+        assert!(
+            !crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
+                "project.execution.choose"
+            )
+        );
+        for (key, value) in [
+            ("project_root", json!("/other")),
+            ("approved", json!(true)),
+            ("choice", json!("cancel")),
+            ("operation_id", json!("not-a-uuid")),
+        ] {
+            let mut invalid = choice.clone();
+            invalid[key] = value;
+            let _ = err("project.execution.choose", invalid);
+        }
+        for operation_id in [
+            "550E8400-E29B-41D4-A716-446655440000",
+            "550e8400e29b41d4a716446655440000",
+        ] {
+            let _ = err(
+                "project.execution.status",
+                json!({"operation_id": operation_id}),
+            );
+            let mut invalid = choice.clone();
+            invalid["operation_id"] = operation_id.into();
+            let _ = err("project.execution.choose", invalid);
+        }
+        let _ = err("project.execution.status", json!({"project_root":"/other"}));
     }
 
     // Issue #3607: PM stop/deregister parse variants.
@@ -6861,14 +9732,18 @@ mod tests {
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Status)
         ));
         assert!(matches!(
-            err("execution.status", json!({"unexpected": true})),
+            ok("execution.status", json!({"issue": null, "spec": null})),
+            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Status)
+        ));
+        assert!(matches!(
+            err("execution.status", json!({"unexpected": null})),
             CliParseError::InvalidJson(message)
-                if message.contains("accepts only issue or spec")
+                if message.contains("unexpected")
         ));
         // Issue #3934: an operator must be able to ask who holds any owner's
         // generation, not only the one their own session is bound to.
         assert!(matches!(
-            ok("execution.status", json!({"issue": 3934})),
+            ok("execution.status", json!({"issue": 3934, "spec": null})),
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::OwnerStatus {
                 owner,
             }) if owner
@@ -6878,7 +9753,7 @@ mod tests {
                 }
         ));
         assert!(matches!(
-            ok("execution.status", json!({"spec": 3885})),
+            ok("execution.status", json!({"issue": null, "spec": 3885})),
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::OwnerStatus {
                 owner,
             }) if owner
@@ -6921,6 +9796,15 @@ mod tests {
             err("execution.repair", json!({})),
             CliParseError::MissingFlag("reason")
         ));
+        for session_id in ["", "  "] {
+            assert!(matches!(
+                err(
+                    "execution.repair",
+                    json!({"reason": "repair target", "session_id": session_id})
+                ),
+                CliParseError::MissingFlag("session_id")
+            ));
+        }
         assert!(matches!(
             ok("execution.reopen", json!({"reason": "blocker resolved"})),
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Reopen { .. })
@@ -7089,6 +9973,39 @@ mod tests {
             json!({"mode": "pretend-fast", "derive": true}),
         );
         assert!(error.to_string().contains("mode"));
+    }
+
+    #[test]
+    fn verification_plan_invalid_mode_diagnostic_is_safe_and_actionable() {
+        let _lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        for autonomous_mode in [false, true] {
+            crate::save_issue_monitor_prefs(
+                &crate::issue_monitor_prefs_path_for_repo_path(repo.path()),
+                &crate::IssueMonitorPrefs {
+                    autonomous_mode,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut env = TestEnv::new(repo.path().to_path_buf());
+            let input = envelope(
+                "verify.plan",
+                json!({"mode": "private-mode-value", "derive": true}),
+            );
+            assert_eq!(crate::cli::dispatch_json_input(&mut env, "gwtd", &input), 2);
+            let stderr = String::from_utf8_lossy(&env.stderr);
+            assert!(
+                stderr.contains("verify.plan mode must be full or pre-pr"),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("private-mode-value"), "{stderr}");
+            assert!(!stderr.contains("invalid JSON envelope"), "{stderr}");
+        }
     }
 
     #[test]
@@ -7315,6 +10232,7 @@ mod tests {
             restart_args: Vec::new(),
             projects: Vec::new(),
             attempt: 1,
+            helper_pid: None,
         })
         .unwrap();
         assert!(
@@ -7388,6 +10306,29 @@ mod tests {
                 "pr.head_check"
             )
         );
+    }
+
+    #[test]
+    fn issue_3789_review_reply_preserves_thread_id() {
+        let command = ok(
+            "pr.review_threads.reply_and_resolve",
+            json!({"number": 1, "thread_id": "PRRT_target", "body": "Fixed"}),
+        );
+        assert!(format!("{command:?}").contains("PRRT_target"));
+    }
+
+    #[test]
+    fn issue_3789_review_reply_rejects_invalid_thread_selector() {
+        for thread_id in [json!(""), json!("  "), Value::Null, json!(42)] {
+            assert!(
+                super::parse_operation(
+                    "pr.review_threads.reply_and_resolve",
+                    &json!({"number": 1, "thread_id": thread_id, "body": "Fixed"}),
+                )
+                .is_err(),
+                "invalid selector must never fall back to bulk mode"
+            );
+        }
     }
 
     #[test]
@@ -7468,10 +10409,18 @@ mod tests {
         assert!(matches!(
             ok(
                 "pr.create",
-                json!({"base": "main", "head": "develop", "title": "t", "body": "b", "labels": ["release"], "draft": true})
+                json!({"base": "main", "head": "develop", "title": "t", "body": "b", "labels": ["release"], "draft": false})
             ),
-            CliCommand::Pr(PrCommand::CreateBody { draft: true, .. })
+            CliCommand::Pr(PrCommand::CreateBody { draft: false, .. })
         ));
+        let refused = err(
+            "pr.create",
+            json!({"base": "develop", "title": "t", "body": "b", "draft": true}),
+        );
+        assert!(
+            refused.to_string().contains("Draft PRs are prohibited"),
+            "{refused}"
+        );
         assert!(matches!(
             ok(
                 "pr.edit",
@@ -7526,8 +10475,8 @@ mod tests {
             CliCommand::Pr(PrCommand::Ready { number: 9 })
         ));
         assert!(matches!(
-            ok("pr.draft", json!({"number": 9})),
-            CliCommand::Pr(PrCommand::Draft { number: 9 })
+            err("pr.draft", json!({"number": 9})),
+            CliParseError::UnknownSubcommand(_)
         ));
         assert!(matches!(
             ok("pr.comment", json!({"number": 1, "body": "b"})),
@@ -7550,9 +10499,99 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_policy_contract_names_only_the_fixed_target() {
+        assert!(matches!(
+            ok("actions.diagnostic.policy.status", json!({})),
+            CliCommand::Actions(_)
+        ));
+        let request = json!({"request_id":"d703dbb3-88e3-4e2d-a5b8-6a5d30a1ad4e","expected_token":"a".repeat(64),"reason":"fixed diagnostic permission","instruction_id":"fixture-scope"});
+        ok("actions.diagnostic.policy.add", request.clone());
+        let mut rollback = request.clone();
+        rollback["added_by"] = json!("d703dbb3-88e3-4e2d-a5b8-6a5d30a1ad4f");
+        ok("actions.diagnostic.policy.rollback", rollback);
+        let mut foreign = request;
+        foreign["workflow"] = json!("foreign.yml");
+        err("actions.diagnostic.policy.add", foreign);
+        err(
+            "actions.diagnostic.policy.status",
+            json!({"repository":"foreign/repo"}),
+        );
+        assert!(
+            super::super::hook::workflow_policy::is_read_only_json_envelope_operation(
+                "actions.diagnostic.policy.status"
+            )
+        );
+        assert!(
+            !super::super::hook::workflow_policy::is_read_only_json_envelope_operation(
+                "actions.diagnostic.policy.add"
+            )
+        );
+    }
+
+    #[test]
+    fn actions_diagnostic_accepts_only_the_fixed_profile_contract() {
+        let id = "d703dbb3-88e3-4e2d-a5b8-6a5d30a1ad4e";
+        let profile = "windows-4777-restore-f351-v1";
+        let digest = "a".repeat(64);
+        for (operation, params) in [
+            (
+                "actions.diagnostic.request",
+                json!({"request_id":id,"profile_id":profile,"expected_profile_digest":digest}),
+            ),
+            ("actions.diagnostic.observe", json!({"profile_id":profile})),
+            ("actions.diagnostic.observe", json!({"request_id":id})),
+            (
+                "actions.diagnostic.cancel",
+                json!({"request_id":id,"expected_run_id":1,"expected_revision":1}),
+            ),
+        ] {
+            assert!(matches!(ok(operation, params), CliCommand::Actions(_)));
+        }
+        for (operation, params) in [
+            (
+                "actions.diagnostic.request",
+                json!({"request_id":id,"profile_id":profile,"expected_profile_digest":digest,"source":"foreign"}),
+            ),
+            (
+                "actions.diagnostic.request",
+                json!({"request_id":id,"profile_id":"unknown","expected_profile_digest":digest}),
+            ),
+            (
+                "actions.diagnostic.request",
+                json!({"request_id":"../foreign","profile_id":profile,"expected_profile_digest":digest}),
+            ),
+            (
+                "actions.diagnostic.request",
+                json!({"request_id":id,"profile_id":profile,"expected_profile_digest":digest,"preexecution_of":id}),
+            ),
+            (
+                "actions.diagnostic.observe",
+                json!({"profile_id":profile,"request_id":id}),
+            ),
+            ("actions.diagnostic.observe", json!({})),
+            (
+                "actions.diagnostic.cancel",
+                json!({"request_id":id,"expected_run_id":0,"expected_revision":1}),
+            ),
+            (
+                "actions.diagnostic.cancel",
+                json!({"request_id":id,"expected_run_id":1,"expected_revision":1,"token":"private-sentinel"}),
+            ),
+            (
+                "actions.diagnostic.observe",
+                json!({"profile_id":profile,"private-sentinel":true}),
+            ),
+        ] {
+            let error = err(operation, params).to_string();
+            assert!(!error.contains("private-sentinel"));
+        }
+    }
+
+    #[test]
     fn actions_dispatch_accepts_selectors_and_rejects_invalid_contract() {
         for workflow in [
             json!("prepare-release.yml"),
+            json!("windows-diagnostic.yml"),
             json!("日本語 Release.yml"),
             json!(42),
         ] {
@@ -7724,7 +10763,15 @@ mod tests {
         ));
         assert!(matches!(
             ok("daemon.start", json!({})),
-            CliCommand::Daemon(DaemonCommand::Start)
+            CliCommand::Daemon(DaemonCommand::Start {
+                startup_intent: gwt_core::daemon::DaemonStartIntent::Standalone
+            })
+        ));
+        assert!(matches!(
+            ok("daemon.start", json!({"startup_intent":"gui_managed"})),
+            CliCommand::Daemon(DaemonCommand::Start {
+                startup_intent: gwt_core::daemon::DaemonStartIntent::GuiManaged
+            })
         ));
         assert!(matches!(
             ok("daemon.status", json!({})),
@@ -8034,6 +11081,29 @@ mod tests {
             ),
             CliCommand::Discuss(_)
         ));
+    }
+
+    #[test]
+    fn build_complete_pr_selector_is_optional_and_typed() {
+        assert!(matches!(
+            ok("build.complete", json!({"spec":5842,"pr":9001})),
+            CliCommand::Build(SkillStateAction::Complete {
+                spec: 5842,
+                pr: Some(9001)
+            })
+        ));
+        assert!(matches!(
+            ok("build.complete", json!({"spec":5842})),
+            CliCommand::Build(SkillStateAction::Complete {
+                spec: 5842,
+                pr: None
+            })
+        ));
+        assert!(parse(&envelope(
+            "build.complete",
+            json!({"spec":5842,"pr":"invalid"})
+        ))
+        .is_err());
     }
 
     #[test]
@@ -8463,6 +11533,24 @@ mod tests {
             err("perf.violations", json!({"limit": 5})),
             CliParseError::InvalidJson(_)
         ));
+    }
+
+    #[test]
+    fn issue_monitor_priority_reason_parsing_preserves_presence() {
+        for (operation, mut params) in [
+            ("issue.monitor.priority.set", json!({"issue_numbers":[1]})),
+            ("issue.monitor.priority-set", json!({"issue_numbers":[1]})),
+            ("issue.monitor.priority.move", json!({"number":1})),
+            ("issue.monitor.priority-move", json!({"number":1})),
+        ] {
+            assert!(super::parse_operation(operation, &params).is_ok());
+            for invalid in [Value::Null, json!(" "), json!(3)] {
+                params["reason"] = invalid;
+                assert!(super::parse_operation(operation, &params).is_err());
+            }
+            params["reason"] = json!("Unblock the release");
+            assert!(super::parse_operation(operation, &params).is_ok());
+        }
     }
 
     #[test]

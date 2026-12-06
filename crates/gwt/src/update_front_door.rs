@@ -1,4 +1,5 @@
 use super::*;
+use gwt_core::timestamp::UtcTimestamp;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -66,11 +67,19 @@ const POLL_INTERVAL_LADDER: &[Duration] = &[
 pub struct PollState {
     failure_count: usize,
     last_seen: Option<String>,
+    retry_at: Option<UtcTimestamp>,
 }
 
 impl PollState {
     /// Current sleep interval before the next poll attempt.
     pub fn current_interval(&self) -> Duration {
+        self.interval_at(UtcTimestamp::now())
+    }
+
+    fn interval_at(&self, now: UtcTimestamp) -> Duration {
+        if let Some(deadline) = self.retry_at {
+            return Duration::try_from(deadline - now).unwrap_or_default();
+        }
         let idx = self.failure_count.min(POLL_INTERVAL_LADDER.len() - 1);
         POLL_INTERVAL_LADDER[idx]
     }
@@ -86,6 +95,7 @@ impl PollState {
     /// the next sleep duration.
     pub fn on_success_uptodate(&mut self) -> Duration {
         self.failure_count = 0;
+        self.retry_at = None;
         self.current_interval()
     }
 
@@ -99,6 +109,7 @@ impl PollState {
             self.last_seen = Some(latest.to_string());
         }
         self.failure_count = 0;
+        self.retry_at = None;
         (should_broadcast, self.current_interval())
     }
 
@@ -106,6 +117,13 @@ impl PollState {
     /// backoff one step (capped at 60 min) and returns the next sleep duration.
     pub fn on_failure(&mut self) -> Duration {
         self.failure_count = self.failure_count.saturating_add(1);
+        self.retry_at = None;
+        self.current_interval()
+    }
+
+    fn on_rate_limit(&mut self, retry_at: UtcTimestamp) -> Duration {
+        self.failure_count = self.failure_count.saturating_add(1);
+        self.retry_at = Some(retry_at);
         self.current_interval()
     }
 }
@@ -115,6 +133,7 @@ pub enum StartupUpdateAction {
     Publish,
     Stop,
     Retry,
+    RetryAt(UtcTimestamp),
 }
 
 pub fn classify_startup_update_state(state: &gwt_core::update::UpdateState) -> StartupUpdateAction {
@@ -126,6 +145,10 @@ pub fn classify_startup_update_state(state: &gwt_core::update::UpdateState) -> S
             asset_url: None, ..
         }
         | gwt_core::update::UpdateState::UpToDate { .. } => StartupUpdateAction::Stop,
+        gwt_core::update::UpdateState::Failed {
+            retry_at: Some(deadline),
+            ..
+        } => StartupUpdateAction::RetryAt(*deadline),
         gwt_core::update::UpdateState::Failed { .. } => StartupUpdateAction::Retry,
     }
 }
@@ -136,8 +159,10 @@ pub fn spawn_startup_update_check(
     update_proxy: AppEventProxy,
 ) {
     if gwt_core::update::is_ci() {
+        gwt_core::update::log_update_event("poll_skipped", &[("reason", "ci")]);
         return;
     }
+    log_poll_schedule("poll_started", &[], STARTUP_INITIAL_DELAY);
     runtime.spawn(async move {
         tokio::time::sleep(STARTUP_INITIAL_DELAY).await;
         let current_exe = std::env::current_exe().ok();
@@ -153,16 +178,36 @@ pub fn spawn_startup_update_check(
             if attempt > 0 {
                 tokio::time::sleep(STARTUP_RETRY_GAP).await;
             }
+            gwt_core::update::log_update_event(
+                "check_started",
+                &[
+                    ("source", "startup"),
+                    ("attempt", &(attempt + 1).to_string()),
+                ],
+            );
             let exe = current_exe.clone();
             let join = tokio::task::spawn_blocking(move || {
                 gwt_core::update::UpdateManager::new().check_for_executable(true, exe.as_deref())
             })
             .await;
-            let Ok(update_state) = join else {
-                continue;
+            let update_state = match join {
+                Ok(state) => state,
+                Err(error) => gwt_core::update::UpdateState::Failed {
+                    message: format!("update check worker failed: {error}"),
+                    failed_at: UtcTimestamp::now(),
+                    retry_at: None,
+                },
             };
             match classify_startup_update_state(&update_state) {
-                StartupUpdateAction::Retry => continue,
+                StartupUpdateAction::Retry => {
+                    let next = if attempt + 1 < STARTUP_RETRY_ATTEMPTS {
+                        STARTUP_RETRY_GAP
+                    } else {
+                        POLL_INTERVAL_LADDER[1]
+                    };
+                    log_poll_outcome(&update_state, "startup_retry", next);
+                    continue;
+                }
                 _ => {
                     handle_poll_outcome(&mut state, update_state, &update_proxy);
                     initial_resolved = true;
@@ -178,6 +223,7 @@ pub fn spawn_startup_update_check(
 
         loop {
             tokio::time::sleep(state.current_interval()).await;
+            gwt_core::update::log_update_event("check_started", &[("source", "periodic")]);
             let exe = current_exe.clone();
             let outcome = tokio::task::spawn_blocking(move || {
                 gwt_core::update::UpdateManager::new().check_for_executable(true, exe.as_deref())
@@ -187,8 +233,17 @@ pub fn spawn_startup_update_check(
                 Ok(update_state) => {
                     handle_poll_outcome(&mut state, update_state, &update_proxy);
                 }
-                Err(_) => {
-                    state.on_failure();
+                Err(error) => {
+                    let next = state.on_failure();
+                    log_poll_outcome(
+                        &gwt_core::update::UpdateState::Failed {
+                            message: format!("update check worker failed: {error}"),
+                            failed_at: UtcTimestamp::now(),
+                            retry_at: None,
+                        },
+                        "retry",
+                        next,
+                    );
                 }
             }
         }
@@ -200,21 +255,74 @@ fn handle_poll_outcome(
     outcome: gwt_core::update::UpdateState,
     update_proxy: &AppEventProxy,
 ) -> Duration {
-    match classify_startup_update_state(&outcome) {
+    let (next, decision) = match classify_startup_update_state(&outcome) {
         StartupUpdateAction::Publish => {
             let latest = match &outcome {
                 gwt_core::update::UpdateState::Available { latest, .. } => latest.clone(),
                 _ => return state.on_success_uptodate(),
             };
             let (should_publish, next) = state.on_success_available(&latest);
-            if should_publish && !pending_manifest_covers(&latest) {
-                let _ = update_proxy.send_event(UserEvent::UpdateAvailable(outcome));
-            }
-            next
+            let decision = if !should_publish {
+                "duplicate"
+            } else if pending_manifest_covers(&latest) {
+                "already_staged"
+            } else if update_proxy
+                .send_event(UserEvent::UpdateAvailable(outcome.clone()))
+                .is_ok()
+            {
+                "published"
+            } else {
+                "event_loop_closed"
+            };
+            (next, decision)
         }
-        StartupUpdateAction::Stop => state.on_success_uptodate(),
-        StartupUpdateAction::Retry => state.on_failure(),
+        StartupUpdateAction::Stop => (state.on_success_uptodate(), "no_applicable_update"),
+        StartupUpdateAction::Retry => (state.on_failure(), "retry"),
+        StartupUpdateAction::RetryAt(deadline) => {
+            (state.on_rate_limit(deadline), "rate_limit_retry")
+        }
+    };
+    log_poll_outcome(&outcome, decision, next);
+    next
+}
+
+fn log_poll_schedule(stage: &str, fields: &[(&str, &str)], next: Duration) {
+    let next_check_at =
+        (UtcTimestamp::now() + time::Duration::seconds(next.as_secs() as i64)).to_rfc3339();
+    let seconds = next.as_secs().to_string();
+    let mut fields = fields.to_vec();
+    fields.extend([
+        ("next_check_in_secs", seconds.as_str()),
+        ("next_check_at", next_check_at.as_str()),
+    ]);
+    gwt_core::update::log_update_event(stage, &fields);
+}
+
+fn log_poll_outcome(outcome: &gwt_core::update::UpdateState, decision: &str, next: Duration) {
+    let mut fields = vec![("decision", decision)];
+    match outcome {
+        gwt_core::update::UpdateState::Available {
+            current,
+            latest,
+            asset_url,
+            ..
+        } => {
+            fields.extend([
+                ("result", "available"),
+                ("current", current.as_str()),
+                ("version", latest.as_str()),
+                (
+                    "applicable_asset",
+                    if asset_url.is_some() { "true" } else { "false" },
+                ),
+            ]);
+        }
+        gwt_core::update::UpdateState::UpToDate { .. } => fields.push(("result", "up_to_date")),
+        gwt_core::update::UpdateState::Failed { message, .. } => {
+            fields.extend([("result", "failed"), ("error", message.as_str())]);
+        }
     }
+    log_poll_schedule("check_completed", &fields, next);
 }
 
 /// SPEC-2041 Phase 19 (T-134): suppress polling broadcasts for versions the
@@ -319,6 +427,7 @@ impl UpdateApplyOps for RealUpdateApplyOps {
     ) -> Result<(), String> {
         self.mgr
             .spawn_internal_apply_update(helper_exe, old_pid, current_exe, payload, args_file)
+            .map(|_| ())
     }
 
     fn spawn_internal_run_installer(
@@ -330,14 +439,16 @@ impl UpdateApplyOps for RealUpdateApplyOps {
         kind: gwt_core::update::InstallerKind,
         args_file: &Path,
     ) -> Result<(), String> {
-        self.mgr.spawn_internal_run_installer(
-            helper_exe,
-            old_pid,
-            current_exe,
-            installer,
-            kind,
-            args_file,
-        )
+        self.mgr
+            .spawn_internal_run_installer(
+                helper_exe,
+                old_pid,
+                current_exe,
+                installer,
+                kind,
+                args_file,
+            )
+            .map(|_| ())
     }
 }
 
@@ -350,10 +461,7 @@ impl UpdateApplyOps for RealUpdateApplyOps {
 #[derive(Debug, Clone)]
 pub struct PreparedUpdate {
     pub latest: String,
-    /// Source URL the asset was downloaded from. Retained for diagnostics
-    /// (logs, retry telemetry) so future Phase 19 work can correlate ready
-    /// payloads back to the upstream release without re-walking the cache.
-    #[allow(dead_code)]
+    /// Source URL persisted with the pending update manifest.
     pub asset_url: String,
     pub payload: gwt_core::update::PreparedPayload,
 }
@@ -383,16 +491,17 @@ impl PreparedUpdate {
 pub fn prepare_update_payload(
     state: gwt_core::update::UpdateState,
 ) -> Result<PreparedUpdate, String> {
-    prepare_update_payload_with_progress(state, &mut |_, _| {})
+    prepare_update_payload_cancellable(state, &mut |_, _| {}, None)
 }
 
 /// SPEC-2041 Phase 19 (FR-054): like [`prepare_update_payload`] but routes
 /// download chunk progress to `progress`. The closure must be cheap because
-/// it fires once per 64 KiB of payload; callers that broadcast progress over
+/// it fires once per chunk; callers that broadcast progress over
 /// WebSocket should throttle inside the closure (e.g. by `Instant::elapsed`).
-pub fn prepare_update_payload_with_progress(
+pub fn prepare_update_payload_cancellable(
     state: gwt_core::update::UpdateState,
     progress: &mut dyn FnMut(u64, Option<u64>),
+    cancelled: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<PreparedUpdate, String> {
     let (latest, asset_url) = match state {
         gwt_core::update::UpdateState::Available {
@@ -412,7 +521,7 @@ pub fn prepare_update_payload_with_progress(
     };
     let mgr = gwt_core::update::UpdateManager::new();
     let payload = mgr
-        .prepare_update_with_progress(&latest, &asset_url, progress)
+        .prepare_update_cancellable(&latest, &asset_url, progress, cancelled)
         .map_err(|err| format!("Failed to prepare update payload: {err}"))?;
     Ok(PreparedUpdate {
         latest,
@@ -434,7 +543,7 @@ pub fn prepare_and_persist_pending_update(
         version: prepared.latest.clone(),
         asset_url: prepared.asset_url.clone(),
         payload: prepared.payload.clone(),
-        downloaded_at: chrono::Utc::now().to_rfc3339(),
+        downloaded_at: UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
     };
@@ -551,7 +660,7 @@ fn commit_pending_manifest_with_ops(
 /// sends `UserEvent::QuitApp { reason: ApplyUpdate }`.
 // Keep the helper-copy and defer-guard choices explicit at this test seam.
 #[allow(clippy::too_many_arguments)]
-fn stage_graceful_update_apply_with_ops(
+fn stage_graceful_update_apply_with_ops<T>(
     ops: &mut impl UpdateApplyOps,
     manifest: gwt_core::update::PendingUpdateManifest,
     marker: &gwt_core::update::UpdateResumeMarker,
@@ -560,6 +669,7 @@ fn stage_graceful_update_apply_with_ops(
     old_pid: u32,
     use_helper_copy: bool,
     respect_defer: bool,
+    retire_daemons: impl FnOnce() -> Result<T, String>,
 ) -> Result<String, String> {
     {
         // Defer and apply-start publish under the same lock. Whichever wins
@@ -567,6 +677,9 @@ fn stage_graceful_update_apply_with_ops(
         let _lock = gwt_core::update::pending_update_manifest_lock(
             &gwt_core::update::pending_update_dir(),
         )?;
+        if gwt_core::update::load_update_resume_marker().is_some() {
+            return Err("An update is already awaiting restart.".to_string());
+        }
         if respect_defer {
             let current = gwt_core::update::load_pending_update_manifest().ok_or_else(|| {
                 "Pending update with a valid payload is no longer staged.".to_string()
@@ -587,6 +700,19 @@ fn stage_graceful_update_apply_with_ops(
         gwt_core::update::persist_update_resume_marker(marker)
             .map_err(|err| format!("Failed to write update resume marker: {err}"))?;
     }
+    // This attempt is still staged until every old owner has exited. Keep
+    // any acquired authority locks alive across the helper spawn.
+    let _authority_leases = match retire_daemons() {
+        Ok(leases) => leases,
+        Err(error) => {
+            return match gwt_core::update::clear_update_resume_marker() {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!(
+                    "{error}; could not clear update resume marker: {cleanup}"
+                )),
+            };
+        }
+    };
     // Cleanup below acquires the manifest lock itself. The marker now rejects
     // a defer request, so the lock can be released before the helper starts.
     match commit_pending_manifest_with_ops(
@@ -599,6 +725,31 @@ fn stage_graceful_update_apply_with_ops(
     ) {
         Ok(version) => Ok(version),
         Err(err) => {
+            // Permission/defer refusals return before this commit boundary.
+            // A helper failure is an actual failed attempt, never a ready retry.
+            let result = gwt_core::update::UpdateApplyResult {
+                outcome: gwt_core::update::UpdateApplyOutcome::Failure,
+                from_version: marker.from_version.clone(),
+                to_version: marker.to_version.clone(),
+                observed_version: marker.from_version.clone(),
+                attempt: marker.attempt,
+                recorded_at: UtcTimestamp::now().to_rfc3339(),
+                message: Some(err.clone()),
+                notify_on_gui_startup: false,
+            };
+            if let Err(error) = gwt_core::update::persist_update_apply_result(&result) {
+                gwt_core::update::log_update_event(
+                    "fail",
+                    &[("stage", "record_apply_result"), ("reason", &error)],
+                );
+            }
+            if let Err(error) = gwt_core::update::discard_failed_pending_update(&marker.to_version)
+            {
+                gwt_core::update::log_update_event(
+                    "fail",
+                    &[("stage", "discard_failed_pending"), ("reason", &error)],
+                );
+            }
             let _ = gwt_core::update::clear_update_resume_marker();
             Err(err)
         }
@@ -606,27 +757,28 @@ fn stage_graceful_update_apply_with_ops(
 }
 
 /// Issue #4038 (AC-1 / AC-2): production entry for the graceful apply commit.
-/// Called on the event-loop thread by the `UserEvent::ApplyUpdateGraceful`
-/// handler; returns the committed version so the handler can quit with
+/// Runs on the apply worker and returns the committed version so the GUI can quit with
 /// `GuiShutdownReason::ApplyUpdate { version }`.
 /// Scheduled drains respect operator defer, including manually requested
 /// drains; only an explicit Restart now bypasses that guard.
-pub fn stage_graceful_update_apply(
+pub fn stage_graceful_update_apply<T>(
     mut manifest: gwt_core::update::PendingUpdateManifest,
     marker: &gwt_core::update::UpdateResumeMarker,
     respect_defer: bool,
+    retire_daemons: impl FnOnce() -> Result<T, String>,
 ) -> Result<String, String> {
     let current_exe = std::env::current_exe()
         .map_err(|err| format!("Failed to resolve current executable: {err}"))?;
     if !respect_defer {
         // Explicit Restart now authorizes the existing interactive installer.
         manifest.origin = gwt_core::update::PendingUpdateOrigin::ManualLater;
-    } else if manifest.origin == gwt_core::update::PendingUpdateOrigin::Automatic
-        && gwt_core::update::prepared_payload_requires_elevation(&manifest.payload, &current_exe)
-    {
-        return Err(
-            "Administrator privileges required; update stays staged for manual apply.".into(),
-        );
+    } else if manifest.origin == gwt_core::update::PendingUpdateOrigin::Automatic {
+        if let Some(reason) = gwt_core::update::prepared_payload_automatic_apply_refusal(
+            &manifest.payload,
+            &current_exe,
+        ) {
+            return Err(format!("{reason}; update stays staged for manual apply."));
+        }
     }
     let mut ops = RealUpdateApplyOps::default();
     stage_graceful_update_apply_with_ops(
@@ -638,6 +790,7 @@ pub fn stage_graceful_update_apply(
         std::process::id(),
         cfg!(windows),
         respect_defer,
+        retire_daemons,
     )
 }
 
@@ -652,16 +805,36 @@ pub fn current_restart_args() -> Vec<String> {
 /// after Issue #4038; the running GUI never calls it.
 fn apply_pending_manifest_and_exit(
     manifest: gwt_core::update::PendingUpdateManifest,
+    startup_dir: &Path,
 ) -> Result<(), String> {
+    let session = gwt::persistence::load_session_state(&gwt_core::paths::gwt_session_state_path())
+        .map_err(|error| format!("Could not read projects before applying update: {error}"))?;
+    let mut roots: Vec<_> = session
+        .tabs
+        .into_iter()
+        .filter(|tab| tab.kind == gwt::ProjectKind::Git)
+        .map(|tab| tab.project_root)
+        .collect();
+    match gwt_git::detect_repo_type(startup_dir) {
+        gwt_git::RepoType::Normal { path, .. } => roots.push(path),
+        gwt_git::RepoType::Bare {
+            develop_worktree: Some(path),
+        } => roots.push(path),
+        _ => {}
+    }
+    let retirement = gwt::daemon_supervisor::UpdateDaemonRetirement::capture(&roots, None)?;
     let marker = gwt_core::update::UpdateResumeMarker {
         from_version: env!("CARGO_PKG_VERSION").to_string(),
         to_version: manifest.version.clone(),
-        started_at: chrono::Utc::now().to_rfc3339(),
+        started_at: UtcTimestamp::now().to_rfc3339(),
         restart_args: current_restart_args(),
         projects: Vec::new(),
         attempt: 1,
+        helper_pid: None,
     };
-    stage_graceful_update_apply(manifest, &marker, true)?;
+    stage_graceful_update_apply(manifest, &marker, true, || {
+        retirement.retire(|| {}, || false)
+    })?;
     std::process::exit(0);
 }
 
@@ -674,20 +847,35 @@ fn apply_pending_manifest_and_exit(
 /// any window setup. Stale manifests (older than the running binary, or
 /// pointing at a missing payload) are quietly cleared so they don't keep
 /// rewinding launches.
-pub fn try_apply_pending_update_at_bootstrap() -> bool {
+pub fn try_apply_pending_update_at_bootstrap(startup_dir: &Path) -> bool {
     let manifest = match gwt_core::update::load_pending_update_manifest() {
         Some(m) => m,
         None => return false,
     };
-    let current_version = env!("CARGO_PKG_VERSION");
-    if !should_apply_pending_at_bootstrap(&manifest.version, current_version) {
+    // Issue #3807 (AC-1): compare against the installed bundle, not only the
+    // compiled version of this process.
+    let current_version = gwt_core::update::effective_current_version();
+    if !should_apply_pending_at_bootstrap(&manifest.version, &current_version) {
         // The pending payload is for our current (or older) version. Drop it
         // unless the operator explicitly deferred it. Preserve that existing
         // hold even for a stale version, and preserve concurrent replacements.
-        if !manifest.auto_apply_deferred {
-            let _ = gwt_core::update::clear_pending_update_manifest_if_unchanged_in(
-                &gwt_core::update::pending_update_dir(),
-                &manifest,
+        if !manifest.auto_apply_deferred
+            && matches!(
+                gwt_core::update::clear_pending_update_manifest_if_unchanged_in(
+                    &gwt_core::update::pending_update_dir(),
+                    &manifest,
+                ),
+                Ok(true)
+            )
+        {
+            // Issue #3807 (AC-4): a stale discard is expected, not a failure.
+            gwt_core::update::log_update_event(
+                "stale_pending_discarded",
+                &[
+                    ("level", "info"),
+                    ("version", &manifest.version),
+                    ("current_version", &current_version),
+                ],
             );
         }
         return false;
@@ -702,7 +890,7 @@ pub fn try_apply_pending_update_at_bootstrap() -> bool {
     ) {
         return false;
     }
-    match apply_pending_manifest_and_exit(manifest) {
+    match apply_pending_manifest_and_exit(manifest, startup_dir) {
         Ok(()) => true, // unreachable: apply_pending_manifest_and_exit calls exit(0)
         Err(err) => {
             // The commit boundary may have rejected a newly deferred or
@@ -727,12 +915,16 @@ fn permits_pending_manifest_at_bootstrap(
     automatic_enabled: bool,
     requires_elevation: bool,
 ) -> bool {
-    let attempted = gwt_core::update::load_update_resume_marker()
+    if gwt_core::update::load_update_resume_marker()
         .is_some_and(|marker| marker.to_version == manifest.version)
-        || gwt_core::update::load_update_apply_result().is_some_and(|result| {
-            result.to_version == manifest.version
-                && result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
-        });
+    {
+        // Both manual and automatic attempts must settle before another apply.
+        return false;
+    }
+    let attempted = gwt_core::update::load_update_apply_result().is_some_and(|result| {
+        result.to_version == manifest.version
+            && result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
+    });
     manifest.permits_startup_apply(automatic_enabled && !attempted, requires_elevation)
 }
 
@@ -761,7 +953,7 @@ fn should_apply_pending_at_bootstrap(pending_version: &str, current_version: &st
 
 #[cfg(test)]
 mod poll_state_tests {
-    use super::{commit_pending_manifest_with_ops, PollState, UpdateApplyOps};
+    use super::{commit_pending_manifest_with_ops, PollState, UpdateApplyOps, UtcTimestamp};
     use gwt_core::update::{InstallerKind, PendingUpdateManifest, PreparedPayload};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -776,6 +968,35 @@ mod poll_state_tests {
         let state = PollState::default();
         assert_eq!(state.current_interval(), FIVE_MIN);
         assert_eq!(state.last_seen(), None);
+    }
+
+    #[test]
+    fn issue_6001_server_deadline_bypasses_startup_fast_retry() {
+        let outcome = serde_json::from_value(serde_json::json!({
+            "state": "failed", "message": "rate limited",
+            "failed_at": "2026-10-22T00:00:00Z",
+            "retry_at": "2099-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert_ne!(
+            super::classify_startup_update_state(&outcome),
+            super::StartupUpdateAction::Retry
+        );
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (proxy, events) = crate::AppEventProxy::stub();
+        let mut poll = PollState::default();
+        super::handle_poll_outcome(&mut poll, outcome, &proxy);
+        let deadline =
+            gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        assert_eq!(
+            poll.interval_at(deadline - time::Duration::seconds(120)),
+            Duration::from_secs(120)
+        );
+        assert_eq!(poll.interval_at(deadline), Duration::ZERO);
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(poll.on_success_uptodate(), FIVE_MIN);
+        assert_eq!(poll.on_failure(), TEN_MIN);
     }
 
     #[test]
@@ -836,6 +1057,71 @@ mod poll_state_tests {
         let (should, next) = state.on_success_available("9.19.0");
         assert!(should);
         assert_eq!(next, FIVE_MIN);
+    }
+
+    #[test]
+    fn polling_records_detection_suppression_and_retry_schedule() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (proxy, events) = crate::AppEventProxy::stub();
+        let mut poll = PollState::default();
+        let available = gwt_core::update::UpdateState::Available {
+            current: "9.132.0".into(),
+            latest: "9.133.0".into(),
+            release_url: "https://example.invalid/release".into(),
+            asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+            checked_at: UtcTimestamp::now(),
+        };
+        assert_eq!(
+            super::handle_poll_outcome(&mut poll, available.clone(), &proxy),
+            FIVE_MIN
+        );
+        assert_eq!(
+            super::handle_poll_outcome(&mut poll, available, &proxy),
+            FIVE_MIN
+        );
+        assert_eq!(
+            events.lock().unwrap().len(),
+            1,
+            "discovery remains deduplicated"
+        );
+        assert_eq!(
+            super::handle_poll_outcome(
+                &mut poll,
+                gwt_core::update::UpdateState::Failed {
+                    message: "fixture network failure".into(),
+                    failed_at: UtcTimestamp::now(),
+                    retry_at: None,
+                },
+                &proxy
+            ),
+            TEN_MIN
+        );
+        let log = std::fs::read_to_string(gwt_core::update::update_log_path())
+            .expect("each check outcome must leave diagnostic evidence");
+        let entries: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["result"], "available");
+        assert_eq!(entries[0]["version"], "9.133.0");
+        assert_eq!(entries[0]["decision"], "published");
+        assert_eq!(entries[1]["decision"], "duplicate");
+        assert_eq!(entries[2]["result"], "failed");
+        assert_eq!(entries[2]["error"], "fixture network failure");
+        assert_eq!(entries[2]["next_check_in_secs"], "600");
+        for entry in entries {
+            assert_eq!(entry["stage"], "check_completed");
+            let next = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(
+                entry["next_check_at"].as_str().unwrap(),
+            )
+            .unwrap();
+            let observed =
+                gwt_core::timestamp::UtcTimestamp::parse_rfc3339(entry["ts"].as_str().unwrap())
+                    .unwrap();
+            assert!(next > observed);
+        }
     }
 
     #[derive(Debug)]
@@ -1033,7 +1319,7 @@ mod poll_state_tests {
         std::fs::create_dir_all(gwt_core::update::pending_update_dir()).unwrap();
         let bytes = serde_json::to_vec(&manifest).unwrap();
         std::fs::write(gwt_core::update::pending_update_manifest_path(), &bytes).unwrap();
-        assert!(!super::try_apply_pending_update_at_bootstrap());
+        assert!(!super::try_apply_pending_update_at_bootstrap(home.path()));
         assert_eq!(
             std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap(),
             bytes
@@ -1110,6 +1396,7 @@ mod poll_state_tests {
                 update_drain: false,
             }],
             attempt: 1,
+            helper_pid: None,
         }
     }
 
@@ -1188,7 +1475,13 @@ mod poll_state_tests {
             !super::permits_pending_manifest_at_bootstrap(&manifest, true, false),
             "an earlier helper attempt must reach startup settlement instead of being retried"
         );
-        gwt_core::update::settle_update_resume_marker("9.30.0", chrono::Utc::now()).unwrap();
+        manifest.origin = gwt_core::update::PendingUpdateOrigin::ManualLater;
+        assert!(
+            !super::permits_pending_manifest_at_bootstrap(&manifest, true, false),
+            "a manual attempt must reach mismatch settlement before any bootstrap replay"
+        );
+        manifest.origin = gwt_core::update::PendingUpdateOrigin::Automatic;
+        gwt_core::update::settle_update_resume_marker("9.30.0", UtcTimestamp::now()).unwrap();
         assert!(
             !super::permits_pending_manifest_at_bootstrap(&manifest, true, false),
             "the recorded failed version remains a manual retry"
@@ -1224,6 +1517,7 @@ mod poll_state_tests {
             42,
             false,
             true,
+            || Ok(()),
         )
         .unwrap();
         assert_eq!(ops.allow_elevation, Some(false));
@@ -1289,6 +1583,7 @@ mod poll_state_tests {
                 42,
                 false,
                 true,
+                || Ok(()),
             )
         };
         let before = std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap();
@@ -1322,6 +1617,7 @@ mod poll_state_tests {
             42,
             false,
             false,
+            || Ok(()),
         )
         .expect("explicit manual apply still uses the deferred payload");
         assert_eq!(ops.portable_spawn_count, 1);
@@ -1352,6 +1648,7 @@ mod poll_state_tests {
             42,
             false,
             true,
+            || Ok(()),
         )
         .expect("the original helper commits while the replacement is deferred");
         assert_eq!(version, "9.31.0");
@@ -1389,6 +1686,13 @@ mod poll_state_tests {
             42,
             false,
             true,
+            || {
+                assert_eq!(
+                    gwt_core::update::load_update_resume_marker(),
+                    Some(marker.clone())
+                );
+                Ok(())
+            },
         )
         .expect("graceful apply commits");
 
@@ -1404,6 +1708,146 @@ mod poll_state_tests {
             gwt_core::update::load_pending_update_manifest().is_none(),
             "the pending manifest is consumed after the helper is spawned"
         );
+    }
+
+    #[test]
+    fn issue_3807_stale_pending_manifest_is_discarded_with_an_info_record() {
+        let home = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut manifest = staged_manifest_in(home.path());
+        manifest.version = "0.0.1".to_string();
+        gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+
+        assert!(!super::try_apply_pending_update_at_bootstrap(home.path()));
+
+        assert!(gwt_core::update::load_pending_update_manifest().is_none());
+        let log = std::fs::read_to_string(gwt_core::update::update_log_path()).unwrap();
+        let entry: serde_json::Value = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|entry| entry["stage"] == "stale_pending_discarded")
+            .expect("stale pending discard is recorded");
+        assert_eq!(entry["level"], "info");
+        assert_eq!(entry["version"], "0.0.1");
+    }
+
+    #[test]
+    fn graceful_installer_apply_settles_against_the_restarted_version() {
+        use gwt_core::update::UpdateApplyOutcome;
+
+        for (observed_version, expected_outcome) in [
+            ("9.31.0", UpdateApplyOutcome::Success),
+            ("9.30.0", UpdateApplyOutcome::Failure),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let mut manifest = staged_manifest_in(home.path());
+            let path = home.path().join("gwt.dmg");
+            std::fs::write(&path, b"installer fixture").unwrap();
+            manifest.payload = PreparedPayload::Installer {
+                path: path.clone(),
+                kind: InstallerKind::MacDmg,
+            };
+            gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+            let mut ops = FakeUpdateApplyOps::portable(path);
+            let marker = sample_resume_marker();
+            super::stage_graceful_update_apply_with_ops(
+                &mut ops,
+                manifest,
+                &marker,
+                Path::new("/Applications/GWT.app/Contents/MacOS/gwt"),
+                Vec::new(),
+                42,
+                false,
+                true,
+                || Ok(()),
+            )
+            .unwrap();
+            assert!(ops.spawned_installer);
+            assert!(!ops.spawned_portable);
+            let settlement = gwt_core::update::settle_update_resume_marker(
+                observed_version,
+                UtcTimestamp::now(),
+            )
+            .expect("installer apply marker");
+            assert_eq!(settlement.marker, marker);
+            assert_eq!(settlement.result.outcome, expected_outcome);
+            assert_eq!(settlement.result.observed_version, observed_version);
+            assert_eq!(
+                settlement.result,
+                gwt_core::update::load_update_apply_result().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn graceful_apply_retirement_failure_keeps_staged_update_retryable() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(tempdir.path());
+        let manifest = staged_manifest_in(tempdir.path());
+        let marker = sample_resume_marker();
+        let mut ops = FakeUpdateApplyOps::portable(tempdir.path().join("prepared-binary"));
+
+        let error = super::stage_graceful_update_apply_with_ops(
+            &mut ops,
+            manifest.clone(),
+            &marker,
+            Path::new("/Applications/GWT.app/Contents/MacOS/gwt"),
+            Vec::new(),
+            42,
+            false,
+            true,
+            || {
+                assert_eq!(
+                    gwt_core::update::load_update_resume_marker(),
+                    Some(marker.clone())
+                );
+                Err::<(), _>("the old owner still holds the authority lease".into())
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.contains("authority lease"));
+        assert!(!ops.wrote_restart_args);
+        assert_eq!(ops.portable_spawn_count, 0);
+        assert_eq!(
+            gwt_core::update::load_pending_update_manifest(),
+            Some(manifest)
+        );
+        assert!(gwt_core::update::load_update_resume_marker().is_none());
+        assert!(gwt_core::update::load_update_apply_result().is_none());
+    }
+
+    #[test]
+    fn bootstrap_keeps_a_staged_update_when_an_open_project_holds_its_lease() {
+        let home = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut manifest = staged_manifest_in(home.path());
+        manifest.version = "999.0.1".into();
+        // A regression can reach helper preparation, but can never start it.
+        std::fs::create_dir(home.path().join("v9.31.0/restart-args.json")).unwrap();
+        gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+        let project = home.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(
+            gwt_core::paths::gwt_session_state_path(),
+            serde_json::json!({
+                "tabs": [{"id":"one", "title":"Project", "project_root": project, "kind":"git"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let prefs = gwt::issue_monitor_prefs_path_for_repo_path(&project);
+        std::fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+        let holder = std::fs::File::create_new(prefs.with_extension("authority.lock")).unwrap();
+        fs2::FileExt::try_lock_exclusive(&holder).unwrap();
+
+        assert!(!super::try_apply_pending_update_at_bootstrap(home.path()));
+        assert_eq!(
+            gwt_core::update::load_pending_update_manifest(),
+            Some(manifest)
+        );
+        assert!(gwt_core::update::load_update_resume_marker().is_none());
     }
 
     #[test]
@@ -1423,6 +1867,7 @@ mod poll_state_tests {
             42,
             false,
             false,
+            || Ok(()),
         )
         .expect_err("spawn failure surfaces");
 
@@ -1432,9 +1877,16 @@ mod poll_state_tests {
             "a failed commit must not leave a marker that resumes nothing"
         );
         assert!(
-            gwt_core::update::load_pending_update_manifest().is_some(),
-            "the manifest stays so the user can retry"
+            gwt_core::update::load_pending_update_manifest().is_none(),
+            "a failed apply must not reappear as ready"
         );
+        let result = gwt_core::update::load_update_apply_result().expect("failure recorded");
+        assert_eq!(
+            result.outcome,
+            gwt_core::update::UpdateApplyOutcome::Failure
+        );
+        assert_eq!(result.to_version, "9.31.0");
+        assert_eq!(result.message.as_deref(), Some(err.as_str()));
     }
 
     // Issue #4038 (AC-1): the worker-thread `exit(0)` path is gone. Only the

@@ -10,13 +10,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::model_context;
 use super::types::{
-    ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
+    ExtraUsage, ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
 };
 
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -25,6 +25,7 @@ const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeAccount {
     pub windows: Vec<UsageWindow>,
+    pub extra_usage: Option<ExtraUsage>,
     pub limit_reached: bool,
 }
 
@@ -37,7 +38,7 @@ pub struct ClaudeCreds {
     pub account_label: Option<String>,
 }
 
-fn claude_window(obj: &Value, kind: WindowKind, _now: DateTime<Utc>) -> Option<UsageWindow> {
+fn claude_window(obj: &Value, kind: WindowKind, _now: UtcTimestamp) -> Option<UsageWindow> {
     if obj.is_null() {
         return None;
     }
@@ -45,14 +46,13 @@ fn claude_window(obj: &Value, kind: WindowKind, _now: DateTime<Utc>) -> Option<U
     let reset = obj
         .get("resets_at")
         .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
+        .and_then(UtcTimestamp::parse_rfc3339);
     Some(UsageWindow::new(kind, util, reset))
 }
 
 /// Parse the `/api/oauth/usage` JSON body into account windows. Missing/`null`
 /// sub-windows (e.g. `seven_day_opus`) are skipped.
-pub fn parse_oauth_usage(body: &str, now: DateTime<Utc>) -> Option<ClaudeAccount> {
+pub fn parse_oauth_usage(body: &str, now: UtcTimestamp) -> Option<ClaudeAccount> {
     let v: Value = serde_json::from_str(body).ok()?;
     let mut windows = Vec::new();
     for (key, kind) in [
@@ -60,6 +60,7 @@ pub fn parse_oauth_usage(body: &str, now: DateTime<Utc>) -> Option<ClaudeAccount
         ("seven_day", WindowKind::Weekly),
         ("seven_day_opus", WindowKind::OpusWeekly),
         ("seven_day_sonnet", WindowKind::SonnetWeekly),
+        ("seven_day_overage_included", WindowKind::FableWeekly),
     ] {
         if let Some(obj) = v.get(key) {
             if let Some(w) = claude_window(obj, kind, now) {
@@ -67,12 +68,63 @@ pub fn parse_oauth_usage(body: &str, now: DateTime<Utc>) -> Option<ClaudeAccount
             }
         }
     }
-    if windows.is_empty() {
+    // Older CLI schemas expose model_scoped; the live endpoint exposes raw
+    // weekly_scoped limits. Prefer a named window when both are present.
+    if !windows.iter().any(|w| w.kind == WindowKind::FableWeekly) {
+        let live = v
+            .get("limits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|limit| {
+                limit.get("kind").and_then(Value::as_str) == Some("weekly_scoped")
+                    && limit
+                        .pointer("/scope/model/display_name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case("Fable"))
+                    && limit.pointer("/scope/surface").is_none_or(Value::is_null)
+            })
+            .and_then(|limit| {
+                let normalized = serde_json::json!({
+                    "utilization": limit.get("percent"),
+                    "resets_at": limit.get("resets_at"),
+                });
+                claude_window(&normalized, WindowKind::FableWeekly, now)
+            });
+        let fable = live.or_else(|| {
+            v.get("model_scoped")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|limit| {
+                    limit
+                        .get("display_name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case("Fable"))
+                })
+                .and_then(|limit| claude_window(limit, WindowKind::FableWeekly, now))
+        });
+        if let Some(fable) = fable {
+            windows.push(fable);
+        }
+    }
+    let extra_usage = match v.get("extra_usage") {
+        None | Some(Value::Null) => None,
+        Some(extra) => {
+            let mut extra = serde_json::from_value::<ExtraUsage>(extra.clone()).ok()?;
+            extra.utilization = extra.utilization.map(super::types::clamp_percent);
+            Some(extra)
+        }
+    };
+    if windows.is_empty() && extra_usage.is_none() {
         return None;
     }
-    let limit_reached = windows.iter().any(|w| w.used_percent >= 100.0);
+    let limit_reached = windows.iter().any(|w| {
+        matches!(w.kind, WindowKind::FiveHour | WindowKind::Weekly) && w.used_percent >= 100.0
+    });
     Some(ClaudeAccount {
         windows,
+        extra_usage,
         limit_reached,
     })
 }
@@ -141,15 +193,24 @@ fn creds_from_file(home: &Path) -> Option<ClaudeCreds> {
     parse_creds_json(&text)
 }
 
+/// The Keychain item Claude Code keeps its OAuth credentials in. With
+/// `CLAUDE_CONFIG_DIR` set, Claude Code suffixes the item with the first 8 hex
+/// digits of the directory's SHA-256, so every credential home has its own
+/// item (Issue #7841). `None` is the default home's item.
+pub fn claude_keychain_service(config_dir: Option<&Path>) -> String {
+    match config_dir {
+        None => "Claude Code-credentials".to_string(),
+        Some(dir) => {
+            let digest = format!("{:x}", Sha256::digest(dir.to_string_lossy().as_bytes()));
+            format!("Claude Code-credentials-{}", &digest[..8])
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn creds_from_keychain() -> Option<ClaudeCreds> {
+fn creds_from_keychain(service: &str) -> Option<ClaudeCreds> {
     let out = crate::process::hidden_command("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
+        .args(["find-generic-password", "-s", service, "-w"])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -160,7 +221,7 @@ fn creds_from_keychain() -> Option<ClaudeCreds> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn creds_from_keychain() -> Option<ClaudeCreds> {
+fn creds_from_keychain(_service: &str) -> Option<ClaudeCreds> {
     None
 }
 
@@ -170,7 +231,19 @@ fn creds_from_keychain() -> Option<ClaudeCreds> {
 /// fallback. On other platforms the Keychain reader is a no-op and the file is
 /// authoritative.
 pub fn resolve_claude_creds(home: &Path) -> Option<ClaudeCreds> {
-    let mut creds = creds_from_keychain().or_else(|| creds_from_file(home))?;
+    resolve_claude_creds_in(home, None)
+}
+
+/// Resolve the credentials of the account whose `CLAUDE_CONFIG_DIR` is
+/// `config_dir` (Issue #7841). Only that home's own Keychain item and file are
+/// read, so another account's token is never used for it.
+pub fn resolve_claude_config_dir_creds(config_dir: &Path) -> Option<ClaudeCreds> {
+    resolve_claude_creds_in(config_dir, Some(config_dir))
+}
+
+fn resolve_claude_creds_in(home: &Path, config_dir: Option<&Path>) -> Option<ClaudeCreds> {
+    let mut creds = creds_from_keychain(&claude_keychain_service(config_dir))
+        .or_else(|| creds_from_file(home))?;
     // Claude stores account metadata separately from refreshed OAuth tokens.
     let profile = if home.file_name().is_some_and(|name| name == ".claude") {
         home.with_extension("json")
@@ -231,7 +304,7 @@ pub fn map_status_to_state(status: u16) -> UsageState {
 pub async fn fetch_claude_account(
     creds: &ClaudeCreds,
     user_agent: &str,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> ProviderUsage {
     let plan = creds.subscription_type.clone();
     let account_label = creds.account_label.clone();
@@ -255,9 +328,13 @@ pub async fn fetch_claude_account(
             match parse_oauth_usage(&body, now) {
                 Some(acc) => ProviderUsage {
                     provider: UsageProvider::ClaudeCode,
+                    pool_account_id: None,
+                    last_limit: None,
                     account_id,
                     account_label,
                     plan,
+                    extra_usage: acc.extra_usage,
+                    credits: None,
                     windows: acc.windows,
                     limit_reached: acc.limit_reached,
                     state: UsageState::Ok,
@@ -265,9 +342,13 @@ pub async fn fetch_claude_account(
                 },
                 None => ProviderUsage {
                     provider: UsageProvider::ClaudeCode,
+                    pool_account_id: None,
+                    last_limit: None,
                     account_id,
                     account_label,
                     plan,
+                    extra_usage: None,
+                    credits: None,
                     windows: Vec::new(),
                     limit_reached: false,
                     state: UsageState::Unavailable {
@@ -279,9 +360,13 @@ pub async fn fetch_claude_account(
         }
         Ok(r) => ProviderUsage {
             provider: UsageProvider::ClaudeCode,
+            pool_account_id: None,
+            last_limit: None,
             account_id,
             account_label,
             plan,
+            extra_usage: None,
+            credits: None,
             windows: Vec::new(),
             limit_reached: false,
             state: map_status_to_state(r.status().as_u16()),
@@ -289,9 +374,13 @@ pub async fn fetch_claude_account(
         },
         Err(_) => ProviderUsage {
             provider: UsageProvider::ClaudeCode,
+            pool_account_id: None,
+            last_limit: None,
             account_id,
             account_label,
             plan,
+            extra_usage: None,
+            credits: None,
             windows: Vec::new(),
             limit_reached: false,
             state: UsageState::Unavailable {
@@ -308,6 +397,8 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
     let mut output = 0u64;
     let mut cache_create = 0u64;
     let mut cache_read = 0u64;
+    let mut measured_cache_create = Some(0u64);
+    let mut measured_cache_read = Some(0u64);
     let mut model: Option<String> = None;
     let mut context_used: Option<u64> = None;
     let mut saw_assistant = false;
@@ -326,21 +417,19 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
         let Some(msg) = obj.get("message") else {
             continue;
         };
-        saw_assistant = true;
         if let Some(m) = msg.get("model").and_then(Value::as_str) {
             model = Some(m.to_string());
         }
         let Some(usage) = msg.get("usage") else {
             continue;
         };
-        let inp = usage
-            .get("input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let outp = usage
-            .get("output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let Some(inp) = usage.get("input_tokens").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(outp) = usage.get("output_tokens").and_then(Value::as_u64) else {
+            continue;
+        };
+        saw_assistant = true;
         let cc = usage
             .get("cache_creation_input_tokens")
             .and_then(Value::as_u64)
@@ -353,6 +442,16 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
         output += outp;
         cache_create += cc;
         cache_read += cr;
+        measured_cache_create = measured_cache_create
+            .zip(
+                usage
+                    .get("cache_creation_input_tokens")
+                    .and_then(Value::as_u64),
+            )
+            .map(|(sum, tokens)| sum + tokens);
+        measured_cache_read = measured_cache_read
+            .zip(usage.get("cache_read_input_tokens").and_then(Value::as_u64))
+            .map(|(sum, tokens)| sum + tokens);
         // The latest assistant turn's prompt footprint approximates the
         // current context occupancy.
         context_used = Some(inp + cc + cr);
@@ -369,6 +468,14 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens,
+        cache_read_tokens: saw_assistant.then_some(measured_cache_read).flatten(),
+        cache_creation_tokens: saw_assistant.then_some(measured_cache_create).flatten(),
+        reported_context_left_pct: None,
+        provider_session_id: Some(session_id.to_owned()),
+        project_path: None,
+        agent_member_id: None,
+        active: true,
+        telemetry: None,
         context_used_tokens: context_used,
         context_limit_tokens: context_limit,
         context_left_pct,
@@ -386,12 +493,12 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
 /// Code's own override) before falling back to `~/.claude`, mirroring how
 /// [`super::codex::codex_home`] honors `CODEX_HOME`.
 pub fn claude_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+    if let Ok(dir) = crate::env::var("CLAUDE_CONFIG_DIR") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }
     }
-    dirs::home_dir().map(|h| h.join(".claude"))
+    crate::paths::home_dir().map(|h| h.join(".claude"))
 }
 
 /// Locate the transcript file for a session id under `~/.claude/projects/*`.
@@ -454,6 +561,121 @@ pub fn read_claude_session(home: &Path, session_id: &str) -> Option<SessionUsage
 mod tests {
     use super::*;
 
+    // Issue #7841 T-301: an added account's home has a Keychain item of its
+    // own, never the default home's.
+    #[test]
+    fn each_credential_home_has_its_own_keychain_item() {
+        assert_eq!(claude_keychain_service(None), "Claude Code-credentials");
+        assert_eq!(
+            claude_keychain_service(Some(Path::new("/Users/me/.gwt/accounts/claude/claude-2"))),
+            "Claude Code-credentials-d8bb6d14"
+        );
+    }
+
+    #[test]
+    fn a_config_dir_without_its_own_credentials_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(resolve_claude_config_dir_creds(dir.path()).is_none());
+        fs::write(
+            dir.path().join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"token-2","subscriptionType":"max"}}"#,
+        )
+        .unwrap();
+        let creds = resolve_claude_config_dir_creds(dir.path()).expect("own credentials");
+        assert_eq!(creds.access_token, "token-2");
+    }
+
+    #[test]
+    fn parses_live_fable_weekly_limit() {
+        let acc = parse_oauth_usage(
+            include_str!("fixtures/claude-oauth-usage-2026-10-22.json"),
+            now(),
+        )
+        .unwrap();
+        let fable = acc
+            .windows
+            .iter()
+            .find(|w| w.kind.as_str() == "fable_weekly")
+            .expect("live weekly_scoped Fable limit must be retained");
+        assert_eq!(fable.used_percent, 0.0);
+        assert_eq!(
+            fable.resets_at.unwrap().to_rfc3339(),
+            "2026-10-23T09:00:00+00:00"
+        );
+        assert_eq!(acc.windows.len(), 3);
+    }
+
+    #[test]
+    fn parses_live_disabled_credits_and_enabled_credits_only() {
+        let live = parse_oauth_usage(
+            include_str!("fixtures/claude-oauth-usage-2026-10-22.json"),
+            now(),
+        )
+        .unwrap();
+        let disabled = live
+            .extra_usage
+            .expect("disabled credits retain their actual state");
+        assert!(!disabled.is_enabled);
+        assert_eq!(disabled.monthly_limit, None);
+        assert_eq!(disabled.utilization, None);
+        let enabled = parse_oauth_usage(
+            r#"{"extra_usage":{"is_enabled":true,
+            "monthly_limit":100,"used_credits":25,"utilization":25,"currency":"USD"}}"#,
+            now(),
+        )
+        .expect("credits-only response is usable")
+        .extra_usage
+        .unwrap();
+        assert!(enabled.is_enabled);
+        assert_eq!(enabled.monthly_limit, Some(100.0));
+        assert_eq!(enabled.used_credits, Some(25.0));
+        assert_eq!(enabled.utilization, Some(25.0));
+        assert_eq!(enabled.currency.as_deref(), Some("USD"));
+        let absent = parse_oauth_usage(
+            r#"{"five_hour":{"utilization":10},"extra_usage":null}"#,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(absent.extra_usage, None);
+    }
+
+    #[test]
+    fn live_fable_limit_takes_priority_over_legacy_model_scoped() {
+        let body = r#"{
+            "model_scoped":[{"display_name":"Fable","utilization":20}],
+            "limits":[{"kind":"weekly_scoped","percent":100,
+                "scope":{"model":{"display_name":"Fable"},"surface":null}}]
+        }"#;
+        let acc = parse_oauth_usage(body, now()).unwrap();
+        assert_eq!(acc.windows.len(), 1);
+        assert_eq!(acc.windows[0].used_percent, 100.0);
+        assert!(!acc.limit_reached);
+    }
+
+    #[test]
+    fn malformed_credits_reject_the_response_to_preserve_last_good() {
+        let body = r#"{"five_hour":{"utilization":10},
+            "extra_usage":{"is_enabled":true,"used_credits":"invalid"}}"#;
+        assert!(parse_oauth_usage(body, now()).is_none());
+    }
+
+    #[test]
+    fn parses_fable_legacy_and_model_scoped_without_duplicates() {
+        let body = r#"{
+            "seven_day_overage_included": {"utilization": 40, "resets_at": "2026-10-23T09:00:00Z"},
+            "model_scoped": [{"display_name": "Fable", "utilization": 40, "resets_at": "2026-10-23T09:00:00Z"}]
+        }"#;
+        let acc = parse_oauth_usage(body, now()).expect("Fable-only response is usable");
+        assert_eq!(acc.windows.len(), 1);
+        assert_eq!(acc.windows[0].kind.as_str(), "fable_weekly");
+        assert_eq!(acc.windows[0].used_percent, 40.0);
+        let model_only = r#"{"model_scoped":[{"display_name":"Fable", "utilization":55}]}"#;
+        assert_eq!(
+            parse_oauth_usage(model_only, now()).unwrap().windows[0].used_percent,
+            55.0
+        );
+    }
+
     #[test]
     fn user_agent_requires_a_valid_claude_semver() {
         assert_eq!(
@@ -499,8 +721,8 @@ mod tests {
         assert!(!acc.limit_reached);
     }
 
-    fn now() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_780_000_000, 0).unwrap()
+    fn now() -> UtcTimestamp {
+        UtcTimestamp::from_timestamp(1_780_000_000, 0).unwrap()
     }
 
     #[test]
@@ -522,9 +744,25 @@ mod tests {
 
     #[test]
     fn limit_reached_when_window_full() {
-        let body = r#"{"five_hour": {"utilization": 100}, "seven_day": {"utilization": 50}}"#;
+        for key in ["five_hour", "seven_day"] {
+            let body = serde_json::json!({key: {"utilization": 100}});
+            let acc = parse_oauth_usage(&body.to_string(), now()).unwrap();
+            assert!(acc.limit_reached, "shared window {key} is full");
+        }
+    }
+
+    #[test]
+    fn full_model_windows_do_not_limit_the_account() {
+        let body = r#"{
+            "five_hour": {"utilization": 29},
+            "seven_day": {"utilization": 96},
+            "seven_day_opus": {"utilization": 100},
+            "seven_day_sonnet": {"utilization": 100},
+            "seven_day_overage_included": {"utilization": 100}
+        }"#;
         let acc = parse_oauth_usage(body, now()).unwrap();
-        assert!(acc.limit_reached);
+        assert_eq!(acc.windows.len(), 5);
+        assert!(!acc.limit_reached);
     }
 
     #[test]
@@ -642,6 +880,10 @@ mod tests {
         assert_eq!(s.context_limit_tokens, Some(200_000));
         assert!(s.context_left_pct.is_some());
         assert_eq!(s.state, UsageState::Ok);
+        let wire = serde_json::to_value(&s).unwrap();
+        assert_eq!(wire["cache_read_tokens"], 150);
+        assert_eq!(wire["cache_creation_tokens"], 30);
+        assert!(wire["reported_context_left_pct"].is_null());
     }
 
     #[test]
@@ -682,9 +924,26 @@ mod tests {
         let p2 = dir.path().join("projects/b");
         fs::create_dir_all(&p1).unwrap();
         fs::create_dir_all(&p2).unwrap();
-        fs::write(p1.join("old.jsonl"), "{}").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Written newest-first with explicit mtimes: only the mtime, not the
+        // write order, decides the result order.
         fs::write(p2.join("new.jsonl"), "{}").unwrap();
+        fs::write(p1.join("old.jsonl"), "{}").unwrap();
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000);
+        for (path, mtime) in [
+            (
+                p2.join("new.jsonl"),
+                base + std::time::Duration::from_secs(60),
+            ),
+            (p1.join("old.jsonl"), base),
+        ] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(mtime))
+                .unwrap();
+        }
         // Non-jsonl files are ignored.
         fs::write(p1.join("note.txt"), "x").unwrap();
         let cutoff = std::time::SystemTime::UNIX_EPOCH;

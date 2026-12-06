@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { openWorks } from "./_helpers/works-entry";
 
 // SPEC #3885 Phase 3: deterministic protocol data, real Chromium and checkout assets.
 // A browser-check Project URL uses the isolated binary's assets; without one the
@@ -45,6 +46,371 @@ async function messages(page: Page, kind: string) {
     (message: any) => message.kind === kind,
   ), kind);
 }
+
+test("Work detail preserves all six managed hook states and pending metadata", async ({ page }) => {
+  await boot(page);
+  await page.locator(".issue-other-summary").click();
+  await row(page, "other-paused").click();
+  const section = page.locator('.workspace-overview-detail-pane [data-section="managed-hooks"]');
+  await expect(section).toHaveCount(0);
+  for (const [status, label] of [
+    ["ready", "Ready"], ["needs_attention", "Needs attention"],
+    ["self_healed", "Self healed"], ["degraded", "Degraded"],
+    ["inactive", "Inactive"], ["waiting_for_first_hook_event", "Waiting for first hook event"],
+  ]) {
+    await page.evaluate(status => {
+      const fixture = window as any;
+      const work = fixture.__otherProjection.active_works.find((work: any) => work.id === "other-paused");
+      work.managed_hook_health = { status, last_event: "PreToolUse", last_event_at: "2026-11-03T00:00:00Z" };
+      fixture.__otherEmit({ kind: "active_work_projection", projection: fixture.__otherProjection });
+    }, status);
+    await expect(section).toHaveAttribute("data-status", status);
+    await expect(section.locator("dd")).toHaveText([label, "PreToolUse", "2026-11-03T00:00:00Z"]);
+    await expect(section.locator("dt")).toHaveText(["Status", "Last event", "Last event at"]);
+    await expect(row(page, "other-paused").locator(".workspace-overview-hook-health"))
+      .toHaveCount(status === "degraded" ? 1 : 0);
+  }
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const work = fixture.__otherProjection.active_works.find((work: any) => work.id === "other-paused");
+    work.managed_hook_health = {
+      status: "ready", pending_discussion: { proposal_label: "Proposal A", next_question: "Choose a repair path" },
+      pending_goal: { condition: "Verify managed hooks" },
+    };
+    fixture.__otherEmit({ kind: "active_work_projection", projection: fixture.__otherProjection });
+  });
+  await expect(section.locator("dt")).toHaveText(["Status", "Discussion", "Goal"]);
+  await expect(section.locator("dd")).toHaveText(["Ready", "Proposal A", "Verify managed hooks"]);
+  await expect(section.locator("p")).toHaveText("Choose a repair path");
+  await page.screenshot({ path: test.info().outputPath("managed-hook-health.png") });
+});
+
+test("Work projection snapshots and patches update Other while retaining session history", async ({ page }, info) => {
+  await boot(page);
+  const blockCell = page.locator(".op-status-strip__cell--waiting");
+  const worksBlock = page.locator('.works-counts [data-count="block"]');
+  const worksBlockCell = worksBlock.locator("..");
+  await page.evaluate(() => (window as any).__otherEmit({ kind: "project_agent_aggregate", aggregate: {
+    revision: 100, running_count: 3, block_count: 7, idle_count: 0, error_count: 0, unread: false,
+  } }));
+  await expect(page.locator("#op-strip-waiting")).toHaveText("7");
+  await expect(worksBlock).toHaveText("7");
+  const other = page.locator("details.issue-other-group");
+  await other.locator("summary").click();
+  await row(page, "other-paused").click();
+  await page.evaluate(() => {
+    const fixture = window as any;
+    for (const id of ["other-paused", "linked-visible"]) {
+      const work = fixture.__otherProjection.active_works.find((work: any) => work.id === id);
+      work.blocked_agents = 1;
+      work.next_action = "Await token";
+    }
+    fixture.__otherEmit({ kind: "active_work_projection", projection: fixture.__otherProjection });
+  });
+  await expect(row(page, "other-paused")).toHaveAttribute("data-attention", "needs_attention");
+  await expect(row(page, "other-paused").locator(".workspace-attention-reason")).toHaveText("Await token");
+  const linkedReason = page.locator('[data-issue-number="4556"] .knowledge-row-secondary-item[data-kind="reason"]');
+  await expect(linkedReason).toHaveText("Await token");
+  const attention = "Workspaces needing attention 2\nLinked issue: Await token\nIndependent work: Await token";
+  await expect(blockCell).toHaveAttribute("title", attention);
+  await expect(worksBlockCell).toHaveAttribute("title", attention);
+  // The agent aggregate is unchanged: a new reason must still reach both views.
+  await page.evaluate(() => {
+    const fixture = window as any;
+    for (const id of ["other-paused", "linked-visible"]) {
+      fixture.__otherProjection.active_works.find((work: any) => work.id === id).next_action = "Await review";
+    }
+    fixture.__otherEmit({ kind: "active_work_projection_patch", projection: fixture.__otherProjection });
+  });
+  await expect(blockCell).toHaveAttribute("title", attention.replaceAll("Await token", "Await review"));
+  await expect(worksBlockCell).toHaveAttribute("title", attention.replaceAll("Await token", "Await review"));
+  await expect(page.locator("#op-strip-waiting")).toHaveText("7");
+  await expect(worksBlock).toHaveText("7");
+  await openWorks(page);
+  await expect(page.locator(".works-heading")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("workspace-attention-shared-state.png"), fullPage: true });
+  await page.locator('[data-surface="issues"]').click();
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const projection = structuredClone(fixture.__otherProjection);
+    for (const id of ["other-paused", "linked-visible"]) {
+      const work = projection.active_works.find((work: any) => work.id === id);
+      work.blocked_agents = 0;
+      work.next_action = "";
+    }
+    fixture.__otherProjection = projection;
+    fixture.__otherEmit({ kind: "active_work_projection_patch", projection });
+  });
+  await expect(row(page, "other-paused")).toHaveAttribute("data-attention", "paused");
+  await expect(row(page, "other-paused").locator(".workspace-attention-reason")).toHaveCount(0);
+  await expect(linkedReason).toHaveCount(0);
+  await expect(blockCell).toHaveAttribute("title", "Workspaces needing attention 0");
+  await expect(worksBlockCell).toHaveAttribute("title", "Workspaces needing attention 0");
+  await expect(other.locator('[data-action="resume-session"]')).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const projection = structuredClone(fixture.__otherProjection);
+    projection.active_works.find((work: any) => work.id === "other-paused").title = "Snapshot work";
+    fixture.__otherEmit({ kind: "active_work_projection", projection });
+  });
+  await expect(row(page, "other-paused")).toContainText("Snapshot work");
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const projection = structuredClone(fixture.__otherProjection);
+    const work = projection.active_works.find((work: any) => work.id === "other-paused");
+    work.title = "Patched work";
+    delete work.works[0].agents[0].sessions;
+    fixture.__otherEmit({ kind: "active_work_projection_patch", projection });
+  });
+  await expect(row(page, "other-paused")).toContainText("Patched work");
+  await expect(other).toHaveAttribute("open");
+  await other.locator('[data-action="resume-session"]').click();
+  await expect.poll(() => messages(page, "resume_workspace_agent")).toEqual([
+    expect.objectContaining({ session_id: "ledger-other", agent_session_id: "conversation-other" }),
+  ]);
+  await page.screenshot({ path: info.outputPath("work-projection-patch.png") });
+  await page.evaluate(() => (window as any).__otherEmit({ kind: "active_work_projection_patch",
+    projection: { id: "projection-other" } }));
+  await expect(blockCell).toHaveAttribute("title", "");
+  await expect(worksBlockCell).toHaveAttribute("title", "");
+  await page.evaluate(() => (window as any).__otherEmit({ kind: "active_work_projection", projection: null }));
+  await expect(row(page, "other-paused")).toHaveCount(0);
+  await expect(other.locator('[data-action="resume-session"]')).toHaveCount(0);
+});
+
+test("Status bridge shares canonical Issue state with the Issues strip", async ({ page }, info) => {
+  await boot(page);
+  const other = page.locator("details.issue-other-group");
+  await other.locator("summary").click();
+  const search = page.locator(".knowledge-search");
+  await search.focus();
+  const otherNode = await other.elementHandle();
+  for (const enabled of [true, false]) {
+    await page.evaluate(enabled => (window as any).__operatorShell.applyIssueMonitorStatus({
+      enabled, autonomous_mode: enabled, state: "idle", queue_len: 0, active_count: 0, max_active_agents: 2,
+    }), enabled);
+    await expect(page.locator('[data-role="monitor-state"]')).toHaveText(enabled ? "Assigning" : "Not assigning");
+    await expect(page.locator('[data-action="monitor-autonomous"]')).toHaveAttribute("aria-checked", String(enabled));
+    await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText(enabled ? "Idle · 0 queued · 0 of 2 active" : "Off");
+    await expect(search).toBeFocused();
+    await expect(other).toHaveAttribute("open");
+    expect(await other.evaluate((node, original) => node === original, otherNode)).toBe(true);
+  }
+  await page.evaluate(() => (window as any).__otherEmit({ kind: "issue_monitor_status", status: {
+    enabled: true, autonomous_mode: true, state: "active", queue_len: 3, active_count: 1, max_active_agents: 2,
+  } }));
+  await expect(page.locator('[data-role="monitor-state"]')).toHaveText("Assigning");
+  await expect(page.locator('[data-action="monitor-autonomous"]')).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 3 queued · 1 of 2 active");
+  await expect(page.locator('[data-metric="queue"]')).toHaveText("Queue 3");
+  await expect(page.locator('[data-metric="capacity"]')).toHaveText("1 of 2");
+  for (const [status, queue] of [
+    [{ queue_len: 0, active_count: 0, max_active_agents: 0 }, 0],
+    [{ queue_len: 4 }, 4],
+  ] as const) {
+    await page.evaluate(status => (window as any).__otherEmit({ kind: "issue_monitor_status", status }), status);
+    await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText(`Running · ${queue} queued · 0 of 0 active`);
+    await expect(page.locator('[data-metric="queue"]')).toHaveText(`Queue ${queue}`);
+    await expect(page.locator('[data-metric="capacity"]')).toHaveText("0 of 0");
+    await expect(page.locator('[data-metric="active"]')).toHaveAttribute("aria-description", /Issues agent capacity: 0\/0/);
+    await expect(search).toBeFocused();
+    await expect(other).toHaveAttribute("open");
+    expect(await other.evaluate((node, original) => node === original, otherNode)).toBe(true);
+  }
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.evaluate(() => {
+    const fixture = window as any;
+    fixture.__stripMutations = 0;
+    fixture.__stripObserver = new MutationObserver(records => { fixture.__stripMutations += records.length; });
+    fixture.__stripObserver.observe(document.getElementById("op-strip-issue-monitor"), {
+      subtree: true, attributes: true, childList: true, characterData: true,
+    });
+    fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73, allowed_labels: ["ready"] } });
+  });
+  await expect(page.locator('[data-metric="queue"]')).toHaveAttribute("title", "Total 73");
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(await page.evaluate(() => {
+    const fixture = window as any;
+    fixture.__stripObserver.disconnect();
+    return fixture.__stripMutations;
+  }), "an unrelated status update reaches Issues without redrawing the strip").toBe(0);
+  expect(await messages(page, "set_issue_monitor_enabled")).toEqual([]);
+  expect(await messages(page, "set_issue_monitor_max_active_agents")).toEqual([]);
+  await page.screenshot({ path: info.outputPath("issue-status-bridge.png"), fullPage: true });
+  if (process.env.GWT_PLAYWRIGHT_CHECK_HOME) {
+    await page.screenshot({ path: `${process.env.GWT_PLAYWRIGHT_CHECK_HOME}/issue-status-bridge-${info.project.name}.png`, fullPage: true });
+  }
+});
+
+test("needs_human snapshot shares counts and reasons across Issue views", async ({ page }, info) => {
+  await boot(page);
+  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  const emit = (state: string, reason?: string) => page.evaluate(({ state, reason }) => {
+    const item = (number: number, state: string, error_message?: string, issueState = "open") => ({
+      issue: { number, title: `Issue ${number}`, state: issueState }, state, error_message,
+    });
+    (window as any).__otherEmit({ kind: "issue_monitor_inbox", items: [
+      item(4556, "needs_human", "Stale reason"), item(4556, state, reason),
+      item(4557, "needs_human", "stopped: PM paused"),
+      item(4558, "needs_human", "Completed", "closed"),
+    ] });
+  }, { state, reason });
+  const pill = page.locator(".knowledge-monitor-pill");
+  const strip = page.locator("#op-strip-issue-monitor");
+  const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
+  const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
+  await emit("needs_human", "Choose credentials");
+  await expect(pill).toHaveAttribute("title", /Needs human 1/);
+  await expect(strip).toHaveAttribute("title", /Needs human 1/);
+  // SPEC #5016 AC-HS1/HS2: both views read the one combined attention value.
+  await expect(pill).toHaveAttribute("title", /Awaiting attention 1 \| Needs human 1/);
+  await expect(strip).toHaveAttribute("title", /Awaiting attention 1 \| Needs human 1/);
+  await expect(rowReason).toHaveText("Choose credentials");
+  await expect(detailReason).toHaveText("Choose credentials");
+  await emit("needs_human");
+  await expect(rowReason).toHaveText("Human decision required");
+  await expect(detailReason).toHaveText("Human decision required");
+  await page.screenshot({ path: info.outputPath("needs-human-shared-state.png"), fullPage: true });
+  await emit("queued");
+  await expect(pill).toHaveAttribute("title", /Awaiting attention 0 \| Needs human 0/);
+  await expect(strip).toHaveAttribute("title", /Awaiting attention 0 \| Needs human 0/);
+  await expect(rowReason).toHaveCount(0);
+  await expect(detailReason).toHaveCount(0);
+});
+
+test("review holds share counts and reasons across Issue views", async ({ page }, info) => {
+  await boot(page);
+  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  const emit = (held: boolean, closed = false) => page.evaluate(({ held, closed }) => {
+    const fixture = window as any;
+    fixture.__otherEmit({ kind: "issue_monitor_inbox", items: [{
+      issue: { number: 4556, title: "Issue 4556", state: closed ? "closed" : "open" },
+      state: "launched",
+    }] });
+    fixture.__otherEmit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "active", autonomous_issues: held ? [{
+        issue_number: 4556, phase: "implementing", needs_human: false,
+        review_dispatch_hold: { reason: "max_active reached (2/2)", since: "2026-11-12T15:00:00Z" },
+      }] : [],
+    } });
+  }, { held, closed });
+  const pill = page.locator(".knowledge-monitor-pill");
+  const strip = page.locator("#op-strip-issue-monitor");
+  const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
+  const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
+  await emit(true);
+  await expect(pill).toHaveAttribute("title", /Review holds 1/);
+  await expect(strip).toHaveAttribute("title", /Review holds 1/);
+  await expect(rowReason).toHaveText("max_active reached (2/2)");
+  await expect(detailReason).toHaveText("max_active reached (2/2)");
+  await page.screenshot({ path: info.outputPath("review-holds-shared-state.png"), fullPage: true });
+  await emit(false);
+  await expect(pill).toHaveAttribute("title", /Review holds 0/);
+  await expect(strip).toHaveAttribute("title", /Review holds 0/);
+  await expect(rowReason).toHaveCount(0);
+  await expect(detailReason).toHaveCount(0);
+  await emit(true, true);
+  await expect(pill).toHaveAttribute("title", /Review holds 0/);
+  await expect(strip).toHaveAttribute("title", /Review holds 0/);
+  await expect(rowReason).toHaveCount(0);
+  await expect(detailReason).toHaveCount(0);
+});
+
+test("PM steering shares counts and reasons across Issue views", async ({ page }, info) => {
+  await boot(page);
+  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  const emit = (steering: boolean, closed = false, failure = "") => page.evaluate(({ steering, closed, failure }) => {
+    const fixture = window as any;
+    fixture.__otherEmit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "active", autonomous_issues: [{
+        issue_number: 4556, phase: "idle", needs_human: false,
+        ...(steering ? { steering: { reason: "Retry budget needs PM steering",
+          requested_at: "2026-11-13T00:00:00Z", count: 9 } } : {}),
+      }],
+    } });
+    fixture.__otherEmit({ kind: "issue_monitor_inbox", items: [{
+      issue: { number: 4556, title: "Issue 4556", state: closed ? "closed" : "open" },
+      state: failure ? "launch_failed" : "queued", error_message: failure || null,
+    }] });
+  }, { steering, closed, failure });
+  const pill = page.locator(".knowledge-monitor-pill");
+  const strip = page.locator("#op-strip-issue-monitor");
+  const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
+  const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
+  await emit(true);
+  await expect(pill).toHaveAttribute("title", /PM steering 1/);
+  await expect(strip).toHaveAttribute("title", /PM steering 1/);
+  await expect(rowReason).toHaveText("Retry budget needs PM steering");
+  await expect(detailReason).toHaveText("Retry budget needs PM steering");
+  await page.screenshot({ path: info.outputPath("pm-steering-shared-state.png"), fullPage: true });
+  await emit(true, false, "Latest launch failure");
+  await expect(pill).toHaveAttribute("title", /PM steering 1/);
+  await expect(rowReason).toHaveText("Latest launch failure");
+  await expect(detailReason).toHaveText("Latest launch failure");
+  await emit(false);
+  await expect(pill).toHaveAttribute("title", /PM steering 0/);
+  await expect(strip).toHaveAttribute("title", /PM steering 0/);
+  await expect(rowReason).toHaveCount(0);
+  await expect(detailReason).toHaveCount(0);
+  await emit(true, true);
+  await expect(pill).toHaveAttribute("title", /PM steering 0/);
+  await expect(strip).toHaveAttribute("title", /PM steering 0/);
+  await expect(rowReason).toHaveCount(0);
+  await expect(detailReason).toHaveCount(0);
+});
+
+test("Issue list snapshots refresh a queued query through shared views", async ({ page }, info) => {
+  await boot(page);
+  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await page.locator(".issue-other-summary").click();
+  const other = page.locator("details.issue-other-group");
+  await other.evaluate(node => { (window as any).__klistOther = node; });
+  await page.evaluate(() => { (window as any).__otherHoldSearch = true; });
+  const search = page.locator(".knowledge-search");
+  await search.fill("Integrate");
+  await expect.poll(() => messages(page, "search_knowledge_bridge")).not.toHaveLength(0);
+  const entry = page.locator(".knowledge-row[data-issue-number='4556']");
+  const emitList = async (title: string, overrides = {}) => page.evaluate(({ title, overrides }) => {
+    const fixture = window as any;
+    fixture.__otherEmit({ kind: "knowledge_entries", id: "tab-other::issue-1", knowledge_kind: "issue",
+      request_id: fixture.__otherLoadRequest.request_id, refresh_enabled: true, selected_number: null,
+      entries: [{ number: 4556, title, state: "open", labels: [], is_spec: false,
+        linked_branch_count: 1, match_score: 100,
+        related_work_refs: [{ id: "linked-visible", branch: "feature/linked", updated_at: "" }] }],
+      ...overrides });
+  }, { title, overrides });
+  const latest = '<img src=x> Integrate latest';
+  for (const title of ["Integrate first snapshot", latest]) {
+    await emitList(title);
+    await expect(entry.locator(".knowledge-row-title")).toHaveText(title);
+    await expect(search).toBeFocused();
+    await expect(entry.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
+    await expect(other).toHaveAttribute("open");
+    expect(await other.evaluate(node => node === (window as any).__klistOther)).toBe(true);
+  }
+  await entry.evaluate(node => { (window as any).__klistRow = node; });
+  await emitList(latest);
+  await emitList("Integrate stale request", { request_id: -1 });
+  await emitList("Integrate other window", { id: "closed-issue-window" });
+  await emitList("Integrate wrong kind", { knowledge_kind: "board" });
+  // A later message on the same FIFO proves all rejected replies were consumed.
+  const processed = page.waitForEvent("dialog");
+  await page.evaluate(() => (window as any).__otherEmit({
+    kind: "ui_trace_error", message: "Issue list snapshots processed",
+  }));
+  const dialog = await processed;
+  expect(dialog.message()).toBe("UI trace error: Issue list snapshots processed");
+  await dialog.dismiss();
+  await expect(entry.locator(".knowledge-row-title")).toHaveText(latest);
+  expect(await entry.evaluate(node => node === (window as any).__klistRow)).toBe(true);
+  await expect(entry.locator("img, script")).toHaveCount(0);
+  await search.fill("");
+  await expect(entry.locator(".knowledge-row-title")).toHaveText(latest);
+  await expect(search).toBeFocused();
+  await expect(other).toHaveAttribute("open");
+  await expect(row(page, "other-paused")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("issue-list-shared-snapshot.png") });
+});
 
 test("Other stays authoritative under search and queue columns, with no Workspace surface", async ({ page }) => {
   await boot(page);
@@ -93,6 +459,49 @@ test("Other disclosure survives a cache refresh between pointerdown and pointeru
   await expect(row(page, "other-paused")).toBeVisible();
 });
 
+test("Remote branch snapshots replace Other rows and preserve branch launch", async ({ page }, info) => {
+  await boot(page);
+  await page.locator(".issue-other-summary").click();
+  const emitBranches = async (id: string, branches: string[]) => {
+    const processed = page.waitForEvent("dialog");
+    await page.evaluate(({ id, branches }) => {
+      const fixture = window as any;
+      fixture.__otherEmit({ kind: "remote_start_work_branches", id, branches });
+      // Observe completion on the same receive FIFO before negative assertions.
+      fixture.__otherEmit({ kind: "ui_trace_error", message: "Remote snapshot processed" });
+    }, { id, branches });
+    const dialog = await processed;
+    expect(dialog.message()).toBe("UI trace error: Remote snapshot processed");
+    await dialog.dismiss();
+  };
+  await emitBranches("closed-issue-window", ["origin/feature/ignored"]);
+  await expect(row(page, "remote-start:feature/ignored")).toHaveCount(0);
+  await expect(row(page, "remote-start:feature/remote")).toBeVisible();
+
+  await emitBranches("tab-other::issue-1", [
+    "origin/feature/other", "origin/feature/linked",
+    "origin/feature/replacement", "origin/feature/replacement",
+  ]);
+  await expect(row(page, "remote-start:feature/remote")).toHaveCount(0);
+  await expect(row(page, "remote-start:feature/other")).toHaveCount(0);
+  await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
+  await expect(page.locator(".issue-other-summary")).toHaveText("Other (2)");
+  const replacement = row(page, "remote-start:feature/replacement");
+  await expect(replacement).toHaveCount(1);
+  await expect(replacement.locator(".workspace-overview-remote")).toHaveText("Remote");
+  await replacement.click();
+  await expect(replacement).toHaveAttribute("aria-selected", "true");
+  await page.screenshot({ path: info.outputPath("remote-branch-snapshot.png") });
+  await replacement.locator('[data-action="launch-workspace-row"]').click();
+  await expect.poll(() => messages(page, "open_launch_wizard")).toEqual([
+    expect.objectContaining({ branch_name: "feature/replacement" }),
+  ]);
+  await emitBranches("tab-other::issue-1", []);
+  await expect(replacement).toHaveCount(0);
+  await expect(row(page, "other-paused")).toBeVisible();
+  await expect(page.locator(".issue-other-summary")).toHaveText("Other (1)");
+});
+
 test("Other keeps branch launch, conversation resume and backend-approved cleanup reachable", async ({ page }) => {
   await boot(page);
   await page.locator(".issue-other-summary").click();
@@ -114,6 +523,39 @@ test("Other keeps branch launch, conversation resume and backend-approved cleanu
   await expect.poll(() => messages(page, "run_branch_cleanup")).toEqual([
     expect.objectContaining({ id: "tab-other::issue-1", branches: ["feature/other"], delete_remote: false }),
   ]);
+});
+
+test("terminal Work keeps its physical Workspace cleanup reachable without reopening Work", async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const projection = fixture.__otherProjection;
+    const item = projection.active_works.find((row: any) => row.id === "other-paused");
+    item.lifecycle_state = "done";
+    item.status_category = "done";
+    item.owner = null;
+    item.agents = [];
+    item.closed_at = "2026-11-13T00:00:00Z";
+    item.works = [{ id: "closed-issue-work", title: "Closed issue work", owner: "Issue #3447",
+      lifecycle_state: "done", status_category: "done", manual_close_allowed: false,
+      closed_at: item.closed_at, agents: [] }];
+    fixture.__otherEmit({ kind: "active_work_projection", projection });
+  });
+  await page.locator(".issue-other-summary").click();
+  await row(page, "other-paused").click();
+  const detail = page.locator(".workspace-overview-detail-pane");
+  await expect(detail).toContainText("Closed issue work");
+  await expect(detail.locator('[data-action="close-work-done"], [data-action="close-work-discard"]')).toHaveCount(0);
+  await detail.locator('[data-action="cleanup-merged-workspace"]').click();
+  const modal = page.locator("#branch-cleanup-modal");
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("feature/other");
+  await page.screenshot({ path: test.info().outputPath("terminal-workspace-cleanup.png") });
+  await modal.getByRole("button", { name: "Run cleanup" }).click();
+  await expect.poll(() => messages(page, "run_branch_cleanup")).toEqual([
+    expect.objectContaining({ branches: ["feature/other"], delete_remote: false }),
+  ]);
+  await expect.poll(() => messages(page, "close_work")).toEqual([]);
 });
 
 test("a persisted work preset restores the Issue list with collapsed Other", async ({ page }) => {
@@ -230,12 +672,16 @@ async function installBackend(page: Page, preset: string) {
         const message = JSON.parse(raw);
         fixture.__otherMessages.push(message);
         if (message.kind === "frontend_ready") {
+          fixture.__otherProjection = projection;
+          fixture.__otherEmit = (payload: unknown) => this.emit(payload);
           this.emit(workspace);
           this.emit({ kind: "active_work_projection", projection });
         } else if (message.kind === "request_remote_start_work_branches") {
           this.emit({ kind: "remote_start_work_branches", id: message.id,
             branches: ["origin/feature/linked", "origin/feature/other", "origin/feature/remote"] });
         } else if (["load_knowledge_bridge", "search_knowledge_bridge"].includes(message.kind)) {
+          if (message.kind === "load_knowledge_bridge") fixture.__otherLoadRequest = message;
+          if (message.kind === "search_knowledge_bridge" && fixture.__otherHoldSearch) return;
           this.emit({ kind: "knowledge_entries", id: message.id, knowledge_kind: message.knowledge_kind,
             request_id: message.request_id, entries: message.query ? [] : entries,
             selected_number: message.query ? null : 4556, refresh_enabled: true, empty_message: null });

@@ -2,6 +2,8 @@
 
 use std::{fs, path::Path};
 
+use gwt_core::test_support::ScopedEnvOverride;
+
 use gwt::cli::hook::{
     health::{
         read_managed_hook_health, repair_managed_hook_configs, ManagedHookHealthInput,
@@ -46,10 +48,7 @@ fn issue_3713_plugin_external_skill_conflicts_are_advisory_and_enumerated_in_hoo
         .as_str()
         .unwrap()
         .contains("pr.create"));
-    assert!(audit["findings"][0]["file"]
-        .as_str()
-        .unwrap()
-        .ends_with("commands/ship.md"));
+    assert!(Path::new(audit["findings"][0]["file"].as_str().unwrap()).ends_with("commands/ship.md"));
     fs::write(plugin.join("ship.md"), "Run `gh pr view 17`.\n").unwrap();
     let refreshed = serde_json::to_value(read_managed_hook_health(&input)).unwrap();
     assert_eq!(
@@ -197,7 +196,7 @@ fn issue_3713_plugin_inventory_reads_only_enabled_effective_installation() {
         "ship@market": [{"scope":"project","projectPath":"/foreign","installPath":inactive.parent().unwrap()}, {"scope":"user","installPath":current.parent().unwrap()}],
         "inactive@market": [{"scope":"user","installPath":inactive.parent().unwrap()}]
     }})).unwrap()).unwrap();
-    let _home = ScopedEnvVar::set("HOME", home.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let report = serde_json::to_value(read_managed_hook_health(&ManagedHookHealthInput::new(
         root.path(),
     )))
@@ -281,13 +280,12 @@ fn issue_3713_plugin_actual_dispatcher_delivers_context_without_overwriting_deni
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", root.path());
     let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(root.path());
-    let _session = ScopedEnvVar::remove("GWT_SESSION_ID");
-    let _runtime = ScopedEnvVar::remove("GWT_SESSION_RUNTIME_PATH");
-    let _url = ScopedEnvVar::remove("GWT_HOOK_FORWARD_URL");
-    let _token = ScopedEnvVar::remove("GWT_HOOK_FORWARD_TOKEN");
-    let _autonomous = ScopedEnvVar::remove("GWT_AUTONOMOUS_EXECUTION");
+    let _session = ScopedEnvOverride::unset("GWT_SESSION_ID");
+    let _runtime = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+    let _token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
+    let _autonomous = ScopedEnvOverride::unset("GWT_AUTONOMOUS_EXECUTION");
     fs::create_dir_all(root.path().join("external/commands")).unwrap();
     fs::create_dir_all(root.path().join(".gwt")).unwrap();
     fs::write(
@@ -347,38 +345,9 @@ fn issue_3713_plugin_shell_continuations_use_the_actual_mutation_policy() {
     assert_eq!(health["external_skill_conflicts"]["findings"][1]["line"], 6);
 }
 
-struct ScopedEnvVar {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl ScopedEnvVar {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for ScopedEnvVar {
-    fn drop(&mut self) {
-        if let Some(previous) = self.previous.as_ref() {
-            std::env::set_var(self.key, previous);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
 struct StableHookBinGuard {
     _tempdir: tempfile::TempDir,
-    _env: ScopedEnvVar,
+    _env: ScopedEnvOverride,
     path: std::path::PathBuf,
 }
 
@@ -405,7 +374,7 @@ fn stable_hook_bin_guard() -> StableHookBinGuard {
         permissions.set_mode(0o755);
         fs::set_permissions(&stable, permissions).unwrap();
     }
-    let env = ScopedEnvVar::set("GWT_HOOK_BIN", &stable);
+    let env = ScopedEnvOverride::set("GWT_HOOK_BIN", &stable);
     StableHookBinGuard {
         _tempdir: tempdir,
         _env: env,
@@ -454,8 +423,9 @@ fn managed_hook_health_without_expected_binary_does_not_probe_git_tracking() {
         fs::write(path, "{}").unwrap();
     }
     let trace_path = worktree.path().join("git-trace.jsonl");
-    let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
+    let _trace = ScopedEnvOverride::set("GIT_TRACE2_EVENT", &trace_path);
     let git = gwt_core::process::hidden_command("git")
+        .env("GIT_TRACE2_EVENT", &trace_path)
         .arg("--version")
         .output()
         .expect("Git is required for the tracking regression test");
@@ -517,7 +487,8 @@ fn managed_hook_health_defaults_to_the_session_runtime_path() {
     gwt_skills::generate_codex_hooks(worktree.path()).expect("codex hooks");
     let runtime_path = worktree.path().join("runtime-state.json");
     runtime_state::write_for_event(&runtime_path, "PreToolUse").expect("runtime state");
-    let _runtime_path = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _runtime_path =
+        ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     let health = read_managed_hook_health(&ManagedHookHealthInput::new(worktree.path()));
 
@@ -998,11 +969,11 @@ fn managed_hook_health_reports_missing_bare_runtime_fallback() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worktree = tempfile::tempdir().expect("worktree");
     {
-        let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", "missing-gwtd-for-health-test");
+        let _hook_bin = ScopedEnvOverride::set("GWT_HOOK_BIN", "missing-gwtd-for-health-test");
         gwt_skills::generate_settings_local(worktree.path()).expect("claude hooks");
         gwt_skills::generate_codex_hooks(worktree.path()).expect("codex hooks");
     }
-    let _path = ScopedEnvVar::set("PATH", "");
+    let _path = ScopedEnvOverride::set("PATH", "");
 
     let health = read_managed_hook_health(&ManagedHookHealthInput::new(worktree.path()));
 
@@ -1023,7 +994,7 @@ fn managed_hook_health_reports_missing_explicit_pin_without_rewriting_it() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worktree = tempfile::tempdir().expect("worktree");
     let missing = worktree.path().join("missing/gwtd");
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &missing);
+    let _hook_bin = ScopedEnvOverride::set("GWT_HOOK_BIN", &missing);
     gwt_skills::generate_settings_local(worktree.path()).expect("claude hooks");
     gwt_skills::generate_codex_hooks(worktree.path()).expect("codex hooks");
 
@@ -1051,7 +1022,7 @@ fn managed_hook_health_reports_worktree_local_fallback_once_per_artifact() {
     fs::create_dir_all(local.parent().expect("local parent")).unwrap();
     fs::write(&local, "local").unwrap();
     {
-        let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &local);
+        let _hook_bin = ScopedEnvOverride::set("GWT_HOOK_BIN", &local);
         gwt_skills::generate_settings_local(worktree.path()).expect("claude hooks");
         gwt_skills::generate_codex_hooks(worktree.path()).expect("codex hooks");
     }
@@ -1081,7 +1052,7 @@ fn managed_hook_health_audits_all_provider_bridge_artifacts() {
     fs::create_dir_all(local.parent().expect("local parent")).unwrap();
     fs::write(&local, "local").unwrap();
     {
-        let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &local);
+        let _hook_bin = ScopedEnvOverride::set("GWT_HOOK_BIN", &local);
         gwt_skills::generate_opencode_hooks(worktree.path()).expect("OpenCode hooks");
         gwt_skills::generate_openclaw_hooks(worktree.path()).expect("OpenClaw hooks");
         gwt_skills::generate_hermes_hooks(worktree.path()).expect("Hermes hooks");
@@ -1148,7 +1119,7 @@ fn managed_hook_health_reports_incomplete_codex_managed_entries() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _hook_bin = ScopedEnvVar::remove("GWT_HOOK_BIN");
+    let _hook_bin = ScopedEnvOverride::unset("GWT_HOOK_BIN");
     let worktree = tempfile::tempdir().expect("worktree");
     let bin_dir = worktree.path().join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
@@ -1161,7 +1132,7 @@ fn managed_hook_health_reports_incomplete_codex_managed_entries() {
         permissions.set_mode(0o755);
         fs::set_permissions(&gwtd, permissions).unwrap();
     }
-    let _path = ScopedEnvVar::set("PATH", &bin_dir);
+    let _path = ScopedEnvOverride::set("PATH", &bin_dir);
     let hooks_path = worktree.path().join(".codex/hooks.json");
     fs::create_dir_all(hooks_path.parent().expect("hooks parent")).unwrap();
     fs::write(
@@ -1538,11 +1509,11 @@ fn managed_hook_health_resolves_bare_fallback_without_the_process_path() {
     let worktree = tempfile::tempdir().expect("worktree");
     let installed = stable_hook_bin_guard();
     {
-        let _bare = ScopedEnvVar::set("GWT_HOOK_BIN", "gwtd");
+        let _bare = ScopedEnvOverride::set("GWT_HOOK_BIN", "gwtd");
         gwt_skills::generate_codex_hooks(worktree.path()).expect("codex hooks");
     }
-    let _bin_path = ScopedEnvVar::set(gwt_agent::session::GWT_BIN_PATH_ENV, installed.path());
-    let _path = ScopedEnvVar::set("PATH", "");
+    let _bin_path = ScopedEnvOverride::set(gwt_agent::session::GWT_BIN_PATH_ENV, installed.path());
+    let _path = ScopedEnvOverride::set("PATH", "");
 
     let health = read_managed_hook_health(&ManagedHookHealthInput::new(worktree.path()));
 
@@ -1616,7 +1587,7 @@ fn repo_with_committed_canonical_codex_hooks() -> tempfile::TempDir {
     // Keep generated bytes stable across linked checkouts, regardless of host Git settings.
     run_git(repo.path(), &["config", "core.autocrlf", "false"]);
     {
-        let _bare = ScopedEnvVar::set("GWT_HOOK_BIN", "gwtd");
+        let _bare = ScopedEnvOverride::set("GWT_HOOK_BIN", "gwtd");
         gwt_skills::generate_codex_hooks(repo.path()).expect("codex hooks");
     }
     run_git(repo.path(), &["add", "-A"]);
@@ -1825,7 +1796,7 @@ fn repairing_another_worktree_never_writes_a_worktree_local_build_path() {
         .path()
         .join("work/issue-3547/target/debug")
         .join(if cfg!(windows) { "gwtd.exe" } else { "gwtd" });
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &repairing_build_output);
+    let _hook_bin = ScopedEnvOverride::set("GWT_HOOK_BIN", &repairing_build_output);
 
     gwt_skills::generate_codex_hooks_for_mode(
         &linked,
@@ -1862,7 +1833,7 @@ fn another_checkouts_build_output_is_never_pinned_into_this_worktree() {
         other_checkout
             .join("target/debug")
             .join(if cfg!(windows) { "gwtd.exe" } else { "gwtd" });
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &foreign_build_output);
+    let _hook_bin = ScopedEnvOverride::set("GWT_HOOK_BIN", &foreign_build_output);
 
     gwt_skills::generate_settings_local(&worktree).expect("claude settings");
 
@@ -1888,7 +1859,7 @@ fn own_build_output_is_still_pinned_inside_its_own_checkout() {
             .path()
             .join("target/debug")
             .join(if cfg!(windows) { "gwtd.exe" } else { "gwtd" });
-    let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &own_build_output);
+    let _hook_bin = ScopedEnvOverride::set("GWT_HOOK_BIN", &own_build_output);
 
     gwt_skills::generate_settings_local(checkout.path()).expect("claude settings");
 
@@ -2008,14 +1979,12 @@ fn managed_hook_health_retains_failure_evidence_after_a_later_success() {
     let runtime_path = runtime_state_path(&sessions_dir, &session.id);
     fs::create_dir_all(&runtime_path).expect("invalid runtime-state destination");
 
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-    let _gwt_session_id = ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-    let _runtime_path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
-    let _profile_path = ScopedEnvVar::remove("GWT_HOOK_PROFILE_PATH");
-    let _forward_url = ScopedEnvVar::remove("GWT_HOOK_FORWARD_URL");
-    let _forward_token = ScopedEnvVar::remove("GWT_HOOK_FORWARD_TOKEN");
-    let _codex_thread_id = ScopedEnvVar::remove("CODEX_THREAD_ID");
+    let _gwt_session_id = ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
+    let _runtime_path = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
+    let _profile_path = ScopedEnvOverride::unset("GWT_HOOK_PROFILE_PATH");
+    let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+    let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
+    let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
     let _hook_bin = stable_hook_bin_guard();
     gwt_skills::generate_settings_local(&worktree).expect("claude hooks");
     gwt_skills::generate_codex_hooks(&worktree).expect("codex hooks");
@@ -2088,6 +2057,45 @@ fn managed_hook_health_retains_failure_evidence_after_a_later_success() {
         !issues.contains("unresolved"),
         "a later success must be reported as recovery, not as an open failure: {issues}"
     );
+}
+
+#[test]
+fn managed_hook_completion_distinguishes_a_policy_denial_from_normal_output() {
+    use gwt::cli::{dispatch, TestEnv};
+    use gwt_agent::{runtime_state_path, AgentId, Session};
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = tempfile::tempdir().unwrap();
+    let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path().join(".gwt"));
+    let worktree = home.path().join("repo");
+    fs::create_dir(&worktree).unwrap();
+    let session = Session::new(&worktree, "work/issue-6622", AgentId::ClaudeCode);
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    session.save(&sessions).unwrap();
+    let runtime = runtime_state_path(&sessions, &session.id);
+    gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running)
+        .save(&runtime)
+        .unwrap();
+    let _session = ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
+    let _runtime = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &runtime);
+    let _forward = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+    for (command, exit, outcome) in [
+        ("gh issue edit 1 --title blocked", 2, "blocked"),
+        ("pwd", 0, "normal"),
+    ] {
+        let mut env = TestEnv::new(worktree.clone());
+        env.stdin = json!({"tool_name":"Bash", "tool_input":{"command":command}, "cwd":worktree})
+            .to_string();
+        let code = dispatch(
+            &mut env,
+            &["gwtd", "hook", "event", "PreToolUse"].map(str::to_string),
+        );
+        assert_eq!(code, exit, "{}", String::from_utf8_lossy(&env.stderr));
+        let wire: serde_json::Value = serde_json::from_slice(&fs::read(&runtime).unwrap()).unwrap();
+        assert_eq!(wire["last_completed_hook_outcome"], outcome);
+        assert!(wire["last_completed_hook_event_at"].is_string());
+    }
 }
 
 // Issue #4370: the Active Work projection reads hook health once per Work row
@@ -2361,7 +2369,7 @@ fn shared_snapshot_resolves_each_bare_hook_binary_once() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _no_hook_bin = ScopedEnvVar::remove("GWT_HOOK_BIN");
+    let _no_hook_bin = ScopedEnvOverride::unset("GWT_HOOK_BIN");
     let command = |event: &str| {
         format!(
             "gwt_bin=\"${{GWT_BIN_PATH:-}}\"; if [ -z \"$gwt_bin\" ]; then gwt_bin='gwtd'; fi; \

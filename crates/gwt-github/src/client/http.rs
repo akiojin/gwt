@@ -18,10 +18,13 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsStr,
+    io::Read,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+use gwt_core::timestamp::UtcTimestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -32,7 +35,7 @@ use crate::client::{
     MergedPullRequest, OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient,
     RepositoryActorType, RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity,
     RepositoryIssue, RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter,
-    SpecSummary, UpdatedAt,
+    SpecSummary, ThemeIssue, ThemeListing, ThemeSubIssue, UpdatedAt,
 };
 
 /// HTTP method.
@@ -74,6 +77,25 @@ pub struct HttpResponse {
     pub body: String,
 }
 
+/// Bounded raw bytes for diagnostic assets and artifact downloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryHttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+const DIAGNOSTIC_BODY_LIMIT: usize = 1024 * 1024;
+
+/// Direct acknowledgment of the fixed diagnostic workflow dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosticDispatchAck {
+    pub workflow_run_id: u64,
+    pub run_url: String,
+    pub html_url: String,
+}
+
 /// Transport errors surfaced by [`HttpTransport::execute`].
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
@@ -90,6 +112,16 @@ pub enum HttpError {
 /// Abstract HTTP executor used by [`HttpIssueClient`].
 pub trait HttpTransport: Send + Sync {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError>;
+
+    fn execute_binary(
+        &self,
+        _request: HttpRequest,
+        _max_bytes: usize,
+    ) -> Result<BinaryHttpResponse, HttpError> {
+        Err(HttpError::PreSubmitTransport(
+            "binary diagnostic transport is unavailable".into(),
+        ))
+    }
 
     fn execute_with_deadline(
         &self,
@@ -114,7 +146,12 @@ pub struct FakeTransport {
 struct FakeState {
     recorded: Vec<HttpRequest>,
     recorded_deadlines: Vec<Instant>,
-    canned: std::collections::VecDeque<HttpResponse>,
+    canned: std::collections::VecDeque<FakeResponse>,
+}
+
+enum FakeResponse {
+    Text(HttpResponse),
+    Binary(BinaryHttpResponse),
 }
 
 impl FakeTransport {
@@ -134,7 +171,15 @@ impl FakeTransport {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .canned
-            .push_back(response);
+            .push_back(FakeResponse::Text(response));
+    }
+
+    pub fn enqueue_binary(&self, response: BinaryHttpResponse) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .canned
+            .push_back(FakeResponse::Binary(response));
     }
 
     /// Snapshot of every recorded request so far.
@@ -171,7 +216,38 @@ impl HttpTransport for FakeTransport {
         state
             .canned
             .pop_front()
+            .and_then(|response| match response {
+                FakeResponse::Text(response) => Some(response),
+                FakeResponse::Binary(_) => None,
+            })
             .ok_or_else(|| HttpError::Transport("no canned response available".into()))
+    }
+
+    fn execute_binary(
+        &self,
+        request: HttpRequest,
+        max_bytes: usize,
+    ) -> Result<BinaryHttpResponse, HttpError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.recorded.push(request);
+        let response = match state.canned.pop_front() {
+            Some(FakeResponse::Binary(response)) => response,
+            Some(FakeResponse::Text(response)) => BinaryHttpResponse {
+                status: response.status,
+                headers: response.headers,
+                body: response.body.into_bytes(),
+            },
+            None => return Err(HttpError::Transport("no canned response available".into())),
+        };
+        if response.body.len() > max_bytes.min(DIAGNOSTIC_BODY_LIMIT) {
+            return Err(HttpError::Transport(
+                "diagnostic response exceeds byte limit".into(),
+            ));
+        }
+        Ok(response)
     }
 
     fn execute_with_deadline(
@@ -191,6 +267,10 @@ impl HttpTransport for FakeTransport {
         state
             .canned
             .pop_front()
+            .and_then(|response| match response {
+                FakeResponse::Text(response) => Some(response),
+                FakeResponse::Binary(_) => None,
+            })
             .ok_or_else(|| HttpError::Transport("no canned response available".into()))
     }
 }
@@ -253,6 +333,68 @@ impl HttpTransport for ReqwestTransport {
             .map(|deadline| ambient_remaining(deadline, "github http request"))
             .transpose()?;
         execute_reqwest(self.standard_client.as_ref(), request, timeout)
+    }
+
+    fn execute_binary(
+        &self,
+        request: HttpRequest,
+        max_bytes: usize,
+    ) -> Result<BinaryHttpResponse, HttpError> {
+        let timeout = ambient_deadline("github diagnostic request")?
+            .map(|deadline| ambient_remaining(deadline, "github diagnostic request"))
+            .transpose()?
+            .unwrap_or(Duration::from_secs(30))
+            .min(Duration::from_secs(30));
+        let mut builder = self
+            .standard_client
+            .request(reqwest::Method::GET, &request.url)
+            .timeout(timeout);
+        if request.method != HttpMethod::Get || request.body.is_some() {
+            return Err(HttpError::PreSubmitTransport(
+                "diagnostic binary requests must be reads".into(),
+            ));
+        }
+        for (name, value) in request.headers {
+            builder = builder.header(name, value);
+        }
+        let response = builder
+            .send()
+            .map_err(|_| HttpError::Transport("diagnostic request failed".into()))?;
+        let max_bytes = max_bytes.min(DIAGNOSTIC_BODY_LIMIT);
+        if response
+            .content_length()
+            .is_some_and(|length| length > max_bytes as u64)
+        {
+            return Err(HttpError::Transport(
+                "diagnostic response exceeds byte limit".into(),
+            ));
+        }
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_string(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let mut body = Vec::new();
+        response
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| HttpError::Transport("diagnostic response read failed".into()))?;
+        if body.len() > max_bytes {
+            return Err(HttpError::Transport(
+                "diagnostic response exceeds byte limit".into(),
+            ));
+        }
+        Ok(BinaryHttpResponse {
+            status,
+            headers,
+            body,
+        })
     }
 
     fn execute_with_deadline(
@@ -375,7 +517,7 @@ pub struct DiscussionComment {
     pub id: String,
     pub body: String,
     pub author: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 /// One page of top-level comments from a GitHub Discussion.
@@ -515,9 +657,179 @@ pub fn validate_pm_settings(operation: &str, params: &Value) -> Result<(), ApiEr
                 }
             }
         }
+        "repository.branch_protection.update" => {
+            if !matches!(params["branch"].as_str(), Some("develop" | "main"))
+                || fields.len() < 2
+                || fields.iter().any(|(key, value)| {
+                    key != "branch"
+                        && (!BRANCH_PROTECTION_TOGGLES.contains(&key.as_str())
+                            || !value.is_boolean())
+                })
+            {
+                return Err(invalid());
+            }
+        }
         _ => return Err(invalid()),
     }
     Ok(())
+}
+
+/// Issue #7311: the typed protection fields a PM may change. `strict` lives in
+/// `required_status_checks`; the rest are top-level PUT booleans.
+const BRANCH_PROTECTION_TOGGLES: &[&str] = &[
+    "allow_force_pushes",
+    "required_conversation_resolution",
+    "enforce_admins",
+    "strict",
+];
+
+/// `{enabled: bool}` protection flags carried through the full-replacement PUT.
+const BRANCH_PROTECTION_FLAGS: &[&str] = &[
+    "enforce_admins",
+    "required_linear_history",
+    "allow_force_pushes",
+    "allow_deletions",
+    "block_creations",
+    "required_conversation_resolution",
+    "lock_branch",
+    "allow_fork_syncing",
+];
+
+/// Inverse of [`branch_protection_put_body`], used to prove a recorded
+/// snapshot is already in canonical PUT form.
+fn put_body_as_protection(body: &Value) -> Value {
+    let actors = |value: &Value| {
+        if !value.is_object() {
+            return value.clone();
+        }
+        let wrap = |key: &str, field: &str| {
+            value[key].as_array().map_or(Value::Null, |names| {
+                names.iter().map(|name| json!({ field: name })).collect()
+            })
+        };
+        json!({"users":wrap("users","login"),"teams":wrap("teams","slug"),"apps":wrap("apps","slug")})
+    };
+    let mut protection = serde_json::Map::new();
+    for key in BRANCH_PROTECTION_FLAGS {
+        protection.insert((*key).into(), json!({"enabled": body[*key]}));
+    }
+    protection.insert(
+        "required_status_checks".into(),
+        body["required_status_checks"].clone(),
+    );
+    protection.insert("restrictions".into(), actors(&body["restrictions"]));
+    let mut reviews = body["required_pull_request_reviews"].clone();
+    if let Some(fields) = reviews.as_object_mut() {
+        for key in ["dismissal_restrictions", "bypass_pull_request_allowances"] {
+            if let Some(restriction) = fields.get(key).map(actors) {
+                fields.insert(key.into(), restriction);
+            }
+        }
+    }
+    protection.insert("required_pull_request_reviews".into(), reviews);
+    Value::Object(protection)
+}
+
+/// Project a `GET .../branches/{branch}/protection` body into the exact
+/// `PUT` body shape, so a full replacement keeps every unrequested field.
+/// Fails closed on any field that cannot be carried faithfully.
+fn branch_protection_put_body(value: &Value) -> Option<Value> {
+    let names = |value: Option<&Value>, key: &str| -> Option<Value> {
+        let mut names = match value {
+            None | Some(Value::Null) => Vec::new(),
+            Some(list) => list
+                .as_array()?
+                .iter()
+                .map(|item| item[key].as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?,
+        };
+        names.sort();
+        Some(json!(names))
+    };
+    let actors = |value: &Value| -> Option<Value> {
+        value.as_object()?;
+        Some(json!({
+            "users": names(value.get("users"), "login")?,
+            "teams": names(value.get("teams"), "slug")?,
+            "apps": names(value.get("apps"), "slug")?,
+        }))
+    };
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "required_status_checks".into(),
+        match value.get("required_status_checks") {
+            None | Some(Value::Null) => Value::Null,
+            Some(checks) => {
+                let mut list = checks["checks"]
+                    .as_array()?
+                    .iter()
+                    .map(|check| {
+                        let context = check["context"].as_str().filter(|c| !c.is_empty())?;
+                        let app_id = match &check["app_id"] {
+                            Value::Null => -1,
+                            id => id.as_i64().filter(|id| *id >= -1)?,
+                        };
+                        Some((context.to_owned(), app_id))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                list.sort();
+                json!({
+                    "strict": checks["strict"].as_bool()?,
+                    "checks": list
+                        .into_iter()
+                        .map(|(context, app_id)| json!({"context":context,"app_id":app_id}))
+                        .collect::<Vec<_>>(),
+                })
+            }
+        },
+    );
+    body.insert(
+        "required_pull_request_reviews".into(),
+        match value.get("required_pull_request_reviews") {
+            None | Some(Value::Null) => Value::Null,
+            Some(reviews) => {
+                let mut out = serde_json::Map::new();
+                for key in [
+                    "dismiss_stale_reviews",
+                    "require_code_owner_reviews",
+                    "require_last_push_approval",
+                ] {
+                    out.insert(
+                        key.into(),
+                        Value::Bool(match reviews.get(key) {
+                            None => false,
+                            Some(flag) => flag.as_bool()?,
+                        }),
+                    );
+                }
+                out.insert(
+                    "required_approving_review_count".into(),
+                    json!(reviews["required_approving_review_count"].as_u64()?),
+                );
+                for key in ["dismissal_restrictions", "bypass_pull_request_allowances"] {
+                    if let Some(restriction) = reviews.get(key) {
+                        out.insert(key.into(), actors(restriction)?);
+                    }
+                }
+                Value::Object(out)
+            }
+        },
+    );
+    body.insert(
+        "restrictions".into(),
+        match value.get("restrictions") {
+            None | Some(Value::Null) => Value::Null,
+            Some(restrictions) => actors(restrictions)?,
+        },
+    );
+    for key in BRANCH_PROTECTION_FLAGS {
+        let enabled = match value.get(*key) {
+            None => false,
+            Some(flag) => flag["enabled"].as_bool()?,
+        };
+        body.insert((*key).into(), Value::Bool(enabled));
+    }
+    Some(Value::Object(body))
 }
 
 fn valid_topics(value: &Value) -> bool {
@@ -562,6 +874,16 @@ const GRAPHQL_BUDGET_ARGS: [&str; 2] = ["api", "graphql"];
 const REST_BUDGET_ARGS: [&str; 2] = ["api", "repos"];
 
 impl HttpIssueClient<ReqwestTransport> {
+    /// Unattended callers must not enter gh's UI-capable keyring fallback.
+    /// Use only credentials already supplied to this process; never start a
+    /// login, credential helper, browser or OS secret-store unlock operation.
+    pub fn from_noninteractive_env(owner: &str, repo: &str) -> Result<Self, ApiError> {
+        let token = noninteractive_token(|name| std::env::var(name).ok())?;
+        let transport =
+            ReqwestTransport::new().map_err(|error| ApiError::Network(error.to_string()))?;
+        Ok(Self::with_transport(transport, token, owner, repo).with_global_budget())
+    }
+
     const OWNER_ENV_KEYS: [&'static str; 4] = [
         "GWT_OWNER_GITHUB_TEST_MODE",
         "GWT_OWNER_GITHUB_REST_BASE",
@@ -574,7 +896,7 @@ impl HttpIssueClient<ReqwestTransport> {
     pub fn from_runtime_environment(owner: &str, repo: &str) -> Result<Self, ApiError> {
         if Self::OWNER_ENV_KEYS
             .iter()
-            .all(|key| std::env::var(key).is_err())
+            .all(|key| gwt_core::env::var(key).is_err())
         {
             return Self::from_gh_auth(owner, repo);
         }
@@ -588,7 +910,7 @@ impl HttpIssueClient<ReqwestTransport> {
     /// Construct an [`HttpIssueClient`] using `gh auth token` for credentials
     /// and the default [`ReqwestTransport`].
     pub fn from_gh_auth(owner: &str, repo: &str) -> Result<Self, ApiError> {
-        let token = resolve_gh_token()?;
+        let token = resolve_gh_token(OsStr::new("gh"))?;
         let transport = ReqwestTransport::new().map_err(|e| ApiError::Network(e.to_string()))?;
         Ok(Self::with_transport(transport, token, owner, repo).with_global_budget())
     }
@@ -599,7 +921,7 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let token = resolve_gh_token_with_deadline(deadline)?;
+        let token = resolve_gh_token_with_deadline(OsStr::new("gh"), deadline)?;
         let transport =
             ReqwestTransport::new().map_err(|error| ApiError::Network(error.to_string()))?;
         deadline.remaining("owner client construction")?;
@@ -612,7 +934,7 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let values = Self::OWNER_ENV_KEYS.map(std::env::var);
+        let values = Self::OWNER_ENV_KEYS.map(gwt_core::env::var);
         if values.iter().all(Result::is_err) {
             return Self::from_gh_auth_with_deadline(owner, repo, deadline);
         }
@@ -684,7 +1006,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         let Some((budget, gate)) = &self.budget else {
             return Ok(());
         };
-        let now = chrono::Utc::now();
+        let now = SystemTime::now().into();
         if gwt_core::github_budget::suppressed_spawn_detail(gate, budget, args, now).is_some() {
             let quota = gwt_core::github_quota::classify_gh_args(args);
             let retry_after = budget
@@ -708,7 +1030,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             return result;
         };
         let quota = gwt_core::github_quota::classify_gh_args(args);
-        let now = chrono::Utc::now();
+        let now = SystemTime::now().into();
         match &result {
             Ok(_) => {
                 gate.record_success(quota);
@@ -804,6 +1126,334 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         )
         .map(|_| ())
         .map_err(sanitize_workflow_error)
+    }
+
+    /// Dispatch the fixed diagnostic workflow once and bind its returned run.
+    pub fn dispatch_diagnostic_workflow(
+        &self,
+        git_ref: &str,
+        inputs: &serde_json::Map<String, Value>,
+    ) -> Result<DiagnosticDispatchAck, ApiError> {
+        if git_ref.trim().is_empty() {
+            return Err(ApiError::Unexpected(
+                "GitHub diagnostic workflow ref is required".into(),
+            ));
+        }
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            (|| {
+                let mut headers = self.auth_headers();
+                for (name, value) in &mut headers {
+                    if name == "X-GitHub-Api-Version" {
+                        *value = "2026-03-10".into();
+                    }
+                }
+                headers.push(("Content-Type".into(), "application/json".into()));
+                let response = self
+                    .transport
+                    .execute(HttpRequest {
+                        method: HttpMethod::Post,
+                        url: format!(
+                            "{}/repos/{}/{}/actions/workflows/windows-diagnostic.yml/dispatches",
+                            self.rest_base, self.owner, self.repo
+                        ),
+                        headers,
+                        body: Some(json!({ "ref": git_ref, "inputs": inputs }).to_string()),
+                    })
+                    .map_err(|_| {
+                        ApiError::Network("GitHub diagnostic workflow request failed".into())
+                    })?;
+                check_status(&response).map_err(sanitize_workflow_error)?;
+                let invalid = || {
+                    ApiError::Unexpected(
+                        "GitHub diagnostic workflow acknowledgment is invalid".into(),
+                    )
+                };
+                if response.status != 200 {
+                    return Err(invalid());
+                }
+                let ack: DiagnosticDispatchAck =
+                    serde_json::from_str(&response.body).map_err(|_| invalid())?;
+                let run_path = format!(
+                    "{}/{}/actions/runs/{}",
+                    self.owner, self.repo, ack.workflow_run_id
+                );
+                if ack.workflow_run_id == 0
+                    || ack.run_url != format!("https://api.github.com/repos/{run_path}")
+                    || ack.html_url != format!("https://github.com/{run_path}")
+                {
+                    return Err(invalid());
+                }
+                Ok(ack)
+            })(),
+        )
+    }
+
+    /// Observe the fixed workflow and assets at one exact default-branch head.
+    pub fn diagnostic_workflow_context(&self) -> Result<Value, ApiError> {
+        let prefix = format!("/repos/{}/{}", self.owner, self.repo);
+        let repository = self.diagnostic_json_get(&prefix)?;
+        let identity = format!("{}/{}", self.owner, self.repo);
+        let branch = repository["default_branch"]
+            .as_str()
+            .filter(|branch| {
+                !branch.is_empty() && branch.len() <= 255 && !branch.chars().any(char::is_control)
+            })
+            .ok_or_else(diagnostic_invalid)?;
+        if repository["full_name"].as_str() != Some(identity.as_str()) {
+            return Err(diagnostic_invalid());
+        }
+        let head = self.diagnostic_json_get(&format!(
+            "{prefix}/git/ref/heads/{}",
+            encode_path_segment(branch)
+        ))?;
+        let commit = head["object"]["sha"]
+            .as_str()
+            .filter(|sha| valid_diagnostic_commit(sha))
+            .ok_or_else(diagnostic_invalid)?;
+        if head["object"]["type"] != "commit" {
+            return Err(diagnostic_invalid());
+        }
+        let workflow = self.diagnostic_json_get(&format!(
+            "{prefix}/actions/workflows/windows-diagnostic.yml"
+        ))?;
+        let workflow_id = workflow["id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(diagnostic_invalid)?;
+        if workflow["path"] != ".github/workflows/windows-diagnostic.yml" {
+            return Err(diagnostic_invalid());
+        }
+        let published = match workflow["state"].as_str() {
+            Some("active") => true,
+            Some("disabled_manually" | "disabled_inactivity" | "disabled_fork" | "deleted") => {
+                false
+            }
+            _ => return Err(diagnostic_invalid()),
+        };
+        let mut context = self.fixed_asset_hashes(commit)?;
+        context.extend(
+            json!({"repository":identity,"default_branch":branch,"workflow_commit":commit,
+            "workflow_id":workflow_id,"published":published})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        Ok(Value::Object(context))
+    }
+
+    /// Return private provider evidence for one exact diagnostic run.
+    pub fn diagnostic_run_snapshot(&self, run_id: u64) -> Result<Value, ApiError> {
+        let (run, artifacts) = self.diagnostic_run_artifacts(run_id)?;
+        let commit = run["head_sha"].as_str().ok_or_else(diagnostic_invalid)?;
+        let mut snapshot = self.fixed_asset_hashes(commit)?;
+        snapshot.insert("artifacts".into(), Value::Array(artifacts));
+        snapshot.insert("run".into(), run);
+        Ok(Value::Object(snapshot))
+    }
+
+    fn diagnostic_run_artifacts(&self, run_id: u64) -> Result<(Value, Vec<Value>), ApiError> {
+        if run_id == 0 {
+            return Err(diagnostic_invalid());
+        }
+        let prefix = format!("/repos/{}/{}/actions/runs/{run_id}", self.owner, self.repo);
+        let run = self.diagnostic_json_get(&prefix)?;
+        if run["id"].as_u64() != Some(run_id)
+            || run["repository"]["full_name"] != format!("{}/{}", self.owner, self.repo)
+            || !run["path"].as_str().is_some_and(|path| {
+                path.split('@').next() == Some(".github/workflows/windows-diagnostic.yml")
+            })
+            || run["event"] != "workflow_dispatch"
+            || !run["head_sha"]
+                .as_str()
+                .is_some_and(valid_diagnostic_commit)
+        {
+            return Err(diagnostic_invalid());
+        }
+        let workflow = self.diagnostic_json_get(&format!(
+            "/repos/{}/{}/actions/workflows/windows-diagnostic.yml",
+            self.owner, self.repo
+        ))?;
+        let workflow_id = workflow["id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(diagnostic_invalid)?;
+        if workflow["path"] != ".github/workflows/windows-diagnostic.yml"
+            || run["workflow_id"].as_u64() != Some(workflow_id)
+        {
+            return Err(diagnostic_invalid());
+        }
+        let page = self.diagnostic_json_get(&format!("{prefix}/artifacts?per_page=100"))?;
+        let artifacts = page["artifacts"]
+            .as_array()
+            .ok_or_else(diagnostic_invalid)?;
+        if artifacts.len() > 100 || page["total_count"].as_u64() != Some(artifacts.len() as u64) {
+            return Err(diagnostic_invalid());
+        }
+        let mut ids = HashSet::new();
+        for artifact in artifacts {
+            let id = artifact["id"]
+                .as_u64()
+                .filter(|id| *id > 0)
+                .ok_or_else(diagnostic_invalid)?;
+            if !ids.insert(id) || artifact["workflow_run"]["id"].as_u64() != Some(run_id) {
+                return Err(diagnostic_invalid());
+            }
+        }
+        Ok((run, artifacts.clone()))
+    }
+
+    fn fixed_asset_hashes(&self, commit: &str) -> Result<serde_json::Map<String, Value>, ApiError> {
+        if !valid_diagnostic_commit(commit) {
+            return Err(diagnostic_invalid());
+        }
+        let mut hashes = serde_json::Map::new();
+        for (key, path) in [
+            (
+                "profile_sha256",
+                ".github/diagnostics/windows/4777-restore-f351-v1/profile.json",
+            ),
+            (
+                "patch_sha256",
+                ".github/diagnostics/windows/4777-restore-f351-v1/diagnostic.patch",
+            ),
+            (
+                "workflow_sha256",
+                ".github/workflows/windows-diagnostic.yml",
+            ),
+            (
+                "harness_sha256",
+                ".github/diagnostics/windows/4777-restore-f351-v1/run.ps1",
+            ),
+        ] {
+            let response = self.diagnostic_get(
+                &format!(
+                    "/repos/{}/{}/contents/{path}?ref={commit}",
+                    self.owner, self.repo
+                ),
+                "application/vnd.github.raw+json",
+            )?;
+            if response.status != 200 {
+                return Err(diagnostic_invalid());
+            }
+            hashes.insert(
+                key.into(),
+                Value::String(hex::encode(Sha256::digest(&response.body))),
+            );
+        }
+        Ok(hashes)
+    }
+
+    /// Fetch a fresh repository/run-bound artifact through one signed redirect.
+    pub fn diagnostic_artifact(&self, run_id: u64, artifact_id: u64) -> Result<Vec<u8>, ApiError> {
+        if artifact_id == 0 {
+            return Err(diagnostic_invalid());
+        }
+        let (_, artifacts) = self.diagnostic_run_artifacts(run_id)?;
+        let artifact = artifacts
+            .iter()
+            .find(|artifact| artifact["id"].as_u64() == Some(artifact_id))
+            .ok_or_else(diagnostic_invalid)?;
+        if artifact["expired"] != false
+            || artifact["size_in_bytes"]
+                .as_u64()
+                .is_none_or(|size| size > DIAGNOSTIC_BODY_LIMIT as u64)
+        {
+            return Err(diagnostic_invalid());
+        }
+        let redirect = self.diagnostic_get(
+            &format!(
+                "/repos/{}/{}/actions/artifacts/{artifact_id}/zip",
+                self.owner, self.repo
+            ),
+            "application/vnd.github+json",
+        )?;
+        if redirect.status != 302 {
+            return Err(diagnostic_invalid());
+        }
+        let locations = redirect
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("location"))
+            .collect::<Vec<_>>();
+        if locations.len() != 1 {
+            return Err(diagnostic_invalid());
+        }
+        let signed = reqwest::Url::parse(&locations[0].1).map_err(|_| diagnostic_invalid())?;
+        if !diagnostic_artifact_host(&signed) {
+            return Err(diagnostic_invalid());
+        }
+        let response = self.diagnostic_http_get(
+            signed.to_string(),
+            vec![
+                ("Accept".into(), "application/zip".into()),
+                ("User-Agent".into(), "gwt-github/0.1".into()),
+            ],
+        )?;
+        if response.status != 200 {
+            return Err(diagnostic_invalid());
+        }
+        Ok(response.body)
+    }
+
+    fn diagnostic_json_get(&self, path: &str) -> Result<Value, ApiError> {
+        let response = self.diagnostic_get(path, "application/vnd.github+json")?;
+        if response.status != 200
+            || response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("link") && value.contains("rel=\"next\"")
+            })
+        {
+            return Err(diagnostic_invalid());
+        }
+        serde_json::from_slice(&response.body).map_err(|_| diagnostic_invalid())
+    }
+
+    fn diagnostic_get(&self, path: &str, accept: &str) -> Result<BinaryHttpResponse, ApiError> {
+        let mut headers = self.auth_headers();
+        for (name, value) in &mut headers {
+            if name == "Accept" {
+                *value = accept.into();
+            }
+        }
+        self.diagnostic_http_get(format!("{}{path}", self.rest_base), headers)
+    }
+
+    fn diagnostic_http_get(
+        &self,
+        url: String,
+        headers: Vec<(String, String)>,
+    ) -> Result<BinaryHttpResponse, ApiError> {
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            (|| {
+                let response = self
+                    .transport
+                    .execute_binary(
+                        HttpRequest {
+                            method: HttpMethod::Get,
+                            url,
+                            headers,
+                            body: None,
+                        },
+                        DIAGNOSTIC_BODY_LIMIT,
+                    )
+                    .map_err(|_| ApiError::Network("GitHub diagnostic read failed".into()))?;
+                if response.body.len() > DIAGNOSTIC_BODY_LIMIT {
+                    return Err(diagnostic_invalid());
+                }
+                if response.status != 302 {
+                    check_status(&HttpResponse {
+                        status: response.status,
+                        headers: response.headers.clone(),
+                        body: String::from_utf8_lossy(&response.body).into_owned(),
+                    })
+                    .map_err(sanitize_workflow_error)?;
+                }
+                Ok(response)
+            })(),
+        )
     }
 
     fn workflow_get(&self, url: String, accept: &str) -> Result<String, ApiError> {
@@ -967,9 +1617,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                     return Err(invalid("comment.id is empty"));
                 }
                 let created_at = required_string(node, "createdAt", operation)?;
-                let created_at = chrono::DateTime::parse_from_rfc3339(&created_at)
-                    .map_err(|_| invalid("comment.createdAt invalid"))?
-                    .with_timezone(&chrono::Utc);
+                let created_at = UtcTimestamp::parse_rfc3339(&created_at)
+                    .ok_or_else(|| invalid("comment.createdAt invalid"))?;
                 Ok(DiscussionComment {
                     id,
                     body: required_string(node, "body", operation)?,
@@ -1187,6 +1836,10 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             ),
             "repository.settings.set" if params.get("topics").is_some() => format!("{root}/topics"),
             "repository.settings.set" => root,
+            "repository.branch_protection.update" => format!(
+                "{root}/branches/{}/protection",
+                params["branch"].as_str().expect("validated branch")
+            ),
             _ => unreachable!("validated operation"),
         };
         let body = self.workflow_get(
@@ -1206,6 +1859,9 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         before: &Value,
     ) -> Result<Value, ApiError> {
         validate_pm_settings(operation, params)?;
+        if operation == "repository.branch_protection.update" {
+            return self.branch_protection_mutate(params, before);
+        }
         let invalid = || {
             pm_settings_error(operation, "settings identity or requested change was not confirmed; inspect remote state before retrying")
         };
@@ -1339,6 +1995,12 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         };
         let repository = format!("{}/{}", self.owner, self.repo);
         let mut projected = match operation {
+            "repository.branch_protection.update" => {
+                let mut projected = branch_protection_put_body(value).ok_or_else(invalid)?;
+                projected["repository"] = repository.into();
+                projected["branch"] = params["branch"].clone();
+                return Ok(projected);
+            }
             "pr.reopen" | "pr.review.submit" => {
                 let repo = value
                     .pointer("/base/repo/full_name")
@@ -1429,6 +2091,101 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             }
         }
         Ok(projected)
+    }
+
+    /// Issue #7311: rewrite only the requested protection fields through the
+    /// full-replacement PUT, then confirm every field of the response.
+    fn branch_protection_mutate(&self, params: &Value, before: &Value) -> Result<Value, ApiError> {
+        let operation = "repository.branch_protection.update";
+        let unconfirmed = || {
+            pm_settings_error(operation, "branch protection identity or requested change was not confirmed; inspect remote state before retrying")
+        };
+        let branch = params["branch"].as_str().expect("validated branch");
+        let mut desired = before.as_object().cloned().ok_or_else(unconfirmed)?;
+        if desired
+            .remove("repository")
+            .as_ref()
+            .and_then(Value::as_str)
+            != Some(format!("{}/{}", self.owner, self.repo).as_str())
+            || desired.remove("branch").as_ref().and_then(Value::as_str) != Some(branch)
+        {
+            return Err(unconfirmed());
+        }
+        let mut desired = Value::Object(desired);
+        // The authorized snapshot must already be a faithful PUT body.
+        if branch_protection_put_body(&put_body_as_protection(&desired)).as_ref() != Some(&desired)
+        {
+            return Err(unconfirmed());
+        }
+        for (key, value) in params.as_object().expect("validated params") {
+            match key.as_str() {
+                "branch" => {}
+                "strict" => {
+                    let checks = desired["required_status_checks"]
+                        .as_object_mut()
+                        .ok_or_else(|| {
+                            pm_settings_error(
+                                operation,
+                                "strict requires existing required status checks; add a context with repository.required_checks.update first",
+                            )
+                        })?;
+                    checks.insert("strict".into(), value.clone());
+                }
+                _ => desired[key] = value.clone(),
+            }
+        }
+        let path = format!(
+            "/repos/{}/{}/branches/{branch}/protection",
+            self.owner, self.repo
+        );
+        let response = self.rest_put(&path, desired.clone())?;
+        let value: Value = serde_json::from_str(&response.body).map_err(|_| unconfirmed())?;
+        let actual = branch_protection_put_body(&value).ok_or_else(unconfirmed)?;
+        if actual != desired {
+            return Err(unconfirmed());
+        }
+        let mut after = actual;
+        after["repository"] = format!("{}/{}", self.owner, self.repo).into();
+        after["branch"] = branch.into();
+        Ok(after)
+    }
+
+    fn resolve_duplicate_issue_id(&self, number: IssueNumber) -> Result<u64, ApiError> {
+        let operation = "resolve duplicate issue ID";
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            (|| {
+                let response = self
+                    .transport
+                    .execute(HttpRequest {
+                        method: HttpMethod::Get,
+                        url: format!(
+                            "{}/repos/{}/{}/issues/{}",
+                            self.rest_base, self.owner, self.repo, number.0
+                        ),
+                        headers: self.auth_headers(),
+                        body: None,
+                    })
+                    .map_err(|error| ApiError::Network(error.to_string()))?;
+                if response.status == 404 {
+                    return Err(ApiError::NotFound(number));
+                }
+                check_status(&response)?;
+                let issue = parse_owner_json(&response.body, operation)?;
+                if !issue["pull_request"].is_null() {
+                    return Err(ApiError::PullRequestInsteadOfIssue(number));
+                }
+                let id = required_u64(&issue, "id", operation)?;
+                if id == 0 || issue["number"].as_u64() != Some(number.0) {
+                    return Err(ApiError::Parse {
+                        operation: operation.into(),
+                        message: format!("invalid identity for duplicate target {number}"),
+                    });
+                }
+                Ok(id)
+            })(),
+        )
     }
 
     fn rest_put(&self, path: &str, body: Value) -> Result<HttpResponse, ApiError> {
@@ -1539,7 +2296,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 budget.record_graphql_response(
                     &gwt_core::github_budget::http_source(&GRAPHQL_BUDGET_ARGS),
                     &rate_limit,
-                    chrono::Utc::now(),
+                    SystemTime::now().into(),
                 );
             }
         }
@@ -1820,6 +2577,35 @@ fn sanitize_workflow_error(error: ApiError) -> ApiError {
     }
 }
 
+fn diagnostic_invalid() -> ApiError {
+    ApiError::Unexpected("GitHub diagnostic evidence is invalid or incomplete".into())
+}
+
+fn valid_diagnostic_commit(commit: &str) -> bool {
+    commit.len() == 40
+        && commit
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn diagnostic_artifact_host(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let storage = host
+        .strip_prefix("productionresultssa")
+        .and_then(|host| host.strip_suffix(".blob.core.windows.net"))
+        .is_some_and(|account| {
+            !account.is_empty()
+                && account.len() <= 5
+                && account.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && (host == "results-receiver.actions.githubusercontent.com" || storage)
+}
+
 fn check_status(resp: &HttpResponse) -> Result<(), ApiError> {
     let lowercase_body = resp.body.to_ascii_lowercase();
     let retry_after = response_header(resp, "retry-after").and_then(|value| value.parse().ok());
@@ -1946,12 +2732,12 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn resolve_gh_token() -> Result<String, ApiError> {
+fn resolve_gh_token(program: &OsStr) -> Result<String, ApiError> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
-        "gh",
+        program,
         &["auth", "token"],
         gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
     )
@@ -1966,13 +2752,26 @@ fn resolve_gh_token() -> Result<String, ApiError> {
     Ok(token)
 }
 
-fn resolve_gh_token_with_deadline(deadline: &ResolutionDeadline) -> Result<String, ApiError> {
+fn noninteractive_token(
+    mut lookup: impl FnMut(&'static str) -> Option<String>,
+) -> Result<String, ApiError> {
+    ["GH_TOKEN", "GITHUB_TOKEN"]
+        .into_iter()
+        .filter_map(&mut lookup)
+        .find(|token| !token.trim().is_empty())
+        .ok_or(ApiError::Unauthorized)
+}
+
+fn resolve_gh_token_with_deadline(
+    program: &OsStr,
+    deadline: &ResolutionDeadline,
+) -> Result<String, ApiError> {
     deadline.remaining("gh auth token")?;
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
-        "gh",
+        program,
         &["auth", "token"],
         gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
         deadline.expires_at(),
@@ -1998,8 +2797,34 @@ fn resolve_gh_token_with_deadline(deadline: &ResolutionDeadline) -> Result<Strin
 
 #[cfg(test)]
 mod transport_tests {
-    #[cfg(unix)]
-    use std::{ffi::OsString, sync::Mutex};
+    #[test]
+    fn unattended_auth_uses_only_existing_environment_credentials() {
+        let mut consulted = Vec::new();
+        assert!(matches!(
+            super::noninteractive_token(|name| {
+                consulted.push(name);
+                None
+            }),
+            Err(crate::client::ApiError::Unauthorized)
+        ));
+        assert_eq!(consulted, ["GH_TOKEN", "GITHUB_TOKEN"]);
+        assert_eq!(
+            super::noninteractive_token(
+                |name| (name == "GITHUB_TOKEN").then(|| "dummy-fallback".into())
+            )
+            .unwrap(),
+            "dummy-fallback"
+        );
+        assert_eq!(
+            super::noninteractive_token(|name| {
+                assert_eq!(name, "GH_TOKEN", "preferred token needs no fallback");
+                Some("dummy-preferred".into())
+            })
+            .unwrap(),
+            "dummy-preferred"
+        );
+    }
+
     use std::{
         io::Write,
         net::TcpListener,
@@ -2015,9 +2840,6 @@ mod transport_tests {
     #[cfg(unix)]
     use super::{resolve_gh_token, resolve_gh_token_with_deadline};
     use crate::client::{IssueClient, IssueNumber, OwnerMutationError};
-
-    #[cfg(unix)]
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct ResponseLossTransport;
 
@@ -2082,31 +2904,6 @@ mod transport_tests {
             body: None,
         };
         (request, server)
-    }
-
-    #[cfg(unix)]
-    struct ScopedEnvVar {
-        name: &'static str,
-        previous: Option<OsString>,
-    }
-
-    #[cfg(unix)]
-    impl ScopedEnvVar {
-        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(name);
-            std::env::set_var(name, value);
-            Self { name, previous }
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for ScopedEnvVar {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.name, value),
-                None => std::env::remove_var(self.name),
-            }
-        }
     }
 
     #[test]
@@ -2189,9 +2986,10 @@ mod transport_tests {
     #[test]
     fn reqwest_execute_rejects_expired_scoped_deadline_before_submission() {
         let transport = ReqwestTransport::new().expect("transport");
-        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() - Duration::from_millis(1),
-        );
+        // A deadline at the captured instant is already expired: the monotonic
+        // operation clock can only reach or pass it before the pre-submit check.
+        let _deadline =
+            gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now());
 
         let error = transport
             .execute(HttpRequest {
@@ -2243,29 +3041,56 @@ mod transport_tests {
 
     #[cfg(unix)]
     #[test]
+    fn stalled_gh_auth_is_terminated_at_the_absolute_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("fake gh directory");
+        let executable = directory.path().join("gh");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\n/bin/sleep 30\nprintf 'late-token\\n'\n",
+        )
+        .expect("fake gh script");
+        let mut permissions = std::fs::metadata(&executable)
+            .expect("fake gh metadata")
+            .permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&executable, permissions).expect("fake gh permissions");
+
+        let started = Instant::now();
+        let deadline =
+            ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
+        let result = resolve_gh_token_with_deadline(executable.as_os_str(), &deadline);
+
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("stalled auth must fail"),
+        };
+        assert!(matches!(error, super::ApiError::Timeout { .. }));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn gh_auth_token_stdout_is_capture_only_for_both_paths() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env_lock = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fake_bin = tempfile::tempdir().expect("fake bin");
         let fake_gh = fake_bin.path().join("gh");
-        std::fs::write(&fake_gh, "#!/bin/sh\nprintf '%s\\n' \"$GWT_TEST_SECRET\"\n")
+        let secret = "unstructured-secret-value-without-known-prefix-92731";
+        std::fs::write(&fake_gh, format!("#!/bin/sh\nprintf '%s\\n' '{secret}'\n"))
             .expect("write fake gh");
         std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755))
             .expect("make fake gh executable");
-        let secret = "unstructured-secret-value-without-known-prefix-92731";
-        let _path = ScopedEnvVar::set("PATH", fake_bin.path());
-        let _secret = ScopedEnvVar::set("GWT_TEST_SECRET", secret);
+        let program = fake_gh.as_os_str();
         let installed_hub = gwt_core::process_console::ProcessConsoleHub::new();
         let _ = gwt_core::process_console::set_global(installed_hub);
         let hub = gwt_core::process_console::global();
 
-        assert_eq!(resolve_gh_token().expect("normal token"), secret);
+        assert_eq!(resolve_gh_token(program).expect("normal token"), secret);
         let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_secs(1));
         assert_eq!(
-            resolve_gh_token_with_deadline(&deadline).expect("deadline token"),
+            resolve_gh_token_with_deadline(program, &deadline).expect("deadline token"),
             secret
         );
 
@@ -2275,6 +3100,46 @@ mod transport_tests {
             .any(|line| line.message.contains(secret));
         assert!(!leaked, "gh auth token stdout reached Process Console");
     }
+}
+
+/// A theme is an Issue that has sub-issues or carries the theme label; any
+/// other node yields `None`.
+fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
+    let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
+    let total = node["subIssuesSummary"]["total"].as_u64().unwrap_or(0);
+    let recorded = node["labels"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL));
+    if total == 0 && !recorded {
+        return None;
+    }
+    let sub_issues = node["subIssues"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|sub| {
+            Some(ThemeSubIssue {
+                number: IssueNumber(sub["number"].as_u64()?),
+                title: text(sub, "title"),
+                state: parse_issue_state(sub["state"].as_str().unwrap_or_default()),
+                url: text(sub, "url"),
+                in_repository: sub["repository"]["nameWithOwner"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(repository)),
+            })
+        })
+        .collect();
+    Some(ThemeIssue {
+        number: IssueNumber(node["number"].as_u64()?),
+        title: text(node, "title"),
+        body: text(node, "body"),
+        url: text(node, "url"),
+        sub_issues_total: total,
+        sub_issues_completed: node["subIssuesSummary"]["completed"].as_u64().unwrap_or(0),
+        sub_issues,
+    })
 }
 
 fn parse_issue_state(s: &str) -> IssueState {
@@ -2348,6 +3213,21 @@ fn parse_graphql_issue(issue: &Value) -> Result<IssueSnapshot, ApiError> {
         .unwrap_or_default();
     Ok(IssueSnapshot {
         number: IssueNumber(number),
+        // GraphQL names a bot without the `[bot]` suffix REST gives the same
+        // account. Author trust compares one spelling, so store the REST one.
+        author_login: issue
+            .pointer("/author/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(|login| {
+                let bot =
+                    issue.pointer("/author/__typename").and_then(Value::as_str) == Some("Bot");
+                if bot && !login.ends_with("[bot]") {
+                    format!("{login}[bot]")
+                } else {
+                    login.to_string()
+                }
+            }),
         title,
         body,
         labels,
@@ -2393,6 +3273,11 @@ fn parse_rest_issue(json: &Value) -> Result<IssueSnapshot, ApiError> {
         .unwrap_or_default();
     Ok(IssueSnapshot {
         number: IssueNumber(number),
+        author_login: json
+            .pointer("/user/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(str::to_string),
         title,
         body,
         labels,
@@ -2543,7 +3428,7 @@ fn parse_owner_comment(value: &Value, operation: &str) -> Result<RepositoryComme
         .and_then(Value::as_str)
         .ok_or_else(|| parse("comment updated_at missing"))?
         .to_string();
-    if chrono::DateTime::parse_from_rfc3339(&updated_at).is_err() {
+    if UtcTimestamp::parse_rfc3339(&updated_at).is_none() {
         return Err(parse("comment updated_at is not RFC3339"));
     }
     let author = value
@@ -2742,7 +3627,7 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
     issue: issueOrPullRequest(number:$number){
       __typename
       ... on Issue {
-        number title body state updatedAt
+        number title body state updatedAt author{login __typename}
         labels(first:50){nodes{name}}
         comments(first:100, after:$after){
           nodes{databaseId body updatedAt}
@@ -2759,6 +3644,26 @@ query($owner:String!,$repo:String!,$number:Int!){
   rateLimit{cost remaining resetAt nodeCount}
   repository(owner:$owner, name:$repo){
     issue: issueOrPullRequest(number:$number){ __typename ... on Issue { updatedAt } }
+  }
+}
+"#;
+
+/// How many pages of open Issues one theme listing reads (100 per page).
+const THEME_LISTING_MAX_PAGES: usize = 10;
+
+const LIST_THEMES_QUERY: &str = r#"
+query($owner:String!,$repo:String!,$after:String){
+  rateLimit{cost remaining resetAt nodeCount}
+  repository(owner:$owner, name:$repo){
+    issues(states:OPEN, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
+      nodes{
+        number title body url
+        labels(first:20){ nodes{ name } }
+        subIssuesSummary{ total completed }
+        subIssues(first:100){ nodes{ number title state url repository{ nameWithOwner } } }
+      }
+      pageInfo{ hasNextPage endCursor }
+    }
   }
 }
 "#;
@@ -2969,8 +3874,7 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                     .get("created_at")
                     .and_then(Value::as_str)
                     .ok_or_else(malformed)?;
-                let at =
-                    chrono::DateTime::parse_from_rfc3339(created_at).map_err(|_| malformed())?;
+                let at = UtcTimestamp::parse_rfc3339(created_at).ok_or_else(malformed)?;
                 let key = (at, id);
                 if latest
                     .as_ref()
@@ -3219,12 +4123,37 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         if state == IssueState::Closed {
             if let Some(reason) = reason {
                 payload["state_reason"] = json!(reason.as_str());
+                if let IssueCloseReason::Duplicate(target) = reason {
+                    payload["duplicate_issue_id"] = json!(self.resolve_duplicate_issue_id(target)?);
+                }
             }
         }
         let resp = self.rest_patch(&path, payload)?;
         let value: Value = serde_json::from_str(&resp.body)
             .map_err(|e| ApiError::Unexpected(format!("set_state json: {e}")))?;
         parse_rest_issue(&value)
+    }
+
+    fn list_themes(&self) -> Result<ThemeListing, ApiError> {
+        let repository = format!("{}/{}", self.owner, self.repo);
+        let mut listing = ThemeListing::default();
+        let mut after = Value::Null;
+        for _ in 0..THEME_LISTING_MAX_PAGES {
+            let value = self.graphql(
+                LIST_THEMES_QUERY,
+                json!({ "owner": self.owner, "repo": self.repo, "after": after }),
+            )?;
+            let issues = &value["data"]["repository"]["issues"];
+            for node in issues["nodes"].as_array().into_iter().flatten() {
+                listing.themes.extend(parse_theme_issue(node, &repository));
+            }
+            if issues["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+                return Ok(listing);
+            }
+            after = issues["pageInfo"]["endCursor"].clone();
+        }
+        listing.truncated = true;
+        Ok(listing)
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
@@ -3782,11 +4711,13 @@ fn required_u64(value: &Value, field: &str, operation: &str) -> Result<u64, ApiE
 
 #[cfg(test)]
 mod check_status_tests {
+    use std::time::{Duration, SystemTime};
+
     use serde_json::json;
 
     use super::{
         check_status, classify_graphql_errors, HttpError, HttpIssueClient, HttpRequest,
-        HttpResponse, HttpTransport, ResolutionDeadline,
+        HttpResponse, HttpTransport, ResolutionDeadline, UtcTimestamp,
     };
     use crate::client::{ApiError, IssueClient, SpecListFilter};
 
@@ -3896,15 +4827,15 @@ mod check_status_tests {
         let ledger = gwt_core::github_budget::BudgetLedger::at(temp.path());
         let gate: &'static gwt_core::github_quota::QuotaGate =
             Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
-        let now = chrono::Utc::now();
+        let now = SystemTime::now();
         ledger.record_block(
             &gwt_core::github_quota::RateLimitBlock {
                 resource: "graphql".to_string(),
                 limit: 5000,
                 remaining: 0,
-                reset_at: now + chrono::Duration::seconds(300),
+                reset_at: (now + Duration::from_secs(300)).into(),
             },
-            now,
+            now.into(),
         );
         let transport = crate::client::http::FakeTransport::new();
         let client = HttpIssueClient::with_transport(transport, "token".to_string(), "octo", "gwt")
@@ -3938,12 +4869,12 @@ mod check_status_tests {
             ledger
                 .active_block(
                     gwt_core::github_quota::GitHubQuota::GraphQl,
-                    chrono::Utc::now()
+                    SystemTime::now().into()
                 )
                 .is_some(),
             "the refusal opens the persisted window"
         );
-        let snapshot = ledger.snapshot(chrono::Utc::now());
+        let snapshot = ledger.snapshot(SystemTime::now().into());
         assert_eq!(
             snapshot.local["graphql"].calls_last_hour, 1,
             "the sent call was counted: {:?}",
@@ -3997,7 +4928,7 @@ mod check_status_tests {
         assert_eq!(page.cursor.as_deref(), Some("full-page-cursor"));
         assert!(page.has_next_page);
         assert_eq!(
-            ledger.snapshot(chrono::Utc::now()).local["graphql"].points_last_hour,
+            ledger.snapshot(SystemTime::now().into()).local["graphql"].points_last_hour,
             3
         );
         let request: serde_json::Value =
@@ -4014,9 +4945,9 @@ mod check_status_tests {
                 resource: "graphql".into(),
                 limit: 5000,
                 remaining: 0,
-                reset_at: chrono::Utc::now() + chrono::Duration::seconds(300),
+                reset_at: (SystemTime::now() + Duration::from_secs(300)).into(),
             },
-            chrono::Utc::now(),
+            SystemTime::now().into(),
         );
         assert!(matches!(
             client.board_discussions(None),
@@ -4079,12 +5010,12 @@ mod check_status_tests {
                 id: "C_1".into(),
                 body: "message".into(),
                 author: "owner".into(),
-                created_at: "2026-10-16T00:00:00Z".parse().unwrap(),
+                created_at: UtcTimestamp::parse_rfc3339("2026-10-16T00:00:00Z").unwrap(),
             }]
         );
         assert_eq!(page.cursor.as_deref(), Some("cursor"));
         assert_eq!(
-            ledger.snapshot(chrono::Utc::now()).local["graphql"].points_last_hour,
+            ledger.snapshot(SystemTime::now().into()).local["graphql"].points_last_hour,
             3
         );
         client.transport().enqueue(HttpResponse {
@@ -4096,7 +5027,7 @@ mod check_status_tests {
             .add_discussion_comment(&page.discussion_id, "message")
             .unwrap();
         assert_eq!(
-            ledger.snapshot(chrono::Utc::now()).local["graphql"].calls_last_hour,
+            ledger.snapshot(SystemTime::now().into()).local["graphql"].calls_last_hour,
             2
         );
         let requests = client.transport().recorded();
@@ -4117,9 +5048,9 @@ mod check_status_tests {
                 resource: "graphql".into(),
                 limit: 5000,
                 remaining: 0,
-                reset_at: chrono::Utc::now() + chrono::Duration::seconds(300),
+                reset_at: (SystemTime::now() + Duration::from_secs(300)).into(),
             },
-            chrono::Utc::now(),
+            SystemTime::now().into(),
         );
         assert!(matches!(
             client.discussion_comments(42, None),
@@ -4270,6 +5201,40 @@ mod check_status_tests {
 }
 
 #[cfg(test)]
+mod issue_author_tests {
+    use super::*;
+
+    /// Issue #7632: GraphQL names a bot without the `[bot]` suffix REST uses.
+    /// One Issue must carry one author spelling whichever endpoint read it.
+    #[test]
+    fn graphql_and_rest_report_the_same_bot_author() {
+        assert!(FETCH_ISSUE_QUERY.contains("author{login __typename}"));
+        let graphql = |login: &str, kind: &str| {
+            parse_graphql_issue(&json!({
+                "number": 1, "updatedAt": "2026-11-18T00:00:00Z",
+                "author": {"login": login, "__typename": kind},
+            }))
+            .unwrap()
+            .author_login
+        };
+        let rest = parse_rest_issue(&json!({
+            "number": 1, "updated_at": "2026-11-18T00:00:00Z",
+            "user": {"login": "github-actions[bot]"},
+        }))
+        .unwrap()
+        .author_login;
+
+        assert_eq!(graphql("github-actions", "Bot"), rest);
+        assert_eq!(graphql("github-actions[bot]", "Bot"), rest);
+        assert_eq!(
+            graphql("github-actions", "User").as_deref(),
+            Some("github-actions"),
+            "a user account must never be promoted to the trusted bot spelling"
+        );
+    }
+}
+
+#[cfg(test)]
 mod label_assignment_tests {
     use super::*;
 
@@ -4324,6 +5289,24 @@ mod label_assignment_tests {
         assert!(requests.iter().all(|r| r.method == HttpMethod::Get
             && r.headers
                 .contains(&("Authorization".into(), "Bearer token".into()))));
+    }
+
+    #[test]
+    fn label_assignment_keeps_leap_seconds_in_order_and_on_the_wire() {
+        let mut normal = event(3, "labeled", "urgent", "first");
+        normal["created_at"] = json!("2016-12-31T23:59:59.999999999Z");
+        let mut leap = event(2, "labeled", "urgent", "second");
+        leap["created_at"] = json!("2017-01-01T00:59:60.125+01:00");
+
+        let transport = FakeTransport::new();
+        transport.enqueue(response(vec![normal, leap], false));
+        let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+        let assignment = client
+            .fetch_label_assignment(IssueNumber(7), "urgent")
+            .unwrap()
+            .unwrap();
+        assert_eq!(assignment.actor.as_deref(), Some("second"));
+        assert_eq!(assignment.created_at, "2017-01-01T00:59:60.125+01:00");
     }
 
     #[test]

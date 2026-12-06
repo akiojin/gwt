@@ -39,6 +39,14 @@ jobs:
           tool: cargo-deny@0.19.4
       - name: Run cargo deny (advisories + sources)
         run: cargo deny check advisories sources
+      # SPEC #6943 AC-9: keep npm policy in this existing required check.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Test frontend dependency gate
+        run: node --test scripts/check-frontend-deps.test.mjs
+      - name: Check frontend licenses and production advisories
+        run: node scripts/check-frontend-deps.mjs
   lint:
     name: Clippy & Rustfmt
     # Issue #5173: coverage / Rust Coverage is required independently, so
@@ -69,7 +77,7 @@ jobs:
       # the script and not GitHub reports a dependency-install failure. The
       # measured step distribution behind the numbers is recorded in test.yml.
       - name: Install tray + GTK dependencies (Linux)
-        run: sudo GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
         timeout-minutes: 18
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
@@ -82,6 +90,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete@0.9.2
+      - name: Check unused dependencies
+        run: cargo machete --with-metadata crates
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Check formatting
@@ -153,11 +167,11 @@ jobs:
   # gwt-core` would leave the macOS-gated code in gwt-agent, gwt-config and
   # gwt-clipboard unlinted here while still failing the local gate, which is
   # the same divergence in a smaller shape. The repository is public, so the
-  # macOS runner costs queue time rather than billed minutes; `macos-workspace`
+  # macOS runner costs queue time rather than billed minutes; `macos-workspace-v2`
   # is warmed for it by cache-warm.yml.
   lint-macos:
     name: Clippy (macOS)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       # Mirrors build.yml's check-macos: the pre-installed Rust on macOS
@@ -177,11 +191,12 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-          shared-key: macos-workspace
+          # Clippy must not win the immutable cache key with metadata-only artifacts.
+          save-if: 'false'
+          shared-key: macos-workspace-v2
         continue-on-error: true
       # 45 and not the Windows job's 30: `Check (macOS)` runs 1-2 min warm, and
-      # the ubuntu clippy gate runs ~4.5 min warm, but `macos-workspace` is
+      # the ubuntu clippy gate runs ~4.5 min warm, but `macos-workspace-v2` is
       # warmed from this commit onward and the first runs restore a scope built
       # for `cargo check -p gwt-core -p gwt` alone. The cap is the outer net for
       # that cold start, not the expected duration.

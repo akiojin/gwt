@@ -14,6 +14,9 @@
 //! flow through here unchanged — the handler emits the same
 //! `BackendEvent::BoardEntries` / `BackendEvent::BoardError` responses.
 
+use futures_util::StreamExt;
+use gwt_core::timestamp::UtcTimestamp;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -28,8 +31,8 @@ use gwt_core::{
 use gwt::board_audience::{gui_default_board_scope, post_audience_for_gui};
 
 use super::{
-    combined_window_id, same_worktree_path, AppRuntime, BackendEvent, OutboundEvent,
-    WindowGeometry, WindowPreset,
+    combined_window_id, same_worktree_path, AppRuntime, BackendEvent, OutboundEvent, UserEvent,
+    WindowPreset,
 };
 
 pub(super) fn gui_default_board_scope_for_project(
@@ -243,9 +246,8 @@ impl AppRuntime {
         client_id: &str,
         id: &str,
         origin_session_id: &str,
-        bounds: Option<WindowGeometry>,
     ) -> Vec<OutboundEvent> {
-        let (tab_id, board_geometry) = match self.board_surface_context(id) {
+        let tab_id = match self.board_surface_context(id) {
             Ok(context) => context,
             Err(message) => return board_error(client_id, id, message),
         };
@@ -260,7 +262,7 @@ impl AppRuntime {
             .find(|(_, session)| session.session_id == origin_session_id)
             .map(|(window_id, _)| window_id.clone());
         if let Some(window_id) = live_window_id {
-            let events = self.focus_window_events(&window_id, bounds);
+            let events = self.focus_window_events(&window_id);
             return if events.is_empty() {
                 board_error(
                     client_id,
@@ -276,7 +278,7 @@ impl AppRuntime {
             Ok(config) => config,
             Err(message) => return board_error(client_id, id, message),
         };
-        match self.spawn_agent_window(&tab_id, config, bounds.unwrap_or(board_geometry), None) {
+        match self.spawn_agent_window(&tab_id, config, None) {
             Ok(events) => events,
             Err(message) => board_error(client_id, id, message),
         }
@@ -345,7 +347,7 @@ impl AppRuntime {
         Ok(config)
     }
 
-    fn board_surface_context(&self, id: &str) -> Result<(String, WindowGeometry), String> {
+    fn board_surface_context(&self, id: &str) -> Result<String, String> {
         let address = self
             .window_lookup
             .get(id)
@@ -360,7 +362,7 @@ impl AppRuntime {
         if window.preset != WindowPreset::Board {
             return Err("Window is not a Board surface".to_string());
         }
-        Ok((address.tab_id.clone(), window.geometry.clone()))
+        Ok(address.tab_id.clone())
     }
 
     pub(crate) fn record_workspace_board_milestone_event(
@@ -479,7 +481,7 @@ pub(crate) fn attach_board_body_html(entries: &mut [coordination::BoardEntry]) {
 /// Keep the source too: remote providers can reuse IDs in different channels.
 #[derive(Default)]
 struct BoardBodyHtmlCache {
-    entries: HashMap<String, (chrono::DateTime<chrono::Utc>, String, String)>,
+    entries: HashMap<String, (UtcTimestamp, String, String)>,
 }
 
 impl BoardBodyHtmlCache {
@@ -503,6 +505,100 @@ impl BoardBodyHtmlCache {
         );
         html
     }
+}
+
+fn board_snapshot_events(
+    project_root: &Path,
+    client_id: &str,
+    id: &str,
+    all: bool,
+) -> Vec<OutboundEvent> {
+    let scope = match board_read_scope(project_root, all) {
+        Ok(scope) => scope,
+        Err(error) => return vec![board_read_error(client_id, id, error)],
+    };
+    // Issue #7642: every saved PM report is on the Board before it is shown.
+    gwt::pm_report_board::publish_best_effort(project_root);
+    let snapshot_result = if matches!(scope, gwt_core::coordination::BoardAudienceScope::All) {
+        gwt::board_provider::load_snapshot(project_root)
+    } else {
+        gwt::board_provider::load_snapshot_for_scope(project_root, &scope)
+    };
+    match snapshot_result {
+        Ok(snapshot) => {
+            let mut entries = snapshot.board.entries;
+            attach_board_body_html(&mut entries);
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::BoardEntries {
+                    id: id.to_string(),
+                    entries,
+                    has_more_before: snapshot.board.has_more_before,
+                },
+            )]
+        }
+        Err(error) => vec![board_read_error(client_id, id, error.to_string())],
+    }
+}
+
+fn board_history_events(
+    project_root: &Path,
+    client_id: &str,
+    id: &str,
+    before_entry_id: Option<&str>,
+    limit: usize,
+    all: bool,
+) -> Vec<OutboundEvent> {
+    let scope = match board_read_scope(project_root, all) {
+        Ok(scope) => scope,
+        Err(error) => return vec![board_read_error(client_id, id, error)],
+    };
+    let page_result = if matches!(scope, gwt_core::coordination::BoardAudienceScope::All) {
+        gwt::board_provider::load_entries_before(project_root, before_entry_id, limit)
+    } else {
+        gwt::board_provider::load_entries_before_for_scope(
+            project_root,
+            before_entry_id,
+            limit,
+            &scope,
+        )
+    };
+    match page_result {
+        Ok(page) => {
+            let mut entries = page.entries;
+            attach_board_body_html(&mut entries);
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::BoardHistoryPage {
+                    id: id.to_string(),
+                    entries,
+                    has_more_before: page.has_more_before,
+                },
+            )]
+        }
+        Err(error) => vec![board_read_error(client_id, id, error.to_string())],
+    }
+}
+
+fn board_read_scope(
+    project_root: &Path,
+    all: bool,
+) -> Result<coordination::BoardAudienceScope, String> {
+    if all {
+        Ok(coordination::BoardAudienceScope::All)
+    } else {
+        gui_default_board_scope_for_project(project_root).map_err(|error| error.to_string())
+    }
+}
+
+fn board_read_error(client_id: &str, id: &str, message: String) -> OutboundEvent {
+    OutboundEvent::reply(
+        client_id,
+        BackendEvent::BoardError {
+            id: id.to_string(),
+            message,
+        },
+    )
 }
 
 impl AppRuntime {
@@ -554,49 +650,13 @@ impl AppRuntime {
         } else {
             self.board_all_view_windows.remove(id);
         }
-
-        let scope = if all {
-            gwt_core::coordination::BoardAudienceScope::All
-        } else {
-            match gui_default_board_scope_for_project(&project_root) {
-                Ok(scope) => scope,
-                Err(error) => {
-                    return vec![OutboundEvent::reply(
-                        client_id,
-                        BackendEvent::BoardError {
-                            id: id.to_string(),
-                            message: error.to_string(),
-                        },
-                    )];
-                }
-            }
-        };
-        let snapshot_result = if matches!(scope, gwt_core::coordination::BoardAudienceScope::All) {
-            gwt::board_provider::load_snapshot(&project_root)
-        } else {
-            gwt::board_provider::load_snapshot_for_scope(&project_root, &scope)
-        };
-        match snapshot_result {
-            Ok(snapshot) => {
-                let mut entries = snapshot.board.entries;
-                attach_board_body_html(&mut entries);
-                vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::BoardEntries {
-                        id: id.to_string(),
-                        entries,
-                        has_more_before: snapshot.board.has_more_before,
-                    },
-                )]
-            }
-            Err(error) => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::BoardError {
-                    id: id.to_string(),
-                    message: error.to_string(),
-                },
-            )],
-        }
+        let client_id = client_id.to_string();
+        let id = id.to_string();
+        let task_client = client_id.clone();
+        let task_id = id.clone();
+        self.spawn_board_read(&client_id, &id, move || {
+            board_snapshot_events(&project_root, &task_client, &task_id, all)
+        })
     }
 
     pub(crate) fn load_board_history_events(
@@ -649,51 +709,39 @@ impl AppRuntime {
         } else {
             self.board_all_view_windows.remove(id);
         }
-
-        let scope = if all {
-            gwt_core::coordination::BoardAudienceScope::All
-        } else {
-            match gui_default_board_scope_for_project(&project_root) {
-                Ok(scope) => scope,
-                Err(error) => {
-                    return vec![OutboundEvent::reply(
-                        client_id,
-                        BackendEvent::BoardError {
-                            id: id.to_string(),
-                            message: error.to_string(),
-                        },
-                    )];
-                }
-            }
-        };
-        let page_result = if matches!(scope, gwt_core::coordination::BoardAudienceScope::All) {
-            gwt::board_provider::load_entries_before(&project_root, before_entry_id, limit)
-        } else {
-            gwt::board_provider::load_entries_before_for_scope(
+        let client_id = client_id.to_string();
+        let id = id.to_string();
+        let before_entry_id = before_entry_id.map(str::to_string);
+        let task_client = client_id.clone();
+        let task_id = id.clone();
+        self.spawn_board_read(&client_id, &id, move || {
+            board_history_events(
                 &project_root,
-                before_entry_id,
+                &task_client,
+                &task_id,
+                before_entry_id.as_deref(),
                 limit,
-                &scope,
+                all,
             )
-        };
-        match page_result {
-            Ok(page) => {
-                let mut entries = page.entries;
-                attach_board_body_html(&mut entries);
-                vec![OutboundEvent::reply(
-                    client_id,
-                    BackendEvent::BoardHistoryPage {
-                        id: id.to_string(),
-                        entries,
-                        has_more_before: page.has_more_before,
-                    },
-                )]
-            }
+        })
+    }
+
+    /// Issue #7702: disk read and HTML render stay off the GUI thread. The
+    /// caller registers `board_all_view_windows` before this spawn.
+    fn spawn_board_read<F>(&self, client_id: &str, id: &str, read: F) -> Vec<OutboundEvent>
+    where
+        F: FnOnce() -> Vec<OutboundEvent> + Send + 'static,
+    {
+        let proxy = self.proxy.clone();
+        match self.blocking_tasks.try_spawn(move || {
+            proxy.send(UserEvent::Dispatch(read()));
+        }) {
+            Ok(()) => Vec::new(),
             Err(error) => vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardError {
                     id: id.to_string(),
-                    message: error.to_string(),
+                    message: error,
                 },
             )],
         }
@@ -741,9 +789,7 @@ impl AppRuntime {
     }
 
     /// Issue #4406: apply a Board refresh that ran off the GUI event loop.
-    /// A Work milestone is merged into the cached Active Work view, the same
-    /// cache-only path the Workspace watcher takes (Issue #3783); rebuilding
-    /// Active Work here cost seconds per Board post.
+    /// A Work milestone shares the Workspace watcher's background preparation.
     pub(crate) fn apply_board_projection_refresh(
         &mut self,
         refreshed: BoardProjectionRefreshed,
@@ -752,6 +798,7 @@ impl AppRuntime {
             context,
             mut events,
             milestone,
+            decision_notifications,
         } = refreshed;
         if !context
             .as_ref()
@@ -759,19 +806,35 @@ impl AppRuntime {
         {
             return Vec::new();
         }
+        let context = context.as_ref().expect("current Board project context");
+        self.queue_board_decision_notifications(context, decision_notifications);
         events.retain(|event| match &event.event {
             BackendEvent::BoardEntries { id, .. } => {
-                self.project_key_for_window(id)
-                    == context.as_ref().map(|context| &context.project_key)
+                self.project_key_for_window(id) == Some(&context.project_key)
             }
             _ => false,
         });
         if let Some((project_root, projection)) = milestone {
-            events.extend(
-                self.apply_workspace_projection_title_sync_cache_only(&project_root, &projection),
-            );
+            self.queue_workspace_projection_patch(&project_root, Box::new(projection));
         }
         events
+    }
+
+    /// Submit the history-sized notification batch off the GUI event loop.
+    fn queue_board_decision_notifications(
+        &self,
+        context: &super::ProjectContext,
+        notifications: Vec<BoardDecisionNotification>,
+    ) {
+        if notifications.is_empty() {
+            return;
+        }
+        let root = context.project_root.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            notify_board_decisions(&root, notifications);
+        }) {
+            tracing::warn!(%error, "Board notification worker unavailable");
+        }
     }
 
     #[cfg(test)]
@@ -782,6 +845,46 @@ impl AppRuntime {
         let job = self.board_projection_refresh_job(project_root);
         let (refreshed, _) = run_board_projection_refresh(job, BoardScopedViews::new());
         self.apply_board_projection_refresh(refreshed)
+    }
+}
+
+/// The project owner validates the saved decision and its exact recipient
+/// before delivering this fixed pointer to the session.
+fn notify_board_decisions(root: &Path, notifications: Vec<BoardDecisionNotification>) {
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())
+        .and_then(|executor| {
+            executor.block_on(async {
+                let client =
+                    gwt::project_runtime::client::ProjectRuntimeClient::from_current_project(
+                        root,
+                        &gwt_core::paths::gwt_home(),
+                    )
+                    .await?;
+                // One client and a bounded number of concurrent commands keep
+                // the notification backlog out of the blocking worker pool.
+                futures_util::stream::iter(notifications)
+                    .for_each_concurrent(8, |notification| async {
+                        let result = client
+                            .command(
+                                gwt::project_runtime::events::OwnerCommand::NotifyBoardDecision {
+                                    entry_id: notification.entry_id,
+                                    session_id: notification.session_id,
+                                },
+                            )
+                            .await;
+                        if let Err(error) = result {
+                            tracing::warn!(%error, "project owner declined Board notification");
+                        }
+                    })
+                    .await;
+                Ok::<(), String>(())
+            })
+        });
+    if let Err(error) = result {
+        tracing::warn!(%error, "project owner declined Board notification");
     }
 }
 
@@ -813,6 +916,14 @@ pub(crate) struct BoardProjectionRefreshed {
     /// The Workspace projection after the latest post was recorded as a Work
     /// milestone, when it resolved to one.
     pub(crate) milestone: Option<(PathBuf, workspace_projection::WorkspaceProjection)>,
+    /// Saved decision pointers, independent of whether any Board window is open.
+    pub(crate) decision_notifications: Vec<BoardDecisionNotification>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BoardDecisionNotification {
+    pub(super) entry_id: String,
+    pub(super) session_id: String,
 }
 
 /// Scoped Board views of one project, by Board window, kept between refreshes
@@ -836,6 +947,24 @@ pub(crate) fn run_board_projection_refresh(
     let Ok(snapshot) = gwt::board_provider::load_snapshot(&job.project_root) else {
         return (refreshed, views);
     };
+    refreshed.decision_notifications = snapshot
+        .board
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == BoardEntryKind::Decision)
+        .flat_map(|entry| {
+            entry
+                .mentions
+                .iter()
+                .filter(|mention| {
+                    mention.target_kind == coordination::BoardMentionTargetKind::Session
+                })
+                .map(|mention| BoardDecisionNotification {
+                    entry_id: entry.id.clone(),
+                    session_id: mention.target.clone(),
+                })
+        })
+        .collect();
     for window in job.windows {
         let scope = if window.all_view {
             coordination::BoardAudienceScope::All
@@ -865,7 +994,7 @@ pub(crate) fn run_board_projection_refresh(
                 .iter()
                 .map(|entry| entry.updated_at)
                 .max()
-                .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC)
+                .unwrap_or(UtcTimestamp::MIN)
         });
         // All uses the same bounded cache as Workspace/Broadcast. The core
         // hot cursor handles ordinary appends without rereading event segments.
@@ -902,8 +1031,8 @@ pub(crate) fn run_board_projection_refresh(
         }) {
             if let Some(since) = since {
                 let since = since
-                    .checked_sub_signed(chrono::Duration::nanoseconds(1))
-                    .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
+                    .checked_add(-time::Duration::nanoseconds(1))
+                    .unwrap_or(UtcTimestamp::MIN);
                 match gwt::board_provider::load_entries_since(&window.tab_project_root, since) {
                     Ok(recent) => {
                         let mut ids = entries
@@ -963,9 +1092,33 @@ fn persist_workspace_board_milestone(
     project_root: &Path,
     entry: &coordination::BoardEntry,
 ) -> gwt_core::Result<(workspace_projection::WorkspaceProjection, bool)> {
-    workspace_projection::transact_workspace_state(
+    let projection = workspace_projection::load_or_default_workspace_projection(project_root)?;
+    let work_items = workspace_projection::load_or_synthesize_workspace_work_items(project_root)?;
+    let work_event_root = workspace_projection::resolve_workspace_work_event_from_board_entry(
+        &projection,
+        &work_items,
+        entry,
+    )
+    .and_then(|event| event.execution_container?.worktree_path)
+    .unwrap_or_else(|| project_root.to_path_buf());
+    workspace_projection::transact_workspace_state_for_work_event_root_with_preflight(
         project_root,
+        &work_event_root,
         |projection, work_items, _work_items_persisted| {
+            let current_root = workspace_projection::resolve_workspace_work_event_from_board_entry(
+                projection, work_items, entry,
+            )
+            .and_then(|event| event.execution_container?.worktree_path)
+            .unwrap_or_else(|| project_root.to_path_buf());
+            if current_root != work_event_root {
+                return Err(gwt_core::error::GwtError::Other(
+                    "Board milestone Worktree assignment changed; retry with current state".into(),
+                ));
+            }
+            Ok(())
+        },
+        |projection, work_items, _work_items_persisted| {
+            // The locked preflight rejects changed roots before migration writes.
             let Some(event) = workspace_projection::resolve_workspace_work_event_from_board_entry(
                 projection, work_items, entry,
             ) else {
@@ -1006,7 +1159,7 @@ mod body_html_tests {
             cache.html_for(&entry, |_| panic!("unchanged body rendered again")),
             first
         );
-        entry.updated_at += chrono::Duration::seconds(1);
+        entry.updated_at += time::Duration::seconds(1);
         entry.body = "**new**".into();
         let next = cache.html_for(&entry, gwt::board_remote::markdown::markdown_to_html);
         assert!(next.contains("<strong>new</strong>"));

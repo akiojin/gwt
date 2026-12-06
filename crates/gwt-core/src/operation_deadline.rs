@@ -1,5 +1,7 @@
 //! Thread-scoped absolute deadlines for synchronous local operations.
 
+use crate::timestamp::UtcTimestamp;
+
 use std::{
     cell::Cell,
     fs::File,
@@ -84,6 +86,12 @@ pub struct ScopedOperationClock {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ScopedOperationClock {
+    /// Capture an explicitly fixed clock for a synchronous scoped worker.
+    /// `None` preserves the host clock when the parent has no test override.
+    pub fn current() -> Option<Instant> {
+        TEST_NOW.with(Cell::get)
+    }
+
     pub fn set(now: Instant) -> Self {
         Self {
             previous: TEST_NOW.with(|current| current.replace(Some(now))),
@@ -165,6 +173,8 @@ pub struct NamedFileLock {
     file: File,
     holder_path: PathBuf,
     locked: bool,
+    /// A shared holder never wrote the single holder file and must not clear it.
+    shared: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -202,6 +212,32 @@ impl NamedFileLock {
         Self::acquire_with_observer(path, operation, true, on_first_contention)
     }
 
+    /// Wait for shared ownership using the ambient operation deadline.
+    ///
+    /// Shared holders run together and exclude every exclusive holder. They
+    /// record no holder metadata: the one holder file cannot name several.
+    pub fn acquire_shared(path: &Path, operation: &str) -> io::Result<Self> {
+        let file = open_named_lock(path)?;
+        let holder_path = named_lock_holder_path(path);
+        let mut contention_observed = false;
+        lock_with_observer(&file, true, || contention_observed = true).map_err(|error| {
+            if contention_observed {
+                named_lock_error(&holder_path, operation, error)
+            } else {
+                io::Error::new(
+                    error.kind(),
+                    format!("{error}; operation={operation}; lock_contention=not_observed"),
+                )
+            }
+        })?;
+        Ok(Self {
+            file,
+            holder_path,
+            locked: true,
+            shared: true,
+        })
+    }
+
     fn acquire_with_observer(
         path: &Path,
         operation: &str,
@@ -216,6 +252,8 @@ impl NamedFileLock {
         let mut contention_observed = false;
         let result = lock_exclusive_with_observer(&file, || {
             contention_observed = true;
+            #[cfg(any(test, feature = "test-support"))]
+            notify_named_lock_contention(path);
             on_first_contention();
             if report_contention {
                 let _ = named_lock_error(
@@ -226,12 +264,21 @@ impl NamedFileLock {
             }
         });
         if operation == "pm_prefs" {
-            tracing::info!(
-                target: "gwt.pm.refresh",
-                stage = "pm_prefs.lock", duration_ms = started.elapsed().as_secs_f64() * 1000.0,
-                ?remaining_budget_ms, contention_observed, success = result.is_ok(),
-                "PM refresh stage"
-            );
+            if contention_observed || result.is_err() {
+                tracing::warn!(
+                    target: "gwt.pm.refresh",
+                    stage = "pm_prefs.lock", duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    ?remaining_budget_ms, contention_observed, success = result.is_ok(),
+                    "PM refresh stage"
+                );
+            } else {
+                tracing::debug!(
+                    target: "gwt.pm.refresh",
+                    stage = "pm_prefs.lock", duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    ?remaining_budget_ms, contention_observed, success = true,
+                    "PM refresh stage"
+                );
+            }
         }
         result.map_err(|error| {
             if contention_observed {
@@ -254,10 +301,49 @@ impl NamedFileLock {
     /// Work transaction): ordinary contention is not logged, only a failed
     /// acquisition is — and that failure still names the observed holder.
     pub fn acquire_quiet(path: &Path, operation: &str) -> io::Result<Self> {
-        Self::acquire_with_observer(path, operation, false, || {
+        Self::acquire_with_observer(path, operation, false, || {})
+    }
+
+    /// Acquire with the caller's wait limit. Probe once even when the limit
+    /// has elapsed, and return `WouldBlock` only after actual contention.
+    pub fn acquire_until(
+        path: &Path,
+        operation: &str,
+        deadline: Option<Instant>,
+    ) -> io::Result<Self> {
+        let file = open_named_lock(path)?;
+        let holder_path = named_lock_holder_path(path);
+        if let Some(deadline) = deadline {
             #[cfg(any(test, feature = "test-support"))]
-            notify_named_lock_contention(path);
-        })
+            let mut observed = false;
+            loop {
+                match file.try_lock_exclusive() {
+                    Ok(()) => break,
+                    Err(error) if is_lock_contended(&error) => {
+                        #[cfg(any(test, feature = "test-support"))]
+                        if !observed {
+                            observed = true;
+                            notify_named_lock_contention(path);
+                        }
+                        let now = now();
+                        if now >= deadline {
+                            return Err(named_lock_error(
+                                &holder_path,
+                                operation,
+                                io::Error::new(io::ErrorKind::WouldBlock, error),
+                            ));
+                        }
+                        std::thread::sleep(
+                            LOCK_POLL_INTERVAL.min(deadline.saturating_duration_since(now)),
+                        );
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        } else {
+            FileExt::lock_exclusive(&file)?;
+        }
+        Ok(Self::record(file, holder_path, operation))
     }
 
     /// Try once. Only actual OS lock contention is returned as `WouldBlock`.
@@ -280,11 +366,12 @@ impl NamedFileLock {
             file,
             holder_path,
             locked: true,
+            shared: false,
         };
         let holder = ObservedLockHolder {
             pid: std::process::id(),
             operation: operation.to_owned(),
-            acquired_at: chrono::Utc::now().to_rfc3339(),
+            acquired_at: UtcTimestamp::now().to_rfc3339(),
         };
         let recorded = (|| -> io::Result<()> {
             let bytes = serde_json::to_vec(&holder)?;
@@ -315,9 +402,11 @@ impl NamedFileLock {
         if !self.locked {
             return Ok(());
         }
-        if let Err(error) = std::fs::remove_file(&self.holder_path) {
-            if error.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(%error, "could not clear observational lock holder metadata");
+        if !self.shared {
+            if let Err(error) = std::fs::remove_file(&self.holder_path) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(%error, "could not clear observational lock holder metadata");
+                }
             }
         }
         let unlocked = FileExt::unlock(&self.file);
@@ -376,14 +465,14 @@ fn open_named_lock_holder(path: &Path) -> io::Result<File> {
 }
 
 fn named_lock_error(holder_path: &Path, operation: &str, error: io::Error) -> io::Error {
-    named_lock_error_at(holder_path, operation, error, chrono::Utc::now())
+    named_lock_error_at(holder_path, operation, error, UtcTimestamp::now())
 }
 
 fn named_lock_error_at(
     holder_path: &Path,
     operation: &str,
     error: io::Error,
-    observed_at: chrono::DateTime<chrono::Utc>,
+    observed_at: UtcTimestamp,
 ) -> io::Error {
     // Bound diagnostic IO, and do not require valid metadata from old writers.
     // Issue #4975 AC-1: four distinct outcomes used to collapse into the same
@@ -419,16 +508,14 @@ fn named_lock_error_at(
         .unwrap_or("unknown");
     // Holder metadata remains observational. An invalid or future timestamp
     // cannot prove a hold duration; only the Work lock has this short budget.
-    let elapsed_ms = chrono::DateTime::parse_from_rfc3339(acquired_at)
+    let elapsed_ms = UtcTimestamp::parse_rfc3339(acquired_at).and_then(|acquired_at| {
+        u64::try_from(
+            observed_at
+                .signed_duration_since(acquired_at)
+                .whole_milliseconds(),
+        )
         .ok()
-        .and_then(|acquired_at| {
-            u64::try_from(
-                observed_at
-                    .signed_duration_since(acquired_at)
-                    .num_milliseconds(),
-            )
-            .ok()
-        });
+    });
     let hold_threshold_ms = (holder_operation
         == crate::workspace_projection::WORKSPACE_WORK_ITEMS_LOCK_OPERATION)
         .then_some(WORKSPACE_WORK_ITEMS_HOLD_THRESHOLD_MS);
@@ -473,14 +560,33 @@ pub fn lock_exclusive(file: &File) -> io::Result<()> {
 /// timing and deadline behavior remain identical to [`lock_exclusive`].
 pub fn lock_exclusive_with_observer(
     file: &File,
+    on_first_contention: impl FnMut(),
+) -> io::Result<()> {
+    lock_with_observer(file, false, on_first_contention)
+}
+
+fn lock_with_observer(
+    file: &File,
+    shared: bool,
     mut on_first_contention: impl FnMut(),
 ) -> io::Result<()> {
+    let try_lock = || {
+        if shared {
+            FileExt::try_lock_shared(file)
+        } else {
+            FileExt::try_lock_exclusive(file)
+        }
+    };
     let Some(deadline) = current() else {
-        return match file.try_lock_exclusive() {
+        return match try_lock() {
             Ok(()) => Ok(()),
             Err(error) if is_lock_contended(&error) => {
                 on_first_contention();
-                FileExt::lock_exclusive(file)
+                if shared {
+                    FileExt::lock_shared(file)
+                } else {
+                    FileExt::lock_exclusive(file)
+                }
             }
             Err(error) => Err(error),
         };
@@ -490,7 +596,7 @@ pub fn lock_exclusive_with_observer(
         if now() >= deadline {
             return Err(deadline_error("file lock"));
         }
-        match file.try_lock_exclusive() {
+        match try_lock() {
             Ok(()) => {
                 if now() >= deadline {
                     FileExt::unlock(file)?;
@@ -534,6 +640,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_holders_run_together_and_exclude_exclusive_holders_both_ways() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registry.lock");
+        let first = NamedFileLock::acquire_shared(&path, "reader").unwrap();
+        let second = NamedFileLock::acquire_shared(&path, "reader").unwrap();
+        assert!(NamedFileLock::try_acquire(&path, "writer").is_err());
+        first.unlock().unwrap();
+        assert!(NamedFileLock::try_acquire(&path, "writer").is_err());
+        second.unlock().unwrap();
+        let writer = NamedFileLock::try_acquire(&path, "writer").unwrap();
+        let _deadline = ScopedOperationDeadline::enter(now() + Duration::from_millis(100));
+        let error = NamedFileLock::acquire_shared(&path, "reader").unwrap_err();
+        assert!(is_deadline_expired(&error));
+        let message = error.to_string();
+        assert!(message.contains("operation=writer"), "{message}");
+        // The shared attempt left the exclusive holder's metadata in place.
+        assert!(named_lock_holder_path(&path).exists());
+        drop(writer);
+    }
+
+    #[test]
+    fn issue_6678_uncontended_pm_lock_does_not_emit_info_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("events.log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(File::create(&output).unwrap()))
+            .finish();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        NamedFileLock::acquire(&directory.path().join("pm.lock"), "pm_prefs")
+            .unwrap()
+            .unlock()
+            .unwrap();
+        assert!(std::fs::read_to_string(output).unwrap().is_empty());
+    }
+
+    #[test]
     fn issue_5391_expired_uncontended_lock_does_not_invent_an_unknown_holder() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pm.lock");
@@ -563,9 +707,7 @@ mod tests {
     fn named_file_lock_reports_elapsed_hold_time_and_workspace_threshold() {
         let directory = tempfile::tempdir().expect("tempdir");
         let holder_path = directory.path().join("lock.holder.json");
-        let observed_at = chrono::DateTime::parse_from_rfc3339("2026-10-12T00:00:06Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let observed_at = UtcTimestamp::parse_rfc3339("2026-10-12T00:00:06Z").unwrap();
         for (holder_operation, acquired_at, elapsed, threshold, exceeded) in [
             (
                 "workspace work items",
@@ -645,7 +787,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&holder_path).unwrap()).unwrap();
         assert_eq!(metadata["pid"], std::process::id());
         assert_eq!(metadata["operation"], "board.append");
-        chrono::DateTime::parse_from_rfc3339(metadata["acquired_at"].as_str().unwrap())
+        UtcTimestamp::parse_rfc3339(metadata["acquired_at"].as_str().unwrap())
             .expect("acquisition timestamp");
         let contender_path = path.clone();
         std::thread::spawn(move || {
@@ -666,10 +808,20 @@ mod tests {
             let _clock = ScopedOperationClock::set(start);
             let expiry = start + Duration::from_secs(1);
             let _deadline = ScopedOperationDeadline::enter(expiry);
+            let notifications = std::rc::Rc::new(Cell::new(0));
+            let observed = notifications.clone();
+            let _observer = ScopedNamedLockContentionObserver::set(&contender_path, move || {
+                observed.set(observed.get() + 1);
+            });
             let error = NamedFileLock::acquire_observed(&contender_path, "pm_prefs", || {
                 TEST_NOW.with(|clock| clock.set(Some(expiry)));
             })
             .unwrap_err();
+            assert_eq!(
+                notifications.get(),
+                1,
+                "the named observer sees real contention once"
+            );
             let message = error.to_string();
             assert!(message.contains("board.append"), "{message}");
             assert!(
@@ -862,14 +1014,17 @@ mod tests {
 
     #[test]
     fn fixed_operation_clock_controls_expiry_without_spending_wall_time() {
+        assert!(ScopedOperationClock::current().is_none());
         let directory = tempfile::tempdir().expect("tempdir");
         let file = File::create(directory.path().join("lock")).expect("lock file");
         // This deadline is already expired on the host clock. Only the
         // explicitly advanced operation clock may decide the test's outcome.
+        // test-hygiene: allow-wall-clock-deadline A host-expired deadline proves the injected clock overrides real time.
         let start = Instant::now() - Duration::from_secs(1);
         let expiry = start + Duration::from_millis(250);
         let _clock = ScopedOperationClock::set(start);
         let _deadline = ScopedOperationDeadline::enter(expiry);
+        assert_eq!(ScopedOperationClock::current(), Some(start));
         assert_eq!(now(), start);
         lock_exclusive(&file).expect("logical budget remains");
         FileExt::unlock(&file).expect("unlock");
@@ -877,6 +1032,7 @@ mod tests {
 
         {
             let _expired = ScopedOperationClock::set(expiry);
+            assert_eq!(ScopedOperationClock::current(), Some(expiry));
             assert_eq!(
                 lock_exclusive(&file).unwrap_err().kind(),
                 io::ErrorKind::TimedOut
@@ -889,6 +1045,7 @@ mod tests {
         assert_eq!(now(), start, "nested clock restores the previous instant");
         assert!(std::thread::spawn(now).join().expect("other thread") > start);
         drop(_clock);
+        assert!(ScopedOperationClock::current().is_none());
         assert!(now() > start, "leaving the scope restores the host clock");
     }
 
@@ -904,12 +1061,13 @@ mod tests {
             .expect("second lock file");
         first.lock_exclusive().expect("hold first lock");
         let started = Instant::now();
+        // The raw wrapper exposes no contention callback; real expiry is the
+        // behavior under test. Scheduler delays must not decide the verdict.
         let _deadline = ScopedOperationDeadline::enter(started + Duration::from_millis(40));
 
         let error = lock_exclusive(&second).expect_err("contended lock must time out");
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(1));
         FileExt::unlock(&first).expect("unlock first lock");
     }
 
@@ -924,15 +1082,37 @@ mod tests {
             .open(&path)
             .expect("second lock file");
         first.lock_exclusive().expect("hold first lock");
-        let _deadline = ScopedOperationDeadline::enter(Instant::now() + Duration::from_millis(40));
+        let (release, released) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            // test-hygiene: allow-wall-clock-deadline Release a stuck fixture lock if its callback is lost; never decides success.
+            let requested = released.recv_timeout(crate::deadline_budget::HANG_GUARD);
+            FileExt::unlock(&first).expect("unlock first lock");
+            requested
+        });
+        // test-hygiene: allow-wall-clock-deadline Keep host expiry in the past so only the injected operation clock decides this test.
+        let start = Instant::now() - Duration::from_secs(1);
+        let _clock = ScopedOperationClock::set(start);
+        // test-hygiene: allow-short-duration Logical expiry advances only after real OS lock contention.
+        let expiry = start + Duration::from_millis(40);
+        let _deadline = ScopedOperationDeadline::enter(expiry);
         let mut observed = 0;
+        let mut expired_clock = None;
 
-        let error = lock_exclusive_with_observer(&second, || observed += 1)
-            .expect_err("contended lock must time out");
+        let result = lock_exclusive_with_observer(&second, || {
+            assert_eq!(now(), start, "time stays fixed until real contention");
+            observed += 1;
+            expired_clock = Some(ScopedOperationClock::set(expiry));
+        });
+        let _ = release.send(());
+        holder
+            .join()
+            .expect("lock holder")
+            .expect("contention call finishes before the stuck-fixture guard");
+        let error = result.expect_err("contended lock must time out");
+        let _expired_clock = expired_clock.expect("advance the clock from real contention");
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(observed >= 1, "the exact call reports lock contention");
-        FileExt::unlock(&first).expect("unlock first lock");
     }
 
     #[test]
@@ -940,7 +1120,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("lock");
         let file = File::create(&path).expect("lock file");
-        let _deadline = ScopedOperationDeadline::enter(Instant::now() - Duration::from_millis(1));
+        let expiry = Instant::now();
+        let _clock = ScopedOperationClock::set(expiry);
+        let _deadline = ScopedOperationDeadline::enter(expiry);
 
         let error = lock_exclusive(&file).expect_err("expired deadline must reject lock");
 
@@ -949,7 +1131,9 @@ mod tests {
 
     #[test]
     fn nested_deadlines_keep_the_earliest_expiry() {
-        let outer_expiry = Instant::now() + Duration::from_secs(1);
+        let start = Instant::now();
+        let _clock = ScopedOperationClock::set(start);
+        let outer_expiry = start + Duration::from_secs(1);
         let _outer = ScopedOperationDeadline::enter(outer_expiry);
         let _inner = ScopedOperationDeadline::enter(outer_expiry + Duration::from_secs(1));
 

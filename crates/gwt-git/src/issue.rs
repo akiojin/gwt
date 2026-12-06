@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::{GwtError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,8 @@ pub const GITHUB_ISSUE_LIST_LIMIT: &str = "1000";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Issue {
     pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
     pub title: String,
     /// "OPEN" | "CLOSED"
     pub state: String,
@@ -26,6 +29,9 @@ pub struct Issue {
     pub url: String,
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// GitHub's sub-issue parent (Issue #7845). Absent in cached snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_number: Option<u64>,
 }
 
 /// Issue rows together with the completeness of the underlying REST read.
@@ -46,7 +52,7 @@ pub struct IssueCache {
 impl IssueCache {
     /// Create a cache instance using the default directory (`~/.gwt/cache/issues/`).
     pub fn new() -> Result<Self> {
-        let home = dirs::home_dir()
+        let home = gwt_core::paths::home_dir()
             .ok_or_else(|| GwtError::Other("Cannot determine home directory".into()))?;
         let cache_dir = home.join(".gwt").join("cache").join("issues");
         fs::create_dir_all(&cache_dir).map_err(|e| GwtError::Other(e.to_string()))?;
@@ -139,7 +145,7 @@ fn fetch_issue_page(path: &str) -> std::result::Result<String, String> {
     fetch_issue_page_with_cache(
         &gwt_core::paths::gwt_cache_dir().join("rest-list-pages"),
         path,
-        chrono::Utc::now(),
+        UtcTimestamp::now(),
         || fetch_issue_page_uncached(path),
     )
 }
@@ -147,11 +153,12 @@ fn fetch_issue_page(path: &str) -> std::result::Result<String, String> {
 fn fetch_issue_page_with_cache(
     cache_dir: &Path,
     path: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: UtcTimestamp,
     fetch: impl FnOnce() -> std::result::Result<String, String>,
 ) -> std::result::Result<String, String> {
-    // Queue membership and payloads remain authoritative on every scan.
-    if path.contains("labels=gwt-queued") {
+    // Queue membership and payloads remain authoritative on every control-driven
+    // scan. A timer-driven scan (Issue #6877 AC-2) accepts its read max age.
+    if path.contains("labels=gwt-queued") && crate::gh_rest::monitor_read_max_age_secs().is_none() {
         return fetch();
     }
     crate::gh_rest::cached_list_response_with(cache_dir, path, now, fetch)
@@ -164,7 +171,13 @@ fn fetch_issue_page_uncached(path: &str) -> std::result::Result<String, String> 
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
         &["api", path, "--include"],
-        gwt_core::process_console::SpawnOptions::new("gh api issues"),
+        gwt_core::process_console::SpawnOptions::new("gh api issues").github_caller(
+            if path.contains("labels=gwt-queued") {
+                "issue-monitor.queued-issues"
+            } else {
+                "issue-monitor.open-issues"
+            },
+        ),
     )
     .map_err(|e| e.to_string())?;
     if output.success() {
@@ -279,6 +292,7 @@ impl From<crate::gh_rest::RestIssueRow> for Issue {
     fn from(row: crate::gh_rest::RestIssueRow) -> Self {
         Self {
             number: row.number,
+            author_login: row.author_login,
             title: row.title,
             state: row.state,
             labels: row.labels,
@@ -286,6 +300,7 @@ impl From<crate::gh_rest::RestIssueRow> for Issue {
             body: row.body,
             url: row.url,
             updated_at: row.updated_at,
+            parent_number: row.parent_number,
         }
     }
 }
@@ -391,6 +406,11 @@ pub fn parse_gh_issues_json(json: &str) -> Result<Vec<Issue>> {
 
         issues.push(Issue {
             number,
+            author_login: v
+                .pointer("/author/login")
+                .and_then(serde_json::Value::as_str)
+                .filter(|login| !login.is_empty())
+                .map(str::to_string),
             title,
             state,
             labels,
@@ -398,6 +418,7 @@ pub fn parse_gh_issues_json(json: &str) -> Result<Vec<Issue>> {
             body,
             url,
             updated_at,
+            parent_number: None,
         });
     }
 
@@ -406,12 +427,15 @@ pub fn parse_gh_issues_json(json: &str) -> Result<Vec<Issue>> {
 
 #[cfg(test)]
 mod tests {
+    use crate::shift_test_timestamp;
+    use time::Duration;
+
     use super::*;
 
     #[test]
     fn issue_5603_cached_general_listing_keeps_queue_payload_live() {
         let cache = tempfile::tempdir().unwrap();
-        let start = chrono::Utc::now();
+        let start = UtcTimestamp::now();
         let mut general_calls = 0;
         let mut queued_calls = 0;
         for tick in 0..2 {
@@ -419,7 +443,7 @@ mod tests {
                 fetch_issue_page_with_cache(
                     cache.path(),
                     path,
-                    start + chrono::Duration::seconds(tick * 30),
+                    shift_test_timestamp(start, Duration::seconds(tick * 30)),
                     || {
                         let body = if path.contains("labels=gwt-queued") {
                             queued_calls += 1;
@@ -460,6 +484,7 @@ mod tests {
                 "state": "OPEN",
                 "labels": [{"name": "bug"}],
                 "assignees": [{"login": "alice"}],
+                "author": {"login": "akiojin"},
                 "body": "Description",
                 "url": "https://github.com/owner/repo/issues/42",
                 "updatedAt": "2026-08-05T10:00:00Z"
@@ -483,10 +508,16 @@ mod tests {
         assert_eq!(issues[0].labels, vec!["bug"]);
         assert_eq!(issues[0].assignee.as_deref(), Some("alice"));
         assert_eq!(
+            serde_json::to_value(&issues[0]).unwrap()["author_login"],
+            "akiojin",
+            "the original author must survive parsing and cache serialization"
+        );
+        assert_eq!(
             issues[0].updated_at.as_deref(),
             Some("2026-08-05T10:00:00Z")
         );
         assert_eq!(issues[1].number, 43);
+        assert!(issues[1].author_login.is_none());
         assert!(issues[1].assignee.is_none());
         assert!(issues[1].body.is_none());
         assert_eq!(
@@ -557,7 +588,7 @@ mod tests {
         );
     }
 
-    /// SPEC #4093 AC-3: the Issue Monitor's candidate list is a REST read
+    /// SPEC #4093 AC-3: Issues' candidate list is a REST read
     /// (`gh api repos/{owner}/{repo}/issues`), never `gh issue list` (GraphQL),
     /// and one read spends at most the page budget.
     #[test]
@@ -690,6 +721,7 @@ mod tests {
 
         // Write and read back
         let issues = vec![Issue {
+            author_login: None,
             number: 1,
             title: "Test".into(),
             state: "OPEN".into(),
@@ -698,6 +730,7 @@ mod tests {
             body: Some("body".into()),
             url: "https://example.com".into(),
             updated_at: None,
+            parent_number: None,
         }];
         cache.write("owner", "repo", &issues).unwrap();
 
@@ -737,6 +770,7 @@ mod tests {
         let cache = IssueCache::with_dir(tmp.path()).unwrap();
 
         let issues = vec![Issue {
+            author_login: None,
             number: 1,
             title: "Test".into(),
             state: "OPEN".into(),
@@ -745,6 +779,7 @@ mod tests {
             body: None,
             url: "https://example.com".into(),
             updated_at: None,
+            parent_number: None,
         }];
 
         // Malicious owner/repo should not escape cache directory

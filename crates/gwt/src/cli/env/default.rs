@@ -271,6 +271,9 @@ impl CliEnv for DefaultCliEnv {
     fn repo_path(&self) -> &std::path::Path {
         &self.repo_path
     }
+    fn github_writer(&self) -> Option<crate::session_launch::GithubWriter> {
+        crate::session_launch::current_github_writer(self.repo_path())
+    }
     fn stdout(&mut self) -> &mut dyn io::Write {
         &mut self.stdout
     }
@@ -301,6 +304,13 @@ impl CliEnv for DefaultCliEnv {
     }
     fn fetch_current_pr(&mut self) -> io::Result<Option<PrStatus>> {
         crate::cli::pr::fetch_current_pr_via_gh(&self.repo_path)
+    }
+
+    fn fetch_completion_pr_candidates(
+        &mut self,
+        number: Option<u64>,
+    ) -> io::Result<Vec<crate::cli::CompletionPrCandidate>> {
+        crate::cli::pr::fetch_completion_pr_candidates_via_gh(&self.repo_path, number)
     }
     fn create_pr(
         &mut self,
@@ -419,8 +429,64 @@ impl CliEnv for DefaultCliEnv {
         &mut self,
         number: u64,
     ) -> io::Result<gwt_git::pr_status::PrCompletionSnapshot> {
-        gwt_git::pr_status::fetch_pr_completion_snapshot(&self.repo_path, number)
-            .map_err(io::Error::other)
+        self.github_repository()?;
+        let repository = format!("github.com/{}/{}", self.owner, self.repo);
+        gwt_git::pr_status::fetch_pr_completion_snapshot_in_repository(
+            &self.repo_path,
+            &repository,
+            number,
+        )
+        .map_err(io::Error::other)
+    }
+    fn enable_pr_auto_merge(
+        &mut self,
+        number: u64,
+        reviewed_head_sha: &str,
+    ) -> io::Result<serde_json::Value> {
+        use gwt_git::pr_status::{self, PrAutoMergeRemoteState};
+        self.github_repository()?;
+        let repository = format!("github.com/{}/{}", self.owner, self.repo);
+        let remote = pr_status::fetch_pr_auto_merge_remote_state_in_repository(
+            &self.repo_path,
+            &repository,
+            number,
+        )
+        .ok_or_else(|| {
+            io::Error::other("auto-merge remote state is unknown; no mutation attempted")
+        })?;
+        let outcome = pr_status::arm_pr_auto_merge_in_repository(
+            &self.repo_path,
+            &repository,
+            number,
+            reviewed_head_sha,
+            &remote,
+        );
+        if !outcome.is_success() {
+            return Err(io::Error::other(format!(
+                "auto-merge failed: {outcome:?}; inspect remote state before retrying. If this scoped route is unavailable, human merge required: repository automation may exclude external forks or fail to start"
+            )));
+        }
+        match pr_status::fetch_pr_auto_merge_remote_state_in_repository(&self.repo_path, &repository, number) {
+            Some(PrAutoMergeRemoteState::Open { head_sha, auto_merge_requested: true })
+                if head_sha == reviewed_head_sha =>
+                Ok(serde_json::json!({"number":number,"reviewed_head_sha":head_sha,"auto_merge_enabled":true,"state":"OPEN"})),
+            Some(PrAutoMergeRemoteState::Merged { head_sha }) if head_sha == reviewed_head_sha =>
+                Ok(serde_json::json!({"number":number,"reviewed_head_sha":head_sha,"auto_merge_enabled":false,"state":"MERGED"})),
+            _ => Err(io::Error::other("auto-merge result is unconfirmed or head changed; inspect the remote PR before retrying")),
+        }
+    }
+    fn fetch_auto_merge_pr(
+        &mut self,
+        number: u64,
+    ) -> io::Result<gwt_git::pr_status::PrCompletionSnapshot> {
+        self.github_repository()?;
+        let repository = format!("github.com/{}/{}", self.owner, self.repo);
+        gwt_git::pr_status::fetch_pr_completion_snapshot_in_repository(
+            &self.repo_path,
+            &repository,
+            number,
+        )
+        .map_err(io::Error::other)
     }
     fn edit_pr(
         &mut self,
@@ -542,12 +608,14 @@ impl CliEnv for DefaultCliEnv {
         &mut self,
         number: u64,
         body: &str,
+        thread_id: Option<&str>,
     ) -> io::Result<usize> {
         crate::cli::pr::reply_and_resolve_pr_review_threads_via_gh(
             &self.owner,
             &self.repo,
             number,
             body,
+            thread_id,
         )
     }
     fn fetch_pr_checks(&mut self, number: u64) -> io::Result<PrChecksSummary> {
@@ -679,6 +747,14 @@ impl CliEnv for DefaultCliEnv {
         } else {
             call.workflow.clone()
         };
+        if self.owner.eq_ignore_ascii_case("akiojin")
+            && self.repo.eq_ignore_ascii_case("gwt")
+            && filename == super::super::actions::diagnostic::WORKFLOW
+        {
+            return Err(io::Error::other(
+                "use actions.diagnostic.request to reserve the fixed diagnostic profile",
+            ));
+        }
         if !allowed.contains(&filename) {
             return Err(io::Error::other(format!(
                 "workflow dispatch denied: filename is not in allowed_workflows for this repository; allowed filenames: {}",
@@ -705,6 +781,42 @@ impl CliEnv for DefaultCliEnv {
         Ok("workflow dispatch requested".into())
     }
 
+    fn diagnostic_workflow_context(&mut self) -> io::Result<serde_json::Value> {
+        self.github_repository()?;
+        self.client
+            .resolve()
+            .map_err(|_| super::super::actions::diagnostic::unavailable())?
+            .diagnostic_workflow_context()
+            .map_err(|_| super::super::actions::diagnostic::unavailable())
+    }
+    fn diagnostic_run_snapshot(&mut self, run_id: u64) -> io::Result<serde_json::Value> {
+        self.github_repository()?;
+        self.client
+            .resolve()
+            .map_err(|_| super::super::actions::diagnostic::unavailable())?
+            .diagnostic_run_snapshot(run_id)
+            .map_err(|_| super::super::actions::diagnostic::unavailable())
+    }
+    fn diagnostic_artifact(&mut self, run_id: u64, artifact_id: u64) -> io::Result<Vec<u8>> {
+        self.github_repository()?;
+        self.client
+            .resolve()
+            .map_err(|_| super::super::actions::diagnostic::unavailable())?
+            .diagnostic_artifact(run_id, artifact_id)
+            .map_err(|_| super::super::actions::diagnostic::unavailable())
+    }
+    fn dispatch_diagnostic_workflow(
+        &mut self,
+        git_ref: &str,
+        inputs: &serde_json::Map<String, serde_json::Value>,
+    ) -> io::Result<gwt_github::client::http::DiagnosticDispatchAck> {
+        self.github_repository()?;
+        self.client
+            .resolve()
+            .map_err(|_| super::super::actions::diagnostic::unavailable())?
+            .dispatch_diagnostic_workflow(git_ref, inputs)
+            .map_err(|_| super::super::actions::diagnostic::unavailable())
+    }
     fn cancel_actions(&mut self, run_id: u64) -> io::Result<String> {
         crate::cli::pr::edit_or_create_repo_guard(&self.owner, &self.repo)?;
         crate::cli::actions::cancel_actions_via_gh(&self.owner, &self.repo, &self.repo_path, run_id)
@@ -856,7 +968,7 @@ mod runtime_factory_tests {
                 generated_outputs: Vec::new(),
                 quarantines: Vec::new(),
                 worktree_fingerprint: String::new(),
-                created_at: chrono::Utc::now(),
+                created_at: gwt_core::timestamp::UtcTimestamp::now(),
                 content_hash: String::new(),
             }),
         )

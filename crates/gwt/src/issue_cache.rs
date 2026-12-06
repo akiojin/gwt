@@ -5,13 +5,13 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use gwt_core::{
     github_budget::{BudgetLedger, ThrottlePolicy},
     github_quota::GitHubQuota,
     paths::gwt_cache_dir,
     process_console::{capture_gh_blocking, SpawnOptions},
     repo_hash::{compute_repo_hash, RepoHash},
+    timestamp::UtcTimestamp,
 };
 use gwt_github::{
     cache::write_atomic,
@@ -34,6 +34,132 @@ const ISSUE_CACHE_REFRESH_META_FILE: &str = "refresh-meta.json";
 #[cfg(test)]
 const ISSUE_CACHE_REFRESH_LIMIT: &str = "1000";
 pub const ISSUE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Repository-wide label metadata shared by Settings and Kanban cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryLabel {
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Default)]
+pub struct RepositoryLabelsSnapshot {
+    pub labels: Vec<RepositoryLabel>,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RepositoryLabelsCache {
+    repository: String,
+    labels: Vec<RepositoryLabel>,
+}
+
+// Recheck the file after entering the worker lane so concurrent first opens
+// share the persisted catalog instead of duplicating the remote read.
+static REPOSITORY_LABELS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn load_repository_labels(repo_path: &Path, refresh: bool) -> RepositoryLabelsSnapshot {
+    let repo_root = gh_repo_cwd(repo_path);
+    let configured = gwt_core::repo_hash::configured_origin_url(&repo_root).and_then(|origin| {
+        crate::issue_monitor_worker::parse_github_remote_url(&format!(
+            "https://{}",
+            gwt_core::repo_hash::normalize_origin_url(&origin)
+        ))
+    });
+    let (owner, repo) = match configured
+        .map(Ok)
+        .unwrap_or_else(|| crate::issue_monitor_worker::github_remote_owner_and_repo(&repo_root))
+    {
+        Ok(repository) => repository,
+        Err(error) => {
+            return RepositoryLabelsSnapshot {
+                error: Some(format!(
+                    "Repository labels require a GitHub repository: {error}"
+                )),
+                ..Default::default()
+            };
+        }
+    };
+    let repository = format!("{owner}/{repo}").to_ascii_lowercase();
+    let cache_root = issue_cache_root_for_repo_slug(&owner, &repo);
+    load_repository_labels_with(&cache_root, &repository, refresh, |path| {
+        run_gh_issue_command(
+            &repo_root,
+            &["api", path, "--hostname", "github.com", "--include"],
+            "gh api repository labels",
+        )
+    })
+}
+
+fn valid_repository_labels(labels: &[RepositoryLabel]) -> bool {
+    labels.iter().all(|label| {
+        !label.name.trim().is_empty()
+            && label.color.len() == 6
+            && label.color.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn load_repository_labels_with(
+    cache_root: &Path,
+    repository: &str,
+    refresh: bool,
+    fetch: impl FnMut(&str) -> Result<String, String>,
+) -> RepositoryLabelsSnapshot {
+    let _guard = REPOSITORY_LABELS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = cache_root.join("repository-labels.json");
+    let cached = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<RepositoryLabelsCache>(&bytes).ok())
+        .filter(|cached| cached.repository == repository && valid_repository_labels(&cached.labels))
+        .map(|cached| cached.labels);
+    if !refresh {
+        if let Some(labels) = cached.as_ref() {
+            return RepositoryLabelsSnapshot {
+                labels: labels.clone(),
+                loaded: true,
+                error: None,
+            };
+        }
+    }
+    let result = (|| {
+        let pages = gwt_git::gh_rest::read_complete_pages_with(
+            &format!("repos/{repository}/labels"),
+            fetch,
+        )?;
+        let mut labels: Vec<RepositoryLabel> = serde_json::from_value(Value::Array(pages.rows))
+            .map_err(|error| format!("Invalid repository labels: {error}"))?;
+        if !valid_repository_labels(&labels) {
+            return Err("Invalid repository label name or color.".into());
+        }
+        labels.sort_by_cached_key(|label| label.name.to_lowercase());
+        let cached = RepositoryLabelsCache {
+            repository: repository.to_string(),
+            labels,
+        };
+        fs::create_dir_all(cache_root).map_err(|error| error.to_string())?;
+        write_atomic(
+            &path,
+            &serde_json::to_vec(&cached).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| format!("Cannot cache repository labels: {error}"))?;
+        Ok(cached.labels)
+    })();
+    match result {
+        Ok(labels) => RepositoryLabelsSnapshot {
+            labels,
+            loaded: true,
+            error: None,
+        },
+        Err(error) => RepositoryLabelsSnapshot {
+            loaded: cached.is_some(),
+            labels: cached.unwrap_or_default(),
+            error: Some(error),
+        },
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct IssueCacheRefreshMeta {
@@ -142,6 +268,16 @@ pub fn issue_is_open_in_cache(cache_root: &Path, issue_number: u64) -> Option<bo
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ISSUE_SOURCE_FINGERPRINT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_issue_source_fingerprint_scans() -> usize {
+    ISSUE_SOURCE_FINGERPRINT_SCANS.with(|scans| scans.replace(0))
+}
+
 pub fn issue_cache_source_fingerprint(
     cache_root: &Path,
 ) -> Result<Option<IssueCacheSourceFingerprint>, String> {
@@ -149,6 +285,8 @@ pub fn issue_cache_source_fingerprint(
         return Ok(None);
     }
 
+    #[cfg(test)]
+    ISSUE_SOURCE_FINGERPRINT_SCANS.with(|scans| scans.set(scans.get() + 1));
     let mut docs = Vec::new();
     let entries = fs::read_dir(cache_root).map_err(|err| err.to_string())?;
     for entry in entries.flatten() {
@@ -273,7 +411,9 @@ pub fn sync_issue_cache_from_remote_if_stale(
     if !issue_cache_refresh_is_stale(cache_root, ttl) {
         return Ok(false);
     }
-    sync_issue_cache_from_remote(repo_path, cache_root)?;
+    // Background retries share the Monitor's acquired pages. A failed full
+    // refresh leaves its marker stale, but its successful pages remain usable.
+    sync_issue_cache_from_remote_with_reuse(repo_path, cache_root, true)?;
     Ok(true)
 }
 
@@ -309,22 +449,34 @@ pub fn sync_issue_cache_from_remote_with_fingerprint(
 }
 
 pub fn sync_issue_cache_from_remote(repo_path: &Path, cache_root: &Path) -> Result<(), String> {
-    sync_issue_cache_from_remote_with_wait(repo_path, cache_root, &mut std::thread::sleep).map_err(
-        |error| {
-            // Issue #4087 AC-2: every full-refresh caller used to downgrade this
-            // to a log line, so a refresh that had stopped for hours was only
-            // discoverable through the Issues it failed to deliver.
-            gwt_core::error_ledger::record_fail_open(
-                gwt_core::error_ledger::ErrorKind::CacheRefreshFailure,
-                format!("issue cache full refresh: {error}"),
-                gwt_core::error_ledger::ErrorTarget {
-                    project_root: Some(repo_path.display().to_string()),
-                    ..gwt_core::error_ledger::ErrorTarget::default()
-                },
-            );
-            error
-        },
+    sync_issue_cache_from_remote_with_reuse(repo_path, cache_root, false)
+}
+
+fn sync_issue_cache_from_remote_with_reuse(
+    repo_path: &Path,
+    cache_root: &Path,
+    reuse_pages: bool,
+) -> Result<(), String> {
+    sync_issue_cache_from_remote_with_page_cache(
+        repo_path,
+        cache_root,
+        &mut std::thread::sleep,
+        reuse_pages,
     )
+    .map_err(|error| {
+        // Issue #4087 AC-2: every full-refresh caller used to downgrade this
+        // to a log line, so a refresh that had stopped for hours was only
+        // discoverable through the Issues it failed to deliver.
+        gwt_core::error_ledger::record_fail_open(
+            gwt_core::error_ledger::ErrorKind::CacheRefreshFailure,
+            format!("issue cache full refresh: {error}"),
+            gwt_core::error_ledger::ErrorTarget {
+                project_root: Some(repo_path.display().to_string()),
+                ..gwt_core::error_ledger::ErrorTarget::default()
+            },
+        );
+        error
+    })
 }
 
 /// [`sync_issue_cache_from_remote`] with the pacing wait injected.
@@ -343,14 +495,59 @@ pub fn sync_issue_cache_from_remote(repo_path: &Path, cache_root: &Path) -> Resu
 ///
 /// Progress is persisted per entry, so a resync cut short by a refusal resumes
 /// from where it stopped once the backoff window ends.
+#[cfg(test)]
 pub fn sync_issue_cache_from_remote_with_wait(
     repo_path: &Path,
     cache_root: &Path,
     wait: &mut dyn FnMut(Duration),
 ) -> Result<(), String> {
+    sync_issue_cache_from_remote_with_page_cache(repo_path, cache_root, wait, false)
+}
+
+/// Scan-owned retries reuse general pages without extending their freshness.
+/// Explicit refreshes retain the live path above; queue pages always stay live.
+pub fn sync_issue_cache_from_remote_for_monitor(
+    repo_path: &Path,
+    cache_root: &Path,
+) -> Result<(), String> {
+    sync_issue_cache_from_remote_with_page_cache(
+        repo_path,
+        cache_root,
+        &mut std::thread::sleep,
+        true,
+    )
+    .map_err(|error| {
+        // The scan has a live list and can continue after this optional
+        // refresh exhausts its budget. Its outer outcome records degradation;
+        // an actual scan abort still records its own failure.
+        if !crate::issue_monitor_worker::is_readback_budget_deferral(&error) {
+            gwt_core::error_ledger::record_fail_open(
+                gwt_core::error_ledger::ErrorKind::CacheRefreshFailure,
+                format!("issue cache full refresh: {error}"),
+                gwt_core::error_ledger::ErrorTarget {
+                    project_root: Some(repo_path.display().to_string()),
+                    ..gwt_core::error_ledger::ErrorTarget::default()
+                },
+            );
+        }
+        error
+    })
+}
+
+fn sync_issue_cache_from_remote_with_page_cache(
+    repo_path: &Path,
+    cache_root: &Path,
+    wait: &mut dyn FnMut(Duration),
+    reuse_pages: bool,
+) -> Result<(), String> {
     gwt_core::operation_deadline::ensure_remaining("Issue cache refresh")
         .map_err(|error| error.to_string())?;
-    let snapshots = fetch_issue_list_snapshots(repo_path)?;
+    let (snapshots, fetched_at) = fetch_issue_list_snapshots(
+        repo_path,
+        reuse_pages
+            .then(|| cache_root.join("refresh-list-pages"))
+            .as_deref(),
+    )?;
     fs::create_dir_all(cache_root).map_err(|err| err.to_string())?;
     let cache = Cache::new(cache_root.to_path_buf());
     let ledger = BudgetLedger::global();
@@ -358,14 +555,30 @@ pub fn sync_issue_cache_from_remote_with_wait(
     for listed_snapshot in &snapshots {
         gwt_core::operation_deadline::ensure_remaining("Issue cache entry")
             .map_err(|error| error.to_string())?;
+        // A targeted read may be newer than a page retained by a failed scan.
+        // Bind the comparison to this generation so a concurrent writer wins.
+        let generation = cache
+            .current_generation(listed_snapshot.number)
+            .map_err(|error| error.to_string())?;
+        let cached = cache.load_entry(listed_snapshot.number);
+        if cached.as_ref().is_some_and(|entry| {
+            UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+                .ok()
+                .zip(UtcTimestamp::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
+                .is_some_and(|(cached, listed)| cached > listed)
+        }) {
+            continue;
+        }
         let snapshot = if is_spec_issue(listed_snapshot) {
-            if cache
-                .load_entry(listed_snapshot.number)
-                .is_some_and(|entry| entry.snapshot.updated_at == listed_snapshot.updated_at)
-            {
+            if cached.is_some_and(|entry| {
+                entry.snapshot.updated_at == listed_snapshot.updated_at
+                    && entry.snapshot.author_login.is_some()
+            }) {
                 continue;
             }
-            if let Some(delay) = ledger.burst_wait(GitHubQuota::GraphQl, &policy, Utc::now()) {
+            if let Some(delay) =
+                ledger.burst_wait(GitHubQuota::GraphQl, &policy, UtcTimestamp::now())
+            {
                 if gwt_core::operation_deadline::ensure_remaining("issue cache pacing")
                     .map_err(|error| error.to_string())?
                     .is_some_and(|deadline| {
@@ -383,8 +596,9 @@ pub fn sync_issue_cache_from_remote_with_wait(
             listed_snapshot.clone()
         };
         cache
-            .write_snapshot(&snapshot)
-            .map_err(|err| format!("write issue cache: {err}"))?;
+            .write_snapshot_if_generation(&snapshot, generation.as_ref())
+            .map_err(|err| format!("write issue cache: {err}"))?
+            .ok_or_else(|| format!("cached Issue #{} changed during refresh", snapshot.number.0))?;
     }
     // The complete queue census also synchronizes cached membership, including
     // generation-matched SPECs skipped above. Queue rows are open by contract.
@@ -459,7 +673,7 @@ pub fn sync_issue_cache_from_remote_with_wait(
                 )
             })?;
     }
-    write_issue_cache_refresh_meta(cache_root, ISSUE_CACHE_TTL)?;
+    write_issue_cache_refresh_meta_at(cache_root, ISSUE_CACHE_TTL, fetched_at)?;
     Ok(())
 }
 
@@ -488,6 +702,37 @@ pub fn refresh_issue_cache_entry_from_remote(
 fn gh_repo_cwd(repo_path: &Path) -> PathBuf {
     crate::index_worker::resolve_project_index_repo_root(repo_path)
         .unwrap_or_else(|| repo_path.to_path_buf())
+}
+
+/// Whether the indexed Issue source contains any document, without reading body payloads.
+/// Match the fingerprint reader's admission rules so a UUID cannot bypass its empty-source guard.
+pub(crate) fn issue_cache_has_source_documents(cache_root: &Path) -> Result<bool, String> {
+    if !cache_root.is_dir() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(cache_root)
+        .map_err(|error| error.to_string())?
+        .flatten()
+    {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.parse::<u64>().is_ok())
+        {
+            continue;
+        }
+        let meta = entry.path().join("meta.json");
+        if meta.is_file()
+            && fs::read(meta)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn issue_cache_has_entries(cache_root: &Path) -> bool {
@@ -535,11 +780,20 @@ fn read_issue_cache_refresh_meta(cache_root: &Path) -> Option<IssueCacheRefreshM
     serde_json::from_slice(&bytes).ok()
 }
 
+#[cfg(test)]
 fn write_issue_cache_refresh_meta(cache_root: &Path, ttl: Duration) -> Result<(), String> {
+    write_issue_cache_refresh_meta_at(cache_root, ttl, gwt_core::timestamp::UtcTimestamp::now())
+}
+
+fn write_issue_cache_refresh_meta_at(
+    cache_root: &Path,
+    ttl: Duration,
+    fetched_at: UtcTimestamp,
+) -> Result<(), String> {
     fs::create_dir_all(cache_root).map_err(|err| err.to_string())?;
     let ttl_minutes = std::cmp::max(1, ttl.as_secs() / 60);
     let payload = IssueCacheRefreshMeta {
-        last_full_refresh: Utc::now().to_rfc3339(),
+        last_full_refresh: fetched_at.to_rfc3339(),
         ttl_minutes,
     };
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|err| err.to_string())?;
@@ -547,7 +801,7 @@ fn write_issue_cache_refresh_meta(cache_root: &Path, ttl: Duration) -> Result<()
 }
 
 fn issue_cache_refresh_is_stale(cache_root: &Path, ttl: Duration) -> bool {
-    issue_cache_refresh_status(cache_root, ttl, Utc::now()).stale
+    issue_cache_refresh_status(cache_root, ttl, gwt_core::timestamp::UtcTimestamp::now()).stale
 }
 
 /// Issue #4087 AC-1: the full-refresh cadence of `cache_root` at `now`. The
@@ -556,21 +810,17 @@ fn issue_cache_refresh_is_stale(cache_root: &Path, ttl: Duration) -> bool {
 pub fn issue_cache_refresh_status(
     cache_root: &Path,
     ttl: Duration,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> IssueCacheRefreshStatus {
     let ttl_minutes = std::cmp::max(1, ttl.as_secs() / 60);
     let meta = read_issue_cache_refresh_meta(cache_root);
     let last_full_refresh = meta.as_ref().map(|meta| meta.last_full_refresh.clone());
     let deadline = meta
         .as_ref()
-        .and_then(|meta| DateTime::parse_from_rfc3339(&meta.last_full_refresh).ok())
-        .map(|last| {
-            last.with_timezone(&Utc)
-                + chrono::Duration::from_std(ttl).unwrap_or_else(|_| chrono::Duration::zero())
-        });
+        .and_then(|meta| UtcTimestamp::parse_from_rfc3339(&meta.last_full_refresh).ok())
+        .map(|last| last + time::Duration::try_from(ttl).unwrap_or(time::Duration::ZERO));
     let stale_by_secs = deadline.and_then(|deadline| {
-        now.signed_duration_since(deadline)
-            .to_std()
+        Duration::try_from(now.signed_duration_since(deadline))
             .ok()
             .map(|overrun| overrun.as_secs())
     });
@@ -650,7 +900,7 @@ fn run_gh_issue_command_with_gate(
     }
     gwt_core::operation_deadline::ensure_remaining(label)
         .map_err(|error| format!("{label}: {error}"))?;
-    let now = chrono::Utc::now();
+    let now = UtcTimestamp::now();
     // Issue #3928 AC-1: the window another process persisted suppresses this
     // read too, so a restarted GUI cannot re-fire the resync into it.
     let ledger = BudgetLedger::global();
@@ -661,7 +911,18 @@ fn run_gh_issue_command_with_gate(
     // Keep caller-owned quota accounting (Issue #3891 AC-3); the capture
     // wrapper applies the deadline without counting this spawn again.
     let quota = gwt_core::github_quota::classify_gh_args(args);
-    ledger.record_spawn_from(quota, &gwt_core::github_budget::spawn_source(args), now);
+    let caller = if label == "gh api queued issues" {
+        "issue-cache.queued-issues"
+    } else if label == "gh api issues" {
+        "issue-cache.refresh"
+    } else {
+        "issue-cache.issue"
+    };
+    ledger.record_spawn_from(
+        quota,
+        &gwt_core::github_budget::spawn_source_for_caller(args, caller),
+        now,
+    );
 
     let cwd = gh_repo_cwd(repo_path);
     let output = capture_gh_blocking(
@@ -703,7 +964,7 @@ fn probe_rate_limit_payload(cwd: &Path) -> Option<String> {
     let payload = output.success().then_some(output.stdout)?;
     // Issue #3891: share the fresh primary window with every other process.
     if let Some(snapshot) =
-        gwt_core::github_budget::parse_rate_limit_probe_all(&payload, chrono::Utc::now())
+        gwt_core::github_budget::parse_rate_limit_probe_all(&payload, UtcTimestamp::now())
     {
         gwt_core::github_budget::BudgetLedger::global().record_probe(&snapshot);
     }
@@ -713,10 +974,29 @@ fn probe_rate_limit_payload(cwd: &Path) -> Option<String> {
 /// The bounded general Issue enumeration (SPEC #4093 FR-002), overlaid with
 /// the complete REST open queue label collection (#5080 AC-1). Only the label
 /// read opts out of the ordinary page cap. Both lists use the `core` budget.
-fn fetch_issue_list_snapshots(repo_path: &Path) -> Result<Vec<IssueSnapshot>, String> {
+fn fetch_issue_list_snapshots(
+    repo_path: &Path,
+    page_cache: Option<&Path>,
+) -> Result<(Vec<IssueSnapshot>, UtcTimestamp), String> {
+    let mut oldest_page = gwt_core::timestamp::UtcTimestamp::now();
     let pages = gwt_git::gh_rest::read_pages_with(
         "repos/{owner}/{repo}/issues?state=all&sort=updated&direction=desc",
-        |path| run_gh_issue_command(repo_path, &["api", path, "--include"], "gh api issues"),
+        |path| {
+            let fetch =
+                || run_gh_issue_command(repo_path, &["api", path, "--include"], "gh api issues");
+            let Some(cache_dir) = page_cache else {
+                return fetch();
+            };
+            let (fetched_at, stdout) = gwt_git::gh_rest::cached_list_response_at_with(
+                cache_dir,
+                path,
+                gwt_core::timestamp::UtcTimestamp::now(),
+                ISSUE_CACHE_TTL.as_secs() as i64,
+                fetch,
+            )?;
+            oldest_page = oldest_page.min(fetched_at);
+            Ok(stdout)
+        },
     )?;
     let queued = gwt_git::issue::fetch_queued_issue_listing_with("{owner}", "{repo}", |path| {
         run_gh_issue_command(
@@ -740,6 +1020,7 @@ fn fetch_issue_list_snapshots(repo_path: &Path) -> Result<Vec<IssueSnapshot>, St
     snapshots.extend(queued.issues.into_iter().map(|issue| {
         let snapshot = IssueSnapshot {
             number: IssueNumber(issue.number),
+            author_login: issue.author_login,
             title: issue.title,
             body: issue.body.unwrap_or_default(),
             labels: issue.labels,
@@ -753,7 +1034,7 @@ fn fetch_issue_list_snapshots(repo_path: &Path) -> Result<Vec<IssueSnapshot>, St
         };
         (snapshot.number, snapshot)
     }));
-    Ok(snapshots.into_values().collect())
+    Ok((snapshots.into_values().collect(), oldest_page))
 }
 
 fn fetch_issue_snapshot(repo_path: &Path, number: IssueNumber) -> Result<IssueSnapshot, String> {
@@ -764,12 +1045,79 @@ fn fetch_issue_snapshot(repo_path: &Path, number: IssueNumber) -> Result<IssueSn
             "view",
             &number.0.to_string(),
             "--json",
-            "number,title,body,labels,state,updatedAt,comments",
+            "number,title,body,labels,state,updatedAt,author,comments",
         ],
         &format!("gh issue view #{number}", number = number.0),
     )?;
 
     parse_issue_snapshot(&stdout, number)
+}
+
+/// Read only the Issue fields needed for launch admission. Unlike cache
+/// ingestion, an absent or unrecognized state is insufficient to confirm Open.
+pub(crate) fn fetch_issue_state_for_launch(
+    repo_path: &Path,
+    number: u64,
+) -> Result<(IssueState, String), String> {
+    fn parse(response: &str) -> Result<(IssueState, String), String> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct IssueRevision {
+            state: String,
+            updated_at: String,
+        }
+        let revision: IssueRevision = serde_json::from_str(response).map_err(|e| e.to_string())?;
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&revision.updated_at)
+            .map_err(|error| error.to_string())?;
+        let state = match revision.state.as_str() {
+            "OPEN" => IssueState::Open,
+            "CLOSED" => IssueState::Closed,
+            _ => return Err("unexpected GitHub Issue state".into()),
+        };
+        Ok((state, revision.updated_at))
+    }
+
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    if let Some(response) = gwt_core::test_support::gwt_home_override().and_then(|_| {
+        std::fs::read_to_string(issue_launch_readback_fixture_path(repo_path, number)).ok()
+    }) {
+        return parse(&response);
+    }
+
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + Duration::from_secs(5),
+    );
+    let (owner, repo) = crate::issue_monitor_worker::github_remote_owner_and_repo(repo_path)
+        .map_err(|error| error.to_string())?;
+    let response = run_gh_issue_command(
+        repo_path,
+        &[
+            "issue",
+            "view",
+            &number.to_string(),
+            "--repo",
+            &format!("{owner}/{repo}"),
+            "--json",
+            "state,updatedAt",
+        ],
+        "gh issue launch state",
+    )?;
+    parse(&response)
+}
+
+/// Give owner fixtures a live readback independent of their cached Issue.
+#[cfg(any(test, feature = "test-gh-guard"))]
+#[doc(hidden)]
+pub fn set_issue_launch_readback_fixture(root: &Path, number: u64, response: &str) {
+    let path = issue_launch_readback_fixture_path(root, number);
+    std::fs::create_dir_all(path.parent().expect("fixture parent")).unwrap();
+    std::fs::write(path, response).unwrap();
+}
+
+#[cfg(any(test, feature = "test-gh-guard"))]
+fn issue_launch_readback_fixture_path(root: &Path, number: u64) -> PathBuf {
+    crate::issue_monitor_prefs_path_for_repo_path(root)
+        .with_file_name(format!("fixture-issue-{number}-readback.json"))
 }
 
 fn parse_issue_state(value: Option<&str>) -> IssueState {
@@ -866,6 +1214,11 @@ fn parse_issue_snapshot(json: &str, number: IssueNumber) -> Result<IssueSnapshot
 
     Ok(IssueSnapshot {
         number: IssueNumber(actual_number),
+        author_login: issue
+            .pointer("/author/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(str::to_string),
         title,
         body,
         labels,
@@ -886,6 +1239,7 @@ fn issue_list_snapshots(rows: &[Value]) -> Vec<IssueSnapshot> {
         .into_iter()
         .map(|row| IssueSnapshot {
             number: IssueNumber(row.number),
+            author_login: row.author_login,
             title: row.title,
             body: row.body.unwrap_or_default(),
             labels: row.labels,
@@ -907,6 +1261,91 @@ mod tests {
 
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn repository_labels_rejects_unbound_and_other_repository_cache() {
+        let temp = tempdir().unwrap();
+        for cached in [
+            r#"[{"name":"wrong","color":"123abc"}]"#,
+            r#"{"repository":"other/repo","labels":[{"name":"wrong","color":"123abc"}]}"#,
+        ] {
+            fs::write(temp.path().join("repository-labels.json"), cached).unwrap();
+            let snapshot = load_repository_labels_with(temp.path(), "o/r", false, |path| {
+                assert_eq!(path, "repos/o/r/labels?per_page=100&page=1");
+                Ok("HTTP/2 200 OK\n\n[{\"name\":\"origin\",\"color\":\"123abc\"}]".into())
+            });
+            assert!(snapshot.loaded && snapshot.error.is_none(), "{snapshot:?}");
+            assert_eq!(snapshot.labels[0].name, "origin");
+        }
+    }
+
+    #[test]
+    fn repository_labels_cache_reuses_complete_catalog_and_preserves_failed_refresh() {
+        let temp = tempdir().unwrap();
+        let mut calls = Vec::new();
+        let first = load_repository_labels_with(temp.path(), "o/r", false, |path| {
+            calls.push(path.to_string());
+            Ok(if calls.len() == 1 {
+                "HTTP/2 200 OK\nLink: <https://api.github.com/repos/o/r/labels?page=2>; rel=\"next\"\n\n[{\"name\":\"bug\",\"color\":\"d73a4a\"}]".into()
+            } else {
+                "HTTP/2 200 OK\n\n[{\"name\":\"backend\",\"color\":\"123abc\"}]".into()
+            })
+        });
+        assert_eq!(calls.len(), 2, "all label pages must be collected");
+        assert!(first.loaded && first.error.is_none());
+        assert_eq!(first.labels.len(), 2);
+        let cached = load_repository_labels_with(temp.path(), "o/r", false, |_| {
+            panic!("opening settings again must not refetch a cached catalog")
+        });
+        assert_eq!(cached.labels, first.labels);
+        let failed =
+            load_repository_labels_with(temp.path(), "o/r", true, |_| Err("offline".into()));
+        assert!(failed.loaded);
+        assert_eq!(failed.error.as_deref(), Some("offline"));
+        assert_eq!(failed.labels, first.labels);
+        let retained = load_repository_labels_with(temp.path(), "o/r", false, |_| {
+            panic!("failed refresh must leave the persisted catalog intact")
+        });
+        assert_eq!(retained.labels, first.labels);
+    }
+
+    #[test]
+    fn repository_labels_distinguishes_empty_catalog_from_initial_failure() {
+        let temp = tempdir().unwrap();
+        let failed =
+            load_repository_labels_with(temp.path(), "o/r", false, |_| Err("offline".into()));
+        assert!(!failed.loaded);
+        assert!(failed.labels.is_empty());
+        let empty = load_repository_labels_with(temp.path(), "o/r", false, |_| {
+            Ok("HTTP/2 200 OK\n\n[]".into())
+        });
+        assert!(empty.loaded && empty.labels.is_empty() && empty.error.is_none());
+        let cached = load_repository_labels_with(temp.path(), "o/r", false, |_| {
+            panic!("a successfully loaded empty catalog is cached")
+        });
+        assert!(cached.loaded && cached.error.is_none());
+    }
+
+    #[test]
+    fn optional_monitor_refresh_budget_is_not_an_error_but_explicit_refresh_is() {
+        let temp = tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _expired = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            gwt_core::operation_deadline::now(),
+        );
+        let cache = temp.path().join("cache");
+        let error = sync_issue_cache_from_remote_for_monitor(temp.path(), &cache).unwrap_err();
+        assert!(error.contains("deadline expired"), "{error}");
+        assert!(gwt_core::error_ledger::list_since(None).unwrap().is_empty());
+
+        sync_issue_cache_from_remote(temp.path(), &cache).unwrap_err();
+        let rows = gwt_core::error_ledger::list_since(None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].kind,
+            gwt_core::error_ledger::ErrorKind::CacheRefreshFailure
+        );
+    }
 
     fn clear_gh_sandbox_markers() -> Vec<gwt_core::test_support::ScopedEnvVar> {
         [
@@ -983,6 +1422,7 @@ mod tests {
             r#"[{
                 "number": 1776,
                 "title": "Launch Agent issue linkage",
+                "author": {"login": "OriginalCreator"},
                 "body": "Body",
                 "labels": [{"name": "ux"}],
                 "state": "OPEN",
@@ -993,6 +1433,10 @@ mod tests {
         .expect("parse snapshots");
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].number.0, 1776);
+        assert_eq!(
+            snapshots[0].author_login.as_deref(),
+            Some("OriginalCreator")
+        );
         assert_eq!(snapshots[0].title, "Launch Agent issue linkage");
         assert_eq!(snapshots[0].body, "Body");
         assert_eq!(snapshots[0].labels, vec!["ux".to_string()]);
@@ -1051,6 +1495,139 @@ mod tests {
             ISSUE_CACHE_REFRESH_LIMIT.parse::<usize>().unwrap(),
             gwt_git::gh_rest::REST_MAX_PAGES_PER_READ * gwt_git::gh_rest::REST_PAGE_SIZE
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn issue_5730_failed_monitor_refresh_reuses_pages_but_queue_and_explicit_refresh_stay_live() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gh_lock = crate::cli::fake_gh_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        for args in [
+            vec!["init"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/cache-retry.git",
+            ],
+        ] {
+            let output = gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(temp.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let cache_root = temp.path().join("cache");
+        let log = temp.path().join("calls.txt");
+        let fake = temp.path().join("gh.cmd");
+        fs::write(
+            &fake,
+            r#"@echo off
+if "%~2"=="repos/{owner}/{repo}/issues?state=open&labels=gwt-queued&sort=created&direction=desc&per_page=100&page=1" (
+  echo queue>>"%GWT_5730_CALLS%"
+  if "%GWT_5730_MODE%"=="fail" (
+    echo HTTP/2.0 503 queue unavailable
+    echo.
+    echo []
+    exit /b 0
+  )
+  echo HTTP/2.0 200 OK
+  echo.
+  echo [{"number":7,"title":"fresh queue","state":"open","labels":[{"name":"gwt-queued"}]}]
+  exit /b 0
+)
+echo general>>"%GWT_5730_CALLS%"
+echo HTTP/2.0 200 OK
+echo.
+echo [{"number":8,"title":"older open issue","state":"open","updated_at":"2026-10-18T00:00:00Z"}]
+"#,
+        )
+        .unwrap();
+        let _gh = gwt_core::test_support::ScopedEnvVar::set("GWT_TEST_GH", &fake);
+        let _log = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_CALLS", &log);
+        let _mode = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_MODE", "fail");
+        for refresh in [
+            sync_issue_cache_from_remote_for_monitor(temp.path(), &cache_root),
+            sync_issue_cache_from_remote_if_stale(temp.path(), &cache_root, ISSUE_CACHE_TTL)
+                .map(|_| ()),
+        ] {
+            let error = refresh.unwrap_err();
+            assert!(error.contains("queue unavailable"), "{error}");
+            assert!(!issue_cache_refresh_meta_path(&cache_root).exists());
+        }
+        let authoritative = IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(8),
+            title: "newer closed issue".into(),
+            body: String::new(),
+            labels: vec![],
+            state: IssueState::Closed,
+            updated_at: UpdatedAt::new("2026-10-18T01:00:00Z"),
+            comments: vec![],
+        };
+        Cache::new(cache_root.clone())
+            .write_snapshot(&authoritative)
+            .unwrap();
+        let _success = gwt_core::test_support::ScopedEnvVar::set("GWT_5730_MODE", "ok");
+        assert!(
+            sync_issue_cache_from_remote_if_stale(temp.path(), &cache_root, ISSUE_CACHE_TTL)
+                .unwrap()
+        );
+        let entry = Cache::new(cache_root.clone())
+            .load_entry(IssueNumber(7))
+            .unwrap();
+        assert_eq!(entry.snapshot.title, "fresh queue");
+        let retained = Cache::new(cache_root.clone())
+            .load_entry(IssueNumber(8))
+            .unwrap();
+        assert_eq!(
+            retained.snapshot, authoritative,
+            "retry cannot roll back a newer targeted refresh"
+        );
+        assert_eq!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .filter(|line| *line == "general")
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .filter(|line| *line == "queue")
+                .count(),
+            3
+        );
+        sync_issue_cache_from_remote(temp.path(), &cache_root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .filter(|line| *line == "general")
+                .count(),
+            2
+        );
+        let snapshot = BudgetLedger::global().snapshot(UtcTimestamp::now());
+        let sources = &snapshot.local["core"].points_last_hour_by_source;
+        for (caller, expected) in [("issue-cache.refresh", 2), ("issue-cache.queued-issues", 4)] {
+            assert_eq!(
+                sources
+                    .iter()
+                    .filter(|(source, _)| source.ends_with(&format!("[{caller}]")))
+                    .map(|(_, count)| count)
+                    .sum::<u64>(),
+                expected
+            );
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -1442,7 +2019,7 @@ exit 1\n",
         );
         assert_eq!(
             fs::read_to_string(&invocation_log).expect("read invocation log"),
-            "issue view 42 --json number,title,body,labels,state,updatedAt,comments\n"
+            "issue view 42 --json number,title,body,labels,state,updatedAt,author,comments\n"
         );
         let entry = Cache::new(cache_root)
             .load_entry(IssueNumber(42))
@@ -1569,8 +2146,26 @@ exit 1\n",
             "fresh refresh metadata should suppress stale refresh",
         );
 
+        take_issue_source_fingerprint_scans();
+        let outcome = sync_issue_cache_from_remote_if_stale_with_fingerprint(
+            temp.path(),
+            &cache_root,
+            Duration::from_secs(60),
+        )
+        .expect("public fingerprint outcome remains available");
+        assert!(!outcome.refreshed && !outcome.source_changed);
+        assert_eq!(outcome.before, outcome.after);
+        assert_eq!(outcome.after.unwrap().document_count, 0);
+        assert_eq!(
+            take_issue_source_fingerprint_scans(),
+            2,
+            "explicit public fingerprint callers still receive complete before/after snapshots"
+        );
+
         let stale_meta = IssueCacheRefreshMeta {
-            last_full_refresh: (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339(),
+            last_full_refresh: (gwt_core::timestamp::UtcTimestamp::now()
+                - time::Duration::minutes(30))
+            .to_rfc3339(),
             ttl_minutes: 15,
         };
         let bytes = serde_json::to_vec_pretty(&stale_meta).expect("serialize stale meta");
@@ -1589,7 +2184,7 @@ exit 1\n",
         let temp = tempdir().expect("tempdir");
         let cache_root = temp.path().join("cache");
         fs::create_dir_all(cache_root.join("7")).expect("create issue cache entry");
-        let now = Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
 
         let missing = issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, now);
         assert!(
@@ -1601,7 +2196,7 @@ exit 1\n",
         assert_eq!(missing.ttl_minutes, 15);
 
         let stale_meta = IssueCacheRefreshMeta {
-            last_full_refresh: (now - chrono::Duration::minutes(65)).to_rfc3339(),
+            last_full_refresh: (now - time::Duration::minutes(65)).to_rfc3339(),
             ttl_minutes: 15,
         };
         let bytes = serde_json::to_vec_pretty(&stale_meta).expect("serialize stale meta");
@@ -1616,7 +2211,11 @@ exit 1\n",
         assert_eq!(stale.stale_by_secs, Some(50 * 60));
 
         write_issue_cache_refresh_meta(&cache_root, ISSUE_CACHE_TTL).expect("write fresh meta");
-        let fresh = issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, Utc::now());
+        let fresh = issue_cache_refresh_status(
+            &cache_root,
+            ISSUE_CACHE_TTL,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
         assert!(!fresh.stale);
         assert_eq!(fresh.stale_by_secs, None);
         assert!(fresh.last_full_refresh.is_some());
@@ -1673,6 +2272,7 @@ exit 1\n",
         let temp = tempdir().expect("tempdir");
         let cache_root = temp.path().join("cache");
         let snapshot = IssueSnapshot {
+            author_login: None,
             number: IssueNumber(7),
             title: "Cache freshness".to_string(),
             body: "body".to_string(),
@@ -1730,7 +2330,7 @@ exit 1\n",
             resource: "graphql".to_string(),
             limit: 5000,
             remaining: 0,
-            reset_at: chrono::Utc::now() + chrono::Duration::seconds(300),
+            reset_at: (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(300)),
         });
         gate
     }
@@ -1782,7 +2382,7 @@ exit 1\n",
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let repo_path = temp.path().join("repo");
         fs::create_dir_all(&repo_path).expect("create repo path");
-        let reset_at = chrono::Utc::now() + chrono::Duration::seconds(420);
+        let reset_at = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(420);
         let fake_gh = repo_path.join("gh");
         fs::write(
             &fake_gh,
@@ -1827,10 +2427,7 @@ exit 1
         );
         // AC-2: the probed reset window, not a guess.
         assert!(
-            error.contains(&format!(
-                "reset_at={}",
-                reset_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-            )),
+            error.contains(&format!("reset_at={}", reset_at.to_rfc3339_seconds())),
             "{error}"
         );
         // The original GitHub wording survives for humans.
@@ -1839,7 +2436,7 @@ exit 1
         assert!(gate
             .active_block(
                 gwt_core::github_quota::GitHubQuota::GraphQl,
-                chrono::Utc::now()
+                UtcTimestamp::now()
             )
             .is_some());
     }
@@ -1879,14 +2476,14 @@ updated_43="${{FAKE_UPDATED_43:-{v1}}}"
 case "$1 $2" in
   "issue list" | "api repos/"*)
     if [ "$1" = "api" ]; then printf 'HTTP/2.0 200 OK\n\r\n'; fi
-    printf '[{{"number":7,"title":"Plain","body":"Body","labels":[{{"name":"bug"}}],"state":"OPEN","url":"https://example.test/issues/7","updatedAt":"{v1}"}},{{"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/42","updatedAt":"{v1}"}},{{"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"%s"}}]\n' "$updated_43"
+    printf '[{{"author":{{"login":"OriginalCreator"}},"number":7,"title":"Plain","body":"Body","labels":[{{"name":"bug"}}],"state":"OPEN","url":"https://example.test/issues/7","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/42","updatedAt":"{v1}"}},{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","url":"https://example.test/issues/43","updatedAt":"%s"}}]\n' "$updated_43"
     exit 0
     ;;
   "issue view")
     if [ "$3" = "42" ]; then
-      printf '{{"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"{v1}","comments":[]}}\n'
+      printf '{{"author":{{"login":"OriginalCreator"}},"number":42,"title":"Spec 42","body":"Spec body 42","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"{v1}","comments":[]}}\n'
     else
-      printf '{{"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"%s","comments":[]}}\n' "$updated_43"
+      printf '{{"author":{{"login":"OriginalCreator"}},"number":43,"title":"Spec 43","body":"Spec body 43","labels":[{{"name":"gwt-spec"}}],"state":"OPEN","updatedAt":"%s","comments":[]}}\n' "$updated_43"
     fi
     exit 0
     ;;
@@ -1932,12 +2529,12 @@ exit 1
             .collect()
     }
 
-    fn secondary_refusal(now: chrono::DateTime<chrono::Utc>) -> RateLimitBlock {
+    fn secondary_refusal(now: UtcTimestamp) -> RateLimitBlock {
         RateLimitBlock {
             resource: "graphql".to_string(),
             limit: 0,
             remaining: 0,
-            reset_at: now + chrono::Duration::seconds(60),
+            reset_at: (now + time::Duration::seconds(60)),
         }
     }
 
@@ -2002,6 +2599,7 @@ esac
         ] {
             cache
                 .write_snapshot(&IssueSnapshot {
+                    author_login: Some("OriginalCreator".into()),
                     number: IssueNumber(number),
                     title: format!("Cached {number}"),
                     body: format!("Cached body {number}"),
@@ -2043,7 +2641,14 @@ esac
         assert_eq!(outside_general.snapshot.updated_at.0, UPDATED_V1);
         assert_eq!(outside_general.snapshot.state, IssueState::Open);
         assert_eq!(cache.list_entries().unwrap().len(), 4);
-        assert!(!issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, Utc::now()).stale);
+        assert!(
+            !issue_cache_refresh_status(
+                &cache_root,
+                ISSUE_CACHE_TTL,
+                gwt_core::timestamp::UtcTimestamp::now()
+            )
+            .stale
+        );
     }
 
     #[test]
@@ -2058,6 +2663,7 @@ esac
         let cache = Cache::new(cache_root.clone());
         cache
             .write_snapshot(&IssueSnapshot {
+                author_login: None,
                 number: IssueNumber(777),
                 title: "Cached".into(),
                 body: "Keep body".into(),
@@ -2097,6 +2703,7 @@ esac
         let cache = Cache::new(cache_root.clone());
         cache
             .write_snapshot(&IssueSnapshot {
+                author_login: None,
                 number: IssueNumber(777),
                 title: "Cached".into(),
                 body: "Keep body".into(),
@@ -2133,7 +2740,7 @@ esac
         let _gh = ScopedEnvVar::set("GWT_TEST_GH", fake_gh);
         let ledger = BudgetLedger::global();
         for _ in 0..ThrottlePolicy::default().burst_calls_per_minute {
-            ledger.record_spawn(GitHubQuota::GraphQl, Utc::now());
+            ledger.record_spawn(GitHubQuota::GraphQl, UtcTimestamp::now());
         }
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             std::time::Instant::now() + Duration::from_secs(10),
@@ -2214,7 +2821,14 @@ esac
             .expect_err("an expired scan must not publish a generation");
         assert!(error.contains("deadline expired"), "{error}");
         assert_eq!(fs::read_to_string(meta).unwrap(), old);
-        assert!(issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, Utc::now()).stale);
+        assert!(
+            issue_cache_refresh_status(
+                &cache_root,
+                ISSUE_CACHE_TTL,
+                gwt_core::timestamp::UtcTimestamp::now()
+            )
+            .stale
+        );
         assert!(
             !issue_cache_has_entries(&cache_root),
             "no partial enumeration was published"
@@ -2282,6 +2896,27 @@ esac
             "unchanged SPECs cost two REST list calls and no views"
         );
 
+        let cache = Cache::new(cache_root.clone());
+        let mut legacy = cache.load_entry(IssueNumber(42)).unwrap().snapshot;
+        legacy.author_login = None;
+        cache.write_snapshot(&legacy).unwrap();
+        fs::remove_file(&log).expect("reset log");
+        sync_issue_cache_from_remote(&repo_path, &cache_root).expect("backfill legacy author");
+        assert_eq!(
+            invocations(&log),
+            vec![LIST_CALL, QUEUED_LIST_CALL, "issue view 42"],
+            "missing author forces one full SPEC read even at the same revision"
+        );
+        assert_eq!(
+            cache
+                .load_entry(IssueNumber(42))
+                .unwrap()
+                .snapshot
+                .author_login
+                .as_deref(),
+            Some("OriginalCreator")
+        );
+
         fs::remove_file(&log).expect("reset log");
         let _moved = ScopedEnvVar::set("FAKE_UPDATED_43", UPDATED_V2);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
@@ -2315,7 +2950,7 @@ esac
         // burst on the shared ledger.
         let ledger = BudgetLedger::global();
         let policy = ThrottlePolicy::default();
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         for _ in 0..policy.burst_calls_per_minute {
             ledger.record_spawn(GitHubQuota::GraphQl, now);
         }
@@ -2383,7 +3018,7 @@ esac
         let fake_gh = write_fake_gh(temp.path(), &log);
         let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
         let ledger = BudgetLedger::global();
-        let now = chrono::Utc::now();
+        let now = UtcTimestamp::now();
         for _ in 0..ThrottlePolicy::current().burst_calls_per_minute {
             ledger.record_spawn(GitHubQuota::GraphQl, now);
         }
@@ -2414,7 +3049,7 @@ esac
         let _sandbox = ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
         let temp = tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         BudgetLedger::global().record_block(&secondary_refusal(now), now);
 
         // A fresh process: nothing in the in-memory gate.

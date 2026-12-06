@@ -314,31 +314,53 @@ impl AppRuntime {
     /// downloading, so Later / Restart now use the selected release. Manual
     /// selection never enters the automatic discovery path.
     pub(super) fn apply_update_to_version_events(
-        &self,
+        &mut self,
         client_id: &str,
         version: String,
     ) -> Vec<OutboundEvent> {
         let proxy = self.proxy.clone();
-        let client_id_owned = client_id.to_string();
+        let client_id = client_id.to_string();
+        let request = std::sync::Arc::new(());
+        self.pending_update_version_resolutions
+            .insert((client_id.clone(), version.clone()), request.clone());
         self.blocking_tasks.spawn(move || {
             let manager = gwt_core::update::UpdateManager::new();
             let current_exe = std::env::current_exe().ok();
-            match manager.resolve_state_for_version(&version, current_exe.as_deref()) {
-                Ok(state) => {
-                    proxy.send(UserEvent::ApplyUpdateStart {
-                        state,
-                        client_id: client_id_owned,
-                    });
-                }
-                Err(message) => {
-                    proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                        client_id_owned,
-                        update_apply_error_failed("Resolve release", &message),
-                    )]));
-                }
-            }
+            let result = manager.resolve_state_for_version(&version, current_exe.as_deref());
+            proxy.send(UserEvent::UpdateVersionResolved {
+                client_id,
+                version,
+                request,
+                result,
+            });
         });
         vec![]
+    }
+
+    pub(crate) fn finish_update_version_resolution(
+        &mut self,
+        client_id: ClientId,
+        version: String,
+        request: &std::sync::Arc<()>,
+        result: Result<gwt_core::update::UpdateState, String>,
+    ) -> Vec<OutboundEvent> {
+        let key = (client_id.clone(), version);
+        let std::collections::hash_map::Entry::Occupied(entry) =
+            self.pending_update_version_resolutions.entry(key)
+        else {
+            return Vec::new();
+        };
+        if !std::sync::Arc::ptr_eq(entry.get(), request) {
+            return Vec::new();
+        }
+        entry.remove();
+        match result {
+            Ok(state) => crate::start_update_download(self, state, client_id),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                update_apply_error_failed("Resolve release", &error),
+            )],
+        }
     }
 
     pub(super) fn save_ui_trace_events(
@@ -576,6 +598,7 @@ impl AppRuntime {
         codex_trust_managed_hooks: Option<bool>,
         board_provider: Option<String>,
         agent_resource: Option<gwt::protocol::AgentResourceSettings>,
+        works_preview_lines: Option<u32>,
     ) -> Vec<OutboundEvent> {
         let path = gwt_core::paths::gwt_config_path();
         vec![OutboundEvent::reply(
@@ -586,6 +609,7 @@ impl AppRuntime {
                 codex_trust_managed_hooks,
                 board_provider,
                 agent_resource,
+                works_preview_lines,
             ),
         )]
     }
@@ -694,6 +718,111 @@ impl AppRuntime {
         });
     }
 
+    pub(super) fn check_for_updates_events(&mut self) -> Vec<OutboundEvent> {
+        if !self.update_check_in_flight {
+            self.update_check_in_flight = true;
+            let proxy = self.proxy.clone();
+            self.blocking_tasks.spawn(move || {
+                let current_exe = std::env::current_exe().ok();
+                let result = gwt_core::update::UpdateManager::new()
+                    .check_manual_for_executable(current_exe.as_deref());
+                let previous_failure =
+                    gwt_core::update::load_update_apply_result().filter(|result| {
+                        result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
+                    });
+                proxy.send(UserEvent::ManualUpdateChecked {
+                    result,
+                    previous_failure,
+                });
+            });
+        }
+        vec![OutboundEvent::broadcast(BackendEvent::UpdateCheckResult {
+            checking: true,
+            offer_update: false,
+            result: None,
+            previous_failure: None,
+        })]
+    }
+
+    fn supersede_manual_update_stage(
+        &mut self,
+        latest: &str,
+    ) -> Result<Vec<OutboundEvent>, (String, Vec<OutboundEvent>)> {
+        let released = match gwt_core::update::load_pending_update_manifest().filter(|manifest| {
+            gwt_core::update::pending_version_is_newer(latest, &manifest.version)
+        }) {
+            Some(manifest) => self.try_release_update_auto_apply_events(
+                &manifest.version,
+                super::UpdateAutoApplyRelease::Superseded,
+            )?,
+            None => Vec::new(),
+        };
+        // Clear the durable hold before deleting the only usable payload.
+        // Publish successful hold release even if payload cleanup then fails.
+        match crate::update_front_door::discard_superseded_pending_update(latest) {
+            Ok(_) => Ok(released),
+            Err(error) => Err((error, released)),
+        }
+    }
+
+    pub(crate) fn complete_manual_update_check(
+        &mut self,
+        mut result: gwt_core::update::UpdateState,
+        previous_failure: Option<gwt_core::update::UpdateApplyResult>,
+    ) -> Vec<OutboundEvent> {
+        self.update_check_in_flight = false;
+        let mut offer_update = self.update_download_in_flight.is_none();
+        let mut events = Vec::new();
+        // Keep an active download's identity intact. Discovery can discard an
+        // obsolete stage, but explicit Update still owns download admission.
+        if offer_update {
+            match &result {
+                gwt_core::update::UpdateState::Available {
+                    latest,
+                    asset_url: Some(_),
+                    ..
+                } => match self.supersede_manual_update_stage(latest) {
+                    Ok(released) => {
+                        events.extend(released);
+                        self.pending_update = Some(result.clone());
+                    }
+                    Err((error, refused)) => {
+                        events.extend(refused);
+                        events.push(crate::update_download_failure(
+                            "Replace staged update",
+                            error.clone(),
+                            gwt_core::update::update_log_path()
+                                .to_string_lossy()
+                                .into_owned(),
+                        ));
+                        offer_update = false;
+                        result = gwt_core::update::UpdateState::Failed {
+                            message: error,
+                            failed_at: gwt_core::timestamp::UtcTimestamp::now(),
+                            retry_at: None,
+                        };
+                    }
+                },
+                gwt_core::update::UpdateState::Available {
+                    asset_url: None, ..
+                } => {
+                    if gwt_core::update::load_pending_update_manifest().is_none() {
+                        self.pending_update = None;
+                    }
+                }
+                gwt_core::update::UpdateState::UpToDate { .. } => self.pending_update = None,
+                gwt_core::update::UpdateState::Failed { .. } => {}
+            }
+        }
+        events.push(OutboundEvent::broadcast(BackendEvent::UpdateCheckResult {
+            checking: false,
+            offer_update,
+            result: Some(result),
+            previous_failure,
+        }));
+        events
+    }
+
     pub(super) fn apply_pending_update_events(&self, client_id: &str) -> Vec<OutboundEvent> {
         match self.pending_update.clone() {
             Some(
@@ -744,28 +873,56 @@ impl AppRuntime {
         if gwt_core::update::load_pending_update_manifest()
             .is_some_and(|manifest| manifest.version == *latest)
         {
+            gwt_core::update::log_update_event(
+                "auto_apply_skipped",
+                &[("version", latest), ("reason", "already_staged")],
+            );
             return;
         }
-        if self.automatic_updates_enabled() {
+        if let Some(reason) = self.automatic_update_skip_reason() {
+            gwt_core::update::log_update_event(
+                "auto_apply_skipped",
+                &[("version", latest), ("reason", reason)],
+            );
+        } else {
             self.apply_update_start_events(super::UPDATE_AUTO_APPLY_CLIENT_ID);
         }
     }
 
     pub(crate) fn automatic_updates_enabled(&self) -> bool {
+        self.automatic_update_skip_reason().is_none()
+    }
+
+    fn automatic_update_skip_reason(&self) -> Option<&'static str> {
         let enabled = match gwt::update_settings::migrate() {
             Ok(enabled) => enabled,
             Err(error) => {
                 tracing::warn!(target: "gwt::update", %error, "automatic update migration failed; treating as OFF");
-                false
+                return Some("settings_unavailable");
             }
         };
-        enabled
-            && self.project_contexts().iter().any(|context| {
-                gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-                    &context.project_root,
-                ))
-                .is_ok_and(|prefs| prefs.autonomous_mode)
-            })
+        if !enabled {
+            return Some("automatic_updates_disabled");
+        }
+        let mut unreadable = false;
+        let autonomous = self.project_contexts().iter().any(|context| {
+            match gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+                &context.project_root,
+            )) {
+                Ok(prefs) => prefs.autonomous_mode,
+                Err(_) => {
+                    unreadable = true;
+                    false
+                }
+            }
+        });
+        if autonomous {
+            None
+        } else if unreadable {
+            Some("project_settings_unavailable")
+        } else {
+            Some("no_autonomous_project")
+        }
     }
 
     pub(super) fn update_settings_event(
@@ -779,6 +936,7 @@ impl AppRuntime {
                     auto_apply_updates: configured,
                     auto_apply_updates_effective: configured.unwrap_or(false),
                     update_drain: None,
+                    last_apply_result: gwt_core::update::load_update_apply_result(),
                 })
             }
         };
@@ -834,7 +992,20 @@ impl AppRuntime {
                 if let Some((prefs, drain)) = self.project_auto_update_drain(&context) {
                     if drain.automatic.unwrap_or(prefs.autonomous_mode) {
                         events.extend(
-                            self.release_update_auto_apply_for_project(&context, &drain.version),
+                            self.release_update_auto_apply_for_project(
+                                &context,
+                                &drain.version,
+                                &prefs.config_token(),
+                            )
+                            .unwrap_or_else(|error| {
+                                self.issue_monitor_control_error_events(
+                                    Some(&context.project_root),
+                                    None,
+                                    error,
+                                    "update-drain",
+                                    None,
+                                )
+                            }),
                         );
                     }
                 }
@@ -866,9 +1037,6 @@ impl AppRuntime {
     /// Shared staging request for the update CTA and automatic discovery.
     /// The worker emits `UpdateReady` or `UpdateApplyError` without exiting.
     pub(super) fn apply_update_start_events(&mut self, client_id: &str) -> Vec<OutboundEvent> {
-        if self.update_download_in_flight.is_some() {
-            return Vec::new();
-        }
         match self.pending_update.clone() {
             Some(
                 state @ gwt_core::update::UpdateState::Available {
@@ -908,16 +1076,77 @@ impl AppRuntime {
         }
     }
 
-    /// SPEC-2041 Phase 19 (FR-055): user pressed `Cancel` mid-download.
-    /// `prepare_update` runs synchronously on a worker thread, so a true
-    /// mid-download abort is best-effort. We still defensively clear any
-    /// `~/.gwt/pending-update/manifest.json` that the worker may have
-    /// persisted between the user's click and the modal close — without this
-    /// guard, a race would leave the bootstrap path applying an update the
-    /// user explicitly cancelled (CodeRabbit P1 review on PR #2630).
-    pub(super) fn cancel_update_download_events(&self, _client_id: &str) -> Vec<OutboundEvent> {
-        let _ = gwt_core::update::clear_pending_update_manifest();
-        vec![]
+    pub(super) fn cancel_update_download_events(
+        &self,
+        version: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        // Queue behind ApplyUpdateStart when frontend requests arrive in
+        // the same batch, before either download event is processed.
+        self.proxy.send(UserEvent::CancelUpdateDownload { version });
+        Vec::new()
+    }
+
+    /// Cancel the active transfer or discard its just-published stage.
+    pub(crate) fn cancel_update_download(
+        &mut self,
+        requested: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let active = match &self.pending_update {
+            Some(gwt_core::update::UpdateState::Available { latest, .. }) => Some(latest.clone()),
+            _ => None,
+        };
+        let Some(version) = requested.or_else(|| active.clone()) else {
+            return Vec::new();
+        };
+        self.pending_update_version_resolutions
+            .retain(|(_, resolving_version), _| *resolving_version != version);
+        if self.update_download_retry.as_ref().is_some_and(|(state, _)| {
+            matches!(state, gwt_core::update::UpdateState::Available { latest, .. } if *latest == version)
+        }) {
+            self.update_download_retry = None;
+        }
+        if active.as_ref() == Some(&version) {
+            if let Some(cancel) = &self.update_download_cancel {
+                cancel.send_replace(true);
+            }
+        }
+        let mut events = Vec::new();
+        if let Some(manifest) = self
+            .last_download_manifest
+            .as_ref()
+            .filter(|m| m.version == version)
+        {
+            match gwt_core::update::clear_pending_update_manifest_if_unchanged_in(
+                &gwt_core::update::pending_update_dir(),
+                manifest,
+            ) {
+                Ok(removed) => {
+                    self.last_download_manifest = None;
+                    if removed {
+                        events.extend(self.release_update_auto_apply_events(
+                            &version,
+                            super::UpdateAutoApplyRelease::DownloadCancelled,
+                        ));
+                    }
+                }
+                Err(error) => {
+                    return vec![crate::update_download_failure(
+                        "Cancel download",
+                        error,
+                        gwt_core::update::update_log_path()
+                            .to_string_lossy()
+                            .into_owned(),
+                    )]
+                }
+            }
+        }
+        events.push(OutboundEvent::broadcast(
+            BackendEvent::UpdateDownloadStatus {
+                version,
+                cancelled: true,
+            },
+        ));
+        events
     }
 
     /// SPEC-2041 Phase 19 (FR-059..061, FR-064): user pressed `Later`.
@@ -1023,7 +1252,7 @@ impl AppRuntime {
                         .and_then(|coordinator| coordinator.heavy_pool_status())
                         .map_err(|error| format!("Cannot inspect verification leases: {error}"))?;
                 let lease_ids = restart_impact_lease_ids(&pool.slots, |pid| {
-                    gwt::process::is_descendant_of(pid, std::process::id())
+                    gwt::process::is_descendant_of(pid, std::process::id()).unwrap_or(true)
                 });
                 for path in unresolved_sessions {
                     if let Ok(session) = gwt_agent::Session::load(&path) {

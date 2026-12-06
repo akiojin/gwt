@@ -27,7 +27,7 @@ use crate::cli::CliEnv;
 
 /// Default admission wait when `params.max_wait_secs` is absent.
 pub(crate) const DEFAULT_MAX_WAIT_SECS: u64 = 300;
-/// Hard cap for `params.max_wait_secs`. Must stay below the Issue Monitor's
+/// Hard cap for `params.max_wait_secs`. Must stay below Issues'
 /// default `stuck_timeout_secs` (1800) so one bounded wait never reads as a
 /// stalled agent.
 pub(crate) const MAX_WAIT_SECS: u64 = 1500;
@@ -241,7 +241,7 @@ pub(crate) fn resolve_max_wait(requested: Option<u64>) -> Result<Duration, SpecO
     if secs > MAX_WAIT_SECS {
         return Err(unexpected(format!(
             "max_wait_secs must be at most {MAX_WAIT_SECS} (got {secs}); a longer wait inside one \
-             call would read as a stalled agent to the Issue Monitor — rerun `verify.run` instead"
+             call would read as a stalled agent to Issues — rerun `verify.run` instead"
         )));
     }
     Ok(Duration::from_secs(secs))
@@ -383,7 +383,11 @@ fn holder_identity_notice(status: &HeavyLeaseStatus) -> HolderNotice {
             retry_after: None,
         };
     }
-    let holder = holder_liveness(status);
+    let holder = format!(
+        "{}; {}",
+        holder_liveness(status),
+        verification_lease::HolderDiagnostics::read(status, None).detail(status),
+    );
     let progress = match (status.remaining_batches, status.estimated_remaining_ms) {
         (Some(batches), Some(estimate)) => {
             format!(", {batches} batches ≈ {}s", estimate / 1000)
@@ -529,9 +533,74 @@ fn deferred(
     )))
 }
 
+fn self_hold_deferral(
+    started: Instant,
+    budget: Duration,
+    holder: &HeavyLeaseStatus,
+    caller_target: &str,
+    restoration: &str,
+) -> Option<VerificationError> {
+    let identity = verification_lease::HolderDiagnostics::read(holder, Some(caller_target));
+    if !identity.self_hold {
+        return None;
+    }
+    let mut deferral = Deferral::new(
+        started.elapsed(),
+        budget,
+        Duration::ZERO,
+        &format!("{}; {restoration}", identity.detail(holder)),
+        None,
+    );
+    deferral.recovery = format!(
+        "wait for your earlier verification batch; for an idle legacy holder use `verify.lease.release` with params.lease_id={} and params.reason; canonical release still checks that a live workload is protected",
+        holder.lease_id.as_deref().unwrap_or("unknown (inspect verify.lease.status)"),
+    );
+    Some(VerificationError::Deferred(Box::new(deferral)))
+}
+
+fn self_hold_in_pool(
+    started: Instant,
+    budget: Duration,
+    caller_target: &str,
+    artifact_target: Option<&Path>,
+) -> Option<VerificationError> {
+    verification_lease::status()
+        .ok()?
+        .slots
+        .iter()
+        .filter(|slot| slot.status.held)
+        .find_map(|slot| {
+            // An unrelated self-held slot is not evidence about an artifact
+            // lock. Match the exact external lock identity before attributing it.
+            if let Some(target) = artifact_target {
+                let context = slot.status.holder_context.as_ref()?;
+                if Some(&verification_lease::build_artifact_lock_path(target).ok()?)
+                    != context.artifact_lock.as_ref()
+                {
+                    return None;
+                }
+            }
+            self_hold_deferral(
+                started,
+                budget,
+                &slot.status,
+                caller_target,
+                "gwtd artifact restoration: skipped (wait for the self-held verification)",
+            )
+        })
+}
+
 fn sleep_until(deadline: Instant, poll: Duration) {
     let remaining = deadline.saturating_duration_since(Instant::now());
     std::thread::sleep(remaining.min(poll));
+}
+
+// Board bodies are copied into shared Work events. Only these fixed reasons
+// cross that boundary; detailed holder and target diagnostics stay local.
+enum BoardWaitReason {
+    WorktreeClaim,
+    CargoTarget,
+    HostAdmission,
 }
 
 /// One Board `status` post per admission, and only once the wait has
@@ -545,19 +614,24 @@ impl BoardNotice {
     fn maybe_post<E: CliEnv>(
         &mut self,
         env: &mut E,
-        started: Instant,
+        elapsed: Duration,
         max_wait: Duration,
-        reason: &str,
+        reason: BoardWaitReason,
     ) {
-        if self.posted || started.elapsed() < BOARD_NOTICE_AFTER {
+        if self.posted || elapsed < BOARD_NOTICE_AFTER {
             return;
         }
         self.posted = true;
+        let reason = match reason {
+            BoardWaitReason::WorktreeClaim => "同じ worktree の検証予約を待機中",
+            BoardWaitReason::CargoTarget => "Cargo target は別の検証またはGCが使用中",
+            BoardWaitReason::HostAdmission => "ホストの検証枠を待機中",
+        };
         let body = format!(
             "現在の状態: verify.run は admission 待ちです（{}s 経過、上限 {}s）。\n\n\
              理由: {reason}\n\n\
              次: この tool が動いている間は結果を待ちます。deferred 後は同じ全 matrix を再投入するか、owner number を明示して issue.monitor.wait を宣言してください。watchdog は pool の空きと本人 pane の idle を確認して再開を一度通知します。待機を理由に作業を完了・blocked にしないでください。",
-            started.elapsed().as_secs(),
+            elapsed.as_secs(),
             max_wait.as_secs()
         );
         let command = BoardCommand::Post(Box::new(BoardPostCommand {
@@ -637,13 +711,8 @@ fn admit_inner<E: CliEnv>(
     let shared = target.is_some() || short_slot_gate;
     let budgets = match command {
         Some(command) => {
-            let temporary = verification_lease::command_temporary_base(worktree, command)
-                .map_err(unexpected)?;
-            let paths = vec![
-                target.clone().unwrap_or_else(|| worktree.join("target")),
-                temporary,
-            ];
-            verification_lease::command_disk_budgets(&paths).map_err(unexpected)?
+            verification_lease::command_admission_disk_budgets(worktree, command, target.as_deref())
+                .map_err(unexpected)?
         }
         None => Vec::new(),
     };
@@ -653,42 +722,84 @@ fn admit_inner<E: CliEnv>(
     // that another run's lease belongs to this invocation.
     let guard = loop {
         check_cancellation(attempt)?;
-        let waiting_for_target =
-            match coordinator.request_job(&key, JobPriority::ManualRebuild, NON_BLOCKING.min(poll))
-            {
-                Ok(JobAdmission::Owner(guard)) => break guard,
-                Ok(JobAdmission::Joined(waiter)) => {
-                    // A concurrent canonical run in this same worktree owns
-                    // the target job until its command matrix finishes.
-                    drop(waiter);
-                    true
-                }
-                Err(CoordinatorError::Timeout { .. }) => false,
-                Err(err) => {
-                    return Err(
-                        unexpected(format!("verification job admission failed: {err}")).into(),
-                    )
-                }
-            };
+        let waiting_for_target = match coordinator.request_job(
+            &key,
+            JobPriority::ManualRebuild,
+            NON_BLOCKING.min(poll),
+        ) {
+            Ok(JobAdmission::Owner(guard)) => break guard,
+            Ok(JobAdmission::Joined(waiter)) => {
+                // A concurrent canonical run in this same worktree owns
+                // the target job until its command matrix finishes.
+                drop(waiter);
+                // Prefer the actual lease (including a legacy holder) over
+                // the target ticket, which may only describe host admission.
+                let holder = verification_lease::status()
+                    .ok()
+                    .and_then(|snapshot| {
+                        snapshot
+                            .slots
+                            .into_iter()
+                            .find(|slot| {
+                                slot.status.held
+                                    && slot.status.target.as_deref()
+                                        == Some(key.file_stem().as_str())
+                            })
+                            .map(|slot| slot.status)
+                    })
+                    .or_else(|| {
+                        let ticket: gwt_core::index_coordinator::Ticket =
+                            verification_lease::read_json(&coordinator.target_ticket_path(&key))?;
+                        Some(HeavyLeaseStatus {
+                            held: true,
+                            target: Some(ticket.target),
+                            holder_alive: Some(crate::process::is_host_process_alive(
+                                ticket.owner.pid,
+                            )),
+                            owner: Some(ticket.owner),
+                            acquired_at_ms: Some(ticket.acquired_at_ms),
+                            holder_kind: Some(HeavyHolderKind::Verification),
+                            ..Default::default()
+                        })
+                    });
+                if let Some(error) = holder.as_ref().and_then(|holder| {
+                        self_hold_deferral(started, max_wait, holder, &key.file_stem(),
+                            "gwtd artifact restoration: skipped (another verification owns the target job)")
+                    }) {
+                        check_cancellation(attempt)?;
+                        return Err(error);
+                    }
+                let identity = verification_lease::HolderDiagnostics::read(
+                    holder.as_ref().unwrap_or(&HeavyLeaseStatus::default()),
+                    Some(&key.file_stem()),
+                );
+                Some(format!(
+                        "another verification claimant in this worktree owns the target job; {}; \
+                         gwtd artifact restoration: skipped (another verification owns the target job)",
+                        identity.detail(holder.as_ref().unwrap_or(&HeavyLeaseStatus::default())),
+                    ))
+            }
+            Err(CoordinatorError::Timeout { .. }) => None,
+            Err(err) => {
+                return Err(unexpected(format!("verification job admission failed: {err}")).into())
+            }
+        };
         check_cancellation(attempt)?;
         if Instant::now() >= deadline {
             return Err(deferred(
                 started,
                 max_wait,
-                if waiting_for_target {
-                    "another verification claimant in this worktree owns the target job; \
-                     gwtd artifact restoration: skipped (another verification owns the target job)"
-                } else {
+                waiting_for_target.as_deref().unwrap_or(
                     "verification reservation is being updated; next_turn_reserved: unknown; gwtd artifact restoration: skipped (target admission pending)"
-                },
+                ),
                 None,
             ));
         }
         notice.maybe_post(
             env,
-            started,
+            started.elapsed(),
             max_wait,
-            "同じ worktree の target job または予約更新を待機",
+            BoardWaitReason::WorktreeClaim,
         );
         sleep_until(deadline, poll);
     };
@@ -727,6 +838,11 @@ fn admit_inner<E: CliEnv>(
                 Some(guard) => break Some(guard),
                 None => {
                     check_cancellation(attempt)?;
+                    if let Some(error) =
+                        self_hold_in_pool(started, max_wait, &key.file_stem(), Some(target))
+                    {
+                        return Err(error);
+                    }
                     if Instant::now() >= deadline {
                         let _ = guard.complete(JobOutcome::Failed {
                             message: "host admission deferred".to_string(),
@@ -743,12 +859,9 @@ fn admit_inner<E: CliEnv>(
                     }
                     notice.maybe_post(
                         env,
-                        started,
+                        started.elapsed(),
                         max_wait,
-                        &format!(
-                            "Cargo target {} は別の検証またはGCが使用中",
-                            target.display()
-                        ),
+                        BoardWaitReason::CargoTarget,
                     );
                     sleep_until(deadline, poll);
                 }
@@ -774,35 +887,34 @@ fn admit_inner<E: CliEnv>(
         ),
     };
     let mut probe = HolderProbe::default();
+    let mut first_acquisition = true;
     let lease = loop {
         check_cancellation(attempt)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
+        // Diagnose self-hold before spending even the first polling interval.
+        let wait = if std::mem::take(&mut first_acquisition) {
+            Duration::ZERO
+        } else {
+            remaining.min(POLL)
+        };
         let acquired = match (shared, attempt) {
-            (true, Some(attempt)) => guard.acquire_heavy_with_disk_budgets_for_attempt(
-                remaining.min(POLL),
-                LEASE_TTL,
-                &budgets,
-                attempt,
-            ),
+            (true, Some(attempt)) => guard
+                .acquire_heavy_with_disk_budgets_for_attempt(wait, LEASE_TTL, &budgets, attempt),
             (false, Some(attempt)) => guard.acquire_exclusive_heavy_with_disk_budget_for_attempt(
-                remaining.min(POLL),
-                LEASE_TTL,
-                &budgets,
-                attempt,
+                wait, LEASE_TTL, &budgets, attempt,
             ),
-            (true, None) => {
-                guard.acquire_heavy_with_disk_budgets(remaining.min(POLL), LEASE_TTL, &budgets)
+            (true, None) => guard.acquire_heavy_with_disk_budgets(wait, LEASE_TTL, &budgets),
+            (false, None) => {
+                guard.acquire_exclusive_heavy_with_disk_budget(wait, LEASE_TTL, &budgets)
             }
-            (false, None) => guard.acquire_exclusive_heavy_with_disk_budget(
-                remaining.min(POLL),
-                LEASE_TTL,
-                &budgets,
-            ),
         };
         match acquired {
             Ok(lease) => break lease,
             Err(CoordinatorError::Timeout { .. }) => {
                 check_cancellation(attempt)?;
+                if let Some(error) = self_hold_in_pool(started, max_wait, &key.file_stem(), None) {
+                    return Err(error);
+                }
                 let waited = started.elapsed();
                 let mut holder = describe_holder(&coordinator, &mut probe, worktree);
                 for budget in &budgets {
@@ -880,7 +992,12 @@ fn admit_inner<E: CliEnv>(
                     deferral.queue_position = queue_position;
                     return Err(VerificationError::Deferred(Box::new(deferral)));
                 }
-                notice.maybe_post(env, started, max_wait, &holder.detail);
+                notice.maybe_post(
+                    env,
+                    started.elapsed(),
+                    max_wait,
+                    BoardWaitReason::HostAdmission,
+                );
             }
             Err(CoordinatorError::Cancelled { attempt_id }) => {
                 return Err(cancelled(&attempt_id).into())
@@ -913,6 +1030,9 @@ fn admit_inner<E: CliEnv>(
         "no resolved build directory; exclusive command execution limited to 1200s"
     };
     lease.record_runner_context(&worktree, command.unwrap_or("unknown"), resource_reason);
+    if let Some(artifacts) = &artifacts {
+        lease.record_artifact_lock(&artifacts.lock_path);
+    }
     let lease_id = lease.id().to_string();
     let queue_wait_ms = lease.queue_wait_ms();
     let lease = Arc::new(Mutex::new(lease));
@@ -950,6 +1070,35 @@ fn admit_inner<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_wait_work_event_omits_host_diagnostics() {
+        use gwt_core::workspace_projection::{
+            workspace_work_event_from_board_entry, WorkspaceProjection,
+        };
+
+        let repo = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(repo.path());
+        let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
+        let mut notice = BoardNotice::default();
+        notice.maybe_post(
+            &mut env,
+            BOARD_NOTICE_AFTER,
+            Duration::from_secs(DEFAULT_MAX_WAIT_SECS),
+            BoardWaitReason::HostAdmission,
+        );
+
+        let snapshot = gwt_core::coordination::rebuild_snapshot_from_segments(repo.path()).unwrap();
+        let [entry] = snapshot.board.entries.as_slice() else {
+            panic!("expected one persisted admission wait notice");
+        };
+        let projection = WorkspaceProjection::default_for_project(repo.path());
+        let event = workspace_work_event_from_board_entry(&projection, entry);
+        let summary = event.summary.as_deref().unwrap();
+        assert!(summary.contains("admission 待ち"));
+        assert!(summary.contains("\n\n理由: ホストの検証枠を待機中\n\n次:"));
+        assert!(summary.contains("issue.monitor.wait"));
+    }
 
     #[test]
     fn deferral_separates_wait_budget_from_required_cleanup() {
@@ -1005,7 +1154,7 @@ mod tests {
         );
     }
 
-    /// AC-3: the bounded wait must never outlive the Issue Monitor's stuck
+    /// AC-3: the bounded wait must never outlive Issues' stuck
     /// window, or a single `verify.run` call would consume an autonomous
     /// attempt while doing exactly what it was told to.
     #[test]
@@ -1087,6 +1236,8 @@ mod tests {
                     priority: JobPriority::ManualRebuild,
                     mode: gwt_core::index_coordinator::HeavyQueueMode::Exclusive,
                     scheduling_reason: None,
+                    disk_admission: None,
+                    disk_admission_error: None,
                     queued_at_ms: 1,
                     waiting_ms: 200,
                     resident: false,
@@ -1148,6 +1299,8 @@ mod tests {
                     job_status: Some(gwt_core::index_coordinator::JobStatus::Running),
                     bypass_reason: None,
                     scheduling_reason: Some("draining later shared requests".into()),
+                    disk_admission: None,
+                    disk_admission_error: None,
                 }],
                 ..HeavyLeaseStatus::default()
             },
@@ -1936,14 +2089,18 @@ mod tests {
         );
         let mut first_env = crate::cli::TestEnv::new(first.path().to_path_buf());
         let mut second_env = crate::cli::TestEnv::new(second.path().to_path_buf());
-        let first_admission = super::admit(
-            &mut first_env,
-            first.path(),
-            Some(&command),
-            Duration::ZERO,
-            |_| String::new(),
-        )
-        .unwrap();
+        let first_admission = {
+            let _session =
+                gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", "foreign-session");
+            super::admit(
+                &mut first_env,
+                first.path(),
+                Some(&command),
+                Duration::ZERO,
+                |_| String::new(),
+            )
+            .unwrap()
+        };
         let key = verification_key_for(second.path());
         let old_job = match lease_root
             .coordinator
@@ -2148,16 +2305,46 @@ mod tests {
         let first = lease_root
             .admit(&mut env, worktree.path(), Duration::ZERO)
             .unwrap();
-        let second = super::admit(&mut env, worktree.path(), None, Duration::ZERO, |_| {
-            panic!("a contender must not restore another verifier's artifact")
-        });
+        let mut report = String::new();
+        verification_lease::run(
+            &mut env,
+            verification_lease::VerificationLeaseCommand::Status,
+            &mut report,
+        )
+        .unwrap();
+        assert!(report.contains("self_hold: true"), "{report}");
+        assert!(
+            report.contains(&std::env::current_exe().unwrap().display().to_string()),
+            "{report}"
+        );
+        let second = super::admit(
+            &mut env,
+            worktree.path(),
+            None,
+            Duration::from_secs(300),
+            |_| panic!("a contender must not restore another verifier's artifact"),
+        );
         assert!(
             second.is_err(),
             "a second canonical run must not borrow the first run's lease: {second:?}; {}",
             lease_root.describe()
         );
-        let refusal = second.unwrap_err().to_string();
+        let error = second.unwrap_err();
+        let VerificationError::Deferred(deferral) = &error else {
+            panic!("expected admission deferral: {error}");
+        };
+        assert!(deferral.waited_secs < deferral.budget_secs, "{deferral}");
+        let refusal = error.to_string();
         assert!(refusal.contains("deferred"), "{refusal}");
+        for field in [
+            "self_hold: true",
+            "holder_exe:",
+            "acquired_at_ms:",
+            "holder_has_live_children:",
+            "verify.lease.release",
+        ] {
+            assert!(refusal.contains(field), "missing {field}: {refusal}");
+        }
         assert!(
             refusal.contains(
                 "gwtd artifact restoration: skipped (another verification owns the target job)"
@@ -2171,6 +2358,91 @@ mod tests {
             .unwrap();
         drop(next);
         lease_root.assert_free("the next run releases its own lease");
+    }
+
+    #[test]
+    fn same_session_on_another_target_defers_without_spending_the_wait_budget() {
+        let _lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lease_root = IsolatedLeaseRoot::new();
+        let _session =
+            gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", "self-hold-session");
+        let worktree = tempfile::tempdir().unwrap();
+        let other = TargetKey::verification("other-repo", "other-worktree");
+        let JobAdmission::Owner(guard) = lease_root
+            .coordinator
+            .request_job(&other, JobPriority::ManualRebuild, Duration::ZERO)
+            .unwrap()
+        else {
+            panic!("private target must be free")
+        };
+        let mut lease = guard
+            .acquire_heavy_with_ttl(Duration::ZERO, Duration::from_secs(60))
+            .unwrap();
+        lease.record_runner_context(worktree.path(), "fixture", "exclusive");
+        let mut env = crate::cli::TestEnv::new(worktree.path().to_path_buf());
+        let error = super::admit(
+            &mut env,
+            worktree.path(),
+            None,
+            Duration::from_secs(300),
+            |_| panic!("self-hold must not restore an artifact behind the earlier batch"),
+        )
+        .unwrap_err();
+        let VerificationError::Deferred(deferral) = error else {
+            panic!("expected deferred")
+        };
+        assert!(deferral.waited_secs < deferral.budget_secs, "{deferral}");
+        assert!(deferral.reason.contains("self_hold: true"), "{deferral}");
+        assert!(deferral.recovery.contains(lease.id()), "{deferral}");
+        lease_root.assert_target_free(
+            &verification_key_for(worktree.path()),
+            "self-hold releases only the contender's target",
+        );
+        assert_eq!(lease_root.status().lease_id.as_deref(), Some(lease.id()));
+
+        let shared_target = tempfile::tempdir().unwrap();
+        let command = format!(
+            "CARGO_TARGET_DIR=\"{}\" make quality-checks",
+            shared_target.path().display()
+        );
+        lease.record_runner_context(worktree.path(), "cargo test", "shared");
+        let artifacts = verification_lease::try_lock_build_artifacts(shared_target.path())
+            .unwrap()
+            .unwrap();
+        lease.record_artifact_lock(&artifacts.lock_path);
+        let unrelated_target = tempfile::tempdir().unwrap();
+        let _target =
+            gwt_core::test_support::ScopedEnvVar::set("CARGO_TARGET_DIR", unrelated_target.path());
+        assert!(
+            self_hold_in_pool(
+                Instant::now(),
+                Duration::ZERO,
+                &verification_key_for(worktree.path()).file_stem(),
+                Some(unrelated_target.path())
+            )
+            .is_none(),
+            "an unrelated self-held slot cannot explain a foreign artifact lock"
+        );
+        let error = super::admit(
+            &mut env,
+            worktree.path(),
+            Some(&command),
+            Duration::from_secs(300),
+            |_| panic!("self-held shared artifacts must not be restored"),
+        )
+        .unwrap_err();
+        let VerificationError::Deferred(deferral) = error else {
+            panic!("expected deferred")
+        };
+        assert!(deferral.waited_secs < deferral.budget_secs, "{deferral}");
+        assert!(deferral.reason.contains("self_hold: true"), "{deferral}");
+        assert_eq!(lease_root.status().lease_id.as_deref(), Some(lease.id()));
+        drop(artifacts);
+        drop(lease);
+        drop(guard);
+        lease_root.assert_free("the original holder still controls its own release");
     }
 
     /// Issue #4593: a concurrent fork between the two drops in Admission::settle
@@ -2511,6 +2783,7 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("deferred"), "{message}");
+        assert!(message.contains("self_hold: false"), "{message}");
         assert!(message.contains("rerun `verify.run`"), "{message}");
         assert!(message.contains("queue_position: 1"), "{message}");
         assert!(

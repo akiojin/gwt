@@ -8,11 +8,13 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use time::Date;
+
+use crate::timestamp::{parse_utc_date, UtcTimestamp};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const LEDGER_FILE_PREFIX: &str = "errors";
@@ -25,6 +27,8 @@ pub enum ErrorKind {
     HookFailure,
     OperationRefusal,
     DaemonFault,
+    /// An Issues scan stage failed, whether it aborted or continued.
+    ScanFailure,
     /// Issue #4087 AC-2: the Issue cache full refresh (or the index rebuild
     /// that follows a cache write) failed. Reported here instead of a
     /// `tracing::warn` line so `errors.list` can tell the PM why Issues
@@ -75,11 +79,15 @@ pub struct ErrorRecord {
     pub scope: ErrorScope,
     pub schema_version: u32,
     pub id: String,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     pub kind: ErrorKind,
     pub message: String,
     #[serde(default)]
     pub target: ErrorTarget,
+    /// Project identity captured when the error occurred. Legacy rows keep
+    /// `None`: resolving their path now could assign history to a different repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_hash: Option<String>,
     /// Kind-specific structured detail (Issue #3541: hook failures carry
     /// `event`, `handler`, `exit_status`, `fail_open`). Values are sanitized
     /// like `message`; older rows without the field still deserialize.
@@ -92,11 +100,13 @@ pub struct ErrorRecord {
 struct ErrorRecordWire {
     schema_version: u32,
     id: String,
-    recorded_at: DateTime<Utc>,
+    recorded_at: UtcTimestamp,
     kind: ErrorKind,
     message: String,
     #[serde(default)]
     target: ErrorTarget,
+    #[serde(default)]
+    repo_hash: Option<String>,
     #[serde(default)]
     context: BTreeMap<String, String>,
     #[serde(default)]
@@ -130,6 +140,7 @@ impl TryFrom<ErrorRecordWire> for ErrorRecord {
             kind: row.kind,
             message: row.message,
             target: row.target,
+            repo_hash: row.repo_hash,
             context: row.context,
         })
     }
@@ -137,6 +148,14 @@ impl TryFrom<ErrorRecordWire> for ErrorRecord {
 
 impl ErrorRecord {
     pub fn new(kind: ErrorKind, message: impl Into<String>, target: ErrorTarget) -> Self {
+        let repo_hash = target
+            .project_root
+            .as_deref()
+            .filter(|root| !root.trim().is_empty())
+            .map(|root| {
+                let root = crate::paths::resolve_current_worktree_root(Path::new(root));
+                crate::paths::project_scope_hash(&root).to_string()
+            });
         let target = sanitize_target(target);
         Self {
             scope: if has_project_root(&target) {
@@ -146,10 +165,11 @@ impl ErrorRecord {
             },
             schema_version: SCHEMA_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
-            recorded_at: Utc::now(),
+            recorded_at: UtcTimestamp::now(),
             kind,
             message: sanitize_error_message(&message.into()),
             target,
+            repo_hash,
             context: BTreeMap::new(),
         }
     }
@@ -208,8 +228,10 @@ pub fn record_fail_open(kind: ErrorKind, message: impl Into<String>, target: Err
     }
 }
 
-/// Return ledger rows at or after `since`, oldest first.
-pub fn list_since(since: Option<DateTime<Utc>>) -> io::Result<Vec<ErrorRecord>> {
+/// Return ledger rows at or after `since`, oldest first. Reader-generated
+/// corruption diagnostics use the source file's UTC day, retaining overlapping
+/// or unknown days conservatively; their timestamp is not a precise event time.
+pub fn list_since(since: Option<UtcTimestamp>) -> io::Result<Vec<ErrorRecord>> {
     #[cfg(any(test, feature = "test-support"))]
     if crate::test_support::gwt_home_override().is_none() {
         return Ok(Vec::new());
@@ -221,15 +243,64 @@ pub fn list_since(since: Option<DateTime<Utc>>) -> io::Result<Vec<ErrorRecord>> 
     };
     // Do not diagnose a partially written row while an appender holds the ledger.
     fs2::FileExt::lock_shared(&lock)?;
+    let _lock = HeldLedgerLock(lock);
     read_ledger_files(since)
+}
+
+/// Releases the ledger lock explicitly instead of relying on close: a
+/// duplicate of this description (e.g. inherited by a process forked before
+/// exec) would otherwise keep the ledger locked after the holder returns.
+struct HeldLedgerLock(fs::File);
+
+impl Drop for HeldLedgerLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
 }
 
 fn ledger_dir() -> PathBuf {
     crate::paths::gwt_error_ledger_dir()
 }
 
-fn ledger_path_for_date(date: NaiveDate) -> PathBuf {
+fn ledger_path_for_date(date: Date) -> PathBuf {
     ledger_dir().join(format!("{LEDGER_FILE_PREFIX}.{date}.jsonl"))
+}
+
+#[cfg(test)]
+type LedgerLockObserver = Box<dyn FnMut(&fs::File)>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LEDGER_LOCK_OBSERVER: std::cell::RefCell<Option<LedgerLockObserver>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Observe each ledger lock description this thread acquires.
+#[cfg(all(test, unix))]
+struct ScopedLedgerLockObserver;
+
+#[cfg(all(test, unix))]
+impl ScopedLedgerLockObserver {
+    fn set(observer: impl FnMut(&fs::File) + 'static) -> Self {
+        TEST_LEDGER_LOCK_OBSERVER.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
+        Self
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for ScopedLedgerLockObserver {
+    fn drop(&mut self) {
+        TEST_LEDGER_LOCK_OBSERVER.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+#[cfg(test)]
+fn observe_ledger_lock(lock: &fs::File) {
+    TEST_LEDGER_LOCK_OBSERVER.with(|slot| {
+        if let Some(observer) = slot.borrow_mut().as_mut() {
+            observer(lock);
+        }
+    });
 }
 
 fn open_ledger_lock() -> io::Result<fs::File> {
@@ -246,7 +317,7 @@ fn open_ledger_lock() -> io::Result<fs::File> {
 pub fn sanitize_error_message(message: &str) -> String {
     const MAX_CHARS: usize = 1_000;
     let stripped = crate::process_console::strip_ansi::strip_ansi(message);
-    let mut redacted = redact_secrets(&crate::process_console::redact::redact_line(&stripped));
+    let mut redacted = redact_credentials(&stripped);
     redacted = redacted
         .chars()
         .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
@@ -256,6 +327,12 @@ pub fn sanitize_error_message(message: &str) -> String {
         redacted.push('…');
     }
     redacted
+}
+
+/// Remove the known credential forms used by diagnostic sanitization without
+/// stripping or truncating otherwise valid authored text.
+pub fn redact_credentials(message: &str) -> String {
+    redact_secrets(&crate::process_console::redact::redact_line(message))
 }
 
 fn sanitize_target(mut target: ErrorTarget) -> ErrorTarget {
@@ -311,8 +388,21 @@ fn append_record(record: &ErrorRecord, once: bool) -> io::Result<()> {
     let lock = open_ledger_lock()?;
     // A timed-out operation still needs to append its failure. Only waiting
     // for another writer should consume/refuse the caller's deadline.
-    fs2::FileExt::try_lock_exclusive(&lock)
-        .or_else(|_| crate::operation_deadline::lock_exclusive(&lock))?;
+    match fs2::FileExt::try_lock_exclusive(&lock) {
+        Ok(()) => {}
+        Err(error) if crate::operation_deadline::is_lock_contended(&error) => {
+            crate::operation_deadline::lock_exclusive(&lock).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("error ledger lock contended: {error}"),
+                )
+            })?
+        }
+        Err(error) => return Err(error),
+    }
+    let _lock = HeldLedgerLock(lock);
+    #[cfg(test)]
+    observe_ledger_lock(&_lock.0);
     if once
         && read_ledger_files(None)?
             .iter()
@@ -320,7 +410,7 @@ fn append_record(record: &ErrorRecord, once: bool) -> io::Result<()> {
     {
         return Ok(());
     }
-    let path = ledger_path_for_date(record.recorded_at.date_naive());
+    let path = ledger_path_for_date(record.recorded_at.utc_date());
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     serde_json::to_writer(&mut file, record).map_err(json_io_error)?;
     file.write_all(b"\n")?;
@@ -328,12 +418,13 @@ fn append_record(record: &ErrorRecord, once: bool) -> io::Result<()> {
 }
 
 // Callers hold the ledger lock: shared for listing, exclusive for record_once.
-fn read_ledger_files(since: Option<DateTime<Utc>>) -> io::Result<Vec<ErrorRecord>> {
+fn read_ledger_files(since: Option<UtcTimestamp>) -> io::Result<Vec<ErrorRecord>> {
     let dir = ledger_dir();
     let mut paths = match fs::read_dir(&dir) {
         Ok(entries) => entries
-            .flatten()
-            .map(|entry| entry.path())
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
             .filter(|path| {
                 path.file_name()
                     .and_then(|name| name.to_str())
@@ -350,33 +441,83 @@ fn read_ledger_files(since: Option<DateTime<Utc>>) -> io::Result<Vec<ErrorRecord
     let mut records = Vec::new();
     for path in paths {
         let file = fs::File::open(&path)?;
+        let source_day = ledger_source_day(&path);
         for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
             let line = line?;
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let record = serde_json::from_slice::<ErrorRecord>(&line).unwrap_or_else(|_| {
-                let file_name =
-                    sanitize_error_message(&path.file_name().unwrap_or_default().to_string_lossy());
-                let line_number = (index + 1).to_string();
-                let mut diagnostic = ErrorRecord::new_host(
-                    ErrorKind::LedgerCorruption,
-                    format!("Invalid error ledger row at {file_name}:{line_number}"),
-                )
-                .with_context(BTreeMap::from([
-                    ("ledger_file".into(), file_name.clone()),
-                    ("line".into(), line_number.clone()),
-                ]));
-                diagnostic.id = format!("ledger_corruption:{file_name}:{line_number}");
-                diagnostic
-            });
-            if since.is_none_or(|since| record.recorded_at >= since) {
-                records.push(record);
-            }
+            let record = match serde_json::from_slice::<ErrorRecord>(&line) {
+                Ok(record) => {
+                    if since.is_some_and(|since| record.recorded_at < since) {
+                        continue;
+                    }
+                    record
+                }
+                Err(_) => {
+                    // Only a source day wholly before the window proves this
+                    // corruption historical. Unknown dates must remain visible.
+                    if since.is_some_and(|since| source_day.is_some_and(|(_, end)| end <= since)) {
+                        continue;
+                    }
+                    let file_name = sanitize_error_message(
+                        &path.file_name().unwrap_or_default().to_string_lossy(),
+                    );
+                    let line_number = (index + 1).to_string();
+                    let mut diagnostic = ErrorRecord::new_host(
+                        ErrorKind::LedgerCorruption,
+                        format!("Invalid error ledger row at {file_name}:{line_number}"),
+                    )
+                    .with_context(BTreeMap::from([
+                        ("ledger_file".into(), file_name.clone()),
+                        ("line".into(), line_number.clone()),
+                    ]));
+                    diagnostic.id = format!("ledger_corruption:{file_name}:{line_number}");
+                    // A stable day anchor (or explicit unknown sentinel), never
+                    // the read time. Keep uncertainty in the existing context.
+                    diagnostic.recorded_at =
+                        source_day.map_or(UtcTimestamp::UNIX_EPOCH, |(start, _)| start);
+                    diagnostic.context.insert(
+                        "source_time_precision".into(),
+                        if source_day.is_some() {
+                            "day"
+                        } else {
+                            "unknown"
+                        }
+                        .into(),
+                    );
+                    if let Some((start, end)) = source_day {
+                        diagnostic
+                            .context
+                            .insert("source_day_start".into(), start.to_rfc3339());
+                        diagnostic
+                            .context
+                            .insert("source_day_end_exclusive".into(), end.to_rfc3339());
+                    }
+                    diagnostic
+                }
+            };
+            records.push(record);
         }
     }
     records.sort_by_key(|record| record.recorded_at);
     Ok(records)
+}
+
+fn ledger_source_day(path: &Path) -> Option<(UtcTimestamp, UtcTimestamp)> {
+    let date = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("errors.")?
+        .strip_suffix(".jsonl")?;
+    let day = parse_utc_date(date)?;
+    if day.to_string() != date {
+        return None;
+    }
+    Some((
+        UtcTimestamp::from_unix_seconds(day.midnight().assume_utc().unix_timestamp())?,
+        UtcTimestamp::from_unix_seconds(day.next_day()?.midnight().assume_utc().unix_timestamp())?,
+    ))
 }
 
 fn json_io_error(error: serde_json::Error) -> io::Error {
@@ -387,7 +528,7 @@ fn json_io_error(error: serde_json::Error) -> io::Error {
 mod tests {
     use super::*;
     use crate::test_support::ScopedGwtHome;
-    use chrono::TimeZone;
+    use time::{macros::date, Duration};
 
     fn isolated_home() -> (tempfile::TempDir, ScopedGwtHome) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -425,7 +566,9 @@ mod tests {
     fn legacy_scope_uses_only_recorded_root_and_project_requires_root() {
         let mut raw = serde_json::to_value(sample(ErrorKind::HookFailure, "legacy")).unwrap();
         raw.as_object_mut().unwrap().remove("scope");
+        raw.as_object_mut().unwrap().remove("repo_hash");
         let project: ErrorRecord = serde_json::from_value(raw.clone()).unwrap();
+        assert!(project.repo_hash.is_none());
         assert_eq!(serde_json::to_value(project).unwrap()["scope"], "project");
         raw["target"] = serde_json::json!({});
         let unknown: ErrorRecord = serde_json::from_value(raw.clone()).unwrap();
@@ -452,6 +595,8 @@ mod tests {
         assert_eq!(listed[0].target.window_id.as_deref(), Some("win-1"));
         assert_eq!(listed[0].target.session_id.as_deref(), Some("sess-1"));
         assert_eq!(listed[0].target.project_root.as_deref(), Some("/tmp/repo"));
+        assert!(recorded.repo_hash.is_some());
+        assert_eq!(listed[0].repo_hash, recorded.repo_hash);
         assert_eq!(listed[0].schema_version, SCHEMA_VERSION);
     }
 
@@ -465,6 +610,55 @@ mod tests {
         record_once(sample(ErrorKind::DaemonFault, "unconfirmed shrink"))
             .expect("an expired readback can still record its diagnostic");
         assert_eq!(list_since(None).unwrap().len(), 2);
+    }
+
+    /// Issue #6604: a duplicate of the writer's lock description (what a
+    /// process forked before exec inherits) must not keep the ledger locked
+    /// after the writer returns. The failing run's real holder was not
+    /// captured; this pins the mechanism, not the original cause.
+    #[cfg(unix)]
+    #[test]
+    fn lingering_duplicate_of_a_released_ledger_lock_does_not_block_expired_writers() {
+        let (_dir, _home) = isolated_home();
+        let duplicates = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = duplicates.clone();
+        let _observer = ScopedLedgerLockObserver::set(move |lock: &fs::File| {
+            observed
+                .borrow_mut()
+                .push(lock.try_clone().expect("duplicate lock description"));
+        });
+        let _deadline =
+            crate::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
+
+        record(sample(ErrorKind::CacheRefreshFailure, "refresh timed out")).expect("first");
+        assert_eq!(duplicates.borrow().len(), 1, "the writer acquired the lock");
+        let probe = open_ledger_lock().expect("independent lock description");
+        fs2::FileExt::try_lock_exclusive(&probe)
+            .expect("kernel lock is released while the duplicate is still open");
+        fs2::FileExt::unlock(&probe).unwrap();
+
+        record_once(sample(ErrorKind::DaemonFault, "unconfirmed shrink"))
+            .expect("no writer holds the ledger, so the expired deadline is not consumed");
+        assert_eq!(list_since(None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn expired_operation_reports_real_ledger_contention_without_appending() {
+        let (_dir, _home) = isolated_home();
+        fs::create_dir_all(ledger_dir()).unwrap();
+        let holder = open_ledger_lock().unwrap();
+        fs2::FileExt::try_lock_exclusive(&holder).expect("another writer holds the ledger");
+        let _deadline =
+            crate::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
+
+        let error = record(sample(ErrorKind::DaemonFault, "blocked")).unwrap_err();
+        assert!(crate::operation_deadline::is_deadline_expired(&error));
+        assert!(
+            error.to_string().contains("error ledger lock contended"),
+            "contention is distinguishable from a bare deadline: {error}"
+        );
+        fs2::FileExt::unlock(&holder).unwrap();
+        assert!(read_ledger_files(None).unwrap().is_empty());
     }
 
     #[test]
@@ -481,7 +675,7 @@ mod tests {
                         let _home = ScopedGwtHome::set(home);
                         let mut row = sample(ErrorKind::DaemonFault, "inbox population shrank");
                         row.id = "shrink-event".to_string();
-                        row.recorded_at = Utc.with_ymd_and_hms(2026, 8, day, 0, 0, 0).unwrap();
+                        row.recorded_at = format!("2026-08-{day:02}T00:00:00Z").parse().unwrap();
                         barrier.wait();
                         record_once(row).expect("record once")
                     })
@@ -506,9 +700,9 @@ mod tests {
     fn list_since_returns_only_rows_at_or_after_the_cutoff() {
         let (_dir, _home) = isolated_home();
         let mut older = sample(ErrorKind::HookFailure, "older hook");
-        older.recorded_at = Utc.with_ymd_and_hms(2026, 8, 1, 0, 0, 0).unwrap();
+        older.recorded_at = "2026-08-01T00:00:00Z".parse().unwrap();
         let mut newer = sample(ErrorKind::DaemonFault, "newer daemon");
-        newer.recorded_at = Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0).unwrap();
+        newer.recorded_at = "2026-08-30T12:00:00Z".parse().unwrap();
         record(older).expect("older");
         record(newer.clone()).expect("newer");
 
@@ -535,7 +729,7 @@ mod tests {
         let (_dir, _home) = isolated_home();
         let home = crate::test_support::gwt_home_override().unwrap();
         let start = std::sync::Barrier::new(8);
-        let recorded_at = Utc.with_ymd_and_hms(2026, 8, 30, 12, 0, 0).unwrap();
+        let recorded_at = "2026-08-30T12:00:00Z".parse().unwrap();
         std::thread::scope(|threads| {
             for writer in 0..8 {
                 let home = &home;
@@ -555,7 +749,7 @@ mod tests {
             }
         });
 
-        let raw = fs::read_to_string(ledger_path_for_date(recorded_at.date_naive())).unwrap();
+        let raw = fs::read_to_string(ledger_path_for_date(recorded_at.utc_date())).unwrap();
         let rows: Vec<ErrorRecord> = raw
             .lines()
             .map(|line| serde_json::from_str(line).expect("one complete JSON record per line"))
@@ -569,7 +763,7 @@ mod tests {
     fn list_since_reports_corrupt_rows_without_losing_valid_records() {
         let (_dir, _home) = isolated_home();
         let valid = record(sample(ErrorKind::OperationRefusal, "valid")).unwrap();
-        let path = ledger_path_for_date(valid.recorded_at.date_naive());
+        let path = ledger_path_for_date(valid.recorded_at.utc_date());
         OpenOptions::new()
             .append(true)
             .open(&path)
@@ -583,8 +777,12 @@ mod tests {
             2,
             "corruption must be counted instead of skipped"
         );
-        assert_eq!(rows[0], valid);
-        let diagnostic = serde_json::to_value(&rows[1]).unwrap();
+        assert!(rows.contains(&valid));
+        let corruption = rows
+            .iter()
+            .find(|row| row.kind == ErrorKind::LedgerCorruption)
+            .unwrap();
+        let diagnostic = serde_json::to_value(corruption).unwrap();
         assert_eq!(diagnostic["kind"], "ledger_corruption");
         assert_eq!(diagnostic["scope"], "host");
         assert_eq!(diagnostic["context"]["line"], "2");
@@ -592,7 +790,97 @@ mod tests {
             diagnostic["context"]["ledger_file"],
             path.file_name().unwrap().to_str().unwrap()
         );
-        assert!(rows[1].target.project_root.is_none());
+        assert!(corruption.target.project_root.is_none());
+    }
+
+    #[test]
+    fn historical_corruption_is_stable_visible_and_outside_the_current_window() {
+        let (_dir, _home) = isolated_home();
+        let mut valid = sample(ErrorKind::HookFailure, "current");
+        valid.recorded_at = "2026-11-02T12:00:00Z".parse().unwrap();
+        record(valid.clone()).unwrap();
+        let path = ledger_path_for_date(date!(2026 - 10 - 01));
+        let bytes = b"{PRIVATE_BROKEN_ROW}\n\xff\n";
+        fs::write(&path, bytes).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+
+        let current = list_since(Some(valid.recorded_at)).unwrap();
+        assert_eq!(current, vec![valid.clone()]);
+        let history = list_since(None).unwrap();
+        assert_eq!(history, list_since(None).unwrap());
+        assert_eq!(history.len(), 3);
+        for row in history
+            .iter()
+            .filter(|row| row.kind == ErrorKind::LedgerCorruption)
+        {
+            assert_eq!(row.recorded_at, "2026-10-01T00:00:00Z".parse().unwrap());
+            assert_eq!(row.context["source_time_precision"], "day");
+            assert_eq!(
+                row.context["source_day_end_exclusive"],
+                "2026-10-02T00:00:00+00:00"
+            );
+            assert!(row
+                .id
+                .starts_with("ledger_corruption:errors.2026-10-01.jsonl:"));
+            assert!(!serde_json::to_string(row)
+                .unwrap()
+                .contains("PRIVATE_BROKEN_ROW"));
+            assert_eq!(
+                serde_json::from_value::<ErrorRecord>(serde_json::to_value(row).unwrap()).unwrap(),
+                *row
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    }
+
+    #[test]
+    fn corruption_window_keeps_boundary_future_and_unknown_dates_fail_closed() {
+        let (_dir, _home) = isolated_home();
+        fs::create_dir_all(ledger_dir()).unwrap();
+        let since = "2026-11-02T12:00:00Z".parse().unwrap();
+        for name in [
+            "2026-11-01",
+            "2026-11-02",
+            "2026-11-03",
+            "2026-11-04",
+            "unknown",
+            "2026-02-30",
+            "2026-1-1",
+        ] {
+            fs::write(
+                ledger_dir().join(format!("errors.{name}.jsonl")),
+                b" \n{partial",
+            )
+            .unwrap();
+        }
+        let rows = list_since(Some(since)).unwrap();
+        assert_eq!(
+            rows.len(),
+            6,
+            "only a day proven before the cutoff is excluded"
+        );
+        assert!(rows
+            .iter()
+            .all(|row| row.kind == ErrorKind::LedgerCorruption && row.context["line"] == "2"));
+        assert_eq!(
+            list_since(Some(since - Duration::hours(12))).unwrap().len(),
+            6
+        );
+        for row in rows
+            .iter()
+            .filter(|row| row.context["source_time_precision"] == "unknown")
+        {
+            assert_eq!(row.recorded_at, UtcTimestamp::UNIX_EPOCH);
+        }
+        assert_eq!(rows, list_since(Some(since)).unwrap());
+    }
+
+    #[test]
+    fn ledger_file_read_failure_is_not_historical_corruption() {
+        let (_dir, _home) = isolated_home();
+        fs::create_dir_all(ledger_dir().join("errors.2026-01-01.jsonl")).unwrap();
+        assert!(list_since(Some("2026-11-02T00:00:00Z".parse().unwrap())).is_err());
     }
 
     #[test]

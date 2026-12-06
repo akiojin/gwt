@@ -70,7 +70,7 @@ test("Board surface exposes origin Agent focus and resume affordances", () => {
   assert.match(appSource, /open_board_origin_agent/);
   assert.match(appSource, /board-origin-badge/);
   assert.match(appSource, /board-origin-button/);
-  assert.match(appSource, /visibleBounds\(\)/);
+  assert.doesNotMatch(appSource, /bounds:\s*visibleBounds\(\)/);
 });
 
 test("Board surface exposes a Workspace audience filter toggle (SPEC-2359 FR-101)", () => {
@@ -91,11 +91,11 @@ test("Board message body renders sanitized server Markdown with a plaintext fall
   // ui-content.test.mjs; this contract preserves the shared wiring and styles.
   assert.match(
     appSource,
-    /createKnowledgeMarkdownBody\(entry,\s*"board-message-body"\)/,
+    /renderUiContent\(document, entry\.content,\s*"board-message-body"\)/,
   );
   assert.match(
     appSource,
-    /function createKnowledgeMarkdownBody[\s\S]{0,200}renderUiContent\(document, markdownContent\(section\)/,
+    /content: \{ type: "markdown", body: entry\.body/,
   );
   // Only the plaintext fallback forces pre-wrap; rendered HTML lays itself out.
   assert.match(

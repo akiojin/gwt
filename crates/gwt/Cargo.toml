@@ -19,6 +19,14 @@ path = "src/main.rs"
 name = "gwtd"
 path = "src/bin/gwtd.rs"
 
+[[bin]]
+name = "gwt-mobile-coordinator"
+path = "src/bin/gwt-mobile-coordinator.rs"
+
+[[bin]]
+name = "gwt-mobile-host"
+path = "src/bin/gwt-mobile-host.rs"
+
 [[test]]
 name = "ci_contracts"
 path = "tests/suites/ci_contracts_test.rs"
@@ -59,6 +67,19 @@ path = "tests/startup_tray_performance.rs"
 name = "windows_agent_launch_e2e"
 path = "tests/windows_agent_launch_e2e.rs"
 
+# Explicit socket CI adapters avoid Cargo's integration-test build of every binary.
+[[example]]
+name = "gwtd"
+path = "examples/gwtd.rs"
+test = false
+harness = false
+
+[[example]]
+name = "socket_fixtures"
+path = "examples/socket_fixtures.rs"
+test = false
+harness = true
+
 [dependencies]
 # Optional: only compiled for the test-only `test-gh-guard` feature below.
 ctor = { version = "1.0.13", optional = true }
@@ -73,18 +94,17 @@ gwt-clipboard.workspace = true
 gwt-skills.workspace = true
 gwt-terminal.workspace = true
 tracing.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 dunce.workspace = true
 dirs.workspace = true
-ignore.workspace = true
-chrono.workspace = true
+time = { workspace = true, features = ["parsing"] }
 semver.workspace = true
 toml.workspace = true
 which.workspace = true
@@ -94,21 +114,32 @@ axum = { version = "0.8", features = ["ws"] }
 # the cross-platform NSApp / GTK / Windows message-pump glue. The wry
 # WebView dependency was removed alongside the tray migration; muda is
 # still pulled in transitively by tray-icon for menu construction.
-tao = "0.37"
+tao = "0.38"
 base64.workspace = true
 regex.workspace = true
 quick-xml = "0.42.0"
-rfd = "0.17"
+# Keep the version in one place so dependency updates cannot leave Windows
+# resolving a second rfd version. This feature only affects its Windows backend.
+rfd = { version = "0.18", features = ["common-controls-v6"] }
 reqwest.workspace = true
 sha2.workspace = true
+ring = "0.17"
+# SPEC #6476 T-003l1u: coordinator TLS material, same version/features as the
+# rustls/tokio-rustls already locked through reqwest; ring provider only.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
+zeroize = "1"
+subtle = "2.6"
 hex.workspace = true
+zip.workspace = true
 notify.workspace = true
 notify-debouncer-mini.workspace = true
 pulldown-cmark.workspace = true
 ammonia.workspace = true
 tempfile.workspace = true
 sysinfo = { workspace = true, features = ["disk"] }
-tray-icon = "0.26"
+tray-icon = "0.27"
 auto-launch = "0.6"
 whoami = "2.1"
 # SPEC #2920 Phase 4: the tray-icon crate needs RGBA bytes, so decode the
@@ -125,30 +156,33 @@ libc = { workspace = true }
 # autostart entry is registered through the modern `SMAppService` API so the
 # System Settings background/login list attributes it to the app bundle and
 # shows "GWT" instead of the Developer ID team name. macOS 12 and earlier keep
-# the `auto-launch` LaunchAgent path. `NSError` is enabled so register /
-# unregister failures surface a real message instead of a silent fallback.
+# the `auto-launch` LaunchAgent path. Service Management enables its own
+# Foundation error types for register / unregister failures.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 dispatch2 = "0.3"
 mac-usernotifications = "0.3.1"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", features = ["NSError"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSButton", "NSButtonCell", "NSControl", "NSGraphics", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScrollView", "NSText", "NSTextContainer", "NSTextView", "NSView", "NSWindow"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-security = { version = "0.3", default-features = false, features = ["std", "SecBase", "SecItem"] }
 objc2-service-management = { version = "0.3", features = ["SMAppService", "objc2-foundation"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-rfd = { version = "0.17", features = ["common-controls-v6"] }
-windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.100"
 windows-result = "0.100"
 
 # Native reset consent must not delegate approval to PATH's zenity. Keep the
 # existing rfd/portal folder picker unchanged and fail promptly without DISPLAY.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 
 [features]
 # Issue #3675 AC-2: arms the unsandboxed-gh spawn guard at process start (see
@@ -156,7 +190,7 @@ gtk = "0.18"
 # dev-dependency below so integration-test binaries are covered too; the
 # arming ctor additionally requires debug_assertions, so a release build can
 # never ship armed even under --all-features.
-test-gh-guard = ["dep:ctor"]
+test-gh-guard = ["dep:ctor", "gwt-core/test-support"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
@@ -169,6 +203,12 @@ ctor = "1.0.13"
 # Issue #4095: client-side vt100 model for the pane snapshot / stream
 # ordering fixture (patched to vendor/vt100 like gwt-terminal).
 vt100 = "0.16"
+# SPEC #6476 T-003l1u: self-signed coordinator TLS fixtures.
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[package.metadata.cargo-machete]
+# Platform-specific build.rs dependencies for the macOS process census and Windows resources.
+ignored = ["cc", "winresource"]
 
 [package.metadata.bundle]
 name = "GWT"

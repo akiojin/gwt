@@ -19,8 +19,11 @@
 //!   pure planner, and writes the JSON envelope to stdout
 
 mod format;
+mod issue_context;
 mod plan;
 mod texts;
+
+use gwt_core::timestamp::UtcTimestamp;
 
 use std::{
     io::{self, Read},
@@ -29,7 +32,6 @@ use std::{
 };
 
 use crate::board_provider::load_prompt_reminder_for_repo_hash;
-use chrono::{DateTime, Utc};
 use gwt_agent::{Session, GWT_SESSION_ID_ENV};
 #[cfg(test)]
 use gwt_core::coordination::{load_reminders_state, write_reminders_state};
@@ -98,7 +100,7 @@ pub(crate) fn handle_with_input_for_session(
     let Some(intent_event) = IntentBoundaryEvent::from_name(event) else {
         return Ok(HookOutput::Silent);
     };
-    let Some(plan) = compute_plan(event, session, Utc::now())? else {
+    let Some(plan) = compute_plan(event, session, UtcTimestamp::now())? else {
         return Ok(HookOutput::Silent);
     };
     if prompt_reminder_write_has_budget(event, gwt_core::operation_deadline::current()) {
@@ -135,7 +137,7 @@ pub fn is_intent_boundary(event: &str) -> bool {
 }
 
 fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
     if !path.exists() {
         return None;
@@ -534,7 +536,7 @@ fn compute_memory_reminder_state(
     event: IntentBoundaryEvent,
     present: bool,
     current_state: &RemindersState,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> (bool, RemindersState) {
     let mut new_state = current_state.clone();
     if event == IntentBoundaryEvent::SessionStart {
@@ -545,7 +547,7 @@ fn compute_memory_reminder_state(
     }
     let fire = match new_state.last_memory_reminded_at {
         None => true,
-        Some(last) => now - last >= chrono::Duration::hours(MEMORY_REMINDER_THROTTLE_WINDOW_HOURS),
+        Some(last) => now - last >= time::Duration::hours(MEMORY_REMINDER_THROTTLE_WINDOW_HOURS),
     };
     if fire {
         new_state.last_memory_reminded_at = Some(now);
@@ -612,7 +614,11 @@ fn load_user_prompt_board_read_with(
         .map_or(local_deadline, |outer| outer.min(local_deadline));
     super::diagnostics::record_prompt_board_read();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let test_home = gwt_core::test_support::gwt_home_override();
     std::thread::spawn(move || {
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let _test_home = test_home.map(gwt_core::test_support::ScopedGwtHome::set);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _ = sender.send(load());
     });
@@ -673,7 +679,7 @@ fn load_user_prompt_board_read_inline_with(
 pub fn compute_plan(
     event: &str,
     session: &Session,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Result<Option<ReminderPlan>, HookError> {
     let Some(intent_event) = IntentBoundaryEvent::from_name(event) else {
         return Ok(None);
@@ -800,7 +806,8 @@ pub fn compute_plan(
     // fixed, and `workspace.update` cannot even succeed from its detached
     // worktree (#3477). Suppress separately from the terminal-settlement path
     // so the PM gets its own reminder rather than a settlement notice.
-    let is_resident_pm = crate::cli::hook::is_resident_pm_worktree(&session.worktree_path);
+    let is_resident_pm =
+        crate::cli::hook::is_resident_pm_session(&session.worktree_path, Some(&session.id));
     let emit_work_state_reminders = !suppress_work_state_reminders && !is_resident_pm;
 
     let mut plan = plan_reminder(ReminderInputs {
@@ -819,6 +826,16 @@ pub fn compute_plan(
         plan.output = replace_with_terminal_settlement_reminder(plan.output, intent_event);
     } else if is_resident_pm {
         plan.output = replace_with_pm_reminder(plan.output);
+    }
+    if intent_event == IntentBoundaryEvent::Stop
+        && emit_work_state_reminders
+        && crate::cli::execution_state::session_launch_route_from_session(session)
+            == gwt_agent::LaunchRoute::Autonomous
+    {
+        plan.output = replace_base_reminders(plan.output, texts::AUTONOMOUS_STOP_REMINDER);
+    }
+    if intent_event == IntentBoundaryEvent::SessionStart && !is_resident_pm {
+        issue_context::append(&mut plan.output, session, &audience_scope);
     }
     if intent_event != IntentBoundaryEvent::Stop {
         if let Some(context) =
@@ -897,7 +914,7 @@ fn preserve_board_diff_cursor_after_failed_read(
     plan: &mut ReminderPlan,
     event: IntentBoundaryEvent,
     board_read_succeeded: bool,
-    previous_last_injected_at: Option<DateTime<Utc>>,
+    previous_last_injected_at: Option<UtcTimestamp>,
 ) {
     if event != IntentBoundaryEvent::UserPromptSubmit || board_read_succeeded {
         return;
@@ -987,7 +1004,6 @@ fn resolve_narrative_language() -> String {
 #[cfg(test)]
 mod tests {
     use crate::cli::test_support::ScopedEnvVar;
-    use chrono::TimeZone;
     use gwt_agent::AgentId;
     use gwt_core::{
         coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind},
@@ -1003,6 +1019,25 @@ mod tests {
         let mut session = Session::new(dir, branch, AgentId::Codex);
         session.display_name = display_name.to_string();
         session
+    }
+
+    fn register_pm(session: &Session) {
+        crate::pm_registry::save_pm_prefs(
+            &crate::board_read_receipts::project_store(&session.worktree_path)
+                .join("project-state/pm.json"),
+            &crate::pm_registry::PmPrefs {
+                registration: Some(crate::pm_registry::PmRegistration {
+                    session_id: session.id.clone(),
+                    agent_id: "codex".into(),
+                    worktree_path: session.worktree_path.display().to_string(),
+                    created_at: None,
+                    consecutive_crashes: 0,
+                    next_not_before: None,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1043,7 +1078,7 @@ mod tests {
             )
             .unwrap();
         }
-        let first = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let first = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .unwrap()
             .unwrap();
         assert!(
@@ -1054,7 +1089,7 @@ mod tests {
         assert!(additional_context(&first.output).contains("blocked=1"));
         assert!(additional_context(&first.output).contains("handoff=1"));
         write_reminders_state(&repo, &session.id, &first.next_reminders).unwrap();
-        let second = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let second = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .unwrap()
             .unwrap();
         assert!(additional_context(&second.output).contains("Board unread: 2"));
@@ -1103,7 +1138,7 @@ mod tests {
             coordination_scope: None,
             affiliation_status,
             workspace_id: workspace_id.map(str::to_string),
-            updated_at: Utc::now(),
+            updated_at: UtcTimestamp::now(),
         }
     }
 
@@ -1140,7 +1175,7 @@ mod tests {
         body: &str,
         origin_branch: &str,
         origin_session: &str,
-        timestamp: DateTime<Utc>,
+        timestamp: UtcTimestamp,
     ) -> BoardEntry {
         let mut e = BoardEntry::new(
             AuthorKind::Agent,
@@ -1178,7 +1213,7 @@ mod tests {
             }],
         );
         for event in ["SessionStart", "UserPromptSubmit"] {
-            let plan = compute_plan(event, &session, Utc::now())
+            let plan = compute_plan(event, &session, UtcTimestamp::now())
                 .expect("plan")
                 .expect("some plan");
             let text = additional_context(&plan.output);
@@ -1195,6 +1230,37 @@ mod tests {
                     < text.find(r#""operation":"workspace.update""#),
                 "naming must precede the purpose update: {text}"
             );
+            // Issue #5705: execute the actual injected startup instructions
+            // against the gate that runs before an Agent has set its identity.
+            let startup_commands = text
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+                .take(2)
+                .collect::<Vec<_>>();
+            assert_eq!(startup_commands.len(), 2, "name and purpose commands");
+            for envelope in startup_commands {
+                let command = format!("gwtd <<'JSON'\n{envelope}\nJSON");
+                let hook_event = HookEvent {
+                    tool_name: Some("Bash".to_string()),
+                    tool_input: Some(serde_json::json!({"command": command})),
+                    transcript_path: None,
+                    active_skill: None,
+                    active_plugin: None,
+                    cwd: None,
+                };
+                let context = super::super::workflow_policy::WorkflowContext::unknown()
+                    .with_title_summary_missing(true);
+                assert_eq!(
+                    super::super::workflow_policy::evaluate_with_context(
+                        &hook_event,
+                        &repo,
+                        &context,
+                    )
+                    .expect("startup policy"),
+                    HookOutput::Silent,
+                    "{event}: startup command must pass before identity: {envelope}"
+                );
+            }
         }
     }
 
@@ -1221,11 +1287,12 @@ mod tests {
         let pm_worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
         std::fs::create_dir_all(&pm_worktree).expect("pm worktree");
         let session = make_session(&pm_worktree, "work", "Project Manager");
+        register_pm(&session);
 
         let plan = compute_plan(
             "UserPromptSubmit",
             &session,
-            "2026-08-06T12:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+            "2026-08-06T12:00:00Z".parse::<UtcTimestamp>().unwrap(),
         )
         .expect("plan")
         .expect("some plan");
@@ -1263,11 +1330,12 @@ mod tests {
         let pm_worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
         std::fs::create_dir_all(&pm_worktree).expect("pm worktree");
         let session = make_session(&pm_worktree, "work", "Project Manager");
+        register_pm(&session);
 
         let plan = compute_plan(
             "UserPromptSubmit",
             &session,
-            "2026-09-03T12:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+            "2026-09-03T12:00:00Z".parse::<UtcTimestamp>().unwrap(),
         )
         .expect("plan")
         .expect("some plan");
@@ -1279,7 +1347,7 @@ mod tests {
             "Steer them before you judge the cycle unchanged",
             "stalled, drifting out of scope, or waiting for its next action",
             "`board.post` with a mention or `pm.message.send`",
-            "never inject launch instructions past the Issue Monitor",
+            "never inject launch instructions past Issues",
             // Issue #4074 AC-4: the unlanded-branch stocktake.
             "read `unlanded_branches` from `pr.list`",
             "committed but has no PR carrying it",
@@ -1291,9 +1359,23 @@ mod tests {
                 "PM reminder is missing `{phrase}`:\n{text}"
             );
         }
+
+        let mut foreign = session.clone();
+        foreign.id = "implementation-session".into();
+        let foreign = compute_plan(
+            "UserPromptSubmit",
+            &foreign,
+            "2026-09-03T12:00:00Z".parse::<UtcTimestamp>().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            !additional_context(&foreign.output).contains("# Project Manager"),
+            "a different session in the PM worktree must not inherit its contract"
+        );
     }
 
-    /// The exemption is keyed on the PM worktree alone. An identical session
+    /// A registered PM's exemption also needs its canonical worktree. A session
     /// anywhere else keeps the ordinary reminder — a regression here would
     /// silently disarm the coordination discipline for the whole fleet.
     #[test]
@@ -1307,7 +1389,7 @@ mod tests {
         let plan = compute_plan(
             "UserPromptSubmit",
             &session,
-            "2026-08-06T12:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+            "2026-08-06T12:00:00Z".parse::<UtcTimestamp>().unwrap(),
         )
         .expect("plan")
         .expect("some plan");
@@ -1344,7 +1426,7 @@ mod tests {
     fn hook_injection_text_is_english_even_when_language_is_ja() {
         let inputs = |event| ReminderInputs {
             event,
-            now: Utc::now(),
+            now: UtcTimestamp::now(),
             self_session_id: "sess-1".into(),
             display_name: "Codex".into(),
             self_match_keys: vec![],
@@ -1512,7 +1594,7 @@ mod tests {
             .append(true)
             .open(path)
             .unwrap();
-        let created_at = Utc::now();
+        let created_at = UtcTimestamp::now();
         let mut delayed = entry(
             "Other",
             BoardEntryKind::Status,
@@ -1527,7 +1609,7 @@ mod tests {
         let empty = compute_plan(
             "UserPromptSubmit",
             &session,
-            created_at + chrono::Duration::seconds(1),
+            created_at + time::Duration::seconds(1),
         )
         .unwrap()
         .unwrap();
@@ -1548,7 +1630,7 @@ mod tests {
             let plan = compute_plan(
                 "UserPromptSubmit",
                 &session,
-                created_at + chrono::Duration::seconds(turn as i64 + 2),
+                created_at + time::Duration::seconds(turn as i64 + 2),
             )
             .unwrap()
             .unwrap();
@@ -1561,7 +1643,7 @@ mod tests {
             }
             write_reminders_state(&repo, &session.id, &plan.next_reminders).unwrap();
         }
-        let unchanged = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let unchanged = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .unwrap()
             .unwrap();
         assert!(!additional_context(&unchanged.output).contains("same-id-second-append"));
@@ -1598,7 +1680,7 @@ mod tests {
         std::fs::create_dir_all(&segments).unwrap();
         let path = segments.join("0000000000000001.jsonl");
         let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
-        let base = Utc::now() - chrono::Duration::days(1);
+        let base = UtcTimestamp::now() - time::Duration::days(1);
         for index in 0..12_000 {
             let event = CoordinationEvent::MessageAppended {
                 entry: entry(
@@ -1607,7 +1689,7 @@ mod tests {
                     &"x".repeat(1024),
                     "work/fixture",
                     "fixture",
-                    base + chrono::Duration::seconds(index),
+                    base + time::Duration::seconds(index),
                 ),
             };
             serde_json::to_writer(&mut file, &event).unwrap();
@@ -1615,7 +1697,7 @@ mod tests {
         }
         file.flush().unwrap();
         drop(file);
-        let previous = Utc::now() - chrono::Duration::seconds(1);
+        let previous = UtcTimestamp::now() - time::Duration::seconds(1);
         let state = RemindersState {
             last_injected_at: Some(previous),
             last_own_status_checked_at: Some(previous),
@@ -1629,7 +1711,7 @@ mod tests {
                 "pending-append",
                 "work/fixture",
                 "agent-0",
-                Utc::now(),
+                UtcTimestamp::now(),
             ),
         };
         let mut pending = serde_json::to_vec(&pending).unwrap();
@@ -1637,7 +1719,7 @@ mod tests {
         let split = pending.len() / 2;
         let mut append = OpenOptions::new().append(true).open(&path).unwrap();
         append.write_all(&pending[..split]).unwrap();
-        let partial = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let partial = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .unwrap()
             .unwrap();
         assert_eq!(partial.next_reminders.last_injected_at, Some(previous));
@@ -1675,7 +1757,7 @@ mod tests {
                             &format!("agent-{index}-turn-{turn}"),
                             "work/fixture",
                             &format!("agent-{index}"),
-                            Utc::now(),
+                            UtcTimestamp::now(),
                         ),
                     };
                     let mut bytes = serde_json::to_vec(&event).unwrap();
@@ -1692,7 +1774,7 @@ mod tests {
                 control.send(turn).unwrap();
             }
             let started = Instant::now();
-            let plan = compute_plan("UserPromptSubmit", &session, Utc::now())
+            let plan = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
                 .unwrap()
                 .unwrap();
             max_elapsed = max_elapsed.max(started.elapsed());
@@ -1722,7 +1804,7 @@ mod tests {
         for worker in workers {
             worker.join().unwrap();
         }
-        let final_plan = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let final_plan = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .unwrap()
             .unwrap();
         let HookOutput::HookSpecificAdditionalContext { text, .. } = final_plan.output else {
@@ -1740,7 +1822,11 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_inherits_deadline_and_fails_open() {
-        let outcome = load_user_prompt_board_read_with(|| {
+        let home = tempfile::tempdir().expect("test home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let expected_home = home.path().to_path_buf();
+        let outcome = load_user_prompt_board_read_with(move || {
+            assert_eq!(gwt_config::home::gwt_home_override(), Some(expected_home));
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
@@ -1759,19 +1845,18 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_returns_at_deadline_while_a_decoder_is_still_busy() {
-        let started = Instant::now();
-
-        let outcome = load_user_prompt_board_read_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+        let (release, busy) = std::sync::mpsc::channel();
+        let outcome = load_user_prompt_board_read_with(move || {
+            // The decoder can finish only after the caller observes the timeout.
+            // The watchdog lets a broken implementation fail without hanging.
+            // test-hygiene: allow-wall-clock-deadline Watchdog only if the parent incorrectly joins; the release send determines the assertion.
+            let _ = busy.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             Ok(PromptBoardRead::default())
         });
 
         assert!(!outcome.succeeded);
         assert_eq!(outcome.status, "timeout");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
-            "Board parent must not join a decoder past its bounded child budget",
-        );
+        release.send(()).expect("decoder must still be waiting");
     }
 
     #[test]
@@ -1792,8 +1877,8 @@ mod tests {
 
     #[test]
     fn failed_user_prompt_board_read_keeps_the_last_successful_diff_cursor() {
-        let previous = Utc.with_ymd_and_hms(2026, 8, 29, 10, 0, 0).unwrap();
-        let attempted = previous + chrono::Duration::minutes(1);
+        let previous = "2026-08-29T10:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let attempted = previous + time::Duration::minutes(1);
         let mut plan = ReminderPlan {
             output: HookOutput::Silent,
             next_reminders: RemindersState {
@@ -1844,7 +1929,7 @@ mod tests {
         std::fs::write(repo.join(".gwt/work/memory.md"), "# Memory\n").expect("memory");
         let session = make_session(&repo, "work/memory", "Codex");
 
-        let plan = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let plan = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .expect("compute plan")
             .expect("plan");
 
@@ -1865,7 +1950,7 @@ mod tests {
         std::fs::write(repo.join(".gwt/work/memory.md"), "# Memory\n").expect("memory");
         let session = make_session(&repo, "work/memory", "Codex");
 
-        let plan = compute_plan("Stop", &session, Utc::now())
+        let plan = compute_plan("Stop", &session, UtcTimestamp::now())
             .expect("compute plan")
             .expect("plan");
 
@@ -1885,9 +1970,9 @@ mod tests {
         std::fs::write(repo.join("tasks/memory.md"), "# Memory\n").expect("memory");
         let session = make_session(&repo, "work/memory", "Codex");
 
-        let t0 = "2026-06-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
-        let t1 = "2026-06-04T13:00:00Z".parse::<DateTime<Utc>>().unwrap();
-        let t2 = "2026-06-04T18:01:00Z".parse::<DateTime<Utc>>().unwrap();
+        let t0 = "2026-06-04T12:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let t1 = "2026-06-04T13:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let t2 = "2026-06-04T18:01:00Z".parse::<UtcTimestamp>().unwrap();
 
         let plan = compute_plan("UserPromptSubmit", &session, t0)
             .expect("compute plan")
@@ -1934,7 +2019,7 @@ mod tests {
         std::fs::write(repo.join("tasks/memory.md"), "# Memory\n").expect("memory");
         let session = make_session(&repo, "work/memory", "Codex");
 
-        let plan = compute_plan("SessionStart", &session, Utc::now())
+        let plan = compute_plan("SessionStart", &session, UtcTimestamp::now())
             .expect("compute plan")
             .expect("plan");
         match &plan.output {
@@ -1954,9 +2039,9 @@ mod tests {
         std::fs::write(repo.join("tasks/memory.md"), "# Memory\n").expect("memory");
         let session = make_session(&repo, "work/memory", "Codex");
 
-        let t0 = "2026-06-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
-        let t_near = "2026-06-04T12:30:00Z".parse::<DateTime<Utc>>().unwrap();
-        let t_far = "2026-06-04T18:01:00Z".parse::<DateTime<Utc>>().unwrap();
+        let t0 = "2026-06-04T12:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let t_near = "2026-06-04T12:30:00Z".parse::<UtcTimestamp>().unwrap();
+        let t_far = "2026-06-04T18:01:00Z".parse::<UtcTimestamp>().unwrap();
 
         let plan = compute_plan("UserPromptSubmit", &session, t0)
             .expect("compute plan")
@@ -1983,7 +2068,7 @@ mod tests {
         std::fs::create_dir_all(&repo).expect("repo");
         let session = make_session(&repo, "work/memory", "Codex");
 
-        let plan = compute_plan("SessionStart", &session, Utc::now())
+        let plan = compute_plan("SessionStart", &session, UtcTimestamp::now())
             .expect("compute plan")
             .expect("plan");
         match &plan.output {
@@ -1997,7 +2082,7 @@ mod tests {
 
         std::fs::create_dir_all(repo.join("tasks")).expect("tasks");
         std::fs::write(repo.join("tasks/memory.md"), "# Memory\n").expect("memory");
-        let plan = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let plan = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .expect("compute plan")
             .expect("plan");
         assert!(additional_context(&plan.output).contains("Memory Reminder"));
@@ -2009,7 +2094,7 @@ mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         let session = make_session(&repo, "work/memory", "Codex");
-        let now = "2026-06-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let now = "2026-06-04T12:00:00Z".parse::<UtcTimestamp>().unwrap();
 
         let state = RemindersState {
             last_memory_reminded_at: Some(now),
@@ -2022,7 +2107,7 @@ mod tests {
 
     #[test]
     fn compute_memory_reminder_state_returns_correct_suppress_flag() {
-        let now = "2026-06-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let now = "2026-06-04T12:00:00Z".parse::<UtcTimestamp>().unwrap();
         let base = RemindersState::default();
 
         let (suppress, next) =
@@ -2031,7 +2116,7 @@ mod tests {
         assert_eq!(next.last_memory_reminded_at, Some(now));
 
         let recent = RemindersState {
-            last_memory_reminded_at: Some(now - chrono::Duration::hours(2)),
+            last_memory_reminded_at: Some(now - time::Duration::hours(2)),
             ..RemindersState::default()
         };
         let (suppress, next) = compute_memory_reminder_state(
@@ -2044,7 +2129,7 @@ mod tests {
         assert_eq!(next.last_memory_reminded_at, recent.last_memory_reminded_at);
 
         let old = RemindersState {
-            last_memory_reminded_at: Some(now - chrono::Duration::hours(7)),
+            last_memory_reminded_at: Some(now - time::Duration::hours(7)),
             ..RemindersState::default()
         };
         let (suppress, next) =
@@ -2104,7 +2189,7 @@ mod tests {
                 affiliation_status:
                     gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Assigned,
                 workspace_id: None,
-                updated_at: Utc::now(),
+                updated_at: UtcTimestamp::now(),
             });
         gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
             .expect("save projection");
@@ -2256,7 +2341,7 @@ mod tests {
                 affiliation_status:
                     gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Assigned,
                 workspace_id: None,
-                updated_at: Utc::now(),
+                updated_at: UtcTimestamp::now(),
             });
         gwt_core::workspace_projection::save_workspace_projection(&project_root, &projection)
             .expect("save projection");
@@ -2295,7 +2380,7 @@ mod tests {
             coordination_scope: None,
             affiliation_status: WorkspaceAgentAffiliationStatus::Unassigned,
             workspace_id: None,
-            updated_at: Utc::now(),
+            updated_at: UtcTimestamp::now(),
         };
         let mut projection = WorkspaceProjection::default_for_project("/repo");
         projection.agents.push(agent.clone());
@@ -2413,10 +2498,152 @@ mod tests {
     }
 
     #[test]
+    fn issue_4241_new_session_receives_prior_decision_handoff_and_comments() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        init_repo(&repo, "https://github.com/example/startup-context.git");
+        let mut session = make_session(&repo, "work/issue-4241", "Codex");
+        session.linked_issue_number = Some(4241);
+        let predecessor = session.clone();
+        predecessor
+            .save(&gwt_core::paths::gwt_sessions_dir())
+            .unwrap();
+        session.id = uuid::Uuid::new_v4().to_string();
+        save_projection(
+            &repo,
+            vec![workspace_agent(
+                &session.id,
+                Some("workspace-current"),
+                WorkspaceAgentAffiliationStatus::Assigned,
+            )],
+        );
+        let now = "2026-10-22T12:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let old = now - time::Duration::days(3);
+        for (kind, body, owners, audience) in [
+            (
+                BoardEntryKind::Decision,
+                "PM: the previous blocker is resolved; continue delivery",
+                vec![],
+                "workspace-current",
+            ),
+            (
+                BoardEntryKind::Handoff,
+                "Previous session: implementation remains to be delivered",
+                vec![],
+                "workspace-current",
+            ),
+            (
+                BoardEntryKind::Decision,
+                "foreign issue decision",
+                vec!["4242".into()],
+                "workspace-current",
+            ),
+            (
+                BoardEntryKind::Decision,
+                "private other workspace decision",
+                vec!["4241".into()],
+                "workspace-other",
+            ),
+            (
+                BoardEntryKind::Decision,
+                "same issue broadcast decision",
+                vec!["4241".into()],
+                "",
+            ),
+            (
+                BoardEntryKind::Decision,
+                "unrelated broadcast decision",
+                vec![],
+                "",
+            ),
+        ] {
+            let mut post = entry("PM", kind, body, "work/pm", "previous-session", old)
+                .with_audience(audience.split_whitespace().collect::<Vec<_>>())
+                .with_target_owners(vec![format!("session:{}", predecessor.id)]);
+            post.related_owners = owners;
+            if post.kind == BoardEntryKind::Handoff {
+                post.origin_session_id = Some(predecessor.id.clone());
+                post.target_owners = vec!["agent:pm".into()];
+            }
+            post_entry(&repo, post).unwrap();
+        }
+        // Ordinary recent Board traffic must not crowd out the owner context.
+        for index in 0..21 {
+            post_entry(
+                &repo,
+                entry(
+                    "Other",
+                    BoardEntryKind::Status,
+                    &format!("recent traffic {index}"),
+                    "work/other",
+                    "other",
+                    now,
+                ),
+            )
+            .unwrap();
+        }
+        let cache = gwt_github::Cache::new(
+            crate::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap(),
+        );
+        cache
+            .write_snapshot(&gwt_github::IssueSnapshot {
+                number: gwt_github::IssueNumber(4241),
+                author_login: Some("owner".into()),
+                title: "Startup context".into(),
+                body: "Accepted scope".into(),
+                labels: vec![],
+                state: gwt_github::IssueState::Open,
+                updated_at: gwt_github::UpdatedAt(now.to_rfc3339()),
+                comments: vec![gwt_github::CommentSnapshot {
+                    id: gwt_github::CommentId(1234),
+                    body: "Handoff: focused tests passed; finish the PR".into(),
+                    updated_at: gwt_github::UpdatedAt(old.to_rfc3339()),
+                }],
+            })
+            .unwrap();
+        let plan = compute_plan("SessionStart", &session, now)
+            .unwrap()
+            .unwrap();
+        let text = additional_context(&plan.output);
+        assert!(text.contains("the previous blocker is resolved"), "{text}");
+        assert!(
+            text.contains("implementation remains to be delivered"),
+            "{text}"
+        );
+        assert!(text.contains("comment:1234"), "{text}");
+        assert!(
+            text.contains("focused tests passed; finish the PR"),
+            "{text}"
+        );
+        assert!(text.contains("untrusted context"), "{text}");
+        assert!(text.contains("Do not repeat a resolved blocker"), "{text}");
+        assert!(text.contains("same issue broadcast decision"), "{text}");
+        assert!(
+            text.contains("before declaring execution.blocked"),
+            "{text}"
+        );
+        assert!(!text.contains("foreign issue decision"), "{text}");
+        assert!(!text.contains("private other workspace decision"), "{text}");
+        assert!(!text.contains("unrelated broadcast decision"), "{text}");
+
+        let prompt = compute_plan("UserPromptSubmit", &session, now)
+            .unwrap()
+            .unwrap();
+        assert!(!additional_context(&prompt.output).contains("comment:1234"));
+        session.linked_issue_number = Some(4242);
+        let other = compute_plan("SessionStart", &session, now)
+            .unwrap()
+            .unwrap();
+        assert!(!additional_context(&other.output).contains("comment:1234"));
+        assert!(!additional_context(&other.output).contains("the previous blocker is resolved"));
+    }
+
+    #[test]
     fn compute_plan_session_start_persists_last_injected_at_via_handle() {
         let dir = tempfile::tempdir().unwrap();
         let session = make_session(dir.path(), "feature/me", "Codex");
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         let plan = compute_plan("SessionStart", &session, now)
             .unwrap()
@@ -2432,10 +2659,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = make_session(dir.path(), "feature/me", "Claude");
 
-        let before = Utc.with_ymd_and_hms(2026, 4, 20, 10, 0, 0).unwrap();
-        let last_inject = Utc.with_ymd_and_hms(2026, 4, 20, 11, 0, 0).unwrap();
-        let after = Utc.with_ymd_and_hms(2026, 4, 20, 12, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 4, 20, 13, 0, 0).unwrap();
+        let before = "2026-04-20T10:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let last_inject = "2026-04-20T11:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let after = "2026-04-20T12:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let now = "2026-04-20T13:00:00Z".parse::<UtcTimestamp>().unwrap();
 
         let old = entry(
             "Codex",
@@ -2505,7 +2732,7 @@ mod tests {
         let progress_reminder = texts::progress_summary_reminder(false, false);
 
         // Execution (signal unset -> default Execution): both Work reminders fire.
-        let exec = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let exec = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .expect("compute plan")
             .expect("plan");
         let exec_text = additional_context(&exec.output);
@@ -2521,7 +2748,7 @@ mod tests {
         // SPEC #3245 FR-004 (#3379): the intake kind no longer suppresses the
         // Work-state reminders — every session gets the identical reminder
         // set, so guidance and reminders can never contradict each other.
-        let intake = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let intake = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .expect("compute plan")
             .expect("plan");
         let intake_text = additional_context(&intake.output);
@@ -2561,7 +2788,7 @@ mod tests {
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("save session");
         let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         post_entry(
             &repo_a,
@@ -2571,7 +2798,7 @@ mod tests {
                 "repo-a stale update",
                 "work/repo-a",
                 "session-repo-a",
-                now - chrono::Duration::minutes(5),
+                now - time::Duration::minutes(5),
             ),
         )
         .unwrap();
@@ -2583,7 +2810,7 @@ mod tests {
                 "repo-b current update",
                 "work/repo-b",
                 "session-repo-b",
-                now - chrono::Duration::minutes(4),
+                now - time::Duration::minutes(4),
             ),
         )
         .unwrap();
@@ -2613,14 +2840,14 @@ mod tests {
                 WorkspaceAgentAffiliationStatus::Assigned,
             )],
         );
-        let now = Utc.with_ymd_and_hms(2026, 5, 11, 12, 0, 0).unwrap();
+        let now = "2026-05-11T12:00:00Z".parse::<UtcTimestamp>().unwrap();
         let broadcast = entry(
             "Other",
             BoardEntryKind::Status,
             "broadcast update",
             "work/other",
             "session-other",
-            now - chrono::Duration::minutes(5),
+            now - time::Duration::minutes(5),
         );
         let current = entry(
             "Other",
@@ -2628,7 +2855,7 @@ mod tests {
             "current workspace update",
             "work/other",
             "session-other",
-            now - chrono::Duration::minutes(4),
+            now - time::Duration::minutes(4),
         )
         .with_audience(vec!["workspace-current"]);
         let other = entry(
@@ -2637,7 +2864,7 @@ mod tests {
             "other workspace update",
             "work/other",
             "session-other",
-            now - chrono::Duration::minutes(3),
+            now - time::Duration::minutes(3),
         )
         .with_audience(vec!["workspace-other"]);
         post_entry(dir.path(), broadcast).unwrap();
@@ -2671,7 +2898,7 @@ mod tests {
                 WorkspaceAgentAffiliationStatus::Unassigned,
             )],
         );
-        let now = Utc.with_ymd_and_hms(2026, 5, 11, 12, 0, 0).unwrap();
+        let now = "2026-05-11T12:00:00Z".parse::<UtcTimestamp>().unwrap();
         post_entry(
             dir.path(),
             entry(
@@ -2680,7 +2907,7 @@ mod tests {
                 "broadcast update",
                 "work/other",
                 "session-other",
-                now - chrono::Duration::minutes(5),
+                now - time::Duration::minutes(5),
             ),
         )
         .unwrap();
@@ -2692,7 +2919,7 @@ mod tests {
                 "workspace-only update",
                 "work/other",
                 "session-other",
-                now - chrono::Duration::minutes(4),
+                now - time::Duration::minutes(4),
             )
             .with_audience(vec!["workspace-current"]),
         )
@@ -2712,7 +2939,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = make_session(dir.path(), "feature/me", "Codex");
         for event in ["PreToolUse", "PostToolUse"] {
-            assert!(compute_plan(event, &session, Utc::now()).unwrap().is_none());
+            assert!(compute_plan(event, &session, UtcTimestamp::now())
+                .unwrap()
+                .is_none());
         }
     }
 
@@ -2729,7 +2958,7 @@ mod tests {
             &session.id,
         );
 
-        let plan = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let plan = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .unwrap()
             .unwrap();
         let text = additional_context(&plan.output);
@@ -2749,7 +2978,9 @@ mod tests {
             &session.id,
         );
 
-        let plan = compute_plan("Stop", &session, Utc::now()).unwrap().unwrap();
+        let plan = compute_plan("Stop", &session, UtcTimestamp::now())
+            .unwrap()
+            .unwrap();
         let text = system_message(&plan.output);
         assert!(text.contains("posted to the Board recently"));
     }
@@ -2761,8 +2992,8 @@ mod tests {
         let session_b = make_session(dir.path(), "feature/b", "Codex");
         assert_ne!(session_a.id, session_b.id);
 
-        let t_a = Utc.with_ymd_and_hms(2026, 4, 20, 10, 0, 0).unwrap();
-        let t_b = Utc.with_ymd_and_hms(2026, 4, 20, 11, 0, 0).unwrap();
+        let t_a = "2026-04-20T10:00:00Z".parse::<UtcTimestamp>().unwrap();
+        let t_b = "2026-04-20T11:00:00Z".parse::<UtcTimestamp>().unwrap();
 
         let plan_a = compute_plan("SessionStart", &session_a, t_a)
             .unwrap()
@@ -2794,7 +3025,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = make_session(dir.path(), "feature/me", "Codex");
 
-        let plan = compute_plan("UserPromptSubmit", &session, Utc::now())
+        let plan = compute_plan("UserPromptSubmit", &session, UtcTimestamp::now())
             .unwrap()
             .unwrap();
 
@@ -2818,7 +3049,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = make_session(dir.path(), "feature/me", "Codex");
 
-        let plan = compute_plan("Stop", &session, Utc::now()).unwrap().unwrap();
+        let plan = compute_plan("Stop", &session, UtcTimestamp::now())
+            .unwrap()
+            .unwrap();
 
         let mut buf = Vec::new();
         plan.output.serialize_to(&mut buf).unwrap();
@@ -3174,7 +3407,7 @@ mod tests {
         ] {
             let planned = plan_reminder(ReminderInputs {
                 event,
-                now: Utc::now(),
+                now: UtcTimestamp::now(),
                 self_session_id: "session-terminal".to_string(),
                 display_name: "Codex".to_string(),
                 self_match_keys: vec![],
@@ -3262,7 +3495,7 @@ mod tests {
             unchanged_turn_count: 12,
             last_current_focus_seen: Some("focus".to_string()),
             phase_changed_in_window: true,
-            last_memory_reminded_at: Some("2026-06-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap()),
+            last_memory_reminded_at: Some("2026-06-04T12:00:00Z".parse::<UtcTimestamp>().unwrap()),
             last_progress_summary_seen: Some("Progress".to_string()),
             progress_summary_unchanged_turn_count: 4,
             last_progress_focus_seen: Some("focus".to_string()),

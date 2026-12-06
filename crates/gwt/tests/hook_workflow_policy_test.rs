@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use gwt::cli::{
     governance::GovernanceEffect,
     hook::{
@@ -65,10 +64,12 @@ fn evaluate(event: &HookEvent, context: workflow_policy::WorkflowContext) -> Opt
 fn semantic_classifier_distinguishes_json_operation_effects() {
     let cases = [
         ("issue.view", json!({}), GovernanceEffect::Observe),
+        ("pm.plan.status", json!({}), GovernanceEffect::Observe),
+        ("pm.plan.apply", json!({}), GovernanceEffect::Protected),
         (
             "pr.create",
             json!({ "draft": true }),
-            GovernanceEffect::Reversible,
+            GovernanceEffect::Protected,
         ),
         ("pr.create", json!({}), GovernanceEffect::Protected),
         (
@@ -82,7 +83,7 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
             GovernanceEffect::Protected,
         ),
         ("pr.edit", json!({}), GovernanceEffect::Reversible),
-        ("pr.draft", json!({}), GovernanceEffect::Reversible),
+        ("pr.draft", json!({}), GovernanceEffect::Protected),
         (
             "pr.close",
             json!({"number": 42}),
@@ -510,7 +511,7 @@ fn workspace_agent(
         coordination_scope: None,
         affiliation_status: WorkspaceAgentAffiliationStatus::Assigned,
         workspace_id: Some("workspace-existing".to_string()),
-        updated_at: Utc::now(),
+        updated_at: gwt_core::timestamp::UtcTimestamp::now(),
     }
 }
 
@@ -530,7 +531,7 @@ fn unassigned_workspace_agent(session_id: &str) -> WorkspaceAgentSummary {
         coordination_scope: None,
         affiliation_status: WorkspaceAgentAffiliationStatus::Unassigned,
         workspace_id: None,
-        updated_at: Utc::now(),
+        updated_at: gwt_core::timestamp::UtcTimestamp::now(),
     }
 }
 
@@ -685,6 +686,7 @@ fn allows_json_envelope_discovery_and_linking_without_owner() {
         // SPEC-3431: PM diagnostics must stay diagnosable before an owner is
         // linked (ownerless-safe, read-only).
         ("pm.status", json!({})),
+        ("pm.plan.status", json!({})),
     ] {
         let event = event(
             "Bash",
@@ -1120,6 +1122,33 @@ fn allows_leading_comment_line_before_read_only_pipeline_without_owner() {
         decision.is_none(),
         "a leading shell comment must not poison classification"
     );
+}
+
+#[test]
+fn allows_importing_temporary_verification_logs_into_worktree() {
+    let worktree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let temp = TempDir::new().unwrap();
+    let baseline = temp.path().join("baseline.log");
+    let policy = temp.path().join("policy-red.log");
+    std::fs::write(&baseline, "baseline result\n").unwrap();
+    std::fs::write(&policy, "policy result\n").unwrap();
+    let destination = worktree.join("target/verification-evidence");
+    let command = format!(
+        "mkdir -p '{}'\ncp '{}' '{}' '{}'",
+        destination.display(),
+        baseline.display(),
+        policy.display(),
+        destination.display(),
+    );
+    let event = event("Bash", json!({ "command": command }));
+
+    let decision = workflow_policy::evaluate_with_context(
+        &event,
+        worktree,
+        &workflow_policy::WorkflowContext::default(),
+    )
+    .unwrap();
+    assert_eq!(decision, HookOutput::Silent);
 }
 
 #[test]

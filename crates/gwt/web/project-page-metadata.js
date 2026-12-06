@@ -1,22 +1,41 @@
+import { createUiStateStore } from "./ui-state-store.js";
+
+const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
+
+// SPEC 5016 AC-HS1: the single projection of the server aggregate. The tab
+// title, the status strip and the Works and Agents headings read this value; no
+// surface recounts agents from its own input.
+export function projectAgentSummary(aggregate = {}) {
+  return Object.freeze({
+    running: count(aggregate?.running_count),
+    block: count(aggregate?.block_count),
+    idle: count(aggregate?.idle_count),
+    error: count(aggregate?.error_count),
+  });
+}
+
 // Metadata is a projection of the server aggregate, including off-screen windows.
 export function createProjectPageMetadata({
   document: documentRef = globalThis.document,
   window: windowRef = globalThis.window,
   project = true,
   send = () => {},
+  scheduleFrame,
 } = {}) {
   let name = "Project";
-  let aggregate = { running_count: 0, block_count: 0, error_count: 0, unread: false };
+  const model = createUiStateStore({ running_count: 0, block_count: 0, idle_count: 0, error_count: 0, unread: false }, { scheduleFrame });
+  const summary = createUiStateStore(projectAgentSummary(model.read()), { scheduleFrame });
   let latestRevision = -1;
   let attentionSyncPending = false;
   function render() {
     if (!project) {
-      documentRef.title = "gwt — Hub";
+      documentRef.title = "gwt — Home";
       try { documentRef.querySelector('link[rel="icon"]')?.setAttribute("href", "data:,"); } catch { /* optional favicon */ }
       return;
     }
-    const { running_count: running = 0, block_count: blocked = 0, error_count: errors = 0, unread = false } = aggregate;
-    documentRef.title = `${unread ? "● " : ""}${name} — RUN ${running} · BLOCK ${blocked} — gwt`;
+    const { unread = false } = model.read();
+    const { running, block: blocked, error: errors } = summary.read();
+    documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} blocked — gwt`;
     try {
       let icon = documentRef.querySelector('link[rel="icon"]');
       if (!icon) {
@@ -48,26 +67,23 @@ export function createProjectPageMetadata({
     });
   }
   function acknowledge() {
+    const aggregate = model.read();
     const visible = documentRef.visibilityState === "visible";
     const focused = documentRef.hasFocus?.() === true;
-    if (project && aggregate.unread && visible && focused) {
+    if (project && latestRevision >= 0 && aggregate.unread && visible && focused) {
       send({ kind: "project_aggregate_ack", revision: aggregate.revision, visible, focused });
     }
   }
   function update(value) {
     if (!value || value.revision < latestRevision) return;
     latestRevision = value.revision;
-    aggregate = value;
-    render();
-    if (attentionSyncPending) {
-      attentionSyncPending = false;
-      reportAttention();
-    }
-    acknowledge();
+    model.update(() => value);
+    const next = projectAgentSummary(value);
+    summary.update(previous => (["running", "block", "idle", "error"].every(key => previous[key] === next[key]) ? previous : next));
   }
   function resetConnection() {
     latestRevision = -1;
-    aggregate = { ...aggregate, unread: false };
+    // Retain the server-owned display snapshot; latestRevision fences old ACKs.
     // A Recent Project may materialize after the initial socket-open report.
     attentionSyncPending = true;
   }
@@ -90,6 +106,16 @@ export function createProjectPageMetadata({
       attributes: true, attributeFilter: ["data-theme"],
     });
   }
-  render();
-  return { setProjectName, update, resetConnection, reportAttention };
+  model.subscribeFrame(aggregate => {
+    const { running, block, error } = projectAgentSummary(aggregate);
+    return JSON.stringify([Boolean(aggregate.unread), running, block, error > 0]);
+  }, render);
+  model.subscribe(aggregate => aggregate, () => {
+    if (attentionSyncPending) {
+      attentionSyncPending = false;
+      reportAttention();
+    }
+    acknowledge();
+  });
+  return { setProjectName, update, resetConnection, reportAttention, summary };
 }

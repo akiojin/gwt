@@ -2,7 +2,10 @@
 
 `gwt-verify` classifies every changed file into one of the abstract surfaces
 below. The surface determines (a) which test runners are relevant and (b)
-whether the User Verification Handoff is Required, Recommended, or Skipped.
+how to scope a User Verification Handoff if the owner explicitly requests
+one. User Verification Result is optional otherwise; no surface classification
+creates a human-check request. Required / Recommended below apply only within
+an explicitly requested handoff, while automated runner selection is unchanged.
 
 This taxonomy is intentionally project-agnostic. The patterns column shows
 **typical** signals for common project types; treat them as hints, not as
@@ -60,8 +63,7 @@ different classification, that wins.
      WinAppDriver / Unity Editor for a graphical UI surface; the project's
      CLI integration / E2E runner for an Interactive CLI / TUI surface —
      never a browser / GUI runner for a CLI surface).
-   - **Scope.** Escalation applies in `--mode full` and `--mode pre-pr`
-     only; `--mode quick` keeps the diff-path classification.
+   - **Scope.** Escalation applies in both `--mode full` and `--mode pre-pr`.
 
 8. **Tests of a surface are not that surface.** A change confined to test
    files — `**/__tests__/**`, `*.spec.*`, `*.test.*`, Playwright specs under

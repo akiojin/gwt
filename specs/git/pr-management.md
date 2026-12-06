@@ -1,0 +1,102 @@
+---
+id: pr-management
+title: PR 管理（PR ステータス表示とライフサイクル）
+area: git
+version: 1
+revision: 1
+status: current
+depends_on: []
+issues:
+  - 1649
+supersedes_issues:
+  - 1649
+---
+
+# PR 管理（PR ステータス表示とライフサイクル）
+
+> 転記注記：出典は Issue #1649 のコメント側に格納された spec artifact（`doc:spec.md`、コメント ID 4083133499）。原典のタイトルは「gwt-spec: PR 管理」で、MergeDialog、ReviewDialog、PR ステータス表示、チェックスイート監視を包含すると述べるが、要件として定義されている実体は、Issue #1607 で本 SPEC へ統合された PR ステータス表示の意味分離（`mergeUiState` の `checking` と `blocked` の分離）である。FR-001〜FR-004 は原典 ID を保持し、原典 NFR-001・NFR-002 は NF-001・NF-002 へ対応づけた。受け入れ基準は、シナリオ S1〜S4 を AC-001〜AC-004 へ、成功基準 SC-001〜SC-003 を AC-005〜AC-007 へ対応づけた。acceptance checklist（コメント側 artifact）4 件は SC-001〜SC-003 および NF-002 の検証と重なるため独立の AC とせず、この対応をここに記録する（原典のチェック欄は持ち越さない）。data-model（コメント ID 4083134720）は設計節へ転記した。plan／tasks／research／quickstart は転記対象外とし、出典に残す。意味分離の実装は #1607 で完了した（commit 9345d1f6、Rust／Svelte の回帰テストつき）。
+>
+> 差異注記：原典 FR-003 が UI 反映範囲として挙げる `PrStatusSection` および Sidebar／Worktree 系の Svelte コンポーネントは、現行製品にはその形では存在しない（対象フロントエンドは現行に無い）。バックエンドの合成規則（`compute_merge_ui_state`）自体の現行の消費者と意味分離の存続は、段0のコード照合で確認する。内容は原文どおり転記し、この食い違いを注記するに留める。
+>
+> 本仕様は #1644（Local Git Backend Domain）・#1643（GitHub 統合）から PR create／update／status／review lifecycle の所有者として参照される位置づけである。PR の監視面は pr-lifecycle-monitoring（#3835）が別に持つ。
+
+## 目的と対象範囲
+
+MergeDialog、ReviewDialog、PR ステータス表示、チェックスイート監視を包含する PR 管理機能を定める。操作フローは Assistant が Agent に指示する形式である。本仕様の核は、PR の `Blocked` 表示が「必須 CI 実行中」と「実際のブロック状態」を区別できないという Issue #1607 の指摘を受け、既存の `mergeUiState` 契約を維持したまま `checking` と `blocked` の意味を明確に分離することである。
+
+責務境界は次のとおり。
+
+- PR create／update／status／review lifecycle は本仕様の責務
+- local branch／worktree inventory や local Git backend semantics は #1644 が正本
+- GitHub discovery／version history 全般は #1643 と連携する
+
+## 対象外
+
+- local branch／worktree inventory と local Git backend の意味論（#1644 の範囲）
+- GitHub Issue／Spec の discovery／search と version history の導線（#1643 の範囲）
+- PR のマージ管理の自動化（旧 Merge Sweep 系）の運用面
+
+## 用語
+
+- **mergeUiState**：PR のマージ可能性を UI に表示するための合成状態。値集合は `merged`／`closed`／`checking`／`blocked`／`conflicting`／`mergeable`。
+- **checking**：mergeability 未確定、retry 中、必須 checks 実行中を表す状態。
+- **blocked**：実際のマージ阻害状態のみを表す状態。
+- **mergeStateStatus**：GitHub が返す PR のマージ状態ステータス（`BLOCKED` 等）。
+
+## 振る舞い
+
+### S1: PR ステータス表示の意味分離（P0）
+
+PR に必須 checks が設定されている状態で、必須 checks が `queued` または `in_progress` のときに PR 管理画面を開くと、主状態は `Checking merge status...` と表示され、`Blocked` にはならない。
+
+### S2: 実ブロック状態の表示（P0）
+
+PR で必須 checks が失敗している、または review が `CHANGES_REQUESTED` であるときに PR 管理画面を開くと、主状態は `Blocked` と表示される。
+
+### S3: 既存状態の維持（P1）
+
+PR が `MERGED`／`CLOSED`／`CONFLICTING`／`MERGEABLE` のいずれかであるとき、PR 管理画面または関連バッジの既存の意味と表示は維持される。
+
+### S4: Retry 中の表示（P1）
+
+mergeability 再取得の retry 中に PR ステータスを表示すると、主状態は `Checking merge status...` を維持し、merge 実行はできない。
+
+## 機能要件
+
+- **FR-001**: PR status 意味分離。`mergeUiState` の値集合は維持する。`checking` は mergeability 未確定、retry 中、必須 checks 実行中を表す。`blocked` は実際のマージ阻害状態のみを表す
+- **FR-002**: BACKEND 合成ロジック。`mergeStateStatus=BLOCKED` 単体では `blocked` を確定しない。必須 checks が未完了で、失敗や `CHANGES_REQUESTED` が無い場合は `checking` を返す。必須 checks 失敗、`CHANGES_REQUESTED`、その他の明示的阻害は `blocked` を返す
+- **FR-003**: UI 反映範囲。`PrStatusSection`、Sidebar/Worktree 系など `mergeUiState` を使う UI は同じ意味に揃える。文言が見えない箇所も badge class／挙動が同じ判定に従う
+- **FR-004**: 既存表示との互換。`merged`／`closed`／`conflicting`／`mergeable` の表示と操作条件は変更しない。`nonRequiredChecksWarning` の挙動は変更しない
+
+## 受け入れ基準
+
+- **AC-001**: 必須 checks が `queued` または `in_progress` の PR は、主状態が `Checking merge status...` と表示され `Blocked` にならない（原典 S1）
+- **AC-002**: 必須 checks が失敗している、または review が `CHANGES_REQUESTED` の PR は、主状態が `Blocked` と表示される（原典 S2）
+- **AC-003**: `MERGED`／`CLOSED`／`CONFLICTING`／`MERGEABLE` の PR は、既存の意味と表示が維持される（原典 S3）
+- **AC-004**: mergeability 再取得の retry 中は、主状態が `Checking merge status...` を維持し、merge 実行はできない（原典 S4）
+- **AC-005**: 必須 checks 実行中の PR が `Blocked` ではなく `Checking merge status...` と表示される（原典 SC-001）
+- **AC-006**: 必須 checks 失敗または `CHANGES_REQUESTED` の PR は引き続き `Blocked` と表示される（原典 SC-002）
+- **AC-007**: `MERGED`／`CLOSED`／`CONFLICTING`／`MERGEABLE` の既存挙動に回帰がない（原典 SC-003）
+
+## 非機能要件
+
+- **NF-001**: 外科的変更。新しい公開 enum 値を追加しない。既存 payload shape を壊さない（原典 NFR-001）
+- **NF-002**: 検証性。Rust unit tests と Svelte component tests で状態分離を再現できること（原典 NFR-002）
+
+## 依存仕様
+
+- なし（local Git backend は #1644、GitHub discovery は #1643 の範囲であり、いずれも本文で言及する）
+
+## 設計
+
+原典 data-model（コメント ID 4083134720）の転記。
+
+- `MergeUiState = merged | closed | checking | blocked | conflicting | mergeable` を維持する
+- `PrStatusInfo.mergeUiState` と `PrStatusLite.mergeUiState` の payload fields は変更しない
+- 意味の絞り込みのみを行う：
+  - `checking`：retry／unknown／pending required checks
+  - `blocked`：failed required checks／changes requested／explicit blocking state
+
+## 変更履歴
+
+- v1（2026-12-04、#8148）：Issue #1649 から転記。原典はコメント格納型（spec artifact 一式）。内容は原文どおりとし、ID の対応づけと UI 面の差異注記のみ行った。

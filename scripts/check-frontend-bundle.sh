@@ -22,12 +22,16 @@ node_check crates/gwt/web/app.js
 node_check crates/gwt/web/frontend-bootstrap.js
 node_check crates/gwt/web/frontend-route.js
 node_check crates/gwt/web/hub-app.js
+node_check crates/gwt/web/home-conversation.js
+node_check crates/gwt/web/first-run-setup.js
+node_check crates/gwt/web/project-themes.js
 node_check crates/gwt/web/branch-cleanup-modal.js
 node_check crates/gwt/web/branch-list-state.js
 node_check crates/gwt/web/migration-modal.js
 node_check crates/gwt/web/project-clone-modal.js
 node_check crates/gwt/web/board-surface.js
 node_check crates/gwt/web/agent-kanban-surface.js
+node_check crates/gwt/web/agent-activity-model.js
 node_check crates/gwt/web/issue-other-surface.js
 node_check crates/gwt/web/theme-manager.js
 node_check crates/gwt/web/theme-toggle.js
@@ -58,4 +62,5 @@ node_check crates/gwt/web/board-logs-surface.js
 node_check crates/gwt/web/knowledge-kanban-surface.js
 node_check crates/gwt/web/profile-window-surface.js
 node_check crates/gwt/web/project-shell-surface.js
-node_check crates/gwt/web/window-list-model.js
+node_check crates/gwt/web/react/islands.js
+node_check crates/gwt/web/workspace-state-notice.js

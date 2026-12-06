@@ -210,16 +210,22 @@ impl DerivedPlan {
 }
 
 fn git_lines(worktree: &Path, args: &[&str]) -> Vec<String> {
-    checked_git_lines(worktree, args).unwrap_or_default()
+    let stdout = checked_git_output(worktree, args)
+        .ok()
+        .and_then(|output| String::from_utf8(output).ok())
+        .unwrap_or_default();
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
-fn checked_git_lines(worktree: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+fn checked_git_output(worktree: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = hidden_command("git")
         .arg("-C")
         .arg(worktree)
-        // Non-ASCII paths must come back verbatim, not quote-escaped —
-        // escaped spellings would defeat every classifier and exclusion.
-        .args(["-c", "core.quotepath=false"])
         .args(args)
         .output()
         .map_err(|error| format!("git {} failed: {error}", args.join(" ")))?;
@@ -230,14 +236,7 @@ fn checked_git_lines(worktree: &Path, args: &[&str]) -> Result<Vec<String>, Stri
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|error| format!("git {} returned unreadable paths: {error}", args.join(" ")))?;
-    Ok(stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect())
+    Ok(output.stdout)
 }
 
 /// Resolve the integration base the committed span is diffed against.
@@ -274,33 +273,44 @@ fn changed_paths(worktree: &Path) -> Result<Vec<String>, TrivialReason> {
 }
 
 /// The source paths `worktree` holds that `base` does not: the committed span,
-/// uncommitted changes against HEAD, and untracked files, with `.gwt/` and
+/// staged and unstaged changes, and untracked files, with `.gwt/` and
 /// `tasks/` bookkeeping excluded. Shared with the delivered-owner classifier so
 /// "nothing to deliver" means exactly what the verification matrix means by it.
 pub(crate) fn changed_source_paths_since(
     worktree: &Path,
     base: &str,
 ) -> Result<Vec<String>, String> {
-    let mut paths: BTreeSet<String> = BTreeSet::new();
-    paths.extend(checked_git_lines(
-        worktree,
-        &["diff", "--no-renames", "--name-only", base, "HEAD"],
-    )?);
-    paths.extend(checked_git_lines(
-        worktree,
-        &["diff", "--no-renames", "--name-only", "HEAD"],
-    )?);
-    paths.extend(checked_git_lines(
-        worktree,
-        &["ls-files", "--others", "--exclude-standard"],
-    )?);
-    Ok(paths
-        .into_iter()
-        .filter(|path| {
-            super::delivery_paths::classify_path(path.as_bytes())
-                == super::delivery_paths::DeliveryPath::Product
-        })
-        .collect())
+    use super::delivery_paths::{classify_path, DeliveryPath};
+
+    let commands: &[&[&str]] = &[
+        &["diff", "--no-renames", "--name-only", "-z", base, "HEAD"],
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--cached",
+            "HEAD",
+        ],
+        &["diff", "--no-renames", "--name-only", "-z"],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    ];
+    let mut paths = BTreeSet::new();
+    for args in commands {
+        let output = checked_git_output(worktree, args)?;
+        for path in output
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            if classify_path(path) == DeliveryPath::Product {
+                let path = std::str::from_utf8(path).map_err(|error| {
+                    format!("git {} returned unreadable paths: {error}", args.join(" "))
+                })?;
+                paths.insert(path.to_string());
+            }
+        }
+    }
+    Ok(paths.into_iter().collect())
 }
 
 fn crate_of(path: &str) -> Option<&str> {
@@ -390,9 +400,65 @@ pub(crate) fn is_ui_surface_path(path: &str) -> bool {
 pub fn has_frontend_changes(worktree: &Path) -> Result<bool, String> {
     let base = integration_merge_base(worktree)
         .ok_or_else(|| "frontend classification requires a readable git merge-base".to_string())?;
+    let moved = unchanged_ui_move_paths(worktree, &base)?;
     Ok(changed_source_paths_since(worktree, &base)?
         .iter()
-        .any(|path| is_ui_surface_path(path)))
+        .any(|path| is_ui_surface_path(path) && !moved.contains(path)))
+}
+
+/// Whether a rename with no content change still leaves the UI as it was.
+///
+/// Issue #7305 (#5954): a byte-identical move between two UI paths renders
+/// nothing a human has not already seen. A move out of (or into) the UI
+/// surface removes or adds one, so it stays a UI change.
+pub(crate) fn is_unchanged_ui_move(from: &str, to: &str) -> bool {
+    is_ui_surface_path(from) && is_ui_surface_path(to)
+}
+
+/// Both endpoints of every byte-identical rename between UI paths from `base`
+/// to the tracked worktree. An untracked file at either endpoint is new
+/// content, so that path is never exempt.
+fn unchanged_ui_move_paths(worktree: &Path, base: &str) -> Result<BTreeSet<String>, String> {
+    let output = checked_git_output(
+        worktree,
+        &[
+            "diff",
+            "--find-renames=100%",
+            "--diff-filter=R",
+            "--name-status",
+            "-z",
+            base,
+        ],
+    )?;
+    let untracked = checked_git_output(
+        worktree,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    let untracked: BTreeSet<&[u8]> = untracked
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .collect();
+    let fields: Vec<&[u8]> = output
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .collect();
+    let mut moved = BTreeSet::new();
+    for entry in fields.chunks(3) {
+        let [status, from, to] = entry else {
+            return Err("git diff returned an unreadable rename record".to_string());
+        };
+        if *status != b"R100" || untracked.contains(from) || untracked.contains(to) {
+            continue;
+        }
+        let (Ok(from), Ok(to)) = (std::str::from_utf8(from), std::str::from_utf8(to)) else {
+            continue;
+        };
+        if is_unchanged_ui_move(from, to) {
+            moved.insert(from.to_string());
+            moved.insert(to.to_string());
+        }
+    }
+    Ok(moved)
 }
 
 fn is_docs_path(path: &str) -> bool {
@@ -793,10 +859,25 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         Some("Run and export coverage shard" | "Verify the complete workspace test union" | "Generate workspace summary") => Some(modern),
         Some("Run pre-shard head coverage") => Some(legacy_first),
         Some("Restore pre-shard head summary") => Some(legacy),
-        Some("Install tray + GTK dependencies (Linux)") => Some("${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}"),
+        Some("Install tray + GTK dependencies (Linux)" | "Select instrumented cache") => Some("${{ steps.transport.outputs.sharded == 'true' || matrix.shard == 1 }}"),
+        Some("Restore verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py restore") => Some("${{ steps.cache-mode.outputs.rolling == 'true' }}"),
+        Some("Capture verified coverage inputs") if step["run"].as_str() == Some("python3 scripts/ci_coverage_cache.py capture") => Some("${{ steps.cache-mode.outputs.rolling == 'true' && matrix.shard == 1 && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
         Some("Generate pre-shard head lcov") => Some("${{ steps.transport.outputs.sharded == 'false' && matrix.shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
         Some("Generate lcov") => Some("${{ steps.transport.outputs.sharded == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
         Some("Restore pre-shard head lcov") => Some("${{ steps.transport.outputs.sharded == 'false' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"),
+        _ => None,
+    }
+    };
+    // The HOME sentinel runs after failed tests too. Recognize only its exact
+    // command and status condition; unrelated conditional steps stay refused.
+    let home_guard_condition = |step: &Value| {
+        match step["name"].as_str() {
+        Some("Snapshot real HOME project stores")
+            if step["run"].as_str() == Some("python scripts/ci_home_guard.py snapshot \"${{ runner.temp }}/ci-home-projects-before.json\"") =>
+                Some("${{ hashFiles('scripts/ci_home_guard.py') != '' }}"),
+        Some("Check tests left real HOME project stores unchanged")
+            if step["run"].as_str() == Some("python scripts/ci_home_guard.py check \"${{ runner.temp }}/ci-home-projects-before.json\"") =>
+                Some("${{ !cancelled() && steps.home-guard.outcome == 'success' }}"),
         _ => None,
     }
     };
@@ -821,7 +902,9 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                         .all(|s| {
                             s.get("continue-on-error").is_none()
                                 && s.get("if").is_none_or(|_| {
-                                    (is_coverage
+                                    home_guard_condition(s).is_some_and(|condition| {
+                                        s["if"].as_str() == Some(condition)
+                                    }) || (is_coverage
                                         && coverage_condition(s).is_some_and(|condition| {
                                             s["if"].as_str() == Some(condition)
                                         }))
@@ -830,6 +913,10 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                                         || ([
                                             "Run doctests",
                                             "Run real-binary front-door tests (Xvfb)",
+                                            "Build checkout binaries for the live Issues regression",
+                                            "Install Chromium for the live Issues regression",
+                                            "Verify Issues operator hold in both themes",
+                                            "Gate in-budget perf routes in both themes",
                                             "Voice accuracy regression (optional local dataset)",
                                         ]
                                         .contains(&n)
@@ -897,6 +984,10 @@ fn derive_for_host_excluding(
     let mut skills = false;
     let mut frontend = false;
     let mut ui_surface = false;
+    // Fail-closed: an unreadable rename set exempts nothing.
+    let moved = integration_merge_base(worktree)
+        .and_then(|base| unchanged_ui_move_paths(worktree, &base).ok())
+        .unwrap_or_default();
     let mut docs_files: Vec<String> = Vec::new();
     let mut other = false;
     let mut node_tests = BTreeSet::new();
@@ -917,7 +1008,7 @@ fn derive_for_host_excluding(
             }
         } else if is_frontend_path(path) {
             frontend = true;
-            ui_surface |= is_ui_surface_path(path);
+            ui_surface |= is_ui_surface_path(path) && !moved.contains(path);
         } else if is_rust_path(path) {
             match crate_of(path) {
                 Some(name) => {
@@ -946,6 +1037,23 @@ fn derive_for_host_excluding(
     };
 
     let code_changed = !rust_crates.is_empty() || workspace_rust || skills || frontend || other;
+    // Issue #7304: the Rust matrix only means something in a Cargo
+    // workspace. Elsewhere, refuse rather than register cargo commands that
+    // can never run, and name the paths the agent must cover explicitly.
+    if code_changed && !worktree.join("Cargo.toml").is_file() {
+        let uncovered: Vec<&str> = paths
+            .iter()
+            .filter(|path| !is_docs_path(path))
+            .filter(|path| {
+                !(is_node_script_path(path) && !node_test_paths(worktree, path).is_empty())
+            })
+            .map(String::as_str)
+            .collect();
+        return Err(format!(
+            "verify.plan derive cannot cover this checkout: there is no Cargo.toml at the worktree root, so the Rust matrix does not apply, and no project-neutral runner covers {}; register this project's own verification commands with verify.plan params.commands",
+            uncovered.join(", ")
+        ));
+    }
     if code_changed {
         push_unique(&mut commands, "rustc --version".to_string());
         push_unique(&mut commands, CI_FMT_GATE.to_string());
@@ -1223,6 +1331,8 @@ mod tests {
         assert!(validate_pre_pr_ci(dir.path(), &required).is_ok());
         for (before, after) in [
             ("grep -q '^  coverage-shard:'", "grep -q '^  optional-shard:'"),
+            ("steps.cache-mode.outputs.rolling == 'true'", "steps.cache-mode.outputs.rolling == 'unknown'"),
+            ("python3 scripts/ci_coverage_cache.py restore", "echo skip content verification"),
             (
                 "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features",
                 "echo no legacy coverage",
@@ -1239,6 +1349,35 @@ mod tests {
                 validate_pre_pr_ci(dir.path(), &required).is_err(),
                 "incomplete transport must not permit delegation: {before}"
             );
+        }
+    }
+
+    #[test]
+    fn pre_pr_home_guard_conditions_and_commands_remain_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        pre_pr_fixture(dir.path());
+        let required = [
+            "Test (Rust)".into(),
+            "Clippy & Rustfmt".into(),
+            "coverage / Rust Coverage".into(),
+        ];
+        assert!(validate_pre_pr_ci(dir.path(), &required).is_ok());
+        let path = ".github/workflows/coverage.yml";
+        let original = std::fs::read_to_string(dir.path().join(path)).unwrap();
+        for (before, after) in [
+            (
+                "steps.home-guard.outcome == 'success'",
+                "steps.home-guard.outcome == 'failure'",
+            ),
+            (
+                "python scripts/ci_home_guard.py check",
+                "echo skip-home-check",
+            ),
+        ] {
+            let changed = original.replace(before, after);
+            assert_ne!(changed, original);
+            write(dir.path(), path, &changed);
+            assert!(validate_pre_pr_ci(dir.path(), &required).is_err());
         }
     }
 
@@ -1520,6 +1659,19 @@ mod tests {
     /// gwt launches produce).
     fn fixture(worktree: &Path) {
         crate::cli::trusted_store::init_git_repo_with_origin(worktree);
+        write(worktree, "Cargo.toml", "[workspace]\n");
+        git(worktree, &["add", "Cargo.toml"]);
+        git(worktree, &["commit", "-qm", "chore: cargo workspace"]);
+        git(
+            worktree,
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        git(worktree, &["checkout", "-q", "-b", "work/fixture"]);
+    }
+
+    /// The same shape for a project that is not a Cargo workspace.
+    fn bare_fixture(worktree: &Path) {
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree);
         git(
             worktree,
             &["update-ref", "refs/remotes/origin/develop", "HEAD"],
@@ -1771,6 +1923,56 @@ mod tests {
         }
     }
 
+    /// Issue #7305 (#5954): a PR that only moves existing mock / stylesheet
+    /// files byte-for-byte between UI paths renders nothing new, so it must
+    /// not raise the headed visual gate. Any content change, a move out of the
+    /// UI surface, or a move with an untracked file left at the old path keeps
+    /// the fail-closed UI classification.
+    #[test]
+    fn byte_identical_moves_between_ui_paths_are_not_a_ui_surface() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_cargo_repo_with_origin(dir.path());
+        write(dir.path(), "wireframes/home.html", "<main>home</main>\n");
+        write(dir.path(), "app/globals.css", "body { margin: 0; }\n");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "feat: mocks"]);
+        git(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        git(dir.path(), &["checkout", "-q", "-b", "work/fixture"]);
+        git(dir.path(), &["mv", "wireframes", "docs-mocks"]);
+        write(dir.path(), "styles/.keep", "");
+        git(dir.path(), &["mv", "app/globals.css", "styles/globals.css"]);
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "chore: move mocks"]);
+
+        assert!(
+            !has_frontend_changes(dir.path()).unwrap(),
+            "byte-identical moves between UI paths render nothing new"
+        );
+        assert!(
+            !derive_for_host(dir.path(), VerificationHost::Other)
+                .unwrap()
+                .surfaces
+                .contains(&"frontend".to_string()),
+            "the derived plan must not declare a UI surface for pure moves"
+        );
+
+        write(dir.path(), "app/globals.css", "body { margin: 1px; }\n");
+        assert!(
+            has_frontend_changes(dir.path()).unwrap(),
+            "an untracked file at a moved-from path is a new UI surface"
+        );
+        std::fs::remove_file(dir.path().join("app/globals.css")).unwrap();
+
+        write(dir.path(), "styles/globals.css", "body { margin: 2px; }\n");
+        assert!(
+            has_frontend_changes(dir.path()).unwrap(),
+            "a moved file whose content changed is a UI change"
+        );
+    }
+
     #[test]
     fn frontend_detection_refuses_unknown_git_or_base() {
         let dir = tempfile::tempdir().unwrap();
@@ -1811,6 +2013,65 @@ mod tests {
         let plain = tempfile::tempdir().unwrap();
         let err = derive(plain.path()).unwrap_err();
         assert!(err.contains("git worktree"), "{err}");
+    }
+
+    // Issue #7304 (#5953): a checkout without a root `Cargo.toml` is not a
+    // Cargo workspace, so derivation never proposes cargo commands there.
+    // Tool-neutral surfaces still derive; anything only the Rust matrix
+    // could cover refuses instead of registering a matrix that cannot run.
+    #[test]
+    fn non_cargo_checkout_never_derives_cargo_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        bare_fixture(dir.path());
+        write(dir.path(), "package.json", "{}\n");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "chore: node project"]);
+        git(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        write(dir.path(), "README.md", "# readme\n");
+        write(dir.path(), "scripts/tool.mjs", "export {};\n");
+        write(
+            dir.path(),
+            "scripts/tool.test.mjs",
+            "import './tool.mjs';\n",
+        );
+        let plan = derive(dir.path()).unwrap();
+        assert_eq!(
+            plan.commands,
+            vec![
+                r#"node --test "scripts/tool.test.mjs""#.to_string(),
+                r#"bunx markdownlint-cli2 "README.md""#.to_string(),
+            ]
+        );
+
+        write(dir.path(), "src/app.ts", "export {};\n");
+        let err = derive(dir.path()).unwrap_err();
+        assert!(err.contains("Cargo.toml"), "{err}");
+        assert!(err.contains("src/app.ts"), "{err}");
+        assert!(err.contains("params.commands"), "{err}");
+        assert!(!err.contains("cargo test"), "{err}");
+    }
+
+    #[test]
+    fn source_probe_preserves_path_whitespace_and_index_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        fixture(repo);
+        write(repo, "tracked.rs", "initial");
+        git(repo, &["add", "tracked.rs"]);
+        git(repo, &["commit", "-qm", "test: establish tracked source"]);
+        git(repo, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+
+        write(repo, "tracked.rs", "staged");
+        git(repo, &["add", "tracked.rs"]);
+        write(repo, "tracked.rs", "initial");
+        write(repo, " tasks/product.rs", "untracked product source");
+        assert_eq!(
+            changed_source_paths_since(repo, "origin/develop").unwrap(),
+            [" tasks/product.rs", "tracked.rs"]
+        );
     }
 
     /// The parsed workflow document.
@@ -2221,7 +2482,7 @@ mod tests {
                 // The xvfb `--ignored` real-binary family stays CI-owned:
                 // it needs a display server, so it is deliberately outside
                 // the locally derived matrix.
-                "dbus-run-session -- xvfb-run -a cargo test -p gwt --all-features --test stable_server_port --test project_restore_integration --test open_cli_integration -- --ignored --test-threads=1 --nocapture"
+                "dbus-run-session -- xvfb-run -a cargo test --workspace --all-features --test stable_server_port --test project_restore_integration --test open_cli_integration -- --ignored --test-threads=1 --nocapture"
                     .to_string(),
             ],
             "CI's Rust test coverage changed — reconcile its explicit plan and the default (#3640, #3845)"

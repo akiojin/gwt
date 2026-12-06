@@ -1,0 +1,259 @@
+---
+id: gwt-cli
+title: GWT CLI — dual-mode binary、gwt hook、GitHub workflow parity
+area: core
+version: 1
+revision: 1
+status: current
+depends_on: []
+issues:
+  - 1942
+supersedes_issues:
+  - 1942
+---
+
+# GWT CLI — dual-mode binary、gwt hook、GitHub workflow parity
+
+> 転記注記：出典は Issue #1942 のコメントに再投稿された SPEC 本体（2026-11-14 再投稿、`artifact:spec`）。本体には本体部（US-1〜US-12、FR 群 A〜F、SC-1〜SC-10）と、日付付き Follow-up / Amendment が積み重なっている。原典の FR-001〜FR-110 と FR-3693 / FR-4309 / FR-4319 / FR-4488 は原典 ID を保持する（原典に欠番あり）。原典の成功基準 SC-1〜SC-10 は AC-001〜AC-010 へ、SC-021〜SC-034 は AC-011〜AC-024 へ、US-15 の無番号 Success Criteria は AC-025〜AC-028 へ、Follow-up の受け入れシナリオ（Windows native-close、#4309、#4488、#3693、#4319）は AC-029〜AC-036 へ対応づけた。原典のチェック付き AC（AC-4309-1 等）は AC-031〜AC-036 へ含め、チェック欄は持ち越さない。原典に非機能要件の独立節はないため、非機能要件は「なし」と明記する。
+>
+> 差異注記（2026-07-28 棚卸し記録、コメント c9）：FR-029 の「`gwt issue create --title ... -f ...` は live write を行う」という argv 形式は、現行の JSON-envelope 方針と乖離している。develop 現行の gwtd 入力契約は stdin JSON envelope のみで、argv は transport 選択以外拒否され、登録は `issue.create` / `issue.comment` JSON operation に統一されている。二重モード binary の設計自体は develop でも有効で乖離は FR-029 の文言に限定されるため、原文どおり転記した。
+>
+> 状態注記（US-14 の後継）：US-14（Headless / Browser-only launch）と 2026-05-20 Amendment は、2026-05-28 Amendment により SPEC #2920（Tray-only Browser Front Door）へ supersede された。FR-093 / FR-094 / FR-101 は #2920 で削除、FR-095〜FR-097 / FR-099 / FR-100 は #2920 で再定義、FR-098 は #2920 で維持。本仕様の他範囲（CLI dual-mode、hook ファミリー、parity、guardrail、family split、Windows subprocess 抑制）は影響を受けず継続する。
+
+## 目的と対象範囲
+
+`gwt` バイナリが TUI 起動と CLI 実行の二重モードを持ち、`gwt hook` サブコマンドファミリーで hook 機能を提供し、GitHub workflow の canonical surface として `gwt issue` / `gwt pr` / `gwt actions` を提供する CLI 契約を定める。あわせて、Windows 配布における front door の subsystem 契約、CliCommand の family 分割、`gwtd search` family と未知コマンド誘導、read-only GitHub CLI（#4309）、権限拒否 stderr の真実性（#4488）、誤った base の PR 復旧（#3693）、一時ファイル操作（#4319）を扱う。
+
+## 対象外
+
+- clap 導入（現行の手書き argv parser を維持。将来 migration は別 SPEC）。
+- `gwt worktree *`、`gwt agent *` の実装（予約名前空間のみ、実装は各ドメイン SPEC に委譲）。
+- hook の network 送信機能（forward hook は現状ローカル forward のみ）。
+- hook config のユーザー編集 UI。
+- shell completion スクリプト生成。
+- `gwt issue` / `gwt pr` / `gwt actions` の内部 transport の固定（canonical surface は CLI contract であり、transport は follow-up refactor で変更可能）。
+- #4309 amendment の範囲外：新規 mutation operation、budget cost accounting、GUI 変更。
+- #4488 amendment の範囲外：identity gate 免除、monitor lifecycle/control operation、UI 変更。
+- #3693 amendment の範囲外：merge operation、branch 削除、PR 作成/edit/Ready gate の弱体化、GUI 変更。
+- #4319 amendment の範囲外：cd policy、interpreter sandboxing、custom allowlist 設定、tool artifact 出力ディレクトリ変更。
+
+## 用語
+
+- **front door**：ユーザー／自動化が gwt へ入る単一入口。Windows では `gwt.exe` が GUI / CLI、`gwtd.exe` が headless automation を担う。
+- **JSON envelope**：gwtd の stdin JSON による operation 入力契約。現行の canonical な write 経路。
+
+## 振る舞い
+
+- US-1: dual-mode 起動（P0、IMPLEMENTED）。`gwt` は引数で TUI / CLI を分岐する。
+- US-2: サブコマンド規約（P0）。動詞→名詞→任意の階層、help は同順。
+- US-3: `gwt hook` サブコマンドファミリー（P0）。
+- US-4: settings.json 生成の更新（P0）。hook 呼び出しを `gwt hook` 形式で生成する。
+- US-5: 既存 .mjs スクリプトの廃止（P1）。
+- US-6: グローバルフラグ（P1）。
+- US-7: 終了コード規約（P1）。
+- US-8: 将来拡張余地（P2）。
+- US-9: `gwt issue` parity（cache-first）（P0）。
+- US-10: `gwt pr` / `gwt actions` parity（live-first）（P0）。
+- US-11: GitHub CLI guardrail activation（P0、phase-gated）。
+- US-12: CLI family boundary を独立して保守できる（P1）。
+- US-14: Headless（browser-only）launch（P1）。2026-05-28 Amendment で SPEC #2920 へ supersede。
+- US-15: `gwtd search` family（P0）。検索系 skill 名と subcommand の対応を他ファミリーと一貫させ、Python runner 直接呼び出しという例外構造による誤用クラスを構造的に消滅させる。未知 verb は exit 2 + did-you-mean を返す。
+
+### Edge Cases（原典）
+
+- TUI 起動中に別 terminal から `gwt` CLI を叩く：runtime-state は session 単位ファイルのため競合しない。複数 session の同時書き込みは session id で分離される。
+- `gwt hook` を PATH 外から絶対パスで呼ぶ：settings 生成時に絶対パスを埋め込むため問題なし。
+
+## 機能要件
+
+### FR 群 A: dispatch 層
+
+- **FR-001**: `gwt` バイナリは argv[1..] の最初の要素で TUI/CLI を分岐する。分岐ロジックは `should_dispatch_cli()`（既存）に集約される。
+- **FR-002**: CLI モードでは terminal raw mode を一切触らず、stdout/stderr/stdin を通常の process I/O として扱う。
+- **FR-003**: `--help` と `-h` は任意階層で動作し、該当階層のサブコマンド一覧とフラグを表示する。
+
+### FR 群 B: サブコマンド規約
+
+- **FR-010**: トップレベル動詞は `issue`, `pr`, `actions`, `hook`、（予約: `worktree`, `agent`, `search`）。動詞はアルファベット順、ヘルプも同順で一覧する。
+- **FR-011**: 第二階層は名詞（例: `spec`, `review-threads`, `block-bash-policy`）。
+- **FR-012**: 第三階層は任意（例: `gwt issue spec create`、`gwt pr review-threads reply-and-resolve`）。
+- **FR-013**: フラグは `--long-form` を正、`-s` は最頻出のみ短縮形を提供（例: `-f` for `--file`）。
+- **FR-014**: 未知サブコマンドは exit 2 + stderr に usage、stdout は空にする。
+
+### FR 群 C: hook サブコマンド
+
+- **FR-020**: `gwt hook runtime-state <event>` — stdin を読まず、`$GWT_SESSION_RUNTIME_PATH` に status JSON を atomic write する。event 名は `PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`, `UserPromptSubmit` を受け付ける。
+- **FR-021**: `gwt hook block-bash-policy` — stdin JSON から `tool_name`, `tool_input.command` を取り、branch policy / cd policy / file-op policy / git-dir policy / GitHub CLI policy を順に評価し、最初の block 判定を返す。
+- **FR-022**: `block-bash-policy` は既存 Node 実装互換の branch policy を保持し、interactive rebase against `origin/main`、branch switching、destructive `git branch`、`git worktree` をブロックする。
+- **FR-023**: `block-bash-policy` は worktree 外への `cd` と、worktree 外への `mkdir`, `rmdir`, `rm`, `touch`, `cp`, `mv` をブロックする。
+- **FR-024**: `block-bash-policy` は `GIT_DIR=` / `GIT_WORK_TREE=` の env override をブロックする。`git --git-dir=...` flag 形式は Node 実装互換のため allow とする。
+- **FR-024a**: `block-bash-policy` は direct `gh issue ...`、`gh pr ...`、`gh run ...` を canonical agent workflow と見なさず block する。
+- **FR-024b**: `block-bash-policy` は `gh api ...` のうち Issue/PR/review-thread/actions-log resource を読む・作成・更新する command も block する。対象には REST endpoint の `/issues`, `/pulls`, `/issues/comments`, `/pulls/comments`, `/pulls/reviews`, `/actions/runs`, `/actions/jobs`, `/actions/jobs/*/logs` 系、および GraphQL の `issue`, `issues`, `pullRequest`, `pullRequests`, `reviewThreads`, `addComment`, `addPullRequestReview`, `addPullRequestReviewComment`, `resolveReviewThread`, `updateIssue`, `updatePullRequest` など workflow graph を触る操作を含む。
+- **FR-024c**: GitHub CLI policy が block を返す場合、stop reason は concrete `gwt` alternative を案内しなければならない。Issue/SPEC read は `gwt-search`、`~/.gwt/cache/issues/`、`gwt issue view`、`gwt issue comments`、`gwt issue linked-prs`、`gwt issue spec ...`。Issue write は `gwt issue create/comment`。PR workflow は `gwt pr current/view/comment/reviews/review-threads/checks`。Actions log は `gwt actions logs/job-logs` を案内する。
+- **FR-024d**: `gh auth ...`, `gh repo ...`, `gh release ...` など Issue/PR/workflow resource を触らない GitHub CLI command は allow のままとする。
+- **FR-024e**: GitHub CLI policy は parity-gated でなければならない。ある `gh` workflow を block する change set は、同じ change set でそれを代替できる `gwt issue` / `gwt pr` / `gwt actions` surface を ship しなければならない。replacement が無い intermediate release は許可しない。
+- **FR-025**: `gwt hook forward <target>` — stdin JSON を `<target>` に forward する（現行 gwt-forward-hook.mjs のポート）。将来の gwt-tui 連携 webhook 用。
+- **FR-026**: どの hook も block 判定時は stdout に `{"decision":"block","reason":"...","stopReason":"..."}` を書き、exit code 2 で終了する。許可時は exit 0、stdout 空。
+- **FR-027**: hook 実行は side-effect 最小化。ファイル書込は runtime-state のみ。他の hook は判定だけ行う（読み取り専用）。
+
+### FR 群 D: GitHub workflow parity
+
+- **FR-028**: `gwt issue view <number>`、`gwt issue comments <number>`、`gwt issue linked-prs <number>` は cache-first とし、`--refresh` 指定時のみ live fetch を優先する。
+- **FR-029**: `gwt issue create --title ... -f ...` と `gwt issue comment <number> -f ...` は live write を行い、成功後に `~/.gwt/cache/issues/` を同期更新する。（転記注記：本項の argv 形式は現行 JSON-envelope 方針と乖離。冒頭の差異注記を参照）
+- **FR-030**: `gwt pr current`、`gwt pr view <number|url>`、`gwt pr comment <number> -f ...`、`gwt pr reviews <number>`、`gwt pr review-threads <number>`、`gwt pr checks <number>` は live-first とし、stale cache を正のソースにしない。
+- **FR-031**: `gwt pr review-threads reply-and-resolve <number> -f ...` は live mutation で reply と resolve を一体で実行できる。
+- **FR-032**: `gwt actions logs --run <id>` と `gwt actions job-logs --job <id>` は always live fetch で log を返す。
+- **FR-033**: canonical user-facing GitHub workflow は `gwt issue` / `gwt pr` / `gwt actions` とし、internal transport として GitHub app / `gh` / direct HTTP を使うかは user-facing contract に含めない。
+
+### FR 群 E: settings 生成
+
+- **FR-040**: `crates/gwt-skills/src/settings_local.rs` は `.claude/settings.local.json` と `.codex/hooks.json` を生成する際、Node/shell 依存の代わりに `gwt hook <name>` を出力する。
+- **FR-041**: runtime-state hook の正規形は `<absolute-bin> hook runtime-state <event>` とし、`GWT_MANAGED_HOOK=runtime-state` prefix は新規生成では使用しない。managed 判定は command 形状で行う。
+- **FR-042**: PowerShell 環境（Windows）でも同じ `gwt hook` 呼び出しを生成し、`posix_runtime_hook_command` / `powershell_runtime_hook_command` の分岐を削除する。
+- **FR-043**: 既存の .mjs 参照が hook config に残っていた場合、次回生成で自動的に `gwt hook` 形式に置き換わる（idempotent）。
+- **FR-044**: 既存の 4 本構成（`block-git-branch-ops`, `block-cd-command`, `block-file-ops`, `block-git-dir-override`）や旧 marker 付き runtime command が hook config に残っていた場合、次回生成で `block-bash-policy` と marker なし runtime command へ置き換わる。
+
+### FR 群 F: グローバルフラグと exit code
+
+- **FR-050**: `--json` を `gwt` トップレベルまたは任意サブコマンドの最初の引数として受け取れる（両方対応）。
+- **FR-051**: `--verbose` は RUST_LOG=info 相当のログを stderr に出す。
+- **FR-052**: `--quiet` は stdout/stderr の情報メッセージを抑制し、エラーと明示的な出力のみ残す。
+- **FR-053**: `--no-color` は ANSI エスケープを省略する。環境変数 `NO_COLOR=1` も同等に尊重する。
+- **FR-054**: exit code は: 0=success, 1=domain error（spec not found, api error 等）, 2=usage/block, 130=Ctrl+C（SIGINT）。
+- **FR-055**: top-level CLI dispatch は global flag handling、top-level verb selection、shared exit-code/error normalization に限定し、family-specific parsing/execution は dedicated module に属さなければならない。
+- **FR-056**: shared CLI environment、IO、transport helper は狭い shared boundary に配置し、`issue` / `pr` / `actions` / `hook` family から再利用できる一方で、family 実装への逆依存を持ってはならない。
+- **FR-057**: 各 command family は focused tests で個別に exercise できなければならず、root router internals や無関係な family module の import を前提にしてはならない。
+
+### Windows front door（2026-04-27 / 2026-04-30 Follow-up）
+
+- **FR-082**: Windows の `gwt.exe` は GUI subsystem でビルドされ、GUI route では console window を表示してはならない。
+- **FR-083**: Windows の `gwt.exe` が CLI route に分岐する場合、可能な限り parent console に attach し、stdout / stderr / stdin を従来どおり使える状態にしてから `run_cli` へ委譲しなければならない。
+- **FR-084**: Windows の `gwtd.exe` は console subsystem のまま維持し、hook、automation、headless CLI の出力契約を変えてはならない。
+- **FR-085**: Windows の GUI route から起動される非対話 subprocess は、共通 process helper 経由で no-console/hidden 起動設定を受けなければならない。
+- **FR-086**: no-console 化しても subprocess の stdout/stderr/exit status は従来通り取得し、失敗時は UI エラーまたは構造化ログへ調査可能な message を残さなければならない。
+- **FR-087**: agent/shell の対話 PTY、ConPTY shim wrapper、UAC/installer UI は no-console helper の対象外とし、既存の user-interactive behavior を維持しなければならない。
+
+### CliCommand family split（2026-05-01 Follow-up）
+
+- **FR-088**: `crates/gwt/src/cli.rs` の `CliCommand` enum は family 別 nested enum（`Issue(IssueCommand)` / `Pr(PrCommand)` / `Actions(ActionsCommand)` / `Board(BoardCommand)` / `Hook(HookCommand)` / `Index(IndexCommand)` / `Discuss(DiscussCommand)` / `Plan(PlanCommand)` / `Build(BuildCommand)` / `Update(UpdateCommand)`）に再構成しなければならない。
+- **FR-089**: 各 family enum は `crates/gwt/src/cli/<family>.rs` で `pub enum <Family>Command` として所有し、parse / run を同 module で完結させなければならない。
+- **FR-090**: `run_cli` の dispatch は parent enum の variant を first-level match で family に分配し、family 内部 variant の解釈は family 側 module の第二段 match に委譲しなければならない。
+- **FR-091**: family-nested 化後も全ての既存 CLI 動作（parse / dispatch / exit code / stdout/stderr 出力）は完全互換でなければならない。
+- **FR-092**: `gwt --help` の出力には全 family の subcommand が並び、help 階層が family → subcommand の 2 段階で navigate できなければならない。
+
+### US-14: Headless launch（2026-05-18 Follow-up、2026-05-28 に #2920 へ supersede）
+
+- **FR-093**: `gwt` バイナリは引数 `serve` を `FrontDoorRoute::Headless(ServeArgs)` に解決し、wry / tao / WebView 初期化を skip して embedded server だけを serve しなければならない。（#2920 で削除）
+- **FR-094**: `gwt --headless` flag は `gwt serve` と等価 alias として解釈され、同じ FrontDoorRoute / 同じ argv parse 結果を返さなければならない。（#2920 で削除）
+- **FR-095**: `gwt serve` は `--bind <ip>`（default 127.0.0.1）、`--port <n>`（default 0 = random）、`--open` / `--no-open`（default `--open` = browser を自動起動）を受けなければならない。`--open` は backward compatibility のため no-op flag として残し、`--no-open` は明示的に browser auto-open を抑制する。（2026-05-20 Amendment で `--open` default false から反転。#2920 で tray-resident 文脈に再定義され、auto-open は default false に再逆転）
+- **FR-096**: headless 経路でも既存 bootstrap（logging、AppRuntime、EmbeddedServer、watchers、startup checks、hook forward target setup、startup update check、project-index status check）は GUI 経路と同等に動作しなければならない。（#2920 で再定義）
+- **FR-097**: headless server は browser 接続 0 でも agent / PTY を維持し、`Ctrl-C` / SIGINT / SIGTERM を受けて `app.stop_all_runtimes()` → board / workspace watchers shutdown → server shutdown を順に実行する graceful shutdown を持たなければならない。（#2920 で再定義）
+- **FR-098**: embedded server は HTTP / WebSocket 全リクエストについて method / path / status / peer addr / user-agent / elapsed_ms を `tracing::info!(target: "gwt_access", ...)` で記録しなければならない。`/healthz` は `debug` に降格できる。WebSocket connect / disconnect も同 target で記録する。（#2920 で維持）
+- **FR-099**: GUI single-instance lock は kind（`Gui` / `Headless`）を区別し、同一 (gwt_home, startup_dir) でも kind が異なれば並走を許可し、stderr に共存 warning を出さなければならない。同 kind の二重起動は従来通り拒否する。（#2920 で再定義）
+- **FR-100**: 既存の `websocket_origin_authorized`（same-host check）と `/internal/hook-live` の bearer <redacted> は headless 経路でも維持されなければならない。新規認証層（session token / cookie / CSRF）は本 follow-up では追加しない。（#2920 で再定義）
+- **FR-101**: macOS .app bundle の Finder 起動経路は従来通り GUI を開き、headless route には分岐してはならない。`should_dispatch_cli` には `serve` を追加せず、identification は `front_door_route` 側で完結させなければならない。（#2920 で削除）
+
+### Windows GUI native-close bounded shutdown（2026-05-28 Follow-up）
+
+- **FR-102**: GUI route の `CloseRequested` / internal `QuitApp` / `LoopDestroyed` cleanup は同じ shutdown coordinator を通り、cleanup が複数回要求されても idempotent でなければならない。
+- **FR-103**: GUI native close は cleanup 開始前に bounded exit backstop を arm し、event-loop や cleanup 中の同期処理が詰まっても Windows process が無期限に残存しないようにしなければならない。
+- **FR-104**: graceful path では `app.stop_all_runtimes()`、Board / Workspace projection watcher shutdown、daemon subscriber shutdown、embedded server shutdown を従来順序で実行し、PTY / agent 子孫を先に停止してから process exit へ進まなければならない。
+- **FR-105**: shutdown path は開始 / 完了 / timeout を構造化ログに残し、Windows 実機で stuck close を調査できる証跡を残さなければならない。
+
+### `gwtd search` family（2026-06-12 Amendment、US-15）
+
+- **FR-106**: `should_dispatch_cli` は `search` をトップレベル verb として受理し、`gwt` / `gwtd` 両 binary で同一に dispatch しなければならない。
+- **FR-107**: `gwtd search` は GUI と同一の検索実装（`search_project_index`）を流用し、runtime ensure・repo-hash 解決・auto-build・semantic / all_terms を CLI から透過利用できなければならない。
+- **FR-108**: `gwtd search` は `--specs` / `--issues` / `--files` / `--files-docs` / `--memory` / `--board` / `--discussions` の scope flag、`--match-mode semantic|all_terms`、`--n-results <N>`、`--json` を受理し、scope flag 未指定時は GUI と同一の既定 scope merge で検索しなければならない。
+- **FR-109**: 未知 verb のエラー経路は exit 2、stderr へ usage + did-you-mean（編集距離ベースの既知 verb 候補）を出力し、stdout には何も出力してはならない。
+- **FR-110**: 検索系 5 skill（.claude / .codex 両系統）の正本手順は `gwtd search` とし、Python runner 直接呼び出しは「`gwtd search` が unknown command を返す旧 binary 向け fallback」として明示しなければならない。
+
+### #4309 amendment: read-only GitHub CLI（2026-09-14）
+
+US-3 の read-blocking 例と parity-before-block 制限のうち、#4309 で明示承認された mutation list について supersede する。Primary Execution Owner は #4309、#4093 は reference-only、#4188 は actions.cancel の dependent owner。
+
+- **FR-4309-1**: Allow issue view/list/status, pr view/list/checks/diff/status, run view/list/watch, REST GET and GraphQL queries; record allowed requests in the existing agent gh ledger.
+- **FR-4309-2**: Block issue create/comment/close/reopen/edit/delete; pr create/edit/ready/draft/comment/merge/close/review/reopen; run rerun/cancel/delete; REST writes and GraphQL mutations. Reuse the existing API mutation-sink classifier. Messages name JSON-envelope operations, including pr.merge as ruled by the PM; operation implementation additions are outside this task.
+- **FR-4309-3**: Apply normalized executable names to gh, gh.exe, absolute and relative paths. Preserve long PR/CI polling suppression.
+- **FR-4309-4**: Update generated coordination guidance and gwt-verify/gwt-manage-pr (including Deliver references) to permit direct reads and require JSON-envelope mutations. Preserve Claude/Codex parity.
+
+### #4488 amendment: truthful permission-denial stderr（2026-09-19）
+
+Primary execution owner は #4488。ツール拒否された agent は実際の理由と実行可能な復旧手段を見なければならず、拒否のみから NeedsHuman park を推論してはならない。
+
+- **FR-4488-1**: Permission-denial stderr uses the owning Issue's persisted autonomous phase. Only an observed NeedsHuman phase permits a parked-in-NeedsHuman assertion; an unknown state or a queued handoff does not. Preserve existing permission decisions, stdout envelope shape and exit codes.
+- **FR-4488-2**: An identity denial presents workspace.update with both purpose and current_focus in the first 256 characters, and contains no stop instruction. Other denials preserve their own reason; human-judgment handoffs distinguish a queued request from a completed park.
+
+### #3693 amendment: recover a PR with the wrong base
+
+Primary execution owner は #3693。PR JSON operation surface の owner は本仕様であり、新規 SPEC は不要。
+
+- **FR-3693-1**: pr.edit accepts optional params.base, including a base-only edit. Preserve title, body and add_labels editing and existing producing mutation authority. Reject empty base and edits with no supported fields.
+- **FR-3693-2**: pr.close accepts required params.number and optional params.comment. A supplied comment is preserved as the closure reason. Closing does not produce a releaseable change and must remain available without fresh verification or producing mutation authority, just like existing PR containment operations. Do not delete a branch.
+- **FR-3693-3**: register and expose both operations through the JSON/CLI contract; remove the PM capability declaration that pr.close is missing when it becomes implemented.
+
+### #4319 amendment: temporary file operations
+
+Primary execution owner は Issue #4319。file-operation hook は、任意の外部ファイルシステムアクセスを許可することなく、agent が検証成果物を保存し harness scratchpad を使えるようにしなければならない。
+
+- **FR-4319-1**: Allow mkdir, rmdir, rm, touch, cp and mv operands inside the worktree or strictly below the OS temporary directory (TMPDIR/platform temp, and /tmp or /private/tmp on Unix), including session scratchpads. The temporary root itself remains protected.
+- **FR-4319-2**: Resolve existing symlinks and parent traversal before granting an exception. Paths outside the allowed roots remain denied, including home, other projects and system paths.
+- **FR-4319-3**: A refusal identifies the target and allowed roots and gives an executable example for preserving temporary artifacts; unrelated external artifacts require authorized access rather than a syntax workaround.
+- **FR-4319-4**: This is a guard for recognized shell file commands, not an operating-system sandbox. Output redirection and arbitrary interpreter I/O remain outside this hook; the same authorized path policy applies to agents regardless of syntax. Do not recommend bypassing a refusal via Python or redirection.
+
+## 受け入れ基準
+
+- **AC-001**: `gwt hook runtime-state PreToolUse` が Node 実装と同一の JSON を `$GWT_SESSION_RUNTIME_PATH` に書き出し、既存テスト（もしあれば）をパスする（原典 SC-1）。
+- **AC-002**: `.claude/hooks/scripts/gwt-*.mjs` と `.codex/hooks/scripts/gwt-*.mjs` が削除可能（grep で参照ゼロ）（原典 SC-2）。
+- **AC-003**: 再生成された `.claude/settings.local.json` / `.codex/hooks.json` は Node に依存せず、`command -v gwt` が通れば動作する（原典 SC-3）。
+- **AC-004**: Windows/macOS/Linux すべてで同じ `gwt hook` コマンドが動く（runtime-state hook が OS 分岐なしで書ける）（原典 SC-4）。
+- **AC-005**: 新規ブランチの Claude Code セッションで、hook 発火後にセッション状態ファイルが正しく更新され TUI の Branches タブで Running → WaitingInput 遷移が観測できる（原典 SC-5）。
+- **AC-006**: CORE-CLI SPEC（本 Issue）が GitHub Issue として存在し、constitution.md の 13 ドメインに CORE-CLI が追加されている（原典 SC-6）。
+- **AC-007**: `gwt issue view/comments/linked-prs` は cache-first、`gwt pr checks/review-threads` と `gwt actions logs/job-logs` は live-first であることがテストで固定される（原典 SC-7）。
+- **AC-008**: direct `gh issue`, `gh pr`, `gh run`、workflow-focused `gh api` / `gh api graphql` は `block-bash-policy` で block される一方、`gh auth status`, `gh repo view`, `gh release list` は allow され、block reason は `gwt issue` / `gwt pr` / `gwt actions` と `gwt-search` / `~/.gwt/cache/issues/` へ誘導する（原典 SC-8。#4309 amendment により read 側の扱いは変更されている）。
+- **AC-009**: GitHub CLI guardrail を有効化した時点で、既存 skill の通常 workflow（`gwt-issue`, `gwt-pr`, CI/review 操作）に direct blocked `gh` command への依存が残っていない（原典 SC-9）。
+- **AC-010**: `issue` / `pr` / `actions` / `hook` command の追加や変更で、root dispatcher 全体を読み替えなくても影響範囲が追える状態になっている（原典 SC-10）。
+- **AC-011**: Windows build artifact の PE subsystem が `gwt.exe = GUI`、`gwtd.exe = CUI` であることを回帰テストまたは検証スクリプトで確認できる（原典 SC-021）。
+- **AC-012**: `target/debug/gwt.exe issue spec list` など CLI route は GUI window を開かず、console に出力できる（原典 SC-022）。
+- **AC-013**: Windows で Start Menu / Explorer から `gwt.exe` を起動しても、GWT window 以外に `git.exe` などの console/window が大量に表示されない（原典 SC-023）。
+- **AC-014**: `gwt-git` / `gwt-agent` / `crates/gwt` の代表的な非対話 command path は、Windows no-console helper を通ることが regression test で確認できる（原典 SC-024）。
+- **AC-015**: `cli.rs` が family-nested CliCommand 親 enum + 共通 dispatch のみに削減され、本体行数が 1000 行未満に収まる（元 2540 行）（原典 SC-025）。
+- **AC-016**: 既存 CLI 動作の round-trip parse test と dispatch test が全 pass し、外部 caller（gwtd skills / hook settings 経路）との互換性が壊れない（原典 SC-026）。
+- **AC-017**: 各 family file（`cli/issue.rs` / `cli/pr.rs` / `cli/actions.rs` / `cli/board.rs` / `cli/index.rs` / `cli/discuss.rs` / `cli/plan.rs` / `cli/build.rs` / `cli/update.rs`）が単一責務（1 family の parse + run）を持ち、200〜600 行の適正サイズに収まる（原典 SC-027）。
+- **AC-018**: `gwt serve` / `gwt --headless` で起動した process は wry/tao を初期化せず、native window を開かずに embedded server を serve できる。`/healthz` が HTTP 200 を返す（原典 SC-028。US-14 は #2920 へ supersede 済み）。
+- **AC-019**: `gwt serve` 起動中にブラウザからアクセスすると stderr と `~/.gwt/logs/<date>/` に access log entry が出力され、client IP / method / path / status が確認できる（原典 SC-029）。
+- **AC-020**: 同一 (gwt_home, startup_dir) で `gwt`（GUI）と `gwt serve`（headless）が同時起動でき、両方の Web client から同じ AppRuntime 状態を観測できる。同 kind の二重起動は従来通り blocked（原典 SC-030）。
+- **AC-021**: SIGINT / SIGTERM 受信時に PTY / watchers / server が graceful に shutdown し、zombie process / dangling lock file が残らない（regression test で固定する）（原典 SC-031）。
+- **AC-022**: `cargo test -p gwt -p gwt-core --all-features` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo fmt --check` 全 pass。既存の GUI / Playwright / WebView e2e は無改変で pass し続ける（原典 SC-032）。
+- **AC-023**: Windows MSI でインストールした `gwt.exe` を Start Menu shortcut からアイコン起動した際、`event_loop.run` 実行後も WebView2 の親 HWND が生存し、native WebView ウィンドウが表示される。HWND が回収されないことを compile-time に保証する regression test を `crates/gwt/tests/` に追加する（原典 SC-033。WebView 廃止により #2920 で恒久解消）。
+- **AC-024**: `cargo run -p gwt -- serve`（引数なし）が既定ブラウザを自動起動し、`cargo run -p gwt -- serve --no-open` が browser 起動を抑制する。`--open` を明示した場合も browser を起動する（原典 SC-034。#2920 で default false に逆転）。
+- **AC-025**: `gwtd search --issues "<query>" --json` が JSON 結果を返す（実機確認）（原典 US-15 Success Criteria）。
+- **AC-026**: `gwtd serach` 等の typo 実行で stderr に did-you-mean が出力され、stdout が空である（原典 US-15 Success Criteria）。
+- **AC-027**: 検索系 5 skill の正本手順から Python runner 直接呼び出しが消え、fallback 節のみに残る（原典 US-15 Success Criteria）。
+- **AC-028**: parser / help / did-you-mean のユニットテストが追加され、全テスト・clippy・fmt・markdownlint が green（原典 US-15 Success Criteria）。
+- **AC-029**: Windows native-close の受け入れシナリオ 1〜3：runtime 存在下の native close で 5 秒以内に process と直下の子孫が残らないこと、cleanup の重複要求でも一度だけ実行されること、graceful cleanup が詰まっても backstop で process exit へ進むこと（原典 2026-05-28 Follow-up Acceptance Scenarios）。
+- **AC-030**: family split の受け入れシナリオ 1〜5：51 variants が family 別 nested enum として整理され、各 family が自 module で parse / run を所有し、既存 CLI 動作と外部 caller が完全互換で、PR 差分が review 可能な規模に収まること（原典 2026-05-01 Follow-up）。
+- **AC-031**: #4309 AC-1 through AC-6 are proven by hook, ledger and generated-asset tests（原典 AC-4309-1。原典ではチェック済みで記録されていたが、チェック欄は持ち越さない）。
+- **AC-032**: cargo test -p gwt-core -p gwt --all-features and cargo clippy --all-targets --all-features -- -D warnings pass; skill parity passes（原典 AC-4309-2。同上）。
+- **AC-033**: #4488 AC-1 through AC-5 pass with in-NeedsHuman and outside-NeedsHuman regression tests（原典 AC-4488-1。原典では未チェックで記録されていた）。
+- **AC-034**: #3693 の受け入れシナリオ：base-only の main→develop edit が GitHub transport へ到達すること、comment 有無両方で PR を close できること、terminally blocked な実行でも PR close が可能で producing edits は拒否されること、JSON envelope 経由の復旧が regression test で覆われること。Transport failures は復旧を主張せず failure を返す（原典 #3693 amendment Acceptance scenarios / Success criteria）。
+- **AC-035**: Issue #4319 AC-1 through AC-5 are proven by focused hook tests and the documented policy（原典 AC-4319-1。原典ではチェック済みで記録されていたが、チェック欄は持ち越さない）。
+- **AC-036**: Issue #4319 AC-6 passes through canonical verification and required CI, and source is delivered to develop（原典 AC-4319-2。同上）。
+
+## 非機能要件
+
+なし（原典に非機能要件の独立節はない。検証条件は各受け入れ基準に含まれる）。
+
+## 依存仕様
+
+- Tray-only Browser Front Door（#2920）：US-14 と引数なし GUI 経路の後継 owner。
+- セマンティック検索基盤（semantic-search-infrastructure）：`gwtd search` が流用する検索実装の owner。
+- スキルシステムとフック（skill-system-and-hooks）：hook 配布・settings 生成の連携先。
+- Issue #4093：agent gh budget accounting（#4309 amendment では reference-only）。
+- Issue #4188：actions.cancel の dependent owner。
+- SPEC #4249：PM capability declaration（pr.close の欠落宣言は #3693 で実装された時点で除去）。
+- Issue #2053：PTY / agent 子孫 cleanup（Windows native-close follow-up の前提）。
+
+## 変更履歴
+
+- v1（2026-12-04、#8148）：Issue #1942 から転記。原典はコメント格納型（2026-11-14 再投稿）。FR-029 の argv 形式と現行 JSON-envelope 方針の乖離を差異注記として記録し、原文どおり転記した。

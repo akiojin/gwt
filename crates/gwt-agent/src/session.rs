@@ -1,6 +1,7 @@
 //! Agent session persistence: save/load sessions as TOML files.
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io,
     io::Write,
@@ -8,13 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Utc};
 use fs2::FileExt;
+use gwt_core::{
+    operation_deadline::{self, NamedFileLock},
+    timestamp::UtcTimestamp,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    launch::{normalize_launch_args, LaunchConfig, ManualLaunchRuntimeProof},
+    launch::{normalize_launch_args, CodexSpeed, LaunchConfig, ManualLaunchRuntimeProof},
     types::{
         AgentId, AgentStatus, DockerLifecycleIntent, LaunchRoute, LaunchRuntimeTarget, SessionMode,
         WindowsShellKind, WorkflowBypass,
@@ -100,7 +104,7 @@ pub const GWT_PANE_WS_URL_ENV: &str = "GWT_PANE_WS_URL";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSessionHistoryEntry {
     pub agent_session_id: String,
-    pub started_at: DateTime<Utc>,
+    pub started_at: UtcTimestamp,
 }
 
 /// Durable launch-time binding for a Docker-backed Session.
@@ -186,7 +190,7 @@ pub struct SessionActiveLaunchHandshake {
     pub host_started_at: u64,
     #[serde(default)]
     pub phase: SessionActiveLaunchPhase,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 impl SessionActiveLaunchHandshake {
@@ -222,7 +226,7 @@ pub struct SessionManualHandoffFence {
     pub execution_identity: SessionExecutionIdentity,
     pub host_pid: u32,
     pub host_started_at: u64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 impl SessionManualHandoffFence {
@@ -333,6 +337,34 @@ pub enum SessionLaunchOrigin {
     UserRestart,
 }
 
+/// Account and credential location selected for this launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionAccount {
+    pub account_id: String,
+    /// Environment variable name for selecting the credential home.
+    pub env_key: String,
+    /// `None` uses the tool's default credential home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_home: Option<String>,
+}
+
+/// Reason the account changed when starting a session again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountSwitchReason {
+    RateLimit,
+    Manual,
+}
+
+/// A dated change between account ids for a provider conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSwitch {
+    pub from: String,
+    pub to: String,
+    pub reason: AccountSwitchReason,
+    pub at: UtcTimestamp,
+}
+
 /// Represents a single agent session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -353,6 +385,9 @@ pub struct Session {
     /// Stable, gwt-assigned window name, distinct from the provider identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// Project roster identity, preserved across provider conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_member_id: Option<String>,
     pub agent_session_id: Option<String>,
     /// Forward-only history of agent-tool conversation sessions (the Session
     /// level of Workspace → Work → Session). Appended by
@@ -391,6 +426,10 @@ pub struct Session {
     /// Sessions keep this absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_binding: Option<SessionExecutionBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account: Option<ExecutionAccount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_switches: Vec<AccountSwitch>,
     #[serde(default)]
     pub docker_lifecycle_intent: DockerLifecycleIntent,
     #[serde(default)]
@@ -414,7 +453,7 @@ pub struct Session {
     /// When the bypass was armed. Consumers treat a bypass without a fresh
     /// timestamp as expired so a forgotten disarm cannot outlive its release.
     #[serde(default)]
-    pub workflow_bypass_armed_at: Option<DateTime<Utc>>,
+    pub workflow_bypass_armed_at: Option<UtcTimestamp>,
     #[serde(default)]
     pub launch_command: String,
     #[serde(default)]
@@ -442,15 +481,15 @@ pub struct Session {
     /// idempotent. Legacy TOML files without this field deserialize as `0`.
     #[serde(default)]
     pub schema_version: u32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub last_activity_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
+    pub last_activity_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_hook_event: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_hook_event_at: Option<DateTime<Utc>>,
+    pub last_hook_event_at: Option<UtcTimestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_completed_stop_at: Option<DateTime<Utc>>,
+    pub last_completed_stop_at: Option<UtcTimestamp>,
     /// Exit code reported by the agent's PTY child the last time it was reaped
     /// (Issue #3341). `1` alongside [`Self::last_exit_signal`] means signal
     /// death; `0` with no signal means the agent shut itself down cleanly,
@@ -463,7 +502,7 @@ pub struct Session {
     /// When the exit was observed, not when it was persisted — the gap between
     /// the two has already been misread as a much later death.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_exited_at: Option<DateTime<Utc>>,
+    pub last_exited_at: Option<UtcTimestamp>,
     pub display_name: String,
 }
 
@@ -473,7 +512,7 @@ pub struct Session {
 pub struct SessionExitReceipt {
     pub exit_code: u32,
     pub signal: Option<String>,
-    pub exited_at: DateTime<Utc>,
+    pub exited_at: UtcTimestamp,
 }
 
 /// Lightweight runtime state updated by hook events while the PTY is alive.
@@ -485,12 +524,50 @@ pub struct PendingDiscussionResume {
     pub next_question: Option<String>,
 }
 
+/// Protocol outcome of a completed managed hook, independent of its exit code.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HookCompletionOutcome {
+    Normal,
+    Blocked,
+}
+
+/// One internally correlated hook invocation, separate from completion history.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CurrentHookEventObservation {
+    pub correlation_id: String,
+    pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<HookCompletionOutcome>,
+}
+
+impl CurrentHookEventObservation {
+    pub fn pending(event: &str) -> Option<Self> {
+        hook_event_status(event)?;
+        Some(Self {
+            correlation_id: Uuid::new_v4().to_string(),
+            event: event.to_string(),
+            outcome: None,
+        })
+    }
+
+    pub fn is_valid(&self) -> bool {
+        let Ok(id) = Uuid::parse_str(&self.correlation_id) else {
+            return false;
+        };
+        id.get_version_num() == 4
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.to_string() == self.correlation_id
+            && hook_event_status(&self.event).is_some()
+    }
+}
+
 /// Lightweight runtime state updated by hook events while the PTY is alive.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionRuntimeState {
     pub status: AgentStatus,
-    pub updated_at: DateTime<Utc>,
-    pub last_activity_at: DateTime<Utc>,
+    pub updated_at: UtcTimestamp,
+    pub last_activity_at: UtcTimestamp,
     /// Exact durable producing Session represented by this runtime sidecar.
     /// Legacy and hook-only sidecars omit it and therefore cannot authorize a
     /// destructive terminal handoff.
@@ -513,11 +590,22 @@ pub struct SessionRuntimeState {
     pub child_started_at: Option<u64>,
     #[serde(default)]
     pub source_event: Option<String>,
+    /// Accepted provider tool calls awaiting a matching completion event.
+    /// `None` preserves legacy/unknown observation; an empty set confirms
+    /// that no identified tool call remains in flight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool_calls: Option<BTreeSet<String>>,
     /// When the most recent managed hook event finished successfully,
     /// protocol output included (Issue #3541). `hook.health` compares it with
     /// the newest hook failure to tell "recovered" from "unresolved".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_completed_hook_event_at: Option<DateTime<Utc>>,
+    pub last_completed_hook_event_at: Option<UtcTimestamp>,
+    /// Missing in old sidecars; absence is never evidence of a normal outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_completed_hook_outcome: Option<HookCompletionOutcome>,
+    /// Missing, pending and malformed observations cannot certify a current Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_hook_event: Option<CurrentHookEventObservation>,
     #[serde(default)]
     pub pending_discussion: Option<PendingDiscussionResume>,
 }
@@ -535,7 +623,7 @@ impl Session {
         agent_id: AgentId,
     ) -> Self {
         let worktree_path = worktree_path.into();
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let display_name = agent_id.display_name().to_string();
         let repo_hash = gwt_core::repo_hash::detect_repo_hash(&worktree_path)
             .map(|hash| hash.as_str().to_string());
@@ -547,6 +635,7 @@ impl Session {
             branch: branch.into(),
             agent_id,
             agent_name: None,
+            agent_member_id: None,
             agent_session_id: None,
             session_history: Vec::new(),
             status: AgentStatus::Unknown,
@@ -563,6 +652,8 @@ impl Session {
             docker_service: None,
             docker_runtime_binding: None,
             execution_binding: None,
+            execution_account: None,
+            account_switches: Vec::new(),
             docker_lifecycle_intent: DockerLifecycleIntent::Connect,
             linked_issue_number: None,
             review_dispatch: false,
@@ -676,14 +767,14 @@ impl Session {
             }
         }
         self.execution_binding = binding;
-        self.updated_at = Utc::now();
+        self.updated_at = UtcTimestamp::now();
         Ok(())
     }
 
     /// Update the session status and touch timestamps.
     pub fn update_status(&mut self, status: AgentStatus) {
         self.status = status;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         self.updated_at = now;
         if matches!(
             status,
@@ -703,31 +794,40 @@ impl Session {
         self.last_exit_code = Some(receipt.exit_code);
         self.last_exit_signal = receipt.signal.clone();
         self.last_exited_at = Some(receipt.exited_at);
-        self.updated_at = Utc::now();
+        self.updated_at = UtcTimestamp::now();
+    }
+
+    /// Apply hook status without reviving an explicitly stopped or closed Session.
+    /// Explicit launch enables restore before the new child's hooks run.
+    pub fn record_hook_status(&mut self, status: AgentStatus) {
+        if self.status == AgentStatus::Stopped && !self.restore_window_on_startup {
+            return;
+        }
+        self.update_status(status);
     }
 
     /// Persist that a managed runtime hook was observed for this session.
     pub fn record_hook_event(&mut self, event: &str) {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         self.last_hook_event = Some(event.to_string());
         self.last_hook_event_at = Some(now);
         self.updated_at = now;
         if let Some(status) = hook_event_status(event) {
-            self.update_status(status);
+            self.record_hook_status(status);
         }
     }
 
     /// Persist that the latest Stop hook was allowed to complete.
     pub fn record_completed_stop(&mut self) {
         self.consecutive_interruptions = 0;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         self.last_completed_stop_at = Some(now);
         self.updated_at = now;
         if self.last_hook_event.as_deref() != Some("Stop") {
             self.last_hook_event = Some("Stop".to_string());
             self.last_hook_event_at = Some(now);
         }
-        self.update_status(AgentStatus::Idle);
+        self.record_hook_status(AgentStatus::Idle);
     }
 
     /// Record a process death without a completed Stop boundary.
@@ -852,9 +952,7 @@ impl Session {
         if self.status == AgentStatus::Stopped {
             return false;
         }
-        let elapsed = Utc::now()
-            .signed_duration_since(self.last_activity_at)
-            .num_seconds();
+        let elapsed = UtcTimestamp::now().whole_seconds_since(self.last_activity_at);
         elapsed >= IDLE_TIMEOUT_SECS
     }
 
@@ -864,7 +962,7 @@ impl Session {
         validate_session_id_path_component(&self.id)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let content = serialize_session_toml(self)?;
-        with_session_lock(dir, &self.id, || {
+        with_session_lock(dir, &self.id, "Session::save", None, || {
             write_session_toml_atomic(&session_file_path(dir, &self.id), &content)
         })
     }
@@ -877,7 +975,7 @@ impl Session {
         validate_session_id_path_component(&self.id)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let content = serialize_session_toml(self)?;
-        with_session_lock(dir, &self.id, || {
+        with_session_lock(dir, &self.id, "Session::save_if_absent", None, || {
             let path = session_file_path(dir, &self.id);
             match inspect_session_path(&path) {
                 SessionPathState::Missing => {
@@ -913,7 +1011,8 @@ impl Session {
             return Ok(false);
         }
         let content = serialize_session_toml(self)?;
-        with_session_lock(dir, &self.id, || {
+        let operation = "Session::save_if_execution_identity_matches";
+        with_session_lock(dir, &self.id, operation, None, || {
             let path = session_file_path(dir, &self.id);
             let durable = match inspect_session_path(&path) {
                 SessionPathState::Present(session) => session,
@@ -948,19 +1047,49 @@ impl Session {
         }
         let content = serialize_session_toml(self)?;
         let expected_content = serialize_session_toml(expected)?;
-        with_session_lock(dir, &self.id, || {
-            let path = session_file_path(dir, &self.id);
-            let durable = match inspect_session_path(&path) {
-                SessionPathState::Present(session) => session,
-                SessionPathState::Missing => return Ok(false),
-                SessionPathState::Error(error) => return Err(error),
-            };
-            if serialize_session_toml(&durable)? != expected_content {
-                return Ok(false);
-            }
-            write_session_toml_atomic(&path, &content)?;
-            Ok(true)
+        with_session_lock(dir, &self.id, "Session::save_if_unchanged", None, || {
+            self.commit_if_unchanged_under_lease(dir, &content, &expected_content)
         })
+    }
+
+    /// Use the caller's already-held lease for this exact Session, retaining
+    /// the ordinary canonical snapshot CAS instead of entering a nested lease.
+    pub fn save_if_unchanged_under_lease(
+        &self,
+        dir: &Path,
+        expected: &Session,
+    ) -> std::io::Result<bool> {
+        require_current_thread_session_lease()?;
+        validate_session_id_path_component(&self.id)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        if self.id != expected.id {
+            return Ok(false);
+        }
+        self.commit_if_unchanged_under_lease(
+            dir,
+            &serialize_session_toml(self)?,
+            &serialize_session_toml(expected)?,
+        )
+    }
+
+    fn commit_if_unchanged_under_lease(
+        &self,
+        dir: &Path,
+        content: &str,
+        expected_content: &str,
+    ) -> std::io::Result<bool> {
+        require_current_thread_session_lease()?;
+        let path = session_file_path(dir, &self.id);
+        let durable = match inspect_session_path(&path) {
+            SessionPathState::Present(session) => session,
+            SessionPathState::Missing => return Ok(false),
+            SessionPathState::Error(error) => return Err(error),
+        };
+        if serialize_session_toml(&durable)? != expected_content {
+            return Ok(false);
+        }
+        write_session_toml_atomic(&path, content)?;
+        Ok(true)
     }
 
     /// Create this Session when absent, or replace one exact pre-mutation
@@ -978,7 +1107,8 @@ impl Session {
         }
         let content = serialize_session_toml(self)?;
         let expected_content = serialize_session_toml(expected)?;
-        with_session_lock(dir, &self.id, || {
+        let operation = "Session::save_if_absent_or_unchanged";
+        with_session_lock(dir, &self.id, operation, None, || {
             let path = session_file_path(dir, &self.id);
             match inspect_session_path(&path) {
                 SessionPathState::Missing => {}
@@ -1077,6 +1207,25 @@ impl Session {
 
     pub fn fast_mode_enabled(&self) -> bool {
         self.fast_mode || self.codex_fast_mode
+    }
+
+    /// Restore the explicitly selected Codex tier from the persisted command.
+    /// Older boolean-only sessions retain their effective Off behavior.
+    pub fn codex_speed(&self) -> CodexSpeed {
+        if self.agent_id != AgentId::Codex {
+            return CodexSpeed::Off;
+        }
+        self.launch_args
+            .windows(2)
+            .filter(|pair| matches!(pair[0].as_str(), "-c" | "--config"))
+            .filter_map(|pair| pair[1].strip_prefix("service_tier="))
+            .next_back()
+            .map(|tier| match tier.trim_matches(['\"', '\'']) {
+                "fast" | "priority" => CodexSpeed::Fast,
+                "ultrafast" => CodexSpeed::Ultrafast,
+                _ => CodexSpeed::Off,
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -1192,76 +1341,76 @@ fn serialize_session_toml(session: &Session) -> io::Result<String> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
 }
 
-fn with_session_lock<T, F>(dir: &Path, session_id: &str, action: F) -> io::Result<T>
-where
-    F: FnOnce() -> io::Result<T>,
-{
+fn with_session_lock<T>(
+    dir: &Path,
+    session_id: &str,
+    operation: &str,
+    deadline: Option<Instant>,
+    action: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     let _thread_guard = SessionLeaseThreadGuard::enter()?;
     fs::create_dir_all(dir)?;
-    let lock_path = session_lock_path(dir, session_id);
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)?;
-    lock_file.lock_exclusive()?;
+    let lock = acquire_session_lock(dir, session_id, operation, deadline)?;
     let result = action();
-    match lock_file.unlock() {
-        Ok(()) => result,
-        Err(unlock_error) => match result {
-            Ok(_) => Err(unlock_error),
-            Err(action_error) => Err(action_error),
-        },
+    let unlocked = lock.unlock();
+    result.and_then(|value| unlocked.map(|()| value))
+}
+
+fn acquire_session_lock(
+    dir: &Path,
+    session_id: &str,
+    operation: &str,
+    deadline: Option<Instant>,
+) -> io::Result<NamedFileLock> {
+    NamedFileLock::acquire_until(&session_lock_path(dir, session_id), operation, deadline)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(
+                    error.kind(),
+                    format!("Session lease is held by another gwt operation; retry after it settles: {error}"),
+                )
+            } else {
+                error
+            }
+        })
+}
+
+/// Ordered Session path locks held until this guard is dropped.
+/// Acquire owner leases first and do not persist these Sessions while held.
+#[must_use]
+pub struct SessionPathLeases {
+    files: Vec<NamedFileLock>,
+    _thread_guard: Option<SessionLeaseThreadGuard>,
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl SessionPathLeases {
+    fn unlock(self) -> io::Result<()> {
+        let mut result = Ok(());
+        for file in self.files.into_iter().rev() {
+            if let Err(error) = file.unlock() {
+                if result.is_ok() {
+                    result = Err(error);
+                }
+            }
+        }
+        result
     }
 }
 
-fn with_session_lock_wait<T, F>(
-    dir: &Path,
-    session_id: &str,
-    wait: Duration,
-    action: F,
-) -> io::Result<T>
-where
-    F: FnOnce() -> io::Result<T>,
-{
-    let _thread_guard = SessionLeaseThreadGuard::enter()?;
-    fs::create_dir_all(dir)?;
-    let lock_path = session_lock_path(dir, session_id);
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)?;
-    let deadline = Instant::now() + wait;
-    loop {
-        match lock_file.try_lock_exclusive() {
-            Ok(()) => break,
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock
-                    || error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
-            {
-                let now = Instant::now();
-                if now >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "Session lease is held by another gwt operation; hook bookkeeping skipped",
-                    ));
-                }
-                std::thread::sleep(SESSION_LEASE_POLL.min(deadline.saturating_duration_since(now)));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    let result = action();
-    match lock_file.unlock() {
-        Ok(()) => result,
-        Err(unlock_error) => match result {
-            Ok(_) => Err(unlock_error),
-            Err(action_error) => Err(action_error),
-        },
-    }
+/// Hold sorted, deduplicated Session path leases across an external transaction.
+/// An empty set takes no lock and may be used inside an existing Session lease.
+#[track_caller]
+pub fn acquire_session_path_leases(
+    sessions_dir: &Path,
+    session_ids: &[&str],
+) -> io::Result<SessionPathLeases> {
+    acquire_session_path_leases_until(
+        sessions_dir,
+        session_ids,
+        &format!("Session transaction at {}", std::panic::Location::caller()),
+        operation_deadline::now() + SESSION_LEASE_WAIT,
+    )
 }
 
 /// Hold the per-Session lease while classifying its durable path and running
@@ -1269,6 +1418,7 @@ where
 ///
 /// Callers combining this with an owner ledger lease must acquire the owner
 /// lease first and must not persist the same Session from `operation`.
+#[track_caller]
 pub fn with_session_path_lease<T, F>(
     sessions_dir: &Path,
     session_id: &str,
@@ -1282,6 +1432,7 @@ where
 
 /// [`with_session_path_lease`] with an explicit wait bound for retry-aware
 /// callers and deterministic contention tests.
+#[track_caller]
 pub fn with_session_path_lease_wait<T, F>(
     sessions_dir: &Path,
     session_id: &str,
@@ -1291,48 +1442,71 @@ pub fn with_session_path_lease_wait<T, F>(
 where
     F: FnOnce(SessionPathState) -> io::Result<T>,
 {
-    let _thread_guard = SessionLeaseThreadGuard::enter()?;
-    validate_session_id_path_component(session_id)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    fs::create_dir_all(sessions_dir)?;
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .truncate(false)
-        .write(true)
-        .open(session_lock_path(sessions_dir, session_id))?;
-    let deadline = Instant::now() + wait;
-    let is_contended = |error: &io::Error| {
-        error.kind() == io::ErrorKind::WouldBlock
-            || error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
-    };
-    loop {
-        match lock_file.try_lock_exclusive() {
-            Ok(()) => break,
-            Err(error) if is_contended(&error) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "Session lease is held by another gwt operation; retry after it settles",
-                    ));
-                }
-                std::thread::sleep(SESSION_LEASE_POLL.min(deadline.saturating_duration_since(now)));
-            }
-            Err(error) => return Err(error),
-        }
-    }
+    with_named_session_path_lease_until(
+        sessions_dir,
+        session_id,
+        &format!("Session transaction at {}", std::panic::Location::caller()),
+        operation_deadline::now() + wait,
+        operation,
+    )
+}
+
+/// Lease an exact Session path with an absolute wait limit and a diagnostic operation name.
+pub fn with_named_session_path_lease_until<T>(
+    sessions_dir: &Path,
+    session_id: &str,
+    operation_name: &str,
+    deadline: Instant,
+    operation: impl FnOnce(SessionPathState) -> io::Result<T>,
+) -> io::Result<T> {
+    let leases =
+        acquire_session_path_leases_until(sessions_dir, &[session_id], operation_name, deadline)?;
     let result = operation(inspect_session_path(&session_file_path(
         sessions_dir,
         session_id,
     )));
-    match lock_file.unlock() {
+    match leases.unlock() {
         Ok(()) => result,
         Err(unlock_error) => match result {
             Ok(_) => Err(unlock_error),
             Err(operation_error) => Err(operation_error),
         },
     }
+}
+
+fn acquire_session_path_leases_until(
+    sessions_dir: &Path,
+    session_ids: &[&str],
+    operation: &str,
+    deadline: Instant,
+) -> io::Result<SessionPathLeases> {
+    let ids: BTreeSet<_> = session_ids.iter().copied().collect();
+    let mut leases = SessionPathLeases {
+        files: Vec::new(),
+        _thread_guard: if ids.is_empty() {
+            None
+        } else {
+            Some(SessionLeaseThreadGuard::enter()?)
+        },
+        _not_send: std::marker::PhantomData,
+    };
+    if ids.is_empty() {
+        return Ok(leases);
+    }
+    for id in &ids {
+        validate_session_id_path_component(id)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    }
+    fs::create_dir_all(sessions_dir)?;
+    for id in ids {
+        leases.files.push(acquire_session_lock(
+            sessions_dir,
+            id,
+            operation,
+            Some(deadline),
+        )?);
+    }
+    Ok(leases)
 }
 
 /// Hold the per-Session lease while reading one exact durable Session and
@@ -1342,6 +1516,7 @@ where
 /// Session persistence use the same lock file. Callers combining this with an
 /// owner ledger lease must acquire the owner lease first and must not persist
 /// the same Session from `operation`.
+#[track_caller]
 pub fn with_session_lease<T, F>(
     sessions_dir: &Path,
     session_id: &str,
@@ -1355,6 +1530,7 @@ where
 
 /// [`with_session_lease`] with an explicit wait bound for retry-aware callers
 /// and deterministic contention tests.
+#[track_caller]
 pub fn with_session_lease_wait<T, F>(
     sessions_dir: &Path,
     session_id: &str,
@@ -1364,19 +1540,43 @@ pub fn with_session_lease_wait<T, F>(
 where
     F: FnOnce(&Session) -> io::Result<T>,
 {
-    with_session_path_lease_wait(sessions_dir, session_id, wait, |state| match state {
-        SessionPathState::Present(session) => operation(&session),
-        SessionPathState::Missing => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("Session not found: {session_id}"),
-        )),
-        SessionPathState::Error(error) => Err(error),
-    })
+    with_named_session_lease_wait(
+        sessions_dir,
+        session_id,
+        &format!("Session transaction at {}", std::panic::Location::caller()),
+        wait,
+        operation,
+    )
+}
+
+/// Like [`with_session_lease_wait`] with a diagnostic name for the protected operation.
+pub fn with_named_session_lease_wait<T>(
+    sessions_dir: &Path,
+    session_id: &str,
+    operation_name: &str,
+    wait: Duration,
+    operation: impl FnOnce(&Session) -> io::Result<T>,
+) -> io::Result<T> {
+    with_named_session_path_lease_until(
+        sessions_dir,
+        session_id,
+        operation_name,
+        operation_deadline::now() + wait,
+        |state| match state {
+            SessionPathState::Present(session) => operation(&session),
+            SessionPathState::Missing => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("Session not found: {session_id}"),
+            )),
+            SessionPathState::Error(error) => Err(error),
+        },
+    )
 }
 
 /// Lease two distinct Sessions in lexical order under an already-held owner
 /// lease. A single thread guard covers the pair; ordinary nested Session
 /// leases remain forbidden. The callback receives Sessions in caller order.
+#[track_caller]
 pub fn with_session_pair_lease<T>(
     sessions_dir: &Path,
     session_ids: [&str; 2],
@@ -1396,37 +1596,19 @@ pub fn with_session_pair_lease<T>(
     fs::create_dir_all(sessions_dir)?;
     let mut ordered = session_ids;
     ordered.sort_unstable();
-    let deadline = Instant::now() + SESSION_LEASE_WAIT;
+    let deadline = operation_deadline::now() + SESSION_LEASE_WAIT;
+    let operation_name = format!(
+        "Session pair transaction at {}",
+        std::panic::Location::caller()
+    );
     let mut locks = Vec::with_capacity(2);
     for id in ordered {
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(session_lock_path(sessions_dir, id))?;
-        loop {
-            match file.try_lock_exclusive() {
-                Ok(()) => break,
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock
-                        || error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
-                {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(io::Error::new(
-                            io::ErrorKind::WouldBlock,
-                            "Session pair lease is held; retry after it settles",
-                        ));
-                    }
-                    std::thread::sleep(
-                        SESSION_LEASE_POLL.min(deadline.saturating_duration_since(now)),
-                    );
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        locks.push(file);
+        locks.push(acquire_session_lock(
+            sessions_dir,
+            id,
+            &operation_name,
+            Some(deadline),
+        )?);
     }
     let sessions = [
         Session::load(&session_file_path(sessions_dir, session_ids[0]))?,
@@ -1470,6 +1652,8 @@ pub fn persist_observed_session_runtime_stopped_under_lease(
         return Ok(false);
     }
     let runtime_path = runtime_state_path_for_pid(sessions_dir, host_pid, &expected.id);
+    let writer = runtime_writer_lease(&runtime_path)?;
+    let _publication = runtime_publication_lease(&runtime_path)?;
     let mut runtime = SessionRuntimeState::load(&runtime_path)?;
     if runtime.execution_identity != expected_runtime.execution_identity
         || runtime.runtime_incarnation != expected_runtime.runtime_incarnation
@@ -1482,9 +1666,9 @@ pub fn persist_observed_session_runtime_stopped_under_lease(
     current.update_status(AgentStatus::Stopped);
     current.restore_window_on_startup = false;
     runtime.status = AgentStatus::Stopped;
-    runtime.updated_at = Utc::now();
+    runtime.updated_at = UtcTimestamp::now();
     write_session_toml_atomic(&path, &serialize_session_toml(&current)?)?;
-    runtime.save(&runtime_path)?;
+    writer.save(&runtime)?;
     Ok(true)
 }
 
@@ -1617,7 +1801,7 @@ where
 {
     validate_session_id_path_component(session_id)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    with_session_lock(sessions_dir, session_id, || {
+    with_session_lock(sessions_dir, session_id, "update_session", None, || {
         let path = session_file_path(sessions_dir, session_id);
         let mut session = Session::load_and_migrate(&path)?;
         mutate(&mut session)?;
@@ -1659,7 +1843,9 @@ where
 {
     validate_session_id_path_component(session_id)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    with_session_lock_wait(sessions_dir, session_id, wait, || {
+    let operation = "update_session_with_wait";
+    let deadline = Some(operation_deadline::now() + wait);
+    with_session_lock(sessions_dir, session_id, operation, deadline, || {
         let path = session_file_path(sessions_dir, session_id);
         let mut session = Session::load_and_migrate(&path)?;
         mutate(&mut session)?;
@@ -1685,7 +1871,8 @@ where
 {
     validate_session_id_path_component(session_id)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    with_session_lock(sessions_dir, session_id, || {
+    let operation = "update_session_if_changed";
+    with_session_lock(sessions_dir, session_id, operation, None, || {
         let path = session_file_path(sessions_dir, session_id);
         let mut session = Session::load(&path)?;
         let before = serialize_session_toml(&session)?;
@@ -1728,6 +1915,28 @@ where
     validate_session_id_path_component(&expected.id)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let expected_content = serialize_session_toml(expected)?;
+    update_session_if_matches_with(
+        sessions_dir,
+        expected,
+        |current, _| Ok(serialize_session_toml(current)? == expected_content),
+        mutate,
+    )
+}
+
+/// Update the latest Session under the same bounded, atomic snapshot transaction
+/// as [`update_session_if_unchanged_with`], using an operation-specific comparison.
+/// The predicate runs before mutation under the lease; rejected or unreadable
+/// snapshots never invoke `mutate`, and semantic no-ops preserve durable bytes.
+pub fn update_session_if_matches_with<T, P, F>(
+    sessions_dir: &Path,
+    expected: &Session,
+    matches: P,
+    mutate: F,
+) -> io::Result<SessionSnapshotUpdateOutcome<T>>
+where
+    P: FnOnce(&Session, &Session) -> io::Result<bool>,
+    F: FnOnce(&mut Session) -> io::Result<T>,
+{
     with_session_path_lease(sessions_dir, &expected.id, |state| {
         let path = session_file_path(sessions_dir, &expected.id);
         let mut session = match state {
@@ -1737,7 +1946,7 @@ where
                 return Ok(SessionSnapshotUpdateOutcome::SnapshotUnreadable(error))
             }
         };
-        if serialize_session_toml(&session)? != expected_content {
+        if !matches(&session, expected)? {
             return Ok(SessionSnapshotUpdateOutcome::SnapshotChanged);
         }
         let before = serialize_session_toml(&session)?;
@@ -1829,7 +2038,8 @@ where
     {
         return Ok(false);
     }
-    with_session_lock(sessions_dir, session_id, || {
+    let operation = "remove_session_if_execution_identity_matches";
+    with_session_lock(sessions_dir, session_id, operation, None, || {
         let path = session_file_path(sessions_dir, session_id);
         let session = match inspect_session_path(&path) {
             SessionPathState::Present(session) => session,
@@ -1929,7 +2139,7 @@ fn normalize_config_override(value: &str) -> String {
 impl SessionRuntimeState {
     /// Create a new runtime state snapshot for the given status.
     pub fn new(status: AgentStatus) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         Self {
             status,
             updated_at: now,
@@ -1940,7 +2150,10 @@ impl SessionRuntimeState {
             child_pid: None,
             child_started_at: None,
             source_event: None,
+            active_tool_calls: None,
             last_completed_hook_event_at: None,
+            last_completed_hook_outcome: None,
+            current_hook_event: None,
             pending_discussion: None,
         }
     }
@@ -1984,13 +2197,35 @@ impl SessionRuntimeState {
         })
     }
 
+    /// A necessary observation for handoff, never a replacement for source,
+    /// process, activity, input, checkpoint or native authority checks.
+    pub fn is_current_normal_stop(&self) -> bool {
+        self.current_hook_event.as_ref().is_some_and(|current| {
+            current.is_valid()
+                && current.event == "Stop"
+                && current.outcome == Some(HookCompletionOutcome::Normal)
+        })
+    }
+
     /// Save the runtime state to a JSON sidecar file.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        runtime_writer_lease(path)?.save(self)
+    }
+
+    fn save_under_writer(&self, path: &Path) -> std::io::Result<()> {
         let _publication = runtime_publication_lease(path)?;
+        if Self::load(path).ok().as_ref() == Some(self) {
+            return Ok(());
+        }
+        let mut replacement = self.clone();
+        // Generic lifecycle/context writers cannot retain current certification
+        // across a material change. Hook output publishes its owned receipt
+        // explicitly under the same writer and publication leases.
+        replacement.current_hook_event = None;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let content = serde_json::to_string_pretty(self)
+        let content = serde_json::to_string_pretty(&replacement)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let tmp_path = dir.join(format!(
@@ -2058,6 +2293,64 @@ pub fn runtime_publication_lease(path: &Path) -> io::Result<Option<File>> {
         }
     }
     Ok(publication)
+}
+
+/// Serialize one runtime sidecar's read-modify-write without waiting on the
+/// durable Session metadata lease. Acquire after any Session lease and before
+/// the shared GC publication lease. Keep lock files outside PID namespaces.
+pub fn runtime_writer_lease(path: &Path) -> io::Result<RuntimeWriterLease> {
+    let filename = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "runtime sidecar has no filename",
+        )
+    })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut lock_name = std::ffi::OsString::from(".runtime-writer-");
+    let lock_dir = match parent
+        .parent()
+        .filter(|root| root.file_name().is_some_and(|name| name == "runtime"))
+    {
+        Some(root) => {
+            lock_name.push(parent.file_name().unwrap_or_default());
+            lock_name.push("-");
+            root.parent().unwrap_or(parent)
+        }
+        None => parent,
+    };
+    lock_name.push(filename);
+    lock_name.push(".lock");
+    fs::create_dir_all(lock_dir)?;
+    let writer = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_dir.join(lock_name))?;
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + SESSION_LEASE_WAIT,
+    );
+    gwt_core::operation_deadline::lock_exclusive(&writer)?;
+    Ok(RuntimeWriterLease {
+        path: path.to_path_buf(),
+        _writer: writer,
+    })
+}
+
+/// A writer lease bound to the sidecar whose read-modify-write it protects.
+pub struct RuntimeWriterLease {
+    path: PathBuf,
+    _writer: File,
+}
+
+impl RuntimeWriterLease {
+    /// Publish while reusing this writer lease, without nested acquisition.
+    pub fn save(&self, state: &SessionRuntimeState) -> io::Result<()> {
+        state.save_under_writer(&self.path)
+    }
 }
 
 /// Return the JSON sidecar path for a session runtime state record.
@@ -2246,7 +2539,7 @@ pub fn begin_session_active_launch_handshake_under_lease(
         host_pid: std::process::id(),
         host_started_at,
         phase: SessionActiveLaunchPhase::PreSpawn,
-        created_at: Utc::now(),
+        created_at: UtcTimestamp::now(),
     };
     save_active_launch_handshake(sessions_dir, &handshake)?;
     Ok(Some(handshake))
@@ -2365,7 +2658,7 @@ pub fn begin_session_manual_handoff_under_lease(
         execution_identity: expected.clone(),
         host_pid: std::process::id(),
         host_started_at,
-        created_at: Utc::now(),
+        created_at: UtcTimestamp::now(),
     };
     save_manual_handoff(sessions_dir, &handoff)?;
     Ok(Some(handoff))
@@ -2451,20 +2744,24 @@ pub fn persist_session_status(
     session_id: &str,
     status: AgentStatus,
 ) -> std::io::Result<()> {
-    update_session(sessions_dir, session_id, |session| {
+    validate_session_id_path_component(session_id)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let operation = "persist_session_status";
+    with_session_lock(sessions_dir, session_id, operation, None, || {
+        let path = session_file_path(sessions_dir, session_id);
+        let mut session = Session::load_and_migrate(&path)?;
         session.update_status(status);
-        Ok(())
-    })?;
-    let runtime_path = runtime_state_path(sessions_dir, session_id);
-    let mut runtime = SessionRuntimeState::new(status);
-    if let Ok(previous) = SessionRuntimeState::load(&runtime_path) {
-        runtime.execution_identity = previous.execution_identity;
-        runtime.runtime_incarnation = previous.runtime_incarnation;
-        runtime.host_started_at = previous.host_started_at;
-        runtime.child_pid = previous.child_pid;
-        runtime.child_started_at = previous.child_started_at;
-    }
-    runtime.save(&runtime_path)
+        write_session_toml_atomic(&path, &serialize_session_toml(&session)?)?;
+        let runtime_path = runtime_state_path(sessions_dir, session_id);
+        let writer = runtime_writer_lease(&runtime_path)?;
+        let _publication = runtime_publication_lease(&runtime_path)?;
+        let mut runtime = SessionRuntimeState::load(&runtime_path)
+            .unwrap_or_else(|_| SessionRuntimeState::new(status));
+        runtime.status = status;
+        runtime.updated_at = UtcTimestamp::now();
+        runtime.last_activity_at = runtime.updated_at;
+        writer.save(&runtime)
+    })
 }
 
 /// Persist how one session's PTY child ended (Issue #3341).
@@ -2548,15 +2845,31 @@ fn persist_session_running_state_if_execution_identity_matches_under_lease(
     if exact_durable_session_under_lease(sessions_dir, expected)?.is_none() {
         return Ok(false);
     }
-    SessionRuntimeState::for_execution_process(
+    let runtime_path = runtime_state_path(sessions_dir, &expected.session_id);
+    let writer = runtime_writer_lease(&runtime_path)?;
+    let _publication = runtime_publication_lease(&runtime_path)?;
+    let mut runtime = SessionRuntimeState::for_execution_process(
         AgentStatus::Running,
         expected,
         runtime_incarnation,
         host_started_at,
         child_pid,
         child_started_at,
-    )
-    .save(&runtime_state_path(sessions_dir, &expected.session_id))?;
+    );
+    if let Ok(previous) = SessionRuntimeState::load(&runtime_path) {
+        if previous.execution_identity.as_ref() == Some(expected)
+            && previous.runtime_incarnation == Some(runtime_incarnation)
+            && previous.host_started_at == Some(host_started_at)
+            && previous.child_pid == Some(child_pid)
+            && previous.child_started_at == Some(child_started_at)
+        {
+            runtime = previous;
+        } else {
+            runtime.last_completed_hook_event_at = previous.last_completed_hook_event_at;
+            runtime.last_completed_hook_outcome = previous.last_completed_hook_outcome;
+        }
+    }
+    writer.save(&runtime)?;
     Ok(true)
 }
 
@@ -2623,21 +2936,26 @@ pub fn persist_session_terminal_status_if_execution_identity_matches_under_lease
     session.update_status(status);
     let session_content = serialize_session_toml(&session)?;
     let runtime_path = runtime_state_path(sessions_dir, &expected.session_id);
+    let writer = runtime_writer_lease(&runtime_path)?;
+    let _publication = runtime_publication_lease(&runtime_path)?;
     let mut runtime = SessionRuntimeState::for_execution(status, expected, runtime_incarnation);
     if let Ok(previous) = SessionRuntimeState::load(&runtime_path) {
         if previous.execution_identity.as_ref() == Some(expected)
             && previous.runtime_incarnation == Some(runtime_incarnation)
         {
-            runtime.host_started_at = previous.host_started_at;
-            runtime.child_pid = previous.child_pid;
-            runtime.child_started_at = previous.child_started_at;
+            runtime = previous;
+            runtime.status = status;
+            runtime.updated_at = UtcTimestamp::now();
+        } else {
+            runtime.last_completed_hook_event_at = previous.last_completed_hook_event_at;
+            runtime.last_completed_hook_outcome = previous.last_completed_hook_outcome;
         }
     }
     write_session_toml_atomic(
         &session_file_path(sessions_dir, &expected.session_id),
         &session_content,
     )?;
-    runtime.save(&runtime_path)?;
+    writer.save(&runtime)?;
     Ok(true)
 }
 
@@ -2657,7 +2975,7 @@ pub fn persist_session_restore_window_on_startup_if_execution_identity_matches_u
         return Ok(true);
     }
     session.restore_window_on_startup = restore;
-    session.updated_at = Utc::now();
+    session.updated_at = UtcTimestamp::now();
     let content = serialize_session_toml(&session)?;
     write_session_toml_atomic(
         &session_file_path(sessions_dir, &expected.session_id),
@@ -2708,6 +3026,8 @@ pub fn persist_session_terminal_status_for_exact_runtime_under_lease(
     };
     let runtime_path =
         runtime_state_path_for_pid(sessions_dir, runtime.host_pid, &expected.session_id);
+    let writer = runtime_writer_lease(&runtime_path)?;
+    let _publication = runtime_publication_lease(&runtime_path)?;
     let mut exact_runtime = match SessionRuntimeState::load(&runtime_path) {
         Ok(runtime) => runtime,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -2721,13 +3041,13 @@ pub fn persist_session_terminal_status_for_exact_runtime_under_lease(
 
     session.update_status(status);
     exact_runtime.status = status;
-    exact_runtime.updated_at = Utc::now();
+    exact_runtime.updated_at = UtcTimestamp::now();
     let session_content = serialize_session_toml(&session)?;
     write_session_toml_atomic(
         &session_file_path(sessions_dir, &expected.session_id),
         &session_content,
     )?;
-    exact_runtime.save(&runtime_path)?;
+    writer.save(&exact_runtime)?;
     Ok(true)
 }
 
@@ -2773,11 +3093,53 @@ pub fn persist_session_completed_stop(
     sessions_dir: &Path,
     session_id: &str,
 ) -> std::io::Result<()> {
-    update_session(sessions_dir, session_id, |session| {
-        session.record_completed_stop();
-        Ok(())
-    })
+    validate_session_id_path_component(session_id)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    with_session_lock(
+        sessions_dir,
+        session_id,
+        "persist_session_completed_stop",
+        None,
+        || persist_session_completed_stop_under_lease(sessions_dir, session_id),
+    )
     .map(|_| ())
+}
+
+/// Persist the original completed-Stop mutation while an owned hook keeps its
+/// matching Session and runtime writer leases through the decision boundary.
+pub fn persist_session_completed_stop_under_lease(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> io::Result<Session> {
+    require_current_thread_session_lease()?;
+    validate_session_id_path_component(session_id)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let path = session_file_path(sessions_dir, session_id);
+    let mut session = Session::load_and_migrate(&path)?;
+    session.record_completed_stop();
+    write_session_toml_atomic(&path, &serialize_session_toml(&session)?)?;
+    Ok(session)
+}
+
+/// Restore a blocked Stop's Running metadata with the original semantic-no-op
+/// behavior, without reacquiring an already-held Session lease.
+pub fn persist_session_blocked_stop_under_lease(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> io::Result<Session> {
+    require_current_thread_session_lease()?;
+    validate_session_id_path_component(session_id)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let path = session_file_path(sessions_dir, session_id);
+    let mut session = Session::load(&path)?;
+    let before = serialize_session_toml(&session)?;
+    session.migrate_legacy_launch_args();
+    session.record_hook_status(AgentStatus::Running);
+    let after = serialize_session_toml(&session)?;
+    if before != after {
+        write_session_toml_atomic(&path, &after)?;
+    }
+    Ok(session)
 }
 
 /// Persist the backing agent session id into the session TOML so quick-start
@@ -2815,7 +3177,7 @@ fn apply_agent_session_id(session: &mut Session, agent_session_id: &str) {
     {
         session.session_history.push(AgentSessionHistoryEntry {
             agent_session_id: agent_session_id.to_string(),
-            started_at: Utc::now(),
+            started_at: UtcTimestamp::now(),
         });
     }
     session.agent_session_id = Some(agent_session_id.to_string());
@@ -2834,32 +3196,58 @@ pub fn persist_session_hook_metadata_with_wait(
     project_state_root: Option<&Path>,
     wait: Duration,
 ) -> io::Result<Session> {
+    validate_session_id_path_component(session_id)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let operation = "hook session metadata";
+    let deadline = Some(operation_deadline::now() + wait);
+    with_session_lock(sessions_dir, session_id, operation, deadline, || {
+        persist_session_hook_metadata_under_lease(
+            sessions_dir,
+            session_id,
+            event,
+            agent_session_id,
+            project_state_root,
+        )
+    })
+}
+
+/// The original hook metadata transaction, reusing the caller's Session lease.
+/// Migration and SessionStart's supplied-provider-ID durability are unchanged.
+pub fn persist_session_hook_metadata_under_lease(
+    sessions_dir: &Path,
+    session_id: &str,
+    event: &str,
+    agent_session_id: Option<&str>,
+    project_state_root: Option<&Path>,
+) -> io::Result<Session> {
+    require_current_thread_session_lease()?;
+    validate_session_id_path_component(session_id)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let agent_session_id = agent_session_id
         .map(str::trim)
         .filter(|agent_session_id| !agent_session_id.is_empty());
-    let update = |session: &mut Session| {
-        if let Some(agent_session_id) = agent_session_id {
-            apply_agent_session_id(session, agent_session_id);
-        }
-        if session.project_state_root.is_none() {
-            session.project_state_root = project_state_root.map(Path::to_path_buf);
-        }
-        session.record_hook_event(event);
-        Ok(())
-    };
-    if event == "SessionStart" && agent_session_id.is_some() {
-        update_session_with_wait(sessions_dir, session_id, wait, update)
+    let path = session_file_path(sessions_dir, session_id);
+    let mut session = Session::load_and_migrate(&path)?;
+    if let Some(agent_session_id) = agent_session_id {
+        apply_agent_session_id(&mut session, agent_session_id);
+    }
+    if session.project_state_root.is_none() {
+        session.project_state_root = project_state_root.map(Path::to_path_buf);
+    }
+    session.record_hook_event(event);
+    let durability = if event == "SessionStart" && agent_session_id.is_some() {
+        SessionDurability::FlushToDevice
     } else {
         // Issue #3777: liveness must not wait for the device inside the
         // UserPromptSubmit budget.
-        update_session_with_wait_and_durability(
-            sessions_dir,
-            session_id,
-            wait,
-            SessionDurability::RenameOnly,
-            update,
-        )
-    }
+        SessionDurability::RenameOnly
+    };
+    write_session_toml_atomic_with_durability(
+        &path,
+        &serialize_session_toml(&session)?,
+        durability,
+    )?;
+    Ok(session)
 }
 
 /// Persist or clear a Session's Execution generation projection under the
@@ -2929,7 +3317,7 @@ pub fn persist_session_restore_window_on_startup(
             return Ok(());
         }
         session.restore_window_on_startup = restore;
-        session.updated_at = Utc::now();
+        session.updated_at = UtcTimestamp::now();
         Ok(())
     })
     .map(|_| ())
@@ -2953,6 +3341,19 @@ mod tests {
         assert!(!session.id.is_empty());
         // Verify it's a valid UUID
         assert!(Uuid::parse_str(&session.id).is_ok());
+    }
+
+    #[test]
+    fn codex_speed_restores_explicit_launch_args_and_keeps_legacy_bool_off() {
+        let mut session = Session::new("/tmp/wt", "main", AgentId::Codex);
+        session.codex_fast_mode = true;
+        assert_eq!(session.codex_speed(), crate::CodexSpeed::Off);
+        session.launch_args = vec!["-c".into(), "service_tier=ultrafast".into()];
+        assert_eq!(session.codex_speed(), crate::CodexSpeed::Ultrafast);
+        session.launch_args = vec!["--config".into(), "service_tier=fast".into()];
+        assert_eq!(session.codex_speed(), crate::CodexSpeed::Fast);
+        session.agent_id = AgentId::ClaudeCode;
+        assert_eq!(session.codex_speed(), crate::CodexSpeed::Off);
     }
 
     #[test]
@@ -2993,11 +3394,13 @@ mod tests {
         let session = Session::new("/tmp/wt", "main", AgentId::Codex);
         let mut value = serde_json::to_value(&session).unwrap();
         value["agent_name"] = serde_json::json!("ハヤテ");
+        value["agent_member_id"] = serde_json::json!("stable-member");
         let named: Session = serde_json::from_value(value).unwrap();
         let persisted = toml::to_string(&named).unwrap();
         let restored: Session = toml::from_str(&persisted).unwrap();
         let mut value = serde_json::to_value(restored).unwrap();
         assert_eq!(value["agent_name"], "ハヤテ");
+        assert_eq!(value["agent_member_id"], "stable-member");
         value.as_object_mut().unwrap().remove("agent_name");
         let legacy: Session = serde_json::from_value(value).unwrap();
         assert!(serde_json::to_value(legacy).unwrap()["agent_name"].is_null());
@@ -3046,7 +3449,7 @@ mod tests {
             "UserPromptSubmit",
             None,
             Some(&canonical),
-            Duration::from_millis(25),
+            SESSION_LEASE_WAIT,
         )
         .expect("backfill canonical root");
         assert_eq!(
@@ -3060,7 +3463,7 @@ mod tests {
             "UserPromptSubmit",
             None,
             Some(&replacement),
-            Duration::from_millis(25),
+            SESSION_LEASE_WAIT,
         )
         .expect("preserve canonical root");
         assert_eq!(
@@ -3168,7 +3571,7 @@ display_name = "Codex"
     #[test]
     fn record_process_exit_keeps_a_clean_exit_receipt() {
         let mut session = Session::new("/tmp/wt", "main", AgentId::Codex);
-        let exited_at = Utc::now();
+        let exited_at = UtcTimestamp::now();
 
         session.record_process_exit(&SessionExitReceipt {
             exit_code: 0,
@@ -3188,7 +3591,7 @@ display_name = "Codex"
         session.record_process_exit(&SessionExitReceipt {
             exit_code: 1,
             signal: Some("Killed: 9".to_string()),
-            exited_at: Utc::now(),
+            exited_at: UtcTimestamp::now(),
         });
 
         assert_eq!(session.last_exit_signal.as_deref(), Some("Killed: 9"));
@@ -3210,7 +3613,7 @@ display_name = "Codex"
         let dir = tempfile::tempdir().expect("tempdir");
         let session = session_with_execution_owner();
         session.save(dir.path()).expect("save Session");
-        let exited_at = Utc::now();
+        let exited_at = "2017-01-01T00:59:60.125000001+0100".parse().unwrap();
 
         persist_session_exit(
             dir.path(),
@@ -3223,14 +3626,15 @@ display_name = "Codex"
         )
         .expect("persist exit receipt");
 
-        let reloaded = Session::load(&session_file_path(dir.path(), &session.id))
-            .expect("reload persisted Session");
+        let path = session_file_path(dir.path(), &session.id);
+        let persisted = fs::read_to_string(&path).expect("read Session TOML");
+        assert!(persisted
+            .lines()
+            .any(|line| line == r#"last_exited_at = "2016-12-31T23:59:60.125000001Z""#));
+        let reloaded = Session::load(&path).expect("reload persisted Session");
         assert_eq!(reloaded.last_exit_code, Some(0));
         assert_eq!(reloaded.last_exit_signal, None);
-        assert_eq!(
-            reloaded.last_exited_at.map(|at| at.timestamp_millis()),
-            Some(exited_at.timestamp_millis())
-        );
+        assert_eq!(reloaded.last_exited_at, Some(exited_at));
     }
 
     /// Issue #3341: the exit receipt and the Stopped status are written by two
@@ -3248,7 +3652,7 @@ display_name = "Codex"
             &SessionExitReceipt {
                 exit_code: 7,
                 signal: None,
-                exited_at: Utc::now(),
+                exited_at: UtcTimestamp::now(),
             },
         )
         .expect("persist exit receipt");
@@ -3315,6 +3719,32 @@ display_name = "Codex"
             .save_if_execution_identity_matches(dir.path(), &identity)
             .expect("reject replacement"));
         assert_eq!(fs::read(path).expect("read retained replacement"), before);
+    }
+
+    #[test]
+    fn held_lease_snapshot_cas_rejects_unleased_and_stale_name_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = Session::new(dir.path(), "main", AgentId::Codex);
+        original.save(dir.path()).unwrap();
+        let mut named = original.clone();
+        named.agent_name = Some("Ada".into());
+        assert!(named
+            .save_if_unchanged_under_lease(dir.path(), &original)
+            .is_err());
+        with_session_lease(dir.path(), &original.id, |_| {
+            assert!(named.save_if_unchanged_under_lease(dir.path(), &original)?);
+            let mut stale = original.clone();
+            stale.agent_name = Some("Bert".into());
+            assert!(!stale.save_if_unchanged_under_lease(dir.path(), &original)?);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            Session::load(&dir.path().join(format!("{}.toml", original.id)))
+                .unwrap()
+                .agent_name,
+            Some("Ada".into())
+        );
     }
 
     #[test]
@@ -3735,6 +4165,45 @@ display_name = "Codex"
     }
 
     #[test]
+    fn session_lease_error_identifies_the_metadata_writer_and_hold_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new(dir.path(), "work/metadata", AgentId::Codex);
+        session.save(dir.path()).unwrap();
+        let (locked, acquire) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+
+        let error = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                update_session_if_changed(dir.path(), &session.id, move |_| {
+                    locked.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            });
+            acquire.recv().unwrap();
+            let result =
+                with_session_lease_wait(dir.path(), &session.id, Duration::ZERO, |_| Ok(()));
+            release.send(()).unwrap();
+            result.unwrap_err()
+        });
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        let error = error.to_string();
+        assert!(
+            error.contains("operation=update_session_if_changed"),
+            "{error}"
+        );
+        let hold_time = error
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("elapsed_ms="))
+            .unwrap();
+        assert!(
+            hold_time.trim_end_matches(',').parse::<u64>().is_ok(),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn exact_snapshot_update_is_atomic_fail_closed_and_preserves_noop_bytes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut session = Session::new(dir.path(), "work/exact-update", AgentId::Codex);
@@ -3905,7 +4374,7 @@ display_name = "Codex"
         session.agent_session_id = Some("conversation-current".to_string());
         session.session_history.push(AgentSessionHistoryEntry {
             agent_session_id: "conversation-current".to_string(),
-            started_at: Utc::now(),
+            started_at: UtcTimestamp::now(),
         });
         session.record_hook_event("UserPromptSubmit");
         let expected_history = session.session_history.clone();
@@ -4183,7 +4652,7 @@ display_name = "Codex"
         let timeout = with_session_lease_wait(
             dir.path(),
             &session_id,
-            std::time::Duration::from_millis(25),
+            std::time::Duration::from_millis(100),
             |_| Ok(()),
         )
         .expect_err("contended Session lease must return a bounded retry error");
@@ -4446,6 +4915,32 @@ display_name = "Codex"
         let session: Session = toml::from_str(legacy).expect("deserialize legacy");
 
         assert!(session.project_state_root.is_none());
+        assert!(session.execution_account.is_none());
+        assert!(session.account_switches.is_empty());
+    }
+
+    #[test]
+    fn session_account_and_switch_history_round_trip() {
+        let mut session = Session::new("/tmp/wt", "main", AgentId::Codex);
+        let account = ExecutionAccount {
+            account_id: "codex-2".into(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: Some("/tmp/accounts/codex/codex-2".into()),
+        };
+        let switch = AccountSwitch {
+            from: "codex-1".into(),
+            to: account.account_id.clone(),
+            reason: AccountSwitchReason::RateLimit,
+            at: session.created_at,
+        };
+        session.execution_account = Some(account.clone());
+        session.account_switches.push(switch.clone());
+
+        let persisted = toml::to_string(&session).expect("serialize account metadata");
+        assert!(persisted.contains("reason = \"rate_limit\""));
+        let restored: Session = toml::from_str(&persisted).expect("deserialize account metadata");
+        assert_eq!(restored.execution_account, Some(account));
+        assert_eq!(restored.account_switches, [switch]);
     }
 
     #[test]
@@ -4516,7 +5011,7 @@ display_name = "Claude Code"
     #[test]
     fn should_mark_stopped_old_activity() {
         let mut session = Session::new("/tmp/wt", "main", AgentId::ClaudeCode);
-        session.last_activity_at = Utc::now() - chrono::Duration::seconds(120);
+        session.last_activity_at = (std::time::SystemTime::now() - Duration::from_secs(120)).into();
         session.status = AgentStatus::Running;
         assert!(session.should_mark_stopped());
     }
@@ -5393,20 +5888,133 @@ display_name = "Claude Code"
     }
 
     #[test]
+    fn runtime_state_completion_outcome_is_optional_and_roundtrips_without_guessing() {
+        let fresh = SessionRuntimeState::new(AgentStatus::Running);
+        let mut wire = serde_json::to_value(&fresh).unwrap();
+        assert!(wire.get("last_completed_hook_outcome").is_none());
+        for outcome in ["normal", "blocked"] {
+            wire["last_completed_hook_outcome"] = serde_json::json!(outcome);
+            let state: SessionRuntimeState = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(state).unwrap()["last_completed_hook_outcome"],
+                outcome
+            );
+        }
+        wire["last_completed_hook_outcome"] = serde_json::json!("future_unknown");
+        assert!(serde_json::from_value::<SessionRuntimeState>(wire).is_err());
+    }
+
+    #[test]
+    fn runtime_state_owned_observation_rejects_unknown_outcome() {
+        let mut wire = serde_json::to_value(SessionRuntimeState::new(AgentStatus::Idle)).unwrap();
+        wire["current_hook_event"] = serde_json::json!({
+            "correlation_id": "bed28968-51d4-4789-ad42-94cead261861",
+            "event": "Stop",
+            "outcome": "future_unknown"
+        });
+        assert!(serde_json::from_value::<SessionRuntimeState>(wire).is_err());
+    }
+
+    #[test]
+    fn runtime_current_normal_stop_requires_valid_owned_completed_observation() {
+        let mut state = SessionRuntimeState::new(AgentStatus::Idle);
+        state.last_completed_hook_event_at = Some(state.updated_at);
+        state.last_completed_hook_outcome = Some(HookCompletionOutcome::Normal);
+        assert!(
+            !state.is_current_normal_stop(),
+            "history cannot certify current"
+        );
+
+        let mut current = CurrentHookEventObservation::pending("Stop").unwrap();
+        assert!(current.is_valid());
+        state.current_hook_event = Some(current.clone());
+        assert!(!state.is_current_normal_stop(), "pending is uncertified");
+        current.outcome = Some(HookCompletionOutcome::Blocked);
+        state.current_hook_event = Some(current.clone());
+        assert!(!state.is_current_normal_stop(), "blocked is not Normal");
+        current.outcome = Some(HookCompletionOutcome::Normal);
+        state.current_hook_event = Some(current.clone());
+        assert!(state.is_current_normal_stop());
+
+        current.event = "PostToolUse".into();
+        state.current_hook_event = Some(current.clone());
+        assert!(
+            !state.is_current_normal_stop(),
+            "a different event is not Stop"
+        );
+        current.event = "Stop".into();
+        current.correlation_id = Uuid::nil().to_string();
+        state.current_hook_event = Some(current.clone());
+        assert!(
+            !state.is_current_normal_stop(),
+            "correlation must be UUIDv4"
+        );
+        current.correlation_id = "BED28968-51D4-4789-AD42-94CEAD261861".into();
+        state.current_hook_event = Some(current);
+        assert!(
+            !state.is_current_normal_stop(),
+            "correlation must be canonical"
+        );
+        assert!(CurrentHookEventObservation::pending(" stop ").is_none());
+    }
+
+    #[test]
+    fn runtime_state_neutral_save_preserves_observation_and_material_change_invalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = runtime_state_path(dir.path(), "owned-hook");
+        let mut state = SessionRuntimeState::new(AgentStatus::Idle);
+        state.source_event = Some("Stop".into());
+        state.last_completed_hook_event_at = Some(state.updated_at);
+        state.last_completed_hook_outcome = Some(HookCompletionOutcome::Normal);
+        let mut wire = serde_json::to_value(&state).unwrap();
+        wire["current_hook_event"] = serde_json::json!({
+            "correlation_id": "bed28968-51d4-4789-ad42-94cead261861",
+            "event": "Stop",
+            "outcome": "normal"
+        });
+        let before = serde_json::to_vec(&wire).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &before).unwrap();
+
+        let mut observed = SessionRuntimeState::load(&path).unwrap();
+        observed.save(&path).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "neutral save keeps raw bytes"
+        );
+
+        observed.source_event = Some("UserPromptSubmit".into());
+        observed.save(&path).unwrap();
+        let changed: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(changed.get("current_hook_event").is_none());
+        assert_eq!(changed["last_completed_hook_outcome"], "normal");
+        assert_eq!(
+            changed["last_completed_hook_event_at"],
+            wire["last_completed_hook_event_at"]
+        );
+    }
+
+    #[test]
     fn runtime_state_legacy_json_defaults_execution_proof_to_none() {
         let legacy = r#"{
   "status": "Running",
-  "updated_at": "2026-08-13T00:00:00Z",
-  "last_activity_at": "2026-08-13T00:00:00Z",
+  "updated_at": "2026-08-13T00:00:00.010Z",
+  "last_activity_at": "2026-08-13T00:00:00.000120Z",
   "source_event": "SessionStart"
 }"#;
 
         let runtime: SessionRuntimeState =
             serde_json::from_str(legacy).expect("deserialize legacy runtime sidecar");
+        let serialized = serde_json::to_string(&runtime).unwrap();
+        assert!(serialized.contains(r#""updated_at":"2026-08-13T00:00:00.010Z""#));
+        assert!(serialized.contains(r#""last_activity_at":"2026-08-13T00:00:00.000120Z""#));
 
         assert!(runtime.execution_identity.is_none());
         assert!(runtime.runtime_incarnation.is_none());
         assert!(runtime.host_started_at.is_none());
+        assert!(runtime.active_tool_calls.is_none());
+        assert!(runtime.last_completed_hook_outcome.is_none());
     }
 
     #[test]
@@ -5423,6 +6031,8 @@ display_name = "Claude Code"
 
         assert_eq!(runtime.execution_identity.as_ref(), Some(&identity));
         assert_eq!(runtime.runtime_incarnation, Some(17));
+        assert!(runtime.last_completed_hook_event_at.is_none());
+        assert!(runtime.last_completed_hook_outcome.is_none());
     }
 
     #[test]
@@ -5935,6 +6545,102 @@ display_name = "Claude Code"
             malformed_bytes,
         );
         assert!(!active_launch_handshake_path(dir.path(), &session.id).exists());
+    }
+
+    #[test]
+    fn exact_running_runtime_preserves_active_tools_only_for_the_same_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let (session, identity) = save_bound_session_for_fence_test(dir.path());
+        let path = runtime_state_path(dir.path(), &session.id);
+        let mut runtime = SessionRuntimeState::for_execution_process(
+            AgentStatus::Running,
+            &identity,
+            17,
+            101,
+            std::process::id(),
+            1,
+        );
+        let calls = Some(["tool-call".to_string()].into());
+        runtime.active_tool_calls = calls.clone();
+
+        for (incarnation, child_started_at, expected) in
+            [(17, 1, calls), (18, 1, None), (17, 2, None)]
+        {
+            runtime.save(&path).unwrap();
+            assert!(persist_session_running_state_if_execution_identity_matches(
+                dir.path(),
+                &identity,
+                incarnation,
+                101,
+                std::process::id(),
+                child_started_at,
+            )
+            .unwrap());
+            assert_eq!(
+                SessionRuntimeState::load(&path).unwrap().active_tool_calls,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn exact_running_runtime_rebind_preserves_complete_observation_until_context_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (session, identity) = save_bound_session_for_fence_test(dir.path());
+        let path = runtime_state_path(dir.path(), &session.id);
+        let mut runtime = SessionRuntimeState::for_execution_process(
+            AgentStatus::Idle,
+            &identity,
+            17,
+            101,
+            std::process::id(),
+            1,
+        );
+        runtime.source_event = Some("Stop".into());
+        runtime.active_tool_calls = Some(Default::default());
+        runtime.last_completed_hook_event_at = Some(runtime.updated_at);
+        runtime.last_completed_hook_outcome = Some(HookCompletionOutcome::Normal);
+        let mut wire = serde_json::to_value(&runtime).unwrap();
+        wire["current_hook_event"] = serde_json::json!({
+            "correlation_id": "bed28968-51d4-4789-ad42-94cead261861",
+            "event": "Stop",
+            "outcome": "normal"
+        });
+        let before = serde_json::to_vec(&wire).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &before).unwrap();
+        assert!(persist_session_running_state_if_execution_identity_matches(
+            dir.path(),
+            &identity,
+            17,
+            101,
+            std::process::id(),
+            1,
+        )
+        .unwrap());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "same physical rebind is neutral"
+        );
+
+        assert!(persist_session_running_state_if_execution_identity_matches(
+            dir.path(),
+            &identity,
+            18,
+            101,
+            std::process::id(),
+            1,
+        )
+        .unwrap());
+        let changed: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(changed.get("current_hook_event").is_none());
+        assert_eq!(changed["last_completed_hook_outcome"], "normal");
+        assert_eq!(
+            changed["last_completed_hook_event_at"],
+            wire["last_completed_hook_event_at"]
+        );
+        assert_eq!(changed["runtime_incarnation"], 18);
     }
 
     #[test]

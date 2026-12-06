@@ -25,6 +25,15 @@ mod tests {
     use super::super::*;
     use super::*;
 
+    fn test_monitor_with_prefs(
+        config: crate::IssueMonitorConfig,
+        prefs: crate::IssueMonitorPrefs,
+    ) -> crate::IssueMonitorState {
+        let mut monitor = crate::IssueMonitorState::with_prefs(config, prefs);
+        monitor.set_source_repository(Some(("example", "project")));
+        monitor
+    }
+
     const LEGACY_REVERIFY_INTERVAL_SECS: i64 = 30 * 60;
 
     const RESET_AT: &str = "2026-09-21T08:41:00Z";
@@ -35,12 +44,13 @@ mod tests {
 
     fn after(base: &str, secs: i64) -> String {
         format_rfc3339_utc(
-            parse_rfc3339_utc(base).expect("fixture instant") + chrono::Duration::seconds(secs),
+            parse_rfc3339_utc(base).expect("fixture instant") + time::Duration::seconds(secs),
         )
     }
 
     fn profile(agent_id: &str) -> IssueMonitorLaunchProfile {
         IssueMonitorLaunchProfile {
+            agent_member_id: None,
             agent_id: agent_id.to_string(),
             model: None,
             reasoning: None,
@@ -48,6 +58,8 @@ mod tests {
             session_mode: Default::default(),
             skip_permissions: false,
             fast_mode: false,
+            codex_speed: Default::default(),
+            runtime_inherit: false,
             runtime_target: Default::default(),
             docker_service: None,
             docker_lifecycle_intent: Default::default(),
@@ -71,10 +83,11 @@ mod tests {
             ..IssueMonitorPrefs::default()
         };
         prefs.set_launch_profile_pool(agents.iter().map(|agent| profile(agent)).collect());
-        let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs);
+        let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
         monitor.set_gui_connected(true);
         monitor.terminal_queue_push(&[42], "quota-test", FIRST_FAILURE_AT);
         monitor.record_candidate(IssueMonitorIssue {
+            author_login: None,
             number: 42,
             title: "Issue 42".to_string(),
             labels: Vec::new(),
@@ -460,9 +473,13 @@ mod tests {
         let fetched_at = parse_rfc3339_utc(FIRST_FAILURE_AT).expect("fixture instant");
         let exhausted = gwt_core::usage::ProviderUsage {
             provider: gwt_core::usage::UsageProvider::Codex,
+            pool_account_id: None,
+            last_limit: None,
             account_id: Some("acct".to_string()),
             account_label: None,
             plan: None,
+            extra_usage: None,
+            credits: None,
             windows: vec![gwt_core::usage::UsageWindow::new(
                 gwt_core::usage::WindowKind::Weekly,
                 100.0,

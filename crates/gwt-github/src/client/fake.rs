@@ -14,6 +14,8 @@ use std::{
     },
 };
 
+use time::{format_description::well_known::Rfc3339, macros::datetime, Duration};
+
 use crate::client::{
     ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
     CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason,
@@ -21,8 +23,10 @@ use crate::client::{
     OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient, RepositoryActorType,
     RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity, RepositoryIssue,
     RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter, SpecSummary,
-    UpdatedAt,
+    ThemeIssue, ThemeListing, UpdatedAt,
 };
+
+type FetchHook = Box<dyn FnOnce() + Send>;
 
 /// In-memory fake [`IssueClient`].
 #[derive(Clone)]
@@ -43,6 +47,8 @@ pub struct FakeIssueClient {
     /// `patch_title`, `set_labels`): the next such call fails with the stored
     /// error and writes nothing (Issue #3865 AC-5).
     fail_next_issue_patch: Arc<Mutex<Option<ApiError>>>,
+    fail_next_fetch: Arc<Mutex<Option<ApiError>>>,
+    after_next_fetch: Arc<Mutex<Option<FetchHook>>>,
 }
 
 struct FakeState {
@@ -50,6 +56,7 @@ struct FakeState {
     label_assignments: HashMap<(IssueNumber, String), LabelAssignment>,
     /// Recorded call log for tests (operation + target).
     pub call_log: Vec<String>,
+    themes: Vec<ThemeIssue>,
     owner_issues: HashMap<RepositoryIdentity, HashMap<IssueNumber, RepositoryIssue>>,
     owner_comments: HashMap<(RepositoryIdentity, IssueNumber), Vec<RepositoryComment>>,
     merged_pull_requests: HashMap<(RepositoryIdentity, IssueNumber), MergedPullRequest>,
@@ -115,6 +122,7 @@ impl FakeIssueClient {
                 issues: HashMap::new(),
                 label_assignments: HashMap::new(),
                 call_log: Vec::new(),
+                themes: Vec::new(),
                 owner_issues: HashMap::new(),
                 owner_comments: HashMap::new(),
                 merged_pull_requests: HashMap::new(),
@@ -137,12 +145,24 @@ impl FakeIssueClient {
             fail_create_comment_after: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             corrupt_next_create_comment: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fail_next_issue_patch: Arc::new(Mutex::new(None)),
+            fail_next_fetch: Arc::new(Mutex::new(None)),
+            after_next_fetch: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Opt into comparable revisions from a fixed logical epoch, without wall time.
     pub fn use_rfc3339_timestamps(&self) {
         self.rfc3339_timestamps.store(true, Ordering::SeqCst);
+    }
+
+    /// Run once after capturing a fetch response, before returning it to the reader.
+    pub fn after_next_fetch(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.after_next_fetch.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// Fail the next Issue read without affecting a preceding mutation.
+    pub fn fail_next_fetch(&self, error: ApiError) {
+        *self.fail_next_fetch.lock().unwrap() = Some(error);
     }
 
     /// Failure injection: the next `patch_body` / `patch_title` /
@@ -228,6 +248,14 @@ impl FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .call_log
             .clone()
+    }
+
+    /// Seed the themes `list_themes` answers with (Issue #7643).
+    pub fn seed_themes(&self, themes: Vec<ThemeIssue>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .themes = themes;
     }
 
     /// Snapshot comments for one Issue. Used by higher-level tests that need
@@ -442,11 +470,11 @@ impl FakeIssueClient {
     fn tick(&self) -> UpdatedAt {
         let next = self.clock.fetch_add(1, Ordering::SeqCst) + 1;
         if self.rfc3339_timestamps.load(Ordering::SeqCst) {
-            let epoch = chrono::DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
-                .expect("fixed logical epoch");
+            let epoch = datetime!(2026-09-01 00:00 UTC);
             return UpdatedAt(
-                (epoch + chrono::Duration::seconds(next as i64))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                (epoch + Duration::seconds(next as i64))
+                    .format(&Rfc3339)
+                    .expect("fixed logical clock uses RFC3339 UTC"),
             );
         }
         UpdatedAt(format!("t{next}"))
@@ -555,17 +583,25 @@ impl IssueClient for FakeIssueClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.record(&mut state, "fetch", &number.to_string());
+        if let Some(error) = self.fail_next_fetch.lock().unwrap().take() {
+            return Err(error);
+        }
         let issue = state
             .issues
             .get(&number)
             .ok_or(ApiError::NotFound(number))?
             .clone();
-        if let Some(prev) = since {
-            if *prev == issue.updated_at {
-                return Ok(FetchResult::NotModified);
-            }
+        let result = if since == Some(&issue.updated_at) {
+            FetchResult::NotModified
+        } else {
+            FetchResult::Updated(issue)
+        };
+        drop(state);
+        let hook = self.after_next_fetch.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
         }
-        Ok(FetchResult::Updated(issue))
+        Ok(result)
     }
 
     fn patch_body(&self, number: IssueNumber, new_body: &str) -> Result<IssueSnapshot, ApiError> {
@@ -737,6 +773,7 @@ impl IssueClient for FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.record(&mut state, "create_issue", &number.to_string());
         let snapshot = IssueSnapshot {
+            author_login: None,
             number,
             title: title.to_string(),
             body: body.to_string(),
@@ -836,6 +873,18 @@ impl IssueClient for FakeIssueClient {
         issue.state = new_state;
         issue.updated_at = self.tick();
         Ok(issue.clone())
+    }
+
+    fn list_themes(&self) -> Result<ThemeListing, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "list_themes", "*");
+        Ok(ThemeListing {
+            themes: state.themes.clone(),
+            truncated: false,
+        })
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {

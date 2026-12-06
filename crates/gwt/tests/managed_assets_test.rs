@@ -64,6 +64,11 @@ fn coordination_guidance_is_identical_for_all_session_kinds() {
 
     let intake = materialize_and_read(true);
     let execution = materialize_and_read(false);
+    assert!(
+        execution.contains("The parent owns final Work delivery")
+            && execution.contains("Do not call `workspace.*`, `execution.*`, `build.*`, or `pr.*`"),
+        "managed launch materialization must preserve the delegated helper authority boundary"
+    );
     assert_eq!(
         intake, execution,
         "guidance must be identical for every session kind (single guidance, FR-004)"
@@ -326,10 +331,11 @@ fn refresh_managed_gwt_assets_materializes_skills_commands_hooks_and_excludes() 
     );
     let codex_commands = json_commands(&codex_hooks);
     assert!(
-        codex_commands
-            .iter()
-            .any(|command| command.contains(&cli_bin_text)),
-        "codex hooks missing cli_bin path\n  cli_bin_text: {cli_bin_text}\n  hook bin override: {observed_override}\n  generated commands ({} entries):\n{}",
+        !codex_commands.is_empty()
+            && codex_commands
+                .iter()
+                .all(|command| command.contains("gwtd") && !command.contains(&cli_bin_text)),
+        "shared-root codex hooks must use portable gwtd\n  cli_bin_text: {cli_bin_text}\n  hook bin override: {observed_override}\n  generated commands ({} entries):\n{}",
         codex_commands.len(),
         codex_commands
             .iter()
@@ -412,7 +418,7 @@ fn browser_check_hook_audit_accepts_all_provider_surfaces_and_preserves_user_hoo
     let dir = tempdir().expect("tempdir");
     run_git(dir.path(), &["init", "-q"]);
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
 
     let stable_hook_bin = dir.path().join("installed/gwtd'${stable}");
     std::fs::create_dir_all(stable_hook_bin.parent().expect("stable bin parent"))
@@ -469,7 +475,22 @@ fn browser_check_hook_audit_accepts_all_provider_surfaces_and_preserves_user_hoo
         .iter()
         .map(|artifact| std::fs::read(dir.path().join(artifact)).expect("read hook artifact"))
         .collect::<Vec<_>>();
-    let output = run_browser_check_hook_audit(dir.path(), &stable_hook_bin, None);
+    // Shared-root Codex hooks use portable gwtd; other providers retain the pin.
+    let portable_hook_bin = stable_hook_bin.parent().unwrap().join("gwtd");
+    std::os::unix::fs::symlink(&stable_hook_bin, &portable_hook_bin)
+        .expect("expose stable hook bin as portable gwtd");
+    let current_path = std::env::var_os("PATH").unwrap_or_default();
+    let audit_path = std::env::join_paths(
+        std::iter::once(portable_hook_bin.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(&current_path)),
+    )
+    .expect("compose audit PATH");
+    let output = run_browser_check_hook_audit(
+        dir.path(),
+        hermes_home.path(),
+        &stable_hook_bin,
+        Some(&audit_path),
+    );
     assert!(
         output.status.success(),
         "browser-check audit failed\nstdout:\n{}\nstderr:\n{}",
@@ -497,7 +518,7 @@ fn browser_check_hook_audit_blocks_exact_fallback_mismatch() {
     let dir = tempdir().expect("tempdir");
     run_git(dir.path(), &["init", "-q"]);
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
     let _hook_bin_guard = ScopedHookBin::set("gwtd");
 
     refresh_managed_gwt_assets_for_worktree(dir.path()).expect("refresh managed assets");
@@ -526,7 +547,12 @@ fn browser_check_hook_audit_blocks_exact_fallback_mismatch() {
     )
     .expect("compose audit PATH");
 
-    let output = run_browser_check_hook_audit(dir.path(), Path::new("gwtd"), Some(&audit_path));
+    let output = run_browser_check_hook_audit(
+        dir.path(),
+        hermes_home.path(),
+        Path::new("gwtd"),
+        Some(&audit_path),
+    );
     assert!(
         !output.status.success(),
         "browser-check audit unexpectedly accepted mismatched fallback"
@@ -551,7 +577,7 @@ fn browser_check_hook_audit_allows_missing_logical_fallback() {
     let dir = tempdir().expect("tempdir");
     run_git(dir.path(), &["init", "-q"]);
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
     let _hook_bin_guard = ScopedHookBin::set("gwtd");
 
     refresh_managed_gwt_assets_for_worktree(dir.path()).expect("refresh managed assets");
@@ -569,6 +595,7 @@ fn browser_check_hook_audit_allows_missing_logical_fallback() {
 
     let output = run_browser_check_hook_audit(
         dir.path(),
+        hermes_home.path(),
         Path::new("gwtd"),
         Some(tools.path().as_os_str()),
     );
@@ -634,7 +661,7 @@ fn refresh_managed_assets_for_agent_self_heals_existing_mirror_targets() {
     let cli_bin = dir.path().join("bin/gwtd");
     std::fs::create_dir_all(cli_bin.parent().expect("bin parent")).expect("create bin dir");
     std::fs::write(&cli_bin, "#!/bin/sh\n").expect("write cli bin");
-    let _cli_bin_guard = ScopedEnvVar::set("GWT_HOOK_BIN", &cli_bin);
+    let _cli_bin_guard = ScopedHookBin::set(&cli_bin);
 
     let stale_codex_skill = dir.path().join(".codex/skills/gwt-manage-pr/SKILL.md");
     std::fs::create_dir_all(stale_codex_skill.parent().expect("skill parent"))
@@ -666,7 +693,7 @@ fn refresh_managed_assets_for_an_agent_without_a_surface_still_heals_existing_ta
     let cli_bin = dir.path().join("bin/gwtd");
     std::fs::create_dir_all(cli_bin.parent().expect("bin parent")).expect("create bin dir");
     std::fs::write(&cli_bin, "#!/bin/sh\n").expect("write cli bin");
-    let _cli_bin_guard = ScopedEnvVar::set("GWT_HOOK_BIN", &cli_bin);
+    let _cli_bin_guard = ScopedHookBin::set(&cli_bin);
 
     let stale_claude_skill = dir.path().join(".claude/skills/gwt-manage-pr/SKILL.md");
     std::fs::create_dir_all(stale_claude_skill.parent().expect("skill parent"))
@@ -697,7 +724,7 @@ fn refresh_managed_assets_for_hermes_materializes_hermes_home_skills_only() {
     // Pin HERMES_HOME to an isolated empty dir so the credential bridge never
     // reads the developer's real ~/.hermes during this test.
     let hermes_home = tempdir().expect("hermes home tempdir");
-    let _hermes_home_guard = ScopedEnvVar::set("HERMES_HOME", hermes_home.path());
+    let _hermes_home_guard = ScopedEnvOverride::set("HERMES_HOME", hermes_home.path());
 
     refresh_managed_gwt_assets_for_agent(dir.path(), &AgentId::Hermes)
         .expect("refresh Hermes assets");
@@ -881,6 +908,79 @@ fn materialize_into_pm_worktree(
     worktree
 }
 
+fn gwt_skill_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(root)
+        .expect("read skill root")
+        .map(|entry| entry.expect("skill entry"))
+        .filter(|entry| entry.path().join("SKILL.md").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("gwt-"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// SPEC #3431 P1/P2: inspect the files the PM actually receives, including
+/// refresh of a runtime that previously carried implementation entrypoints.
+#[test]
+fn pm_runtime_receives_only_role_skills_and_their_command_aliases() {
+    let expected = [
+        "gwt-agent",
+        "gwt-coordination",
+        "gwt-discussion",
+        "gwt-feedback",
+        "gwt-plan-spec",
+        "gwt-pm",
+        "gwt-register-issue",
+        "gwt-register-spec",
+        "gwt-search",
+    ];
+    for (agent, provider) in [
+        (AgentId::ClaudeCode, ".claude"),
+        (AgentId::Codex, ".codex"),
+        (AgentId::GrokBuild, ".claude"),
+    ] {
+        let home = tempdir().expect("tempdir");
+        let worktree = materialize_into_pm_worktree(home.path(), &agent, |worktree| {
+            let runtime = worktree.parent().unwrap().join("runtime");
+            for relative in [
+                format!("{provider}/skills/gwt-execute/SKILL.md"),
+                format!("{provider}/skills/user-skill/SKILL.md"),
+                ".claude/commands/gwt-execute.md".to_string(),
+            ] {
+                let path = runtime.join(relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "preserved user content or stale entrypoint").unwrap();
+            }
+        });
+        let runtime = worktree.parent().unwrap().join("runtime");
+        let skills = runtime.join(provider).join("skills");
+        assert_eq!(gwt_skill_names(&skills), expected, "{agent:?}");
+        assert_eq!(
+            std::fs::read_to_string(skills.join("user-skill/SKILL.md")).unwrap(),
+            "preserved user content or stale entrypoint"
+        );
+        for name in expected {
+            read_skill_contract(&skills.join(name).join("SKILL.md"));
+        }
+        let planning =
+            std::fs::read_to_string(skills.join("gwt-plan-spec/references/task-decomposition.md"))
+                .unwrap();
+        assert!(!planning.contains("`gwt-verify`'s `references/test-matrix.md`"));
+        if provider == ".claude" {
+            let commands = runtime.join(".claude/commands");
+            assert!(!commands.join("gwt-execute.md").exists());
+            assert!(commands.join("gwt-plan-spec.md").is_file());
+            for entry in std::fs::read_dir(commands).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let name = path.file_stem().unwrap().to_str().unwrap();
+                assert!(!name.starts_with("gwt-") || expected.contains(&name));
+            }
+        }
+    }
+}
+
 /// SPEC-3431 FR-001 / T-052 regression: the `$gwt-pm` bootstrap prompt only
 /// resolves if the gwt-pm skill survives the launch's own asset refresh.
 ///
@@ -928,6 +1028,19 @@ fn pm_worktree_gwt_pm_guidance_is_regenerated_when_absent_or_tampered() {
         gwt_skills::pm_guidance::render_skill_md(ManagedAssetTarget::ClaudeCode)
     );
     let original_contract = read_skill_contract(&path);
+    assert!(
+        original_contract.contains("## Request task reconciliation"),
+        "refresh must restore the request tracking contract as well as its router"
+    );
+    assert!(
+        original_contract.contains("`expected_inventory_sha256`")
+            && original_contract.contains("`candidate_chunk`")
+            && original_contract.contains("`pm.request_tasks.capture`")
+            && original_contract.contains("`native_turns`")
+            && original_contract.contains("Never infer native identity from candidate text")
+            && original_contract.contains("Candidates are not authenticated sources"),
+        "materialized guidance must preserve candidate discovery, recovery and authority boundaries"
+    );
 
     for leaf in gwt_skills::pm_guidance::managed_paths(
         &worktree.parent().unwrap().join("runtime/.claude/skills"),
@@ -1008,6 +1121,10 @@ fn pm_guidance_mirrors_match_the_canonical_nonblocking_loop() {
             "Provider approval prompts may be forwarded or answered only with explicit applicable instruction or approval scoped to the actual target and action",
             "Without applicable authority, do not call `pm.message.send` or any other input operation to select an option; only the human may resolve that prompt in the pane",
             "For an authorized response, use `pm.operation.execute` with `operation:\"pm.message.send\"` and the exact target `id` and response `text` in `params`. `pane.send` remains forbidden",
+            "On PM startup, on a new human turn, and in every resident cycle",
+            "`absent` does not prove zero requests or completion",
+            "Do not apply mutations while enumerating pages",
+            "Never use `Capture` or claim an Intake actor",
         ] {
             assert!(
                 normalized.contains(phrase),
@@ -1117,6 +1234,27 @@ fn non_pm_worktree_never_receives_gwt_pm_guidance() {
 
     assert!(!dir.path().join(".claude/skills/gwt-pm").exists());
     assert!(!dir.path().join(".codex/skills/gwt-pm").exists());
+    for provider in [".claude", ".codex"] {
+        assert_eq!(
+            gwt_skill_names(&dir.path().join(provider).join("skills")),
+            [
+                "gwt-agent",
+                "gwt-arch-review",
+                "gwt-build-spec",
+                "gwt-coordination",
+                "gwt-discussion",
+                "gwt-execute",
+                "gwt-feedback",
+                "gwt-fix-issue",
+                "gwt-manage-pr",
+                "gwt-plan-spec",
+                "gwt-register-issue",
+                "gwt-register-spec",
+                "gwt-search",
+                "gwt-verify",
+            ]
+        );
+    }
 }
 
 /// #4057 regression: two materializations running at the same time on
@@ -1206,9 +1344,117 @@ fn browser_check_shell_block(name: &str) -> String {
 #[cfg(unix)]
 fn run_browser_check_hook_audit(
     worktree: &Path,
+    hermes_home: &Path,
     expected_hook_bin: &Path,
     path: Option<&std::ffi::OsStr>,
 ) -> Output {
+    // The target surface cases now run with a genuine, private source context.
+    // Native constructors and a real hook event supply the proof; no live
+    // authority or synthetic completion is copied into the fixture.
+    use gwt::cli::execution_state::{
+        self, ExecutionOwnerKey, ExecutionOwnerKind, LegacyActiveDisposition,
+    };
+    use gwt_agent::{
+        AgentStatus, Session, SessionExecutionBinding, SessionExecutionIdentity,
+        SessionRuntimeState,
+    };
+    let canonical_worktree = dunce::canonicalize(worktree).unwrap();
+    let worktree = canonical_worktree.as_path();
+    // This override is the user-home root, matching the child HOME below.
+    let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(worktree);
+    run_git(
+        worktree,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.com/browser-check-6622.git",
+        ],
+    );
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let mut session = Session::new(worktree, "fixture", AgentId::ClaudeCode);
+    session.project_state_root = Some(worktree.to_path_buf());
+    session.linked_issue_number = Some(6622);
+    let owner = ExecutionOwnerKey {
+        kind: ExecutionOwnerKind::Spec,
+        number: 6622,
+    };
+    execution_state::materialize_at_launch(
+        worktree,
+        owner.kind,
+        owner.number,
+        &session.id,
+        "gwt-execute",
+        false,
+    )
+    .unwrap();
+    execution_state::ensure_generation_ledger(worktree, owner, LegacyActiveDisposition::Live)
+        .unwrap();
+    let binding = execution_state::current_execution_binding(worktree, owner)
+        .unwrap()
+        .unwrap();
+    session
+        .set_execution_binding(Some(SessionExecutionBinding {
+            schema_version: 1,
+            session_id: session.id.clone(),
+            repo_hash: session.repo_hash.clone().unwrap(),
+            owner_kind: "spec".into(),
+            owner_number: 6622,
+            identity: binding,
+            capability_generation: 1,
+        }))
+        .unwrap();
+    session.save(&sessions).unwrap();
+    let identity = SessionExecutionIdentity::from_session(&session)
+        .unwrap()
+        .unwrap();
+    let pid = std::process::id();
+    let started = gwt::process::host_process_start_time(pid).unwrap();
+    let runtime_path = gwt_agent::runtime_state_path(&sessions, &session.id);
+    SessionRuntimeState::for_execution_process(
+        AgentStatus::Running,
+        &identity,
+        17,
+        started,
+        pid,
+        started,
+    )
+    .save(&runtime_path)
+    .unwrap();
+    gwt_skills::register_codex_managed_hook_trust_for_mode_with_expected_bin(
+        worktree,
+        &worktree.join(".codex/config.toml"),
+        CodexHookDiscoveryMode::Both,
+        expected_hook_bin.to_str(),
+    )
+    .unwrap();
+    let mut source = hidden_command(env!("CARGO_BIN_EXE_gwtd"));
+    source
+        .args(["hook", "event", "PostToolUse"])
+        .current_dir(worktree)
+        .env("HOME", worktree)
+        .env("USERPROFILE", worktree)
+        .env("HERMES_HOME", hermes_home)
+        .env("CODEX_HOME", worktree.join(".codex"))
+        .env("GWT_SESSION_ID", &session.id)
+        .env("GWT_SESSION_RUNTIME_PATH", &runtime_path)
+        .env("GWT_HOOK_BIN", expected_hook_bin)
+        .env_remove("GWT_PROJECT_ROOT")
+        .env_remove("GWT_BIN_PATH")
+        .env_remove("GWT_HOOK_FORWARD_URL")
+        .env_remove("GWT_HOOK_FORWARD_TOKEN");
+    let source = source.output().unwrap();
+    assert!(
+        source.status.success(),
+        "{}",
+        String::from_utf8_lossy(&source.stderr)
+    );
+    assert_eq!(
+        SessionRuntimeState::load(&runtime_path)
+            .unwrap()
+            .last_completed_hook_outcome,
+        Some(gwt_agent::session::HookCompletionOutcome::Normal)
+    );
     let script = format!(
         "test \"$HOME\" = \"$CHECK_HOME\" && test \"$USERPROFILE\" = \"$CHECK_HOME\" || exit 90\n{}\n{}",
         browser_check_shell_block("hook-authority"),
@@ -1222,14 +1468,16 @@ fn run_browser_check_hook_audit(
         .env("CHECK_HOME", worktree)
         .env("HOME", worktree)
         .env("USERPROFILE", worktree)
+        .env("HERMES_HOME", hermes_home)
+        .env("CODEX_HOME", worktree.join(".codex"))
         .env("CHECKOUT_GWTD", env!("CARGO_BIN_EXE_gwtd"))
         .env("GWT_HOOK_BIN", expected_hook_bin)
         .env("GWT_BIN_PATH", "/ambient/stale/target/debug/gwtd")
-        .env_remove(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+        .env("GWT_SESSION_RUNTIME_PATH", &runtime_path)
         .env_remove("GWT_HOOK_FORWARD_TOKEN")
         .env_remove("GWT_HOOK_FORWARD_URL")
         .env_remove("GWT_PROJECT_ROOT")
-        .env_remove("GWT_SESSION_ID");
+        .env("GWT_SESSION_ID", &session.id);
     if let Some(path) = path {
         command.env("PATH", path);
     }
@@ -1242,7 +1490,7 @@ fn env_lock() -> gwt_core::test_support::EnvLockGuard {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::ScopedEnvOverride;
 
 fn json_commands(raw: &str) -> Vec<String> {
     fn collect(value: &Value, out: &mut Vec<String>) {

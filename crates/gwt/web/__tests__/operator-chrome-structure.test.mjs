@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
+import { mapAgentTelemetryState } from "../window-runtime-state.js";
+import { projectPm } from "../app-chrome.js";
 
 test("Issue #5531: Profile resync reloads a lost read while preserving the draft and save", () => {
   const source = readFileSync(new URL("../profile-window-surface.js", import.meta.url), "utf8");
@@ -105,6 +107,19 @@ const typographySource = readFileSync(resolve(here, "../styles/typography.css"),
 const inlineStyle = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 const componentsStyle = readFileSync(resolve(here, "../styles/components.css"), "utf8");
 const frontendStyle = `${inlineStyle}\n${componentsStyle}`;
+
+test("Issue #6476: narrow project chrome keeps Operator tokens and shared controls", () => {
+  const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
+  assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
+  assert.match(mobile, /\.op-rail__group\s*\{[^}]*display:\s*contents/, "phone rail entries flow as one wrapping set");
+  assert.match(mobile, /\.op-rail__item\s*\{[^}]*min-height:\s*44px/, "rail entries keep 44px touch targets");
+  assert.doesNotMatch(mobile, /\.op-rail\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
+  assert.match(mobile, /var\(--space-/);
+  assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
+  assert.equal(document.querySelector("#op-theme-toggle").getAttribute("role"), "radiogroup");
+  assert.ok(document.querySelector("#split-view-button"));
+  assert.ok(document.querySelector("#close-project-button"));
+});
 
 function cssRemVar(source, name) {
   const match = source.match(new RegExp(`${name}:\\s*([0-9.]+)rem\\s*;`));
@@ -227,11 +242,7 @@ test("index.html declares Operator chrome scaffold", () => {
     "#op-strip-waiting",
     "#op-strip-error",
     "#op-briefing",
-    "#op-palette-backdrop",
-    "#op-palette-input",
-    "#op-palette-list",
     "#op-hotkey-overlay",
-    "#op-palette-button",
   ]) {
     assert.ok(document.querySelector(sel), `missing chrome element: ${sel}`);
   }
@@ -264,21 +275,11 @@ test("SPEC-3038 Command Rail retires the legacy sidebar entirely", () => {
 
 // SPEC-3245 Stage E: the deprecated Intake launch entry is removed while the
 // normal Workspace route stays available.
-test("command rail and palette omit deprecated launch entries while preserving Open Issues", () => {
+test("command rail omits deprecated launch entries while preserving Open Issues", () => {
   assert.equal(
     document.querySelector('.op-rail .op-rail__item[data-cmd="start-work"]'),
     null,
     "the Command Rail must not expose a Start Work action",
-  );
-  assert.doesNotMatch(
-    operatorShellSource,
-    /id:\s*"start-work"/,
-    "Command Palette registry must not include start-work",
-  );
-  assert.doesNotMatch(
-    operatorShellSource,
-    /id:\s*"spawn-agent"/,
-    "Command Palette registry must not include the spawn-agent alias of Start Work",
   );
   assert.doesNotMatch(
     appSource,
@@ -290,24 +291,14 @@ test("command rail and palette omit deprecated launch entries while preserving O
     null,
     "the Command Rail must not expose the deprecated Intake action",
   );
-  assert.doesNotMatch(
-    operatorShellSource,
-    /id:\s*"intake-session"/,
-    "Command Palette registry must not include the deprecated Intake action",
-  );
   assert.match(
-    operatorShellSource,
-    /id:\s*"open-branches"/,
-    "Open Issues entry must remain available",
+    appSource,
+    /case "open-branches":/,
+    "Open Issues command route must remain available",
   );
 });
 
 test("deprecated Intake command route emits no open_intake_session wire", () => {
-  assert.doesNotMatch(
-    operatorShellSource,
-    /id:\s*"intake-session"[\s\S]+label:\s*"Intake"/,
-    "Command Palette registry must not include the deprecated Intake entry",
-  );
   assert.doesNotMatch(
     appSource,
     /case\s+"intake-session":[\s\S]+kind:\s*"open_intake_session"/,
@@ -318,7 +309,7 @@ test("deprecated Intake command route emits no open_intake_session wire", () => 
 test("frontend handles active work projection as status-strip telemetry", () => {
   assert.match(
     appSource,
-    /case\s+"active_work_projection":[\s\S]+activeWorkProjection\s*=\s*event\.projection/,
+    /case\s+"active_work_projection":[\s\S]+applyActiveWorkProjectionReceiveEvent\(event\)/,
     "expected frontend to store active_work_projection separately from canvas workspace_state",
   );
   assert.match(
@@ -333,12 +324,52 @@ test("frontend handles active work projection as status-strip telemetry", () => 
   );
 });
 
+test("SPEC #5016 AC-HS1: Status Strip renders the server summary, never a census recount", () => {
+  let activity = { count: 2, agents: [
+    { window_id: "agent", session_id: "current" },
+    { window_id: "pm", session_id: "manager", is_pm: true },
+    { window_id: "board", session_id: "board" },
+  ] };
+  const windows = [
+    { id: "agent", session_id: "current", preset: "codex", status: "running", placement: { kind: "issue_preview" } },
+    { id: "pm", session_id: "manager", preset: "claude", status: "waiting" },
+    { id: "board", session_id: "board", preset: "board", status: "running", placement: { kind: "issue_preview" } },
+  ];
+  let summary = { running: 4, block: 3, idle: 2, error: 1 };
+  let counts, activeWorks = [{ active_agents: 9 }];
+  const dependencies = { window: { __operatorShell: { applyTelemetryCounts() {} } },
+    agentActivityModel: { read: () => activity },
+    windowCatalogModel: { read: () => ({ catalog: { appState: { tabs: [
+      { id: "active", project_key: "this-project", workspace: { windows } },
+    ] }, runtimeStates: {} } }) },
+    projectAgentSummaryModel: { read: () => summary },
+    projectAgentSummary: () => ({ running: 0, block: 0, idle: 0, error: 0 }),
+    activeWorkItemsFromProjection: () => activeWorks,
+    presetSupportsWaitingStatus: preset => ["codex", "claude"].includes(preset),
+    applyOperatorTelemetryCounts: value => { counts = value; },
+  };
+  const recompute = Function(...Object.keys(dependencies),
+    `return () => { ${extractFunctionBody(appSource, "recomputeOperatorTelemetry")} };`)(...Object.values(dependencies));
+  recompute();
+  assert.deepEqual([counts.running, counts.waiting, counts.idle, counts.error], [4, 3, 2, 1],
+    "the census (1 running, 1 waiting) cannot replace the server summary");
+  assert.equal(counts.running_inline, 1, "only agent presets explain inline placement");
+  assert.equal(counts.branches, 1);
+  assert.equal(Object.hasOwn(counts, "agents"), false);
+  assert.equal(Object.hasOwn(counts, "done"), false);
+  summary = { running: 0, block: 1, idle: 0, error: 0 }; recompute();
+  assert.equal(counts.running_inline, 0, "the inline breakdown never exceeds RUNNING");
+  activity = { count: null, agents: [] }; recompute();
+  assert.equal(counts.waiting, 1, "an unavailable census does not hide the server summary");
+  activeWorks = []; recompute();
+  assert.equal(Object.hasOwn(counts, "branches"), false, "catalog refresh preserves independent branch inventory");
+  assert.doesNotMatch(extractFunctionBody(appSource, "recomputeOperatorTelemetry"), /counts\[state\]\s*\+=/,
+    "the strip must not count agent states itself");
+});
+
 test("Status Strip RUNNING counter filters non-agent preset windows", () => {
-  // SPEC-2356 follow-up: recomputeOperatorTelemetry walked windowMap.values()
-  // without checking preset, so every workspace window with data-agent-state
-  // (Board / Workspace / Logs / Branches / etc.) inflated counts.agents and
-  // the Status Strip RUNNING cell showed e.g. 4 when only 2 agent panes were
-  // live. The DOM walk must scope to presets that represent agent panes.
+  // Membership comes from the host census. Non-agent catalog windows must
+  // never inflate telemetry, even when their DOM carries agent-state fields.
   const fnMatch = appSource.match(
     /function\s+recomputeOperatorTelemetry[\s\S]*?(?=\n\s+function\s+\w)/,
   );
@@ -349,8 +380,8 @@ test("Status Strip RUNNING counter filters non-agent preset windows", () => {
   const body = fnMatch[0];
   assert.match(
     body,
-    /windowMap\.entries\(\)/,
-    "recomputeOperatorTelemetry must iterate windowMap.entries() so it can resolve each window's preset before counting it as an agent",
+    /for\s*\(const agent of activity\.agents\)/,
+    "recomputeOperatorTelemetry must count only the observed agent census",
   );
   assert.match(
     body,
@@ -366,10 +397,10 @@ test("Status Strip does not count empty active Work projection as an idle agent"
     /category\s*===\s*"idle"[\s\S]{0,120}counts\.idle\s*=\s*Math\.max\(counts\.idle,\s*1\)/,
     "an active_work_projection with zero agents must not make the Status Strip show IDLE 1",
   );
-  assert.match(
+  assert.doesNotMatch(
     body,
-    /category\s*===\s*"idle"[\s\S]{0,180}activeAgents\s*>\s*0[\s\S]{0,180}counts\.idle/,
-    "the idle fallback must be guarded by a real active agent count",
+    /activeWorkProjection\.(?:status_category|active_agents|blocked_agents)/,
+    "historical Work status cannot supply live agent state",
   );
 });
 
@@ -406,56 +437,41 @@ test("Sidebar retires the Active Works overview in favor of the Work surface (SP
   );
 });
 
-test("Command Rail groups items into Navigate / Windows / Agents / System (SPEC-3038 US-1)", () => {
-  // SPEC-3038 US-1: the rail is the single always-visible home for navigation
-  // (Start Work / Work / Board / Logs), window operations (Tile / Stack /
-  // Align / Windows / Add), and system actions (Palette / Update) — in that
-  // order. Groups carry aria-labels instead of visual headings. SPEC-2356
-  // Anshin (FR-042) inserts an Agents group (STOP ALL) before System.
-  // Issue #4777 T-1 puts the Surfaces group right under the PM.
+test("Command Rail retains navigation and direct surface entries without retired window groups (#4777)", () => {
   const groups = Array.from(document.querySelectorAll(".op-rail > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  // User verification 2026-06-12: the Update CTA returned to its fixed
-  // bottom-right home, so the sidebar no longer carries an Update section.
-  assert.deepEqual(
-    groups,
-    ["Navigate", "Surfaces", "Windows", "Agents", "System"],
-    "Rail order must be Navigate (PM) → Surfaces → Windows → Agents → System",
-  );
-});
-
-test("Command Rail Windows group carries the window-operation controls (SPEC-3038 US-1)", () => {
-  const windowsGroup = document.querySelector('.op-rail > .op-rail__group[aria-label="Windows"]');
-  assert.ok(windowsGroup, "expected a Windows group in the rail");
-  for (const id of ["window-list-button", "add-button"]) {
-    const control = document.getElementById(id);
-    assert.ok(control, `expected ${id}`);
-    assert.ok(
-      windowsGroup.contains(control),
-      `${id} must live inside the rail Windows group`,
-    );
-    assert.ok(
-      control.classList.contains("op-rail__item"),
-      `${id} must adopt the rail item vocabulary`,
-    );
+  assert.deepEqual(groups, ["Navigate", "Surfaces"]);
+  for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
+    assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
   }
-  // The window-list popover rides along with its trigger.
-  assert.ok(
-    windowsGroup.querySelector("#window-list-panel"),
-    "window-list-panel must anchor to its rail trigger",
-  );
-  // AS-1.4: the Windows item carries an open-window count badge.
-  const badge = windowsGroup.querySelector("#op-rail-window-count.op-rail__badge");
-  assert.ok(badge, "expected the Windows rail item to expose a window-count badge");
+  for (const [command, label] of [["open-logs", "Logs"], ["open-index", "Index"], ["open-profile", "Env vars"]]) {
+    const entry = document.querySelector(`.op-rail__item[data-cmd="${command}"]`);
+    assert.ok(entry, `${label} must remain directly reachable`);
+    assert.equal(entry.textContent.trim().endsWith(label), true);
+    if (command === "open-profile") assert.equal(entry.getAttribute("aria-label"), "Environment variables");
+  }
+  assert.match(componentsStyle, /\.op-rail\s*\{[^}]*overflow-y:\s*auto/s);
 });
 
-test("Command Rail System group hosts the Command Palette trigger (SPEC-3038 US-1)", () => {
-  const systemGroup = document.querySelector('.op-rail > .op-rail__group[aria-label="System"]');
-  assert.ok(systemGroup, "expected a System group in the rail");
-  const trigger = document.getElementById("op-palette-button");
-  assert.ok(trigger, "expected op-palette-button");
-  assert.ok(systemGroup.contains(trigger), "Command Palette trigger must live in the rail");
+// #7879 / SPEC #7007 item 36: the command palette is abolished. No rail
+// trigger, palette DOM, ⌘K / ⌘P shortcut, or palette wiring may remain.
+test("command palette is removed from the rail, DOM, and shortcuts (#7879)", () => {
+  for (const sel of [
+    "#op-palette-button",
+    "#op-palette-backdrop",
+    "#op-palette-input",
+    "#op-palette-list",
+    ".op-palette",
+    ".op-rail__icon--palette",
+  ]) {
+    assert.equal(document.querySelector(sel), null, `${sel} must be removed`);
+  }
+  assert.doesNotMatch(html, /⌘K|Command palette/i);
+  assert.doesNotMatch(operatorShellSource, /wireCommandPalette|createActionRegistry/);
+  assert.doesNotMatch(operatorShellSource, /"cmd\+k"|"cmd\+p"/);
+  assert.doesNotMatch(appSource, /__operatorShell\??\.palette|palette:\s*__op/);
+  assert.doesNotMatch(componentsStyle, /\.op-palette/);
 });
 
 test("Right-bottom floating controls are removed; the canvas corner is empty (SPEC-2356)", () => {
@@ -578,11 +594,6 @@ test("workspace windows expose role badges and hide panel runtime chips", () => 
     /\.status-chip\[hidden\]\s*\{[\s\S]*display:\s*none/,
     "hidden runtime chips must stay hidden even though .status-chip uses inline-flex",
   );
-  assert.match(
-    projectShellSurfaceSource,
-    /window-list-role/,
-    "expected window list rows to include a role badge",
-  );
 });
 
 test("workspace windows expose semantic worktree badges separately from agent color", () => {
@@ -611,16 +622,6 @@ test("workspace windows expose semantic worktree badges separately from agent co
     "workspace window render keys must use the same worktree-form adapter as the badge",
   );
   assert.match(
-    projectShellSurfaceSource,
-    /window-list-worktree/,
-    "window list rows must include the same worktree badge contract",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /class="window-worktree-badge window-list-worktree"[^>]*role="img"/,
-    "window list worktree badges must expose an image role for their accessible name",
-  );
-  assert.match(
     windowWorktreeFormSource,
     /badgeElement\.setAttribute\("role",\s*"img"\)/,
     "visible titlebar worktree badges must expose an image role",
@@ -629,11 +630,6 @@ test("workspace windows expose semantic worktree badges separately from agent co
     windowWorktreeFormSource,
     /badgeElement\.removeAttribute\("role"\)/,
     "hidden titlebar worktree badges must remove their image role",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /appendRenderKeyPart\(parts,\s*windowWorktreeForm\(entry\)\)/,
-    "window list render keys must use the same worktree-form adapter as the badge",
   );
   assert.match(
     inlineStyle,
@@ -1053,19 +1049,6 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
     /function\s+windowDisplayTitle\(windowData\)[\s\S]+dynamic_title[\s\S]+purpose_title[\s\S]+title/,
     "expected a shared display-title helper with dynamic > purpose > legacy title precedence",
   );
-  // FR-045 (anshin): the row now derives `displayTitle` from the shared helper
-  // (so the activity line can compare against it) and escapes that value into
-  // the title node. Assert both the helper binding and the escaped render.
-  assert.match(
-    projectShellSurfaceSource,
-    /const\s+displayTitle\s*=\s*windowDisplayTitle\(entry\)/,
-    "expected the Windows dropdown to bind the shared display-title helper",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /window-list-title">\$\{escapeHtml\(displayTitle\)\}/,
-    "expected the Windows dropdown to escape the shared display-title helper output",
-  );
   assert.match(
     appSource,
     /title-text"\)\.textContent\s*=\s*windowDisplayTitle\(windowData\)/,
@@ -1074,8 +1057,9 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
 });
 
 test("Agent window title starts with assigned identity before its current purpose", () => {
-  const displayTitle = new Function("windowData", "isAgentWindowPreset", "PM_WINDOW_TITLE",
-    extractFunctionBody(appSource, "windowDisplayTitle"));
+  const rosterModel = { read: () => ({ project_key: "p1", revision: "1", members: [] }) };
+  const displayTitle = (windowData, isAgentWindowPreset, title) => new Function("windowData", "isAgentWindowPreset", "PM_WINDOW_TITLE", "projectPm", "rosterModel",
+    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, isAgentWindowPreset, title, projectPm, rosterModel);
   const agentPreset = preset => ["agent", "claude", "codex"].includes(preset);
   const data = { preset: "agent", agent_id: "codex", title: "Codex", purpose_title: "Initial task", dynamic_title: "Fix cache" };
   assert.equal(displayTitle({ ...data, agent_name: "Lumen" }, agentPreset, "Project Manager"), "Lumen — Fix cache");
@@ -1083,7 +1067,8 @@ test("Agent window title starts with assigned identity before its current purpos
   assert.equal(displayTitle({ ...data, dynamic_title: null }, agentPreset, "Project Manager"), "Initial task");
   assert.equal(displayTitle({ preset: "agent", title: "Restore cache" }, agentPreset, "Project Manager"), "Restore cache");
   assert.equal(displayTitle({ preset: "agent", branch: "work/task" }, agentPreset, "Project Manager"), "work/task");
-  assert.equal(displayTitle({ ...data, is_pm: true }, agentPreset, "Project Manager"), "Project Manager — Fix cache");
+  assert.equal(displayTitle({ ...data, is_pm: true }, agentPreset, "Project Manager"), "Project Manager — Starting");
+  assert.equal(displayTitle({ ...data, agent_name: "Yuu", is_pm: true }, agentPreset, "Project Manager"), "Project Manager · Yuu — Starting");
   assert.equal(displayTitle({ preset: "shell", title: "Shell" }, agentPreset, "Project Manager"), "Shell");
 });
 
@@ -1119,7 +1104,7 @@ test("Branches loading state becomes recoverable when the WebSocket disconnects"
   );
   assert.match(
     appSource,
-    /function\s+setConnectionState\(connected\)[\s\S]+failLoadingBranchesOnConnectionLoss\(windowId,\s*state\)[\s\S]+renderBranches\(windowId\)/,
+    /function\s+setConnectionState\(connected,\s*recoverSnapshots\s*=\s*false\)[\s\S]+failLoadingBranchesOnConnectionLoss\(windowId,\s*state\)[\s\S]+renderBranches\(windowId\)/,
     "expected socket disconnect to re-render Branches after clearing stale loading",
   );
   // SPEC-2009 FR-064: reconnect self-heal re-requests interrupted Branches
@@ -1223,12 +1208,16 @@ test("Branches detail-check checking state uses motion without animating static 
   );
 });
 
-test("hotkey overlay lists ⌘P/⌘B/⌘G/⌘L/⌘?/Esc (sidebar toggle hotkey is removed in Phase 9)", () => {
+test("hotkey overlay lists ⌘B/⌘G/⌘L/⌘?/Esc (sidebar toggle hotkey is removed in Phase 9)", () => {
   const overlay = document.getElementById("op-hotkey-overlay");
   assert.ok(overlay, "hotkey overlay missing");
   const text = overlay.textContent.replace(/\s+/g, " ");
-  for (const phrase of ["⌘ P", "⌘ B", "⌘ G", "⌘ L", "⌘ K", "⌘ ?", "Esc"]) {
+  for (const phrase of ["⌘ B", "⌘ G", "⌘ L", "⌘ ?", "Esc"]) {
     assert.ok(text.includes(phrase), `expected ${phrase} in hotkey overlay`);
+  }
+  // #7879: ⌘K / ⌘P opened the retired command palette.
+  for (const phrase of ["⌘ K", "⌘ P"]) {
+    assert.ok(!text.includes(phrase), `${phrase} must not appear in the hotkey overlay`);
   }
   // SPEC-2356 Phase 9 (FR-021/FR-032): the Layout group + "Toggle sidebar / ⌘\\"
   // row are removed in favor of the hover-reveal peek 帯.
@@ -1263,12 +1252,10 @@ test("head loads tokens, typography, components, and Operator modules", () => {
   );
 });
 
-test("body markup wires Mission Briefing reveal lines (US-1 AS-1)", () => {
-  const lines = document.querySelectorAll(".op-briefing__line");
-  assert.ok(lines.length >= 4, `expected >=4 briefing lines, got ${lines.length}`);
-  const online = document.querySelector(".op-briefing__online");
-  assert.ok(online, "expected OPERATOR ONLINE marker");
-  assert.match(online.textContent, /OPERATOR ONLINE/);
+test("startup uses a single plain status message", () => {
+  const briefing = document.getElementById("op-briefing");
+  assert.equal(briefing.textContent.trim(), "Starting gwt…");
+  assert.doesNotMatch(briefing.innerHTML, /animation-delay|op-briefing__progress/);
 });
 
 test("head suppresses the browser's implicit favicon request", () => {
@@ -1333,7 +1320,7 @@ test("Status Strip is exposed as a live region with semantic value labels", () =
 test("Status Strip exposes a compact PERF cell for runtime health", () => {
   const cell = document.getElementById("op-strip-runtime-health");
   assert.ok(cell, "expected runtime health PERF cell");
-  assert.match(cell.textContent ?? "", /PERF/);
+  assert.match(cell.textContent ?? "", /Load/);
   assert.match(cell.getAttribute("aria-label") ?? "", /Runtime performance/);
   assert.match(cell.getAttribute("aria-label") ?? "", runtimeCpuUnitsPattern);
   assert.match(cell.getAttribute("title") ?? "", runtimeCpuUnitsPattern);
@@ -1397,13 +1384,13 @@ test("Status Strip omits the retired server URL cell", () => {
   assert.doesNotMatch(appSource, /kind:\s*"open_server_url"/);
 });
 
-test("Status Strip labels the WebSocket connection state as ONLINE/OFFLINE", () => {
+test("Status Strip labels the WebSocket connection state as Connected/Disconnected", () => {
   const strip = document.getElementById("op-status-strip");
   const connectionLabel = strip?.querySelector("[data-role='connection-label']");
   assert.ok(connectionLabel, "expected a connection label in the status strip");
-  assert.equal(connectionLabel.textContent?.trim(), "ONLINE");
+  assert.equal(connectionLabel.textContent?.trim(), "Connected");
   assert.doesNotMatch(html, />\s*LIVE\s*</);
-  assert.match(appSource, /connectionStatusLabel\.textContent\s*=\s*connected\s*\?\s*"ONLINE"\s*:\s*"OFFLINE"/);
+  assert.match(appSource, /connectionStatusLabel\.textContent\s*=\s*connected\s*\?\s*"Connected"\s*:\s*"Disconnected"/);
 });
 
 test("Command Rail keeps real shortcuts on its keyshortcut items (SPEC-3038 AS-1.2)", () => {
@@ -1422,34 +1409,11 @@ test("Command Rail keeps real shortcuts on its keyshortcut items (SPEC-3038 AS-1
   assert.match(workspace.getAttribute("title") ?? "", /⌘G/);
 });
 
-test("Command Rail Navigate group drops Board / Logs but keeps their access paths (SPEC-3038 2026-06-20 Update)", () => {
-  // User feedback (2026-06-20): Board / Logs are noise in the rail. They are
-  // demoted out of the rail but stay reachable via the Add Window presets, the
-  // command palette, and the ⌘B / ⌘L hotkeys — no capability is removed.
-  assert.equal(
-    document.querySelector('.op-rail .op-rail__item[data-cmd="open-board"]'),
-    null,
-    "Board must not appear as a Command Rail item",
-  );
-  assert.equal(
-    document.querySelector('.op-rail .op-rail__item[data-cmd="open-logs"]'),
-    null,
-    "Logs must not appear as a Command Rail item",
-  );
-  // Access path 1: the Add Window preset deck still offers both surfaces.
-  assert.ok(
-    document.querySelector('[data-preset="board"]'),
-    "Add Window must keep the Board preset",
-  );
-  assert.ok(
-    document.querySelector('[data-preset="logs"]'),
-    "Add Window must keep the Logs preset",
-  );
-  // Access paths 2 + 3: command palette seeds and ⌘B / ⌘L hotkeys stay wired.
-  assert.match(operatorShellSource, /id:\s*"open-board"/, "palette must keep the Board entry");
-  assert.match(operatorShellSource, /id:\s*"open-logs"/, "palette must keep the Logs entry");
-  assert.match(operatorShellSource, /hotkey\.register\("cmd\+b"/, "⌘B hotkey must stay wired");
-  assert.match(operatorShellSource, /hotkey\.register\("cmd\+l"/, "⌘L hotkey must stay wired");
+test("Board and Logs retain their rail and hotkey access paths (#4777)", () => {
+  assert.ok(document.querySelector('.op-rail__surface[data-surface="board"]'));
+  assert.ok(document.querySelector('.op-rail__item[data-cmd="open-logs"]'));
+  assert.match(operatorShellSource, /hotkey\.register\("cmd\+b"/);
+  assert.match(operatorShellSource, /hotkey\.register\("cmd\+l"/);
 });
 
 test("Command Rail retires the pseudo kbd badges (SPEC-3038 FR-012)", () => {
@@ -1461,48 +1425,6 @@ test("Command Rail retires the pseudo kbd badges (SPEC-3038 FR-012)", () => {
   for (const fake of ["GO", "INFO"]) {
     assert.ok(!kbdTexts.includes(fake), `pseudo kbd badge ${fake} must be removed`);
   }
-});
-
-test("Command Rail items are icon buttons with accessible names and flyout labels (SPEC-3038 AS-1.2/AS-1.3)", () => {
-  // Issue #4777 T-1: the PM and the surface entries are labelled buttons,
-  // not icon-only ones; surface-rail.test.mjs owns their contract.
-  const items = Array.from(
-    document.querySelectorAll(".op-rail .op-rail__item:not([data-surface])"),
-  );
-  // Windows: list/add. Agents: stop all. System: notifications/palette.
-  assert.equal(items.length, 5);
-  for (const item of items) {
-    assert.ok(
-      item.getAttribute("aria-label"),
-      "every rail item must carry an aria-label (icon-only button)",
-    );
-    const icon = item.querySelector(".op-rail__icon");
-    assert.ok(icon, "every rail item must render a Unicode symbol icon");
-    assert.equal(
-      icon.getAttribute("aria-hidden"),
-      "true",
-      "rail icons are decorative — aria-hidden",
-    );
-    const flyout = item.querySelector(".op-rail__flyout");
-    assert.ok(flyout, "every rail item must provide a hover flyout label");
-    assert.equal(
-      flyout.getAttribute("aria-hidden"),
-      "true",
-      "flyout labels duplicate the aria-label — keep them aria-hidden",
-    );
-    assert.ok(
-      flyout.querySelector(".op-rail__flyout-label")?.textContent?.trim(),
-      "flyout must carry a readable label",
-    );
-  }
-});
-
-test("Command Palette trigger button declares aria-keyshortcuts", () => {
-  const trigger = document.getElementById("op-palette-button");
-  assert.ok(trigger, "palette trigger exists");
-  const shortcut = trigger.getAttribute("aria-keyshortcuts") ?? "";
-  assert.ok(shortcut.includes("Meta+K"), "trigger must declare Meta+K");
-  assert.ok(shortcut.includes("Meta+P"), "trigger must declare Meta+P");
 });
 
 test("Command Rail is always visible — hover-reveal chrome is fully retired (SPEC-3038 AS-1.1/AS-1.6)", () => {
@@ -1613,8 +1535,8 @@ test("Status Strip spells out WORK and drops the cryptic T clock label (SPEC-303
   assert.ok(branchesCell, "expected the Work cell");
   assert.equal(
     branchesCell.querySelector(".op-status-strip__label")?.textContent?.trim(),
-    "WORK",
-    "the WK label must spell out WORK",
+    "Work",
+    "the WK label must spell out Work",
   );
   const clockCell = document.getElementById("op-strip-clock")?.parentElement;
   assert.ok(clockCell, "expected the clock cell");
@@ -1637,77 +1559,25 @@ test("renderWorkspace refreshes operator telemetry when windows mount/unmount (S
   assert.match(
     body,
     /recompute:\s*recomputeOperatorTelemetry/,
-    "window-count badge + empty state must update when windows mount/unmount",
+    "operator telemetry must update when windows mount/unmount",
   );
 });
 
-test("SPEC-3038 (2026-06-20): Windows badge counts windows across all project tabs", () => {
+test("#4777: retired Windows badge has no exclusive telemetry count", () => {
   const body = extractFunctionBody(appSource, "recomputeOperatorTelemetry");
-  assert.match(
-    body,
-    /windows:\s*allProjectWindowIds\(\)\.length/,
-    "the rail Windows badge must count the cross-tab open-window total",
-  );
-  assert.doesNotMatch(
-    body,
-    /windows:\s*windowMap\.size/,
-    "windowMap.size only counts windows mounted in visited tabs and undercounts the badge",
-  );
+  assert.equal(/windows:\s*allProjectWindowIds\(\)\.length/.test(body), false);
+  const keyBody = extractFunctionBody(appSource, "operatorTelemetryRenderKey");
+  assert.equal(/counts\?\.windows/.test(keyBody), false);
 });
 
-test("SPEC-3038 (2026-06-20): Windows popover renders the cross-tab window-list model", () => {
-  assert.match(
-    projectShellSurfaceSource,
-    /import\s*\{\s*groupProjectWindowList\s*\}\s*from\s*"\/window-list-model\.js"/,
-    "project-shell-surface must import the cross-tab window-list model",
-  );
-  const body = extractFunctionBody(projectShellSurfaceSource, "renderWindowList");
-  assert.match(
-    body,
-    /groupProjectWindowList\(catalog.appState,\s*windowListEntries\)/,
-    "renderWindowList must source rows from the shared cross-tab catalog",
-  );
-  assert.match(
-    body,
-    /window-list-group/,
-    "renderWindowList must render per-project group headers for multi-project shells",
-  );
-});
-
-test("window close always routes through the Close Guard confirm modal (SPEC-3038 US-3)", () => {
-  // index.html ships the modal scaffold.
-  const modal = document.getElementById("window-close-confirm-modal");
-  assert.ok(modal, "expected #window-close-confirm-modal backdrop");
-  assert.ok(
-    modal.classList.contains("modal-backdrop"),
-    "close guard reuses the shared .modal-backdrop primitive",
-  );
-  assert.ok(
-    modal.querySelector(".modal-shell.window-close-confirm-shell"),
-    "close guard reuses the shared .modal-shell primitive",
-  );
-  // app.js wires both close paths through requestCloseWindow.
-  assert.match(
-    appSource,
-    /from\s+"\/window-close-confirm-modal\.js"/,
-    "app.js must import the close-confirm renderer module",
-  );
-  assert.match(
-    appSource,
-    /function\s+requestCloseWindow\(windowId\)/,
-    "expected a requestCloseWindow entrypoint",
-  );
-  assert.match(
-    appSource,
-    /closeButton\.addEventListener\("click",\s*\(event\)\s*=>\s*\{\s*event\.stopPropagation\(\);\s*requestCloseWindow\(windowData\.id\);/,
-    "titlebar × must route through requestCloseWindow",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /closeButton\.addEventListener\("click",[\s\S]{0,120}?send\(\{\s*kind:\s*"close_window"/,
-    "titlebar × must not send close_window directly",
-  );
-
+test("fixed rail surfaces have no canvas close, minimize or saved-placement rendering (Issue #4777 AC13/14)", () => {
+  assert.equal(document.getElementById("window-close-confirm-modal"), null);
+  assert.doesNotMatch(appSource, /window-close-confirm-modal|requestCloseWindow|["'](?:close_window|dock_agent_window_to_issue)["']|data-action=["'](?:close|minimize-to-issue|ungroup)["']/);
+  for (const file of readdirSync(resolve(here, "..")).filter(name => name.endsWith(".js"))) {
+    const source = readFileSync(resolve(here, "..", file), "utf8");
+    assert.equal(/\.(?:geometry|tab_group_id|tab_group_active|minimized|maximized)\b/.test(source), false, `${file}: legacy saved placement must not drive the rail UI`);
+    assert.equal(/\b(?:createCamera|renderWindowTabs|startDrag|startResize|windowGeometryLabel)\b/.test(source), false, `${file}: canvas rendering must not return`);
+  }
 });
 
 test("surface changes preserve mounted terminal bodies without tab chrome", () => {
@@ -1736,13 +1606,11 @@ test("surface changes preserve mounted terminal bodies without tab chrome", () =
   );
 });
 
-test("Project Bar brand prefix wraps GWT OPERATOR with bracket flank", () => {
+test("the shared header carries the brand as an element, not a pseudo-element (Issue #7740)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  // The pseudo-element content lives only in CSS, not in the DOM, so we
-  // assert the rule itself contains the bracket-flanked brand string.
-  const projectBarBefore = css.match(/\.project-bar::before\s*\{[\s\S]*?\}/);
-  assert.ok(projectBarBefore, "expected .project-bar::before rule");
-  assert.match(projectBarBefore[0], /content:\s*"⌜ GWT · OPERATOR ⌟"/);
+  // A phone gives the brand its own row, so it has to be a real box.
+  assert.equal(document.querySelector(".project-bar.app-head > .app-head__brand").textContent, "gwt");
+  assert.doesNotMatch(css, /\.project-bar::before/);
 });
 
 test("Mission Briefing splash has dismissible affordance (pointer-events + cursor)", () => {
@@ -1770,16 +1638,16 @@ test("theme-toggle wires aria-label updates on every render", () => {
   );
 });
 
-test("xterm content stays on the dark Operator palette across app theme changes", () => {
+test("xterm content uses the shared dark terminal palette across app theme changes", () => {
   assert.match(
     appSource,
-    /theme:\s*XTERM_THEME_DARK/,
-    "expected Terminal initialization to use the dark xterm palette directly",
+    /theme:\s*resolveTerminalTheme\(\)/,
+    "expected Terminal initialization to resolve the shared dark terminal palette",
   );
   assert.doesNotMatch(
     appSource,
     /XTERM_THEME_LIGHT/,
-    "xterm content must not define a light palette; only the terminal chrome follows app theme",
+    "xterm content uses the shared dark terminal palette in both themes",
   );
   assert.doesNotMatch(
     appSource,
@@ -1856,8 +1724,8 @@ test("app state rendering dismisses Mission Briefing so startup cannot stay on s
     "expected app.js to expose a fail-open Mission Briefing dismiss helper",
   );
   assert.match(
-    appSource,
-    /function\s+renderAppState\(nextState\)\s*\{\s*dismissOperatorBriefing\(\)/,
+    extractFunctionBody(appSource, "renderAppState"),
+    /^\s*dismissOperatorBriefing\(\)/,
     "expected first app state render to unblock Welcome/Workspace surfaces",
   );
 });
@@ -1934,7 +1802,7 @@ test("Drawer + preset modals have role/aria-modal/aria-hidden wiring", () => {
   // modal-shell with role="dialog" + aria-modal="true". Without this, screen
   // readers don't recognize the modal as a dialog and the inert state isn't
   // signaled when closed.
-  for (const id of ["branch-cleanup-modal", "migration-modal", "preset-modal", "wizard-modal"]) {
+  for (const id of ["branch-cleanup-modal", "migration-modal", "wizard-modal"]) {
     const backdrop = document.getElementById(id);
     assert.ok(backdrop, `expected modal backdrop #${id}`);
     assert.equal(
@@ -1992,7 +1860,7 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
   );
   assert.ok(
     overlay < modal,
-    "shared dialogs must stay above command palette overlays",
+    "shared dialogs must stay above blocking overlays",
   );
   assert.ok(modal < systemDegradation);
   assert.ok(systemDegradation < systemConnection);
@@ -2014,18 +1882,8 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
       token: "--z-project-overlay",
     },
     {
-      name: "command palette overlay",
-      rule: componentsStyle.match(/\.op-palette-backdrop\s*\{[^}]*\}/)?.[0],
-      token: "--z-overlay",
-    },
-    {
       name: "runtime health popover",
       rule: componentsStyle.match(/\.op-runtime-health-detail\s*\{[^}]*\}/)?.[0],
-      token: "--z-popover",
-    },
-    {
-      name: "usage popover",
-      rule: componentsStyle.match(/\.op-usage-hover\s*\{[^}]*\}/)?.[0],
       token: "--z-popover",
     },
     {
@@ -2171,7 +2029,6 @@ test("Every keyframes-driven animation has a prefers-reduced-motion override", (
   // matching it) appears in any prefers-reduced-motion block.
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
   const keyframes = [...new Set([...css.matchAll(/@keyframes\s+([\w-]+)\s*\{/g)].map((m) => m[1]))];
-  assert.ok(keyframes.length >= 6, `expected >= 6 keyframes, got ${keyframes.length}`);
 
   // CSS @media blocks have nested rules with their own closing braces, so
   // a naive regex with `[^}]*` or `[\s\S]*?\n\}` undercaptures. Walk the
@@ -2341,12 +2198,12 @@ test("Launch wizard open errors render in wizard modal and close locally", () =>
   );
   // Issue #2698 PR 1 (B7) — the applier defers via
   // `wizardInteractionGuard.defer(...)` before mutating the error
-  // state. SPEC-3064 Phase 3 (E5): the app.js case arm delegates into
-  // the surface applier, which populates `launchWizardOpenError`.
+  // state. The app.js case commits a shared snapshot; its synchronous
+  // subscriber delegates to the surface applier without changing the guard.
   assert.match(
     appSource,
-    /case\s+"launch_wizard_open_error":[\s\S]{0,300}?applyLaunchWizardOpenErrorEvent\(event\);\s*break;/,
-    "expected launch_wizard_open_error events to delegate into the wizard surface",
+    /case\s+"launch_wizard_open_error":[\s\S]{0,300}?launchWizardOpenErrorModel\.update\([\s\S]{0,120}?\);\s*break;/,
+    "expected launch_wizard_open_error events to commit shared state",
   );
   assert.match(
     launchWizardSource,
@@ -2463,7 +2320,7 @@ test("Launch wizard choice buttons expose toggle state via aria-pressed", () => 
   );
 });
 
-test("Launch wizard omits permission and Fast mode choices while preserving other settings", () => {
+test("Launch wizard omits permission choices while preserving explicit provider speed settings", () => {
   assert.equal(
     launchWizardSource.includes("wizardAdvancedOpen"),
     false,
@@ -2477,16 +2334,13 @@ test("Launch wizard omits permission and Fast mode choices while preserving othe
     );
   }
 
-  // SPEC-1921 AC-1921-L2/L3: permissions and Fast mode are fixed launch
-  // behavior, including when an older backend View still advertises controls.
+  // Permission controls remain fixed; Issue #7030 restores explicit speed
+  // choices through provider-specific controls.
   for (const retired of [
     '"Launch settings"',
     '"Skip permission prompts"',
-    '"Fast mode"',
     "show_skip_permissions",
-    "show_fast_mode",
     "set_skip_permissions",
-    "set_fast_mode",
     "set_codex_fast_mode",
   ]) {
     assert.equal(
@@ -2545,7 +2399,7 @@ test("Launch wizard omits permission and Fast mode choices while preserving othe
 test("Launch wizard runtime confirmation shows summary without setup forms", () => {
   assert.match(
     launchWizardSource,
-    /const showConfirm = Boolean\(launchWizard\.show_confirm\);[\s\S]*?const isRuntimeConfirmation = Boolean\(\s*launchWizard\.runtime_context_resolved\s*&&\s*launchWizard\.show_runtime_confirmation\s*&&\s*!showConfirm\s*\);[\s\S]*?const showManualSetup =\s*launchWizard\.show_manual_setup !== false\s*&&\s*!isRuntimeConfirmation\s*&&\s*!showConfirm;[\s\S]*?const showStartMethods = Boolean\(\s*launchWizard\.show_start_methods\s*&&\s*!isRuntimeConfirmation\s*&&\s*!showConfirm[\s\S]*?const showSetupForms = showManualSetup && !isRuntimeConfirmation;/,
+    /const showConfirm = Boolean\(launchWizard\.show_confirm\);[\s\S]*?const isRuntimeConfirmation = Boolean\(\s*launchWizard\.runtime_context_resolved\s*&&\s*launchWizard\.show_runtime_confirmation\s*&&\s*!showConfirm\s*\);[\s\S]*?const showManualSetup =\s*launchWizard\.show_manual_setup !== false\s*&&\s*!isRuntimeConfirmation\s*&&\s*!showConfirm;[\s\S]*?const showStartMethods = Boolean\(\s*launchWizard\.show_start_methods\s*&&\s*!isRuntimeConfirmation\s*&&\s*!showConfirm[\s\S]*?const showSetupForms = showManualSetup && !isRuntimeConfirmation && !planStage;/,
     "expected renderer to derive mutually exclusive Runtime/Confirm/setup gating",
   );
   assert.match(
@@ -2555,8 +2409,8 @@ test("Launch wizard runtime confirmation shows summary without setup forms", () 
   );
   assert.match(
     launchWizardSource,
-    /const showSetupForms = showManualSetup && !isRuntimeConfirmation;/,
-    "expected manual setup forms to be suppressed during Runtime confirmation",
+    /const showSetupForms = showManualSetup && !isRuntimeConfirmation && !planStage;/,
+    "expected manual setup forms to be suppressed during Runtime confirmation and the stages of an Issue launch (Issue #7771)",
   );
   assert.match(
     launchWizardSource,
@@ -2570,8 +2424,8 @@ test("Launch wizard runtime confirmation shows summary without setup forms", () 
   );
   assert.match(
     launchWizardSource,
-    /if\s*\(\s*showSetupForms\s*&&\s*launchWizard\.show_branch_controls !== false\s*\)/,
-    "expected Branch controls to be part of setup forms only",
+    /if\s*\(\s*\(showSetupForms \|\| planStage === "plan"\)\s*&&\s*launchWizard\.show_branch_controls !== false\s*\)/,
+    "expected Branch controls to be part of setup forms, or of the plan stage of an Issue launch (Issue #7771)",
   );
   assert.match(
     launchWizardSource,
@@ -2777,11 +2631,7 @@ test("Error regions declare role=\"alert\" so screen readers announce them", () 
   }
 });
 
-test("Wizard and preset modals activate focus-trap on open and release on close (app.js inline)", () => {
-  // The preset modal is rendered inline in app.js; the wizard renderer
-  // moved to launch-wizard-surface.js (SPEC-3064 E5). Both need
-  // closure-scoped trap-release variables. Pin both pairs.
-  assert.match(appSource, /import\s*\{\s*createFocusTrap\s*\}\s*from\s*"\/focus-trap\.js"/);
+test("Wizard activates focus-trap on open and releases it on close", () => {
   assert.match(
     launchWizardSource,
     /import\s*\{\s*createFocusTrap\s*\}\s*from\s*"\/focus-trap\.js"/,
@@ -2798,18 +2648,7 @@ test("Wizard and preset modals activate focus-trap on open and release on close 
     /typeof\s+wizardFocusTrapRelease\s*===\s*"function"\s*\)\s*\{\s*wizardFocusTrapRelease\(\)/,
     "wizard must release focus trap on close",
   );
-  // Preset
-  assert.match(appSource, /let\s+presetModalFocusTrapRelease\s*=\s*null/);
-  assert.match(
-    appSource,
-    /presetModalFocusTrapRelease\s*=\s*createFocusTrap\(presetShell,\s*\{\s*document\s*\}\)/,
-    "preset modal must activate focus trap on the shell",
-  );
-  assert.match(
-    appSource,
-    /typeof\s+presetModalFocusTrapRelease\s*===\s*"function"\s*\)\s*\{\s*presetModalFocusTrapRelease\(\)/,
-    "preset modal must release focus trap on close",
-  );
+
 });
 
 test("Drawer modal renderers activate focus-trap on open and release on close", () => {
@@ -2869,7 +2708,7 @@ test("Dynamically-created form fields without surrounding <label> have aria-labe
     { source: launchWizardSource, selector: 'input\\.setAttribute\\("aria-label", "Branch name"\\)', desc: "wizard branch name" },
     { source: profileWindowSurfaceSource, selector: 'keyInput\\.setAttribute\\("aria-label", `Environment variable key, row ', desc: "env var key" },
     { source: profileWindowSurfaceSource, selector: 'modeSelect\\.setAttribute\\("aria-label", `Environment variable mode, row ', desc: "env var mode" },
-    { source: profileWindowSurfaceSource, selector: 'valueInput\\.setAttribute\\("aria-label", `Profile value, row ', desc: "profile env value" },
+    { source: profileWindowSurfaceSource, selector: 'valueInput\\.setAttribute\\("aria-label", `Set value, row ', desc: "profile env value" },
     { source: launchWizardSource, selector: 'select\\.setAttribute\\("aria-label", label\\)', desc: "launch-field select reuses label" },
   ];
   for (const { source, selector, desc } of expected) {
@@ -3009,24 +2848,6 @@ test("Drawer modal renderers move focus into dialog on fresh open", () => {
   }
 });
 
-test("Preset (Add Window) modal manages focus on open and restores on close", () => {
-  // The "+" Add Window modal opens via openModal()/closeModal() in app.js.
-  // Verify the same focus-management pattern is wired: capture trigger,
-  // move focus to modal-shell on open, restore on close.
-  assert.match(appSource, /let\s+presetModalFocusReturn\s*=\s*null/);
-  assert.match(appSource, /presetModalFocusReturn\s*=\s*document\.activeElement/);
-  assert.match(
-    appSource,
-    /presetShell\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
-    "expected preset modal shell focus on open with preventScroll",
-  );
-  assert.match(
-    appSource,
-    /presetModalFocusReturn\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
-    "expected preset modal restore focus on close with preventScroll",
-  );
-});
-
 test("Wizard modal manages focus on open and restores on close", () => {
   // The wizard modal's renderer lives in launch-wizard-surface.js
   // (SPEC-3064 E5), so focus management is wired there. Verify the same
@@ -3049,7 +2870,7 @@ test("Wizard modal manages focus on open and restores on close", () => {
 });
 
 test("Drawer modals close on Escape — keyboard parity with backdrop click", () => {
-  // The Hotkey overlay and Command Palette already had Esc-close (PR #2440).
+  // The Hotkey overlay already had Esc-close (PR #2440).
   // branch-cleanup and migration modals previously closed only on backdrop
   // click — keyboard users were trapped. app.js must wire a global keydown
   // that maps Escape to the same close path for both modals.
@@ -3076,7 +2897,7 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   );
   assert.match(
     projectShellSurfaceSource,
-    /migrationModal\s*&&\s*migrationModal\.classList\.contains\("open"\)[\s\S]*migrationModalState\.stage\s*===\s*"error"[\s\S]*migrationModalState\.open\s*=\s*false/,
+    /migrationModal\s*&&\s*migrationModal\.classList\.contains\("open"\)[\s\S]*migrationModel\.read\(\)\.stage\s*===\s*"error"[\s\S]*migrationModel\.update\([\s\S]*open:\s*false/,
     "expected Esc on the migration modal error stage to dismiss the dialog without backend skip",
   );
   assert.match(
@@ -3095,28 +2916,6 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
     launchWizardSource,
     /wizardModal\.classList\.contains\("open"\)[\s\S]*sendWizardAction\(\{\s*kind:\s*"cancel"/,
     "expected Esc to send cancel when wizard modal is open",
-  );
-  // SPEC-3064 Phase 3 (E7): the Windows dropdown Esc branch delegates into
-  // the project shell surface, which owns the dropdown state.
-  assert.match(
-    projectShellSurfaceSource,
-    /if\s*\(windowListOpen\)\s*\{[\s\S]*windowListOpen\s*=\s*false[\s\S]*windowListButton\.focus/,
-    "expected Esc to close window list dropdown and restore focus to trigger",
-  );
-  // SPEC-2008 camera-focus: the Windows dropdown Esc branch is now guarded so
-  // a bare Esc that the dropdown did NOT consume can fall through to the
-  // camera overview (enterOverview) below it.
-  assert.match(
-    appSource,
-    /if\s*\(handleWindowListEscape\(event\)\)\s*\{\s*return;\s*\}/,
-    "expected the global Esc handler to delegate the Windows dropdown branch into the surface",
-  );
-  // SPEC-2356 — preset modal Esc-close: closes via closeModal() which
-  // handles both the .open class flip and focus restore.
-  assert.match(
-    appSource,
-    /if\s*\(modal\.classList\.contains\("open"\)\)\s*\{[\s\S]*closeModal\(\)/,
-    "expected Esc to call closeModal when preset modal is open",
   );
   assert.doesNotMatch(appSource, /enterOverview\(/);
 });
@@ -3160,27 +2959,6 @@ test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
   assert.match(operatorShellSource, /returnFocusTo\.focus/);
 });
 
-test("Command Palette implements the WAI-ARIA combobox/listbox pattern", () => {
-  // The input must be a combobox that controls the list and announces the
-  // active option via aria-activedescendant. Without these the listbox role
-  // already on the <ul> is meaningless to screen readers.
-  const paletteInput = document.querySelector("#op-palette-input");
-  assert.ok(paletteInput, "expected palette input");
-  assert.equal(paletteInput.getAttribute("role"), "combobox");
-  assert.equal(paletteInput.getAttribute("aria-controls"), "op-palette-list");
-  assert.equal(paletteInput.getAttribute("aria-autocomplete"), "list");
-  // aria-expanded starts false; operator-shell flips it on open/close.
-  assert.equal(paletteInput.getAttribute("aria-expanded"), "false");
-  assert.match(paletteInput.getAttribute("aria-label") ?? "", /command/i);
-  // operator-shell.js must wire the dynamic pieces.
-  assert.match(operatorShellSource, /input\.setAttribute\("aria-expanded",\s*"true"\)/);
-  assert.match(operatorShellSource, /input\.setAttribute\("aria-activedescendant"/);
-  assert.match(operatorShellSource, /input\.removeAttribute\("aria-activedescendant"\)/);
-  assert.match(operatorShellSource, /li\.setAttribute\("role",\s*"option"\)/);
-  assert.match(operatorShellSource, /li\.setAttribute\("aria-selected"/);
-  assert.match(operatorShellSource, /li\.id\s*=\s*`op-palette-row-\$\{idx\}`/);
-});
-
 test("op-drawer scaffold honors prefers-reduced-motion (parity with legacy is-drawer modal)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
   // The legacy `.modal-backdrop.is-drawer .modal-shell.is-drawer-shell` already
@@ -3198,6 +2976,7 @@ test("op-drawer scaffold honors prefers-reduced-motion (parity with legacy is-dr
 });
 
 test("mapAgentTelemetryState emits only Living Telemetry states CSS handles", () => {
+  const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
   // SPEC-3015 moved the runtime→Living Telemetry mapper from app.js to
   // window-runtime-state.js. CSS only styles `[data-agent-state]` for
   // declared telemetry states — any drift (e.g. emitting "warn" or
@@ -3220,13 +2999,14 @@ test("mapAgentTelemetryState emits only Living Telemetry states CSS handles", ()
   }
   // FR-039 / SPEC-2356 follow-up: the telemetry vocabulary mirrors runtime
   // states for user-facing consistency. STARTING aggregates into RUNNING.
-  const allowed = new Set(["running", "idle", "waiting", "error", "done"]);
+  const allowed = new Set(["running", "idle", "waiting", "error", "stopped", "interrupted"]);
   for (const state of returnedStates) {
     assert.ok(allowed.has(state), `mapAgentTelemetryState returned undeclared state: ${state}`);
   }
   // And every design state must be reachable, not just allowed.
   for (const required of allowed) {
     assert.ok(returnedStates.has(required), `Living Telemetry state never emitted: ${required}`);
+    assert.ok(cssBlockContaining(css, `[data-agent-state="${required}"]`));
   }
 });
 
@@ -3248,8 +3028,8 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--error/);
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--active/);
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--blocked/);
-  assert.match(indexHtml, /<span class="op-status-strip__label">RUNNING<\/span>/);
-  assert.match(indexHtml, /<span class="op-status-strip__label">ERROR<\/span>/);
+  assert.match(indexHtml, /<span class="op-status-strip__label">Running<\/span>/);
+  assert.match(indexHtml, /<span class="op-status-strip__label">Errors<\/span>/);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--runtime-health/);
   assert.match(css, /\.op-status-strip__cell--runtime-health\[data-state="warn"\]/);
 });
@@ -3270,7 +3050,7 @@ test("FR-039 (安心): WAITING cell drives a LOUD waiting alert pulse like ERROR
   assert.match(operatorShellSource, /counts\.waiting/);
 });
 
-test("active work projection only upgrades live work to RUNNING telemetry", () => {
+test("active work projection cannot upgrade absent agents to RUNNING telemetry", () => {
   const fnMatch = appSource.match(
     /function\s+recomputeOperatorTelemetry[\s\S]*?(?=\n\s+function\s+\w)/,
   );
@@ -3279,10 +3059,10 @@ test("active work projection only upgrades live work to RUNNING telemetry", () =
     "expected recomputeOperatorTelemetry definition in app.js",
   );
   const body = fnMatch[0];
-  assert.match(
+  assert.doesNotMatch(
     body,
-    /counts\.running\s*=\s*Math\.max\(counts\.running,\s*activeAgents\s*\|\|\s*activeWorks\.length\)/,
-    "active work projection should lift live work into RUNNING telemetry",
+    /counts\.running\s*=\s*Math\.max/,
+    "historical Work must not lift absent agents into RUNNING telemetry",
   );
   assert.doesNotMatch(
     body,
@@ -3296,24 +3076,10 @@ test("active work projection only upgrades live work to RUNNING telemetry", () =
   );
 });
 
-test("FR-044 (安心) / SPEC #3885 FR-015: window chrome carries RESTART, minimize and Issue popup — never STOP", () => {
-  // SPEC #3885 FR-015 (user ruling 2026-09-03): the agent-stop button left the
-  // titlebar; stopping an agent is offered only in the Issue row's ⋯ menu. The
-  // same slot now holds the minimize (return to the Issue row) and Issue popup
-  // controls, both hidden unless the window belongs to an Issue.
-  assert.doesNotMatch(appSource, /data-action="stop"[^>]*aria-label="Stop agent"/);
-  assert.match(
-    appSource,
-    /data-action="minimize-to-issue"[^>]*aria-label="Return to Issue list"[^>]*hidden/,
-  );
+test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent RESTART and Issue navigation without canvas minimize", () => {
+  assert.doesNotMatch(appSource, /data-action="(?:stop|minimize-to-issue)"/);
   assert.match(appSource, /data-action="open-issue"[^>]*aria-label="Open Issue"[^>]*hidden/);
   assert.match(appSource, /data-action="restart"[^>]*aria-label="Restart agent"/);
-  // The titlebar minimize reuses the FR-012 fold-back path; the popup opens the
-  // owning Issue's detail.
-  assert.match(
-    appSource,
-    /minimizeToIssueButton\.addEventListener\("click"[\s\S]{0,320}runIssueWindowHeaderAction\(\s*"return-to-list"/,
-  );
   assert.match(
     appSource,
     /openIssueButton\.addEventListener\("click"[\s\S]{0,320}runIssueWindowHeaderAction\(\s*"open-issue"/,
@@ -3329,24 +3095,20 @@ test("FR-044 (安心) / SPEC #3885 FR-015: window chrome carries RESTART, minimi
   assert.match(appSource, /updateWindowKillSwitchControls/);
 });
 
-test("FR-042 (安心): STOP ALL is reachable from the rail and the palette with a confirm", () => {
+test("#7882: retired palette-only operations leave no internal route behind", () => {
   const railItem = document.querySelector('.op-rail__item[data-cmd="stop-all-windows"]');
-  assert.ok(railItem, "expected a Stop all agents rail item");
-  assert.equal(railItem.getAttribute("aria-label"), "Stop all agents");
-  // op:command + palette both route to requestStopAllWindows, which confirms
-  // and emits stop_all_windows.
-  assert.match(appSource, /case "stop-all-windows":/);
-  assert.match(appSource, /id:\s*"stop-all-agents"/);
-  assert.match(appSource, /kind:\s*"stop_all_windows"/);
-  assert.match(appSource, /function requestStopAllWindows\(\)/);
-});
-
-test("FR-043 (安心): send-input routes to the focused agent pane via session_id", () => {
-  // The palette entry + helper inject one line into the focused agent pane
-  // using pane_send_input scoped to the window's session_id.
-  assert.match(appSource, /id:\s*"send-input-focused-agent"/);
-  assert.match(appSource, /kind:\s*"pane_send_input",\s*session_id:/);
-  assert.match(appSource, /function sendFocusedPaneInput\(/);
+  assert.equal(Boolean(railItem), false, "Stop all agents must be absent from the rail");
+  assert.equal(Boolean(document.querySelector(".op-rail__item--stop-all")), false);
+  assert.equal(Boolean(document.getElementById("recovery-center-modal")), false);
+  // SPEC #7007 items 151 / 179: Recovery Center and the manual STOP ALL are
+  // retired, and Work projection prune lives in gwtd only.
+  for (const retired of [
+    /case "stop-all-windows":/, /stop_all_windows/, /requestStopAllWindows/,
+    /case "open-recovery-center":/, /recovery_center/, /recoveryCenter/,
+    /workspace_projection_prune/, /WorkspaceProjectionPrune/,
+  ]) {
+    assert.doesNotMatch(appSource, retired);
+  }
 });
 
 test("FR-040 (安心): in-app attention toasts are wired with click-to-jump", () => {
@@ -3560,7 +3322,13 @@ test("terminal overlay surfaces are opaque and copyable, not translucent glass (
 
 test("agent-state telemetry never makes readable workspace windows translucent (SPEC-2356 FR-033)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  for (const state of ["idle", "not_started"]) {
+  const worksCss = readFileSync(resolve(here, "../styles/works-agents.css"), "utf8");
+  for (const [state, token] of [["stopped", "--color-state-idle"], ["interrupted", "--color-state-blocked"]]) {
+    assert.ok(cssBlockContaining(worksCss, `.work-row[data-state="${state}"] .work-state`).includes(`var(${token})`));
+  }
+  assert.doesNotMatch(css, /\[data-agent-state="done"\]/);
+  assert.match(cssBlockContaining(css, '.workspace-overview-lifecycle[data-lifecycle="done"]'), /var\(--color-state-done\)/);
+  for (const state of ["idle", "not_started", "stopped", "interrupted"]) {
     const selector = `.workspace-window[data-agent-state="${state}"]`;
     const block = cssBlockContaining(css, selector);
     assert.match(
@@ -3570,7 +3338,7 @@ test("agent-state telemetry never makes readable workspace windows translucent (
     );
   }
 
-  for (const state of ["idle", "not_started"]) {
+  for (const state of ["idle", "not_started", "stopped", "interrupted"]) {
     const block = cssBlockContaining(css, `[data-agent-state="${state}"]`);
     assert.doesNotMatch(
       block,
@@ -3773,36 +3541,19 @@ test("hydrated Launch Wizard has no Intake-specific copy override", () => {
   );
 });
 
-test("live Launch Wizard helper reuses only visible Work surfaces and owns only new ids", () => {
+test("live Launch Wizard helper opens the wizard without addressing or owning a window", () => {
+  const start = liveGwtHelperSource.indexOf("export async function openLiveLaunchWizardForBranch");
+  assert.notEqual(start, -1, "expected the shared live Launch Wizard helper");
+  const helper = liveGwtHelperSource.slice(start, liveGwtHelperSource.indexOf("\n}\n", start));
   assert.match(
-    liveGwtHelperSource,
-    /const preexistingWorkSurfaceIds = await liveWorkSurfaceIds\(page\);/,
-    "helper must snapshot every existing Work/legacy Branches id before create_window",
-  );
-  assert.match(
-    liveGwtHelperSource,
-    /async function topmostLiveWorkSurfaceId[\s\S]{0,400}?filter\(\(node\) => !\(node as HTMLElement\)\.hidden\)/,
-    "existing wizard targets must exclude hidden other-project Work surfaces",
-  );
-  assert.match(
-    liveGwtHelperSource,
-    /\.waitForFunction\(\(selector\) => \{[\s\S]{0,300}?filter\(\(node\) => !\(node as HTMLElement\)\.hidden\)/,
-    "materialized wizard targets must exclude hidden other-project Work surfaces",
-  );
-  assert.match(
-    liveGwtHelperSource,
-    /const createdWorkWindow = !preexistingWorkSurfaceIds\.has\(id\);/,
-    "cleanup ownership must come from the returned id, not from whether create_window was sent",
+    helper,
+    /kind:\s*"open_active_work_launch_wizard",\s*branch_name:\s*branchName/,
+    "helper must use the route that needs no Work/Branches window (Issue #7766)",
   );
   assert.doesNotMatch(
-    liveGwtHelperSource,
-    /const createdWorkWindow = !id;/,
-    "a hidden existing singleton must never be treated as helper-owned",
-  );
-  assert.match(
-    liveGwtHelperSource,
-    /cleanup:\s*async \(\) => \{\s*if \(!createdWorkWindow \|\| cleaned\) return;[\s\S]{0,700}?kind:\s*"close_window"/,
-    "cleanup must gate close_window on ownership of the returned id",
+    helper,
+    /"open_launch_wizard"|"create_window"|"close_window"/,
+    "the backend refuses an Issues window id, so the helper must not select, create, or close windows",
   );
 });
 
@@ -3836,12 +3587,12 @@ test("Agent Kanban Launch Agent action opens pending Launch Agent wizard with la
   );
   assert.match(
     appSource,
-    /case\s+"launch_wizard_open_error":[\s\S]{0,220}?agentKanbanPendingPlacement\.clear\(\);[\s\S]{0,120}?applyLaunchWizardOpenErrorEvent\(event\);/,
+    /case\s+"launch_wizard_open_error":[\s\S]{0,220}?agentKanbanPendingPlacement\.clear\(\);[\s\S]{0,120}?launchWizardOpenErrorModel\.update\(/,
     "backend wizard open errors must clear stale Kanban placement targets",
   );
   assert.match(
     appSource,
-    /case\s+"launch_wizard_state":[\s\S]{0,220}?agentKanbanPendingPlacement\.clear\(\);[\s\S]{0,120}?applyLaunchWizardStateEvent\(event\);/,
+    /case\s+"launch_wizard_state":[\s\S]{0,220}?agentKanbanPendingPlacement\.clear\(\);[\s\S]{0,120}?launchWizardStateModel\.update\(/,
     "backend wizard state must clear Kanban placement targets now owned by the launch session",
   );
 });
@@ -3923,15 +3674,12 @@ test("Board workspace id sync avoids stringify and reuses active Work id cache",
     "workspace_state id derivation must not remap active_work_projection on every render",
   );
 
-  const receiveBody = extractFunctionBody(appSource, "receive");
-  const activeProjectionCase = receiveBody.match(
-    /case\s+"active_work_projection":[\s\S]*?break;/,
-  );
-  assert.ok(activeProjectionCase, "expected active_work_projection receive case");
-  const cacheIndex = activeProjectionCase[0].indexOf(
+  const projectionRender = extractFunctionBody(appSource, "renderActiveWorkProjection");
+  assert.match(appSource, /activeWorkProjectionModel\.subscribe\(state => state, renderActiveWorkProjection\)/);
+  const cacheIndex = projectionRender.indexOf(
     "cacheActiveWorkProjectionWorkspaceIds(activeWorkProjection)",
   );
-  const syncIndex = activeProjectionCase[0].indexOf("syncCurrentProjectWorkspaceIds(");
+  const syncIndex = projectionRender.indexOf("syncCurrentProjectWorkspaceIds(");
   assert.ok(
     cacheIndex >= 0,
     "active_work_projection must update the cached active Work id set",
@@ -3941,7 +3689,7 @@ test("Board workspace id sync avoids stringify and reuses active Work id cache",
     "active_work_projection must sync Board ids after refreshing the cache",
   );
   assert.doesNotMatch(
-    activeProjectionCase[0],
+    projectionRender,
     /currentProjectWorkspaceId\s*=\s*deriveCurrentProjectWorkspaceIds/,
     "active_work_projection must not bypass the shared sync helper",
   );
@@ -4138,16 +3886,6 @@ test("Workspace Windows render key ignores viewport and includes window shell fi
     "agent_name",
     "agent_color",
     "status",
-    "geometry",
-    "x",
-    "y",
-    "width",
-    "height",
-    "minimized",
-    "maximized",
-    "z_index",
-    "tab_group_id",
-    "tab_group_active",
   ]) {
     assert.match(
       keyBody,
@@ -4196,207 +3934,6 @@ test("Workspace Windows render key avoids JSON stringify allocation", () => {
   );
 });
 
-test("Window List skips unchanged row rebuilds after updating open state", () => {
-  // SPEC-3064 Phase 3 (E7): the Window List dropdown renderer, its render
-  // key, and its rendered-key slot live in the project shell surface.
-  const renderWindowListBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderWindowList",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /let\s+renderedWindowListKey\s*=/,
-    "the project shell surface must track the last rendered Window List row key",
-  );
-  assert.match(
-    projectShellSurfaceSource,
-    /function\s+windowListRenderKey\s*\(/,
-    "the project shell surface must define a Window List render key helper",
-  );
-
-  const hiddenIndex = renderWindowListBody.indexOf("windowListPanel.hidden");
-  const ariaIndex = renderWindowListBody.indexOf("aria-expanded");
-  const keyIndex = renderWindowListBody.indexOf(
-    "const nextWindowListKey = windowListRenderKey();",
-  );
-  const closedGuardIndex = renderWindowListBody.indexOf("if (!windowListOpen)");
-  const closedSentinelIndex = renderWindowListBody.indexOf(
-    'renderedWindowListKey = "__closed__";',
-  );
-  const guardIndex = renderWindowListBody.indexOf(
-    "if (renderedWindowListKey === nextWindowListKey)",
-  );
-  const clearIndex = renderWindowListBody.indexOf("windowListPanel.innerHTML = \"\";");
-
-  assert.notEqual(hiddenIndex, -1, "renderWindowList must update panel hidden state");
-  assert.notEqual(ariaIndex, -1, "renderWindowList must update trigger aria-expanded");
-  assert.notEqual(closedGuardIndex, -1, "renderWindowList must have a closed fast path");
-  assert.notEqual(
-    closedSentinelIndex,
-    -1,
-    "closed Window List fast path must store a stable sentinel key",
-  );
-  assert.ok(
-    closedGuardIndex > hiddenIndex && closedGuardIndex > ariaIndex,
-    "closed Window List fast path must run after chrome hidden/expanded updates",
-  );
-  assert.ok(
-    closedGuardIndex < keyIndex,
-    "closed Window List fast path must return before key generation",
-  );
-  assert.ok(
-    closedSentinelIndex > closedGuardIndex && closedSentinelIndex < keyIndex,
-    "closed Window List fast path must store the sentinel before any key generation",
-  );
-  assert.match(
-    renderWindowListBody.slice(closedGuardIndex, keyIndex),
-    /return\s*;/,
-    "closed Window List fast path must return before windowListRenderKey()",
-  );
-  assert.ok(
-    keyIndex > hiddenIndex && keyIndex > ariaIndex,
-    "open Window List key must run after open state updates",
-  );
-  assert.ok(guardIndex > keyIndex, "renderWindowList must guard on the Window List key");
-  assert.ok(
-    guardIndex < clearIndex,
-    "unchanged Window List key must return before row clearing/rebuild",
-  );
-  assert.match(
-    renderWindowListBody.slice(guardIndex, clearIndex),
-    /return\s*;/,
-    "unchanged Window List key guard must return before clearing rows",
-  );
-
-  const toggleWindowListBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "toggleWindowList",
-  );
-  const invalidateIndex = toggleWindowListBody.indexOf("renderedWindowListKey = \"\";");
-  const renderIndex = toggleWindowListBody.indexOf("renderWindowList();");
-  const requestIndex = toggleWindowListBody.indexOf("requestWindowList();");
-  assert.notEqual(invalidateIndex, -1, "toggleWindowList must invalidate the Window List key");
-  assert.ok(
-    invalidateIndex < renderIndex && renderIndex < requestIndex,
-    "opening Window List must render current rows before requesting backend entries",
-  );
-});
-
-test("Window List row source rebuild avoids mapped intermediate arrays", () => {
-  const renderWindowListBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "renderWindowList",
-  );
-  assert.doesNotMatch(
-    renderWindowListBody,
-    /workspaceWindows\.map\s*\(/,
-    "Window List row rebuild must not allocate a mapped workspace-window lookup source",
-  );
-  assert.doesNotMatch(
-    renderWindowListBody,
-    /windowListEntries[\s\S]*?\.map\s*\(/,
-    "Window List row rebuild must not map backend entries before filtering",
-  );
-  assert.doesNotMatch(
-    renderWindowListBody,
-    /\.filter\s*\(/,
-    "Window List row rebuild must avoid chained filter allocation",
-  );
-  // SPEC-3038 (2026-06-20): rows now come from the cross-tab window-list
-  // model grouped by project tab, rendered with direct loops (no inline alloc).
-  assert.match(
-    renderWindowListBody,
-    /for\s*\(\s*const\s+group\s+of\s+model\.groups\s*\)/,
-    "Window List row rebuild must iterate the cross-tab model groups with a direct loop",
-  );
-  assert.match(
-    renderWindowListBody,
-    /for\s*\(\s*const\s+entry\s+of\s+group\.entries\s*\)/,
-    "Window List row rebuild must derive per-group entries with a direct loop",
-  );
-});
-
-test("Window List render key ignores viewport and includes row shell fields", () => {
-  const keyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "windowListRenderKey",
-  );
-  // appendRenderKeyPart stays in app.js (shared with the render keys that
-  // remained there) and reaches the surface through the deps bag.
-  assert.match(
-    appSource,
-    /function\s+appendRenderKeyPart\s*\(/,
-    "app.js must expose the primitive render-key append helper",
-  );
-  assert.match(
-    keyBody,
-    /appendRenderKeyPart\s*\(/,
-    "Window List key must append primitive fields directly",
-  );
-  assert.doesNotMatch(
-    keyBody,
-    /JSON\.stringify\s*\(/,
-    "Window List key must not serialize an object graph while open",
-  );
-  assert.doesNotMatch(
-    keyBody,
-    /\.map\s*\(/,
-    "Window List key must not allocate mapped arrays while open",
-  );
-  assert.match(
-    keyBody,
-    /active_tab_id/,
-    "Window List key must include active tab identity",
-  );
-  assert.match(
-    keyBody,
-    /windowListEntries/,
-    "Window List key must include server-provided window_list entries",
-  );
-  assert.match(
-    keyBody,
-    /groupProjectWindowList\s*\(/,
-    "Window List key must include the cross-tab window-list model identity/order",
-  );
-  assert.match(
-    keyBody,
-    /runtimeStateForWindow\s*\(/,
-    "Window List key must include runtime state used by status chips",
-  );
-  for (const field of [
-    "id",
-    "preset",
-    "title",
-    "dynamic_title",
-    "dynamic_title_detail",
-    "purpose_title",
-    "agent_id",
-    "agent_color",
-    "status",
-    "geometry",
-    "x",
-    "y",
-    "width",
-    "height",
-    "minimized",
-    "maximized",
-    "z_index",
-    "tab_group_id",
-    "tab_group_active",
-  ]) {
-    assert.match(
-      keyBody,
-      new RegExp(`\\b${field}\\b`),
-      `Window List key must include ${field}`,
-    );
-  }
-  assert.doesNotMatch(
-    keyBody,
-    /\bviewport\b/,
-    "Window List key must ignore viewport-only state",
-  );
-});
-
 test("Static project chrome renderers guard unchanged DOM writes", () => {
   assert.match(
     appSource,
@@ -4417,8 +3954,8 @@ test("Static project chrome renderers guard unchanged DOM writes", () => {
   );
   assert.match(
     projectShellSurfaceSource,
-    /let\s+renderedActionAvailabilityKey\s*=/,
-    "the project shell surface must track the last rendered action availability key",
+    /let\s+renderedProjectPickerKey\s*=/,
+    "the project shell surface must track the last rendered picker key",
   );
 
   const renderAppVersionBody = extractFunctionBody(appSource, "renderAppVersion");
@@ -4471,23 +4008,7 @@ test("Static project chrome renderers guard unchanged DOM writes", () => {
     "renderProjectOnboarding must return before unchanged onboarding DOM writes",
   );
 
-  const updateActionAvailabilityBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "updateActionAvailability",
-  );
-  const actionKeyIndex = updateActionAvailabilityBody.indexOf(
-    "const nextActionAvailabilityKey = actionAvailabilityRenderKey(activeTab);",
-  );
-  const actionGuardIndex = updateActionAvailabilityBody.indexOf(
-    "if (renderedActionAvailabilityKey === nextActionAvailabilityKey)",
-  );
-  const disabledIndex = updateActionAvailabilityBody.indexOf("addButton.disabled");
-  assert.ok(
-    actionKeyIndex !== -1 &&
-      actionGuardIndex > actionKeyIndex &&
-      actionGuardIndex < disabledIndex,
-    "updateActionAvailability must return before unchanged disabled-state DOM writes",
-  );
+
 });
 
 test("App version label opens latest release notes when an update is available", () => {
@@ -4531,17 +4052,7 @@ test("Static project chrome keys ignore workspace geometry and include visible t
     );
   }
 
-  const actionKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "actionAvailabilityRenderKey",
-  );
-  assert.match(
-    actionKeyBody,
-    /activeTab/,
-    "Action Availability key must include active-tab availability",
-  );
-
-  for (const keyBody of [pickerKeyBody, onboardingKeyBody, actionKeyBody]) {
+  for (const keyBody of [pickerKeyBody, onboardingKeyBody]) {
     for (const workspaceField of ["viewport", "windows", "geometry"]) {
       assert.doesNotMatch(
         keyBody,
@@ -4572,7 +4083,6 @@ test("Static project chrome reuses the renderAppState active tab lookup", () => 
   const renderAppStateBody = extractFunctionBody(appSource, "renderAppState");
   const tabLookupIndex = renderAppStateBody.indexOf("const tab = activeProjectTab();");
   const pickerCallIndex = renderAppStateBody.indexOf("renderProjectPicker(tab);");
-  const actionCallIndex = renderAppStateBody.indexOf("updateActionAvailability(tab);");
   const onboardingCallIndex = renderAppStateBody.indexOf("renderProjectOnboarding(tab);");
   const workspaceCallIndex = renderAppStateBody.indexOf(
     "renderWorkspace(tab?.workspace || emptyWorkspace());",
@@ -4580,7 +4090,6 @@ test("Static project chrome reuses the renderAppState active tab lookup", () => 
   assert.ok(
     tabLookupIndex >= 0 &&
       pickerCallIndex > tabLookupIndex &&
-      actionCallIndex > tabLookupIndex &&
       onboardingCallIndex > tabLookupIndex &&
       workspaceCallIndex > tabLookupIndex,
     "renderAppState must resolve the active tab once and pass it through static chrome and workspace renderers",
@@ -4590,11 +4099,7 @@ test("Static project chrome reuses the renderAppState active tab lookup", () => 
     projectShellSurfaceSource,
     "projectPickerRenderKey",
   );
-  const actionKeyBody = extractFunctionBody(
-    projectShellSurfaceSource,
-    "actionAvailabilityRenderKey",
-  );
-  for (const keyBody of [pickerKeyBody, actionKeyBody]) {
+  for (const keyBody of [pickerKeyBody]) {
     assert.doesNotMatch(
       keyBody,
       /activeProjectTab\s*\(\s*\)/,
@@ -4686,11 +4191,6 @@ test("Per-window render key covers DOM shell fields and removal cleanup", () => 
   );
   assert.match(
     keyBody,
-    /windowGroupId\s*\(\s*windowData\s*\)/,
-    "per-window key must derive the tab group for tab strip inputs",
-  );
-  assert.match(
-    keyBody,
     /appendRenderKeyPart\s*\(/,
     "per-window key must append primitive key fields directly",
   );
@@ -4722,15 +4222,6 @@ test("Per-window render key covers DOM shell fields and removal cleanup", () => 
     "agent_id",
     "agent_color",
     "status",
-    "geometry",
-    "x",
-    "y",
-    "width",
-    "height",
-    "z_index",
-    "tab_group_id",
-    "tab_group_active",
-    "tabs",
   ]) {
     assert.match(
       keyBody,
@@ -4766,25 +4257,13 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
     /windowTabsFor\s*\(\s*windowData\s*\)/,
     "per-window key must avoid allocating a filtered tab array",
   );
-  assert.match(
-    keyBody,
-    /for\s*\(\s*const\s+tab\s+of\s+activeWorkspace\s*\(\s*\)\.windows\s*\|\|\s*\[\]\s*\)/,
-    "per-window key must iterate workspace tab candidates directly",
-  );
-  assert.match(
-    keyBody,
-    /windowGroupId\s*\(\s*tab\s*\)\s*!==\s*tabGroupId[\s\S]+continue\s*;/,
-    "per-window key must keep only tabs in the same group",
-  );
+  assert.doesNotMatch(keyBody, /windowGroupId|tabGroupId|activeWorkspace/);
   for (const field of [
     "runtime_state",
     "detail",
     "display_title",
     "title_tooltip",
     "role_badge",
-    "tabs",
-    "tab_group_id",
-    "tab_group_active",
   ]) {
     assert.match(
       keyBody,
@@ -4811,13 +4290,12 @@ test("fixed window template keeps actions without a resize handle", () => {
     /<div class="window-actions">[\s\S]*?<\/div>/,
   );
   assert.ok(windowActions, "window-actions block must exist");
-  assert.match(windowActions[0], /data-action="close"/, "close must remain");
+  assert.doesNotMatch(windowActions[0], /data-action="(?:close|minimize-to-issue)"/, "fixed surfaces have no canvas close or minimize");
   assert.doesNotMatch(
     windowActions[0],
     /data-action="stop"/,
     "the agent-STOP button moved to the Issue row menu (SPEC #3885 FR-015)",
   );
-  assert.match(windowActions[0], /data-action="minimize-to-issue"/, "minimize must be present");
   assert.match(windowActions[0], /data-action="open-issue"/, "the Issue popup must be present");
   assert.match(windowActions[0], /data-action="restart"/, "RESTART must be present");
   assert.doesNotMatch(
@@ -5079,15 +4557,15 @@ test("Terminal output decode is deferred out of the receive path", () => {
   );
 });
 
-test("Hidden window output is gated while Agents retain shared preview buffers", () => {
+test("Hidden window output is gated while PM and Agents retain their VT buffers", () => {
   const batcherConfig = appSource.match(
     /const\s+terminalOutputBatcher\s*=\s*createTerminalOutputBatcher\(\{([\s\S]*?)\n\s{6}\}\);/,
   );
   assert.ok(batcherConfig, "app.js must configure the terminal output batcher");
   assert.match(
     batcherConfig[1],
-    /canWrite:\s*\(windowId\)\s*=>\s*\(agentsHost\s*&&\s*agentsSurface\?\.contains\(windowId\)\)\s*\|\|\s*canRefreshTerminalViewport\(windowId\)/,
-    "Agents must keep shared Issue preview buffers current while other hidden windows retain output gating",
+    /canWrite:\s*\(windowId\)\s*=>\s*\{\s*const runtime = terminalMap\.get\(windowId\);\s*return runtime\?\.isReady === true\s*&& runtime\.snapshotWriteCoordinator\?\.shouldDeferOutput\(\) !== true\s*&& \(workspaceWindowById\(windowId\)\?\.is_pm\s*\|\|\s*worksSurface\?\.contains\(windowId\)\s*\|\|\s*canRefreshTerminalViewport\(windowId\)\)/,
+    "ready PM and retained Works must consume output without a visible host while missing/unfit/barrier and other hidden windows retain output gating",
   );
 
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
@@ -5201,17 +4679,6 @@ test("Operator telemetry key avoids JSON stringify allocation", () => {
   );
 });
 
-test("SPEC-3038 (2026-06-20): telemetry key includes windows so the badge updates on non-agent window changes", () => {
-  // Without `windows` in the cache key, adding/removing a surface (non-agent)
-  // window leaves the agent counts unchanged, so applyOperatorTelemetryCounts
-  // short-circuits and the rail Windows badge never refreshes.
-  const keyBody = extractFunctionBody(appSource, "operatorTelemetryRenderKey");
-  assert.match(
-    keyBody,
-    /appendRenderKeyPart\(parts,\s*"windows"\)/,
-    "telemetry render key must include the windows count",
-  );
-});
 
 // SPEC-2356 — branch telemetry forwards only `branches` through the guarded
 // applyOperatorTelemetryCounts helper; the dead Sidebar Layers `git` counter is
@@ -5219,18 +4686,23 @@ test("SPEC-3038 (2026-06-20): telemetry key includes windows so the badge update
 test("branch_entries telemetry uses the guarded helper without the retired git layer (SPEC-2356)", () => {
   const branchCase = appSource.match(/case\s+"branch_entries":[\s\S]*?break;/);
   assert.ok(branchCase, "expected branch_entries receive case");
+  assert.match(branchCase[0], /branchEntriesViewModel\.update\(/);
+  assert.doesNotMatch(branchCase[0], /renderBranches\(|applyOperatorTelemetryCounts\(/);
+  assert.match(appSource, /branchEntriesViewModel\.subscribe\(state => state, renderBranchEntries\)/);
+  const view = extractFunctionBody(appSource, "renderBranchEntries");
+  assert.match(view, /renderBranches\(windowId\)[\s\S]*applyOperatorTelemetryCounts\(/);
   assert.match(
-    branchCase[0],
+    view,
     /applyOperatorTelemetryCounts\(\{\s*branches:\s*branchesCount,\s*\}\)/,
     "branch telemetry must route through the guarded applyOperatorTelemetryCounts helper",
   );
   assert.doesNotMatch(
-    branchCase[0],
+    view,
     /git:\s*branchesCount/,
     "the dead Sidebar Layers git counter must no longer be forwarded",
   );
   assert.doesNotMatch(
-    branchCase[0],
+    view,
     /window\.__operatorShell\?\.applyTelemetryCounts/,
     "branch telemetry must not call applyTelemetryCounts directly",
   );
@@ -5274,30 +4746,16 @@ test("app.css must not redeclare display for the Workspace overview shell", () =
 
 // --- SPEC #3206 v2: notification center (bell + unread badge + drawer) ---
 
-test("SPEC #3206 v2: the System rail group carries the notification bell with an unread badge (FR-009)", () => {
-  const system = document.querySelector(".op-rail__group--system");
-  assert.ok(system, "System rail group exists");
-  const bell = system.querySelector('.op-rail__item[data-cmd="toggle-notifications"]');
-  assert.ok(bell, "bell lives in the System group and dispatches through data-cmd");
-  assert.equal(bell.id, "op-notifications-button");
-  assert.equal(bell.getAttribute("type"), "button");
-  assert.ok(bell.getAttribute("aria-label"), "icon-only button carries an aria-label");
-  assert.equal(bell.getAttribute("aria-controls"), "notification-center");
-  assert.equal(bell.getAttribute("aria-expanded"), "false", "drawer closed at rest");
-  const icon = bell.querySelector(".op-rail__icon");
-  assert.equal(icon?.getAttribute("aria-hidden"), "true");
-  const flyout = bell.querySelector(".op-rail__flyout");
-  assert.equal(flyout?.getAttribute("aria-hidden"), "true");
-  assert.ok(flyout.querySelector(".op-rail__flyout-label")?.textContent?.trim());
-  const badge = bell.querySelector(".op-rail__badge");
-  assert.ok(badge, "unread badge element is part of the bell");
-  assert.equal(badge.hidden, true, "badge hidden at rest (0 unread)");
-  assert.equal(badge.getAttribute("aria-hidden"), "true", "count is mirrored into the aria-label instead");
-  // FR-009 keeps the rail group order intact (no new group).
+test("SPEC #3206 v2: the notification bell lives in the shared header, not the rail (FR-009, Issue #7740)", () => {
+  // app-chrome.test.mjs owns the bell's own contract (id, count, aria state).
+  assert.equal(document.querySelector('.op-rail [data-cmd="toggle-notifications"]'), null);
+  assert.equal(document.querySelector(".op-rail #op-notifications-button"), null);
+  assert.ok(document.querySelector(".project-bar.app-head #app-head-nav"), "the header nav hosts the bell");
+  // The rail group order stays intact.
   const groups = Array.from(document.querySelectorAll(".op-rail > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Navigate", "Surfaces", "Windows", "Agents", "System"]);
+  assert.deepEqual(groups, ["Navigate", "Surfaces"]);
 });
 
 test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle, Esc closes, badge is wired (FR-009 / FR-014)", () => {
@@ -5311,7 +4769,7 @@ test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle,
     /if \(notificationCenter\.isOpen\(\)\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
     "Esc closes the drawer through the shared keydown chain",
   );
-  assert.match(appSource, /import \{ createNotificationCenter, renderNotificationBell \} from "\/notification-center\.js";/);
+  assert.match(appSource, /import \{ createNotificationCenter \} from "\/notification-center\.js";/);
   assert.match(appSource, /const notificationCenter = createNotificationCenter\(\{\s*document/);
   assert.match(
     appSource,
@@ -5320,8 +4778,8 @@ test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle,
   );
   assert.match(
     appSource,
-    /notificationCenter\.onUnreadChange\(\(count, hasError\) =>[\s\S]{0,400}renderNotificationBell\(\{/,
-    "unread changes re-render the bell badge",
+    /const syncNotificationBell = \(\) => appChrome\.setNotifications\(\{[\s\S]{0,300}notificationCenter\.onUnreadChange\(syncNotificationBell\);\s*notificationCenter\.onOpenChange\(syncNotificationBell\);/,
+    "unread and drawer changes re-render the header bell",
   );
 });
 
@@ -5334,8 +4792,8 @@ test("SPEC #3206 v2: notification-center / badge CSS only references defined Ope
       defined.add(m[1]);
     }
   }
-  const blocks = frontendStyle.match(/\.(?:notification-center|op-rail__badge)[^{}]*\{[^}]*\}/g) ?? [];
-  assert.ok(blocks.length >= 8, `expected the .notification-center / .op-rail__badge rule family (got ${blocks.length})`);
+  const blocks = frontendStyle.match(/\.(?:notification-center|app-head__count)[^{}]*\{[^}]*\}/g) ?? [];
+  assert.ok(blocks.length >= 8, `expected the .notification-center / .app-head__count rule family (got ${blocks.length})`);
   for (const block of blocks) {
     assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b/, `raw hex in ${block.split("\n")[0]}`);
     assert.doesNotMatch(block, /\brgba?\(/, `raw rgb in ${block.split("\n")[0]}`);
@@ -5349,7 +4807,7 @@ test("SPEC #3206 v2: notification-center / badge CSS only references defined Ope
   assert.match(frontendStyle, /\.notification-center__item\[data-severity="critical"\]\s*\{[^}]*--color-state-blocked/);
   assert.match(frontendStyle, /\.notification-center__item\[data-severity="warning"\]\s*\{[^}]*--color-state-needs-input/);
   assert.match(frontendStyle, /\.notification-center__severity\[data-severity="critical"\]\s*\{[^}]*border-radius/);
-  assert.match(frontendStyle, /\.op-rail__badge\[data-has-error="true"\]\s*\{[^}]*--color-state-blocked/);
+  assert.match(frontendStyle, /\.app-head__count\[data-has-error="true"\]\s*\{[^}]*--color-state-blocked/);
   // history scrolls inside the drawer body
   assert.match(frontendStyle, /\.notification-center__body\s*\{[^}]*overflow-y:\s*auto/);
   // User ruling 2026-09-04: errors are read in ONE place, so the Issue
@@ -5390,13 +4848,12 @@ test("window navigation publishes the selected pane without changing layout", ()
   assert.match(body, /windowId, notifyFocus, serial:/);
   assert.doesNotMatch(body, /activate_window_tab|splitSurfaces\.close|pendingFrameWindowId/);
 });
-test("fixed surface bounds use the visible host dimensions", () => {
-  const body = extractFunctionBody(appSource, "visibleBounds");
-  const bounds = new Function("document", body);
-  const area = { clientWidth: 1200, clientHeight: 800 };
-  const doc = { querySelector: selector => {
-    assert.equal(selector, ".surface-area");
-    return area;
-  } };
-  assert.deepEqual(bounds(doc), { x: 0, y: 0, width: 1200, height: 800 });
+
+// Issue #7646 AC-1: the agent ledger opens from the header. Issue #7740 moved
+// the entry into the shared header's nav (app-chrome.test.mjs).
+test("Issue #7646: the shared header opens the agent ledger", () => {
+  assert.equal(document.getElementById("open-agents-button"), null, "the old top-bar entry is gone");
+  assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
+  // Issue #7649: the rail's Agents is the project's agents screen.
+  assert.match(appSource, /surface === "agents" \? openAgents\("project"\) : openSurface\(surface\)/);
 });

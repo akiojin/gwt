@@ -14,14 +14,14 @@
 //! Per-session rows are gathered by [`collect_sessions`], which enumerates the
 //! gwt session store and reads each session's local rollout / transcript.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use gwt_agent::{AgentId, AgentStatus};
 use gwt_config::{usage_config::UsageConfig, Settings};
+use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::usage::{
     cache::UsageCache,
     claude, codex,
@@ -29,12 +29,16 @@ use gwt_core::usage::{
     ProviderConsumption, ProviderUsage, SessionUsage, UsageProvider, UsageSnapshot, UsageState,
     WindowKind,
 };
+use time::Duration as SignedDuration;
 use tokio::sync::Notify;
 use tokio::time::{interval, MissedTickBehavior};
 
 use crate::embedded_server::ClientHub;
 use crate::OutboundEvent;
 use gwt::BackendEvent;
+
+#[path = "usage_sources.rs"]
+mod sources;
 
 /// Base polling cadence. Codex (local) refreshes every tick; Claude is further
 /// gated by [`should_fetch_claude`].
@@ -88,7 +92,7 @@ async fn run(
         if !clients.has_clients() {
             continue;
         }
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let roots = project_roots
             .read()
             .map(|roots| roots.clone())
@@ -107,14 +111,16 @@ async fn run(
         // Issue #5597: only meaningful changes need a GUI-thread update.
         // The existing terminal-convergence clock still sweeps pending quota
         // candidates even when the account observation remains unchanged.
-        if account_usage_changed(&mut observed_accounts, &snapshot.accounts) {
-            observe_accounts(snapshot.accounts.clone());
+        let monitored = monitor_rows(&snapshot.accounts);
+        if account_usage_changed(&mut observed_accounts, &monitored) {
+            observe_accounts(monitored);
         }
         clients.dispatch(vec![OutboundEvent::broadcast(
             BackendEvent::ProviderUsage {
                 accounts: snapshot.accounts,
                 sessions: snapshot.sessions,
                 consumption: snapshot.consumption,
+                providers: snapshot.providers,
             },
         )]);
     }
@@ -151,9 +157,9 @@ fn account_usage_changed(
 fn reconcile_project_accounts(
     project_roots: &[PathBuf],
     accounts: &[ProviderUsage],
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) {
-    let timestamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let timestamp = now.to_rfc3339_millis();
     let prefs_paths = project_roots
         .iter()
         .map(|root| gwt::issue_monitor_prefs_path_for_repo_path(root))
@@ -191,7 +197,7 @@ fn reconcile_project_accounts(
 /// `issue.monitor.status` reads them. The status bar was the only place these
 /// readings went, so a JSON reader could not see the usage a hold sat beside.
 /// A failed write costs that reader one tick, never the poll itself.
-fn publish_accounts(accounts: &[ProviderUsage], now: DateTime<Utc>) {
+fn publish_accounts(accounts: &[ProviderUsage], now: UtcTimestamp) {
     let path = gwt_core::usage::snapshot_store::provider_usage_snapshot_path();
     if let Err(error) =
         gwt_core::usage::snapshot_store::write_provider_usage_snapshot(&path, accounts, now)
@@ -204,6 +210,30 @@ fn publish_accounts(accounts: &[ProviderUsage], now: DateTime<Utc>) {
     }
 }
 
+/// Per-account fetch state: the identity last seen in the account's home, the
+/// Codex observation boundary, and the Claude cache and HTTP cadence.
+#[derive(Default)]
+struct AccountState {
+    codex_account_id: Option<String>,
+    codex_auth_observed: bool,
+    codex_authenticated_at: Option<UtcTimestamp>,
+    claude_account_id: Option<String>,
+    cached_claude: Option<ProviderUsage>,
+    last_claude_fetch: Option<UtcTimestamp>,
+}
+
+impl AccountState {
+    /// Returns whether the identity changed.
+    fn observe_claude_identity(&mut self, identity: Option<String>) -> bool {
+        if self.claude_account_id == identity {
+            return false;
+        }
+        self.claude_account_id = identity;
+        self.cached_claude = None;
+        true
+    }
+}
+
 /// Mutable state carried across polls (Claude cache + cadence + UA +
 /// consumption cache).
 #[derive(Default)]
@@ -211,15 +241,208 @@ struct Poller {
     #[cfg(test)]
     collection_thread: Option<std::thread::ThreadId>,
     transcripts: UsageCache,
-    codex_account_id: Option<String>,
-    codex_auth_observed: bool,
-    codex_authenticated_at: Option<DateTime<Utc>>,
-    claude_account_id: Option<String>,
-    cached_claude: Option<ProviderUsage>,
-    last_claude_fetch: Option<DateTime<Utc>>,
+    /// The default credential home of each provider (the rows Issues reads).
+    primary: AccountState,
+    /// Issue #7841: the other pool accounts, by pool account id.
+    pool: HashMap<String, AccountState>,
+    /// Codex conversation id → the pool account with its own home that ran
+    /// it. Account homes share `sessions/`, so rollouts are attributed here.
+    codex_owners: HashMap<String, String>,
     cached_user_agent: Option<String>,
     cached_consumption: Vec<ProviderConsumption>,
-    last_consumption_at: Option<DateTime<Utc>>,
+    last_consumption_at: Option<UtcTimestamp>,
+}
+
+/// No official usage source exists for this provider yet (Issue #7841 AC-2).
+const NO_OFFICIAL_USAGE_SOURCE: &str = "no official usage source";
+
+/// The usage provider of a pool account's tool.
+fn provider_for_tool(tool: &str) -> Option<UsageProvider> {
+    sources::usage_provider(&gwt_agent::resolve_agent_id(tool)?)
+}
+
+/// The default-home account id of `provider` in the pool store.
+fn default_account_id(
+    store: &gwt::execution_environments::Store,
+    provider: UsageProvider,
+) -> String {
+    store
+        .accounts
+        .iter()
+        .find(|account| {
+            account.credential_home.is_none() && provider_for_tool(&account.tool) == Some(provider)
+        })
+        .map_or_else(
+            || provider.agent_command().to_string(),
+            |account| account.id.clone(),
+        )
+}
+
+/// The rows Issues' quota handling and `issue.monitor.status` read: the
+/// default home's Codex and Claude rows, as before accounts were pooled.
+fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
+    let mut seen = HashSet::new();
+    accounts
+        .iter()
+        .filter(|account| {
+            matches!(
+                account.provider,
+                UsageProvider::Codex | UsageProvider::ClaudeCode
+            ) && seen.insert(account.provider)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Codex conversations run by pool accounts that have a home of their own.
+fn codex_owners(sessions: &[Arc<gwt_agent::Session>]) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for session in sessions {
+        let Some(account) = session
+            .execution_account
+            .as_ref()
+            .filter(|account| account.credential_home.is_some())
+        else {
+            continue;
+        };
+        if session_provider(&session.agent_id) != Some(UsageProvider::Codex) {
+            continue;
+        }
+        for id in session.agent_session_id.iter().chain(
+            session
+                .session_history
+                .iter()
+                .map(|entry| &entry.agent_session_id),
+        ) {
+            owners.insert(id.clone(), account.account_id.clone());
+        }
+    }
+    owners
+}
+
+/// One Codex account's row from the rollouts `include` accepts.
+fn codex_row(
+    transcripts: &mut UsageCache,
+    state: &mut AccountState,
+    home: &std::path::Path,
+    include: impl Fn(&std::path::Path) -> bool,
+    now: UtcTimestamp,
+) -> (ProviderUsage, bool) {
+    let identity = codex::read_auth_account_identity(home);
+    let changed = !state.codex_auth_observed || state.codex_account_id != identity;
+    if changed {
+        state.codex_authenticated_at = if state.codex_auth_observed {
+            Some(now)
+        } else {
+            codex::auth_modified_at(home)
+        };
+        state.codex_account_id = identity;
+        state.codex_auth_observed = true;
+    }
+    let account =
+        transcripts.codex_account_matching(home, now, state.codex_authenticated_at, include);
+    if account.account_id != state.codex_account_id {
+        // The auth file changed during collection. Publish identity only;
+        // the next tick will establish the new observation boundary.
+        return (
+            ProviderUsage {
+                account_id: account.account_id,
+                ..ProviderUsage::degraded(UsageProvider::Codex, UsageState::NoData)
+            },
+            changed,
+        );
+    }
+    (account, changed)
+}
+
+/// One Claude account's row. `resolve` reads only that account's own
+/// credentials. Returns whether the identity changed.
+async fn claude_row(
+    state: &mut AccountState,
+    cached_user_agent: &mut Option<String>,
+    home: &std::path::Path,
+    resolve: fn(&std::path::Path) -> Option<claude::ClaudeCreds>,
+    now: UtcTimestamp,
+    force: bool,
+) -> (ProviderUsage, bool) {
+    let creds = resolve(home);
+    let mut changed =
+        state.observe_claude_identity(creds.as_ref().and_then(|creds| creds.account_id.clone()));
+    let Some(creds) = creds else {
+        return (
+            ProviderUsage::degraded(
+                UsageProvider::ClaudeCode,
+                UsageState::Unavailable {
+                    reason: "no credentials".to_string(),
+                },
+            ),
+            changed,
+        );
+    };
+    if force || should_fetch_claude(state.last_claude_fetch, now) {
+        let user_agent = match cached_user_agent.clone() {
+            Some(user_agent) => user_agent,
+            None => match claude::claude_user_agent() {
+                Ok(user_agent) => {
+                    *cached_user_agent = Some(user_agent.clone());
+                    user_agent
+                }
+                Err(error) => {
+                    state.last_claude_fetch = Some(now);
+                    return (
+                        serve_stale_cached_or(
+                            &state.cached_claude,
+                            now,
+                            ProviderUsage::degraded(
+                                UsageProvider::ClaudeCode,
+                                UsageState::Unavailable {
+                                    reason: format!("Claude version probe unavailable: {error}"),
+                                },
+                            ),
+                        ),
+                        changed,
+                    );
+                }
+            },
+        };
+        let fresh = claude::fetch_claude_account(&creds, &user_agent, now).await;
+        state.last_claude_fetch = Some(now);
+        let current_identity = resolve(home).and_then(|creds| creds.account_id);
+        if current_identity != creds.account_id {
+            changed |= state.observe_claude_identity(current_identity);
+            return (
+                ProviderUsage {
+                    account_id: state.claude_account_id.clone(),
+                    ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData)
+                },
+                changed,
+            );
+        }
+        // Only a successful fetch (windows or credits) replaces the cache. A
+        // transient failure (429 / auth / network) keeps the last good
+        // value shown as stale instead of wiping the display.
+        if !fresh.windows.is_empty() || fresh.extra_usage.is_some() {
+            state.cached_claude = Some(fresh.clone());
+            return (fresh, changed);
+        }
+        return (
+            serve_stale_cached_or(&state.cached_claude, now, fresh),
+            changed,
+        );
+    }
+
+    // Within the cooldown window: reuse the cached value with staleness.
+    (
+        serve_cached_or(
+            &state.cached_claude,
+            now,
+            ProviderUsage {
+                account_id: state.claude_account_id.clone(),
+                ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData)
+            },
+        ),
+        changed,
+    )
 }
 
 impl Poller {
@@ -228,31 +451,65 @@ impl Poller {
     /// HTTP futures still use the shared runtime.
     async fn poll_in_background(
         mut self,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
         force: bool,
         project_roots: Vec<PathBuf>,
     ) -> Result<(Self, UsageSnapshot), tokio::task::JoinError> {
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let snapshot = runtime.block_on(self.poll_once(now, force));
-            publish_accounts(&snapshot.accounts, now);
-            reconcile_project_accounts(&project_roots, &snapshot.accounts, now);
+            let monitored = monitor_rows(&snapshot.accounts);
+            publish_accounts(&monitored, now);
+            reconcile_project_accounts(&project_roots, &monitored, now);
             (self, snapshot)
         })
         .await
     }
 
-    async fn poll_once(&mut self, now: DateTime<Utc>, force: bool) -> UsageSnapshot {
+    async fn poll_once(&mut self, now: UtcTimestamp, force: bool) -> UsageSnapshot {
         #[cfg(test)]
         {
             self.collection_thread = Some(std::thread::current().id());
         }
         self.transcripts.begin_poll();
         let config = Settings::load().unwrap_or_default().usage;
-        let accounts = vec![
-            self.codex_account(&config, now),
-            self.claude_account(&config, now, force).await,
-        ];
+        let store = gwt::execution_environments::load().unwrap_or_default();
+        self.codex_owners = codex_owners(
+            &crate::session_ledger_cache::SessionLedgerCache::new()
+                .load_shared(&gwt_core::paths::gwt_sessions_dir()),
+        );
+        // The registry borrows the poller for this poll only.
+        let (providers, mut accounts) = {
+            let mut registry = sources::default_account_sources();
+            let providers = registry.descriptors();
+            let accounts = registry
+                .poll_all(&mut sources::PollContext {
+                    poller: self,
+                    config: &config,
+                    now,
+                    force,
+                })
+                .await;
+            (providers, accounts)
+        };
+        for account in &mut accounts {
+            account.pool_account_id = Some(default_account_id(&store, account.provider));
+        }
+        let providers = providers
+            .into_iter()
+            .map(|mut descriptor| {
+                descriptor.default_account_id =
+                    Some(default_account_id(&store, descriptor.provider));
+                descriptor
+            })
+            .collect();
+        accounts.extend(self.pool_accounts(&config, &store, now, force).await);
+        gwt_core::usage::account_limits::attach_account_limits(
+            &mut accounts,
+            &gwt_core::usage::account_limits::read_account_limits(
+                &gwt_core::usage::account_limits::account_limits_path(),
+            ),
+        );
         let consumption = self.consumption(&config, &accounts, now, force);
         let sessions = collect_sessions(&config, &mut self.transcripts);
         self.transcripts.end_poll();
@@ -260,7 +517,80 @@ impl Poller {
             accounts,
             sessions,
             consumption,
+            providers,
         }
+    }
+
+    /// Issue #7841: one row per pool account other than the default homes,
+    /// in pool order. Tools gwt cannot read usage for say so. The default
+    /// homes' rows come from the usage source registry (SPEC #7347).
+    async fn pool_accounts(
+        &mut self,
+        config: &UsageConfig,
+        store: &gwt::execution_environments::Store,
+        now: UtcTimestamp,
+        force: bool,
+    ) -> Vec<ProviderUsage> {
+        let mut rows = Vec::new();
+        let mut kept = HashSet::new();
+        for account in &store.accounts {
+            let Some(provider) = provider_for_tool(&account.tool) else {
+                continue;
+            };
+            let home = account.credential_home.as_deref().map(PathBuf::from);
+            let mut row = match (provider, home) {
+                (_, None) => continue,
+                (UsageProvider::Codex, Some(_)) if !config.codex_enabled => {
+                    ProviderUsage::degraded(provider, UsageState::Disabled)
+                }
+                (UsageProvider::ClaudeCode, Some(_)) if !config.claude_account_enabled => {
+                    ProviderUsage::degraded(provider, UsageState::Disabled)
+                }
+                (UsageProvider::Codex, Some(home)) => {
+                    kept.insert(account.id.clone());
+                    let state = self.pool.entry(account.id.clone()).or_default();
+                    let owners = &self.codex_owners;
+                    codex_row(
+                        &mut self.transcripts,
+                        state,
+                        &home,
+                        |path| {
+                            codex::rollout_session_id(path)
+                                .and_then(|id| owners.get(id))
+                                .is_some_and(|owner| owner == &account.id)
+                        },
+                        now,
+                    )
+                    .0
+                }
+                (UsageProvider::ClaudeCode, Some(home)) => {
+                    kept.insert(account.id.clone());
+                    let mut state = self.pool.remove(&account.id).unwrap_or_default();
+                    let row = claude_row(
+                        &mut state,
+                        &mut self.cached_user_agent,
+                        &home,
+                        claude::resolve_claude_config_dir_creds,
+                        now,
+                        force,
+                    )
+                    .await
+                    .0;
+                    self.pool.insert(account.id.clone(), state);
+                    row
+                }
+                _ => ProviderUsage::degraded(
+                    provider,
+                    UsageState::Unknown {
+                        reason: NO_OFFICIAL_USAGE_SOURCE.to_string(),
+                    },
+                ),
+            };
+            row.pool_account_id = Some(account.id.clone());
+            rows.push(row);
+        }
+        self.pool.retain(|id, _| kept.contains(id));
+        rows
     }
 
     /// Daily/weekly consumption rollups. Heavy (scans many files), so it is
@@ -271,15 +601,14 @@ impl Poller {
         &mut self,
         config: &UsageConfig,
         accounts: &[ProviderUsage],
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
         force: bool,
     ) -> Vec<ProviderConsumption> {
         let due = force
             || match self.last_consumption_at {
                 None => true,
                 Some(at) => {
-                    now.signed_duration_since(at)
-                        >= chrono::Duration::seconds(CONSUMPTION_CACHE_SECS)
+                    now.signed_duration_since(at) >= SignedDuration::seconds(CONSUMPTION_CACHE_SECS)
                 }
             };
         if !due {
@@ -303,50 +632,34 @@ impl Poller {
         out
     }
 
-    fn codex_account(&mut self, config: &UsageConfig, now: DateTime<Utc>) -> ProviderUsage {
+    /// The default Codex home's row. Conversations run by another pool
+    /// account are that account's, not this one's.
+    fn codex_account(&mut self, config: &UsageConfig, now: UtcTimestamp) -> ProviderUsage {
         if !config.codex_enabled {
             return ProviderUsage::degraded(UsageProvider::Codex, UsageState::Disabled);
         }
         let Some(home) = codex::codex_home() else {
             return ProviderUsage::degraded(UsageProvider::Codex, UsageState::NoData);
         };
-        let identity = codex::read_auth_account_identity(&home);
-        if !self.codex_auth_observed || self.codex_account_id != identity {
-            self.codex_authenticated_at = if self.codex_auth_observed {
-                Some(now)
-            } else {
-                codex::auth_modified_at(&home)
-            };
-            self.codex_account_id = identity;
-            self.codex_auth_observed = true;
+        let owners = &self.codex_owners;
+        let (account, changed) = codex_row(
+            &mut self.transcripts,
+            &mut self.primary,
+            &home,
+            |path| codex::rollout_session_id(path).is_none_or(|id| !owners.contains_key(id)),
+            now,
+        );
+        if changed {
             self.last_consumption_at = None;
-        }
-        let account = self
-            .transcripts
-            .codex_account_since(&home, now, self.codex_authenticated_at);
-        if account.account_id != self.codex_account_id {
-            // The auth file changed during collection. Publish identity only;
-            // the next tick will establish the new observation boundary.
-            return ProviderUsage {
-                account_id: account.account_id,
-                ..ProviderUsage::degraded(UsageProvider::Codex, UsageState::NoData)
-            };
         }
         account
     }
 
-    fn observe_claude_identity(&mut self, identity: Option<String>) {
-        if self.claude_account_id != identity {
-            self.claude_account_id = identity;
-            self.cached_claude = None;
-            self.last_consumption_at = None;
-        }
-    }
-
+    /// The default Claude home's row.
     async fn claude_account(
         &mut self,
         config: &UsageConfig,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
         force: bool,
     ) -> ProviderUsage {
         if !config.claude_account_enabled {
@@ -355,82 +668,32 @@ impl Poller {
         let Some(home) = claude::claude_home() else {
             return ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData);
         };
-
-        let creds = claude::resolve_claude_creds(&home);
-        self.observe_claude_identity(creds.as_ref().and_then(|creds| creds.account_id.clone()));
-        let Some(creds) = creds else {
-            return ProviderUsage::degraded(
-                UsageProvider::ClaudeCode,
-                UsageState::Unavailable {
-                    reason: "no credentials".to_string(),
-                },
-            );
-        };
-        if force || should_fetch_claude(self.last_claude_fetch, now) {
-            let user_agent = match self.cached_user_agent.clone() {
-                Some(user_agent) => user_agent,
-                None => match claude::claude_user_agent() {
-                    Ok(user_agent) => {
-                        self.cached_user_agent = Some(user_agent.clone());
-                        user_agent
-                    }
-                    Err(error) => {
-                        self.last_claude_fetch = Some(now);
-                        return serve_stale_cached_or(
-                            &self.cached_claude,
-                            now,
-                            ProviderUsage::degraded(
-                                UsageProvider::ClaudeCode,
-                                UsageState::Unavailable {
-                                    reason: format!("Claude version probe unavailable: {error}"),
-                                },
-                            ),
-                        );
-                    }
-                },
-            };
-            let fresh = claude::fetch_claude_account(&creds, &user_agent, now).await;
-            self.last_claude_fetch = Some(now);
-            let current_identity = claude::read_auth_account_identity(&home);
-            if current_identity != creds.account_id {
-                self.observe_claude_identity(current_identity);
-                return ProviderUsage {
-                    account_id: self.claude_account_id.clone(),
-                    ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData)
-                };
-            }
-            // Only a successful fetch (has windows) replaces the cache. A
-            // transient failure (429 / auth / network) keeps the last good
-            // value shown as stale instead of wiping the display.
-            if !fresh.windows.is_empty() {
-                self.cached_claude = Some(fresh.clone());
-                return fresh;
-            }
-            return serve_stale_cached_or(&self.cached_claude, now, fresh);
-        }
-
-        // Within the cooldown window: reuse the cached value with staleness.
-        serve_cached_or(
-            &self.cached_claude,
+        let (account, changed) = claude_row(
+            &mut self.primary,
+            &mut self.cached_user_agent,
+            &home,
+            claude::resolve_claude_creds,
             now,
-            ProviderUsage {
-                account_id: self.claude_account_id.clone(),
-                ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData)
-            },
+            force,
         )
+        .await;
+        if changed {
+            self.last_consumption_at = None;
+        }
+        account
     }
 }
 
 /// Serve the last good cached account (as stale) when present, else the given
 /// fallback. Keeps a transient fetch failure (e.g. 429) from wiping a usable
-/// display. "Good" = the cached value carries windows.
+/// display. "Good" = the cached value carries windows or credits.
 fn serve_cached_or(
     cached: &Option<ProviderUsage>,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     fallback: ProviderUsage,
 ) -> ProviderUsage {
     match cached {
-        Some(c) if !c.windows.is_empty() => {
+        Some(c) if !c.windows.is_empty() || c.extra_usage.is_some() => {
             let mut c = c.clone();
             c.state = apply_staleness(c.state, c.fetched_at, now, DEFAULT_STALE_AFTER_SECS);
             c
@@ -444,11 +707,11 @@ fn serve_cached_or(
 /// the attempted refresh already proved the displayed value is no longer fresh.
 fn serve_stale_cached_or(
     cached: &Option<ProviderUsage>,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     fallback: ProviderUsage,
 ) -> ProviderUsage {
     match cached {
-        Some(cached) if !cached.windows.is_empty() => {
+        Some(cached) if !cached.windows.is_empty() || cached.extra_usage.is_some() => {
             let mut cached = cached.clone();
             cached.state = UsageState::Stale {
                 age_secs: cached
@@ -467,15 +730,15 @@ fn serve_stale_cached_or(
 fn week_start_for(
     accounts: &[ProviderUsage],
     provider: UsageProvider,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
+    now: UtcTimestamp,
+) -> UtcTimestamp {
     accounts
         .iter()
         .find(|a| a.provider == provider)
         .and_then(|a| a.windows.iter().find(|w| w.kind == WindowKind::Weekly))
         .and_then(|w| w.resets_at)
-        .map(|reset| reset - chrono::Duration::days(7))
-        .unwrap_or_else(|| now - chrono::Duration::days(7))
+        .map(|reset| reset - SignedDuration::days(7))
+        .unwrap_or_else(|| now - SignedDuration::days(7))
 }
 
 /// Map a gwt agent id to a usage provider (only Codex / Claude Code are in
@@ -499,48 +762,223 @@ fn is_active_status(status: AgentStatus) -> bool {
     )
 }
 
-/// SPEC-2970 FR-015..FR-020: enumerate active gwt sessions and build their
-/// per-session usage from local rollout / transcript files. Keyed by the gwt
-/// session id so the frontend can match it to agent cards. Per-session reads
-/// are local-only; Claude does not require the account opt-in here.
 fn collect_sessions(config: &UsageConfig, cache: &mut UsageCache) -> Vec<SessionUsage> {
+    collect_sessions_with_clock(config, cache, UtcTimestamp::now)
+}
+
+/// Read only conversations referenced by the gwt ledger. Historical rows keep
+/// their Session/member identity for Today; only the current active conversation
+/// participates in the existing per-agent table. Missing or ambiguous evidence
+/// stays NoData instead of silently becoming a measured zero.
+#[cfg(test)]
+fn collect_sessions_at(
+    config: &UsageConfig,
+    cache: &mut UsageCache,
+    now: UtcTimestamp,
+) -> Vec<SessionUsage> {
+    collect_sessions_with_clock(config, cache, || now)
+}
+
+fn collect_sessions_with_clock(
+    config: &UsageConfig,
+    cache: &mut UsageCache,
+    clock: impl FnOnce() -> UtcTimestamp,
+) -> Vec<SessionUsage> {
+    #[derive(PartialEq, Eq)]
+    enum ConversationOwner {
+        Member(String),
+        ProjectManager(PathBuf),
+    }
+
     let mut out = Vec::new();
     let dir = gwt_core::paths::gwt_sessions_dir();
     let codex_home = codex::codex_home();
     let claude_home = claude::claude_home();
     let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(&dir);
+    let mut references = Vec::new();
+    let mut owners: HashMap<(UsageProvider, String), Vec<Arc<gwt_agent::Session>>> = HashMap::new();
     for session in sessions {
-        if !is_active_status(session.status) {
-            continue;
-        }
         let Some(provider) = session_provider(&session.agent_id) else {
             continue;
         };
-        let Some(agent_sid) = session.agent_session_id.clone() else {
+        if provider == UsageProvider::Codex && !config.codex_enabled {
             continue;
-        };
-        let usage = match provider {
-            UsageProvider::Codex => {
-                if !config.codex_enabled {
-                    continue;
-                }
-                codex_home
-                    .as_ref()
-                    .and_then(|home| cache.codex_session(home, &agent_sid))
+        }
+        let mut seen = HashSet::new();
+        let mut ids = Vec::new();
+        for id in session.agent_session_id.iter().map(String::as_str).chain(
+            session
+                .session_history
+                .iter()
+                .map(|entry| entry.agent_session_id.as_str()),
+        ) {
+            if !id.trim().is_empty() && seen.insert(id.to_owned()) {
+                ids.push(id.to_owned());
             }
-            UsageProvider::ClaudeCode => claude_home
-                .as_ref()
-                .and_then(|home| cache.claude_session(home, &agent_sid)),
-        };
-        if let Some(mut usage) = usage {
-            // Re-key to the gwt session id (frontend agent cards use it) and
-            // mark API-key backend sessions ineligible for subscription frames.
-            usage.session_id = session.id.clone();
-            usage.eligible = session.backend_id.is_none();
-            out.push(usage);
+        }
+        if ids.is_empty() && is_active_status(session.status) {
+            ids.push(String::new());
+        }
+        for id in ids {
+            owners
+                .entry((provider, id.clone()))
+                .or_default()
+                .push(session.clone());
+            references.push((session.clone(), provider, id));
         }
     }
-    out
+    let confirmed_identity = |session: &gwt_agent::Session| {
+        #[cfg(test)]
+        CONFIRMED_IDENTITY_CALLS.with(|calls| calls.set(calls.get() + 1));
+        let project = dunce::canonicalize(
+            session
+                .project_state_root
+                .as_deref()
+                .unwrap_or(&session.worktree_path),
+        )
+        .ok()?;
+        if let Some(member) = session
+            .agent_member_id
+            .as_ref()
+            .filter(|id| !id.trim().is_empty())
+        {
+            return Some((ConversationOwner::Member(member.clone()), project));
+        }
+        // The resident PM has no roster member. Its canonical project-owned
+        // container is the stable identity retained across restored Sessions.
+        let worktree = dunce::canonicalize(&session.worktree_path).ok()?;
+        if !gwt::pm_registry::is_canonical_pm_worktree(&worktree) {
+            return None;
+        }
+        let expected = gwt::pm_registry::pm_worktree_path_for_repo_path(&project);
+        (dunce::canonicalize(expected).ok().as_ref() == Some(&worktree))
+            .then_some((ConversationOwner::ProjectManager(worktree), project))
+    };
+    let mut registered_pms = HashMap::<PathBuf, Option<String>>::new();
+    let mut conversation_decisions = HashMap::new();
+    for (session, provider, agent_sid) in references {
+        let (ambiguous, selected_session_id) = conversation_decisions
+            .entry((provider, agent_sid.clone()))
+            .or_insert_with_key(|conversation_key| {
+                let conversation_owners = owners
+                    .get(conversation_key)
+                    .expect("every conversation reference has an owner");
+                let identity = conversation_owners
+                    .first()
+                    .filter(|_| conversation_owners.len() > 1)
+                    .and_then(|owner| confirmed_identity(owner));
+                let same_identity = identity.as_ref().is_some_and(|identity| {
+                    conversation_owners
+                        .iter()
+                        .all(|owner| confirmed_identity(owner).as_ref() == Some(identity))
+                });
+                let ambiguous = conversation_owners.len() > 1 && !same_identity;
+                let selected_session_id = if !ambiguous && conversation_owners.len() > 1 {
+                    // A restore can retain the same provider conversation across gwt
+                    // Sessions. Prefer the registered PM, otherwise the newest exact
+                    // project/member owner, and count the conversation only once.
+                    // Ledger status is a display hint, never a proof of physical liveness.
+                    let registered_pm = identity.as_ref().and_then(|(owner, project)| {
+                        let ConversationOwner::ProjectManager(worktree) = owner else {
+                            return None;
+                        };
+                        registered_pms
+                            .entry(project.clone())
+                            .or_insert_with(|| {
+                                let registration = gwt::pm_registry::load_pm_prefs(
+                                    &gwt::pm_registry::pm_prefs_path_for_repo_path(project),
+                                )
+                                .ok()?
+                                .registration?;
+                                (dunce::canonicalize(registration.worktree_path)
+                                    .ok()
+                                    .as_ref()
+                                    == Some(worktree))
+                                .then_some(registration.session_id)
+                            })
+                            .as_deref()
+                    });
+                    let selected = registered_pm
+                        .and_then(|id| conversation_owners.iter().find(|owner| owner.id == id))
+                        .or_else(|| {
+                            conversation_owners.iter().max_by(|a, b| {
+                                (a.created_at, a.updated_at, &a.id).cmp(&(
+                                    b.created_at,
+                                    b.updated_at,
+                                    &b.id,
+                                ))
+                            })
+                        })
+                        .expect("a shared conversation has owners");
+                    Some(selected.id.clone())
+                } else {
+                    None
+                };
+                (ambiguous, selected_session_id)
+            });
+        if selected_session_id
+            .as_ref()
+            .is_some_and(|selected| selected != &session.id)
+        {
+            continue;
+        }
+        let usage_home = if *ambiguous || agent_sid.is_empty() {
+            None
+        } else {
+            match provider {
+                UsageProvider::Codex => session
+                    .codex_auth_root
+                    .as_ref()
+                    .map(|root| &root.path)
+                    .or(codex_home.as_ref())
+                    .cloned(),
+                UsageProvider::ClaudeCode => claude_home.clone(),
+                _ => None,
+            }
+        };
+        let usage = usage_home.as_deref().and_then(|home| match provider {
+            UsageProvider::Codex => cache.codex_session(home, &agent_sid),
+            UsageProvider::ClaudeCode => cache.claude_session(home, &agent_sid),
+            _ => None,
+        });
+        let telemetry_home = usage.as_ref().and(usage_home);
+        // `session_provider` maps only Codex and Claude sessions.
+        let mut usage = usage.unwrap_or_else(|| match provider {
+            UsageProvider::ClaudeCode => claude::parse_claude_transcript(&agent_sid, ""),
+            _ => codex::parse_codex_session(&agent_sid, ""),
+        });
+        usage.session_id = session.id.clone();
+        usage.provider_session_id = (!agent_sid.is_empty()).then_some(agent_sid.clone());
+        usage.agent_member_id = session.agent_member_id.clone();
+        usage.project_path = dunce::canonicalize(
+            session
+                .project_state_root
+                .as_deref()
+                .unwrap_or(&session.worktree_path),
+        )
+        .ok();
+        usage.active = is_active_status(session.status)
+            && (session.agent_session_id.as_deref() == Some(agent_sid.as_str())
+                || agent_sid.is_empty());
+        usage.eligible = session.backend_id.is_none();
+        out.push((usage, telemetry_home));
+    }
+    // Every transcript is frozen before one common clock, including across a
+    // minute rollover. Projection must not reread a provider file after this.
+    let observed = clock();
+    out.into_iter()
+        .map(|(mut usage, home)| {
+            if let Some(home) = home {
+                cache.project_session_telemetry_at(&home, &mut usage, observed);
+            }
+            usage
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static CONFIRMED_IDENTITY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -552,6 +990,350 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collect_sessions_freezes_reads_before_one_observation_clock() {
+        use std::io::Write;
+
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex_home = home.path().join("codex");
+        let claude_home = home.path().join("claude");
+        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &codex_home);
+        let _claude = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+        let observed = UtcTimestamp::parse_rfc3339("2026-10-28T00:30:01Z").unwrap();
+        let event = |provider, at: UtcTimestamp| {
+            let value = match provider {
+                UsageProvider::Codex => serde_json::json!({"timestamp": at, "payload": {
+                "type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": at.timestamp(), "output_tokens": 2},
+                    "last_token_usage": {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 2}
+                }}}),
+                _ => {
+                    serde_json::json!({"timestamp": at, "type": "assistant",
+                    "message": {"usage": {"input_tokens": 10, "output_tokens": 2,
+                        "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}})
+                }
+            };
+            value.to_string() + "\n"
+        };
+        let paths = [
+            (
+                UsageProvider::Codex,
+                AgentId::Codex,
+                codex_home.join("sessions/rollout-clock-codex.jsonl"),
+            ),
+            (
+                UsageProvider::ClaudeCode,
+                AgentId::ClaudeCode,
+                claude_home.join("projects/project/clock-claude.jsonl"),
+            ),
+        ];
+        for (provider, agent, path) in &paths {
+            let sid = if *provider == UsageProvider::Codex {
+                "clock-codex"
+            } else {
+                "clock-claude"
+            };
+            let mut session = gwt_agent::Session::new(home.path(), "work/clock", agent.clone());
+            session.agent_session_id = Some(sid.to_owned());
+            session.agent_member_id = Some(sid.to_owned());
+            session.status = AgentStatus::Running;
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                path,
+                event(*provider, observed - SignedDuration::seconds(1)),
+            )
+            .unwrap();
+        }
+        let config = UsageConfig {
+            codex_enabled: true,
+            claude_account_enabled: false,
+        };
+        let mut cache = UsageCache::default();
+        let identity_calls_before = CONFIRMED_IDENTITY_CALLS.get();
+        let rows = collect_sessions_with_clock(&config, &mut cache, || {
+            // This append occurs after observation ends and belongs to the next poll.
+            for (provider, _, path) in &paths {
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .unwrap()
+                    .write_all(event(*provider, observed + SignedDuration::minutes(1)).as_bytes())
+                    .unwrap();
+            }
+            observed
+        });
+        assert_eq!(
+            CONFIRMED_IDENTITY_CALLS.get() - identity_calls_before,
+            0,
+            "singleton conversation owners need no identity comparison"
+        );
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let telemetry = row.telemetry.unwrap();
+            assert_eq!(telemetry.quality, "measured");
+            assert_eq!(telemetry.today_tokens, Some(12));
+            assert_eq!(
+                telemetry.minute_buckets.last().unwrap().started_at,
+                observed - SignedDuration::seconds(1)
+            );
+            assert_eq!(telemetry.minute_buckets.last().unwrap().tokens, Some(12));
+        }
+        // An event beyond the real observation end remains untrusted, then becomes measured.
+        let future = collect_sessions_at(&config, &mut cache, observed);
+        assert!(future
+            .iter()
+            .all(|row| row.telemetry.as_ref().unwrap().quality == "partial"));
+        let next = collect_sessions_at(&config, &mut cache, observed + SignedDuration::seconds(61));
+        assert!(next
+            .iter()
+            .all(|row| row.telemetry.as_ref().unwrap().today_tokens == Some(24)));
+    }
+
+    #[test]
+    fn collect_sessions_preserves_history_and_refuses_ambiguous_conversations() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let codex_home = home.path().join("codex");
+        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &codex_home);
+        std::fs::create_dir_all(codex_home.join("sessions")).unwrap();
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let make_session = |sid: &str, member: &str, status| {
+            let mut session = gwt_agent::Session::new(home.path(), "work/usage", AgentId::Codex);
+            session.agent_session_id = Some(sid.to_owned());
+            session.agent_member_id = Some(member.to_owned());
+            session.project_state_root = Some(home.path().to_owned());
+            session.status = status;
+            session
+        };
+        let mut current = make_session("current", "member-a", AgentStatus::Running);
+        for sid in ["current", "history", "ambiguous"] {
+            current
+                .session_history
+                .push(gwt_agent::session::AgentSessionHistoryEntry {
+                    agent_session_id: sid.to_owned(),
+                    started_at: now(),
+                });
+        }
+        current.save(&sessions_dir).unwrap();
+        let mut predecessor = make_session("current", "member-a", AgentStatus::Stopped);
+        predecessor.created_at = current.created_at - SignedDuration::seconds(1);
+        predecessor.save(&sessions_dir).unwrap();
+        for session in [
+            make_session("ambiguous", "member-b", AgentStatus::Stopped),
+            make_session("stopped", "member-a", AgentStatus::Stopped),
+            make_session("missing", "member-a", AgentStatus::Stopped),
+        ] {
+            session.save(&sessions_dir).unwrap();
+        }
+        for sid in ["current", "history", "ambiguous", "stopped", "unowned"] {
+            let line = serde_json::json!({"timestamp": now().to_rfc3339(), "payload": {
+                "type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": 10, "output_tokens": 2},
+                    "last_token_usage": {"input_tokens": 10, "output_tokens": 2}
+                }
+            }});
+            std::fs::write(
+                codex_home.join(format!("sessions/rollout-{sid}.jsonl")),
+                line.to_string(),
+            )
+            .unwrap();
+        }
+        let config = UsageConfig {
+            codex_enabled: true,
+            claude_account_enabled: false,
+        };
+        let rows = collect_sessions(&config, &mut UsageCache::default());
+        assert_eq!(
+            rows.len(),
+            6,
+            "one row per certain conversation reference, including missing evidence"
+        );
+        let current_row = rows
+            .iter()
+            .find(|row| row.provider_session_id.as_deref() == Some("current"))
+            .unwrap();
+        assert!(current_row.active);
+        assert_eq!(current_row.session_id, current.id);
+        assert!(current_row.telemetry.is_some());
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.provider_session_id.as_deref() == Some("current"))
+                .count(),
+            1,
+            "a resumed member's conversation is measured exactly once on its newest Session"
+        );
+        assert_eq!(
+            current_row.project_path,
+            Some(
+                crate::runtime_support::resolve_project_target(home.path())
+                    .unwrap()
+                    .project_root
+            ),
+            "usage paths must use the same canonical spelling as the project wire"
+        );
+        assert_eq!(current_row.agent_member_id.as_deref(), Some("member-a"));
+        for sid in ["history", "stopped"] {
+            let row = rows
+                .iter()
+                .find(|row| row.provider_session_id.as_deref() == Some(sid))
+                .unwrap();
+            assert!(!row.active);
+            assert!(row.telemetry.is_some());
+        }
+        let ambiguous = rows
+            .iter()
+            .filter(|row| row.provider_session_id.as_deref() == Some("ambiguous"))
+            .collect::<Vec<_>>();
+        assert_eq!(ambiguous.len(), 2);
+        assert!(ambiguous
+            .iter()
+            .all(|row| row.telemetry.is_none() && row.state == UsageState::NoData));
+        let missing = rows
+            .iter()
+            .find(|row| row.provider_session_id.as_deref() == Some("missing"))
+            .unwrap();
+        assert_eq!(missing.state, UsageState::NoData);
+        assert!(missing.telemetry.is_none());
+    }
+
+    #[test]
+    fn collect_sessions_attributes_restored_pm_usage_to_registered_session() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let claude_home = home.path().join("claude");
+        let _claude = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+        let project = home.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&project);
+        std::fs::create_dir_all(&worktree).unwrap();
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let make_session = |path: &std::path::Path, sid: &str, status, age| {
+            let mut session = gwt_agent::Session::new(path, "work", AgentId::ClaudeCode);
+            session.project_state_root = Some(project.clone());
+            session.agent_session_id = Some(sid.to_owned());
+            session.status = status;
+            session.created_at = now() + SignedDuration::seconds(age);
+            session.updated_at = session.created_at;
+            session
+        };
+        let current = make_session(&worktree, "pm-conversation", AgentStatus::Running, 0);
+        for session in [
+            current.clone(),
+            make_session(&worktree, "pm-conversation", AgentStatus::Stopped, -1),
+            make_session(&worktree, "pm-conversation", AgentStatus::Stopped, 1),
+            make_session(&project, "ordinary-conversation", AgentStatus::Running, 0),
+            make_session(&project, "ordinary-conversation", AgentStatus::Stopped, -1),
+        ] {
+            session.save(&sessions_dir).unwrap();
+        }
+        gwt::pm_registry::save_pm_prefs(
+            &gwt::pm_registry::pm_prefs_path_for_repo_path(&project),
+            &gwt::pm_registry::PmPrefs {
+                registration: Some(gwt::pm_registry::PmRegistration {
+                    session_id: current.id.clone(),
+                    agent_id: "claude".into(),
+                    worktree_path: worktree.display().to_string(),
+                    created_at: None,
+                    consecutive_crashes: 0,
+                    next_not_before: None,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let transcripts = claude_home.join("projects/project");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let line = serde_json::json!({"type": "assistant", "timestamp": now().to_rfc3339(),
+        "message": {"model": "claude-sonnet-4-5", "usage": {
+            "input_tokens": 80, "output_tokens": 12,
+            "cache_read_input_tokens": 40, "cache_creation_input_tokens": 5
+        }}});
+        for sid in ["pm-conversation", "ordinary-conversation"] {
+            std::fs::write(transcripts.join(format!("{sid}.jsonl")), line.to_string()).unwrap();
+        }
+        let config = UsageConfig {
+            codex_enabled: false,
+            claude_account_enabled: false,
+        };
+        let identity_calls_before = CONFIRMED_IDENTITY_CALLS.get();
+        let rows = collect_sessions_at(&config, &mut UsageCache::default(), now());
+        assert_eq!(
+            CONFIRMED_IDENTITY_CALLS.get() - identity_calls_before,
+            5,
+            "shared owner identities must be compared once per captured conversation group"
+        );
+        let pm = rows
+            .iter()
+            .filter(|row| row.provider_session_id.as_deref() == Some("pm-conversation"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pm.len(),
+            1,
+            "restored PM Sessions share one canonical PM identity"
+        );
+        assert_eq!(
+            pm[0].session_id, current.id,
+            "the registered PM wins over newer stopped history"
+        );
+        assert!(pm[0].active);
+        assert_eq!(pm[0].state, UsageState::Ok);
+        assert_eq!(pm[0].model.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!((pm[0].input_tokens, pm[0].output_tokens), (80, 12));
+        assert_eq!(
+            (pm[0].cache_read_tokens, pm[0].cache_creation_tokens),
+            (Some(40), Some(5))
+        );
+        assert!(pm[0]
+            .telemetry
+            .as_ref()
+            .unwrap()
+            .minute_buckets
+            .iter()
+            .any(|bucket| bucket.tokens == Some(137)));
+        let ordinary = rows
+            .iter()
+            .filter(|row| row.provider_session_id.as_deref() == Some("ordinary-conversation"))
+            .collect::<Vec<_>>();
+        assert_eq!(ordinary.len(), 2);
+        assert!(
+            ordinary
+                .iter()
+                .all(|row| row.state == UsageState::NoData && row.telemetry.is_none()),
+            "memberless ordinary work must remain ambiguous"
+        );
+
+        let foreign_project = home.path().join("foreign");
+        std::fs::create_dir_all(&foreign_project).unwrap();
+        let foreign_worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&foreign_project);
+        std::fs::create_dir_all(&foreign_worktree).unwrap();
+        let mut foreign = make_session(
+            &foreign_worktree,
+            "pm-conversation",
+            AgentStatus::Stopped,
+            -2,
+        );
+        foreign.project_state_root = Some(foreign_project);
+        foreign.save(&sessions_dir).unwrap();
+        let rows = collect_sessions_at(&config, &mut UsageCache::default(), now());
+        assert!(
+            rows.iter()
+                .filter(|row| row.provider_session_id.as_deref() == Some("pm-conversation"))
+                .all(|row| row.state == UsageState::NoData && row.telemetry.is_none()),
+            "a different project's PM must not inherit the conversation"
+        );
+    }
+
+    #[test]
     fn account_notifications_ignore_poll_time_but_preserve_usage_changes() {
         let mut previous = None;
         let mut account = account_with_weekly_reset(UsageProvider::Codex, Some(now()));
@@ -559,7 +1341,7 @@ mod tests {
             &mut previous,
             std::slice::from_ref(&account)
         ));
-        account.fetched_at = Some(now() + chrono::Duration::seconds(30));
+        account.fetched_at = Some(now() + SignedDuration::seconds(30));
         assert!(!account_usage_changed(
             &mut previous,
             std::slice::from_ref(&account)
@@ -585,7 +1367,7 @@ mod tests {
             &mut previous,
             std::slice::from_ref(&account)
         ));
-        account.windows[0].resets_at = Some(now() + chrono::Duration::days(7));
+        account.windows[0].resets_at = Some(now() + SignedDuration::days(7));
         assert!(account_usage_changed(&mut previous, &[account]));
     }
 
@@ -620,14 +1402,38 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(poller.collection_thread, Some(calling_thread));
-        assert_eq!(first.accounts.len(), 2);
+        // SPEC #7347: one default row per built-in agent.
+        assert_eq!(
+            first.accounts.len(),
+            gwt_agent::builtin_agent_descriptors().len()
+        );
         assert!(first.sessions.is_empty());
-        assert_eq!(first.accounts[1].state, UsageState::Disabled);
+        // SPEC #7347 S4: each listed provider names its default account, so
+        // the frontend needs no provider → account table.
+        let defaults: Vec<_> = first
+            .providers
+            .iter()
+            .map(|p| (p.provider, p.default_account_id.clone()))
+            .collect();
+        let expected: Vec<_> = sources::default_account_sources()
+            .descriptors()
+            .into_iter()
+            .map(|p| (p.provider, Some(p.provider.agent_command().to_string())))
+            .collect();
+        assert_eq!(defaults, expected);
+        let row = |provider| {
+            first
+                .accounts
+                .iter()
+                .find(|account| account.provider == provider)
+                .unwrap()
+        };
+        assert_eq!(row(UsageProvider::ClaudeCode).state, UsageState::Disabled);
         let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
         let prefs = gwt::issue_monitor::load_issue_monitor_prefs(&prefs_path).unwrap();
         assert_eq!(
             prefs.provider_quota_accounts["codex"].account_id,
-            first.accounts[0].account_id.as_deref().unwrap(),
+            row(UsageProvider::Codex).account_id.as_deref().unwrap(),
             "the collection worker must persist the same account recovery observation"
         );
         let (poller, second) = poller
@@ -639,8 +1445,29 @@ mod tests {
         assert_eq!(poller.transcripts.bytes_read(), 0);
     }
 
-    fn now() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_780_000_000, 0).unwrap()
+    fn now() -> UtcTimestamp {
+        UtcTimestamp::from_timestamp(1_780_000_000, 0).unwrap()
+    }
+
+    #[test]
+    fn credits_only_cache_survives_cooldown_and_failed_refresh() {
+        let mut good = ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::Ok);
+        good.fetched_at = Some(now());
+        good.extra_usage = Some(
+            serde_json::from_value(serde_json::json!({
+                "is_enabled":true, "monthly_limit":100, "used_credits":25,
+                "utilization":25, "currency":"USD"
+            }))
+            .unwrap(),
+        );
+        let fail = ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData);
+        assert_eq!(
+            serve_cached_or(&Some(good.clone()), now(), fail.clone()),
+            good
+        );
+        let stale = serve_stale_cached_or(&Some(good.clone()), now(), fail);
+        assert_eq!(stale.extra_usage, good.extra_usage);
+        assert_eq!(stale.state, UsageState::Stale { age_secs: 0 });
     }
 
     #[test]
@@ -648,9 +1475,13 @@ mod tests {
         let when = now();
         let good = ProviderUsage {
             provider: UsageProvider::ClaudeCode,
+            pool_account_id: None,
+            last_limit: None,
             account_id: None,
             account_label: Some("claude@example.com".into()),
             plan: Some("max".into()),
+            extra_usage: None,
+            credits: None,
             windows: vec![gwt_core::usage::UsageWindow::new(
                 WindowKind::FiveHour,
                 19.0,
@@ -768,9 +1599,12 @@ mod tests {
         )
         .unwrap();
         let mut poller = Poller {
-            codex_auth_observed: true,
-            codex_account_id: codex::read_auth_account_identity(home.path()),
-            codex_authenticated_at: Some(now() - chrono::Duration::seconds(1)),
+            primary: AccountState {
+                codex_auth_observed: true,
+                codex_account_id: codex::read_auth_account_identity(home.path()),
+                codex_authenticated_at: Some(now() - SignedDuration::seconds(1)),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let config = UsageConfig {
@@ -782,6 +1616,154 @@ mod tests {
         let lost = poller.codex_account(&config, now());
         assert!(lost.windows.is_empty());
         assert!(lost.account_id.is_none());
+    }
+
+    // Issue #7841 T-301: account homes share one `sessions/` directory, so
+    // each Codex pool account reads only the conversations it ran, and the
+    // default home's row no longer counts another account's conversations.
+    #[test]
+    fn each_codex_account_reads_only_its_own_conversations() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let default_home = root.path().join("codex");
+        let added_home = root.path().join("accounts/codex/codex-2");
+        let _codex = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &default_home);
+        let sessions = default_home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&added_home).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sessions, added_home.join("sessions")).unwrap();
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(added_home.join("sessions")).unwrap();
+        for (home, account) in [(&default_home, "account-a"), (&added_home, "account-b")] {
+            std::fs::write(
+                home.join("auth.json"),
+                format!(r#"{{"tokens":{{"account_id":"{account}"}}}}"#),
+            )
+            .unwrap();
+        }
+        let own = "019a1b2c-3d4e-7f60-8a9b-000000000001";
+        let other = "019a1b2c-3d4e-7f60-8a9b-000000000002";
+        for (id, used, dir) in [(own, 40, &sessions), (other, 90, &sessions)] {
+            let event = serde_json::json!({"timestamp":now().to_rfc3339(), "type":"event_msg",
+                "payload":{"type":"token_count", "rate_limits":{"primary":{"used_percent":used,
+                "window_minutes":300,"resets_at":1780003600}}}});
+            std::fs::write(
+                dir.join(format!("rollout-2026-11-24T01-00-00-{id}.jsonl")),
+                event.to_string(),
+            )
+            .unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::copy(
+            sessions.join(format!("rollout-2026-11-24T01-00-00-{other}.jsonl")),
+            added_home.join(format!(
+                "sessions/rollout-2026-11-24T01-00-00-{other}.jsonl"
+            )),
+        )
+        .unwrap();
+        let mut store = gwt::execution_environments::Store::default();
+        store.register_account("codex");
+        store.accounts.push(gwt::execution_environments::Account {
+            id: "codex-2".into(),
+            tool: "codex".into(),
+            name: "Codex 2".into(),
+            credential_home: Some(added_home.display().to_string()),
+            added_at: None,
+            origin: None,
+            sign_in_identity: None,
+        });
+        let state = || AccountState {
+            codex_auth_observed: true,
+            codex_authenticated_at: Some(now() - SignedDuration::seconds(1)),
+            ..Default::default()
+        };
+        let mut poller = Poller {
+            primary: AccountState {
+                codex_account_id: codex::read_auth_account_identity(&default_home),
+                ..state()
+            },
+            pool: HashMap::from([(
+                "codex-2".to_string(),
+                AccountState {
+                    codex_account_id: codex::read_auth_account_identity(&added_home),
+                    ..state()
+                },
+            )]),
+            codex_owners: HashMap::from([(other.to_string(), "codex-2".to_string())]),
+            ..Default::default()
+        };
+        let config = UsageConfig {
+            codex_enabled: true,
+            claude_account_enabled: false,
+        };
+        let default_row = poller.codex_account(&config, now());
+        assert_eq!(default_row.windows[0].used_percent, 40.0);
+        let rows = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(poller.pool_accounts(&config, &store, now(), false));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pool_account_id.as_deref(), Some("codex-2"));
+        assert_eq!(rows[0].windows[0].used_percent, 90.0);
+        assert_ne!(rows[0].account_id, default_row.account_id);
+    }
+
+    // Issue #7841 AC-2: pool accounts of tools without an official usage
+    // source say so; the default homes stay the rows Issues reads. SPEC #7347:
+    // the default homes' rows come from the source registry, so the pool adds
+    // only the accounts with a home of their own.
+    #[tokio::test]
+    async fn tools_without_a_usage_source_report_unknown_and_issues_reads_the_default_rows() {
+        let mut store = gwt::execution_environments::Store::default();
+        for tool in ["claude", "grok", "gh", "agy"] {
+            store.register_account(tool);
+        }
+        for (id, tool, home) in [
+            ("claude-2", "claude", "/nonexistent/claude-2"),
+            ("grok-2", "grok", "/nonexistent/grok-2"),
+        ] {
+            store.accounts.push(gwt::execution_environments::Account {
+                id: id.into(),
+                tool: tool.into(),
+                name: id.into(),
+                credential_home: Some(home.into()),
+                added_at: None,
+                origin: None,
+                sign_in_identity: None,
+            });
+        }
+        let config = UsageConfig {
+            codex_enabled: true,
+            claude_account_enabled: false,
+        };
+        let rows = Poller::default()
+            .pool_accounts(&config, &store, now(), false)
+            .await;
+        let keys: Vec<_> = rows
+            .iter()
+            .map(|row| (row.provider, row.pool_account(), row.state.clone()))
+            .collect();
+        let unknown = || UsageState::Unknown {
+            reason: NO_OFFICIAL_USAGE_SOURCE.to_string(),
+        };
+        assert_eq!(
+            keys,
+            [
+                (UsageProvider::ClaudeCode, "claude-2", UsageState::Disabled),
+                (UsageProvider::GrokBuild, "grok-2", unknown()),
+            ]
+        );
+
+        let mut all = vec![
+            ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::Disabled),
+            ProviderUsage::degraded(UsageProvider::Codex, UsageState::NoData),
+            ProviderUsage::degraded(UsageProvider::GrokBuild, unknown()),
+        ];
+        all.extend(rows);
+        let monitored = monitor_rows(&all);
+        assert_eq!(monitored, all[..2]);
     }
 
     #[test]
@@ -807,7 +1789,7 @@ mod tests {
         assert_eq!(account.provider, UsageProvider::ClaudeCode);
         assert_eq!(account.state, UsageState::Disabled);
         // No fetch should have happened.
-        assert!(poller.last_claude_fetch.is_none());
+        assert!(poller.primary.last_claude_fetch.is_none());
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -826,8 +1808,11 @@ mod tests {
         .unwrap();
         let old = account_with_weekly_reset(UsageProvider::ClaudeCode, Some(now()));
         let mut poller = Poller {
-            cached_claude: Some(old),
-            last_claude_fetch: Some(now()),
+            primary: AccountState {
+                cached_claude: Some(old),
+                last_claude_fetch: Some(now()),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let config = UsageConfig {
@@ -840,15 +1825,15 @@ mod tests {
             "a different account must never reuse old windows"
         );
         assert_eq!(
-            poller.last_claude_fetch,
+            poller.primary.last_claude_fetch,
             Some(now()),
             "switch must respect the HTTP floor"
         );
-        assert!(poller.cached_claude.is_none());
+        assert!(poller.primary.cached_claude.is_none());
 
         let mut current = account_with_weekly_reset(UsageProvider::ClaudeCode, Some(now()));
         current.account_id = account.account_id.clone();
-        poller.cached_claude = Some(current.clone());
+        poller.primary.cached_claude = Some(current.clone());
         std::fs::write(
             home.path().join(".credentials.json"),
             r#"{"claudeAiOauth":{"accountId":"new-account","accessToken":"refreshed-token"}}"#,
@@ -859,7 +1844,7 @@ mod tests {
         std::fs::remove_file(home.path().join(".credentials.json")).unwrap();
         let lost = poller.claude_account(&config, now(), false).await;
         assert!(lost.windows.is_empty());
-        assert!(poller.cached_claude.is_none());
+        assert!(poller.primary.cached_claude.is_none());
         assert!(lost.account_id.is_none());
     }
 
@@ -903,13 +1888,13 @@ mod tests {
                 if reason.contains("Claude version probe unavailable")
                     && reason.contains("native-binary placeholder")
         ));
-        assert!(poller.last_claude_fetch.is_some());
+        assert!(poller.primary.last_claude_fetch.is_some());
         assert!(poller.cached_user_agent.is_none());
     }
 
     fn account_with_weekly_reset(
         provider: UsageProvider,
-        reset: Option<DateTime<Utc>>,
+        reset: Option<UtcTimestamp>,
     ) -> ProviderUsage {
         let kind = if reset.is_some() {
             WindowKind::Weekly
@@ -918,9 +1903,13 @@ mod tests {
         };
         ProviderUsage {
             provider,
+            pool_account_id: None,
+            last_limit: None,
             account_id: None,
             account_label: None,
             plan: None,
+            extra_usage: None,
+            credits: None,
             windows: vec![gwt_core::usage::UsageWindow::new(kind, 10.0, reset)],
             limit_reached: false,
             state: UsageState::Ok,
@@ -930,10 +1919,10 @@ mod tests {
 
     #[test]
     fn week_start_uses_weekly_reset_minus_seven_days() {
-        let reset = now() + chrono::Duration::days(2);
+        let reset = now() + SignedDuration::days(2);
         let accounts = vec![account_with_weekly_reset(UsageProvider::Codex, Some(reset))];
         let ws = week_start_for(&accounts, UsageProvider::Codex, now());
-        assert_eq!(ws, reset - chrono::Duration::days(7));
+        assert_eq!(ws, reset - SignedDuration::days(7));
     }
 
     #[test]
@@ -941,11 +1930,11 @@ mod tests {
         // Provider absent from the snapshot → rolling 7-day fallback.
         let accounts = vec![account_with_weekly_reset(UsageProvider::Codex, Some(now()))];
         let fb = week_start_for(&accounts, UsageProvider::ClaudeCode, now());
-        assert_eq!(fb, now() - chrono::Duration::days(7));
+        assert_eq!(fb, now() - SignedDuration::days(7));
         // Provider present but with no Weekly window → same fallback.
         let no_weekly = vec![account_with_weekly_reset(UsageProvider::Codex, None)];
         let fb2 = week_start_for(&no_weekly, UsageProvider::Codex, now());
-        assert_eq!(fb2, now() - chrono::Duration::days(7));
+        assert_eq!(fb2, now() - SignedDuration::days(7));
     }
 
     #[test]

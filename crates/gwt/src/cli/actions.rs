@@ -4,13 +4,25 @@ use gwt_github::SpecOpsError;
 
 use crate::cli::{CliEnv, CliParseError};
 
+pub(crate) mod diagnostic;
+pub(crate) mod release_policy;
+pub use diagnostic::DiagnosticCommand;
+pub use release_policy::ReleasePolicyContext;
+
 /// SPEC-1942 command model for `actions.*` JSON operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionsCommand {
+    Diagnostic(DiagnosticCommand),
+    ReleasePolicyStatus,
+    DiagnosticPolicyStatus,
     /// Issue #4249: submit an explicitly permitted workflow dispatch.
-    Dispatch { call: ActionsDispatchCall },
+    Dispatch {
+        call: ActionsDispatchCall,
+    },
     /// `actions.logs`.
-    Logs { run_id: u64 },
+    Logs {
+        run_id: u64,
+    },
     /// `actions.job_logs`. Issue #4849: `failed_only` returns only the lines
     /// around failure markers (`FAILED`, `panicked at`, `error:`, `error[E`,
     /// `##[error]`) with `context_lines` of context on each side.
@@ -21,9 +33,13 @@ pub enum ActionsCommand {
     },
     /// `actions.rerun` (Issue #3515): re-run a failed run or a single failed
     /// job without pushing a throwaway commit to retrigger CI.
-    Rerun { target: ActionsRerunTarget },
+    Rerun {
+        target: ActionsRerunTarget,
+    },
     /// Issue #4188: cancel an active repository-owned workflow run.
-    Cancel { run_id: u64 },
+    Cancel {
+        run_id: u64,
+    },
     /// Issue #4188: list queued runs that have no jobs, with their elapsed age.
     Queued,
 }
@@ -239,6 +255,19 @@ pub(super) fn run<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let code = match cmd {
+        ActionsCommand::Diagnostic(command) => diagnostic::run(env, command, out)?,
+        ActionsCommand::ReleasePolicyStatus => {
+            let status = release_policy::status(env).map_err(super::io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&status).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
+        }
+        ActionsCommand::DiagnosticPolicyStatus => {
+            let status = release_policy::diagnostic_status(env).map_err(super::io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&status).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
+        }
         ActionsCommand::Dispatch { call } => {
             let outcome = env.dispatch_actions(call).map_err(super::io_as_api_error)?;
             out.push_str(outcome.trim_end());
@@ -539,7 +568,73 @@ pub(super) fn rerun_actions_via_gh(
     target: &ActionsRerunTarget,
 ) -> io::Result<String> {
     let slug = format!("{owner}/{repo}");
-    lookup_owned_actions_target(&slug, repo_path, target, "rerun")?;
+    let payload = lookup_owned_actions_target(&slug, repo_path, target, "rerun")?;
+    let described = describe_rerun_target(target);
+    if slug.eq_ignore_ascii_case("akiojin/gwt") {
+        let unavailable = || {
+            io::Error::other(format!(
+                "actions.rerun refused for {described}: current workflow identity is unavailable; inspect the original run. Fixed diagnostics must use actions.diagnostic.observe and cannot be rerun"
+            ))
+        };
+        let mut run: serde_json::Value =
+            serde_json::from_str(&payload).map_err(|_| unavailable())?;
+        let expected_id = match target {
+            ActionsRerunTarget::Run { run_id, .. } => *run_id,
+            ActionsRerunTarget::Job { job_id } => *job_id,
+        };
+        if run["id"].as_u64() != Some(expected_id) {
+            return Err(unavailable());
+        }
+        if matches!(target, ActionsRerunTarget::Job { .. }) {
+            let run_id = run["run_id"]
+                .as_u64()
+                .filter(|id| *id > 0)
+                .ok_or_else(unavailable)?;
+            if run["run_url"]
+                != format!("https://api.github.com/repos/{slug}/actions/runs/{run_id}")
+            {
+                return Err(unavailable());
+            }
+            let parent = ActionsRerunTarget::Run {
+                run_id,
+                failed_only: false,
+            };
+            let payload = lookup_owned_actions_target(&slug, repo_path, &parent, "rerun")
+                .map_err(|_| unavailable())?;
+            run = serde_json::from_str(&payload).map_err(|_| unavailable())?;
+            if run["id"].as_u64() != Some(run_id) {
+                return Err(unavailable());
+            }
+        }
+        let workflow_id = run["workflow_id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(unavailable)?;
+        let endpoint = format!("/repos/{slug}/actions/workflows/{workflow_id}");
+        let (ok, payload, _) = gh_api(
+            repo_path,
+            &["api", endpoint.as_str()],
+            format!("gh api {endpoint}"),
+        )?;
+        if !ok {
+            return Err(unavailable());
+        }
+        let workflow: serde_json::Value =
+            serde_json::from_str(&payload).map_err(|_| unavailable())?;
+        if workflow["id"].as_u64() != Some(workflow_id) {
+            return Err(unavailable());
+        }
+        let filename = workflow["path"]
+            .as_str()
+            .and_then(|path| path.strip_prefix(".github/workflows/"))
+            .filter(|name| is_workflow_filename(name))
+            .ok_or_else(unavailable)?;
+        if filename == diagnostic::WORKFLOW {
+            return Err(io::Error::other(format!(
+                "actions.rerun refused for {described}: fixed diagnostic runs cannot be rerun; use actions.diagnostic.observe with the original request_id"
+            )));
+        }
+    }
 
     let rerun_endpoint = match target {
         ActionsRerunTarget::Run {
@@ -564,7 +659,6 @@ pub(super) fn rerun_actions_via_gh(
         )));
     }
 
-    let described = describe_rerun_target(target);
     let scope = match target {
         ActionsRerunTarget::Run {
             failed_only: true, ..
@@ -638,7 +732,7 @@ pub(super) fn fetch_queued_actions_via_gh(
             format!("queued Actions response is missing or has invalid {field}"),
         )
     };
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut runs = Vec::new();
     for page in pages {
         for run in page["workflow_runs"]
@@ -682,11 +776,11 @@ pub(super) fn fetch_queued_actions_via_gh(
             let created_at = run["created_at"]
                 .as_str()
                 .ok_or_else(|| invalid("created_at"))?;
-            let created = chrono::DateTime::parse_from_rfc3339(created_at)
+            let created = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(created_at)
                 .map_err(|_| invalid("created_at"))?;
             runs.push(serde_json::json!({
                 "run_id": run_id, "name": run["name"], "head_branch": run["head_branch"],
-                "created_at": created_at, "age_seconds": now.signed_duration_since(created).num_seconds().max(0),
+                "created_at": created_at, "age_seconds": now.signed_duration_since(created).whole_seconds().max(0),
             }));
         }
     }
@@ -725,18 +819,26 @@ pub(super) fn fetch_actions_job_log_via_gh(
 ) -> io::Result<String> {
     let endpoint = format!("/repos/{owner}/{repo}/actions/jobs/{job_id}/logs");
     let hub = gwt_core::process_console::global();
-    // Issue #4849 AC-1: current `gh` refuses to print a response that carries
-    // terminal escape sequences unless told otherwise, and a job log with
-    // colour codes is exactly that. The sequences are stripped by the caller
-    // before anything leaves the operation.
-    let output = gwt_core::process_console::spawn_logged_blocking(
-        &hub,
-        gwt_core::process_console::ProcessKind::Gh,
-        "gh",
-        &["api", "--allow-escape-sequences", endpoint.as_str()],
-        gwt_core::process_console::SpawnOptions::new(format!("gh api {endpoint}"))
-            .current_dir(repo_path),
-    )?;
+    let fetch = |args: &[&str]| {
+        gwt_core::process_console::spawn_logged_blocking(
+            &hub,
+            gwt_core::process_console::ProcessKind::Gh,
+            "gh",
+            args,
+            gwt_core::process_console::SpawnOptions::new(format!("gh api {endpoint}"))
+                .current_dir(repo_path),
+        )
+    };
+    // Newer gh requires explicit permission for ANSI logs; older gh accepts
+    // those logs but rejects the flag. The caller strips ANSI in either case.
+    let mut output = fetch(&["api", "--allow-escape-sequences", endpoint.as_str()])?;
+    if !output.success()
+        && output
+            .stderr
+            .contains("unknown flag: --allow-escape-sequences")
+    {
+        output = fetch(&["api", endpoint.as_str()])?;
+    }
     if !output.success() {
         return Err(io::Error::other(format!(
             "gh api {endpoint}: {}",
@@ -958,6 +1060,29 @@ mod tests {
         );
         assert!(focused.contains("--\n"), "blocks are separated: {focused}");
         assert!(focused.lines().count() < out.lines().count());
+    }
+
+    #[test]
+    fn issue_4849_job_logs_support_gh_without_the_escape_flag() {
+        crate::cli::test_support::with_fake_gh("job-log-unsupported-escape-flag", |path| {
+            let mut env = crate::cli::DefaultCliEnv::new("akiojin", "gwt", path.to_path_buf());
+            let mut out = String::new();
+            let code = run(
+                &mut env,
+                ActionsCommand::JobLogs {
+                    job_id: 91,
+                    failed_only: true,
+                    context_lines: 0,
+                },
+                &mut out,
+            )
+            .expect("job logs succeed when gh does not support the escape flag");
+            assert_eq!(code, 0);
+            assert!(!out.contains('\x1b'), "{out:?}");
+            assert!(out.contains("test fails ... FAILED"), "{out}");
+            assert!(out.contains("panicked at src/lib.rs:1:1"), "{out}");
+            assert!(!out.contains("unrelated output"), "{out}");
+        });
     }
 
     /// Issue #4849 AC-2: a log without any marker still shows its tail, and

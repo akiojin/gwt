@@ -1,6 +1,7 @@
+use gwt_core::timestamp::UtcTimestamp;
+
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use gwt_agent::{ExecutionBindingIdentity, LaunchRuntimeTarget, Session, SessionExecutionBinding};
 use gwt_core::{
     error::{GwtError, Result},
@@ -8,7 +9,7 @@ use gwt_core::{
     workspace_projection::{
         load_workspace_projection, load_workspace_projection_from_path,
         load_workspace_work_items_from_path, mutate_existing_workspace_projection,
-        update_workspace_projection_with_journal_for_resolved_work_target,
+        update_workspace_projection_with_journal_for_resolved_work_target_with_provenance,
         SessionBoundWorkspaceMutationTarget, SessionBoundWorkspaceTerminalTarget,
         TrackedWorkEventPolicy, WorkEvent, WorkspaceAgentSummary, WorkspaceProjectionUpdate,
         WorkspaceStatusCategory,
@@ -17,6 +18,8 @@ use gwt_core::{
 use serde::{Deserialize, Serialize};
 
 pub const AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION: u32 = 1;
+pub const AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION: u32 = 1;
+pub const AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION: u32 = 1;
 pub const AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION: u32 = 1;
 pub const AGENT_BUILD_ABORT_TERMINALIZATION_SCHEMA_VERSION: u32 = 1;
 pub const AGENT_WORK_MATERIALIZATION_PROBE_SCHEMA_VERSION: u32 = 1;
@@ -293,11 +296,13 @@ pub struct AgentWorkspaceUpdateIntent {
     pub title_summary: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentWorkspaceUpdateRequest {
     pub schema_version: u32,
     pub claimed_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_provider_session_id: Option<String>,
     pub observation: AgentRuntimeObservation,
     pub intent: AgentWorkspaceUpdateIntent,
 }
@@ -317,20 +322,24 @@ pub enum AgentWorkTerminalKind {
     Discarded,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentWorkTerminalizationRequest {
     pub schema_version: u32,
     pub claimed_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_provider_session_id: Option<String>,
     pub observation: AgentRuntimeObservation,
     pub terminal_kind: AgentWorkTerminalKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentBuildAbortTerminalizationRequest {
     pub schema_version: u32,
     pub claimed_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_provider_session_id: Option<String>,
     pub owner_number: u64,
     pub reason: String,
     pub observation: AgentRuntimeObservation,
@@ -374,6 +383,8 @@ pub struct AgentWorkMaterializationProbeReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentWorkspaceUpdateErrorCode {
+    PrimaryActorRequired,
+    TerminalWork,
     InvalidRequest,
     RelaunchRequired,
     ExecutionBindingMismatch,
@@ -400,6 +411,8 @@ pub struct AgentWorkspaceUpdateError {
     /// name an operation that does not exist.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery_operations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<gwt_core::workspace_projection::WorkTerminalDiagnosis>>,
 }
 
 impl AgentWorkspaceUpdateError {
@@ -413,6 +426,7 @@ impl AgentWorkspaceUpdateError {
             message,
             diagnostic_reason: None,
             mismatched_fields: Vec::new(),
+            details: None,
         }
     }
 }
@@ -424,6 +438,715 @@ impl std::fmt::Display for AgentWorkspaceUpdateError {
 }
 
 impl std::error::Error for AgentWorkspaceUpdateError {}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWorkspaceReopenRequest {
+    pub schema_version: u32,
+    pub claimed_session_id: String,
+    pub observation: AgentRuntimeObservation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_provider_session_id: Option<String>,
+    pub reason: String,
+    pub observed_done_event_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWorkspaceReopenReceipt {
+    pub schema_version: u32,
+    pub work_id: String,
+    pub reopen_event_id: String,
+    pub already_applied: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWorkspaceCloseProofRepairRequest {
+    pub schema_version: u32,
+    pub claimed_session_id: String,
+    pub observation: AgentRuntimeObservation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_provider_session_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWorkspaceCloseProofRepairReceipt {
+    pub schema_version: u32,
+    pub work_id: String,
+    pub already_applied: bool,
+}
+
+// Provider-native identifiers are transient credentials, never diagnostic data.
+macro_rules! redacted_primary_request_debug {
+    ($($request:ty),+ $(,)?) => { $(
+        impl std::fmt::Debug for $request {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.debug_struct(stringify!($request))
+                    .field("schema_version", &self.schema_version)
+                    .finish_non_exhaustive()
+            }
+        }
+    )+ };
+}
+redacted_primary_request_debug!(
+    AgentWorkspaceUpdateRequest,
+    AgentWorkTerminalizationRequest,
+    AgentBuildAbortTerminalizationRequest,
+    AgentWorkspaceReopenRequest,
+    AgentWorkspaceCloseProofRepairRequest
+);
+
+pub(crate) fn validate_primary_provider_session(
+    session_id: &str,
+    claim: Option<&str>,
+) -> std::result::Result<Session, AgentWorkspaceUpdateError> {
+    let session = load_session_for_mutation(session_id).map_err(|_| primary_actor_error())?;
+    if session.id != session_id
+        || (primary_provider_guard_applies(&session)
+            && !claim.is_some_and(|claim| {
+                !claim.trim().is_empty() && session.exact_resume_session_id() == Some(claim)
+            }))
+    {
+        return Err(primary_actor_error());
+    }
+    Ok(session)
+}
+
+pub(crate) fn primary_provider_guard_applies(session: &Session) -> bool {
+    session.agent_id == gwt_agent::AgentId::Codex && session.exact_resume_session_id().is_some()
+}
+
+fn primary_actor_error() -> AgentWorkspaceUpdateError {
+    AgentWorkspaceUpdateError::new(
+        AgentWorkspaceUpdateErrorCode::PrimaryActorRequired,
+        "terminal Work mutation requires the current primary agent's provider evidence",
+    )
+}
+
+pub(crate) fn validate_primary_terminal_authority(
+    root: &Path,
+    session_id: &str,
+    claim: Option<&str>,
+) -> std::result::Result<SessionExecutionBinding, AgentWorkspaceUpdateError> {
+    let session = validate_primary_provider_session(session_id, claim)?;
+    if !primary_provider_guard_applies(&session) {
+        return Err(primary_actor_error());
+    }
+    let binding = session
+        .execution_binding
+        .as_ref()
+        .ok_or_else(primary_actor_error)?;
+    validate_current_execution_binding_authority(root, session_id, binding)
+}
+
+fn terminal_provenance(
+    session: &Session,
+    operation: &str,
+) -> gwt_core::workspace_projection::WorkTerminalProvenance {
+    gwt_core::workspace_projection::WorkTerminalProvenance {
+        source_operation: operation.to_string(),
+        authority_class: if primary_provider_guard_applies(session) {
+            gwt_core::workspace_projection::WorkAuthorityClass::PrimaryAgent
+        } else {
+            gwt_core::workspace_projection::WorkAuthorityClass::TrustedHost
+        },
+        execution_generation: session
+            .execution_binding
+            .as_ref()
+            .map(|binding| binding.identity.generation_id.clone()),
+    }
+}
+
+fn terminal_work_error(
+    item: &gwt_core::workspace_projection::WorkItem,
+    recoverable: bool,
+) -> AgentWorkspaceUpdateError {
+    let mut details = item.terminal_diagnosis();
+    if let Some(details) = details.as_mut() {
+        details.recoverable &= recoverable;
+        if !details.recoverable {
+            details.recovery_operation = None;
+        }
+    }
+    // Issue #7339 (#6419): a retried Done update lands here after the first
+    // attempt succeeded. Say so, so the caller stops instead of escalating.
+    let message = if item.discarded {
+        "the assigned Work is terminal; inspect its terminal event before recovery"
+    } else {
+        "the assigned Work is terminal (Done); if its terminal event is this Session's own earlier Done update, that update already succeeded and must not be retried; otherwise inspect its terminal event before recovery"
+    };
+    let mut error =
+        AgentWorkspaceUpdateError::new(AgentWorkspaceUpdateErrorCode::TerminalWork, message);
+    error.recovery_operations = details
+        .as_ref()
+        .and_then(|details| details.recovery_operation.clone())
+        .into_iter()
+        .collect();
+    error.details = details.map(Box::new);
+    error
+}
+
+pub(crate) fn diagnose_terminal_work_for_session(
+    root: &Path,
+    session_id: &str,
+    claim: Option<&str>,
+) -> std::result::Result<Option<AgentWorkspaceUpdateError>, AgentWorkspaceUpdateError> {
+    let session = load_session_for_mutation(session_id).map_err(classify_target_error)?;
+    let observation = observe_agent_runtime(&session.worktree_path)?;
+    let target = resolve_authenticated_session_terminal_target(root, session_id, &observation)?;
+    let work_id = resolve_terminal_capable_work_id(&target)?;
+    let path =
+        gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&target.project_state_root);
+    let items = load_workspace_work_items_from_path(&path).map_err(classify_target_error)?;
+    let item = items
+        .as_ref()
+        .and_then(|items| items.work_items.iter().find(|item| item.id == work_id));
+    Ok(item.filter(|item| item.is_terminal()).map(|item| {
+        terminal_work_error(
+            item,
+            validate_primary_terminal_authority(root, session_id, claim).is_ok(),
+        )
+    }))
+}
+
+fn resolve_terminal_capable_work_id(
+    target: &SessionBoundWorkspaceTerminalTarget,
+) -> std::result::Result<String, AgentWorkspaceUpdateError> {
+    resolve_unique_existing_work_id(
+        &target.project_state_root,
+        &target.work_event_root,
+        &target.session_id,
+        &target.branch_identity,
+        &target.worktree_identity,
+        SessionWorkAuthorityExpectation {
+            owner: target.owner.as_deref(),
+            agent_id: &target.agent_id,
+            require_single_session_assignment: true,
+            allow_terminal: true,
+            require_exclusive_container: true,
+        },
+    )
+    .map_err(classify_target_error)
+}
+
+struct CloseProofRepairAuthority {
+    target: gwt_core::workspace_projection::SessionBoundWorkspaceTerminalTarget,
+    work_id: String,
+    assignment: gwt_core::workspace_projection::WorkspaceAgentSummary,
+    retained_done: bool,
+}
+
+fn close_proof_repair_authority(
+    root: &Path,
+    session_id: &str,
+    observation: &AgentRuntimeObservation,
+) -> std::result::Result<CloseProofRepairAuthority, AgentWorkspaceUpdateError> {
+    let target = resolve_authenticated_session_terminal_target(root, session_id, observation)?;
+    let work_id = resolve_terminal_capable_work_id(&target)?;
+    let works = load_workspace_work_items_from_path(
+        &gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&target.project_state_root),
+    )
+    .map_err(classify_target_error)?
+    .ok_or_else(|| execution_binding_error("close_proof_work_missing"))?;
+    let item = works
+        .work_items
+        .iter()
+        .find(|item| item.id == work_id)
+        .ok_or_else(|| execution_binding_error("close_proof_work_missing"))?;
+    if item.discarded
+        || !matches!(
+            item.status_category,
+            WorkspaceStatusCategory::Active | WorkspaceStatusCategory::Done
+        )
+    {
+        return Err(AgentWorkspaceUpdateError::new(
+            AgentWorkspaceUpdateErrorCode::TransactionConflict,
+            "close proof repair requires the exact canonical Active or Done Work; Discarded Work cannot be repaired",
+        ));
+    }
+    let current = load_workspace_projection_from_path(
+        &gwt_core::paths::gwt_workspace_projection_path_for_repo_path(&target.project_state_root),
+    )
+    .map_err(classify_target_error)?
+    .ok_or_else(|| execution_binding_error("close_proof_current_missing"))?;
+    let assignment = current
+        .latest_agent_for_session(session_id)
+        .cloned()
+        .ok_or_else(|| execution_binding_error("close_proof_assignment_missing"))?;
+    Ok(CloseProofRepairAuthority {
+        target,
+        work_id,
+        assignment,
+        retained_done: item
+            .current_terminal_event()
+            .is_some_and(|event| event.kind == gwt_core::workspace_projection::WorkEventKind::Done),
+    })
+}
+
+fn close_proof_gap(error: &GwtError) -> bool {
+    let message = error.to_string();
+    message.contains("close projection proof")
+        || message.contains("unprojected machine-local close event")
+}
+
+// Legacy close events can omit typed authority fields, but known foreign
+// provenance must never gain proof from a current producer's recovery request.
+fn validate_repair_close_actor(
+    event: &WorkEvent,
+    authority: &CloseProofRepairAuthority,
+    binding: &SessionExecutionBinding,
+) -> Result<()> {
+    if event.agent_session_id.as_deref() != Some(authority.target.session_id.as_str())
+        || event
+            .agent_id
+            .as_deref()
+            .is_some_and(|id| id != authority.target.agent_id)
+        || event
+            .execution_generation
+            .as_deref()
+            .is_some_and(|id| id != binding.identity.generation_id)
+        || event
+            .owner
+            .as_deref()
+            .is_some_and(|owner| Some(owner) != authority.target.owner.as_deref())
+    {
+        return Err(mutation_error(
+            "close proof repair refused foreign terminal provenance",
+        ));
+    }
+    Ok(())
+}
+
+fn require_durable_repair_done(
+    authority: &CloseProofRepairAuthority,
+    binding: &SessionExecutionBinding,
+) -> Result<()> {
+    let path = gwt_core::paths::gwt_workspace_work_events_closed_path_for_repo_path(
+        &authority.target.project_state_root,
+    );
+    let events = gwt_core::workspace_projection::read_machine_local_workspace_work_events_from_path_read_only(&path)?;
+    let event = events
+        .iter()
+        .filter(|event| {
+            event.work_item_id == authority.work_id
+                && event.kind == gwt_core::workspace_projection::WorkEventKind::Done
+        })
+        .max_by(|a, b| (a.updated_at, &a.id).cmp(&(b.updated_at, &b.id)))
+        .ok_or_else(|| {
+            mutation_error("close proof repair requires an existing durable producer Done")
+        })?;
+    validate_repair_close_actor(event, authority, binding)
+}
+
+/// Read-only eligibility shared with execution.status. Complete acceptance is
+/// checked during replay; a stale Active projection needs its own durable Done.
+pub(crate) fn close_proof_repair_needed_for_session(
+    root: &Path,
+    session_id: &str,
+    claim: Option<&str>,
+) -> std::result::Result<bool, AgentWorkspaceUpdateError> {
+    let binding = validate_primary_terminal_authority(root, session_id, claim)?;
+    let session = load_session_for_mutation(session_id).map_err(classify_target_error)?;
+    let observation = observe_agent_runtime(&session.worktree_path)?;
+    let authority = close_proof_repair_authority(root, session_id, &observation)?;
+    if authority.retained_done {
+        match gwt_core::workspace_projection::with_exact_workspace_done_read_only(
+            &authority.target,
+            &authority.work_id,
+            || (),
+        ) {
+            Ok(()) => return Ok(false),
+            Err(error) if close_proof_gap(&error) => {}
+            Err(error) => return Err(classify_target_error(error)),
+        }
+    }
+    require_durable_repair_done(&authority, &binding).map_err(classify_target_error)?;
+    Ok(true)
+}
+
+pub fn apply_authenticated_workspace_close_proof_repair(
+    root: &Path,
+    session_id: &str,
+    request: AgentWorkspaceCloseProofRepairRequest,
+) -> std::result::Result<AgentWorkspaceCloseProofRepairReceipt, AgentWorkspaceUpdateError> {
+    let binding = validate_primary_terminal_authority(
+        root,
+        session_id,
+        request.primary_provider_session_id.as_deref(),
+    )?;
+    crate::cli::execution_state::with_current_active_execution_binding_lease(
+        &gwt_core::paths::gwt_sessions_dir(),
+        &binding,
+        || {
+            apply_bound_authenticated_workspace_close_proof_repair(
+                root, session_id, &binding, request,
+            )
+        },
+    )
+    .map_err(|_| execution_binding_error("close_proof_authority_lease_unavailable"))?
+    .ok_or_else(|| execution_binding_error("close_proof_authority_changed"))?
+}
+
+pub fn apply_bound_authenticated_workspace_close_proof_repair(
+    root: &Path,
+    session_id: &str,
+    binding: &SessionExecutionBinding,
+    request: AgentWorkspaceCloseProofRepairRequest,
+) -> std::result::Result<AgentWorkspaceCloseProofRepairReceipt, AgentWorkspaceUpdateError> {
+    if request.schema_version != AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION
+        || request.claimed_session_id != session_id
+        || request.reason.trim().is_empty()
+        || request.reason.len() > 4096
+        || request.reason.chars().any(char::is_control)
+    {
+        return Err(AgentWorkspaceUpdateError::new(
+            AgentWorkspaceUpdateErrorCode::InvalidRequest,
+            "workspace.repair_close_proof requires the current Session and a non-empty plain reason",
+        ));
+    }
+    let current = validate_primary_terminal_authority(
+        root,
+        session_id,
+        request.primary_provider_session_id.as_deref(),
+    )?;
+    if current != *binding {
+        return Err(execution_binding_error("close_proof_binding_mismatch"));
+    }
+    let authority = close_proof_repair_authority(root, session_id, &request.observation)?;
+    let expected = || SessionWorkAuthorityExpectation {
+        owner: authority.target.owner.as_deref(),
+        agent_id: &authority.target.agent_id,
+        require_single_session_assignment: true,
+        allow_terminal: true,
+        require_exclusive_container: true,
+    };
+    let validate_exact = |candidate: &gwt_core::workspace_projection::WorkItemsProjection,
+                          require_done: bool| {
+        let current_path = gwt_core::paths::gwt_workspace_projection_path_for_repo_path(
+            &authority.target.project_state_root,
+        );
+        let projection = load_workspace_projection_from_path(&current_path)?
+            .ok_or_else(|| mutation_error("close proof repair lost Current assignment"))?;
+        let agent = validate_work_session_assignment(&projection, session_id, &expected())?;
+        if !same_work_session_assignment(agent, &authority.assignment) {
+            return Err(mutation_error(
+                "close proof repair Current assignment changed",
+            ));
+        }
+        let resolved = resolve_existing_work_from_items(
+            candidate,
+            agent,
+            &authority.target.work_event_root,
+            session_id,
+            &authority.target.branch_identity,
+            &authority.target.worktree_identity,
+            expected(),
+        )?;
+        if resolved.work_id != authority.work_id
+            || (require_done && !resolved.done)
+            || resolved.discarded
+        {
+            return Err(mutation_error(
+                "close proof replay changed the exact Work authority",
+            ));
+        }
+        Ok(())
+    };
+    let validate = |candidate: &gwt_core::workspace_projection::WorkItemsProjection| {
+        validate_exact(candidate, true)?;
+        let item = candidate
+            .work_items
+            .iter()
+            .find(|item| item.id == authority.work_id)
+            .ok_or_else(|| mutation_error("close proof replay lost target"))?;
+        let event = item
+            .current_terminal_event()
+            .filter(|event| event.kind == gwt_core::workspace_projection::WorkEventKind::Done)
+            .ok_or_else(|| {
+                mutation_error("close proof replay requires an attributable current Done")
+            })?;
+        validate_repair_close_actor(event, &authority, binding)?;
+        Ok(())
+    };
+    let rejection = std::cell::RefCell::new(None);
+    let revalidate = || {
+        let check = || {
+            let refreshed = validate_primary_terminal_authority(
+                root,
+                session_id,
+                request.primary_provider_session_id.as_deref(),
+            )?;
+            if refreshed != *binding {
+                return Err(execution_binding_error("close_proof_binding_changed"));
+            }
+            let target = resolve_authenticated_session_terminal_target(
+                root,
+                session_id,
+                &request.observation,
+            )?;
+            if target != authority.target
+                || resolve_terminal_capable_work_id(&target)? != authority.work_id
+            {
+                return Err(execution_binding_error("close_proof_target_changed"));
+            }
+            let works = load_workspace_work_items_from_path(
+                &gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(
+                    &target.project_state_root,
+                ),
+            )
+            .map_err(classify_target_error)?
+            .ok_or_else(|| execution_binding_error("close_proof_work_missing"))?;
+            validate_exact(&works, false).map_err(classify_target_error)
+        };
+        check().map_err(|error| {
+            rejection.replace(Some(error));
+            mutation_error("close proof repair authority changed before publication")
+        })
+    };
+    let confirmation = authority.retained_done.then(|| {
+        gwt_core::workspace_projection::with_exact_workspace_done_read_only(
+            &authority.target,
+            &authority.work_id,
+            revalidate,
+        )
+    });
+    match confirmation {
+        Some(Ok(Ok(()))) => {
+            return Ok(AgentWorkspaceCloseProofRepairReceipt {
+                schema_version: AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION,
+                work_id: authority.work_id,
+                already_applied: true,
+            });
+        }
+        Some(Ok(Err(error))) => {
+            return Err(rejection
+                .into_inner()
+                .unwrap_or_else(|| classify_target_error(error)));
+        }
+        Some(Err(error)) if close_proof_gap(&error) => {}
+        Some(Err(error)) => return Err(classify_target_error(error)),
+        None => {}
+    }
+    require_durable_repair_done(&authority, binding).map_err(classify_target_error)?;
+    let works_path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(
+        &authority.target.project_state_root,
+    );
+    let state_path = works_path.with_file_name("work-events-intake.json");
+    let result = crate::project_work_events::repair_project_work_events_paths(
+        &authority.target.work_event_root,
+        &works_path,
+        &state_path,
+        &authority.work_id,
+        &validate,
+        &revalidate,
+    );
+    if let Err(error) = result {
+        return Err(rejection.into_inner().unwrap_or_else(|| {
+            let mut error = classify_target_error(error);
+            error.recovery_operations = vec!["workspace.repair_close_proof".into()];
+            error
+        }));
+    }
+    gwt_core::workspace_projection::with_exact_workspace_done_read_only(
+        &authority.target,
+        &authority.work_id,
+        revalidate,
+    )
+    .map_err(classify_target_error)?
+    .map_err(|error| {
+        rejection
+            .into_inner()
+            .unwrap_or_else(|| classify_target_error(error))
+    })?;
+    Ok(AgentWorkspaceCloseProofRepairReceipt {
+        schema_version: AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION,
+        work_id: authority.work_id,
+        already_applied: false,
+    })
+}
+
+pub fn apply_authenticated_workspace_reopen(
+    root: &Path,
+    session_id: &str,
+    request: AgentWorkspaceReopenRequest,
+) -> std::result::Result<AgentWorkspaceReopenReceipt, AgentWorkspaceUpdateError> {
+    let binding = validate_primary_terminal_authority(
+        root,
+        session_id,
+        request.primary_provider_session_id.as_deref(),
+    )?;
+    crate::cli::execution_state::with_current_active_execution_binding_lease(
+        &gwt_core::paths::gwt_sessions_dir(),
+        &binding,
+        || apply_bound_authenticated_workspace_reopen(root, session_id, &binding, request),
+    )
+    .map_err(|_| execution_binding_error("reopen_authority_lease_unavailable"))?
+    .ok_or_else(|| execution_binding_error("reopen_authority_changed"))?
+}
+
+pub fn apply_bound_authenticated_workspace_reopen(
+    root: &Path,
+    session_id: &str,
+    binding: &SessionExecutionBinding,
+    request: AgentWorkspaceReopenRequest,
+) -> std::result::Result<AgentWorkspaceReopenReceipt, AgentWorkspaceUpdateError> {
+    use gwt_core::workspace_projection::{
+        transact_workspace_state_for_work_event_root_with_preflight, WorkEvent, WorkEventKind,
+        WorkRecoveryLink, WorkspaceStatusCategory,
+    };
+    if request.schema_version != AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION
+        || request.claimed_session_id != session_id
+        || request.reason.trim().is_empty()
+        || request.reason.trim() != request.reason
+        || request.reason.len() > 4096
+        || request.reason.chars().any(char::is_control)
+        || request.observed_done_event_id.trim().is_empty()
+    {
+        return Err(AgentWorkspaceUpdateError::new(
+            AgentWorkspaceUpdateErrorCode::InvalidRequest,
+            "workspace.reopen requires a reason and the observed Done event id",
+        ));
+    }
+    let authority = validate_primary_terminal_authority(
+        root,
+        session_id,
+        request.primary_provider_session_id.as_deref(),
+    )?;
+    if authority != *binding {
+        return Err(execution_binding_error("reopen_binding_mismatch"));
+    }
+    let target =
+        resolve_authenticated_session_terminal_target(root, session_id, &request.observation)?;
+    let work_id = resolve_terminal_capable_work_id(&target)?;
+    let mut rejection = None;
+    let retry_event = |item: &gwt_core::workspace_projection::WorkItem| {
+        item.events
+            .iter()
+            .find(|event| {
+                event.kind == WorkEventKind::Resume
+                    && event.agent_session_id.as_deref() == Some(session_id)
+                    && event.execution_generation.as_deref()
+                        == Some(binding.identity.generation_id.as_str())
+                    && event.recovery.as_ref().is_some_and(|link| {
+                        link.terminal_event_id == request.observed_done_event_id
+                            && link.reason == request.reason
+                    })
+            })
+            .map(|event| event.id.clone())
+    };
+    let result = transact_workspace_state_for_work_event_root_with_preflight(
+        &target.project_state_root,
+        &target.work_event_root,
+        |_, items, _| {
+            let check = || -> std::result::Result<(), AgentWorkspaceUpdateError> {
+                let current = validate_primary_terminal_authority(
+                    root,
+                    session_id,
+                    request.primary_provider_session_id.as_deref(),
+                )?;
+                if current != *binding {
+                    return Err(execution_binding_error("reopen_binding_changed"));
+                }
+                let refreshed = resolve_authenticated_session_terminal_target(
+                    root,
+                    session_id,
+                    &request.observation,
+                )?;
+                if refreshed != target || resolve_terminal_capable_work_id(&refreshed)? != work_id {
+                    return Err(execution_binding_error("reopen_work_changed"));
+                }
+                let item = items
+                    .work_items
+                    .iter()
+                    .find(|item| item.id == work_id)
+                    .ok_or_else(|| execution_binding_error("reopen_work_missing"))?;
+                if item.discarded {
+                    return Err(terminal_work_error(item, false));
+                }
+                if item.is_incomplete() && retry_event(item).is_some() {
+                    return Ok(());
+                }
+                let done = item.current_terminal_event();
+                if item.status_category != WorkspaceStatusCategory::Done
+                    || !done.is_some_and(|event| {
+                        event.kind == WorkEventKind::Done
+                            && event.id == request.observed_done_event_id
+                    })
+                {
+                    return Err(AgentWorkspaceUpdateError::new(
+                        AgentWorkspaceUpdateErrorCode::TransactionConflict,
+                        "the observed Done event is no longer the current terminal event",
+                    ));
+                }
+                Ok(())
+            };
+            check().map_err(|error| {
+                rejection = Some(error);
+                GwtError::Other("workspace.reopen authority or terminal event changed".to_string())
+            })
+        },
+        |projection, items, _| {
+            let item = items
+                .work_items
+                .iter()
+                .find(|item| item.id == work_id)
+                .ok_or_else(|| GwtError::Other("workspace.reopen Work disappeared".to_string()))?;
+            if let Some(reopen_event_id) = item.is_incomplete().then(|| retry_event(item)).flatten()
+            {
+                return Ok((
+                    AgentWorkspaceReopenReceipt {
+                        schema_version: AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION,
+                        work_id: work_id.clone(),
+                        reopen_event_id,
+                        already_applied: true,
+                    },
+                    Vec::new(),
+                ));
+            }
+            let mut event = WorkEvent::new(WorkEventKind::Resume, &work_id, UtcTimestamp::now());
+            event.agent_session_id = Some(session_id.to_string());
+            event.agent_id = Some(target.agent_id.clone());
+            event.status_category = Some(WorkspaceStatusCategory::Active);
+            event.source_operation = Some("workspace.reopen".to_string());
+            event.authority_class =
+                Some(gwt_core::workspace_projection::WorkAuthorityClass::PrimaryAgent);
+            event.execution_generation = Some(binding.identity.generation_id.clone());
+            event.recovery = Some(WorkRecoveryLink {
+                terminal_event_id: request.observed_done_event_id.clone(),
+                reason: request.reason.clone(),
+            });
+            if projection.id == work_id {
+                projection.status_category = WorkspaceStatusCategory::Active;
+                projection.updated_at = event.updated_at;
+            }
+            for agent in projection
+                .agents
+                .iter_mut()
+                .filter(|agent| agent.session_id == session_id)
+            {
+                agent.affiliation_status =
+                    gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Assigned;
+                agent.workspace_id = Some(work_id.clone());
+                agent.status_category = WorkspaceStatusCategory::Active;
+                agent.updated_at = event.updated_at;
+            }
+            Ok((
+                AgentWorkspaceReopenReceipt {
+                    schema_version: AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION,
+                    work_id: work_id.clone(),
+                    reopen_event_id: event.id.clone(),
+                    already_applied: false,
+                },
+                vec![event],
+            ))
+        },
+    );
+    result
+        .map_err(|error| rejection.unwrap_or_else(|| classify_workspace_transaction_error(&error)))
+}
 
 pub fn probe_authenticated_execution_binding(
     authenticated_project_root: &Path,
@@ -1459,7 +2182,7 @@ fn continue_authenticated_execution_inner(
             session_binding_id: format!("execution-continue-{}", request.operation_id),
             initial_session_id: session.id.clone(),
             entrypoint: "execution.continue".to_string(),
-            requested_at: Utc::now(),
+            requested_at: UtcTimestamp::now(),
         },
         |attempt| attempt.request,
     );
@@ -2173,12 +2896,30 @@ where
     }
 
     let observation = request.observation.clone();
+    let terminal_session = if is_done {
+        Some(validate_primary_provider_session(
+            authenticated_session_id,
+            request.primary_provider_session_id.as_deref(),
+        )?)
+    } else {
+        None
+    };
     let target = resolve_authenticated_session_work_mutation_target(
         authenticated_project_root,
         authenticated_session_id,
         &observation,
         authenticated_work_id.is_some(),
-    )?;
+    )
+    .map_err(|error| {
+        diagnose_terminal_work_for_session(
+            authenticated_project_root,
+            authenticated_session_id,
+            request.primary_provider_session_id.as_deref(),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or(error)
+    })?;
     if authenticated_work_id.is_some_and(|work_id| work_id != target.work_id) {
         return Err(AgentWorkspaceUpdateError::new(
             AgentWorkspaceUpdateErrorCode::IdentityConflict,
@@ -2232,6 +2973,8 @@ where
         tracked_event_policy,
         opens_work_settlement,
         requests_done: is_done,
+        primary_provider_session_id: request.primary_provider_session_id.as_deref(),
+        terminal_session: terminal_session.as_ref(),
     };
     let persisted = if !opens_work_settlement {
         persist_authenticated_workspace_update(&transaction, update, None)?
@@ -2298,6 +3041,8 @@ struct AuthenticatedWorkspaceUpdateTransaction<'a> {
     tracked_event_policy: TrackedWorkEventPolicy,
     opens_work_settlement: bool,
     requests_done: bool,
+    primary_provider_session_id: Option<&'a str>,
+    terminal_session: Option<&'a Session>,
 }
 
 struct PersistedAuthenticatedWorkspaceUpdate {
@@ -2315,10 +3060,11 @@ fn persist_authenticated_workspace_update(
     let operation_receipt_failed = std::cell::Cell::new(false);
     let target_was_current = std::cell::Cell::new(false);
     let mut work_event_id = None;
-    let journal_entry = update_workspace_projection_with_journal_for_resolved_work_target(
+    let journal_entry = update_workspace_projection_with_journal_for_resolved_work_target_with_provenance(
         &persistence_target,
         update,
         transaction.tracked_event_policy,
+        transaction.terminal_session.map(|session| terminal_provenance(session, "workspace.update")),
         |projection, _| {
             target_was_current.set(projection.id == transaction.target.work_id);
             if let Some(operation) = transaction.operation {
@@ -2326,6 +3072,23 @@ fn persist_authenticated_workspace_update(
                     operation_receipt_failed.set(true);
                     GwtError::Other(error.to_string())
                 })?;
+            }
+            if transaction.requests_done {
+                let current = validate_primary_provider_session(
+                    transaction.authenticated_session_id,
+                    transaction.primary_provider_session_id,
+                )
+                .map_err(|error| {
+                    revalidation_error_code = Some(error.code);
+                    GwtError::Other("primary Work authority changed before commit".to_string())
+                })?;
+                if transaction.terminal_session.is_none_or(|expected| {
+                    current.execution_binding != expected.execution_binding
+                        || current.agent_id != expected.agent_id
+                        || current.agent_session_id != expected.agent_session_id
+                }) {
+                    return Err(GwtError::Other("primary Work generation changed before commit".to_string()));
+                }
             }
             if let Some(binding) = transaction.authenticated_binding {
                 validate_projection_execution_binding_authority(
@@ -2405,6 +3168,12 @@ fn persist_authenticated_workspace_update(
         },
     )
     .map_err(|error| {
+        if revalidation_error_code == Some(AgentWorkspaceUpdateErrorCode::WorkspaceEnsureRequired) {
+            if let Ok(Some(terminal)) = diagnose_terminal_work_for_session(
+                transaction.authenticated_project_root, transaction.authenticated_session_id,
+                transaction.primary_provider_session_id,
+            ) { return terminal; }
+        }
         if settlement_prepare_failed {
             AgentWorkspaceUpdateError::new(
                 AgentWorkspaceUpdateErrorCode::Internal,
@@ -2483,6 +3252,7 @@ fn probe_authenticated_work_materialization_with_binding(
             "Work materialization probe Session claim does not match the authenticated launch",
         ));
     }
+    tracing::info!(target: "gwt.work_materialization_probe", stage = "execution_validation");
     let validated = validate_current_execution_binding_authority(
         authenticated_project_root,
         authenticated_session_id,
@@ -2495,6 +3265,7 @@ fn probe_authenticated_work_materialization_with_binding(
         ));
     }
 
+    tracing::info!(target: "gwt.work_materialization_probe", stage = "target_validation");
     let target = resolve_authenticated_session_work_mutation_target(
         authenticated_project_root,
         authenticated_session_id,
@@ -2511,6 +3282,7 @@ fn probe_authenticated_work_materialization_with_binding(
             error
         }
     })?;
+    tracing::info!(target: "gwt.work_materialization_probe", stage = "validated");
     Ok(AgentWorkMaterializationProbeReceipt {
         schema_version: AGENT_WORK_MATERIALIZATION_PROBE_SCHEMA_VERSION,
         owner_number: request.owner_number,
@@ -2573,6 +3345,7 @@ pub fn apply_bound_authenticated_blocked_build_abort_terminalization(
     let terminal_request = AgentWorkTerminalizationRequest {
         schema_version: AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
         claimed_session_id: request.claimed_session_id,
+        primary_provider_session_id: request.primary_provider_session_id,
         observation: request.observation,
         terminal_kind: AgentWorkTerminalKind::Discarded,
     };
@@ -2713,6 +3486,10 @@ fn apply_authenticated_work_terminalization_with_binding(
         authenticated_session_id,
         &request.observation,
     )?;
+    let primary = validate_primary_provider_session(
+        authenticated_session_id,
+        request.primary_provider_session_id.as_deref(),
+    )?;
     after_resolve(&target);
     let close_kind = match request.terminal_kind {
         AgentWorkTerminalKind::Done => gwt_core::workspace_projection::WorkCloseKind::Done,
@@ -2721,11 +3498,20 @@ fn apply_authenticated_work_terminalization_with_binding(
         }
     };
     let terminal_kind = request.terminal_kind;
+    let provider_claim = request.primary_provider_session_id;
     let observation = request.observation;
     let mut revalidation_error_code = None;
     let revalidate =
         |_: &gwt_core::workspace_projection::WorkspaceProjection,
          _: &gwt_core::workspace_projection::WorkItemsProjection| {
+            let current = validate_primary_provider_session(
+                authenticated_session_id,
+                provider_claim.as_deref(),
+            )
+            .map_err(|error| {
+                revalidation_error_code = Some(error.code);
+                GwtError::Other("primary Work authority changed before commit".to_string())
+            })?;
             if let Some(binding) = authenticated_binding {
                 validate_bound_work_terminalization_authority(
                     authenticated_project_root,
@@ -2740,6 +3526,12 @@ fn apply_authenticated_work_terminalization_with_binding(
                         "authenticated execution binding revalidation failed".to_string(),
                     )
                 })?;
+            }
+            if current.execution_binding != primary.execution_binding
+                || current.agent_id != primary.agent_id
+                || current.agent_session_id != primary.agent_session_id
+            {
+                return Err(GwtError::Other("primary binding changed".to_string()));
             }
             let refreshed = resolve_authenticated_session_terminal_target(
                 authenticated_project_root,
@@ -2763,18 +3555,32 @@ fn apply_authenticated_work_terminalization_with_binding(
             Ok(())
         };
     let outcome = match exact_work {
-        Some((expected_work_id, policy)) => gwt_core::workspace_projection::emit_workspace_terminal_event_for_exact_resolved_work_target(
+        Some((expected_work_id, policy)) => gwt_core::workspace_projection::emit_workspace_terminal_event_for_exact_resolved_work_target_with_provenance(
             &target,
             expected_work_id,
             close_kind,
             policy,
-            Utc::now(),
+            UtcTimestamp::now(),
+            terminal_provenance(&primary, match authority {
+                BoundWorkTerminalizationAuthority::BlockedBuildAbort => "build.abort",
+                BoundWorkTerminalizationAuthority::Active => match terminal_kind {
+                        AgentWorkTerminalKind::Done => "build.complete",
+                        AgentWorkTerminalKind::Discarded => "build.abort",
+                    },
+            }),
             revalidate,
         ),
-        None => gwt_core::workspace_projection::emit_workspace_terminal_event_for_resolved_work_target(
+        None => gwt_core::workspace_projection::emit_workspace_terminal_event_for_resolved_work_target_with_provenance(
             &target,
             close_kind,
-            Utc::now(),
+            UtcTimestamp::now(),
+            terminal_provenance(&primary, match authority {
+                BoundWorkTerminalizationAuthority::BlockedBuildAbort => "build.abort",
+                BoundWorkTerminalizationAuthority::Active => match terminal_kind {
+                        AgentWorkTerminalKind::Done => "build.complete",
+                        AgentWorkTerminalKind::Discarded => "build.abort",
+                    },
+            }),
             revalidate,
         ),
     }
@@ -3058,6 +3864,9 @@ fn execution_binding_error(reason: &'static str) -> AgentWorkspaceUpdateError {
 
 fn workspace_revalidation_error(code: AgentWorkspaceUpdateErrorCode) -> AgentWorkspaceUpdateError {
     match code {
+        AgentWorkspaceUpdateErrorCode::PrimaryActorRequired => primary_actor_error(),
+        AgentWorkspaceUpdateErrorCode::TerminalWork => AgentWorkspaceUpdateError::new(code,
+            "the assigned Work became terminal before commit"),
         AgentWorkspaceUpdateErrorCode::RelaunchRequired => relaunch_required_error(),
         AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch => {
             execution_binding_error("workspace_revalidation_binding_mismatch")
@@ -3086,6 +3895,14 @@ fn classify_workspace_transaction_error(error: &GwtError) -> AgentWorkspaceUpdat
         error = %error,
         "Host workspace transaction failed without committing"
     );
+    if matches!(error, GwtError::WorkspaceOperationInFlight { .. }) {
+        let mut refusal = AgentWorkspaceUpdateError::new(
+            AgentWorkspaceUpdateErrorCode::TransactionConflict,
+            "Another workspace operation is in flight; the update did not run; wait for its finalizer before retrying",
+        );
+        refusal.diagnostic_reason = Some("workspace_operation_in_flight".to_string());
+        return refusal;
+    }
     if error
         .to_string()
         .to_ascii_lowercase()
@@ -3132,7 +3949,7 @@ fn persist_workspace_transaction_error(error: &GwtError) -> std::io::Result<()> 
     directory.create(&log_dir)?;
     let mut file = options.open(gwt_core::logging::current_log_file(&log_dir))?;
     let mut line = serde_json::to_vec(&serde_json::json!({
-        "timestamp": Utc::now().to_rfc3339(),
+        "timestamp": UtcTimestamp::now().to_rfc3339(),
         "level": "WARN",
         "target": module_path!(),
         "fields": {
@@ -3257,6 +4074,134 @@ pub(crate) enum ValidatedWorkspaceEnsureSession {
 pub(crate) enum BoundTerminalCompatibilityDisposition {
     EmitIfNeeded,
     ConfirmOnly,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DoneBuildAbortAuthority {
+    pub(crate) identity: gwt_agent::SessionExecutionIdentity,
+    pub(crate) target: gwt_core::workspace_projection::SessionBoundWorkspaceTerminalTarget,
+    pub(crate) work_id: String,
+    pub(crate) execution_status: crate::cli::execution_state::ExecutionControlStatus,
+}
+
+/// Read-only proof for ending build bookkeeping while retaining an exact Done
+/// Work. This grants no terminalization authority and never requests Discarded.
+pub(crate) fn snapshot_done_build_abort_authority(
+    invocation_cwd: &Path,
+    session_id: &str,
+    owner_number: u64,
+) -> Result<Option<DoneBuildAbortAuthority>> {
+    use crate::cli::execution_state::{self, ExecutionControlStatus};
+    let Some(record) = execution_state::load(invocation_cwd)? else {
+        return Ok(None);
+    };
+    if !matches!(
+        record.status,
+        ExecutionControlStatus::Active | ExecutionControlStatus::Blocked
+    ) {
+        return Ok(None);
+    }
+    if !execution_state::integrity_ok(&record)
+        || record.owner_number != owner_number
+        || record.primary_session_id != session_id
+    {
+        return Err(mutation_error(
+            "Done Work build cleanup requires the exact current execution owner and Session",
+        ));
+    }
+    let Some(ValidatedWorkspaceEnsureSession::Host(recovery)) =
+        validated_workspace_recovery_session_with_terminal_kind(
+            invocation_cwd,
+            session_id,
+            Some(AgentWorkTerminalKind::Discarded),
+        )?
+    else {
+        return Err(mutation_error(
+            "Done Work build cleanup requires an exact bound Host Session",
+        ));
+    };
+    if recovery.session.runtime_target != LaunchRuntimeTarget::Host
+        || recovery.session.docker_runtime_binding.is_some()
+    {
+        return Err(mutation_error(
+            "Done Work build cleanup has a foreign runtime binding",
+        ));
+    }
+    let identity = gwt_agent::SessionExecutionIdentity::from_session(&recovery.session)
+        .map_err(mutation_error)?
+        .ok_or_else(|| {
+            mutation_error("Done Work build cleanup requires a durable execution binding")
+        })?;
+    let owner = execution_owner_from_session_binding(&identity.execution_binding)
+        .map_err(mutation_error)?;
+    let binding_matches = match record.status {
+        ExecutionControlStatus::Active => {
+            execution_state::current_active_execution_binding_matches(
+                &identity.worktree_path,
+                owner,
+                session_id,
+                &identity.execution_binding.identity,
+            )?
+        }
+        ExecutionControlStatus::Blocked => {
+            execution_state::blocked_build_abort_execution_binding_matches(
+                &identity.worktree_path,
+                owner,
+                session_id,
+                &identity.execution_binding.identity,
+            )?
+        }
+        ExecutionControlStatus::Completed => false,
+    };
+    if owner.number != owner_number || !binding_matches {
+        return Err(mutation_error(
+            "Done Work build cleanup requires the current generation and same active build",
+        ));
+    }
+    let (owner, agent_id) =
+        durable_session_work_authority(&recovery.session, recovery.branch_authority)?;
+    let work = resolve_unique_existing_work(
+        &recovery.project_state_root,
+        &recovery.work_event_root,
+        session_id,
+        &recovery.branch_identity,
+        &recovery.worktree_identity,
+        SessionWorkAuthorityExpectation {
+            owner: owner.as_deref(),
+            agent_id: &agent_id,
+            require_single_session_assignment: true,
+            allow_terminal: true,
+            require_exclusive_container: true,
+        },
+    )?;
+    if work.done && work.discarded {
+        return Err(mutation_error(
+            "canonical Work has ambiguous Done and Discarded terminal state",
+        ));
+    }
+    if !work.done {
+        return Ok(None);
+    }
+    let target = gwt_core::workspace_projection::SessionBoundWorkspaceTerminalTarget {
+        project_state_root: recovery.project_state_root,
+        work_event_root: recovery.work_event_root,
+        session_id: session_id.to_string(),
+        branch_identity: recovery.branch_identity,
+        worktree_identity: recovery.worktree_identity,
+        owner,
+        agent_id,
+    };
+    gwt_core::workspace_projection::with_exact_workspace_done_read_only(
+        &target,
+        &work.work_id,
+        || (),
+    )?;
+    Ok(Some(DoneBuildAbortAuthority {
+        identity,
+        target,
+        work_id: work.work_id,
+        execution_status: record.status,
+    }))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -3387,16 +4332,34 @@ pub(crate) fn snapshot_bound_terminal_compatibility_authority(
     }))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TerminalCompatibilityError {
+    #[error("{0}")]
+    Authority(&'static str),
+    #[error("terminal compatibility continuation was refused: {0}")]
+    Workspace(#[from] AgentWorkspaceUpdateError),
+}
+
+impl TerminalCompatibilityError {
+    pub(crate) fn is_workspace_operation_in_flight(&self) -> bool {
+        matches!(
+            self,
+            Self::Workspace(error)
+                if error.code == AgentWorkspaceUpdateErrorCode::TransactionConflict
+                    && error.diagnostic_reason.as_deref() == Some("workspace_operation_in_flight")
+        )
+    }
+}
+
 pub(crate) fn confirm_bound_terminal_compatibility_authority(
     authority: &BoundTerminalCompatibilityAuthority,
     request: AgentWorkTerminalizationRequest,
-) -> Result<()> {
+) -> std::result::Result<(), TerminalCompatibilityError> {
     let mut confirmation = authority.clone();
     confirmation.disposition = BoundTerminalCompatibilityDisposition::ConfirmOnly;
-    let receipt =
-        continue_bound_terminal_compatibility(&confirmation, request).map_err(mutation_error)?;
+    let receipt = continue_bound_terminal_compatibility(&confirmation, request)?;
     if receipt.outcome != AgentWorkTerminalizationOutcome::AlreadyMatching {
-        return Err(mutation_error(
+        return Err(TerminalCompatibilityError::Authority(
             "canonical Work terminal readback does not match the pre-request authority",
         ));
     }
@@ -3407,17 +4370,16 @@ pub(crate) fn confirm_bound_terminal_compatibility_authority_held_global_lease(
     authority: &BoundTerminalCompatibilityAuthority,
     request: AgentWorkTerminalizationRequest,
     held_trusted_dir: &Path,
-) -> Result<()> {
+) -> std::result::Result<(), TerminalCompatibilityError> {
     let mut confirmation = authority.clone();
     confirmation.disposition = BoundTerminalCompatibilityDisposition::ConfirmOnly;
     let receipt = continue_bound_terminal_compatibility_held_global_lease(
         &confirmation,
         request,
         held_trusted_dir,
-    )
-    .map_err(mutation_error)?;
+    )?;
     if receipt.outcome != AgentWorkTerminalizationOutcome::AlreadyMatching {
-        return Err(mutation_error(
+        return Err(TerminalCompatibilityError::Authority(
             "canonical Work terminal readback does not match the pre-request authority",
         ));
     }
@@ -3427,7 +4389,7 @@ pub(crate) fn confirm_bound_terminal_compatibility_authority_held_global_lease(
 pub(crate) fn continue_bound_terminal_compatibility(
     authority: &BoundTerminalCompatibilityAuthority,
     request: AgentWorkTerminalizationRequest,
-) -> std::result::Result<AgentWorkTerminalizationReceipt, String> {
+) -> std::result::Result<AgentWorkTerminalizationReceipt, TerminalCompatibilityError> {
     continue_bound_terminal_compatibility_inner(authority, request, None)
 }
 
@@ -3435,7 +4397,7 @@ pub(crate) fn continue_bound_terminal_compatibility_held_global_lease(
     authority: &BoundTerminalCompatibilityAuthority,
     request: AgentWorkTerminalizationRequest,
     held_trusted_dir: &Path,
-) -> std::result::Result<AgentWorkTerminalizationReceipt, String> {
+) -> std::result::Result<AgentWorkTerminalizationReceipt, TerminalCompatibilityError> {
     continue_bound_terminal_compatibility_inner(authority, request, Some(held_trusted_dir))
 }
 
@@ -3443,14 +4405,13 @@ fn continue_bound_terminal_compatibility_inner(
     authority: &BoundTerminalCompatibilityAuthority,
     request: AgentWorkTerminalizationRequest,
     held_trusted_dir: Option<&Path>,
-) -> std::result::Result<AgentWorkTerminalizationReceipt, String> {
+) -> std::result::Result<AgentWorkTerminalizationReceipt, TerminalCompatibilityError> {
     if request.claimed_session_id != authority.identity.session_id
         || request.terminal_kind != authority.requested_terminal
     {
-        return Err(
-            "terminal compatibility continuation request does not match its authority snapshot"
-                .to_string(),
-        );
+        return Err(TerminalCompatibilityError::Authority(
+            "terminal compatibility continuation request does not match its authority snapshot",
+        ));
     }
     let expected_identity = authority.identity.clone();
     let project_state_root = authority.project_state_root.clone();
@@ -3469,8 +4430,9 @@ fn continue_bound_terminal_compatibility_inner(
         authority
             .requires_blocked_build_abort_bridge()
             .map_err(|_| {
-                "terminal compatibility continuation could not inspect Blocked abort authority"
-                    .to_string()
+                TerminalCompatibilityError::Authority(
+                    "terminal compatibility continuation could not inspect Blocked abort authority",
+                )
             })?;
     let result = if use_blocked_build_abort {
         if let Some(held_trusted_dir) = held_trusted_dir {
@@ -3542,19 +4504,19 @@ fn continue_bound_terminal_compatibility_inner(
         )
     }
     .map_err(|_| {
-            "terminal compatibility continuation could not validate the durable authority"
-                .to_string()
+            TerminalCompatibilityError::Authority(
+                "terminal compatibility continuation could not validate the durable authority",
+            )
         })?;
-    let receipt = result.ok_or_else(|| {
-        "terminal compatibility continuation authority changed before commit".to_string()
-    })??;
+    let receipt = result.ok_or(TerminalCompatibilityError::Authority(
+        "terminal compatibility continuation authority changed before commit",
+    ))??;
     match receipt.outcome {
         AgentWorkTerminalizationOutcome::Emitted
         | AgentWorkTerminalizationOutcome::AlreadyMatching => Ok(receipt),
-        _ => Err(
-            "terminal compatibility continuation did not reach the requested canonical terminal"
-                .to_string(),
-        ),
+        _ => Err(TerminalCompatibilityError::Authority(
+            "terminal compatibility continuation did not reach the requested canonical terminal",
+        )),
     }
 }
 
@@ -3566,9 +4528,11 @@ fn apply_terminal_compatibility_under_lease(
     policy: gwt_core::workspace_projection::ExactWorkspaceTerminalPolicy,
     request: AgentWorkTerminalizationRequest,
     blocked_build_abort: bool,
-) -> std::result::Result<AgentWorkTerminalizationReceipt, String> {
+) -> std::result::Result<AgentWorkTerminalizationReceipt, TerminalCompatibilityError> {
     let current = Session::load(session_path).map_err(|_| {
-        "terminal compatibility continuation could not reload the durable Session".to_string()
+        TerminalCompatibilityError::Authority(
+            "terminal compatibility continuation could not reload the durable Session",
+        )
     })?;
     if current.runtime_target != LaunchRuntimeTarget::Host
         || current.docker_runtime_binding.is_some()
@@ -3578,9 +4542,9 @@ fn apply_terminal_compatibility_under_lease(
             .as_ref()
             != Some(expected_identity)
     {
-        return Err(
-            "terminal compatibility continuation authority changed before commit".to_string(),
-        );
+        return Err(TerminalCompatibilityError::Authority(
+            "terminal compatibility continuation authority changed before commit",
+        ));
     }
     let result = if blocked_build_abort {
         apply_bound_authenticated_blocked_build_abort_for_exact_work(
@@ -3601,7 +4565,7 @@ fn apply_terminal_compatibility_under_lease(
             request,
         )
     };
-    result.map_err(|error| format!("terminal compatibility continuation was refused: {error}"))
+    result.map_err(TerminalCompatibilityError::from)
 }
 
 /// Prove that an active, exact-owner Host build has no canonical Work to abort.
@@ -3926,7 +4890,32 @@ pub(crate) struct WorkspaceUpdateApplicabilityFailure {
 /// Read-only classification for the same target resolver used by
 /// `workspace.update`. Stable reasons let `execution.status` distinguish
 /// provenance failures without weakening the mutation authority check.
+///
+/// A Docker Session's `workspace.update` is forwarded to the authenticated
+/// Host gateway, which revalidates the claim; the native refusal only means
+/// "no local route". A complete gateway capability therefore makes the update
+/// applicable, while a missing or malformed one keeps `host_bridge_required`
+/// (Issue #7854).
 pub(crate) fn diagnose_session_work_mutation_target(
+    invocation_cwd: &Path,
+    session_id: &str,
+) -> std::result::Result<(), WorkspaceUpdateApplicabilityFailure> {
+    let result = diagnose_native_session_work_mutation_target(invocation_cwd, session_id);
+    match result {
+        Err(failure)
+            if failure.reason == WorkspaceUpdateApplicabilityReason::HostBridgeRequired
+                && matches!(
+                    crate::daemon_runtime::HookForwardTarget::from_env_strict(),
+                    Ok(Some(_))
+                ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn diagnose_native_session_work_mutation_target(
     invocation_cwd: &Path,
     session_id: &str,
 ) -> std::result::Result<(), WorkspaceUpdateApplicabilityFailure> {
@@ -4318,6 +5307,15 @@ fn mutation_error(message: impl Into<String>) -> GwtError {
     GwtError::Other(message.into())
 }
 
+pub(crate) fn missing_session_ledger_message(session_id: &str) -> String {
+    format!(
+        "Session ledger is missing for Session {session_id}; durable identity cannot be recovered in this Session, and changing agent input or order cannot restore it. \
+         PM: for a monitored Issue, read issue.monitor.status and run issue.monitor.stop with its number, reason, current launch identity, and remove_from_queue:false. \
+         Confirm generation_release succeeded, close the returned stopped_window_id with pane.close, then run issue.monitor.requeue with number and reason to request a fresh Session. \
+         For other work, arrange a fresh Session with Start Work / Launch."
+    )
+}
+
 fn load_session_for_mutation(session_id: &str) -> Result<Session> {
     let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
     if !path.try_exists().map_err(|error| {
@@ -4327,7 +5325,8 @@ fn load_session_for_mutation(session_id: &str) -> Result<Session> {
         ))
     })? {
         return Err(mutation_error(format!(
-            "Session ledger is missing for Session {session_id} at {}",
+            "{} (ledger path: {})",
+            missing_session_ledger_message(session_id),
             path.display()
         )));
     }
@@ -4554,18 +5553,31 @@ fn durable_session_work_authority(
     branch_authority: SessionBranchAuthority,
 ) -> Result<(Option<String>, String)> {
     let owner = if let Some(binding) = session.execution_binding.as_ref() {
-        Some(match binding.owner_kind.as_str() {
-            "spec" => format!("SPEC-{}", binding.owner_number),
-            "issue" => format!("Issue #{}", binding.owner_number),
+        let kind = match binding.owner_kind.as_str() {
+            "spec" => crate::cli::execution_state::ExecutionOwnerKind::Spec,
+            "issue" => crate::cli::execution_state::ExecutionOwnerKind::Issue,
             _ => {
                 return Err(workspace_ensure_error(
                     &session.id,
                     "durable execution owner kind is invalid",
                 ))
             }
-        })
+        };
+        Some(
+            crate::cli::execution_state::ExecutionOwnerKey {
+                kind,
+                number: binding.owner_number,
+            }
+            .canonical_work_owner_label(),
+        )
     } else if let Some(number) = session.linked_issue_number {
-        Some(format!("Issue #{number}"))
+        Some(
+            crate::cli::execution_state::ExecutionOwnerKey {
+                kind: crate::cli::execution_state::ExecutionOwnerKind::Issue,
+                number,
+            }
+            .canonical_work_owner_label(),
+        )
     } else if branch_authority == SessionBranchAuthority::DetachedResidentPm {
         None
     } else {
@@ -4621,6 +5633,12 @@ fn resolve_unique_existing_work(
     worktree_identity: &Path,
     expected: SessionWorkAuthorityExpectation<'_>,
 ) -> Result<ResolvedExistingWorkAuthority> {
+    let probe_span = tracing::Span::current()
+        .metadata()
+        .is_some_and(|metadata| metadata.name() == "work_materialization_probe");
+    if probe_span {
+        tracing::info!(target: "gwt.work_materialization_probe", stage = "work_lookup");
+    }
     let current_path =
         gwt_core::paths::gwt_workspace_projection_path_for_repo_path(work_items_root);
     let projection = load_workspace_projection_from_path(&current_path)
@@ -4633,6 +5651,39 @@ fn resolve_unique_existing_work(
         .ok_or_else(|| {
             workspace_ensure_error(session_id, "canonical Session assignment is missing")
         })?;
+    let agent = validate_work_session_assignment(&projection, session_id, &expected)?;
+    let work_items_path =
+        gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(work_items_root);
+    let work_items = load_workspace_work_items_from_path(&work_items_path)
+        .map_err(|error| {
+            workspace_ensure_error(
+                session_id,
+                &format!("assigned WorkItems projection cannot be read: {error}"),
+            )
+        })?
+        .ok_or_else(|| {
+            workspace_ensure_error(session_id, "assigned WorkItems projection is missing")
+        })?;
+    let resolved = resolve_existing_work_from_items(
+        &work_items,
+        agent,
+        work_event_root,
+        session_id,
+        branch_identity,
+        worktree_identity,
+        expected,
+    );
+    if probe_span && resolved.is_ok() {
+        tracing::info!(target: "gwt.work_materialization_probe", stage = "work_lookup_complete");
+    }
+    resolved
+}
+
+fn validate_work_session_assignment<'a>(
+    projection: &'a gwt_core::workspace_projection::WorkspaceProjection,
+    session_id: &str,
+    expected: &SessionWorkAuthorityExpectation<'_>,
+) -> Result<&'a gwt_core::workspace_projection::WorkspaceAgentSummary> {
     let session_assignments = projection
         .agents
         .iter()
@@ -4650,16 +5701,7 @@ fn resolve_unique_existing_work(
             workspace_ensure_error(session_id, "canonical Session assignment is missing")
         })?;
     for candidate in session_assignments {
-        let same_authority = candidate.agent_id == agent.agent_id
-            && candidate.affiliation_status == agent.affiliation_status
-            && candidate.workspace_id == agent.workspace_id
-            && candidate.branch.as_deref().map(canonical_branch_identity)
-                == agent.branch.as_deref().map(canonical_branch_identity)
-            && candidate
-                .worktree_path
-                .as_deref()
-                .map(normalize_mutation_path)
-                == agent.worktree_path.as_deref().map(normalize_mutation_path);
+        let same_authority = same_work_session_assignment(candidate, agent);
         if !same_authority {
             return Err(workspace_ensure_error(
                 session_id,
@@ -4679,18 +5721,31 @@ fn resolve_unique_existing_work(
             "canonical Session agent identity does not match the durable Session",
         ));
     }
-    let work_items_path =
-        gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(work_items_root);
-    let work_items = load_workspace_work_items_from_path(&work_items_path)
-        .map_err(|error| {
-            workspace_ensure_error(
-                session_id,
-                &format!("assigned WorkItems projection cannot be read: {error}"),
-            )
-        })?
-        .ok_or_else(|| {
-            workspace_ensure_error(session_id, "assigned WorkItems projection is missing")
-        })?;
+    Ok(agent)
+}
+
+fn same_work_session_assignment(
+    left: &gwt_core::workspace_projection::WorkspaceAgentSummary,
+    right: &gwt_core::workspace_projection::WorkspaceAgentSummary,
+) -> bool {
+    left.agent_id == right.agent_id
+        && left.affiliation_status == right.affiliation_status
+        && left.workspace_id == right.workspace_id
+        && left.branch.as_deref().map(canonical_branch_identity)
+            == right.branch.as_deref().map(canonical_branch_identity)
+        && left.worktree_path.as_deref().map(normalize_mutation_path)
+            == right.worktree_path.as_deref().map(normalize_mutation_path)
+}
+
+fn resolve_existing_work_from_items(
+    work_items: &gwt_core::workspace_projection::WorkItemsProjection,
+    agent: &gwt_core::workspace_projection::WorkspaceAgentSummary,
+    work_event_root: &Path,
+    session_id: &str,
+    branch_identity: &str,
+    worktree_identity: &Path,
+    expected: SessionWorkAuthorityExpectation<'_>,
+) -> Result<ResolvedExistingWorkAuthority> {
     let work_id = if agent.is_assigned() {
         agent
             .workspace_id
@@ -4802,9 +5857,18 @@ fn resolve_unique_existing_work(
         ));
     }
     if matching_containers > 1 {
+        let repair = if item
+            .execution_containers
+            .iter()
+            .any(|container| container.worktree_path.as_deref() == Some(Path::new(".")))
+        {
+            format!("; inspect workspace.work_repair params.work_id=\"{work_id}\" (dry-run by default; params.dry_run=false applies accepted-source repair)")
+        } else {
+            String::new()
+        };
         return Err(workspace_ensure_error(
             session_id,
-            &format!("assigned Work {work_id} has ambiguous matching execution containers"),
+            &format!("assigned Work {work_id} has ambiguous matching execution containers{repair}"),
         ));
     }
     for other in work_items
@@ -4962,12 +6026,12 @@ pub(crate) fn repair_split_agent_state_if_needed(
         let agent_updated_at = canonical_agent.updated_at;
         let changed = repair_agent_from_split(canonical_agent, &split_agent);
         if changed {
-            let repaired_floor = Utc::now()
+            let repaired_floor = UtcTimestamp::now()
                 .max(projection_updated_at)
                 .max(agent_updated_at)
                 .max(split_agent.updated_at);
             let repaired_at = repaired_floor
-                .checked_add_signed(chrono::Duration::nanoseconds(1))
+                .checked_add(time::Duration::nanoseconds(1))
                 .ok_or_else(|| {
                     gwt_core::GwtError::Other(
                         "split Agent repair timestamp exceeds the supported range".to_string(),
@@ -5104,13 +6168,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workspace_in_flight_diagnostic_requires_a_precommit_typed_cause() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let source = GwtError::WorkspaceOperationInFlight {
+            operation_id: "private-launch".into(),
+        };
+        let refusal = classify_workspace_transaction_error(&source);
+        assert_eq!(
+            refusal.diagnostic_reason.as_deref(),
+            Some("workspace_operation_in_flight")
+        );
+        assert!(!refusal.message.contains("private-launch"));
+        let lookalike = classify_workspace_transaction_error(&GwtError::Other(source.to_string()));
+        assert_eq!(
+            lookalike.diagnostic_reason.as_deref(),
+            Some("workspace_transaction_failed")
+        );
+    }
+
+    #[test]
     fn workspace_transaction_failure_persists_cause_without_a_subscriber() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("diagnostic home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let source = GwtError::Other("original transaction cause sentinel".to_string());
 
         let refusal = classify_workspace_transaction_error(&source);
@@ -5143,8 +6229,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("diagnostic home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let log_dir = gwt_core::paths::gwt_logs_dir();
         std::fs::create_dir_all(log_dir.parent().unwrap()).unwrap();
         std::fs::write(&log_dir, "not a directory").unwrap();
@@ -5173,6 +6258,7 @@ mod tests {
                 AgentWorkTerminalizationRequest {
                     schema_version: AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
                     claimed_session_id: session.id.clone(),
+                    primary_provider_session_id: session.agent_session_id.clone(),
                     observation: observe_agent_runtime(repo).unwrap(),
                     terminal_kind: AgentWorkTerminalKind::Done,
                 },
@@ -5312,7 +6398,7 @@ mod tests {
         session_id: &str,
         title_summary: Option<&str>,
         current_focus: Option<&str>,
-        updated_at: chrono::DateTime<Utc>,
+        updated_at: UtcTimestamp,
     ) -> WorkspaceAgentSummary {
         WorkspaceAgentSummary {
             session_id: session_id.to_string(),
@@ -5335,7 +6421,10 @@ mod tests {
     }
 
     fn run_git(args: &[&str], cwd: &Path) {
-        let output = gwt_core::process::run_git_logged(args, Some(cwd)).expect("run git");
+        let output = gwt_core::test_support::fixture_git_command(cwd)
+            .args(args)
+            .output()
+            .expect("run git");
         assert!(
             output.status.success(),
             "git {:?} failed: {}",
@@ -5373,7 +6462,7 @@ mod tests {
     fn assigned_session_agent(
         session: &Session,
         work_id: &str,
-        updated_at: chrono::DateTime<Utc>,
+        updated_at: UtcTimestamp,
     ) -> WorkspaceAgentSummary {
         let mut agent = agent_summary(&session.id, None, None, updated_at);
         agent.worktree_path = Some(session.worktree_path.clone());
@@ -5397,7 +6486,7 @@ mod tests {
         session: &Session,
         work_id: &str,
     ) -> gwt_core::workspace_projection::WorkItemsProjection {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let mut projection = gwt_core::workspace_projection::WorkItemsProjection::empty(now);
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Start,
@@ -5473,7 +6562,11 @@ mod tests {
     ) {
         save_project_assignments(
             project_state_root,
-            vec![assigned_session_agent(session, work_id, Utc::now())],
+            vec![assigned_session_agent(
+                session,
+                work_id,
+                UtcTimestamp::now(),
+            )],
         );
         save_mutation_work_items_with_tracked_events(
             project_state_root,
@@ -5483,7 +6576,7 @@ mod tests {
     }
 
     fn save_completed_execution_fixture(worktree: &Path, session_id: &str) {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         crate::cli::execution_state::save(
             worktree,
             &crate::cli::execution_state::ExecutionControlRecord {
@@ -5786,8 +6879,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let branch = "work/strict-target";
         let repo = init_git_repo(
@@ -5808,8 +6900,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace_home = temp.path().join("workspace-home");
         let bare_repo = workspace_home.join("gwt.git");
@@ -5915,7 +7006,7 @@ mod tests {
         seed_work_mutation_surfaces(&workspace_home, &worktree);
         save_mutation_work_items(
             &workspace_home,
-            &gwt_core::workspace_projection::WorkItemsProjection::empty(Utc::now()),
+            &gwt_core::workspace_projection::WorkItemsProjection::empty(UtcTimestamp::now()),
         );
 
         test(&workspace_home, &worktree, &nested, &sibling, &session);
@@ -5977,8 +7068,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -6063,6 +7153,7 @@ mod tests {
             let request = AgentWorkspaceUpdateRequest {
                 schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                 claimed_session_id: fixture.session.id.clone(),
+                primary_provider_session_id: None,
                 observation: observe_agent_runtime(&fixture.pm_worktree)
                     .expect("detached runtime observation"),
                 intent: AgentWorkspaceUpdateIntent {
@@ -6113,6 +7204,7 @@ mod tests {
                 let request = AgentWorkspaceUpdateRequest {
                     schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                     claimed_session_id: fixture.session.id.clone(),
+                    primary_provider_session_id: None,
                     observation: observe_agent_runtime(&fixture.pm_worktree)
                         .expect("detached runtime observation"),
                     intent: AgentWorkspaceUpdateIntent {
@@ -6230,8 +7322,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -6267,8 +7358,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -6312,8 +7402,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -6407,6 +7496,7 @@ mod tests {
         AgentWorkspaceUpdateRequest {
             schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
             claimed_session_id: session.id.clone(),
+            primary_provider_session_id: session.agent_session_id.clone(),
             observation: observe_agent_runtime(&session.worktree_path)
                 .expect("runtime observation"),
             intent: AgentWorkspaceUpdateIntent {
@@ -6417,10 +7507,586 @@ mod tests {
         }
     }
 
+    #[test]
+    fn terminal_workspace_update_requires_provider_primary_evidence() {
+        with_strict_target_fixture(|repo, session| {
+            let (mut session, binding) = bind_session_to_current_execution(repo, session);
+            session.agent_session_id = Some("private-primary-provider-thread".to_string());
+            save_session_fixture(&session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-primary-fence");
+            let before = ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id);
+            let mut request = bound_workspace_update_request(&session);
+            request.primary_provider_session_id = None;
+            request.intent.status_category =
+                Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Done);
+            let error =
+                apply_bound_authenticated_workspace_update(repo, &session.id, &binding, request)
+                    .expect_err(
+                        "a shared gwt Session and binding are not primary provider evidence",
+                    );
+            assert!(!error
+                .to_string()
+                .contains("private-primary-provider-thread"));
+            assert_eq!(
+                before,
+                ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id)
+            );
+            let mut helper = bound_workspace_update_request(&session);
+            helper.primary_provider_session_id = None;
+            apply_bound_authenticated_workspace_update(repo, &session.id, &binding, helper)
+                .expect("same-session helpers retain ordinary nonterminal updates");
+            let works = gwt_core::workspace_projection::load_workspace_work_items(repo)
+                .unwrap()
+                .unwrap();
+            assert!(!works
+                .work_items
+                .iter()
+                .find(|work| work.id == "work-primary-fence")
+                .unwrap()
+                .is_terminal());
+        });
+    }
+
+    #[test]
+    fn terminal_actor_codex_primary_unbound_preserves_done() {
+        with_strict_target_fixture(|repo, session| {
+            let mut session = session.clone();
+            session.agent_session_id = Some("private-primary-codex".to_string());
+            save_session_fixture(&session);
+            seed_unique_mutation_target(repo, repo, &session, "work-unbound-codex-primary");
+            let receipt = apply_authenticated_work_terminalization(
+                repo,
+                &session.id,
+                bound_work_terminalization_request(&session),
+            )
+            .expect("known primary remains allowed without a generation binding");
+            assert_eq!(receipt.outcome, AgentWorkTerminalizationOutcome::Emitted);
+        });
+    }
+
+    #[test]
+    fn terminal_actor_foreign_codex_unbound_rejects_without_mutation() {
+        with_strict_target_fixture(|repo, session| {
+            let mut session = session.clone();
+            session.agent_session_id = Some("private-primary-codex".to_string());
+            save_session_fixture(&session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-unbound-codex-foreign");
+            let before = WorkMutationSnapshot::capture(repo, repo);
+            let mut request = bound_workspace_update_request(&session);
+            request.intent.status_category =
+                Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Done);
+            request.primary_provider_session_id = Some("private-foreign-codex".to_string());
+            let error = apply_authenticated_workspace_update(repo, &session.id, request)
+                .expect_err("known foreign Codex cannot close Work");
+            assert_eq!(
+                error.code,
+                AgentWorkspaceUpdateErrorCode::PrimaryActorRequired
+            );
+            assert_eq!(before, WorkMutationSnapshot::capture(repo, repo));
+        });
+    }
+
+    #[test]
+    fn terminal_actor_codex_placeholder_is_unknown_identity() {
+        with_strict_target_fixture(|repo, session| {
+            let mut session = session.clone();
+            session.agent_session_id = Some("agent-session".into());
+            save_session_fixture(&session);
+            seed_unique_mutation_target(repo, repo, &session, "work-placeholder-codex");
+            let mut request = bound_work_terminalization_request(&session);
+            request.primary_provider_session_id = None;
+            let result = apply_authenticated_work_terminalization(repo, &session.id, request)
+                .expect("a placeholder does not establish native actor identity");
+            assert_eq!(result.outcome, AgentWorkTerminalizationOutcome::Emitted);
+        });
+    }
+
+    #[test]
+    fn terminal_actor_claude_missing_claim_preserves_done() {
+        with_strict_target_fixture(|repo, session| {
+            let mut session = session.clone();
+            session.agent_id = gwt_agent::AgentId::ClaudeCode;
+            session.agent_session_id = Some("private-claude-primary".to_string());
+            save_session_fixture(&session);
+            let work_id = "work-unbound-claude";
+            let mut agent = assigned_session_agent(&session, work_id, UtcTimestamp::now());
+            agent.agent_id = session.agent_id.command().to_string();
+            agent.display_name = session.agent_id.display_name().to_string();
+            save_project_assignments(repo, vec![agent]);
+            save_mutation_work_items_with_tracked_events(
+                repo,
+                repo,
+                &mutation_work_items(repo, &session, work_id),
+            );
+            let mut request = bound_workspace_update_request(&session);
+            request.intent.status_category =
+                Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Done);
+            request.primary_provider_session_id = None;
+            apply_authenticated_workspace_update(repo, &session.id, request)
+                .expect("unsupported provider identity must preserve legacy terminal behavior");
+        });
+    }
+
+    #[test]
+    fn terminalization_requires_provider_primary_evidence() {
+        with_strict_target_fixture(|repo, session| {
+            let (mut session, binding) = bind_session_to_current_execution(repo, session);
+            session.agent_session_id = Some("private-primary-provider-thread".to_string());
+            save_session_fixture(&session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-terminal-primary-fence");
+            let before = ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id);
+            let mut request = bound_work_terminalization_request(&session);
+            request.primary_provider_session_id = None;
+            let error = apply_bound_authenticated_work_terminalization(
+                repo,
+                &session.id,
+                &binding,
+                request,
+            )
+            .expect_err("terminalization must reject missing provider evidence");
+            assert!(!error
+                .to_string()
+                .contains("private-primary-provider-thread"));
+            assert_eq!(
+                before,
+                ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id)
+            );
+        });
+    }
+
+    #[test]
+    fn primary_close_proof_repair_preserves_authority_sources_and_response_loss_retry() {
+        with_strict_target_fixture(|repo, session| {
+            let (mut session, binding) = bind_session_to_current_execution(repo, session);
+            session.agent_session_id = Some("private-proof-repair-primary".into());
+            save_session_fixture(&session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-primary-proof-repair");
+            apply_bound_authenticated_work_terminalization(
+                repo,
+                &session.id,
+                &binding,
+                bound_work_terminalization_request(&session),
+            )
+            .expect("primary closes the exact Work");
+            let works_path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(repo);
+            let proof_path = works_path.with_extension("close-proofs.json");
+            let closes_path =
+                gwt_core::paths::gwt_workspace_work_events_closed_path_for_repo_path(repo);
+            let mut items = load_workspace_work_items_from_path(&works_path)
+                .unwrap()
+                .unwrap();
+            let done_at = items.work_items[0].completed_at.unwrap();
+            let producer_done: WorkEvent =
+                serde_json::from_slice(&std::fs::read(&closes_path).unwrap()).unwrap();
+            let mut board_ref = WorkEvent::new(
+                gwt_core::workspace_projection::WorkEventKind::Update,
+                "work-primary-proof-repair",
+                done_at - time::Duration::seconds(1),
+            );
+            board_ref.board_entry_id = Some("compacted-producer-board-ref".into());
+            items.apply_event(board_ref.clone());
+            gwt_core::workspace_projection::append_workspace_work_event_to_path(
+                &closes_path,
+                &board_ref,
+            )
+            .unwrap();
+            let mut shared = items.work_items[0]
+                .events
+                .iter()
+                .filter(|event| event.kind != gwt_core::workspace_projection::WorkEventKind::Done)
+                .cloned()
+                .collect::<Vec<_>>();
+            for index in 0..=gwt_core::workspace_projection::MAX_INLINE_WORK_EVENTS {
+                let event = gwt_core::workspace_projection::WorkEvent::new(
+                    gwt_core::workspace_projection::WorkEventKind::Update,
+                    "work-primary-proof-repair",
+                    done_at + time::Duration::seconds(index as i64 + 1),
+                );
+                items.apply_event(event.clone());
+                shared.push(event);
+            }
+            save_mutation_work_items(repo, &items);
+            items = load_workspace_work_items_from_path(&works_path)
+                .unwrap()
+                .unwrap();
+            // Reproduce an older compactor: inline Done is gone, but its accepted
+            // sidecar proof still matches the persisted projection bytes.
+            items.work_items[0]
+                .events
+                .retain(|event| event.kind != gwt_core::workspace_projection::WorkEventKind::Done);
+            let legacy = serde_json::to_string_pretty(&items).unwrap();
+            let mut proofs: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&proof_path).unwrap()).unwrap();
+            proofs["snapshots"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["projection_hash"] =
+                gwt_core::work_events_intake::content_fingerprint(&legacy).into();
+            std::fs::write(&works_path, legacy).unwrap();
+            std::fs::write(&proof_path, serde_json::to_vec(&proofs).unwrap()).unwrap();
+            std::fs::write(
+                gwt_core::paths::gwt_repo_local_work_events_path(repo),
+                shared
+                    .iter()
+                    .map(|event| serde_json::to_string(event).unwrap() + "\n")
+                    .collect::<String>(),
+            )
+            .unwrap();
+            assert!(load_workspace_work_items_from_path(&works_path)
+                .unwrap()
+                .unwrap()
+                .work_items[0]
+                .current_terminal_event()
+                .is_none());
+            let target = resolve_authenticated_session_terminal_target(
+                repo,
+                &session.id,
+                &observe_agent_runtime(repo).unwrap(),
+            )
+            .unwrap();
+            gwt_core::workspace_projection::with_exact_workspace_done_read_only(
+                &target,
+                "work-primary-proof-repair",
+                || (),
+            )
+            .expect("the legacy close already has valid exact proof");
+            assert!(close_proof_repair_needed_for_session(
+                repo,
+                &session.id,
+                session.agent_session_id.as_deref(),
+            )
+            .expect("legacy terminal provenance also needs repair with valid proof"));
+            std::fs::remove_file(&proof_path).unwrap();
+            let close_before = std::fs::read(&closes_path).unwrap();
+            let request = AgentWorkspaceCloseProofRepairRequest {
+                schema_version: AGENT_WORKSPACE_CLOSE_PROOF_REPAIR_SCHEMA_VERSION,
+                claimed_session_id: session.id.clone(),
+                observation: observe_agent_runtime(repo).unwrap(),
+                primary_provider_session_id: session.agent_session_id.clone(),
+                reason: "restore accepted compacted close proof".into(),
+            };
+            assert!(close_proof_repair_needed_for_session(
+                repo,
+                &session.id,
+                session.agent_session_id.as_deref(),
+            )
+            .expect("current Active primary can discover proof repair"));
+            for foreign_generation in [false, true] {
+                let mut close = producer_done.clone();
+                if foreign_generation {
+                    close.execution_generation = Some("stale-producer-generation".into());
+                } else {
+                    close.agent_session_id = Some("other-producer-session".into());
+                }
+                std::fs::write(&closes_path, serde_json::to_string(&close).unwrap() + "\n")
+                    .unwrap();
+                let refused = ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id);
+                apply_authenticated_workspace_close_proof_repair(
+                    repo,
+                    &session.id,
+                    request.clone(),
+                )
+                .expect_err("known foreign terminal provenance cannot gain proof");
+                assert_eq!(
+                    refused,
+                    ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id)
+                );
+                assert!(!proof_path.exists());
+            }
+            std::fs::write(&closes_path, &close_before).unwrap();
+            let before = ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id);
+            let mut helper = request.clone();
+            helper.primary_provider_session_id = Some("private-proof-helper".into());
+            let error = apply_authenticated_workspace_close_proof_repair(repo, &session.id, helper)
+                .expect_err("a shared gwt Session is not the native primary");
+            assert_eq!(
+                error.code,
+                AgentWorkspaceUpdateErrorCode::PrimaryActorRequired
+            );
+            assert!(!format!("{error:?}").contains("private-proof-helper"));
+            let mut foreign_binding = binding.clone();
+            foreign_binding.identity.generation_id = "foreign-proof-generation".into();
+            assert_eq!(
+                apply_bound_authenticated_workspace_close_proof_repair(
+                    repo,
+                    &session.id,
+                    &foreign_binding,
+                    request.clone(),
+                )
+                .expect_err("repair cannot adopt a foreign generation")
+                .code,
+                AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch
+            );
+            assert_eq!(
+                before,
+                ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id)
+            );
+            assert!(!proof_path.exists());
+            let receipt = apply_authenticated_workspace_close_proof_repair(
+                repo,
+                &session.id,
+                request.clone(),
+            )
+            .expect("complete replay restores proof for the current primary");
+            assert!(!receipt.already_applied);
+            assert_eq!(receipt.work_id, "work-primary-proof-repair");
+            assert!(!close_proof_repair_needed_for_session(
+                repo,
+                &session.id,
+                session.agent_session_id.as_deref(),
+            )
+            .unwrap());
+            let after = ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id);
+            assert_eq!(before.session, after.session);
+            assert_eq!(
+                before.execution_control_mirror,
+                after.execution_control_mirror
+            );
+            assert_eq!(
+                before.generation_pointer_mirror,
+                after.generation_pointer_mirror
+            );
+            assert_eq!(before.trusted_files, after.trusted_files);
+            assert_eq!(before.work.current, after.work.current);
+            assert_eq!(before.work.journal, after.work.journal);
+            assert_eq!(before.work.tracked_events, after.work.tracked_events);
+            let proof_after = std::fs::read(&proof_path).unwrap();
+            assert!(
+                apply_authenticated_workspace_close_proof_repair(
+                    repo,
+                    &session.id,
+                    request.clone()
+                )
+                .expect("a lost-response retry confirms the same repaired proof")
+                .already_applied
+            );
+            assert_eq!(
+                after,
+                ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id)
+            );
+            assert_eq!(std::fs::read(&proof_path).unwrap(), proof_after);
+            assert_eq!(std::fs::read(&closes_path).unwrap(), close_before);
+
+            let repaired = load_workspace_work_items_from_path(&works_path)
+                .unwrap()
+                .unwrap();
+            let mut discarded = repaired.clone();
+            discarded.work_items[0].status_category = WorkspaceStatusCategory::Active;
+            discarded.work_items[0].discarded = true;
+            discarded.work_items[0].discarded_at = Some(done_at);
+            save_mutation_work_items(repo, &discarded);
+            let refused = ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id);
+            let discarded_proof = std::fs::read(&proof_path).unwrap();
+            apply_authenticated_workspace_close_proof_repair(repo, &session.id, request)
+                .expect_err("Discarded Work cannot be repaired into Done");
+            assert_eq!(
+                refused,
+                ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id)
+            );
+            assert_eq!(std::fs::read(&proof_path).unwrap(), discarded_proof);
+            assert_eq!(std::fs::read(&closes_path).unwrap(), close_before);
+            save_mutation_work_items(repo, &repaired);
+            let close = producer_done;
+            apply_authenticated_workspace_reopen(
+                repo,
+                &session.id,
+                AgentWorkspaceReopenRequest {
+                    schema_version: AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION,
+                    claimed_session_id: session.id.clone(),
+                    observation: observe_agent_runtime(repo).unwrap(),
+                    primary_provider_session_id: session.agent_session_id.clone(),
+                    observed_done_event_id: close.id,
+                    reason: "continue after repairing compacted terminal history".into(),
+                },
+            )
+            .expect("proof repair must make same-session active recovery reachable");
+            apply_bound_authenticated_workspace_update(
+                repo,
+                &session.id,
+                &binding,
+                bound_workspace_update_request(&session),
+            )
+            .expect("the recovered primary can update active Work");
+            assert_eq!(std::fs::read(&closes_path).unwrap(), close_before);
+        });
+    }
+
+    #[test]
+    fn primary_work_reopen_is_explicit_idempotent_and_preserves_execution() {
+        with_strict_target_fixture(|repo, session| {
+            let (mut session, binding) = bind_session_to_current_execution(repo, session);
+            session.agent_session_id = Some("private-reopen-primary-thread".to_string());
+            save_session_fixture(&session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-primary-reopen");
+            let mut done = bound_workspace_update_request(&session);
+            done.intent.status_category = Some(WorkspaceStatusCategory::Done);
+            apply_bound_authenticated_workspace_update(repo, &session.id, &binding, done)
+                .expect("primary closes Work");
+            let diagnosis = diagnose_terminal_work_for_session(
+                repo,
+                &session.id,
+                session.agent_session_id.as_deref(),
+            )
+            .expect("diagnose")
+            .expect("terminal");
+            let details = diagnosis.details.expect("terminal details");
+            assert!(details.recoverable);
+            let error = apply_bound_authenticated_workspace_update(
+                repo,
+                &session.id,
+                &binding,
+                bound_workspace_update_request(&session),
+            )
+            .expect_err("ordinary updates cannot reopen Done");
+            assert_eq!(error.code, AgentWorkspaceUpdateErrorCode::TerminalWork);
+            let execution_before = crate::cli::execution_state::load(repo).expect("execution");
+            let request = AgentWorkspaceReopenRequest {
+                schema_version: AGENT_WORKSPACE_REOPEN_SCHEMA_VERSION,
+                claimed_session_id: session.id.clone(),
+                primary_provider_session_id: session.agent_session_id.clone(),
+                observation: observe_agent_runtime(repo).expect("observation"),
+                reason: "additional acceptance work remains".to_string(),
+                observed_done_event_id: details.event_id.expect("Done event"),
+            };
+            let mut foreign = request.clone();
+            foreign.primary_provider_session_id =
+                Some("private-foreign-provider-thread".to_string());
+            let before = ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id);
+            let mut stale = request.clone();
+            stale.observed_done_event_id = "different-done-event".to_string();
+            assert_eq!(
+                apply_bound_authenticated_workspace_reopen(repo, &session.id, &binding, stale)
+                    .expect_err("Done observation is a compare-and-swap token")
+                    .code,
+                AgentWorkspaceUpdateErrorCode::TransactionConflict
+            );
+            let error =
+                apply_bound_authenticated_workspace_reopen(repo, &session.id, &binding, foreign)
+                    .expect_err("helper cannot reopen");
+            assert_eq!(
+                error.code,
+                AgentWorkspaceUpdateErrorCode::PrimaryActorRequired
+            );
+            assert!(!format!("{error:?}").contains("private-foreign-provider-thread"));
+            assert_eq!(
+                before,
+                ExecutionBindingAuthoritySnapshot::capture(repo, repo, &session.id)
+            );
+            let fixture_home = gwt_core::test_support::gwt_home_override().expect("fixture home");
+            let (first, contention) = std::thread::scope(|scope| {
+                let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+                let (release_tx, release_rx) = std::sync::mpsc::channel();
+                let first_request = request.clone();
+                let session_id = &session.id;
+                let one = scope.spawn(move || {
+                    let _home = gwt_core::test_support::ScopedGwtHome::set(fixture_home);
+                    crate::cli::trusted_store::set_write_lease_acquired_hook(move || {
+                        acquired_tx.send(()).unwrap();
+                        let _ = release_rx.recv();
+                    });
+                    apply_authenticated_workspace_reopen(repo, session_id, first_request)
+                });
+                acquired_rx.recv().unwrap();
+                let contention =
+                    apply_authenticated_workspace_reopen(repo, &session.id, request.clone());
+                // Release and join before asserting; the bounded lease may refuse a peer.
+                release_tx.send(()).unwrap();
+                (one.join().unwrap(), contention)
+            });
+            let first = first.expect("first concurrent reopen");
+            let error = contention.expect_err("the held writer must refuse its contender");
+            assert_eq!(
+                error.code,
+                AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch
+            );
+            assert_eq!(
+                error.diagnostic_reason.as_deref(),
+                Some("reopen_authority_lease_unavailable")
+            );
+            let retry = apply_authenticated_workspace_reopen(repo, &session.id, request.clone())
+                .expect("retry after the concurrent writer settles");
+            assert!(!first.already_applied);
+            assert!(retry.already_applied);
+            assert_eq!(first.reopen_event_id, retry.reopen_event_id);
+            assert!(
+                apply_authenticated_workspace_reopen(repo, &session.id, request.clone())
+                    .expect("response-loss retry")
+                    .already_applied
+            );
+            assert_eq!(
+                serde_json::to_value(execution_before).unwrap(),
+                serde_json::to_value(crate::cli::execution_state::load(repo).unwrap()).unwrap()
+            );
+            assert!(diagnose_terminal_work_for_session(
+                repo,
+                &session.id,
+                session.agent_session_id.as_deref()
+            )
+            .expect("diagnose reopened")
+            .is_none());
+            apply_bound_authenticated_workspace_update(
+                repo,
+                &session.id,
+                &binding,
+                bound_workspace_update_request(&session),
+            )
+            .expect("reopen restores ordinary Work updates after Done unassigned the Session");
+            apply_bound_authenticated_work_terminalization(
+                repo,
+                &session.id,
+                &binding,
+                bound_work_terminalization_request(&session),
+            )
+            .expect("close a second time");
+            assert_eq!(
+                apply_authenticated_workspace_reopen(repo, &session.id, request.clone())
+                    .expect_err("an older successful recovery cannot bypass a newer Done")
+                    .code,
+                AgentWorkspaceUpdateErrorCode::TransactionConflict
+            );
+            let mut next_request = request;
+            next_request.observed_done_event_id = diagnose_terminal_work_for_session(
+                repo,
+                &session.id,
+                session.agent_session_id.as_deref(),
+            )
+            .unwrap()
+            .unwrap()
+            .details
+            .unwrap()
+            .event_id
+            .unwrap();
+            apply_authenticated_workspace_reopen(repo, &session.id, next_request)
+                .expect("recover current Done");
+            let mut discard = bound_work_terminalization_request(&session);
+            discard.terminal_kind = AgentWorkTerminalKind::Discarded;
+            apply_bound_authenticated_work_terminalization(repo, &session.id, &binding, discard)
+                .expect("primary discards reopened Work");
+            let details = diagnose_terminal_work_for_session(
+                repo,
+                &session.id,
+                session.agent_session_id.as_deref(),
+            )
+            .unwrap()
+            .unwrap()
+            .details
+            .unwrap();
+            assert!(!details.recoverable);
+            assert!(details.recovery_operation.is_none());
+        });
+    }
+
     fn bound_work_terminalization_request(session: &Session) -> AgentWorkTerminalizationRequest {
         AgentWorkTerminalizationRequest {
             schema_version: AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
             claimed_session_id: session.id.clone(),
+            primary_provider_session_id: session.agent_session_id.clone(),
             observation: observe_agent_runtime(&session.worktree_path)
                 .expect("runtime observation"),
             terminal_kind: AgentWorkTerminalKind::Done,
@@ -6450,6 +8116,7 @@ mod tests {
         AgentBuildAbortTerminalizationRequest {
             schema_version: AGENT_BUILD_ABORT_TERMINALIZATION_SCHEMA_VERSION,
             claimed_session_id: session.id.clone(),
+            primary_provider_session_id: session.agent_session_id.clone(),
             owner_number,
             reason: "canonical verification cannot proceed".to_string(),
             observation: observe_agent_runtime(&session.worktree_path)
@@ -6474,7 +8141,7 @@ mod tests {
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(binding.owner_number),
-                    started_at: Utc::now(),
+                    started_at: UtcTimestamp::now(),
                     phase: Some("verify".to_string()),
                     session_id: session.id.clone(),
                 },
@@ -7260,6 +8927,99 @@ mod tests {
         );
     }
 
+    /// Issue #4363 (AC-3): a trusted worktree keeps the identity gate even
+    /// when its Monitor launch row is missing and a PM marker was inherited.
+    #[test]
+    fn identity_gate_uses_trusted_worktree_binding_independent_of_monitor_launch_row() {
+        with_strict_target_fixture(|repo, session| {
+            use crate::cli::hook::{workflow_policy, HookEvent, HookOutput};
+            use gwt_core::test_support::ScopedEnvVar;
+
+            let (session, binding) = bind_session_to_current_execution(repo, session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-monitor-independent-identity");
+            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+            let _review_dispatch = ScopedEnvVar::unset("GWT_REVIEW_DISPATCH");
+            let _pm_marker = ScopedEnvVar::set(
+                crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
+                repo.join("inherited-pm-scratch"),
+            );
+            assert!(crate::cli::trusted_store::under_trusted_management(repo));
+
+            let edit = HookEvent {
+                tool_name: Some("Edit".to_string()),
+                tool_input: Some(serde_json::json!({
+                    "file_path": repo.join("fixture.rs"),
+                    "old_string": "old",
+                    "new_string": "new",
+                })),
+                transcript_path: None,
+                active_skill: None,
+                active_plugin: None,
+                cwd: None,
+            };
+            let blocked = HookEvent {
+                tool_name: Some("Bash".to_string()),
+                tool_input: Some(serde_json::json!({
+                    "command": "gwtd <<'JSON'\n{\"schema_version\":1,\"operation\":\"execution.blocked\",\"params\":{\"reason\":\"identity recovery is unavailable\"}}\nJSON",
+                })),
+                ..edit.clone()
+            };
+            let wait = HookEvent {
+                tool_input: Some(serde_json::json!({
+                    "command": "gwtd <<'JSON'\n{\"schema_version\":1,\"operation\":\"issue.monitor.wait\",\"params\":{\"number\":2359,\"reason\":\"recovery pending\",\"resume_condition\":\"binding recovered\"}}\nJSON",
+                })),
+                ..blocked.clone()
+            };
+            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(repo);
+            let set_monitor_launch_row = |present| {
+                let mut prefs = crate::IssueMonitorPrefs::default();
+                if present {
+                    prefs
+                        .launched_issues
+                        .push(crate::IssueMonitorLaunchedIssue {
+                            issue_number: binding.owner_number,
+                            window_id: "tab-1::identity-gate".to_string(),
+                        });
+                }
+                crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save Monitor rows");
+            };
+            for present in [false, true] {
+                set_monitor_launch_row(present);
+                assert!(
+                    matches!(
+                        workflow_policy::evaluate(&edit, repo).expect("evaluate identity gate"),
+                        HookOutput::PreToolUsePermission { .. }
+                    ),
+                    "trusted work without an identity stays gated: Monitor row={present}"
+                );
+                assert_eq!(
+                    workflow_policy::evaluate(&blocked, repo).expect("evaluate stop path"),
+                    HookOutput::Silent,
+                    "execution.blocked stays reachable: Monitor row={present}"
+                );
+                assert_eq!(
+                    workflow_policy::evaluate(&wait, repo).expect("evaluate wait path"),
+                    HookOutput::Silent,
+                    "wait reporting stays reachable: Monitor row={present}"
+                );
+            }
+
+            let mut request = bound_workspace_update_request(&session);
+            request.intent.title_summary = Some("Monitor-independent identity".to_string());
+            apply_bound_authenticated_workspace_update(repo, &session.id, &binding, request)
+                .expect("set purpose and current focus with the trusted binding");
+            for present in [false, true] {
+                set_monitor_launch_row(present);
+                assert_eq!(
+                    workflow_policy::evaluate(&edit, repo).expect("evaluate named Work"),
+                    HookOutput::Silent,
+                    "the configured Work identity lifts the gate: Monitor row={present}"
+                );
+            }
+        });
+    }
+
     /// Issue #5078 (AC-4): restoring the window of a Completed execution
     /// keeps it observation-only (#4783) and its `workspace.update` stays
     /// refused, so the identity gate must not close on it: the window goes to
@@ -7346,6 +9106,29 @@ mod tests {
                 Some("recovery_exhausted")
             );
             assert!(diagnosis.available_recoveries.is_empty(), "{diagnosis:?}");
+            // Issue #7630 AC-1: no recovery the gate admits remains, so the
+            // diagnosis carries what a PM needs to take over without asking
+            // the agent again: owner, Session, both generations, and why each
+            // probed recovery (workspace.update included) was refused.
+            let exhausted = diagnosis
+                .warnings
+                .iter()
+                .find(|warning| warning.starts_with("recovery_exhausted:"))
+                .expect("recovery_exhausted warning");
+            let generation = diagnosis.generation_id.clone().expect("ECR generation");
+            for required in [
+                "pm_handoff:",
+                "owner=issue #2359",
+                &format!("session={}", session.id),
+                &format!("execution_generation={generation}"),
+                "session_generation=stale-generation",
+                "workspace.update=",
+            ] {
+                assert!(
+                    exhausted.contains(required),
+                    "missing {required}: {exhausted}"
+                );
+            }
 
             let observations =
                 crate::issue_monitor_worker::read_execution_observations(repo, &[2359]);
@@ -8091,7 +9874,7 @@ mod tests {
                 from_session_id: bound.id.clone(),
                 to_session_id: "session-adopting".to_string(),
                 reason: "explicit handoff".to_string(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
             };
             crate::cli::execution_state::prepare_generation_takeover(repo, owner, &takeover)
                 .expect("prepare takeover suffix");
@@ -8301,7 +10084,7 @@ mod tests {
                 from_session_id: session.id.clone(),
                 to_session_id: "post-ledger-takeover-winner".to_string(),
                 reason: "legal handoff after response-loss publication".to_string(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
             };
             crate::cli::execution_state::prepare_generation_takeover(repo, owner, &takeover)
                 .expect("prepare legal takeover suffix");
@@ -8397,7 +10180,7 @@ mod tests {
                 session_binding_id: "execution-continue-byte-loser".to_string(),
                 initial_session_id: stale_unbound.id.clone(),
                 entrypoint: "execution.continue".to_string(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
             };
 
             assert!(
@@ -8450,7 +10233,7 @@ mod tests {
                 session_binding_id: "execution-continue-distinct-session-winner".to_string(),
                 initial_session_id: session_b.id.clone(),
                 entrypoint: "execution.continue".to_string(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
             };
             crate::cli::execution_state::activate_successor_with_session_rebind(
                 repo,
@@ -8477,7 +10260,7 @@ mod tests {
                 session_binding_id: "execution-continue-distinct-session-loser".to_string(),
                 initial_session_id: session_a.id.clone(),
                 entrypoint: "execution.continue".to_string(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
             };
             let loser = crate::cli::execution_state::activate_successor_with_session_rebind(
                 repo,
@@ -8911,11 +10694,14 @@ mod tests {
             let session_id = successor_session.id.clone();
             let requests = ["continue-race-a", "continue-race-b"];
 
+            let fixture_home = gwt_core::test_support::gwt_home_override().expect("fixture home");
             let results = std::thread::scope(|scope| {
+                let home = &fixture_home;
                 let handles = requests.map(|operation_id| {
                     let repo = repo.clone();
                     let session_id = session_id.clone();
                     scope.spawn(move || {
+                        let _home = gwt_core::test_support::ScopedGwtHome::set(home);
                         continue_authenticated_execution(
                             &repo,
                             &session_id,
@@ -9081,7 +10867,7 @@ mod tests {
                 principal_id: "host-instance-prepared-probe".to_string(),
                 work_id: Some("work-prepared-probe".to_string()),
                 source: "continue-work".to_string(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
                 session_binding_id: "binding-prepared-probe".to_string(),
                 initial_session_id: session.id.clone(),
                 entrypoint: "continue-work".to_string(),
@@ -9399,10 +11185,11 @@ mod tests {
                 vec![assigned_session_agent(
                     &session,
                     "work-build-orphan",
-                    Utc::now(),
+                    UtcTimestamp::now(),
                 )],
             );
-            let empty = gwt_core::workspace_projection::WorkItemsProjection::empty(Utc::now());
+            let empty =
+                gwt_core::workspace_projection::WorkItemsProjection::empty(UtcTimestamp::now());
             save_mutation_work_items(repo, &empty);
             let before = WorkMutationSnapshot::capture(repo, repo);
             assert!(
@@ -9462,10 +11249,10 @@ mod tests {
         with_strict_target_fixture(|repo, session| {
             let (session, binding) = bind_session_to_current_execution(repo, session);
             seed_work_mutation_surfaces(repo, repo);
-            let assignment = assigned_session_agent(&session, "missing-work", Utc::now());
+            let assignment = assigned_session_agent(&session, "missing-work", UtcTimestamp::now());
             save_mutation_work_items(
                 repo,
-                &gwt_core::workspace_projection::WorkItemsProjection::empty(Utc::now()),
+                &gwt_core::workspace_projection::WorkItemsProjection::empty(UtcTimestamp::now()),
             );
             let mut foreign = assignment.clone();
             foreign.agent_id = "claude".to_string();
@@ -9495,6 +11282,152 @@ mod tests {
     }
 
     #[test]
+    fn work_materialization_http_probe_correlates_stages_without_mutation() {
+        with_strict_target_fixture(|repo, session| {
+            let (session, binding) = bind_session_to_current_execution(repo, session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-http-probe");
+            let request = bound_work_materialization_probe_request(&session);
+            let before = WorkMutationSnapshot::capture(repo, repo);
+            let registry = crate::agent_capability::AgentCapabilityRegistry::default();
+            let token = registry.issue_bound(repo, &session.id, binding).unwrap();
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_env_filter("off,gwt.work_materialization_probe=info")
+                .with_writer(log.reopen().unwrap())
+                .finish();
+            let _subscriber = tracing::subscriber::set_default(subscriber);
+            let runtime = crate::project_runtime::test_support::build_fixture_runtime(
+                &mut tokio::runtime::Builder::new_current_thread(),
+            )
+            .unwrap();
+            runtime.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let state = crate::project_transport::TransportState::new(
+                    crate::project_transport::ClientHub::default(),
+                    registry.clone(),
+                    "probe-diagnostic-host".into(),
+                    std::sync::Arc::new(|_| {}),
+                );
+                let app = crate::project_transport::agent_router(
+                    state,
+                    crate::project_transport::AccessLogSink::default(),
+                );
+                let server = tokio::spawn(async move {
+                    axum::serve(
+                        listener,
+                        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                    )
+                    .await
+                    .unwrap();
+                });
+                let url = format!("http://{address}/internal/work-materialization-probe");
+                let client = reqwest::Client::new();
+                let response = client
+                    .post(&url)
+                    .bearer_auth(&token)
+                    .json(&request)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), reqwest::StatusCode::OK);
+                let receipt: AgentWorkMaterializationProbeReceipt = response.json().await.unwrap();
+                assert_eq!(receipt.work_id, "work-http-probe");
+                let response = client
+                    .post(&url)
+                    .bearer_auth("private-invalid-token")
+                    .json(&request)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+                server.abort();
+                let _ = server.await;
+            });
+            assert_eq!(WorkMutationSnapshot::capture(repo, repo), before);
+            let text = std::fs::read_to_string(log.path()).unwrap();
+            let records = text
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>();
+            for private in [
+                token.as_str(),
+                "private-invalid-token",
+                request.observation.cwd.as_str(),
+            ] {
+                assert!(
+                    !records
+                        .iter()
+                        .any(|record| json_value_contains(record, private)),
+                    "probe diagnostics must not expose private request data"
+                );
+            }
+            let stages = records
+                .iter()
+                .filter(|record| {
+                    let span = &record["span"];
+                    span["name"] == "work_materialization_probe"
+                        && record["target"] == "gwt.work_materialization_probe"
+                })
+                .map(|record| {
+                    (
+                        record["span"]["request_id"].as_str().unwrap().to_string(),
+                        record["fields"]["stage"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let first_id = &stages
+                .first()
+                .expect("probe request must log its entry before processing")
+                .0;
+            let successful = stages
+                .iter()
+                .filter(|(id, _)| id == first_id)
+                .map(|(_, stage)| stage.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                successful,
+                [
+                    "request",
+                    "authentication",
+                    "authenticated",
+                    "dispatch",
+                    "worker",
+                    "execution_validation",
+                    "target_validation",
+                    "work_lookup",
+                    "work_lookup_complete",
+                    "validated",
+                    "worker_complete",
+                    "reply"
+                ]
+            );
+            let rejected = stages
+                .iter()
+                .filter(|(id, _)| id != first_id)
+                .map(|(_, stage)| stage.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(rejected, ["request", "authentication", "reply"]);
+            let replies = records
+                .iter()
+                .filter(|record| record["fields"]["stage"] == "reply")
+                .collect::<Vec<_>>();
+            assert_eq!(replies.len(), 2);
+            for reply in replies {
+                let expected = if reply["span"]["request_id"] == first_id.as_str() {
+                    200
+                } else {
+                    401
+                };
+                assert_eq!(reply["fields"]["status"].as_u64(), Some(expected));
+                assert!(reply["fields"]["elapsed_ms"].as_u64().is_some());
+            }
+        });
+    }
+
+    #[test]
     fn work_materialization_probe_reports_missing_assignment_without_mutation() {
         with_strict_target_fixture(|repo, session| {
             let (session, binding) = bind_session_to_current_execution(repo, session);
@@ -9504,7 +11437,7 @@ mod tests {
                 vec![assigned_session_agent(
                     &session,
                     "work-assigned-but-missing",
-                    Utc::now(),
+                    UtcTimestamp::now(),
                 )],
             );
             save_mutation_work_items(repo, &mutation_work_items(repo, &session, "work-different"));
@@ -9718,7 +11651,7 @@ mod tests {
                             start_evidence: None,
                             active: true,
                             owner_spec: Some(terminal_binding.owner_number),
-                            started_at: Utc::now(),
+                            started_at: UtcTimestamp::now(),
                             phase: Some("verify".to_string()),
                             session_id: session.id.clone(),
                         },
@@ -9797,7 +11730,7 @@ mod tests {
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(binding.owner_number),
-                    started_at: Utc::now(),
+                    started_at: UtcTimestamp::now(),
                     phase: Some("verify".to_string()),
                     session_id: session.id.clone(),
                 },
@@ -9881,7 +11814,7 @@ mod tests {
                             } else {
                                 binding.owner_number
                             }),
-                            started_at: Utc::now(),
+                            started_at: UtcTimestamp::now(),
                             phase: Some("verify".to_string()),
                             session_id: if case == "foreign-build-session" {
                                 "foreign-session".to_string()
@@ -10154,6 +12087,7 @@ mod tests {
                 AgentWorkspaceUpdateRequest {
                     schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                     claimed_session_id: session.id.clone(),
+                    primary_provider_session_id: None,
                     observation: observe_agent_runtime(repo).expect("runtime observation"),
                     intent: AgentWorkspaceUpdateIntent {
                         summary: Some("authenticated host mutation".to_string()),
@@ -10202,6 +12136,7 @@ mod tests {
                 AgentWorkspaceUpdateRequest {
                     schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                     claimed_session_id: session.id.clone(),
+                    primary_provider_session_id: None,
                     observation: observe_agent_runtime(repo).expect("runtime observation"),
                     intent: AgentWorkspaceUpdateIntent {
                         status_category: Some(
@@ -10243,6 +12178,7 @@ mod tests {
             let mut request = AgentWorkspaceUpdateRequest {
                 schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                 claimed_session_id: session.id.clone(),
+                primary_provider_session_id: session.agent_session_id.clone(),
                 observation: observe_agent_runtime(repo).unwrap(),
                 intent: AgentWorkspaceUpdateIntent {
                     summary: Some("one reserved operation".to_string()),
@@ -10281,10 +12217,73 @@ mod tests {
         });
     }
 
+    /// #7816: a Host stalled past the bridge timeout leaves the operation unreserved.
+    /// Settlement must finalize it as `not_applied` and the late Host apply must refuse it.
+    #[test]
+    fn workspace_operation_lost_before_reservation_settles_not_applied() {
+        with_strict_target_fixture(|repo, session| {
+            let (session, binding) = bind_session_to_current_execution(repo, session);
+            seed_unique_mutation_target(repo, repo, &session, "work-operation-lost");
+            std::fs::write(
+                gwt_core::paths::gwt_workspace_journal_path_for_repo_path(repo),
+                b"",
+            )
+            .unwrap();
+            let request = AgentWorkspaceUpdateRequest {
+                schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
+                claimed_session_id: session.id.clone(),
+                primary_provider_session_id: None,
+                observation: observe_agent_runtime(repo).unwrap(),
+                intent: AgentWorkspaceUpdateIntent {
+                    summary: Some("response lost while the Host stalled".to_string()),
+                    ..Default::default()
+                },
+            };
+            let settle = |id: &str| {
+                serde_json::to_value(
+                    crate::workspace_update_receipt::settle(repo, &session.id, id, None).unwrap(),
+                )
+                .unwrap()["status"]
+                    .clone()
+            };
+
+            let lost = uuid::Uuid::new_v4().to_string();
+            let before = WorkMutationSnapshot::capture(repo, repo);
+            assert_eq!(settle(&lost), "not_applied");
+            let late = apply_bound_authenticated_workspace_update_with_operation_id(
+                repo,
+                &session.id,
+                &binding,
+                request.clone(),
+                Some(&lost),
+            )
+            .unwrap_err();
+            assert_eq!(
+                late.code,
+                AgentWorkspaceUpdateErrorCode::TransactionConflict
+            );
+            assert_eq!(WorkMutationSnapshot::capture(repo, repo), before);
+            assert_eq!(settle(&lost), "not_applied");
+
+            let applied = uuid::Uuid::new_v4().to_string();
+            apply_bound_authenticated_workspace_update_with_operation_id(
+                repo,
+                &session.id,
+                &binding,
+                request,
+                Some(&applied),
+            )
+            .unwrap();
+            assert_eq!(settle(&applied), "applied");
+        });
+    }
+
     #[test]
     fn workspace_operation_receipt_refuses_pending_or_changed_work_without_repair() {
         with_strict_target_fixture(|repo, session| {
-            let (session, binding) = bind_session_to_current_execution(repo, session);
+            let (mut session, binding) = bind_session_to_current_execution(repo, session);
+            session.agent_session_id = Some("private-receipt-primary-thread".to_string());
+            save_session_fixture(&session);
             seed_unique_mutation_target(repo, repo, &session, "work-receipt-proof");
             std::fs::write(
                 gwt_core::paths::gwt_workspace_journal_path_for_repo_path(repo),
@@ -10292,19 +12291,27 @@ mod tests {
             )
             .unwrap();
             let id = uuid::Uuid::new_v4().to_string();
+            let request = AgentWorkspaceUpdateRequest {
+                schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
+                claimed_session_id: session.id.clone(),
+                primary_provider_session_id: session.agent_session_id.clone(),
+                observation: observe_agent_runtime(repo).unwrap(),
+                intent: AgentWorkspaceUpdateIntent {
+                    status_category: Some(WorkspaceStatusCategory::Done),
+                    summary: Some("saved update".to_string()),
+                    ..Default::default()
+                },
+            };
+            assert_eq!(
+                serde_json::to_value(&request).unwrap()["primary_provider_session_id"],
+                "private-receipt-primary-thread",
+                "transport must retain the terminal actor claim"
+            );
             apply_bound_authenticated_workspace_update_with_operation_id(
                 repo,
                 &session.id,
                 &binding,
-                AgentWorkspaceUpdateRequest {
-                    schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
-                    claimed_session_id: session.id.clone(),
-                    observation: observe_agent_runtime(repo).unwrap(),
-                    intent: AgentWorkspaceUpdateIntent {
-                        summary: Some("saved update".to_string()),
-                        ..Default::default()
-                    },
-                },
+                request.clone(),
                 Some(&id),
             )
             .unwrap();
@@ -10316,6 +12323,35 @@ mod tests {
             };
             assert_eq!(inspect()["status"], "applied");
             let current = gwt_core::paths::gwt_workspace_projection_path_for_repo_path(repo);
+            let receipt_path = current
+                .with_file_name("workspace-update-receipts")
+                .join(format!("{id}.json"));
+            let original = std::fs::read(&receipt_path).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&original).contains("primary_provider_session_id")
+                    && !String::from_utf8_lossy(&original)
+                        .contains("private-receipt-primary-thread"),
+                "durable receipt must not retain transient provider identity"
+            );
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+                .unwrap()
+                .unwrap();
+            let inspect_expected = |expected: &AgentWorkspaceUpdateRequest| {
+                serde_json::to_value(
+                    crate::workspace_update_receipt::inspect(
+                        repo,
+                        &session.id,
+                        &id,
+                        Some((expected, &identity)),
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+            };
+            assert_eq!(inspect_expected(&request)["status"], "applied");
+            let mut mismatched = request.clone();
+            mismatched.intent.summary = Some("not the published request".to_string());
+            assert_eq!(inspect_expected(&mismatched)["status"], "unconfirmed");
             let pending = current.with_file_name("pending-state-transaction.json");
             std::fs::write(&pending, b"{interrupted publication").unwrap();
             let before = WorkMutationSnapshot::capture(repo, repo);
@@ -10326,10 +12362,6 @@ mod tests {
                 b"{interrupted publication"
             );
             std::fs::remove_file(pending).unwrap();
-            let receipt_path = current
-                .with_file_name("workspace-update-receipts")
-                .join(format!("{id}.json"));
-            let original = std::fs::read(&receipt_path).unwrap();
             let mut altered: serde_json::Value = serde_json::from_slice(&original).unwrap();
             altered["operation"]["request"]["intent"]["summary"] =
                 serde_json::json!("not the saved event");
@@ -10340,6 +12372,14 @@ mod tests {
                 "request must match the exact source event"
             );
             assert_eq!(WorkMutationSnapshot::capture(repo, repo), before);
+            altered["operation"]["request"]["intent"]["summary"] =
+                serde_json::json!("saved update");
+            altered["operation"]["request"]["primary_provider_session_id"] =
+                serde_json::json!("private-receipt-primary-thread");
+            let legacy = serde_json::to_vec(&altered).unwrap();
+            std::fs::write(&receipt_path, &legacy).unwrap();
+            assert_eq!(inspect_expected(&request)["status"], "applied");
+            assert_eq!(std::fs::read(&receipt_path).unwrap(), legacy);
             std::fs::write(&receipt_path, original).unwrap();
             let mut projection = load_workspace_projection_from_path(&current)
                 .unwrap()
@@ -10408,6 +12448,7 @@ mod tests {
                 AgentWorkspaceUpdateRequest {
                     schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                     claimed_session_id: session.id.clone(),
+                    primary_provider_session_id: None,
                     observation: observe_agent_runtime(repo).expect("runtime observation"),
                     intent: AgentWorkspaceUpdateIntent {
                         status_category: Some(
@@ -10445,6 +12486,7 @@ mod tests {
                 AgentWorkspaceUpdateRequest {
                     schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                     claimed_session_id: session.id.clone(),
+                    primary_provider_session_id: None,
                     observation: observe_agent_runtime(repo).expect("runtime observation"),
                     intent: AgentWorkspaceUpdateIntent {
                         status_category: Some(
@@ -10515,6 +12557,7 @@ mod tests {
                 AgentWorkspaceUpdateRequest {
                     schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                     claimed_session_id: session.id.clone(),
+                    primary_provider_session_id: None,
                     observation: observe_agent_runtime(repo).expect("runtime observation"),
                     intent: AgentWorkspaceUpdateIntent {
                         status_category: Some(
@@ -10559,6 +12602,7 @@ mod tests {
             let request = || AgentWorkTerminalizationRequest {
                 schema_version: AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
                 claimed_session_id: session.id.clone(),
+                primary_provider_session_id: None,
                 observation: observation.clone(),
                 terminal_kind: AgentWorkTerminalKind::Done,
             };
@@ -10629,13 +12673,15 @@ mod tests {
             let request = || AgentWorkTerminalizationRequest {
                 schema_version: AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
                 claimed_session_id: session.id.clone(),
+                primary_provider_session_id: None,
                 observation: observe_agent_runtime(repo).expect("runtime observation"),
                 terminal_kind: AgentWorkTerminalKind::Done,
             };
             let close_events_path =
                 gwt_core::paths::gwt_workspace_work_events_closed_path_for_repo_path(repo);
 
-            let mut unassigned = assigned_session_agent(session, "work-unassigned", Utc::now());
+            let mut unassigned =
+                assigned_session_agent(session, "work-unassigned", UtcTimestamp::now());
             unassigned.affiliation_status =
                 gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Unassigned;
             unassigned.workspace_id = None;
@@ -10661,7 +12707,7 @@ mod tests {
                 vec![assigned_session_agent(
                     session,
                     "work-assigned-but-missing",
-                    Utc::now(),
+                    UtcTimestamp::now(),
                 )],
             );
             save_mutation_work_items(repo, &mutation_work_items(repo, session, "work-different"));
@@ -10707,13 +12753,16 @@ mod tests {
             let request = AgentWorkTerminalizationRequest {
                 schema_version: AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
                 claimed_session_id: session.id.clone(),
+                primary_provider_session_id: None,
                 observation: observe_agent_runtime(repo).expect("runtime observation"),
                 terminal_kind: AgentWorkTerminalKind::Done,
             };
             let project_root = repo.to_path_buf();
             let session_id = session.id.clone();
             let (resolved_tx, resolved_rx) = std::sync::mpsc::channel();
+            let fixture_home = gwt_core::test_support::gwt_home_override().expect("fixture home");
             let worker = std::thread::spawn(move || {
+                let _home = gwt_core::test_support::ScopedGwtHome::set(fixture_home);
                 apply_authenticated_work_terminalization_inner(
                     &project_root,
                     &session_id,
@@ -10824,6 +12873,7 @@ mod tests {
                 AgentWorkspaceUpdateRequest {
                     schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
                     claimed_session_id: "foreign-session".to_string(),
+                    primary_provider_session_id: None,
                     observation: observe_agent_runtime(repo).expect("runtime observation"),
                     intent: AgentWorkspaceUpdateIntent {
                         summary: Some("must not persist".to_string()),
@@ -10940,9 +12990,9 @@ mod tests {
                 "missing",
             );
 
-            let older = Utc::now();
+            let older = UtcTimestamp::now();
             let mut unassigned =
-                assigned_session_agent(session, work_id, older + chrono::Duration::seconds(1));
+                assigned_session_agent(session, work_id, older + time::Duration::seconds(1));
             unassigned.affiliation_status =
                 gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Unassigned;
             unassigned.workspace_id = None;
@@ -10958,7 +13008,11 @@ mod tests {
 
             save_project_assignments(
                 repo,
-                vec![assigned_session_agent(session, work_id, Utc::now())],
+                vec![assigned_session_agent(
+                    session,
+                    work_id,
+                    UtcTimestamp::now(),
+                )],
             );
             assert_workspace_ensure_error(
                 resolve_session_work_mutation_target(repo, &session.id)
@@ -11093,7 +13147,7 @@ mod tests {
                 history.status_category = status;
                 history.completed_at = (status
                     == gwt_core::workspace_projection::WorkspaceStatusCategory::Done)
-                    .then(Utc::now);
+                    .then(UtcTimestamp::now);
                 history.agents[0].session_id = "historical-session".to_string();
                 work_items.work_items.push(history);
                 save_mutation_work_items(repo, &work_items);
@@ -11154,8 +13208,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -11193,8 +13246,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -11219,8 +13271,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -11264,8 +13315,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let repo = init_git_repo(
             temp.path(),
@@ -11308,8 +13358,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let branch = "work/strict-session";
         let shared_remote = "https://example.invalid/acme/session-bound.git";
@@ -11424,6 +13473,64 @@ mod tests {
             failures.is_empty(),
             "Session provenance mismatches must fail closed:\n{}",
             failures.join("\n")
+        );
+    }
+
+    /// Issue #7854: a Docker Session's `workspace.update` is forwarded to the
+    /// authenticated Host gateway, so applicability must follow that route
+    /// instead of the native resolver that always refuses Docker Sessions.
+    #[test]
+    fn docker_session_applicability_follows_authenticated_host_gateway() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("home");
+        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        let branch = "work/docker-gateway";
+        let repo = init_git_repo(
+            temp.path(),
+            "repo",
+            "https://example.invalid/acme/docker-gateway.git",
+            branch,
+        );
+        let mut session = session_fixture("docker-gateway", &repo, branch);
+        session.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+        save_session_fixture(&session);
+
+        let no_gateway = [
+            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV),
+            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV),
+        ];
+        assert_eq!(
+            diagnose_session_work_mutation_target(&repo, &session.id)
+                .expect_err("Docker Session without a gateway cannot update Work")
+                .reason,
+            WorkspaceUpdateApplicabilityReason::HostBridgeRequired,
+        );
+        drop(no_gateway);
+
+        let _url = gwt_core::test_support::ScopedEnvVar::set(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            "http://127.0.0.1:9/internal/hook-live",
+        );
+        let _token =
+            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "t");
+        diagnose_session_work_mutation_target(&repo, &session.id)
+            .expect("the authenticated Host gateway is the canonical workspace.update route");
+        assert!(
+            probe_session_work_mutation_target(&repo, &session.id).advertise(),
+            "workspace.update must be an available recovery, not relaunch only"
+        );
+
+        let _partial =
+            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        assert_eq!(
+            diagnose_session_work_mutation_target(&repo, &session.id)
+                .expect_err("an incomplete gateway capability is unusable")
+                .reason,
+            WorkspaceUpdateApplicabilityReason::HostBridgeRequired,
         );
     }
 
@@ -11702,15 +13809,15 @@ mod tests {
         save_project_assignments(
             &repo,
             vec![
-                assigned_session_agent(&provider_present, work_id, Utc::now()),
-                assigned_session_agent(&provider_absent, work_id, Utc::now()),
+                assigned_session_agent(&provider_present, work_id, UtcTimestamp::now()),
+                assigned_session_agent(&provider_absent, work_id, UtcTimestamp::now()),
             ],
         );
         let mut provider_neutral_work = mutation_work_items(&repo, &provider_present, work_id);
         let mut second_session_claim = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Claim,
             work_id,
-            Utc::now(),
+            UtcTimestamp::now(),
         );
         second_session_claim.agent_session_id = Some(provider_absent.id.clone());
         second_session_claim.agent_id = Some(provider_absent.agent_id.command().to_string());
@@ -11886,8 +13993,8 @@ mod tests {
 
     #[test]
     fn repair_agent_from_split_prefers_newer_title_and_focus() {
-        let older = Utc::now();
-        let newer = older + chrono::Duration::seconds(1);
+        let older = UtcTimestamp::now();
+        let newer = older + time::Duration::seconds(1);
         let mut canonical = agent_summary(
             "session-1",
             Some("Old canonical title"),
@@ -11908,8 +14015,8 @@ mod tests {
 
     #[test]
     fn repair_agent_from_split_keeps_newer_canonical_title_and_focus() {
-        let older = Utc::now();
-        let newer = older + chrono::Duration::seconds(1);
+        let older = UtcTimestamp::now();
+        let newer = older + time::Duration::seconds(1);
         let mut canonical = agent_summary(
             "session-1",
             Some("New canonical title"),
@@ -11940,14 +14047,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let canonical_root = temp.path().join("canonical");
         let split_root = temp.path().join("split");
         std::fs::create_dir_all(&canonical_root).expect("create canonical root");
         std::fs::create_dir_all(&split_root).expect("create split root");
-        let base = Utc::now();
+        let base = UtcTimestamp::now();
 
         let canonical_stale = agent_summary(
             "duplicate-session",
@@ -11959,19 +14065,19 @@ mod tests {
             "duplicate-session",
             Some("Current canonical title"),
             Some("Current canonical focus"),
-            base + chrono::Duration::seconds(1),
+            base + time::Duration::seconds(1),
         );
         let split_stale = agent_summary(
             "duplicate-session",
             Some("Stale split title"),
             Some("Stale split focus"),
-            base + chrono::Duration::seconds(2),
+            base + time::Duration::seconds(2),
         );
         let split_current = agent_summary(
             "duplicate-session",
             Some("Latest split title"),
             Some("Latest split focus"),
-            base + chrono::Duration::seconds(3),
+            base + time::Duration::seconds(3),
         );
 
         let mut canonical_projection =
@@ -12038,19 +14144,18 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let canonical_root = temp.path().join("canonical");
         let split_root = temp.path().join("split");
         std::fs::create_dir_all(&canonical_root).expect("create canonical root");
         std::fs::create_dir_all(&split_root).expect("create split root");
 
-        let future = Utc::now() + chrono::Duration::days(1);
-        let competing_at = future + chrono::Duration::hours(1);
-        let canonical_at = future + chrono::Duration::hours(2);
-        let split_at = future + chrono::Duration::hours(3);
-        let projection_at = future + chrono::Duration::hours(4);
+        let future = UtcTimestamp::now() + time::Duration::days(1);
+        let competing_at = future + time::Duration::hours(1);
+        let canonical_at = future + time::Duration::hours(2);
+        let split_at = future + time::Duration::hours(3);
+        let projection_at = future + time::Duration::hours(4);
         let competing = agent_summary(
             "duplicate-session",
             Some("Competing canonical title"),
@@ -12125,14 +14230,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let canonical_root = temp.path().join("canonical");
         let split_root = temp.path().join("split");
         std::fs::create_dir_all(&canonical_root).expect("create canonical root");
         std::fs::create_dir_all(&split_root).expect("create split root");
-        let tied_at = Utc::now() + chrono::Duration::days(1);
+        let tied_at = UtcTimestamp::now() + time::Duration::days(1);
 
         let competing = agent_summary(
             "duplicate-session",
@@ -12193,14 +14297,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let temp = tempfile::tempdir().expect("tempdir");
         let canonical_root = temp.path().join("canonical");
         let split_root = temp.path().join("split");
         std::fs::create_dir_all(&canonical_root).expect("create canonical root");
         std::fs::create_dir_all(&split_root).expect("create split root");
-        let max = chrono::DateTime::<Utc>::MAX_UTC;
+        let max = UtcTimestamp::MAX;
 
         let mut canonical =
             gwt_core::workspace_projection::WorkspaceProjection::default_for_project(

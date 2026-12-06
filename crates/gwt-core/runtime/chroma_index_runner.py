@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence
 
@@ -97,18 +98,49 @@ def configure_qos_threads(qos: str, *, single_query: bool = False) -> None:
 
 
 def _lower_process_priority() -> None:
-    if os.name == "nt":  # pragma: no cover - Windows-only branch
+    if os.name == "nt":
         try:
             import ctypes
+            from ctypes import wintypes
 
-            below_normal_priority_class = 0x00004000
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ctypes.windll.kernel32.SetPriorityClass(handle, below_normal_priority_class)
+            kernel = ctypes.windll.kernel32
+            kernel.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.SetPriorityClass.restype = wintypes.BOOL
+            kernel.GetProcessWorkingSetSizeEx.argtypes = [
+                wintypes.HANDLE, ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(wintypes.DWORD),
+            ]
+            kernel.GetProcessWorkingSetSizeEx.restype = wintypes.BOOL
+            kernel.SetProcessWorkingSetSizeEx.argtypes = [
+                wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD,
+            ]
+            kernel.SetProcessWorkingSetSizeEx.restype = wintypes.BOOL
+            handle = kernel.GetCurrentProcess()
+            minimum, maximum, limits = ctypes.c_size_t(), ctypes.c_size_t(), wintypes.DWORD()
+            have_limits = kernel.GetProcessWorkingSetSizeEx(
+                handle, ctypes.byref(minimum), ctypes.byref(maximum), ctypes.byref(limits)
+            )
+            # CPU priority alone leaves Chroma's disk I/O at normal priority.
+            # Enter resource background mode before loading model/Chroma so
+            # their worker threads also inherit the lower I/O priority.
+            started = kernel.SetPriorityClass(handle, 0x00100000)  # BACKGROUND_BEGIN
+            if started and have_limits:
+                # Background mode also imposes a 32MiB hard working-set cap,
+                # causing E5 to thrash. Preserve the caller's memory limits
+                # while keeping the lower I/O and memory priorities.
+                kernel.SetProcessWorkingSetSizeEx(handle, minimum.value, maximum.value, limits.value)
+            # Background mode resets the CPU class to Normal. Restore the
+            # FR-385 class while retaining background I/O; also covers failure.
+            kernel.SetPriorityClass(handle, 0x00004000)  # Below Normal
         except Exception:
             pass
     else:
         try:
-            os.nice(10)
+            # A resident worker inherits the forwarding process's nice level.
+            current = os.nice(0)
+            if current < 10:
+                os.nice(10 - current)
         except OSError:
             pass
 
@@ -462,12 +494,19 @@ def _pattern_to_regex(pattern: str, base_rel: str = "") -> Optional[re.Pattern]:
         return None
 
 
-def should_ignore(rel_path: str, compiled_patterns: List[re.Pattern]) -> bool:
-    """Check if a relative path should be ignored."""
+@lru_cache(maxsize=16384)
+def _should_ignore_cached(
+    rel_path: str, compiled_patterns: tuple[re.Pattern, ...],
+) -> bool:
     for pat in compiled_patterns:
         if pat.search(rel_path):
             return True
     return False
+
+
+def should_ignore(rel_path: str, compiled_patterns: Sequence[re.Pattern]) -> bool:
+    """Check the pure predicate; callers still load current ignore patterns."""
+    return _should_ignore_cached(rel_path, tuple(compiled_patterns))
 
 
 def is_binary_file(path: Path) -> bool:
@@ -503,14 +542,14 @@ def collect_files(project_root: Path) -> List[Path]:
     """Recursively collect project files, respecting the shared path policy."""
     policy = load_index_path_policy()
     patterns = load_project_ignore_patterns(project_root)
-    compiled = [
+    compiled = tuple(
         p for p in (_pattern_to_regex(pat, base) for base, pat in patterns) if p is not None
-    ]
+    )
     result = []
     for root, dirs, files in os.walk(project_root):
         root_path = Path(root)
         rel_root = root_path.relative_to(project_root)
-        rel_root_str = str(rel_root) if str(rel_root) != "." else ""
+        rel_root_str = rel_root.as_posix() if str(rel_root) != "." else ""
 
         dirs[:] = [
             d for d in dirs
@@ -1385,8 +1424,14 @@ WORKTREE_SCOPED = {"files", "files-docs"}
 
 V2_FILES_CODE_COLLECTION = "files_code"
 V2_FILES_DOCS_COLLECTION = "files_docs"
-V2_SPECS_COLLECTION = "specs"
+V2_SPECS_COLLECTION = "issues"
 V2_ISSUES_COLLECTION = "issues"
+ISSUE_RECORD_LAYOUT = "issue-spec-chunks-v1"
+ISSUE_RECORD_PROTOCOL = "issues-records-v1"
+ISSUE_MEMBERSHIP_FILENAME = "membership.json"
+# Historical base/delta generations remain readable during lazy migration.
+ISSUE_DELTA_FILENAME = "delta.json"
+ISSUE_BASE_MANIFEST_FILENAME = "base-manifest.json"
 V2_MEMORY_COLLECTION = "memory"
 V2_DISCUSSIONS_COLLECTION = "discussions"
 V2_BOARD_COLLECTION = "board"
@@ -1394,7 +1439,8 @@ V2_WORKS_COLLECTION = "works"
 V2_REPORTS_COLLECTION = "reports"
 
 FILE_INDEX_V2_LAYOUT_VERSION = 2
-FILE_INDEX_V2_WRITER_PROTOCOL = "file-index-v2"
+FILE_INDEX_V2_WRITER_PROTOCOL = "file-index-v2-records"
+FILE_INDEX_V2_LOCAL_WRITER_PROTOCOL = "file-index-v2"
 FILE_INDEX_V2_MODEL_ID = "intfloat/multilingual-e5-base"
 FILE_INDEX_V2_MODEL_REVISION = "d128750597153bb5987e10b1c3493a34e5a4502a"
 FILE_INDEX_V2_COMPATIBILITY_FIELDS = (
@@ -1426,6 +1472,9 @@ FILE_INDEX_V2_REQUIRED_FIELDS = FILE_INDEX_V2_COMPATIBILITY_FIELDS + (
 )
 CANONICAL_BLOB_BATCH_BYTES = 8 * 1024 * 1024
 FILE_INDEX_V2_VECTOR_BATCH = 16
+# Membership/document reads do not fetch vectors or run the model.
+INDEX_RECORD_READ_BATCH = 128
+_FILE_INDEX_V2_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def gwt_index_root() -> Path:
@@ -1450,7 +1499,7 @@ def resolve_db_path(
     repo_dir = root / repo_hash
 
     if scope in {"issues", "specs", "memory", "discussions", "board", "works", "reports"}:
-        return repo_dir / scope
+        return repo_dir / ("issues" if scope == "specs" else scope)
 
     return repo_dir / "worktrees" / worktree_hash / scope
 
@@ -1595,7 +1644,9 @@ def _validated_file_index_descriptor(descriptor: Any) -> Dict[str, Any]:
         raise ValueError("invalid file-index-v2 compatibility descriptor")
     if descriptor.get("layout_version") != FILE_INDEX_V2_LAYOUT_VERSION:
         raise ValueError("unsupported file-index-v2 layout version")
-    if descriptor.get("writer_protocol") != FILE_INDEX_V2_WRITER_PROTOCOL:
+    if descriptor.get("writer_protocol") not in {
+        FILE_INDEX_V2_WRITER_PROTOCOL, FILE_INDEX_V2_LOCAL_WRITER_PROTOCOL
+    }:
         raise ValueError("unsupported file-index-v2 writer protocol")
     return descriptor
 
@@ -1782,6 +1833,7 @@ def _file_index_v2_pin(
         "protected_paths": [
             "bases",
             "cas",
+            "record-stores",
             f"worktrees/{safe_worktree_hash}",
         ],
         "owner_pid": os.getpid(),
@@ -1858,12 +1910,25 @@ class _FakeEmbeddingModel:
 
 
 _MODEL_CACHE: Optional[dict[Optional[str], Any]] = None
+_SEARCH_WORKER_QOS: Optional[str] = None
 # Issue #4698: milliseconds this process spent importing and constructing the
 # embedding model. The one-shot runner pays it on every search, so the caller
 # subtracts it to hold the warm remainder to its own budget.
 _MODEL_LOAD_MS = 0
 _model_load_clock = time.monotonic
 _SEARCH_WORKER_ENDPOINT: Optional[Path] = None
+# Issue #7493: set when an interactive caller left while this worker's first
+# model load was still running. The load finishes so the retry finds a warm
+# worker, but no embedding may follow on the abandoned request.
+_SEARCH_WORKER_ABANDONED: Optional[threading.Event] = None
+_MODEL_LOADING = False
+# A load that still has not settled this long after its caller left is stuck
+# rather than warming.
+_COLD_START_GRACE_SECONDS = 120.0
+
+
+class _SearchCallerGone(RuntimeError):
+    """The caller dropped its heavy lease before the model was ready."""
 
 
 def _publish_search_model_state(state: str) -> None:
@@ -1880,13 +1945,45 @@ def _publish_search_model_state(state: str) -> None:
         pass  # Diagnostics must never fail a query.
 
 
+def _background_default_model_revision() -> Optional[str]:
+    """Pin only a default artifact selected by the constructor's own Hub path."""
+    try:
+        if Path(FILE_INDEX_V2_MODEL_ID).exists():
+            return None  # SentenceTransformer gives local models precedence.
+        from huggingface_hub import hf_hub_download
+
+        modules = Path(hf_hub_download(
+            FILE_INDEX_V2_MODEL_ID, filename="modules.json", subfolder=".",
+            revision=None, library_name="sentence-transformers", token=None,
+            cache_dir=os.getenv("SENTENCE_TRANSFORMERS_HOME"), local_files_only=False,
+        ))
+        snapshot = modules.parent.name
+        if (modules.is_absolute() and modules.name == "modules.json"
+                and modules.parent.parent.name == "snapshots"
+                and modules.parent.parent.parent.name == "models--" + FILE_INDEX_V2_MODEL_ID.replace("/", "--")
+                and re.fullmatch(r"[0-9a-f]{40}", snapshot)
+                and snapshot == FILE_INDEX_V2_MODEL_REVISION):
+            return snapshot
+    except Exception:
+        pass  # Preserve the normal constructor's SDK/local/cache fallback.
+    return None
+
+
 def _get_embedding_model(revision: Optional[str] = None) -> Any:
+    """Return the retained model unless this request's caller already left."""
+    model = _load_embedding_model(revision)
+    if _SEARCH_WORKER_ABANDONED is not None and _SEARCH_WORKER_ABANDONED.is_set():
+        raise _SearchCallerGone("search caller disconnected during model load")
+    return model
+
+
+def _load_embedding_model(revision: Optional[str] = None) -> Any:
     """Lazily load and retain each model revision for this process.
 
     Honors GWT_INDEX_FAKE_EMBEDDING=1 to substitute a deterministic
     hash-based fake. Otherwise loads ``intfloat/multilingual-e5-base``.
     """
-    global _MODEL_CACHE, _MODEL_LOAD_MS
+    global _MODEL_CACHE, _MODEL_LOAD_MS, _MODEL_LOADING
     if _MODEL_CACHE is None:
         _MODEL_CACHE = {}
     if revision in _MODEL_CACHE:
@@ -1894,22 +1991,52 @@ def _get_embedding_model(revision: Optional[str] = None) -> Any:
         return _MODEL_CACHE[revision]
 
     _publish_search_model_state("warming")
+    _MODEL_LOADING = True
     try:
+        model_revision = revision
+        if (_SEARCH_WORKER_QOS == "background" and revision is None
+                and os.environ.get("GWT_INDEX_FAKE_EMBEDDING") != "1"):
+            model_revision = _background_default_model_revision()
+            if model_revision is not None and model_revision in _MODEL_CACHE:
+                model = _MODEL_CACHE[model_revision]
+                _MODEL_CACHE[None] = model
+                _publish_search_model_state("warm")
+                return model
+        if _SEARCH_WORKER_QOS == "background" and _MODEL_CACHE:
+            # Two E5 revisions exceed the background runner's RSS budget.
+            # Drop the old graph before allocating its replacement.
+            import gc
+
+            _MODEL_CACHE.clear()
+            gc.collect()
         if os.environ.get("GWT_INDEX_FAKE_EMBEDDING") == "1":
             model = _FakeEmbeddingModel()
         else:
             started = _model_load_clock()
             from sentence_transformers import SentenceTransformer  # type: ignore
 
-            if revision is None:
-                model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID)
+            options = {} if model_revision is None else {"revision": model_revision}
+            if _SEARCH_WORKER_QOS == "background":
+                model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID, **options)
             else:
-                model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID, revision=revision)
+                # A ready local index already has its model cached. Hub metadata
+                # probes must not consume a cold search's bounded heavy lease.
+                try:
+                    model = SentenceTransformer(
+                        FILE_INDEX_V2_MODEL_ID, local_files_only=True, **options
+                    )
+                except OSError:
+                    # Preserve first-use provisioning for an incomplete cache.
+                    model = SentenceTransformer(FILE_INDEX_V2_MODEL_ID, **options)
             _MODEL_LOAD_MS += int(round((_model_load_clock() - started) * 1000))
         _MODEL_CACHE[revision] = model
+        if revision is None and model_revision is not None:
+            _MODEL_CACHE[model_revision] = model
     except Exception:
         _publish_search_model_state("cold")
         raise
+    finally:
+        _MODEL_LOADING = False
     _publish_search_model_state("warm")
     return model
 
@@ -2052,11 +2179,16 @@ def _make_chroma_collection(db_path: Path, collection_name: str):
     db_path.mkdir(parents=True, exist_ok=True)
     client = chromadb.PersistentClient(path=_chroma_store_path(db_path))
     ef = E5EmbeddingFunction()
-    return client, client.get_or_create_collection(
-        name=collection_name,
-        embedding_function=ef,
-        metadata={"hnsw:space": "cosine"},
-    )
+    try:
+        collection = client.get_or_create_collection(
+            name=collection_name,
+            embedding_function=ef,
+            metadata={"hnsw:space": "cosine"},
+        )
+    except Exception:
+        _close_chroma_client(client)
+        raise
+    return client, collection
 
 
 def _make_chroma_collection_repairing(db_path: Path, collection_name: str):
@@ -2108,8 +2240,9 @@ def _open_chroma_collection(db_path: Path, collection_name: str):
     retained = _SEARCH_WORKER_READ_CLIENTS
     cache_key = None
     # Closing the last Chroma client stops its System. Issue indexing always
-    # publishes a new generation. Other repo scopes update the active store
-    # in place, so retaining their readers would keep stale query vectors.
+    # publishes a new generation (base or delta, both immutable). Other repo
+    # scopes update the active store in place, so retaining their readers
+    # would keep stale query vectors.
     if (
         retained is not None
         and db_path.parent.name.endswith(GENERATIONS_DIR_SUFFIX)
@@ -2117,7 +2250,8 @@ def _open_chroma_collection(db_path: Path, collection_name: str):
         and collection_name == V2_ISSUES_COLLECTION
     ):
         db_path = db_path.resolve()
-        cache_key = (db_path.parent, collection_name)
+        layer = "delta" if (db_path / ISSUE_DELTA_FILENAME).is_file() else "base"
+        cache_key = (db_path.parent, collection_name, layer)
         cached = retained.pop(cache_key, None)
         if cached is not None:
             if cached[0] == db_path:
@@ -2190,6 +2324,8 @@ def _manifest_path(worktree_dir: Path, scope: str) -> Path:
     (`.../worktrees/<wt>/files/`); both are normalized to the worktree
     level so writers and readers always agree on the location.
     """
+    if scope == "specs":
+        scope = "issues"
     if worktree_dir.name in (
         "specs",
         "files",
@@ -2442,18 +2578,18 @@ class _FileIndexSourceSnapshotChanged(RuntimeError):
     """A filesystem source disappeared or was renamed during fixed capture."""
 
 
-def _collect_file_index_v2_files_strict(project_root: Path) -> List[Path]:
+def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, Path]]:
     """Collect v2 sources without turning I/O failures into deletions."""
     policy = load_index_path_policy()
     patterns = load_project_ignore_patterns(project_root)
-    compiled = [
+    compiled = tuple(
         pattern
         for pattern in (
             _pattern_to_regex(raw_pattern, base)
             for base, raw_pattern in patterns
         )
         if pattern is not None
-    ]
+    )
 
     def fail_walk(error: OSError) -> None:
         if isinstance(error, FileNotFoundError):
@@ -2464,13 +2600,14 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[Path]:
             f"file-index-v2 source traversal failed: {error}"
         ) from error
 
-    result: List[Path] = []
+    result: List[tuple[str, Path]] = []
     for current_root, directories, files in os.walk(
         project_root, onerror=fail_walk
     ):
         root_path = Path(current_root)
         relative_root = root_path.relative_to(project_root)
-        relative_root_text = "" if str(relative_root) == "." else str(relative_root)
+        relative_root_text = "" if str(relative_root) == "." else relative_root.as_posix()
+        normalized_root = normalize_rel_path(relative_root) if relative_root_text else ""
         directories[:] = [
             directory
             for directory in directories
@@ -2511,7 +2648,8 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[Path]:
                     f"file-index-v2 source stat failed: {relative_path}: {error}"
                 ) from error
             if size <= MAX_FILE_SIZE:
-                result.append(path)
+                normalized_path = f"{normalized_root}/{filename}" if normalized_root else filename
+                result.append((normalized_path, path))
     return result
 
 
@@ -2528,11 +2666,7 @@ def _visible_file_records(
     untracked bytes are read exactly once and retained in the returned records.
     """
     visible_paths: Dict[str, Path] = {}
-    for path in _collect_file_index_v2_files_strict(root):
-        try:
-            rel_path = normalize_rel_path(path.relative_to(root))
-        except ValueError as error:
-            raise RuntimeError("file-index-v2 source escaped project root") from error
+    for rel_path, path in _collect_file_index_v2_files_strict(root):
         if rel_path in visible_paths:
             raise RuntimeError("file-index-v2 source contains duplicate normalized paths")
         visible_paths[rel_path] = path
@@ -2630,18 +2764,46 @@ def _git_command(root: Path, args: Sequence[str], input_bytes: Optional[bytes] =
 
 def _canonical_git_tree(root: Path) -> Optional[Dict[str, Optional[str]]]:
     """Pin the first available canonical local ref without fetching."""
-    repository_probe = _git_command(root, ["rev-parse", "--is-inside-work-tree"])
-    if repository_probe.returncode != 0:
-        if (root / ".git").exists():
-            raise RuntimeError("git repository metadata is present but unreadable")
-        return None
-    top_level = _git_command(root, ["rev-parse", "--show-toplevel"])
-    prefix_output = _git_command(root, ["rev-parse", "--show-prefix"])
-    if top_level.returncode != 0 or prefix_output.returncode != 0:
-        raise RuntimeError("git repository root boundary could not be resolved")
+    boundary_fields = []
+    head_tree_oid = None
     try:
-        top_level_path = Path(top_level.stdout.decode("utf-8", errors="strict").strip())
-        tree_prefix = prefix_output.stdout.decode("utf-8", errors="strict").strip()
+        boundary_probe = _git_command(
+            root, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix",
+                   "--verify", "--quiet", "HEAD^{tree}"]
+        )
+        if boundary_probe.returncode in (0, 1) and isinstance(boundary_probe.stdout, bytes):
+            boundary_fields = boundary_probe.stdout.split(b"\n")
+            if boundary_probe.returncode == 0:
+                if len(boundary_fields) == 5 and boundary_fields[-1] == b"":
+                    candidate = boundary_fields[3].lower()
+                    if len(candidate) in (40, 64) and all(char in b"0123456789abcdef" for char in candidate):
+                        head_tree_oid = candidate.decode("ascii")
+                        del boundary_fields[3]
+                    else:
+                        boundary_fields = []
+                else:
+                    boundary_fields = []
+    except RuntimeError:
+        # Keep the original boundary/error classification on probe failure.
+        pass
+    if (len(boundary_fields) == 4 and boundary_fields[-1] == b""
+            and boundary_fields[0] in (b"true", b"false")):
+        root_output, prefix_bytes = boundary_fields[1:3]
+    else:
+        head_tree_oid = None
+        repository_probe = _git_command(root, ["rev-parse", "--is-inside-work-tree"])
+        if repository_probe.returncode != 0:
+            if (root / ".git").exists():
+                raise RuntimeError("git repository metadata is present but unreadable")
+            return None
+        top_level = _git_command(root, ["rev-parse", "--show-toplevel"])
+        prefix_output = _git_command(root, ["rev-parse", "--show-prefix"])
+        if top_level.returncode != 0 or prefix_output.returncode != 0:
+            raise RuntimeError("git repository root boundary could not be resolved")
+        root_output, prefix_bytes = top_level.stdout, prefix_output.stdout
+    try:
+        top_level_path = Path(root_output.decode("utf-8", errors="strict").strip())
+        tree_prefix = prefix_bytes.decode("utf-8", errors="strict").strip()
     except UnicodeDecodeError as error:
         raise RuntimeError("git repository root boundary is not valid UTF-8") from error
     if tree_prefix and not tree_prefix.endswith("/"):
@@ -2674,36 +2836,42 @@ def _canonical_git_tree(root: Path) -> Optional[Dict[str, Optional[str]]]:
         }
     except UnicodeDecodeError as error:
         raise RuntimeError("git canonical ref listing is not valid UTF-8") from error
-    head_probe = _git_command(
-        root, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "HEAD"]
-    )
-    if head_probe.returncode == 0:
-        head_exists = True
-    else:
-        symbolic_head = _git_command(root, ["symbolic-ref", "--quiet", "HEAD"])
-        if symbolic_head.returncode == 0:
-            try:
-                head_target = symbolic_head.stdout.decode(
-                    "utf-8", errors="strict"
-                ).strip()
-            except UnicodeDecodeError as error:
-                raise RuntimeError("git symbolic HEAD is not valid UTF-8") from error
-            head_exists = head_target in existing_refs
-        else:
-            # A valid repository always has HEAD. A non-symbolic HEAD that
-            # cannot resolve is detached on a missing/corrupt object.
-            head_exists = True
     candidate_presence = [
         (reference, refname in existing_refs) for reference, refname in candidates
     ]
-    candidate_presence.append(("HEAD", head_exists))
+    candidate_presence.append(("HEAD", True))
 
     for reference, exists in candidate_presence:
         if not exists:
             continue
+        if reference == "HEAD" and head_tree_oid is not None:
+            return {"reference": reference, "root_tree_oid": head_tree_oid,
+                    "tree_prefix": tree_prefix}
         expression = f"{reference}^{{tree}}"
         completed = _git_command(root, ["rev-parse", "--verify", "--quiet", expression])
         if completed.returncode != 0:
+            if reference == "HEAD":
+                head_probe = _git_command(
+                    root, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "HEAD"]
+                )
+                if head_probe.returncode == 0:
+                    head_exists = True
+                else:
+                    symbolic_head = _git_command(root, ["symbolic-ref", "--quiet", "HEAD"])
+                    if symbolic_head.returncode == 0:
+                        try:
+                            head_target = symbolic_head.stdout.decode(
+                                "utf-8", errors="strict"
+                            ).strip()
+                        except UnicodeDecodeError as error:
+                            raise RuntimeError("git symbolic HEAD is not valid UTF-8") from error
+                        head_exists = head_target in existing_refs
+                    else:
+                        # A valid repository always has HEAD. A non-symbolic HEAD that
+                        # cannot resolve is detached on a missing/corrupt object.
+                        head_exists = True
+                if not head_exists:
+                    continue
             stderr = completed.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(
                 f"git canonical ref {expression} exists but could not be peeled: {stderr}"
@@ -2921,14 +3089,127 @@ def _bounded_blob_entry_batches(
         yield batch
 
 
+def _file_payload_matches_manifest(document: Any, metadata: Any, entry: Dict[str, Any]) -> bool:
+    try:
+        return (isinstance(document, str) and isinstance(metadata, dict)
+                and hashlib.sha256(document.encode("utf-8")).hexdigest() == entry["payload_digest"]
+                and _sha256_json(metadata) == entry["metadata_digest"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _file_index_v2_reuse_inputs(
+    repo_hash: str, worktree_hash: str, descriptor: Dict[str, Any], db_root: Optional[Path],
+) -> Dict[str, Dict[str, Any]]:
+    """Read prior immutable metadata, not a proof of current native membership."""
+    root = resolve_file_index_v2_root(repo_hash, db_root=db_root)
+    worktree = root / "worktrees" / _safe_artifact_id(worktree_hash)
+    try:
+        head = _read_file_index_v2_head(worktree / "head.json")
+        if head is None:
+            return {}
+        view_dir = worktree / "views" / head["active_view_id"]
+        view = _read_artifact_descriptor(view_dir)
+        if (view is None or view.get("repo_hash") != repo_hash
+                or view.get("worktree_hash") != worktree_hash
+                or not file_index_compatibility(view.get("compatibility", {}), descriptor)
+                or not _verify_file_index_v2_view(view_dir, metadata_only=True)):
+            return {}
+        result = {}
+        for kind, directory in (
+            ("base", root / "bases" / view["base_generation_id"]),
+            ("overlay", worktree / "overlays" / view["overlay_generation_id"]),
+        ):
+            loaded = _load_file_index_v2_artifact_metadata(directory, kind)
+            if loaded is None or not _uses_file_record_pool(loaded[0]):
+                return {}
+            previous, entries, _ = loaded
+            if not file_index_compatibility(previous["compatibility"], descriptor):
+                return {}
+            result[kind] = {"descriptor": previous,
+                            "entries": {entry["path"]: entry for entry in entries},
+                            "store": _file_artifact_store(directory, previous),
+                            "invalid_paths": set()}
+        return result
+    except (OSError, ValueError, TypeError, KeyError):
+        # Unknown or broken prior metadata supplies no reusable proof.
+        return {}
+
+
+def _file_reusable_payload_records(
+    reuse_inputs: Dict[str, Any], entries: Sequence[tuple[str, str, int]],
+) -> Dict[str, Dict[str, Any]]:
+    """Load actual persisted payloads only for matching canonical Git blobs."""
+    previous = reuse_inputs["descriptor"]
+    dimension = _expected_file_index_vector_dimension(previous["compatibility"])
+    candidates = {}
+    for path, oid, size in entries:
+        entry = reuse_inputs["entries"].get(path)
+        bucket = classify_file_bucket(path)
+        if (entry is not None and entry["source_object"] == f"git:{oid}"
+                and entry["dimension"] == dimension
+                and entry["scope"] == ("files" if bucket == "code" else "files-docs")):
+            candidates[_file_record_id(entry)] = (entry, oid, size, bucket)
+    result = {}
+    store = reuse_inputs["store"]
+    opened = []
+    try:
+        if not (store / "chroma.sqlite3").is_file():
+            return result
+        with acquire_lock(store.parent, exclusive=False):
+            for scope, collection_name in (("files", V2_FILES_CODE_COLLECTION), ("files-docs", V2_FILES_DOCS_COLLECTION)):
+                selected = [record_id for record_id, (entry, _, _, _) in candidates.items() if entry["scope"] == scope]
+                if not selected:
+                    continue
+                client, collection = _open_file_index_v2_collection(store, collection_name)
+                opened.append(client)
+                for start in range(0, len(selected), INDEX_RECORD_READ_BATCH):
+                    requested = selected[start:start + INDEX_RECORD_READ_BATCH]
+                    got = collection.get(ids=requested, include=["documents", "metadatas"])
+                    ids, documents, metadatas = got["ids"], got.get("documents") or [], got.get("metadatas") or []
+                    if not (len(ids) == len(documents) == len(metadatas)):
+                        continue
+                    for record_id, document, metadata in zip(ids, documents, metadatas):
+                        if record_id not in requested:
+                            continue
+                        entry, oid, size, bucket = candidates[record_id]
+                        if (not _file_payload_matches_manifest(document, metadata, entry)
+                                or type(metadata.get("size")) is not int or metadata["size"] != size
+                                or metadata.get("path") != entry["path"] or metadata.get("bucket") != bucket):
+                            continue
+                        identity = file_embedding_cas_key(
+                            _embedding_contract(previous["compatibility"]),
+                            _final_passage_input(previous["compatibility"], document),
+                        )
+                        if any(identity[key] != entry[key] for key in ("cas_key", "input_digest")):
+                            continue
+                        result[entry["path"]] = {"path": entry["path"], "bucket": bucket,
+                            "document": document, "metadata": metadata,
+                            "source_digest": entry["source_digest"], "source_object": f"git:{oid}"}
+        return result
+    except Exception:
+        # Any uncertain candidates take the original source/parser path.
+        result.clear()
+        return result
+    finally:
+        for client in opened:
+            _close_chroma_client(client)
+        reuse_inputs["invalid_paths"].update(
+            entry["path"] for entry, _, _, _ in candidates.values() if entry["path"] not in result
+        )
+
+
 def _canonical_base_records(
-    root: Path, snapshot: Dict[str, Optional[str]]
+    root: Path, snapshot: Dict[str, Optional[str]],
+    *, reuse_inputs: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     tree_oid = snapshot.get("root_tree_oid")
     if tree_oid is None:
         return []
     entries = _git_tree_blob_entries(root, tree_oid, snapshot.get("tree_prefix") or "")
-    records: List[Dict[str, Any]] = []
+    reused = _file_reusable_payload_records(reuse_inputs, entries) if reuse_inputs is not None else {}
+    records: List[Dict[str, Any]] = list(reused.values())
+    entries = [entry for entry in entries if entry[0] not in reused]
     for entry_batch in _bounded_blob_entry_batches(entries):
         blobs = _git_cat_file_batch(root, entry_batch)
         if set(blobs) != {rel_path for rel_path, _, _ in entry_batch}:
@@ -2966,6 +3247,23 @@ def _chroma_vector_matches_cas(
     if len(stored) != len(expected):
         return False
     try:
+        numpy = sys.modules.get("numpy")
+        if (numpy is not None and type(stored) is numpy.ndarray
+                and stored.ndim == 1 and stored.dtype.kind == "f"
+                and stored.dtype.itemsize in (4, 8)):
+            native_expected = (
+                type(expected) in (list, tuple)
+                and all(type(value) is float for value in expected)
+            ) or (
+                type(expected) is numpy.ndarray and expected.ndim == 1
+                and expected.dtype.kind == "f" and expected.dtype.itemsize in (4, 8)
+            )
+            if native_expected:
+                left = stored.astype(numpy.float64, copy=False)
+                right = numpy.asarray(expected, dtype=numpy.float64)
+                with numpy.errstate(over="ignore", invalid="ignore"):
+                    return bool(numpy.all(numpy.isfinite(left))
+                                and numpy.all(numpy.abs(left - right) <= 1e-6))
         return all(
             math.isfinite(float(left))
             and math.isclose(
@@ -3009,6 +3307,8 @@ def _read_cas_vector(
     identity: Dict[str, str],
     embedding_contract: Dict[str, Any],
     expected_dimension: int,
+    *,
+    expected_manifest_checksum: Optional[str] = None,
 ) -> Optional[List[float]]:
     path = _cas_entry_path(cas_root, identity["cas_key"])
     try:
@@ -3025,10 +3325,14 @@ def _read_cas_vector(
         or payload.get("embedding_contract") != embedding_contract
         or payload.get("dimension") != expected_dimension
         or len(vector) != expected_dimension
-        or payload.get("vector_checksum") != _vector_checksum(vector)
         or not _is_file_index_timestamp(payload.get("created_at"))
         or not _is_file_index_timestamp(payload.get("last_verified_at"))
     ):
+        return None
+    checksum = _vector_checksum(vector)
+    if (payload.get("vector_checksum") != checksum
+            or (expected_manifest_checksum is not None
+                and expected_manifest_checksum != checksum)):
         return None
     return vector
 
@@ -3060,9 +3364,8 @@ def _fsync_directory(path: Path) -> None:
         os.close(directory_fd)
 
 
-def _durably_replace_file_index_v2_directory(staging: Path, target: Path) -> None:
-    """Publish a verified immutable directory before a durable head names it."""
-    for current_root, _directories, filenames in os.walk(staging, topdown=False):
+def _fsync_file_index_v2_directory(path: Path) -> None:
+    for current_root, _directories, filenames in os.walk(path, topdown=False):
         current = Path(current_root)
         for filename in filenames:
             # Windows rejects fsync on a read-only handle (EBADF), so open
@@ -3070,8 +3373,13 @@ def _durably_replace_file_index_v2_directory(staging: Path, target: Path) -> Non
             with (current / filename).open("r+b") as artifact:
                 os.fsync(artifact.fileno())
         _fsync_directory(current)
+
+
+def _durably_replace_file_index_v2_directory(staging: Path, target: Path) -> None:
+    """Publish a verified immutable directory before a durable head names it."""
+    _fsync_file_index_v2_directory(staging)
     target.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(staging, target)
+    _replace_staging_generation(staging, target)
     _fsync_directory(target.parent)
 
 
@@ -3308,6 +3616,126 @@ def _plan_file_index_v2_overlay(
     }
 
 
+def _uses_file_record_pool(descriptor: Dict[str, Any]) -> bool:
+    return descriptor["compatibility"]["writer_protocol"] == FILE_INDEX_V2_WRITER_PROTOCOL
+
+
+def _file_artifact_store(artifact_dir: Path, descriptor: Dict[str, Any]) -> Path:
+    if not _uses_file_record_pool(descriptor):
+        return artifact_dir / "store"
+    v2_root = artifact_dir.parent.parent if descriptor["kind"] == "base" else artifact_dir.parents[3]
+    contract_id = _sha256_json(_semantic_file_index_contract(descriptor["compatibility"]))
+    return v2_root / "record-stores" / FILE_INDEX_V2_WRITER_PROTOCOL / contract_id / "store"
+
+
+def _file_record_id(entry: Dict[str, Any]) -> str:
+    # Git-vs-filesystem provenance does not change the persisted document.
+    return _sha256_json({key: value for key, value in entry.items() if key != "source_object"})
+
+
+def _file_member_ids(entries: Sequence[Dict[str, Any]], scope: str) -> List[str]:
+    return [_file_record_id(entry) for entry in entries if entry["scope"] == scope]
+
+
+def _file_members_exist(collection, ids: Sequence[str]) -> bool:
+    for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
+        batch = list(ids[start:start + INDEX_RECORD_READ_BATCH])
+        if set(collection.get(ids=batch, include=[])["ids"]) != set(batch):
+            return False
+    return True
+
+
+def _prune_unreferenced_record_block(collection, retained: set[str]) -> int:
+    """Page ID reads while retaining the 16-ID delete boundary."""
+    for offset in range(0, collection.count(), INDEX_RECORD_READ_BATCH):
+        ids = collection.get(limit=INDEX_RECORD_READ_BATCH, offset=offset, include=[])["ids"]
+        for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
+            unused = [
+                record_id for record_id in ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
+                if record_id not in retained
+            ]
+            if unused:
+                collection.delete(ids=unused)
+                return len(unused)
+    return 0
+
+
+def _prune_file_record_pool(v2_root: Path) -> int:
+    """Prune at most one batch, with no live reader or writer and exact marks.
+
+    Retain all completed manifests, including previous Views and generations
+    awaiting Rust GC. The registry lock fences new pins; a live per-pin lock
+    prevents collection even when that pin's diagnostic marker is unreadable.
+    """
+    pools_root = v2_root / "record-stores" / FILE_INDEX_V2_WRITER_PROTOCOL
+    if not pools_root.is_dir():
+        return 0
+    leases_root = v2_root / "leases"
+    try:
+        with acquire_lock(leases_root, exclusive=True, blocking=False):
+            for pin in leases_root.iterdir():
+                if pin.is_dir():
+                    with acquire_lock(pin, exclusive=True, blocking=False):
+                        pass
+            marks: Dict[str, Dict[str, set[str]]] = {}
+            containers = [v2_root / "bases"]
+            worktrees = v2_root / "worktrees"
+            if worktrees.is_dir():
+                containers.extend(path / "overlays" for path in worktrees.iterdir() if path.is_dir())
+            for container in containers:
+                if not container.is_dir():
+                    continue
+                for artifact in container.iterdir():
+                    if not artifact.is_dir() or artifact.name.startswith("."):
+                        continue
+                    descriptor = _read_artifact_descriptor(artifact)
+                    if descriptor is None or not _is_exact_file_index_v2_compatibility(descriptor.get("compatibility")):
+                        return 0
+                    base = container.name == "bases"
+                    if (set(descriptor) != (_BASE_DESCRIPTOR_FIELDS if base else _OVERLAY_DESCRIPTOR_FIELDS)
+                            or descriptor.get("schema_version") != 1
+                            or descriptor.get("kind") != ("base" if base else "overlay")):
+                        return 0
+                    if not _uses_file_record_pool(descriptor):
+                        continue
+                    if any(descriptor[field]["store"] != "records"
+                           for field in ("files_generation", "files_docs_generation")):
+                        return 0
+                    manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+                    entries = manifest["entries"]
+                    if (_manifest_entries_digest_from_file(artifact / "manifest.json")
+                            != descriptor["manifest_digest"]
+                            or _validated_file_index_v2_manifest_scope_paths(entries) is None
+                            or _file_index_v2_artifact_generation_id(descriptor, entries) != artifact.name):
+                        return 0
+                    pool_id = _file_artifact_store(artifact, descriptor).parent.name
+                    pool_marks = marks.setdefault(pool_id, {"files": set(), "files-docs": set()})
+                    for scope in pool_marks:
+                        pool_marks[scope].update(_file_member_ids(entries, scope))
+            for pool in pools_root.iterdir():
+                if not pool.is_dir() or pool.is_symlink() or not _is_sha256(pool.name):
+                    continue
+                opened = []
+                try:
+                    for scope, collection_name in (
+                        ("files", V2_FILES_CODE_COLLECTION), ("files-docs", V2_FILES_DOCS_COLLECTION)
+                    ):
+                        client, collection = _open_file_index_v2_collection(pool / "store", collection_name)
+                        opened.append(client)
+                        retained = marks.get(pool.name, {}).get(scope, set())
+                        removed = _prune_unreferenced_record_block(collection, retained)
+                        if removed:
+                            return removed
+                finally:
+                    for client in opened:
+                        _close_chroma_client(client)
+    except Exception:
+        # Cleanup cannot invalidate a completed refresh. Contention, malformed
+        # membership or a failed store open withholds deletion until next time.
+        return 0
+    return 0
+
+
 def _manifest_entries_digest_from_file(path: Path) -> Optional[str]:
     """Hash canonical manifest entries with constant auxiliary memory."""
     prefix = b'{"entries":'
@@ -3339,7 +3767,7 @@ def _artifact_pair_metadata_is_verified(
     records: Sequence[Dict[str, Any]],
     descriptor_identity: Dict[str, Any],
 ) -> bool:
-    store = artifact_dir / "store"
+    store = _file_artifact_store(artifact_dir, descriptor_identity)
     existing_descriptor = _read_artifact_descriptor(artifact_dir)
     dynamic_fields = {"manifest_digest", "created_at", "verified_at"}
     expected_fields = set(descriptor_identity) | dynamic_fields
@@ -3374,25 +3802,41 @@ def _artifact_pair_metadata_is_verified(
         != manifest_digest
     ):
         return False
-    for bucket, collection_name in (
-        ("code", V2_FILES_CODE_COLLECTION),
-        ("docs", V2_FILES_DOCS_COLLECTION),
-    ):
+    pooled = _uses_file_record_pool(descriptor_identity)
+    entries = []
+    if pooled:
         try:
+            entries = json.loads((artifact_dir / "manifest.json").read_text(encoding="utf-8"))["entries"]
+        except (OSError, ValueError, KeyError):
+            return False
+        if _validated_file_index_v2_manifest_scope_paths(entries) is None:
+            return False
+    opened = []
+    try:
+        for bucket, collection_name in (
+            ("code", V2_FILES_CODE_COLLECTION),
+            ("docs", V2_FILES_DOCS_COLLECTION),
+        ):
             client, collection = _open_file_index_v2_collection(
                 store, collection_name
             )
-            try:
-                expected_count = sum(
-                    record["bucket"] == bucket for record in records
-                )
-                if _safe_collection_count(collection) != expected_count:
+            opened.append(client)
+            expected_count = sum(
+                record["bucket"] == bucket for record in records
+            )
+            if pooled:
+                scope = "files" if bucket == "code" else "files-docs"
+                ids = _file_member_ids(entries, scope)
+                if len(ids) != expected_count or not _file_members_exist(collection, ids):
                     return False
-            finally:
-                _close_chroma_client(client)
-        except Exception:
-            return False
-    return True
+            elif _safe_collection_count(collection) != expected_count:
+                return False
+        return True
+    except Exception:
+        return False
+    finally:
+        for client in opened:
+            _close_chroma_client(client)
 
 
 def _staged_artifact_vectors_are_verified(
@@ -3402,6 +3846,7 @@ def _staged_artifact_vectors_are_verified(
     manifest_entries: Sequence[Dict[str, Any]],
     descriptor_identity: Dict[str, Any],
     cas_root: Path,
+    *, inherited_members: Optional[set[str]] = None,
 ) -> bool:
     if not (
         len(records) == len(identities) == len(manifest_entries)
@@ -3410,24 +3855,21 @@ def _staged_artifact_vectors_are_verified(
         )
     ):
         return False
-    store = artifact_dir / "store"
+    store = _file_artifact_store(artifact_dir, descriptor_identity)
+    pooled = _uses_file_record_pool(descriptor_identity)
     embedding_contract = _embedding_contract(descriptor_identity["compatibility"])
     expected_dimension = _expected_file_index_vector_dimension(
         descriptor_identity["compatibility"]
     )
     opened: Dict[str, tuple[Any, Any]] = {}
     try:
-        for bucket, collection_name in (
-            ("code", V2_FILES_CODE_COLLECTION),
-            ("docs", V2_FILES_DOCS_COLLECTION),
-        ):
-            opened[bucket] = _open_file_index_v2_collection(store, collection_name)
         for start in range(0, len(records), FILE_INDEX_V2_VECTOR_BATCH):
             stop = start + FILE_INDEX_V2_VECTOR_BATCH
             indexes = range(start, min(stop, len(records)))
             for bucket in ("code", "docs"):
                 selected = [
                     index for index in indexes if records[index]["bucket"] == bucket
+                    and not (pooled and inherited_members and _file_record_id(manifest_entries[index]) in inherited_members)
                 ]
                 if not selected:
                     continue
@@ -3438,13 +3880,17 @@ def _staged_artifact_vectors_are_verified(
                         identities[index],
                         embedding_contract,
                         expected_dimension,
+                        expected_manifest_checksum=manifest_entries[index]["vector_checksum"],
                     )
                     if vector is None:
                         return False
                     expected_vectors.append(vector)
+                if bucket not in opened:
+                    collection_name = V2_FILES_CODE_COLLECTION if bucket == "code" else V2_FILES_DOCS_COLLECTION
+                    opened[bucket] = _open_file_index_v2_collection(store, collection_name)
                 collection = opened[bucket][1]
                 stored = collection.get(
-                    ids=[records[index]["path"] for index in selected],
+                    ids=[_file_record_id(manifest_entries[index]) if pooled else records[index]["path"] for index in selected],
                     include=["documents", "metadatas", "embeddings"],
                 )
                 stored_ids = list(stored.get("ids") or [])
@@ -3471,7 +3917,8 @@ def _staged_artifact_vectors_are_verified(
                 for index, expected_vector in zip(selected, expected_vectors):
                     record = records[index]
                     manifest_entry = manifest_entries[index]
-                    stored_record = stored_by_id.get(record["path"])
+                    record_id = _file_record_id(manifest_entry) if pooled else record["path"]
+                    stored_record = stored_by_id.get(record_id)
                     if stored_record is None:
                         return False
                     document, metadata, embedding = stored_record
@@ -3481,8 +3928,6 @@ def _staged_artifact_vectors_are_verified(
                         or _sha256_json(metadata)
                         != manifest_entry.get("metadata_digest")
                         or len(expected_vector) != manifest_entry.get("dimension")
-                        or _vector_checksum(expected_vector)
-                        != manifest_entry.get("vector_checksum")
                         or not _chroma_vector_matches_cas(
                             embedding, expected_vector
                         )
@@ -3509,6 +3954,8 @@ def _materialize_file_artifact_pair(
     progress_offset: int = 0,
     progress_total: Optional[int] = None,
     on_checkpoint: Optional[Callable[[int], None]] = None,
+    reuse_entries: Optional[Dict[str, Dict[str, Any]]] = None,
+    invalid_paths: Optional[set[str]] = None,
 ) -> tuple[int, int, bool]:
     """Build one Base or Overlay artifact pair.
 
@@ -3520,16 +3967,29 @@ def _materialize_file_artifact_pair(
     hit instead of re-embedding it. A yielded build publishes nothing — the
     caller must not materialize a View from a partial artifact.
     """
-    if _artifact_pair_metadata_is_verified(
-        artifact_dir, records, descriptor_identity
-    ):
-        if on_checkpoint is not None:
-            on_checkpoint(len(records))
-        return 0, len(records), False
     artifact_dir.parent.mkdir(parents=True, exist_ok=True)
     lock_dir = artifact_dir.parent / ".locks" / artifact_dir.name
-    with acquire_lock(lock_dir, exclusive=True):
-        if _artifact_pair_metadata_is_verified(
+    pooled = _uses_file_record_pool(descriptor_identity)
+    pool_lock = (
+        acquire_lock(_file_artifact_store(artifact_dir, descriptor_identity).parent, exclusive=True)
+        if pooled else contextlib.nullcontext()
+    )
+    with acquire_lock(lock_dir, exclusive=True), pool_lock:
+        # This artifact's writer lock also proves any previous staging writer
+        # has exited, including when the completed artifact is already reusable.
+        staging_pattern = rf"\.{re.escape(artifact_dir.name)}\.staging-\d+-\d+"
+        for candidate in artifact_dir.parent.iterdir():
+            if (
+                re.fullmatch(staging_pattern, candidate.name)
+                and candidate.is_dir()
+                and not candidate.is_symlink()
+            ):
+                shutil.rmtree(candidate, ignore_errors=True)
+        # IDs alone cannot clear payload failures observed by this build.
+        has_invalid_payloads = bool(invalid_paths) and not invalid_paths.isdisjoint(
+            record["path"] for record in records
+        )
+        if not has_invalid_payloads and _artifact_pair_metadata_is_verified(
             artifact_dir, records, descriptor_identity
         ):
             if on_checkpoint is not None:
@@ -3537,20 +3997,16 @@ def _materialize_file_artifact_pair(
             return 0, len(records), False
         if not (len(records) == len(identities) == len(manifest_plans)):
             raise ValueError("file-index-v2 artifact plan length mismatch")
-        if artifact_dir.exists():
-            quarantine = artifact_dir.with_name(
-                f".{artifact_dir.name}.quarantine-{time.time_ns()}-{os.getpid()}"
-            )
-            os.replace(artifact_dir, quarantine)
         staging = artifact_dir.with_name(
             f".{artifact_dir.name}.staging-{time.time_ns()}-{os.getpid()}"
         )
         shutil.rmtree(staging, ignore_errors=True)
-        store = staging / "store"
+        store = _file_artifact_store(staging, descriptor_identity)
         manifest_entries: List[Dict[str, Any]] = []
         computed = 0
         hits = 0
         opened: Dict[str, tuple[Any, Any]] = {}
+        quarantine: Optional[Path] = None
         try:
             for bucket, collection_name in (
                 ("code", V2_FILES_CODE_COLLECTION),
@@ -3559,6 +4015,27 @@ def _materialize_file_artifact_pair(
                 opened[bucket] = _make_file_index_v2_collection(
                     store, collection_name
                 )
+            inherited: Dict[int, Dict[str, Any]] = {}
+            if pooled and reuse_entries:
+                dimension = _expected_file_index_vector_dimension(descriptor)
+                for index, plan in enumerate(manifest_plans):
+                    entry = reuse_entries.get(plan["path"])
+                    if (entry is not None and entry["dimension"] == dimension
+                            and all(entry.get(key) == value for key, value in plan.items())):
+                        inherited[index] = {**plan, "vector_checksum": entry["vector_checksum"], "dimension": dimension}
+                # This writer lock fences protocol writers; the migration pin
+                # fences GC. Recheck IDs and actual payloads, without vectors.
+                for bucket in ("code", "docs"):
+                    indexes = [index for index in inherited if records[index]["bucket"] == bucket]
+                    for start in range(0, len(indexes), INDEX_RECORD_READ_BATCH):
+                        selected = indexes[start:start + INDEX_RECORD_READ_BATCH]
+                        ids = [_file_record_id(inherited[index]) for index in selected]
+                        got = opened[bucket][1].get(ids=ids, include=["documents", "metadatas"])
+                        stored = dict(zip(got["ids"], zip(got.get("documents") or [], got.get("metadatas") or [])))
+                        for index, record_id in zip(selected, ids):
+                            previous = stored.get(record_id)
+                            if previous is None or not _file_payload_matches_manifest(previous[0], previous[1], inherited[index]):
+                                del inherited[index]
             # Issue #5431: a 16-document encode took 17.6 seconds on CPU,
             # longer than a search can wait. Check priority after each
             # non-interruptible encode; keep batching for foreground work.
@@ -3572,16 +4049,19 @@ def _materialize_file_artifact_pair(
             for start in range(0, len(records), checkpoint_batch):
                 stop = min(start + checkpoint_batch, len(records))
                 batch_records = records[start:stop]
-                batch_identities = identities[start:stop]
                 batch_started = time.monotonic()
-                vectors, batch_computed, batch_hits = _resolve_record_vector_batch(
-                    batch_records, batch_identities, descriptor, cas_root
-                )
+                unresolved = [index for index in range(start, stop) if index not in inherited]
+                resolved, batch_computed, batch_hits = _resolve_record_vector_batch(
+                    [records[index] for index in unresolved], [identities[index] for index in unresolved], descriptor, cas_root
+                ) if unresolved else ([], 0, 0)
+                vectors = {index: vector for index, vector in zip(unresolved, resolved)}
+                batch_hits += len(batch_records) - len(unresolved)
                 computed += batch_computed
                 hits += batch_hits
-                if on_checkpoint is not None:
+                checkpoint_needed = batch_computed > 0 or stop == len(records)
+                if on_checkpoint is not None and checkpoint_needed:
                     on_checkpoint(stop)
-                if heavy_target is not None:
+                if heavy_target is not None and checkpoint_needed:
                     _write_heavy_progress(
                         heavy_target,
                         progress_offset + stop,
@@ -3591,22 +4071,44 @@ def _materialize_file_artifact_pair(
                         model_revision=FILE_INDEX_V2_MODEL_REVISION,
                     )
                 manifest_entries.extend(
-                    _manifest_entry_with_vector(plan, vector)
-                    for plan, vector in zip(manifest_plans[start:stop], vectors)
+                    inherited[index] if index in inherited else _manifest_entry_with_vector(manifest_plans[index], vectors[index])
+                    for index in range(start, stop)
                 )
                 for bucket in ("code", "docs"):
                     selected = [
-                        (record, vector)
-                        for record, vector in zip(batch_records, vectors)
-                        if record["bucket"] == bucket
+                        (records[index], vectors[index], manifest_entries[index])
+                        for index in unresolved if records[index]["bucket"] == bucket
                     ]
                     if not selected:
                         continue
+                    if pooled:
+                        stored = opened[bucket][1].get(
+                            ids=[_file_record_id(entry) for _, _, entry in selected],
+                            include=["documents", "metadatas", "embeddings"],
+                        )
+                        raw_vectors = stored.get("embeddings")
+                        stored_records = dict(zip(
+                            stored["ids"], zip(
+                                stored.get("documents") or [],
+                                stored.get("metadatas") or [],
+                                list(raw_vectors) if raw_vectors is not None else [],
+                            )
+                        ))
+                        missing = []
+                        for record, vector, entry in selected:
+                            previous = stored_records.get(_file_record_id(entry))
+                            if (previous is None or previous[0] != record["document"]
+                                    or previous[1] != record["metadata"]
+                                    or not _chroma_vector_matches_cas(previous[2], vector)):
+                                missing.append((record, vector, entry))
+                        selected = missing
+                    if not selected:
+                        continue
                     opened[bucket][1].upsert(
-                        ids=[record["path"] for record, _ in selected],
-                        embeddings=[list(vector) for _, vector in selected],
-                        documents=[record["document"] for record, _ in selected],
-                        metadatas=[record["metadata"] for record, _ in selected],
+                        ids=[_file_record_id(entry) if pooled else record["path"] for record, _, entry in selected],
+                        embeddings=[list(vector) for _, vector, _ in selected],
+                        documents=[record["document"] for record, _, _ in selected],
+                        metadatas=[record["metadata"] for record, _, _ in selected],
                     )
                 # FR-418: hand the heavy lease back at the checkpoint boundary
                 # when an interactive search is queued behind this build. Only
@@ -3630,13 +4132,17 @@ def _materialize_file_artifact_pair(
                     for client, _ in opened.values():
                         _close_chroma_client(client)
                     opened.clear()
-                    shutil.rmtree(staging, ignore_errors=True)
                     return computed, hits, True
             for bucket in ("code", "docs"):
                 expected_count = sum(
                     record["bucket"] == bucket for record in records
                 )
-                if _safe_collection_count(opened[bucket][1]) != expected_count:
+                scope = "files" if bucket == "code" else "files-docs"
+                valid = (
+                    _file_members_exist(opened[bucket][1], _file_member_ids(manifest_entries, scope))
+                    if pooled else _safe_collection_count(opened[bucket][1]) == expected_count
+                )
+                if not valid:
                     raise RuntimeError(
                         f"file-index-v2 {bucket} collection count mismatch"
                     )
@@ -3663,16 +4169,30 @@ def _materialize_file_artifact_pair(
                 manifest_entries,
                 descriptor_identity,
                 cas_root,
+                **({"inherited_members": {_file_record_id(entry) for entry in inherited.values()}} if inherited else {}),
             ):
                 raise RuntimeError("file-index-v2 staging artifact verification failed")
+            if pooled:
+                _fsync_file_index_v2_directory(store)
+                for parent in list(store.parents)[:4]:
+                    _fsync_directory(parent)
+            # Keep the published metadata in place across yields and staging failures.
+            if artifact_dir.exists():
+                quarantine = artifact_dir.with_name(
+                    f".{artifact_dir.name}.quarantine-{time.time_ns()}-{os.getpid()}"
+                )
+                os.replace(artifact_dir, quarantine)
             _durably_replace_file_index_v2_directory(staging, artifact_dir)
             return computed, hits, False
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
         finally:
             for client, _ in opened.values():
                 _close_chroma_client(client)
+            # Windows cannot delete SQLite files while Chroma owns their handles.
+            # A process kill or delayed native close is retried under the next lock.
+            shutil.rmtree(staging, ignore_errors=True)
+            if quarantine is not None and not artifact_dir.exists():
+                os.replace(quarantine, artifact_dir)
+                _fsync_directory(artifact_dir.parent)
 
 
 _BASE_DESCRIPTOR_FIELDS = {
@@ -3781,7 +4301,10 @@ def _is_exact_file_index_v2_compatibility(value: Any) -> bool:
 
 
 def _is_generation_reference(value: Any, collection: str) -> bool:
-    return value == {"store": "store", "collection": collection}
+    return value in (
+        {"store": "store", "collection": collection},
+        {"store": "records", "collection": collection},
+    )
 
 
 def _is_sorted_unique_string_list(value: Any) -> bool:
@@ -3798,7 +4321,7 @@ def _is_safe_file_index_v2_logical_path(value: Any) -> bool:
     parts = value.split("/")
     return (
         all(part not in {"", ".", ".."} for part in parts)
-        and all(ord(char) >= 32 and ord(char) != 127 for char in value)
+        and _FILE_INDEX_V2_CONTROL_CHAR_RE.search(value) is None
         and normalize_rel_path(Path(value)) == value
     )
 
@@ -3868,7 +4391,7 @@ def _file_index_v2_manifest_record_identity(
     )
 
 
-def _load_verified_file_index_v2_artifact(
+def _load_file_index_v2_artifact_metadata(
     artifact_dir: Path, kind: str
 ) -> Optional[tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, set[str]]]]:
     descriptor = _read_artifact_descriptor(artifact_dir)
@@ -3930,6 +4453,10 @@ def _load_verified_file_index_v2_artifact(
         ):
             return None
 
+    expected_store = "records" if _uses_file_record_pool(descriptor) else "store"
+    if any(descriptor[field]["store"] != expected_store for field in ("files_generation", "files_docs_generation")):
+        return None
+
     manifest_path = artifact_dir / "manifest.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -3961,22 +4488,40 @@ def _load_verified_file_index_v2_artifact(
         for scope in ("files", "files-docs")
     ):
         return None
-    for scope, collection_name in (
-        ("files", V2_FILES_CODE_COLLECTION),
-        ("files-docs", V2_FILES_DOCS_COLLECTION),
-    ):
-        try:
-            client, collection = _open_file_index_v2_collection(
-                artifact_dir / "store", collection_name
-            )
-            try:
-                if _safe_collection_count(collection) != manifest_counts[scope]:
-                    return None
-            finally:
-                _close_chroma_client(client)
-        except Exception:
-            return None
     return descriptor, entries, scope_paths
+
+
+def _load_verified_file_index_v2_artifact(
+    artifact_dir: Path, kind: str
+) -> Optional[tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, set[str]]]]:
+    loaded = _load_file_index_v2_artifact_metadata(artifact_dir, kind)
+    if loaded is None:
+        return None
+    descriptor, entries, scope_paths = loaded
+    manifest_counts = {scope: len(paths) for scope, paths in scope_paths.items()}
+    opened = []
+    try:
+        for scope, collection_name in (
+            ("files", V2_FILES_CODE_COLLECTION),
+            ("files-docs", V2_FILES_DOCS_COLLECTION),
+        ):
+            client, collection = _open_file_index_v2_collection(
+                _file_artifact_store(artifact_dir, descriptor), collection_name
+            )
+            opened.append(client)
+            valid = (
+                _file_members_exist(collection, _file_member_ids(entries, scope))
+                if _uses_file_record_pool(descriptor)
+                else _safe_collection_count(collection) == manifest_counts[scope]
+            )
+            if not valid:
+                return None
+        return descriptor, entries, scope_paths
+    except Exception:
+        return None
+    finally:
+        for client in opened:
+            _close_chroma_client(client)
 
 
 def _file_index_v2_view_identity(
@@ -4000,7 +4545,7 @@ def _file_index_v2_view_identity(
     }
 
 
-def _verify_file_index_v2_view(view_dir: Path) -> bool:
+def _verify_file_index_v2_view(view_dir: Path, *, metadata_only: bool = False) -> bool:
     """Verify the complete Base/Overlay/View closure before publication."""
     view_dir = Path(view_dir)
     descriptor = _read_artifact_descriptor(view_dir)
@@ -4070,8 +4615,9 @@ def _verify_file_index_v2_view(view_dir: Path) -> bool:
         return False
     base_dir = v2_root / "bases" / descriptor["base_generation_id"]
     overlay_dir = worktree_root / "overlays" / descriptor["overlay_generation_id"]
-    base_verified = _load_verified_file_index_v2_artifact(base_dir, "base")
-    overlay_verified = _load_verified_file_index_v2_artifact(overlay_dir, "overlay")
+    loader = _load_file_index_v2_artifact_metadata if metadata_only else _load_verified_file_index_v2_artifact
+    base_verified = loader(base_dir, "base")
+    overlay_verified = loader(overlay_dir, "overlay")
     if base_verified is None or overlay_verified is None:
         return False
     base_descriptor, base_entries, base_paths = base_verified
@@ -4441,7 +4987,6 @@ STAGING_DIR_SUFFIX = ".staging"
 CONTINUATION_FILENAME = "continuation.json"
 GENERATIONS_DIR_SUFFIX = ".gen"
 ACTIVE_POINTER_FILENAME = "active.json"
-GENERATION_GC_SECONDS = 24 * 3600
 
 
 def _staging_dir_for(db_path: Path) -> Path:
@@ -4462,13 +5007,32 @@ def active_pointer_path(db_path: Path) -> Path:
     return generations_root(db_path) / ACTIVE_POINTER_FILENAME
 
 
+def _unknown_issue_pointer_contract(db_path: Path) -> bool:
+    try:
+        payload = json.loads(active_pointer_path(db_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and (
+        (type(payload.get("schema_version")) is int and payload["schema_version"] not in (1, 2))
+        or ("writer_protocol" in payload and (
+            payload.get("schema_version") != 2 or payload["writer_protocol"] != ISSUE_RECORD_PROTOCOL))
+    )
+
+
 def _read_active_pointer(db_path: Path) -> Optional[Dict[str, Any]]:
     pointer_path = active_pointer_path(db_path)
     try:
         payload = json.loads(pointer_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(payload, dict) or not isinstance(payload.get("generation"), str):
+    if (not isinstance(payload, dict)
+            or not isinstance(payload.get("generation"), str)
+            or re.fullmatch(r"gen-[A-Za-z0-9_-]+", payload["generation"]) is None
+            or type(payload.get("schema_version")) is not int
+            or payload["schema_version"] not in (1, 2)
+            or (payload["schema_version"] == 1 and "writer_protocol" in payload)
+            or (payload["schema_version"] == 2
+                and payload.get("writer_protocol") != ISSUE_RECORD_PROTOCOL)):
         return None
     return payload
 
@@ -4495,6 +5059,180 @@ def resolve_active_store(db_path: Path) -> Path:
     return db_path
 
 
+def _issue_delta_state(db_path: Path) -> Optional[Dict[str, Any]]:
+    """The active Issue delta layered over the base generation, if any.
+
+    An unreadable delta yields None: readers then serve the base alone, whose
+    count disagrees with the Issue meta, so health reports a repair.
+    """
+    pointer = _read_active_pointer(db_path)
+    if pointer is None or not isinstance(pointer.get("delta"), str):
+        return None
+    if re.fullmatch(r"gen-[A-Za-z0-9_-]+", pointer["delta"]) is None:
+        raise ValueError("invalid Issue delta generation")
+    store = generations_root(db_path) / pointer["delta"]
+    try:
+        payload = json.loads((store / ISSUE_DELTA_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(payload, dict)
+        or payload.get("base_generation") != pointer.get("generation")
+        or not isinstance(payload.get("shadowed"), list)
+    ):
+        return None
+    return {
+        "store": store,
+        "generation": pointer["delta"],
+        "base_generation": pointer["generation"],
+        "shadowed": frozenset(str(record_id) for record_id in payload["shadowed"]),
+    }
+
+
+def _active_store_layers(db_path: Path) -> List[tuple]:
+    """`(store, hidden_ids)` layers readers combine, base first."""
+    if _active_pointer_corrupt(db_path):
+        raise ValueError("invalid active generation pointer")
+    base = resolve_active_store(db_path)
+    delta = _issue_delta_state(db_path)
+    if delta is None:
+        return [(base, frozenset())]
+    return [(base, delta["shadowed"]), (delta["store"], frozenset())]
+
+
+def _issue_record_pool(db_path: Path) -> Path:
+    return generations_root(db_path) / "record-stores" / ISSUE_RECORD_PROTOCOL / "store"
+
+
+def _read_issue_membership(generation: Path) -> Dict[str, str]:
+    payload = json.loads((generation / ISSUE_MEMBERSHIP_FILENAME).read_text(encoding="utf-8"))
+    members = payload.get("members") if isinstance(payload, dict) else None
+    if (not isinstance(payload, dict)
+            or set(payload) != {"schema_version", "writer_protocol", "record_layout", "members", "members_digest"}
+            or type(payload["schema_version"]) is not int or payload["schema_version"] != 1
+            or payload["writer_protocol"] != ISSUE_RECORD_PROTOCOL
+            or payload["record_layout"] != ISSUE_RECORD_LAYOUT
+            or not isinstance(members, dict)
+            or not all(isinstance(key, str) and key and key.isascii() and _is_sha256(value)
+                       for key, value in members.items())
+            or len(set(members.values())) != len(members)
+            or payload["members_digest"] != _sha256_json(members)):
+        raise ValueError("invalid Issue generation membership")
+    return members
+
+
+def _active_issue_members(db_path: Path) -> Optional[Dict[str, str]]:
+    if _active_pointer_corrupt(db_path):
+        raise ValueError("invalid active Issue pointer")
+    pointer = _read_active_pointer(db_path)
+    if pointer is None or pointer["schema_version"] == 1:
+        return None
+    members = _read_issue_membership(generations_root(db_path) / pointer["generation"])
+    if (type(pointer.get("document_count")) is not int
+            or pointer["document_count"] != len(members)
+            or pointer.get("membership_digest") != _sha256_json(members)
+            or pointer.get("scope") != "issues"
+            or "delta" in pointer):
+        raise ValueError("Issue pointer and membership disagree")
+    return members
+
+
+# Issue #8112 AC-1: time this process spent re-reading Issue members. A
+# search reports the difference across its own request, like _MODEL_LOAD_MS.
+_VERIFY_MEMBERS_MS = 0.0
+_verify_members_clock = time.monotonic
+
+
+def _verified_issue_members(collection, members: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
+    """Only reuse records whose persisted payload still matches their address."""
+    global _VERIFY_MEMBERS_MS
+    started = _verify_members_clock()
+    try:
+        logical_ids = {value: key for key, value in members.items()}
+        ids = list(logical_ids)
+        verified: Dict[str, Dict[str, Any]] = {}
+        for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
+            got = collection.get(ids=ids[start:start + INDEX_RECORD_READ_BATCH],
+                                 include=["documents", "metadatas"])
+            for record_id, document, metadata in zip(got["ids"], got["documents"], got["metadatas"]):
+                record = {"id": logical_ids[record_id], "document": document, "metadata": metadata}
+                if _record_source_fingerprint([record]) == record_id:
+                    verified[record_id] = record
+        return verified
+    finally:
+        _VERIFY_MEMBERS_MS += (_verify_members_clock() - started) * 1000
+
+
+def _open_issue_pool_for_build(db_path: Path, repair: bool):
+    pool = _issue_record_pool(db_path)
+    try:
+        return _make_chroma_collection(pool, V2_ISSUES_COLLECTION)
+    except Exception as open_error:
+        if not repair:
+            raise
+        # Explicit repair may replace an unreadable *known* store. Exclude
+        # readers, preserve the original bytes, and never reset a future pool.
+        with acquire_lock(db_path, exclusive=True):
+            if _unknown_issue_pointer_contract(db_path):
+                raise ValueError("unsupported Issue writer contract")
+            # An unavailable healthy store (permissions, locks, disk full)
+            # must not be mistaken for corruption and lose its old versions.
+            import sqlite3
+            corrupt = False
+            try:
+                with contextlib.closing(sqlite3.connect(
+                    (pool / "chroma.sqlite3").resolve().as_uri() + "?mode=ro", uri=True
+                )) as database:
+                    corrupt = database.execute("PRAGMA quick_check").fetchone() != ("ok",)
+            except sqlite3.DatabaseError as error:
+                if getattr(error, "sqlite_errorcode", None) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                    corrupt = True
+            if not corrupt:
+                raise open_error
+            for generation in generations_root(db_path).glob("gen-*"):
+                if (generation / ISSUE_MEMBERSHIP_FILENAME).exists():
+                    _read_issue_membership(generation)
+                elif not (generation / "chroma.sqlite3").is_file():
+                    raise ValueError("unknown retained Issue generation")
+            from chromadb.api.shared_system_client import SharedSystemClient
+            # Chroma registers a System before native startup. A failed
+            # constructor leaves that exact path cached without bindings;
+            # release only this broken store, never the process-wide cache.
+            with contextlib.suppress(Exception):
+                SharedSystemClient._release_system(_chroma_store_path(pool))
+            quarantine = pool.with_name(f".store.quarantine-{time.time_ns()}")
+            _replace_staging_generation(pool, quarantine)
+            _fsync_directory(pool.parent)
+            return _make_chroma_collection(pool, V2_ISSUES_COLLECTION)
+
+
+def _prune_issue_record_pool(db_path: Path) -> int:
+    """Caller holds build + exclusive scope locks, excluding writers/readers."""
+    try:
+        marks: set[str] = set()
+        for generation in generations_root(db_path).iterdir():
+            if not generation.is_dir() or not generation.name.startswith("gen-"):
+                continue
+            if (generation / ISSUE_MEMBERSHIP_FILENAME).exists():
+                marks.update(_read_issue_membership(generation).values())
+            elif not ((generation / ISSUE_BASE_MANIFEST_FILENAME).is_file()
+                      or (generation / ISSUE_DELTA_FILENAME).is_file()):
+                # Unknown retained contract: it might name this pool.
+                return 0
+        pool = _issue_record_pool(db_path)
+        if not (pool / "chroma.sqlite3").is_file():
+            return 0
+        client, collection = _open_chroma_collection(pool, V2_ISSUES_COLLECTION)
+        try:
+            return _prune_unreferenced_record_block(collection, marks)
+        finally:
+            _close_chroma_client(client)
+    except Exception:
+        # Cleanup never makes a published generation unavailable.
+        return 0
+    return 0
+
+
 def _active_store_document_count(db_path: Path, scope: str) -> Optional[int]:
     """Documents in the store readers currently resolve to, or None when that
     cannot be determined.
@@ -4503,16 +5241,10 @@ def _active_store_document_count(db_path: Path, scope: str) -> Optional[int]:
     exclusive target lock, and `acquire_lock` is not reentrant.
     """
     store = resolve_active_store(db_path)
-    if not (store / "chroma.sqlite3").exists():
+    if scope != "issues" and not (store / "chroma.sqlite3").exists():
         return None
     try:
-        client, collection = _open_chroma_collection(
-            store, _scope_collection_name(scope)
-        )
-        try:
-            return _safe_collection_count(collection)
-        finally:
-            _close_chroma_client(client)
+        return _layered_document_count(db_path, scope)
     except Exception:
         return None
 
@@ -4543,13 +5275,19 @@ def _publish_generation(
     document_count: int,
     source_fingerprint: Optional[str] = None,
     after_publish=None,
+    delta_of: Optional[str] = None,
+    issue_membership: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Atomically publish `staging` as the new active generation (FR-390).
 
+    With `delta_of`, `staging` is an Issue delta (#6979): the pointer keeps
+    `delta_of` as its base generation and layers the new directory over it.
+    `document_count` is then the logical count readers see.
+
     Under the exclusive target lock: rename the staging store into an
     immutable generation directory, atomically replace `active.json`, clean
-    the legacy in-place store (lazy migration), and GC generations that have
-    been abandoned for more than 24 hours (keeping the previous active one).
+    the legacy in-place store (lazy migration), and GC all completed generations
+    except the active and previous ones.
     Any OS failure returns a typed `PUBLISH_FAILED` payload — the previous
     active generation stays untouched.
 
@@ -4566,6 +5304,9 @@ def _publish_generation(
     try:
         gen_root.mkdir(parents=True, exist_ok=True)
         with acquire_lock(db_path, exclusive=True):
+            if scope == "issues" and _unknown_issue_pointer_contract(db_path):
+                return {"ok": False, "error_code": "INDEX_INCOMPATIBLE", "scope": scope,
+                        "error": "unsupported Issue writer contract; existing generation preserved"}
             previous = _read_active_pointer(db_path)
             if document_count == 0:
                 active_documents = _active_store_document_count(db_path, scope)
@@ -4582,24 +5323,30 @@ def _publish_generation(
                         "retryable": True,
                     }
             generation_dir = gen_root / generation_name
+            if issue_membership is not None:
+                _fsync_file_index_v2_directory(staging)
             _replace_staging_generation(staging, generation_dir)
+            if issue_membership is not None:
+                _fsync_directory(gen_root)
             for residue in (CONTINUATION_FILENAME, LOCK_FILENAME):
                 with contextlib.suppress(OSError):
                     (generation_dir / residue).unlink()
             pointer_payload = {
                 "schema_version": INDEX_SCHEMA_VERSION,
-                "generation": generation_name,
+                "generation": delta_of or generation_name,
+                **({"delta": generation_name} if delta_of else {}),
                 "scope": scope,
                 "document_count": document_count,
                 "published_at": _now_utc().isoformat(),
             }
             if source_fingerprint is not None:
                 pointer_payload["source_fingerprint"] = source_fingerprint
-            pointer_tmp = gen_root / f".{ACTIVE_POINTER_FILENAME}.tmp-{os.getpid()}"
-            pointer_tmp.write_text(
-                json.dumps(pointer_payload, ensure_ascii=True), encoding="utf-8"
-            )
-            os.replace(pointer_tmp, active_pointer_path(db_path))
+            if issue_membership is not None:
+                pointer_payload.update(schema_version=2, writer_protocol=ISSUE_RECORD_PROTOCOL,
+                                       membership_digest=_sha256_json(issue_membership))
+                _write_durable_json_atomic(active_pointer_path(db_path), pointer_payload)
+            else:
+                _write_json_atomic(active_pointer_path(db_path), pointer_payload)
             if after_publish is not None:
                 # PR #3301 review: manifest / meta belong to the same
                 # publication as the pointer swap, so run them while the
@@ -4616,9 +5363,13 @@ def _publish_generation(
                 gen_root,
                 keep={
                     generation_name,
+                    delta_of,
                     previous.get("generation") if previous else None,
+                    previous.get("delta") if previous else None,
                 },
             )
+            if issue_membership is not None:
+                _prune_issue_record_pool(db_path)
     except OSError as error:
         return {
             "ok": False,
@@ -4631,27 +5382,26 @@ def _publish_generation(
 
 
 def _gc_abandoned_generations(gen_root: Path, keep: set) -> None:
-    """Remove generation directories abandoned for more than 24 hours.
+    """Retain only the active and previous completed generations.
 
-    The active and previous generations are always kept; recently abandoned
-    directories are retained so a crashed build can be inspected / resumed.
+    The caller holds the exclusive logical store lock, excluding live readers.
+    Unknown directories are not completed generations and remain untouched.
     Deletion failures (e.g. Windows open handles) are ignored — the next
     publish retries.
     """
-    now = time.time()
     try:
         entries = list(gen_root.iterdir())
     except OSError:
         return
     for entry in entries:
-        if not entry.is_dir() or entry.name in keep:
+        if (
+            not re.fullmatch(r"gen-\d+-\d+", entry.name)
+            or not entry.is_dir()
+            or entry.is_symlink()
+            or entry.name in keep
+        ):
             continue
-        try:
-            abandoned_for = now - entry.stat().st_mtime
-        except OSError:  # pragma: no cover - entry vanished mid-scan
-            continue
-        if abandoned_for > GENERATION_GC_SECONDS:
-            shutil.rmtree(entry, ignore_errors=True)
+        shutil.rmtree(entry, ignore_errors=True)
 
 
 def _looks_like_chroma_segment(name: str) -> bool:
@@ -4809,6 +5559,9 @@ def _validated_file_index_v2_action_inputs(
     return root, descriptor
 
 
+_FILE_INDEX_V2_YIELDED = False
+
+
 def _file_index_v2_yielded_result(
     scope: str, requested: int, computed: int, cache_hits: int
 ) -> dict:
@@ -4816,6 +5569,8 @@ def _file_index_v2_yielded_result(
     (FR-418). No View is materialized and no head is replaced, so readers keep
     serving whatever was already published. `yielded` is the flag the Rust
     orchestrator reads to reschedule the continuation."""
+    global _FILE_INDEX_V2_YIELDED
+    _FILE_INDEX_V2_YIELDED = True
     emit_progress(
         {
             "phase": "yielded",
@@ -4871,7 +5626,7 @@ def _action_index_files_protocol_v2(
         "migration",
         db_root,
     ):
-        return _action_index_files_protocol_v2_pinned(
+        result = _action_index_files_protocol_v2_pinned(
             project_root,
             repo_hash,
             worktree_hash,
@@ -4880,6 +5635,9 @@ def _action_index_files_protocol_v2(
             compatibility_descriptor,
             qos=qos,
         )
+    if result.get("published") or result.get("already_active"):
+        _prune_file_record_pool(resolve_file_index_v2_root(repo_hash, db_root=db_root))
+    return result
 
 
 def _action_index_files_protocol_v2_pinned(
@@ -4898,9 +5656,10 @@ def _action_index_files_protocol_v2_pinned(
         scope,
         compatibility_descriptor,
     )
+    reuse_inputs = _file_index_v2_reuse_inputs(repo_hash, worktree_hash, descriptor, db_root)
     canonical = _canonical_git_tree(root)
     if canonical is not None and canonical.get("root_tree_oid") is not None:
-        base_records = _canonical_base_records(root, canonical)
+        base_records = _canonical_base_records(root, canonical, reuse_inputs=reuse_inputs.get("base"))
     else:
         base_records = []
     base_by_path = {record["path"]: record for record in base_records}
@@ -4970,12 +5729,13 @@ def _action_index_files_protocol_v2_pinned(
         "files": sum(record["bucket"] == "code" for record in overlay_records),
         "files-docs": sum(record["bucket"] == "docs" for record in overlay_records),
     }
+    artifact_store = "records" if descriptor["writer_protocol"] == FILE_INDEX_V2_WRITER_PROTOCOL else "store"
     files_generation = {
-        "store": "store",
+        "store": artifact_store,
         "collection": V2_FILES_CODE_COLLECTION,
     }
     files_docs_generation = {
-        "store": "store",
+        "store": artifact_store,
         "collection": V2_FILES_DOCS_COLLECTION,
     }
     base_descriptor_identity = {
@@ -5034,6 +5794,9 @@ def _action_index_files_protocol_v2_pinned(
         progress_offset=0,
         progress_total=requested,
         on_checkpoint=lambda done: checkpoint(done, "base"),
+        **({"reuse_entries": {path: entry for path, entry in reuse_inputs["base"]["entries"].items()
+                            if path not in reuse_inputs["base"]["invalid_paths"]},
+            "invalid_paths": reuse_inputs["base"]["invalid_paths"]} if "base" in reuse_inputs else {}),
     )
     if base_yielded:
         return _file_index_v2_yielded_result(
@@ -5068,6 +5831,9 @@ def _action_index_files_protocol_v2_pinned(
         progress_offset=len(base_records),
         progress_total=requested,
         on_checkpoint=lambda done: checkpoint(len(base_records) + done, "overlay"),
+        **({"reuse_entries": {path: entry for path, entry in reuse_inputs["overlay"]["entries"].items()
+                            if path not in reuse_inputs["overlay"]["invalid_paths"]},
+            "invalid_paths": reuse_inputs["overlay"]["invalid_paths"]} if "overlay" in reuse_inputs else {}),
     )
     computed = base_computed + overlay_computed
     cache_hits = base_hits + overlay_hits
@@ -5265,44 +6031,50 @@ def _copy_unchanged_records(
 ) -> int:
     """FR-391: copy records whose content hash is unchanged from the previous
     verified generation into the staging store, reusing their embeddings."""
-    prev_entries = read_manifest(db_path, scope=scope)
-    prev_hashes = {
-        entry.get("path"): entry.get("content_hash") for entry in prev_entries
-    }
-    unchanged = [
-        rel
-        for rel, content_hash in new_hashes.items()
-        if content_hash and prev_hashes.get(rel) == content_hash
-    ]
-    if not unchanged:
-        return 0
-    prev_store = resolve_active_store(db_path)
-    if not (prev_store / "chroma.sqlite3").exists():
-        return 0
     copied = 0
     try:
         with acquire_lock(db_path, exclusive=False):
-            client, previous = _open_chroma_collection(prev_store, collection_name)
-            try:
-                batch = 64
-                for start in range(0, len(unchanged), batch):
-                    ids = unchanged[start : start + batch]
-                    got = previous.get(
-                        ids=ids, include=["embeddings", "documents", "metadatas"]
-                    )
-                    got_ids = got.get("ids") or []
-                    embeddings = got.get("embeddings")
-                    if not got_ids or embeddings is None:  # pragma: no cover - store drift
-                        continue
-                    staging_collection.upsert(
-                        ids=list(got_ids),
-                        embeddings=[list(vector) for vector in embeddings],
-                        documents=got.get("documents"),
-                        metadatas=got.get("metadatas"),
-                    )
-                    copied += len(got_ids)
-            finally:
-                _close_chroma_client(client)
+            prev_entries = read_manifest(db_path, scope=scope)
+            prev_hashes = {
+                entry.get("path"): entry.get("content_hash") for entry in prev_entries
+            }
+            unchanged = [
+                rel
+                for rel, content_hash in new_hashes.items()
+                if content_hash and prev_hashes.get(rel) == content_hash
+            ]
+            if not unchanged:
+                return 0
+            # Newest layer first: a record in the Issue delta supersedes its
+            # shadowed base copy.
+            for prev_store, hidden in reversed(_active_store_layers(db_path)):
+                ids_left = [record_id for record_id in unchanged if record_id not in hidden]
+                if not ids_left or not (prev_store / "chroma.sqlite3").exists():
+                    continue
+                client, previous = _open_chroma_collection(prev_store, collection_name)
+                try:
+                    found: set = set()
+                    batch = 64
+                    for start in range(0, len(ids_left), batch):
+                        ids = ids_left[start : start + batch]
+                        got = previous.get(
+                            ids=ids, include=["embeddings", "documents", "metadatas"]
+                        )
+                        got_ids = got.get("ids") or []
+                        embeddings = got.get("embeddings")
+                        if not got_ids or embeddings is None:  # pragma: no cover - store drift
+                            continue
+                        staging_collection.upsert(
+                            ids=list(got_ids),
+                            embeddings=[list(vector) for vector in embeddings],
+                            documents=got.get("documents"),
+                            metadatas=got.get("metadatas"),
+                        )
+                        copied += len(got_ids)
+                        found.update(got_ids)
+                finally:
+                    _close_chroma_client(client)
+                unchanged = [record_id for record_id in unchanged if record_id not in found]
     except Exception:
         # Reuse is an optimization: whatever was not copied is re-embedded.
         return copied
@@ -5565,14 +6337,13 @@ def action_index_specs_v2(
     db_root: Optional[Path] = None,
     qos: str = "interactive",
 ) -> dict:
-    """Index cached gwt-spec Issues into the repo-scoped specs store."""
+    """Compatibility entrypoint for the shared Issue/SPEC corpus."""
     del worktree_hash
-    documents, entries = _load_cached_spec_documents(repo_hash)
-    entries.sort(key=lambda entry: entry["path"])
-    return _index_repo_records_v2(
-        repo_hash, "specs", _build_spec_records(documents),
-        entries, mode, db_root, project_root, qos,
+    result = action_index_issues_v2(
+        repo_hash, project_root, db_root=db_root, mode=mode, qos=qos,
+        allow_empty=True,
     )
+    return {**result, "scope": "specs"}
 
 
 # ---------------------------------------------------------------------
@@ -5643,6 +6414,10 @@ def _normalize_labels(labels: Any) -> List[str]:
     return []
 
 
+def _is_spec_issue(labels: Any) -> bool:
+    return any(label.casefold() == "gwt-spec" for label in _normalize_labels(labels))
+
+
 def _phase_label(labels: Sequence[str]) -> str:
     for label in labels:
         if label.startswith("phase/"):
@@ -5670,26 +6445,39 @@ def _build_cache_manifest_entry(name: str, paths: Sequence[Path]) -> Optional[Di
 
 
 def _load_cached_issue_documents(repo_hash: str) -> List[Dict[str, Any]]:
-    root = _issue_cache_root(repo_hash)
-    if not root.is_dir():
-        return []
+    return _cached_issue_source(repo_hash, "documents", lambda: _read_cached_issue_documents(repo_hash))
 
+
+def _load_cached_issue_metadata(repo_hash: str) -> List[tuple[Path, int, Dict[str, Any]]]:
+    def load() -> List[tuple[Path, int, Dict[str, Any]]]:
+        root = _issue_cache_root(repo_hash)
+        if not root.is_dir():
+            return []
+        metadata = []
+        for entry in sorted(root.iterdir(), key=lambda item: item.name):
+            if not entry.is_dir():
+                continue
+            try:
+                number = int(entry.name)
+            except ValueError:
+                continue
+            meta_path = entry / "meta.json"
+            if not meta_path.is_file():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError, ValueError, UnicodeDecodeError):
+                continue
+            metadata.append((entry, number, meta))
+        return metadata
+
+    return _cached_issue_source(repo_hash, "metadata", load)
+
+
+def _read_cached_issue_documents(repo_hash: str) -> List[Dict[str, Any]]:
     issues: List[Dict[str, Any]] = []
-    for entry in sorted(root.iterdir(), key=lambda item: item.name):
-        if not entry.is_dir():
-            continue
-        try:
-            number = int(entry.name)
-        except ValueError:
-            continue
-        meta_path = entry / "meta.json"
+    for entry, number, meta in _load_cached_issue_metadata(repo_hash):
         body_path = entry / "body.md"
-        if not meta_path.is_file():
-            continue
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError, ValueError, UnicodeDecodeError):
-            continue
         try:
             body = (
                 body_path.read_text(encoding="utf-8") if body_path.is_file() else ""
@@ -5758,6 +6546,34 @@ def _issue_source_revision(repo_hash: str) -> Optional[str]:
         return None
 
 
+def _legacy_issue_source_snapshot(repo_hash: str) -> str:
+    """Match Rust's legacy source probe, including complete SPEC payloads."""
+    root = _issue_cache_root(repo_hash)
+    digest = hashlib.sha256(_issue_source_fingerprint(
+        _load_cached_issue_documents(repo_hash)).encode("utf-8"))
+    paths = []
+    for issue in root.iterdir() if root.is_dir() else []:
+        if (not issue.is_dir() or issue.is_symlink()
+                or re.fullmatch(r"\+?[0-9]+", issue.name) is None
+                or int(issue.name) > 2**64 - 1):
+            continue
+        body = issue / "body.md"
+        if body.is_file():
+            paths.append(body)
+        sections = issue / "sections"
+        if sections.is_dir():
+            paths.extend(path for path in sections.iterdir()
+                         if path.is_file() and not path.is_symlink() and path.suffix == ".md")
+    for path in sorted(paths, key=lambda path: path.parts):
+        digest.update(str(path.relative_to(root)).encode("utf-8"))
+        digest.update(b"\0")
+        with path.open("rb") as source:
+            digest.update(os.fstat(source.fileno()).st_size.to_bytes(8, "little"))
+            while chunk := source.read(64 * 1024):
+                digest.update(chunk)
+    return "source:" + digest.hexdigest()
+
+
 def _cached_issue_source(repo_hash: str, kind: str, load: Callable[[], Any]) -> Any:
     key = (str(_issue_cache_root(repo_hash)), kind)
     revision = _issue_source_revision(repo_hash)
@@ -5776,8 +6592,8 @@ def _cached_issue_source(repo_hash: str, kind: str, load: Callable[[], Any]) -> 
 
 def _issue_cache_source_snapshot(repo_hash: str) -> Dict[str, Any]:
     def load() -> Dict[str, Any]:
-        issues = _load_cached_issue_documents(repo_hash)
-        return {"fingerprint": _issue_source_fingerprint(issues), "document_count": len(issues)}
+        records = _load_issue_records(repo_hash)
+        return {"fingerprint": _record_source_fingerprint(records), "document_count": len(records)}
 
     source = _cached_issue_source(repo_hash, "issues", load)
     refresh_meta = _issue_cache_refresh_meta(repo_hash)
@@ -5785,6 +6601,34 @@ def _issue_cache_source_snapshot(repo_hash: str) -> Dict[str, Any]:
         **source,
         "cache_refresh_at": refresh_meta.get("last_full_refresh"),
     }
+
+
+def _record_source_fingerprint(records: Sequence[Dict[str, Any]]) -> str:
+    raw = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _load_issue_records(repo_hash: str) -> List[Dict[str, Any]]:
+    """Store ordinary Issues once and SPECs only as full section chunks."""
+    def load() -> List[Dict[str, Any]]:
+        records = []
+        for issue in _load_cached_issue_documents(repo_hash):
+            if _is_spec_issue(issue["labels"]):
+                continue
+            records.append({
+                "id": str(issue["number"]),
+                "document": f"{issue['title']}\n{issue['body']}",
+                "metadata": {
+                    "record_kind": "issue", "number": issue["number"],
+                    "title": issue["title"], "url": "", "state": issue["state"],
+                    "labels": ",".join(issue["labels"]),
+                },
+            })
+        specs, _ = _load_cached_spec_documents(repo_hash)
+        records.extend(_build_spec_records(specs))
+        return sorted(records, key=lambda record: record["id"])
+
+    return _cached_issue_source(repo_hash, "records", load)
 
 
 def _load_cached_spec_documents(
@@ -5796,31 +6640,14 @@ def _load_cached_spec_documents(
 def _read_cached_spec_documents(
     repo_hash: str,
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    root = _issue_cache_root(repo_hash)
-    if not root.is_dir():
-        return [], []
-
     specs: List[Dict[str, Any]] = []
     manifest_entries: List[Dict[str, Any]] = []
-    for entry in sorted(root.iterdir(), key=lambda item: item.name):
-        if not entry.is_dir():
-            continue
-        try:
-            number = int(entry.name)
-        except ValueError:
-            continue
-        meta_path = entry / "meta.json"
-        if not meta_path.is_file():
-            continue
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError, ValueError, UnicodeDecodeError):
-            continue
-
+    for entry, number, meta in _load_cached_issue_metadata(repo_hash):
         labels = _normalize_labels(meta.get("labels", []))
-        if "gwt-spec" not in labels:
+        if not _is_spec_issue(labels):
             continue
 
+        meta_path = entry / "meta.json"
         spec_path = entry / "sections" / "spec.md"
         body_path = entry / "body.md"
         source_path = spec_path if spec_path.is_file() else body_path
@@ -6087,6 +6914,167 @@ def action_index_memory_v2(
     )
 
 
+def _report_fields(value: Any, required: set[str], optional: set[str] = frozenset()) -> None:
+    if not isinstance(value, dict) or not required <= value.keys() <= required | optional:
+        raise ValueError("invalid versioned PM report fields")
+
+
+def _report_json_object(pairs: list[tuple[str, Any]]) -> dict:
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate PM report JSON field")
+        value[key] = item
+    return value
+
+
+def _validate_report_summary(summary: Any) -> None:
+    _report_fields(summary, {"result"}, {"impact", "owner", "next_action", "decision"})
+    values = [summary["result"]]
+    values.extend(summary[field] for field in ("impact", "owner", "next_action") if summary.get(field) is not None)
+    decision = summary.get("decision")
+    if decision is not None:
+        _report_fields(decision, {"question", "recommendation", "reason", "options"})
+        if not isinstance(decision["options"], list) or not 2 <= len(decision["options"]) <= 3:
+            raise ValueError("invalid PM report decision options")
+        values.extend([decision["question"], decision["recommendation"], decision["reason"], *decision["options"]])
+    if any(not isinstance(value, str) or not value.strip() or len(value) > 240
+           or any(ord(char) < 32 or 127 <= ord(char) < 160 or char in "\u2028\u2029" for char in value) for value in values):
+        raise ValueError("invalid PM report summary")
+
+
+def _validate_report_text(value: Any) -> None:
+    if not isinstance(value.get("details"), str) or not isinstance(value.get("refs", []), list) or any(
+        not isinstance(ref, str) or not ref.strip() or len(ref.encode("utf-8")) > 2048
+        or any(ord(char) < 32 or 127 <= ord(char) < 160 or char in "\u2028\u2029" for char in ref)
+        for ref in value.get("refs", [])
+    ):
+        raise ValueError("invalid PM report details or refs")
+    _validate_report_summary(value.get("summary"))
+
+
+def _report_submission_size(submission: dict) -> int:
+    """Measure validated input as Rust's compact typed JSON, without changing it."""
+    def summary(value: dict) -> dict:
+        return {**dict.fromkeys(("impact", "owner", "next_action", "decision")), **value}
+
+    def timestamp(value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        seconds, nanoseconds = _parse_rfc3339_instant(value)
+        epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+        instant = epoch + datetime.timedelta(seconds=seconds)
+        base = instant.isoformat(timespec="seconds").removesuffix("+00:00")
+        # Chrono's Serde serializer uses UTC Z and AutoSi (0/3/6/9 digits).
+        if nanoseconds == 0:
+            return base + "Z"
+        digits = 3 if nanoseconds % 1_000_000 == 0 else 6 if nanoseconds % 1_000 == 0 else 9
+        return base + "." + f"{nanoseconds:09d}"[:digits] + "Z"
+
+    wire = {**submission, "events": [],
+            "digest": summary(submission["digest"]) if submission.get("digest") is not None else None}
+    for event in submission["events"]:
+        action = event["state"].get("action")
+        state = {**event["state"], "milestone_id": event["state"].get("milestone_id"),
+                 "action": {**action, "deadline": timestamp(action.get("deadline"))} if action is not None else None}
+        wire["events"].append({
+            **event, "state": state, "summary": summary(event["summary"]),
+            "refs": event.get("refs", []), "observed_at": timestamp(event.get("observed_at")),
+        })
+    return len(json.dumps(wire, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+
+def _versioned_report_cards(envelope: Any, requests: set[str]) -> list[dict]:
+    """Check the journal wire and project saved cards, without rerunning posting policy."""
+    _report_fields(envelope, {"journal_schema", "payload", "payload_sha256"})
+    payload = envelope["payload"]
+    if (type(envelope["journal_schema"]) is not int or envelope["journal_schema"] != 2
+            or not isinstance(payload, str) or not isinstance(envelope["payload_sha256"], str)
+            or hashlib.sha256(payload.encode("utf-8")).hexdigest() != envelope["payload_sha256"]):
+        raise ValueError("invalid or unsupported PM report journal envelope")
+    transaction = json.loads(payload, parse_constant=_reject_non_json_constant, object_pairs_hook=_report_json_object)
+    _report_fields(transaction, {"submission", "receipt"})
+    submission, receipt = transaction["submission"], transaction["receipt"]
+    _report_fields(submission, {"schema_version", "request_id", "events"}, {"digest"})
+    _report_fields(receipt, {"schema_version", "request_id", "created_at", "decisions", "reports"})
+    request_id = submission["request_id"]
+    if (type(submission["schema_version"]) is not int or submission["schema_version"] != 1
+            or type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1
+            or not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", request_id)
+            or receipt["request_id"] != request_id or request_id in requests
+            or not isinstance(receipt["created_at"], str)):
+        raise ValueError("invalid PM report submission or receipt identity")
+    _parse_rfc3339_instant(receipt["created_at"])
+    events, decisions, cards = submission["events"], receipt["decisions"], receipt["reports"]
+    if (not isinstance(events, list) or not 1 <= len(events) <= 32
+            or not isinstance(decisions, list) or len(decisions) != len(events) or not isinstance(cards, list)):
+        raise ValueError("invalid PM report transaction lists")
+    if submission.get("digest") is not None:
+        _validate_report_summary(submission["digest"])
+    event_keys, referenced = set(), set()
+    for event, decision in zip(events, decisions):
+        _report_fields(event, {"episode_id", "event_id", "expected_revision", "kind", "state", "summary", "details"}, {"refs", "observed_at"})
+        _report_fields(decision, {"episode_id", "event_id", "revision", "reason", "report_id"})
+        key = event["episode_id"], event["event_id"]
+        if (any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", value) for value in key)
+                or key in event_keys or key != (decision["episode_id"], decision["event_id"])
+                or type(event["expected_revision"]) is not int or not 0 <= event["expected_revision"] < (1 << 53) - 1
+                or type(decision["revision"]) is not int or not 1 <= decision["revision"] <= (1 << 53) - 1
+                or event["kind"] not in ("progress", "decision", "blocker")
+                or decision["reason"] not in ("unchanged", "immediate", "first", "changed", "resolved", "recurrence")
+                or decision["revision"] != event["expected_revision"] + int(decision["reason"] != "unchanged")):
+            raise ValueError("invalid PM report event or decision")
+        event_keys.add(key)
+        state = event["state"]
+        _report_fields(state, {"status", "severity", "impact"}, {"action", "milestone_id"})
+        if (state["status"] not in ("active", "waiting", "completed", "resolved", "unknown")
+                or state["severity"] not in ("routine", "important", "fatal", "blackout", "needs_human", "stale_unknown")
+                or state["impact"] not in ("none", "local", "project", "service", "data_loss")):
+            raise ValueError("invalid PM report material state")
+        action = state.get("action")
+        if action is not None:
+            _report_fields(action, {"id", "kind"}, {"deadline"})
+            if action["kind"] not in ("monitor", "retry", "respond", "decide", "intervene"):
+                raise ValueError("invalid PM report action")
+            if action.get("deadline") is not None:
+                if not isinstance(action["deadline"], str):
+                    raise ValueError("invalid PM report action deadline")
+                _parse_rfc3339_instant(action["deadline"])
+        for identity in (state.get("milestone_id"), action["id"] if action else None):
+            if identity is not None and (not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", identity)):
+                raise ValueError("invalid PM report material identity")
+        if event.get("observed_at") is not None:
+            if not isinstance(event["observed_at"], str):
+                raise ValueError("invalid PM report observation timestamp")
+            _parse_rfc3339_instant(event["observed_at"])
+        _validate_report_text(event)
+        if len(event["details"].encode("utf-8")) > 64 * 1024 or len(event.get("refs", [])) > 16:
+            raise ValueError("PM report event exceeds details or refs limit")
+        report_id = decision["report_id"]
+        if (decision["reason"] == "unchanged") != (report_id is None):
+            raise ValueError("invalid suppressed PM report decision")
+        if report_id is not None:
+            if not isinstance(report_id, str) or not report_id:
+                raise ValueError("invalid PM report reference")
+            referenced.add(report_id)
+    if _report_submission_size(submission) > 256 * 1024:
+        raise ValueError("PM report submission exceeds 256 KiB")
+    card_ids = set()
+    for card in cards:
+        _report_fields(card, {"id", "kind", "body", "created_at", "structured"}, {"question"})
+        if (not isinstance(card["id"], str) or not card["id"] or card["id"] in card_ids
+                or card["kind"] not in ("progress", "decision", "blocker") or card.get("question") is not None
+                or card["created_at"] != receipt["created_at"]):
+            raise ValueError("invalid versioned PM report card")
+        card_ids.add(card["id"])
+        _report_fields(card["structured"], {"summary", "details", "refs"})
+        _validate_report_text(card["structured"])
+    if card_ids != referenced:
+        raise ValueError("PM report receipt references do not match saved cards")
+    requests.add(request_id)
+    return cards
+
+
 def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Read posted Reports and instruction-backed Q&A for this project only.
 
@@ -6110,32 +7098,42 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
             if text and not text.endswith("\n"):
                 raise ValueError("incomplete PM report record (missing newline)")
             seen = set()
+            requests = set()
             for line in text.split("\n"):
                 if not line.strip():
                     continue
-                report = json.loads(line, parse_constant=_reject_non_json_constant)
-                if (
-                    not isinstance(report, dict)
-                    or any(not isinstance(report.get(field), str) for field in (
-                        "id", "kind", "body", "created_at"
-                    ))
-                    or not report["id"] or report["id"] in seen
-                    or report["kind"] not in {"progress", "decision", "blocker", "qa"}
-                    or (report.get("question") is not None and not isinstance(report["question"], str))
-                ):
-                    raise ValueError("invalid PM report record")
-                if datetime.datetime.fromisoformat(report["created_at"].replace("Z", "+00:00")).tzinfo is None:
-                    raise ValueError("PM report timestamp requires timezone")
-                seen.add(report["id"])
-                report["source"] = "pm_report"
-                report["issue_numbers"] = sorted({
-                    int(number) for prefix, number in re.findall(
-                        r"((?<!\w)(?:PR|pull\s+request)\s*#|(?<!\w)#|/issues/)([1-9]\d*)\b",
-                        f"{report.get('question') or ''}\n{report['body']}",
-                        flags=re.IGNORECASE,
-                    ) if prefix.lower() in {"#", "/issues/"}
-                })
-                reports.append(report)
+                row = json.loads(line, parse_constant=_reject_non_json_constant, object_pairs_hook=_report_json_object)
+                cards = _versioned_report_cards(row, requests) if isinstance(row, dict) and "journal_schema" in row else [row]
+                for report in cards:
+                    if (
+                        not isinstance(report, dict)
+                        or any(not isinstance(report.get(field), str) for field in (
+                            "id", "kind", "body", "created_at"
+                        ))
+                        or not report["id"] or report["id"] in seen
+                        or report["kind"] not in ("progress", "decision", "blocker", "qa")
+                        or (report.get("question") is not None and not isinstance(report["question"], str))
+                    ):
+                        raise ValueError("invalid PM report record")
+                    if datetime.datetime.fromisoformat(report["created_at"].replace("Z", "+00:00")).tzinfo is None:
+                        raise ValueError("PM report timestamp requires timezone")
+                    structured = report.get("structured")
+                    detail_text = ""
+                    if structured is not None:
+                        _report_fields(structured, {"summary", "details", "refs"})
+                        _validate_report_text(structured)
+                        detail_text = "\n".join([structured["details"], *structured["refs"]])
+                    seen.add(report["id"])
+                    report["source"] = "pm_report"
+                    report["detail_document"] = detail_text
+                    report["issue_numbers"] = sorted({
+                        int(number) for prefix, number in re.findall(
+                            r"((?<!\w)(?:PR|pull\s+request)\s*#|(?<!\w)#|/issues/)([1-9]\d*)\b",
+                            f"{report.get('question') or ''}\n{report['body']}\n{detail_text}",
+                            flags=re.IGNORECASE,
+                        ) if prefix.lower() in {"#", "/issues/"}
+                    })
+                    reports.append(report)
             entries.append({
                 "path": str(source), "mtime": int(source.stat().st_mtime),
                 "size": len(content), "content_hash": hashlib.sha256(content).hexdigest(),
@@ -6162,7 +7160,7 @@ def _load_report_records(repo_hash: str) -> tuple[List[Dict[str, Any]], List[Dic
                 report["kind"], report["created_at"], question, body,
                 " ".join(f"#{number}" for number in report["issue_numbers"]),
                 report.get("instruction_document", ""),
-            ]),
+            ] + ([report["detail_document"]] if report.get("detail_document") else [])),
             "metadata": {
                 "report_id": report["id"], "source": report["source"],
                 "kind": report["kind"], "report_type": "qa" if report["kind"] == "qa" else "digest",
@@ -7267,6 +8265,7 @@ def _build_spec_records(specs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
                     "id": f"spec-{spec.get('spec_id', '')}:chunk-{idx}",
                     "document": document,
                     "metadata": {
+                        "record_kind": "spec",
                         "spec_id": spec.get("spec_id", ""),
                         "title": spec.get("title", ""),
                         "status": spec.get("status", ""),
@@ -7431,21 +8430,157 @@ def _close_chroma_client(client) -> None:
         pass
 
 
-def _scope_document_count(db_path: Path, scope: str) -> tuple[bool, int]:
-    store = resolve_active_store(db_path)
-    chroma_sqlite = store / "chroma.sqlite3"
-    if not chroma_sqlite.exists():
-        return False, 0
+def _scope_document_count(
+    db_path: Path, scope: str,
+    verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> tuple[bool, int]:
     try:
+        # Acquiring the scope lock creates its directory; a status probe must not.
+        if not db_path.is_dir():
+            return False, 0
         with acquire_lock(db_path, exclusive=False):
             store = resolve_active_store(db_path)
-            client, collection = _open_chroma_collection(store, _scope_collection_name(scope))
-            try:
-                return True, int(collection.count())
-            finally:
-                _close_chroma_client(client)
+            if (scope not in ("issues", "specs") or _active_issue_members(db_path) is None):
+                if not (store / "chroma.sqlite3").exists():
+                    return False, 0
+            return True, _layered_document_count(db_path, scope, verified_issue_records)
     except Exception:
         return False, 0
+
+
+def _layered_document_count(
+    db_path: Path, scope: str,
+    verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> int:
+    """Documents visible through the active layers. Caller holds a lock."""
+    members = _active_issue_members(db_path) if scope in ("issues", "specs") else None
+    if members is not None:
+        client, collection = _open_chroma_collection(_issue_record_pool(db_path), V2_ISSUES_COLLECTION)
+        try:
+            verified = _verified_issue_members(collection, members)
+            if verified_issue_records is not None:
+                verified_issue_records.update(verified)
+            if len(verified) != len(members):
+                raise ValueError("missing Issue generation member")
+            return len(members)
+        finally:
+            _close_chroma_client(client)
+    total = 0
+    for store, hidden in _active_store_layers(db_path):
+        client, collection = _open_chroma_collection(store, _scope_collection_name(scope))
+        try:
+            count = int(collection.count())
+            if count:
+                # count() only reads metadata: a broken HNSW segment can still
+                # report the expected size. Exercise the query reader with a
+                # stored vector so health matches search without loading E5.
+                sample = collection.get(limit=1, include=["embeddings"])
+                vectors = E5EmbeddingFunction._native_finite_query_vectors(sample["embeddings"])
+                if len(vectors) != 1:
+                    raise ValueError("missing scope health probe vector")
+                collection.query(query_embeddings=vectors, n_results=1, include=[])
+            total += count
+            if hidden:
+                total -= len(collection.get(ids=sorted(hidden), include=[])["ids"])
+        finally:
+            _close_chroma_client(client)
+    return total
+
+
+def _search_complete_issue_members(
+    collection,
+    records: Dict[str, Dict[str, Any]],
+    query: str,
+    query_embedding: Optional[List[float]],
+) -> List[Dict[str, Any]]:
+    """Return every eligible member without relying on ANN graph recall."""
+    if not records:
+        return []
+    query_vector = E5EmbeddingFunction._native_finite_query_vectors([
+        query_embedding if query_embedding is not None
+        else E5EmbeddingFunction().embed_query(query)[0]
+    ])[0]
+    query_norm = math.hypot(*query_vector)
+    if not query_norm or not math.isfinite(query_norm):
+        raise ValueError("Issue query vector has invalid norm")
+    items: List[Dict[str, Any]] = []
+    ids = list(records)
+    for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
+        batch = ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
+        stored = collection.get(ids=batch, include=["embeddings"])
+        if set(stored["ids"]) != set(batch) or stored.get("embeddings") is None:
+            raise ValueError("missing Issue member vector")
+        vectors = E5EmbeddingFunction._native_finite_query_vectors(stored["embeddings"])
+        if len(vectors) != len(batch):
+            raise ValueError("missing Issue member vector")
+        for record_id, vector in zip(stored["ids"], vectors):
+            norm = math.hypot(*vector)
+            if len(vector) != len(query_vector) or not norm or not math.isfinite(norm):
+                raise ValueError("Issue member vector has invalid dimension or norm")
+            distance = 1.0 - math.fsum(
+                (left / query_norm) * (right / norm)
+                for left, right in zip(query_vector, vector)
+            )
+            items.append(dict(records[record_id], id=record_id, distance=distance))
+    return sorted(items, key=lambda item: item["distance"])
+
+
+def _query_active_layers(
+    db_path: Path,
+    scope: str,
+    query: str,
+    fetch_n: int,
+    query_embedding: Optional[List[float]] = None,
+) -> tuple[List[Dict[str, Any]], int]:
+    """Query every active layer and merge by distance. Caller holds a lock.
+
+    Base records shadowed by the Issue delta are over-fetched and dropped so
+    a changed or deleted Issue never surfaces with its stale base vector.
+    """
+    items: List[Dict[str, Any]] = []
+    count = 0
+    members = _active_issue_members(db_path) if scope in ("issues", "specs") else None
+    if members is not None:
+        client, collection = _open_chroma_collection(_issue_record_pool(db_path), V2_ISSUES_COLLECTION)
+        try:
+            verified = _verified_issue_members(collection, members)
+            if len(verified) != len(members):
+                raise ValueError("missing Issue generation member")
+            kind = "spec" if scope == "specs" else "issue"
+            eligible = {record_id: record for record_id, record in verified.items()
+                        if record["metadata"].get("record_kind") == kind}
+            if len(eligible) <= fetch_n:
+                items = _search_complete_issue_members(collection, eligible, query, query_embedding)
+            else:
+                # Issue #8112: the verified metadata already selected the
+                # kind. Chroma answers `ids` alone in milliseconds; adding
+                # `where` to the same ids took seconds per scope.
+                items = _search_collection_v2(
+                    collection, query, fetch_n, query_embedding=query_embedding,
+                    ids=list(eligible),
+                )
+            logical_ids = {value: key for key, value in members.items()}
+            for item in items:
+                item["id"] = logical_ids[item["id"]]
+            return items, len(members)
+        finally:
+            _close_chroma_client(client)
+    layers = _active_store_layers(db_path)
+    for store, hidden in layers:
+        client, collection = _open_chroma_collection(store, _scope_collection_name(scope))
+        try:
+            count += _safe_collection_count(collection) - len(hidden)
+            found = _search_collection_v2(
+                collection, query, fetch_n + len(hidden),
+                query_embedding=query_embedding, **_scope_record_filter(scope),
+            )
+        finally:
+            _close_chroma_client(client)
+        items.extend(item for item in found if item["id"] not in hidden)
+    if len(layers) > 1:
+        items.sort(key=lambda item: float("inf") if item.get("distance") is None else item["distance"])
+        items = items[:fetch_n]
+    return items, max(count, 0)
 
 
 def _scope_status_v2(
@@ -7454,6 +8589,13 @@ def _scope_status_v2(
     scope: str,
     db_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    if scope == "specs":
+        health = _issue_status_v2(repo_hash, db_root=db_root)
+        if health.get("reason") == "empty_corpus":
+            # An explicitly built empty SPEC corpus remains searchable; the
+            # agent auto-build path reports unsynced caches separately.
+            health.update(healthy=True, repair_required=False, reason="ready")
+        return health
     db_path = resolve_db_path(repo_hash, worktree_hash, scope, db_root=db_root)
     manifest_path = _manifest_path(db_path, scope)
     manifest_entries = read_manifest(db_path, scope=scope)
@@ -7607,6 +8749,7 @@ def _issue_status_v2(
     db_root: Optional[Path] = None,
     source: Optional[Dict[str, Any]] = None,
     check_repair: bool = True,
+    verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     db_path = resolve_db_path(repo_hash, None, "issues", db_root=db_root)
     meta = _read_issue_meta(db_path) or {}
@@ -7614,7 +8757,7 @@ def _issue_status_v2(
     exists = (resolve_active_store(db_path) / "chroma.sqlite3").exists() or (
         db_path / META_FILENAME
     ).is_file()
-    count_ok, document_count = _scope_document_count(db_path, "issues")
+    count_ok, document_count = _scope_document_count(db_path, "issues", verified_issue_records)
 
     reason = "ready"
     healthy = True
@@ -7632,6 +8775,10 @@ def _issue_status_v2(
         repair_required = True
     elif not meta:
         reason = "metadata_missing"
+        healthy = False
+        repair_required = True
+    elif meta.get("record_layout") != ISSUE_RECORD_LAYOUT:
+        reason = "record_layout_changed"
         healthy = False
         repair_required = True
     else:
@@ -7722,6 +8869,7 @@ def action_index_issues_v2(
     qos: str = "interactive",
     mode: str = "full",
     repair: bool = False,
+    allow_empty: bool = False,
 ) -> dict:
     db_path = resolve_db_path(repo_hash, None, "issues", db_root=db_root)
     # Separate from the publication lock so readers keep using the active
@@ -7730,7 +8878,7 @@ def action_index_issues_v2(
         if _read_issue_repair(db_path).get("last_error") == "BUILD_INCOMPLETE":
             (db_path / "repair.json").unlink(missing_ok=True)
         return _index_issues_v2_locked(repo_hash, project_root, db_root, respect_ttl,
-                                       ttl_minutes, qos, mode, repair)
+                                       ttl_minutes, qos, mode, repair, allow_empty)
 
 
 def _index_issues_v2_locked(
@@ -7742,6 +8890,7 @@ def _index_issues_v2_locked(
     qos: str = "interactive",
     mode: str = "full",
     repair: bool = False,
+    allow_empty: bool = False,
 ) -> dict:
     """Index GitHub Issues using the v2 layout. Respects TTL on demand.
 
@@ -7753,15 +8902,25 @@ def _index_issues_v2_locked(
     """
     db_path = resolve_db_path(repo_hash, None, "issues", db_root=db_root)
 
+    if _unknown_issue_pointer_contract(db_path):
+        return {"ok": False, "scope": "issues", "error_code": "INDEX_INCOMPATIBLE",
+                "error": "unsupported Issue writer contract; existing generation preserved"}
     if repair:
         for name in ("cancel-requested", "repair.json"):
             (db_path / name).unlink(missing_ok=True)
     if (db_path / "cancel-requested").exists():
         return {"ok": False, "scope": "issues", "error_code": "CANCELLED"}
 
-    issues = _load_cached_issue_documents(repo_hash)
-    source = {"fingerprint": _issue_source_fingerprint(issues),
-              "document_count": len(issues),
+    source_revision = _issue_source_revision(repo_hash)
+    source_content_fingerprint = (
+        _legacy_issue_source_snapshot(repo_hash) if source_revision is None else None
+    )
+    records = _load_issue_records(repo_hash)
+    issue_cache_fingerprint = _issue_source_fingerprint(_load_cached_issue_documents(repo_hash))
+    if source_revision != _issue_source_revision(repo_hash):
+        source_revision = None
+    source = {"fingerprint": _record_source_fingerprint(records),
+              "document_count": len(records),
               "cache_refresh_at": _issue_cache_refresh_meta(repo_hash).get("last_full_refresh")}
     fingerprint = source["fingerprint"]
     previous_failure = _read_issue_repair(db_path)
@@ -7770,17 +8929,27 @@ def _index_issues_v2_locked(
         return {"ok": False, "scope": "issues", "error_code": "REPAIR_STOPPED",
                 "error": "issues rebuild stopped after failure for the same source; use explicit repair",
                 "repair": previous_failure, "mode": previous_failure.get("mode", mode)}
-    health = _issue_status_v2(repo_hash, db_root=db_root, source=source)
+    # The build lock excludes other writers for this request. Reuse only the
+    # actual hash-verified payloads read by pre-health; status remains fresh
+    # outside this request, and publication gets its own full verification.
+    preverified: Dict[str, Dict[str, Any]] = {}
+    health = _issue_status_v2(repo_hash, db_root=db_root, source=source,
+                              verified_issue_records=preverified)
     if respect_ttl and not repair and health.get("healthy"):
         meta = _read_issue_meta(db_path) or {}
+        source_acknowledged = (
+            meta.get("source_cache_revision") == source_revision if source_revision is not None
+            else source_content_fingerprint is not None
+            and meta.get("source_content_fingerprint") == source_content_fingerprint
+        )
         last = _parse_iso(meta.get("last_full_refresh", ""))
         if last is not None:
             age = (_now_utc() - last).total_seconds()
-            if age < ttl_minutes * 60:
+            if age < ttl_minutes * 60 and source_acknowledged:
                 return {"ok": True, "skipped": True, "scope": "issues",
                         "mode": meta.get("mode", "full"),
                         "ttl_remaining_seconds": int(ttl_minutes * 60 - age)}
-    if not issues:
+    if not records and not allow_empty:
         return _issue_build_failure(db_path, fingerprint, mode, "EMPTY_CORPUS", 0, 0)
     old_entries = read_manifest(db_path, scope="issues")
     # Reuse only a self-consistent previous generation; source drift is expected.
@@ -7792,12 +8961,17 @@ def _index_issues_v2_locked(
     )
     if repair or not manifest_valid or not (health.get("healthy") or health.get("source_drift")):
         mode = "full"
-    new_entries = [{"path": str(issue["number"]),
-                    "content_hash": _issue_source_fingerprint([issue])} for issue in issues]
+    new_entries = [{"path": record["id"],
+                    "content_hash": _record_source_fingerprint([record])} for record in records]
+    new_hashes = {entry["path"]: entry["content_hash"] for entry in new_entries}
+    # Record identity includes the complete persisted input (logical ID,
+    # document and metadata). The versioned pool fixes the embedding contract.
+    members = new_hashes
+    staging_fingerprint = f"{ISSUE_RECORD_PROTOCOL}:{fingerprint}"
 
     # Persist before staging. The held build lock distinguishes a live build
     # from an orphan left by process death. Normal yield/success clear it.
-    _issue_build_failure(db_path, fingerprint, mode, "BUILD_INCOMPLETE", 0, len(issues))
+    _issue_build_failure(db_path, fingerprint, mode, "BUILD_INCOMPLETE", 0, len(records))
 
     emit_progress(
         {
@@ -7811,13 +8985,13 @@ def _index_issues_v2_locked(
 
     staging = _staging_dir_for(db_path)
     continuation_path = staging / CONTINUATION_FILENAME
-    total = len(issues)
+    total = len(records)
     heavy_target = _heavy_target_stem(repo_hash, "issues")
 
     continuation = _read_continuation(continuation_path)
     if continuation is not None and (
         continuation.get("scope") != "issues"
-        or continuation.get("fingerprint") != fingerprint
+        or continuation.get("fingerprint") != staging_fingerprint
         or repair
     ):
         # The Issue cache moved since the parked build: restart staging.
@@ -7830,21 +9004,23 @@ def _index_issues_v2_locked(
     yielded = False
     staged_count = 0
     try:
+        pool = _issue_record_pool(db_path)
         with acquire_lock(staging, exclusive=True):
-            client, collection = _make_chroma_collection_repairing(staging, V2_ISSUES_COLLECTION)
+            # Never reset a shared pool when open fails: retained generations
+            # may still name it. Explicit repair fills missing members below.
+            client, collection = _open_issue_pool_for_build(db_path, repair)
             try:
-                staged_ids: set = set()
-                if continuation is None and mode == "incremental":
-                    _copy_unchanged_records(db_path, "issues", collection, V2_ISSUES_COLLECTION,
-                                            {entry["path"]: entry["content_hash"] for entry in new_entries})
-                    staged_ids = set(collection.get().get("ids") or [])
-                if continuation is not None:
-                    try:
-                        staged_ids = set(collection.get().get("ids") or [])
-                    except Exception:  # pragma: no cover - defensive chroma fallback
-                        staged_ids = set()
+                desired_ids = set(members.values())
+                # Explicit repair can replace a broken pool, invalidating all
+                # prior reads. Ordinary builds reuse only this request's proof.
+                staged_ids = ({record_id: record for record_id, record in preverified.items()
+                               if record_id in desired_ids} if not repair else {})
+                unknown_members = {logical_id: record_id for logical_id, record_id in members.items()
+                                   if record_id not in staged_ids}
+                if unknown_members:
+                    staged_ids.update(_verified_issue_members(collection, unknown_members))
                 pending: List[Dict[str, Any]] = [
-                    issue for issue in issues if str(issue.get("number", 0)) not in staged_ids
+                    record for record in records if members[record["id"]] not in staged_ids
                 ]
                 checkpoint_batch = 1 if qos == "background" else EMBED_CHECKPOINT_BATCH
                 _write_heavy_progress(
@@ -7853,35 +9029,18 @@ def _index_issues_v2_locked(
                 for start in range(0, len(pending), checkpoint_batch):
                     if (db_path / "cancel-requested").exists():
                         return {"ok": False, "scope": "issues", "error_code": "CANCELLED"}
-                    batch_issues = pending[start : start + checkpoint_batch]
+                    batch_records = pending[start : start + checkpoint_batch]
                     batch_started = time.monotonic()
-                    ids: List[str] = []
-                    documents: List[str] = []
-                    metadatas: List[Dict[str, Any]] = []
-                    for issue in batch_issues:
-                        number = issue.get("number", 0)
-                        title = issue.get("title", "")
-                        body = issue.get("body", "")
-                        state = issue.get("state", "")
-                        labels = issue.get("labels", [])
-                        ids.append(str(number))
-                        documents.append(f"{title}\n{body}")
-                        metadatas.append(
-                            {
-                                "number": number,
-                                "title": title,
-                                "url": "",
-                                "state": state,
-                                "labels": ",".join(labels),
-                            }
-                        )
+                    ids = [members[record["id"]] for record in batch_records]
+                    documents = [record["document"] for record in batch_records]
+                    metadatas = [record["metadata"] for record in batch_records]
                     collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
                     newly_embedded += len(ids)
                     done = len(staged_ids) + newly_embedded
                     _write_continuation(
                         continuation_path,
                         scope="issues",
-                        fingerprint=fingerprint,
+                        fingerprint=staging_fingerprint,
                         done=done,
                         total=total,
                     )
@@ -7889,7 +9048,7 @@ def _index_issues_v2_locked(
                         heavy_target,
                         done,
                         total,
-                        len(batch_issues),
+                        len(batch_records),
                         int((time.monotonic() - batch_started) * 1000),
                     )
                     emit_progress(
@@ -7902,15 +9061,23 @@ def _index_issues_v2_locked(
                     )
                     if (db_path / "cancel-requested").exists():
                         return {"ok": False, "scope": "issues", "error_code": "CANCELLED"}
-                    remaining = len(pending) - (start + len(batch_issues))
+                    remaining = len(pending) - (start + len(batch_records))
                     if remaining > 0 and qos == "background" and _pending_higher_priority("background"):
                         yielded = True
                         break
-                staged_count = _safe_collection_count(collection)
+                if not yielded:
+                    inserted_members = {record["id"]: members[record["id"]] for record in pending}
+                    if inserted_members:
+                        staged_ids.update(_verified_issue_members(collection, inserted_members))
+                staged_count = len(staged_ids) + (newly_embedded if yielded else 0)
                 if not yielded and staged_count != total:
                     return _issue_build_failure(db_path, fingerprint, mode, "COUNT_MISMATCH", staged_count, total)
             finally:
                 _close_chroma_client(client)
+            if not yielded:
+                _fsync_file_index_v2_directory(pool)
+                for parent in (pool.parent, pool.parent.parent, generations_root(db_path), db_path.parent):
+                    _fsync_directory(parent)
     except Exception as error:
         result = _issue_build_failure(db_path, fingerprint, mode, "BUILD_FAILED", staged_count, total)
         result["error"] = str(error)
@@ -7958,11 +9125,16 @@ def _index_issues_v2_locked(
                 db_path,
                 {
                     "schema_version": INDEX_SCHEMA_VERSION,
+                    "record_layout": ISSUE_RECORD_LAYOUT,
                     "mode": mode,
                     "last_full_refresh": _now_utc().isoformat(),
                     "ttl_minutes": ttl_minutes,
-                    "document_count": len(issues),
+                    "document_count": len(records),
                     "source_cache_fingerprint": source["fingerprint"],
+                    "issue_cache_fingerprint": issue_cache_fingerprint,
+                    **({"source_cache_revision": source_revision} if source_revision is not None else {}),
+                    **({"source_content_fingerprint": source_content_fingerprint}
+                       if source_content_fingerprint is not None else {}),
                     "source_document_count": source["document_count"],
                     "source_cache_refresh_at": source.get("cache_refresh_at"),
                 },
@@ -7975,12 +9147,18 @@ def _index_issues_v2_locked(
             publication_error = error
 
     try:
+        _write_durable_json_atomic(staging / ISSUE_MEMBERSHIP_FILENAME, {
+            "schema_version": 1, "writer_protocol": ISSUE_RECORD_PROTOCOL,
+            "record_layout": ISSUE_RECORD_LAYOUT, "members": members,
+            "members_digest": _sha256_json(members),
+        })
         publish = _publish_generation(
             db_path,
             staging,
             scope="issues",
-            document_count=len(issues),
+            document_count=len(records),
             after_publish=_commit_issue_meta,
+            issue_membership=members,
         )
         if publication_error is not None:
             raise publication_error
@@ -7992,10 +9170,12 @@ def _index_issues_v2_locked(
         published_health = _issue_status_v2(repo_hash, db_root=db_root, source=source, check_repair=False)
         if published_health.get("reason") == "cancelled":
             return {"ok": False, "scope": "issues", "error_code": "CANCELLED"}
-        if not published_health.get("healthy"):
+        if not published_health.get("healthy") and not (
+            allow_empty and published_health.get("reason") == "empty_corpus"
+        ):
             actual = published_health.get("document_count", 0)
-            error_code = "COUNT_MISMATCH" if actual != total else "INDEX_UNHEALTHY"
-            return _issue_build_failure(db_path, fingerprint, mode, error_code, actual, total)
+            error_code = "COUNT_MISMATCH" if actual != len(records) else "INDEX_UNHEALTHY"
+            return _issue_build_failure(db_path, fingerprint, mode, error_code, actual, len(records))
     except Exception as error:
         return _issue_build_failure(db_path, fingerprint, mode, "PUBLISH_FAILED", staged_count, total, error=str(error))
 
@@ -8006,14 +9186,14 @@ def _index_issues_v2_locked(
             "phase": "complete",
             "scope": "issues",
             "mode": mode,
-            "indexed": len(issues),
-            "total": len(issues),
+            "indexed": len(records),
+            "total": len(records),
         }
     )
     return {
         "ok": True,
         "scope": "issues",
-        "indexed": len(issues),
+        "indexed": len(records),
         "newly_embedded": newly_embedded,
         "mode": mode,
     }
@@ -8111,14 +9291,21 @@ def _search_collection_v2(
     query: str,
     n_results: int,
     query_embedding: Optional[List[float]] = None,
+    where: Optional[Dict[str, Any]] = None,
+    ids: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
+    if ids == []:
+        return []
     try:
         count = collection.count()
     except Exception:
         return []
     if count == 0:
         return []
-    actual_n = min(n_results, count)
+    actual_n = min(n_results, count, len(ids) if ids is not None else count)
+    filters = {"where": where} if where is not None else {}
+    if ids is not None:
+        filters["ids"] = ids
     if query_embedding is not None:
         # Phase 70 AS-2: reuse one query embedding across every scope in a
         # batch request instead of re-encoding per scope.
@@ -8126,12 +9313,14 @@ def _search_collection_v2(
             query_embeddings=[query_embedding],
             n_results=actual_n,
             include=["metadatas", "documents", "distances"],
+            **filters,
         )
     else:
         results = collection.query(
             query_texts=[query],
             n_results=actual_n,
             include=["metadatas", "documents", "distances"],
+            **filters,
         )
     items: List[Dict[str, Any]] = []
     if results and results.get("ids") and results["ids"][0]:
@@ -8147,6 +9336,10 @@ def _search_collection_v2(
                 }
             )
     return items
+
+
+def _scope_record_filter(scope: str) -> Dict[str, Any]:
+    return {"where": {"record_kind": "spec" if scope == "specs" else "issue"}} if scope in {"issues", "specs"} else {}
 
 
 def _wire_distance(value: Any) -> Optional[float]:
@@ -8433,13 +9626,11 @@ def action_search_v2(
         health = _scope_status_v2(repo_hash, worktree_hash, scope, db_root=db_root)
 
     needs_build = not health["exists"] or health.get("repair_required", False)
-    if scope == "issues" and health.get("building") and (
+    if scope in {"issues", "specs"} and health.get("building") and (
         health.get("healthy") or health.get("source_drift")
     ):
         needs_build = False
-    needs_spec_refresh = scope == "specs" and health.get("healthy", False) and not no_auto_build
-
-    if needs_build or needs_spec_refresh:
+    if needs_build:
         if no_auto_build and needs_build:
             error_code = "INDEX_UNHEALTHY" if health["exists"] else "INDEX_MISSING"
             return {
@@ -8458,6 +9649,12 @@ def action_search_v2(
                 "error_code": "BAD_ARGS",
                 "error": "project_root required for auto-build",
             }
+        if (
+            scope in {"issues", "specs"}
+            and not health["exists"]
+            and not _issue_cache_is_populated(repo_hash)
+        ):
+            return _empty_corpus_diagnostic(scope, repo_hash)
         emit_progress({"phase": "indexing", "scope": scope, "done": 0, "total": 0})
         if scope == "issues":
             build = action_index_issues_v2(
@@ -8526,14 +9723,8 @@ def action_search_v2(
         emit_progress({"phase": "complete", "scope": scope, "total": build.get("indexed", 0)})
 
     with acquire_lock(db_path, exclusive=False):
-        store = resolve_active_store(db_path)
-        client, collection = _open_chroma_collection(store, _scope_collection_name(scope))
-        try:
-            collection_count = _safe_collection_count(collection)
-            fetch_n = _search_fetch_count(scope, n_results, match_mode)
-            items = _search_collection_v2(collection, query, fetch_n)
-        finally:
-            _close_chroma_client(client)
+        fetch_n = _search_fetch_count(scope, n_results, match_mode)
+        items, collection_count = _query_active_layers(db_path, scope, query, fetch_n)
 
     # Issue #2979: an issues/specs search whose corpus is empty *because the
     # source issue cache was never populated for this repo-hash* must not
@@ -8577,8 +9768,8 @@ def _classify_scope_for_search(
       or Issue-cache drift) — serve it and queue a refresh.
     - ``fresh``: healthy and current.
     """
-    if scope == "issues":
-        health = _issue_status_v2(repo_hash, db_root=db_root)
+    if scope in {"issues", "specs"}:
+        health = _issue_status_v2(repo_hash, db_root=db_root) if scope == "issues" else _scope_status_v2(repo_hash, worktree_hash, scope, db_root=db_root)
         if not health.get("exists"):
             return "missing", health
         if health.get("building") and (health.get("healthy") or health.get("source_drift")):
@@ -8759,6 +9950,8 @@ def _file_index_v2_view_contract_kind(descriptor: Any) -> str:
 
 def _file_index_v2_reader_compatible(compatibility: Dict[str, Any]) -> bool:
     expected = default_file_index_compatibility()
+    if compatibility.get("writer_protocol") == FILE_INDEX_V2_LOCAL_WRITER_PROTOCOL:
+        expected["writer_protocol"] = FILE_INDEX_V2_LOCAL_WRITER_PROTOCOL
     if os.environ.get("GWT_INDEX_FAKE_EMBEDDING") == "1":
         # The deterministic test runtime deliberately uses compact vectors;
         # every other semantic field remains reader-pinned.
@@ -8849,6 +10042,16 @@ def _inspect_file_index_v2_view(
             "reason": "overlay_descriptor_missing",
             "corrupt_component": overlay_dir,
         }
+    base_descriptor = _read_artifact_descriptor(base_dir)
+    memberships = {}
+    for role, artifact_dir, artifact_descriptor in (
+        ("base", base_dir, base_descriptor), ("overlay", overlay_dir, overlay_descriptor)
+    ):
+        if _uses_file_record_pool(artifact_descriptor):
+            entries = json.loads((artifact_dir / "manifest.json").read_text(encoding="utf-8"))["entries"]
+            memberships[role + "_members"] = {
+                scope: _file_member_ids(entries, scope) for scope in ("files", "files-docs")
+            }
     return {
         "kind": "compatible",
         "view": {
@@ -8856,8 +10059,9 @@ def _inspect_file_index_v2_view(
             "view_dir": view_dir,
             "compatibility": descriptor["compatibility"],
             "visible_counts": descriptor["visible_counts"],
-            "base_store": base_dir / "store",
-            "overlay_store": overlay_dir / "store",
+            "base_store": _file_artifact_store(base_dir, base_descriptor),
+            "overlay_store": _file_artifact_store(overlay_dir, overlay_descriptor),
+            **memberships,
             "files_shadow": frozenset(overlay_descriptor["files_shadow"]),
             "files_docs_shadow": frozenset(
                 overlay_descriptor["files_docs_shadow"]
@@ -9148,6 +10352,8 @@ def _search_file_index_v2_scope(
         pinned_view["tombstones"]
     )
     target = max(1, _search_fetch_count(scope, n_results, match_mode))
+    base_members = pinned_view.get("base_members", {}).get(scope)
+    overlay_members = pinned_view.get("overlay_members", {}).get(scope)
     overlay_client = None
     base_client = None
     try:
@@ -9161,11 +10367,14 @@ def _search_file_index_v2_scope(
         # a query failure, never an empty result or a legacy-health fallback.
         int(overlay_collection.count())
         base_count = int(base_collection.count())
+        if base_members is not None:
+            base_count = len(base_members)
         overlay_items = _search_collection_v2(
             overlay_collection,
             query,
             target,
             query_embedding=query_embedding,
+            **({"ids": overlay_members} if overlay_members is not None else {}),
         )
         base_fetch = target
         ranked: List[Dict[str, Any]] = list(overlay_items)
@@ -9175,6 +10384,7 @@ def _search_file_index_v2_scope(
                 query,
                 base_fetch,
                 query_embedding=query_embedding,
+                **({"ids": base_members} if base_members is not None else {}),
             )
             visible_base = [
                 item
@@ -9206,6 +10416,10 @@ def _search_file_index_v2_scope(
         if overlay_client is not None:
             _close_chroma_client(overlay_client)
 
+    # Storage hashes select immutable members; term matching keeps the public
+    # file identity so an opaque hash can never become searchable text.
+    for item in ranked:
+        item["id"] = _file_index_v2_item_path(item)
     strict_items, suggestion_items = _apply_match_mode(ranked, query, match_mode)
     payload = {
         "results": _format_scope_results(scope, strict_items, n_results),
@@ -9231,15 +10445,10 @@ def _search_scope_collection(
     """Query one verified scope store (no health gating, no auto-build)."""
     db_path = resolve_db_path(repo_hash, worktree_hash, scope, db_root=db_root)
     with acquire_lock(db_path, exclusive=False):
-        store = resolve_active_store(db_path)
-        client, collection = _open_chroma_collection(store, _scope_collection_name(scope))
-        try:
-            fetch_n = _search_fetch_count(scope, n_results, match_mode)
-            items = _search_collection_v2(
-                collection, query, fetch_n, query_embedding=query_embedding
-            )
-        finally:
-            _close_chroma_client(client)
+        fetch_n = _search_fetch_count(scope, n_results, match_mode)
+        items, _ = _query_active_layers(
+            db_path, scope, query, fetch_n, query_embedding=query_embedding
+        )
     strict_items, suggestion_items = _apply_match_mode(items, query, match_mode)
     payload = {
         _scope_result_key(scope): _format_scope_results(scope, strict_items, n_results),
@@ -9292,14 +10501,18 @@ def _action_search_multi_v2_pinned(
     scope search and batch payload assembly. Scope search includes store open,
     match filtering and per-scope formatting inside the existing search helpers;
     assembly measures combining those results, not their JSON serialization.
+    ``verify_members`` is the Issue member re-read this request paid; it is
+    already contained in ``index_read`` and ``query``, not added to them.
     """
     model_load_started = _MODEL_LOAD_MS
+    verify_members_started = _VERIFY_MEMBERS_MS
     timings_ms = {
         "index_read": 0.0,
         "model_load": 0,
         "query_encode": 0.0,
         "query": 0.0,
         "assemble": 0.0,
+        "verify_members": 0.0,
     }
 
     def timed(phase: str, action: Callable[[], Any]) -> Any:
@@ -9317,6 +10530,7 @@ def _action_search_multi_v2_pinned(
         started = time.monotonic()
         result["model_load_ms"] = _MODEL_LOAD_MS - model_load_started
         timings_ms["model_load"] = result["model_load_ms"]
+        timings_ms["verify_members"] = _VERIFY_MEMBERS_MS - verify_members_started
         result["timings_ms"] = timings_ms
         timings_ms["assemble"] += (time.monotonic() - started) * 1000
         return result
@@ -9739,30 +10953,125 @@ def action_status_v2(
 # =====================================================================
 
 
-def _read_search_worker_message(connection: socket.socket) -> Dict[str, Any]:
+def _read_search_worker_message(
+    connection: socket.socket, pending: Optional[bytearray] = None,
+) -> Dict[str, Any]:
     """Read one bounded ASCII/UTF-8 JSON line from the local transport."""
-    frame = bytearray()
-    while len(frame) <= 16 * 1024 * 1024:
-        chunk = connection.recv(65536)
-        if not chunk:
-            raise ConnectionError("search worker connection closed")
-        frame.extend(chunk)
-        if len(frame) > 16 * 1024 * 1024:
-            break
-        if b"\n" in frame:
-            line, _, remainder = frame.partition(b"\n")
-            if remainder:
+    frame = pending if pending is not None else bytearray()
+    limit = 16 * 1024 * 1024
+    while True:
+        newline = frame.find(b"\n")
+        if 0 <= newline <= limit:
+            line = bytes(frame[:newline])
+            remainder = frame[newline + 1:]
+            if pending is None and remainder:
                 raise ValueError("unexpected data after search worker request")
+            frame[:] = remainder
             payload = json.loads(line)
             if not isinstance(payload, dict):
                 raise ValueError("search worker message must be an object")
             return payload
-    raise ValueError("search worker message is too large")
+        if len(frame) > limit:
+            raise ValueError("search worker message is too large")
+        chunk = connection.recv(65536)
+        if not chunk:
+            raise ConnectionError("search worker connection closed")
+        frame.extend(chunk)
+
+
+_WORKER_REFRESH_ENV = ("GWT_INDEX_REFRESH_YIELD_AT_MS", "GWT_INDEX_REFRESH_RUN_ID")
+
+
+@contextlib.contextmanager
+def _worker_refresh_environment(context: Dict[str, Any]) -> Iterator[None]:
+    if (not isinstance(context, dict) or set(context) - set(_WORKER_REFRESH_ENV)
+            or any(value is not None and not isinstance(value, str) for value in context.values())):
+        raise ValueError("invalid worker refresh context")
+    previous = {key: os.environ.get(key) for key in _WORKER_REFRESH_ENV}
+    try:
+        for key in _WORKER_REFRESH_ENV:
+            value = context.get(key)
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _is_background_index_request(arguments: Dict[str, Any]) -> bool:
+    action = arguments.get("action", "")
+    return (
+        (arguments.get("qos") or default_qos_for_action(action)) == "background"
+        and (action == "index-issues" or (
+            action == "index-files" and arguments.get("file_index_protocol") == "v2"
+        ))
+    )
+
+
+def _index_action_payload(action: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    common = dict(
+        repo_hash=arguments["repo_hash"], project_root=arguments["project_root"],
+        db_root=Path(arguments["db_root"]) if arguments.get("db_root") else None,
+        qos=arguments.get("qos") or default_qos_for_action(action),
+        mode=arguments.get("mode", "full"),
+    )
+    if action == "index-issues":
+        return action_index_issues_v2(
+            **common, respect_ttl=arguments.get("respect_ttl", False),
+            repair=arguments.get("repair", False),
+        )
+    return action_index_files_v2(
+        **common, worktree_hash=arguments.get("worktree_hash") or "",
+        scope=arguments.get("scope") or ("files-docs" if action == "index-files-docs" else "files"),
+        file_index_protocol=arguments.get("file_index_protocol", "legacy"),
+    )
+
+
+def _clear_search_worker_read_clients() -> None:
+    if _SEARCH_WORKER_READ_CLIENTS is not None:
+        retained = list(_SEARCH_WORKER_READ_CLIENTS.values())
+        _SEARCH_WORKER_READ_CLIENTS.clear()
+        for _, client, _ in retained:
+            _close_chroma_client(client)
+
+
+def _spawn_search_worker(worker_dir: Path, qos: str) -> subprocess.Popen:
+    """Start a resident worker; an interactive one outlives its first caller.
+
+    Issue #7493: the caller's deadline kills its whole process tree. A cold
+    interactive worker inside that tree lost its model load on every attempt
+    and never became warm, so it leaves the tree. Background workers stay
+    inside it: their index work must end with the caller's lease.
+    """
+    command = [sys.executable, str(Path(__file__).resolve()),
+               "--action", "serve-search-worker", "--worker-dir", str(worker_dir),
+               "--qos", qos]
+    options: Dict[str, Any] = dict(
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+    detached = qos == "interactive"
+    if os.name != "nt":
+        return subprocess.Popen(command, start_new_session=detached, **options)
+    hidden = subprocess.CREATE_NO_WINDOW
+    if detached:
+        try:
+            return subprocess.Popen(
+                command, creationflags=hidden | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+        except OSError:
+            pass  # The enclosing Job forbids breakaway; stay inside it.
+    return subprocess.Popen(command, creationflags=hidden, **options)
 
 
 def _search_worker_request(args: argparse.Namespace) -> Dict[str, Any]:
-    """Reuse one model process while Rust retains its normal search lease."""
-    qos = args.qos or "interactive"
+    """Reuse one model process while Rust retains the request's heavy lease."""
+    qos = args.qos or default_qos_for_action(args.action)
     identity = _sha256_json({
         "script": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "python": str(Path(sys.executable).resolve()),
@@ -9776,6 +11085,8 @@ def _search_worker_request(args: argparse.Namespace) -> Dict[str, Any]:
 
     def connect():
         endpoint = json.loads(endpoint_path.read_text(encoding="utf-8"))
+        if endpoint.get("qos", "interactive") != qos:
+            raise RuntimeError("search worker QoS mismatch")
         port, token = endpoint["port"], endpoint["token"]
         if not isinstance(port, int) or not isinstance(token, str):
             raise ValueError("invalid search worker endpoint")
@@ -9789,16 +11100,7 @@ def _search_worker_request(args: argparse.Namespace) -> Dict[str, Any]:
         try:
             connection, token = connect()
         except (OSError, ValueError, KeyError, TypeError):
-            process = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()),
-                 "--action", "serve-search-worker", "--worker-dir", str(worker_dir),
-                 "--qos", qos],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+            process = _spawn_search_worker(worker_dir, qos)
             deadline = time.monotonic() + 10
             while True:
                 try:
@@ -9817,14 +11119,32 @@ def _search_worker_request(args: argparse.Namespace) -> Dict[str, Any]:
                     time.sleep(0.1)
 
     with connection:
-        request = {"token": token, "args": vars(args)}
+        arguments = dict(vars(args))
+        if _is_background_index_request(arguments):
+            for key in ("project_root", "db_root"):
+                if arguments.get(key):
+                    arguments[key] = str(Path(arguments[key]).resolve())
+        request = {"token": token, "args": arguments, "refresh_context": {
+            key: os.environ.get(key) for key in _WORKER_REFRESH_ENV
+        }}
         connection.sendall(json.dumps(request, ensure_ascii=True).encode("ascii") + b"\n")
-        return _read_search_worker_message(connection)
+        pending = bytearray()
+        while True:
+            payload = _read_search_worker_message(connection, pending)
+            if set(payload) != {"worker_progress"}:
+                if pending:
+                    raise ValueError("unexpected data after search worker result")
+                return payload
+            if not isinstance(payload["worker_progress"], dict):
+                raise ValueError("invalid worker progress")
+            emit_progress(payload["worker_progress"])
 
 
-def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300) -> int:
-    """Serve search-multi only; release model memory after idle expiry."""
-    global _SEARCH_WORKER_ENDPOINT
+def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300, qos: str = "interactive") -> int:
+    """Serve searches or background index requests; release models after idle expiry."""
+    global _SEARCH_WORKER_ENDPOINT, _SEARCH_WORKER_QOS, emit_progress, _FILE_INDEX_V2_YIELDED
+    global _SEARCH_WORKER_ABANDONED
+    _SEARCH_WORKER_QOS = qos
     worker_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     worker_dir.chmod(0o700)
     endpoint_path = worker_dir / "endpoint.json"
@@ -9836,7 +11156,7 @@ def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300) -> int:
         server.settimeout(idle_timeout)
         _write_json_atomic(endpoint_path, {
             "pid": pid, "port": server.getsockname()[1], "token": token,
-            "model_state": "cold", "model_load_ms": 0,
+            "model_state": "cold", "model_load_ms": 0, "qos": qos,
         })
         endpoint_path.chmod(0o600)
         _SEARCH_WORKER_ENDPOINT = endpoint_path
@@ -9848,6 +11168,9 @@ def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300) -> int:
                     return 0
                 with connection:
                     completed = threading.Event()
+                    previous_progress = emit_progress
+                    index_request = False
+                    disconnect_watcher = None
                     try:
                         connection.settimeout(10)
                         request = _read_search_worker_message(connection)
@@ -9857,46 +11180,99 @@ def _serve_search_worker(worker_dir: Path, idle_timeout: float = 300) -> int:
                             not isinstance(supplied_token, str)
                             or not secrets.compare_digest(supplied_token, token)
                             or not isinstance(arguments, dict)
-                            or arguments.get("action") != "search-multi"
+                            or not isinstance(arguments.get("action"), str)
                             or not arguments.get("repo_hash")
-                            or not arguments.get("query")
                         ):
+                            raise ValueError("invalid search worker request")
+                        action = arguments.get("action")
+                        index_request = _is_background_index_request(arguments)
+                        if ((arguments.get("qos") or default_qos_for_action(action)) != qos
+                                or (index_request and not arguments.get("project_root"))
+                                or (not index_request and (
+                                    action != "search-multi" or not arguments.get("query")))):
                             raise ValueError("invalid search worker request")
                         connection.settimeout(None)
 
-                        def cancel_on_disconnect(connection=connection, completed=completed):
+                        abandoned = threading.Event()
+                        _SEARCH_WORKER_ABANDONED = None if index_request else abandoned
+
+                        def cancel_on_disconnect(connection=connection, completed=completed,
+                                                 abandoned=abandoned, cold_search=not index_request):
                             try:
                                 connection.recv(1)
                             except OSError:
                                 pass
-                            if not completed.is_set():
-                                # A killed/timed-out Rust caller has dropped its
-                                # heavy lease. No embedding may outlive it.
-                                os._exit(1)
+                            if completed.is_set():
+                                return
+                            # A killed/timed-out Rust caller has dropped its
+                            # heavy lease. No embedding may outlive it.
+                            abandoned.set()
+                            if cold_search and _MODEL_LOADING:
+                                # Issue #7493: only a model load in progress
+                                # may finish; `_get_embedding_model` then
+                                # refuses the abandoned request before it can
+                                # embed.
+                                if completed.wait(_COLD_START_GRACE_SECONDS):
+                                    return
+                            os._exit(1)
 
-                        threading.Thread(target=cancel_on_disconnect, daemon=True).start()
-                        payload = action_search_multi_v2(
-                            repo_hash=arguments["repo_hash"],
-                            worktree_hash=arguments.get("worktree_hash") or None,
-                            project_root=arguments.get("project_root") or None,
-                            query=arguments["query"],
-                            n_results=arguments.get("n_results", 10),
-                            scopes=[scope.strip() for scope in arguments.get("scopes", "").split(",") if scope.strip()],
-                            match_mode=arguments.get("match_mode", "semantic"),
-                            db_root=Path(arguments["db_root"]) if arguments.get("db_root") else None,
-                            file_index_protocol=arguments.get("file_index_protocol", "legacy"),
-                        )
+                        disconnect_watcher = threading.Thread(target=cancel_on_disconnect, daemon=True)
+                        disconnect_watcher.start()
+                        with _worker_refresh_environment(request.get("refresh_context", {})):
+                            if index_request:
+                                _FILE_INDEX_V2_YIELDED = False
+                                _clear_search_worker_read_clients()
+
+                                def forward_progress(progress):
+                                    connection.sendall(json.dumps({"worker_progress": progress},
+                                                                 ensure_ascii=True).encode("ascii") + b"\n")
+
+                                emit_progress = forward_progress
+                                payload = _index_action_payload(action, arguments)
+                            else:
+                                payload = action_search_multi_v2(
+                                    repo_hash=arguments["repo_hash"],
+                                    worktree_hash=arguments.get("worktree_hash") or None,
+                                    project_root=arguments.get("project_root") or None,
+                                    query=arguments["query"],
+                                    n_results=arguments.get("n_results", 10),
+                                    scopes=[scope.strip() for scope in arguments.get("scopes", "").split(",") if scope.strip()],
+                                    match_mode=arguments.get("match_mode", "semantic"),
+                                    db_root=Path(arguments["db_root"]) if arguments.get("db_root") else None,
+                                    file_index_protocol=arguments.get("file_index_protocol", "legacy"),
+                                )
                     except ValueError as error:
                         payload = {"ok": False, "error_code": "BAD_ARGS", "error": str(error)}
                     except Exception as error:
                         payload = {"ok": False, "error_code": "RUNTIME_ERROR", "error": str(error)}
                     finally:
+                        _SEARCH_WORKER_ABANDONED = None
+                        emit_progress = previous_progress
+                        if index_request:
+                            _clear_search_worker_read_clients()
+                            _FILE_INDEX_V2_YIELDED = False
                         completed.set()
                     payload["worker_pid"] = pid
                     try:
                         connection.sendall(json.dumps(payload, ensure_ascii=True).encode("ascii") + b"\n")
                     except OSError:
                         pass
+                    finally:
+                        # Winsock forbids close concurrent with the watcher's
+                        # recv. Send FIN, then let the client close after its
+                        # terminal frame before releasing this socket.
+                        with contextlib.suppress(OSError):
+                            connection.shutdown(socket.SHUT_WR)
+                        if disconnect_watcher is not None and disconnect_watcher.is_alive():
+                            disconnect_watcher.join(timeout=1)
+                            if disconnect_watcher.is_alive():
+                                with contextlib.suppress(OSError):
+                                    connection.shutdown(socket.SHUT_RDWR)
+                                disconnect_watcher.join(timeout=1)
+                                if disconnect_watcher.is_alive():
+                                    # No active work remains; do not close a
+                                    # socket still used by a stuck watcher.
+                                    os._exit(1)
         finally:
             _SEARCH_WORKER_ENDPOINT = None
             # A stale worker must never erase a replacement worker's endpoint.
@@ -9999,40 +11375,13 @@ def _dispatch_v2(action: str, args: argparse.Namespace) -> int:
             )
             return 0
 
-        if action == "index-issues":
+        if action in ("index-issues", "index-files", "index-files-docs"):
             if not args.project_root:
                 emit({"ok": False, "error_code": "BAD_ARGS", "error": "--project-root is required"})
                 return 2
-            result = action_index_issues_v2(
-                repo_hash=repo_hash,
-                project_root=args.project_root,
-                respect_ttl=args.respect_ttl,
-                db_root=db_root,
-                qos=args.qos or default_qos_for_action(action),
-                mode=args.mode,
-                repair=getattr(args, "repair", False),
-            )
+            result = _index_action_payload(action, vars(args))
             emit(result)
-            return 0 if result.get("ok") else 1
-
-        if action in ("index-files", "index-files-docs"):
-            if not args.project_root:
-                emit({"ok": False, "error_code": "BAD_ARGS", "error": "--project-root is required"})
-                return 2
-            scope = args.scope or ("files-docs" if action == "index-files-docs" else "files")
-            emit(
-                action_index_files_v2(
-                    project_root=args.project_root,
-                    repo_hash=repo_hash,
-                    worktree_hash=worktree_hash or "",
-                    mode=args.mode,
-                    scope=scope,
-                    qos=args.qos or default_qos_for_action(action),
-                    db_root=db_root,
-                    file_index_protocol=args.file_index_protocol,
-                )
-            )
-            return 0
+            return (0 if result.get("ok") else 1) if action == "index-issues" else 0
 
         if action == "index-specs":
             if not args.project_root:
@@ -10180,6 +11529,7 @@ def _dispatch_v2(action: str, args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    global _FILE_INDEX_V2_YIELDED
     args = parse_args()
 
     try:
@@ -10198,7 +11548,7 @@ def main() -> int:
         if action == "serve-search-worker":
             if not args.worker_dir:
                 raise ValueError("--worker-dir is required")
-            return _serve_search_worker(Path(args.worker_dir))
+            return _serve_search_worker(Path(args.worker_dir), qos=args.qos or "interactive")
 
         # Issue #2933: when the caller omitted --repo-hash (e.g. an agent pane
         # whose launch env did not export GWT_REPO_HASH / GWT_WORKTREE_HASH)
@@ -10213,21 +11563,27 @@ def main() -> int:
 
         # Phase 8: when --repo-hash is supplied, dispatch the v2 action layer.
         if args.repo_hash:
-            if action == "search-multi":
-                if not args.query:
+            index_request = _is_background_index_request(vars(args))
+            if action == "search-multi" or index_request:
+                if action == "search-multi" and not args.query:
                     emit({"ok": False, "error_code": "BAD_ARGS", "error": "--query is required"})
+                    return 2
+                if index_request and not args.project_root:
+                    emit({"ok": False, "error_code": "BAD_ARGS", "error": "--project-root is required"})
                     return 2
                 try:
                     payload = _search_worker_request(args)
                 except (OSError, ValueError, RuntimeError):
                     payload = {
                         "ok": False,
-                        "error_code": "SEARCH_UNAVAILABLE",
+                        "error_code": "RUNTIME_ERROR" if index_request else "SEARCH_UNAVAILABLE",
                         "retryable": True,
                         "reason": "search worker transport failed",
                         "retry_after_ms": 250,
                     }
                 emit(payload)
+                if index_request and payload.get("ok") is True and payload.get("yielded") is True:
+                    _FILE_INDEX_V2_YIELDED = True
                 return 0 if payload.get("ok") else 1
             return _dispatch_v2(action, args)
 
@@ -10321,4 +11677,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    exit_code = main()
+    if exit_code == 0 and _FILE_INDEX_V2_YIELDED:
+        # Issue #5782: the yielded action has closed Chroma, persisted its CAS
+        # checkpoint and unwound its locks. Avoid seconds of unused PyTorch
+        # interpreter teardown; the parent still reaps us before releasing the
+        # heavy lease (FR-417). Other success/failure paths retain normal exit.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+    raise SystemExit(exit_code)

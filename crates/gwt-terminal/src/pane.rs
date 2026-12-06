@@ -5,13 +5,16 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     time::SystemTime,
 };
 
 use crate::{
-    pty::{PendingPty, PtyHandle, SpawnConfig},
+    pty::{
+        CursorPositionReport, GrokPromptReadiness, PendingPty, PtyHandle, SpawnConfig,
+        TerminalReply,
+    },
     TerminalError,
 };
 
@@ -29,14 +32,171 @@ pub enum PaneStatus {
 /// much the agent printed, so regression tests assert against this constant
 /// instead of a wall-clock budget (Issue #3988).
 pub const SNAPSHOT_SCROLLBACK_REPLAY_LIMIT: usize = 5_000;
-/// Upper bound for the unterminated escape prefix a snapshot carries
-/// (Issue #4095); longer prefixes are abandoned string sequences.
-const MAX_INCOMPLETE_ESCAPE_TAIL: usize = 1_024;
+/// Upper bound for the incomplete output prefix a snapshot carries
+/// (Issue #4095); longer OSC / APC payloads retain only inert parser context.
+const MAX_INCOMPLETE_OUTPUT_TAIL: usize = 1_024;
 /// Process-wide source for [`Pane::output_seq`] (Issue #4095). Positions stay
 /// monotonic across pane restarts that reuse a window id, so a client queue
 /// never mistakes a restarted pane's first chunks for chunks an older
 /// snapshot of the same window already covered.
 static NEXT_OUTPUT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+const CURSOR_POSITION_QUERY: &[u8] = b"\x1b[6n";
+const OWNER_QUERIES: &[&[u8]] = &[
+    CURSOR_POSITION_QUERY,
+    b"\x1b[c",
+    b"\x1b[0c",
+    b"\x1b]10;?\x07",
+    b"\x1b]10;?\x1b\\",
+    b"\x1b]11;?\x07",
+    b"\x1b]11;?\x1b\\",
+];
+
+/// Largest unresolved query prefix, used to bound the public output batch.
+pub const OWNER_QUERY_PREFIX_MAX_BYTES: usize = b"\x1b]11;?\x1b".len();
+
+fn is_owner_query_prefix(prefix: &[u8]) -> bool {
+    OWNER_QUERIES.iter().any(|query| query.starts_with(prefix))
+}
+
+/// Grok's normal root composer owns the visible cursor and advertises its
+/// mode shortcut. Blocking permission/question/edit surfaces replace that
+/// footer, even when they reuse a prompt widget. Pin: xai-org/grok-build
+/// 2bdd1d6, views/agent.rs:781-829 and app/agent_view/render.rs:201-317.
+fn grok_prompt_readiness(screen: &vt100::Screen) -> GrokPromptReadiness {
+    use GrokPromptReadiness::{HiddenSubmit, Unknown, Visible};
+
+    let (cursor_row, cursor_col) = screen.cursor_position();
+    let lines: Vec<_> = screen.rows(0, screen.size().1).collect();
+    let Some(footer_row) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+        return Unknown;
+    };
+    let footer: Vec<_> = lines[footer_row].split_whitespace().collect();
+    if !footer.windows(2).any(|pair| pair == ["Shift+Tab", "mode"]) {
+        return Unknown;
+    }
+    let prefix_column = |row: usize| {
+        let prompt = lines[row].trim_start();
+        (prompt == "❯" || prompt.starts_with("❯ ") || prompt == ">" || prompt.starts_with("> "))
+            .then(|| {
+                lines[row]
+                    .chars()
+                    .take_while(|ch| ch.is_whitespace())
+                    .count()
+                    + 2
+            })
+    };
+    // PromptWidget reserves the prefix gutter on every textarea row, even
+    // when a legal one-line paste wraps whitespace onto a whole blank row.
+    let has_gutter =
+        |row: usize, column: usize| lines[row].chars().take(column).all(char::is_whitespace);
+    // Both caret and prefix must belong to the latest root prompt box.
+    // A modal can retain a historical prefix and the normal footer.
+    let Some(bottom) = (0..footer_row)
+        .rev()
+        .find(|row| !lines[*row].trim().is_empty())
+    else {
+        return Unknown;
+    };
+    if !lines[bottom].trim().starts_with('╰') || !lines[bottom].trim().ends_with('╯') {
+        return Unknown;
+    }
+    let Some(top) = (0..bottom).rev().find(|row| {
+        let line = lines[*row].trim();
+        line.starts_with('╭') && line.ends_with('╮')
+    }) else {
+        return Unknown;
+    };
+    let Some(first) = (top + 1..bottom).find(|row| !lines[*row].trim().is_empty()) else {
+        return Unknown;
+    };
+    let Some(column) = prefix_column(first) else {
+        return Unknown;
+    };
+    if !screen.hide_cursor() {
+        let cursor_row = usize::from(cursor_row);
+        return if (first..bottom).contains(&cursor_row)
+            && usize::from(cursor_col) >= column
+            && (first + 1..=cursor_row).all(|row| has_gutter(row, column))
+        {
+            Visible
+        } else {
+            Unknown
+        };
+    }
+    // Exact-fill textareas omit their caret. This box can support an owned
+    // CR, never authority for a fresh body: modals retain the background.
+    // The caller preserves staged-body/replay ownership and input revision.
+    if footer
+        .windows(2)
+        .any(|pair| pair == ["Enter", "send"] || pair == ["Enter", "queue"])
+        && (first + 1..bottom).all(|row| has_gutter(row, column))
+    {
+        return HiddenSubmit;
+    }
+    Unknown
+}
+
+#[derive(Default)]
+struct TerminalCallbacks {
+    reply: Option<TerminalReply>,
+    foreground_changed: bool,
+    background_changed: bool,
+}
+
+impl vt100::Callbacks for TerminalCallbacks {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        if i1.is_none() && i2.is_none() {
+            match c {
+                'n' if params == [&[6][..]] => {
+                    let (row, col) = screen.cursor_position();
+                    self.reply = Some(TerminalReply::CursorPosition(
+                        CursorPositionReport::from_screen_position(row, col),
+                    ));
+                }
+                'c' if params == [&[0][..]] => {
+                    self.reply = Some(TerminalReply::PrimaryDeviceAttributes);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        let sets_color = |value: &[u8]| !value.is_empty() && value != b"?";
+        match params {
+            [b"10", b"?"] if !self.foreground_changed => {
+                self.reply = Some(TerminalReply::ForegroundColor)
+            }
+            [b"11", b"?"] if !self.background_changed => {
+                self.reply = Some(TerminalReply::BackgroundColor)
+            }
+            // An application can override the xterm theme via OSC. The
+            // renderer still owns these queries until the color is restored.
+            [b"10", foreground, rest @ ..] => {
+                self.foreground_changed |= sets_color(foreground);
+                self.background_changed |= rest.first().is_some_and(|value| sets_color(value));
+            }
+            [b"11", background, ..] => self.background_changed |= sets_color(background),
+            [b"110", ..] => self.foreground_changed = false,
+            [b"111", ..] => self.background_changed = false,
+            _ => {}
+        }
+    }
+}
+
+/// Display bytes and protocol replies from one bounded PTY read.
+pub struct PaneOutput {
+    pub data: Vec<u8>,
+    pub replies: Vec<TerminalReply>,
+}
 
 /// Trailing screen rows folded into the logged PTY exit record, and the
 /// character budget that keeps one log line readable (Issue #3341).
@@ -124,7 +284,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 pub struct Pane {
     id: String,
     pty: Arc<PtyHandle>,
-    parser: vt100::Parser,
+    parser: vt100::Parser<TerminalCallbacks>,
     status: PaneStatus,
     /// Direct child pid captured at spawn. Kept separately because the pid is
     /// no longer reliably readable from the handle once the child is reaped,
@@ -140,11 +300,16 @@ pub struct Pane {
     /// streamed chunks that a later-queued snapshot already reproduces
     /// instead of re-applying their relative cursor moves on top of it.
     output_seq: u64,
-    /// Trailing bytes of the parsed stream that start an escape sequence the
-    /// parser has not finished (Issue #4095). Appended verbatim to snapshots
-    /// so a client that resets to the snapshot continues the sequence with
-    /// the next chunk exactly like the pane's own parser does.
-    incomplete_escape_tail: Vec<u8>,
+    /// Trailing bytes of the parsed stream that start an escape sequence or
+    /// UTF-8 scalar the parser has not finished. Appended verbatim to snapshots
+    /// so a client that resets to the snapshot continues parsing with the
+    /// next chunk exactly like the pane's own parser does (Issue #4095).
+    incomplete_output_tail: Vec<u8>,
+    // Keep possible owner queries off the public stream until complete.
+    query_prefix: Vec<u8>,
+    /// Reconnects frequently request the same idle screen. Serialize it once
+    /// until output or a successful resize changes the parser state.
+    snapshot_cache: OnceLock<Vec<u8>>,
 }
 
 /// A pane whose trusted gate helper is running but whose target is still
@@ -171,12 +336,19 @@ impl PendingPane {
         Ok(Pane {
             id: self.id,
             pty,
-            parser: vt100::Parser::new(self.rows, self.cols, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT),
+            parser: vt100::Parser::new_with_callbacks(
+                self.rows,
+                self.cols,
+                SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
+                TerminalCallbacks::default(),
+            ),
             status: PaneStatus::Running,
             child_pid,
             last_exit: None,
             output_seq: 0,
-            incomplete_escape_tail: Vec::new(),
+            incomplete_output_tail: Vec::new(),
+            query_prefix: Vec::new(),
+            snapshot_cache: OnceLock::new(),
         })
     }
 
@@ -190,33 +362,45 @@ impl PendingPane {
     }
 }
 
-fn resize_parser_preserving_state(parser: &mut vt100::Parser, rows: u16, cols: u16) {
+fn resize_parser_preserving_state<CB: vt100::Callbacks>(
+    parser: &mut vt100::Parser<CB>,
+    rows: u16,
+    cols: u16,
+) {
     parser.screen_mut().set_size(rows, cols);
 }
 
-/// Longest suffix of `bytes` that starts an escape sequence the terminal
+/// Longest suffix of `bytes` that starts output the terminal
 /// parser cannot have finished yet (Issue #4095): a bare `ESC`, a CSI without
-/// its final byte, an OSC / DCS / SOS / PM / APC string without `BEL` or `ST`,
-/// or an `ESC` + intermediate without its final byte. Anything the parser
-/// would already have executed or aborted counts as complete.
-fn incomplete_escape_suffix(bytes: &[u8]) -> &[u8] {
-    let Some(esc) = bytes.iter().rposition(|byte| *byte == 0x1b) else {
-        return &[];
-    };
-    let Some((&kind, body)) = bytes[esc + 1..].split_first() else {
-        return &bytes[esc..];
-    };
-    let complete = match kind {
-        b'[' => body.iter().any(|byte| !(0x20..=0x3f).contains(byte)),
-        b']' | b'P' | b'X' | b'^' | b'_' => body.contains(&0x07),
-        0x20..=0x2f => body.iter().any(|byte| !(0x20..=0x2f).contains(byte)),
-        _ => true,
-    };
-    if complete {
-        &[]
-    } else {
-        &bytes[esc..]
+/// its final byte, an OSC / DCS / SOS / PM / APC string with no detected terminator,
+/// or an `ESC` + intermediate without its final byte. Otherwise retain only
+/// a valid incomplete UTF-8 scalar, which can occupy at most three bytes.
+fn incomplete_output_suffix(bytes: &[u8]) -> &[u8] {
+    if let Some(esc) = bytes.iter().rposition(|byte| *byte == 0x1b) {
+        let Some((&kind, body)) = bytes[esc + 1..].split_first() else {
+            return &bytes[esc..];
+        };
+        let complete = match kind {
+            b'[' => body.iter().any(|byte| !(0x20..=0x3f).contains(byte)),
+            b']' => body.iter().any(|byte| matches!(byte, 0x07 | 0x18 | 0x1a)),
+            b'_' => body.iter().any(|byte| matches!(byte, 0x18 | 0x1a)),
+            b'P' | b'X' | b'^' => body.contains(&0x07),
+            0x20..=0x2f => body.iter().any(|byte| !(0x20..=0x2f).contains(byte)),
+            _ => true,
+        };
+        if !complete {
+            return &bytes[esc..];
+        }
     }
+    for start in bytes.len().saturating_sub(3)..bytes.len() {
+        let suffix = &bytes[start..];
+        if let Err(error) = std::str::from_utf8(suffix) {
+            if error.valid_up_to() == 0 && error.error_len().is_none() {
+                return suffix;
+            }
+        }
+    }
+    &[]
 }
 
 impl Pane {
@@ -246,11 +430,25 @@ impl Pane {
 
     /// Create a new pane from a fully resolved PTY spawn configuration.
     pub fn new_with_spawn_config(id: String, config: SpawnConfig) -> Result<Self, TerminalError> {
+        Self::new_with_spawn_config_and_attempt_observer(id, config, || {})
+    }
+
+    /// Observe the OS child-spawn attempt while constructing this pane.
+    pub fn new_with_spawn_config_and_attempt_observer(
+        id: String,
+        config: SpawnConfig,
+        on_attempt: impl FnOnce(),
+    ) -> Result<Self, TerminalError> {
         let rows = config.rows;
         let cols = config.cols;
-        let pty = Arc::new(PtyHandle::spawn(config)?);
+        let pty = Arc::new(PtyHandle::spawn_with_attempt_observer(config, on_attempt)?);
         let child_pid = pty.process_id();
-        let parser = vt100::Parser::new(rows, cols, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT);
+        let parser = vt100::Parser::new_with_callbacks(
+            rows,
+            cols,
+            SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
+            TerminalCallbacks::default(),
+        );
 
         Ok(Self {
             id,
@@ -260,7 +458,9 @@ impl Pane {
             child_pid,
             last_exit: None,
             output_seq: 0,
-            incomplete_escape_tail: Vec::new(),
+            incomplete_output_tail: Vec::new(),
+            query_prefix: Vec::new(),
+            snapshot_cache: OnceLock::new(),
         })
     }
 
@@ -273,9 +473,34 @@ impl Pane {
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
     ) -> Result<PendingPane, TerminalError> {
+        Self::new_pending_with_spawn_config_and_attempt_observer(
+            id,
+            config,
+            gate_program,
+            gate_args_prefix,
+            nonce,
+            || {},
+        )
+    }
+
+    /// Observe the pending gate's actual OS child-spawn attempt.
+    pub fn new_pending_with_spawn_config_and_attempt_observer(
+        id: String,
+        config: SpawnConfig,
+        gate_program: PathBuf,
+        gate_args_prefix: Vec<String>,
+        nonce: impl Into<String>,
+        on_attempt: impl FnOnce(),
+    ) -> Result<PendingPane, TerminalError> {
         let rows = config.rows;
         let cols = config.cols;
-        let pty = PtyHandle::spawn_pending(config, gate_program, gate_args_prefix, nonce)?;
+        let pty = PtyHandle::spawn_pending_with_attempt_observer(
+            config,
+            gate_program,
+            gate_args_prefix,
+            nonce,
+            on_attempt,
+        )?;
         Ok(PendingPane {
             id,
             rows,
@@ -311,25 +536,151 @@ impl Pane {
     /// (Issue #4234: a raw line store that no reader consumed used to grow
     /// without bound on output that never reached a `\n`).
     pub fn process_bytes(&mut self, data: &[u8]) {
-        // Update vt100 screen state
+        self.snapshot_cache.take();
         self.parser.process(data);
+        self.parser.callbacks_mut().reply.take();
+        self.record_parsed_output(data);
+    }
+
+    /// Parse physical output and consume only queries confirmed by the parser.
+    /// Their public CAN placeholder also cancels an earlier incomplete escape,
+    /// preserving parser state without replaying a query to another responder.
+    /// The caller writes the typed replies after releasing the pane mutex.
+    pub fn process_owner_output(&mut self, data: &[u8]) -> PaneOutput {
+        self.snapshot_cache.take();
+        let mut output = PaneOutput {
+            data: Vec::with_capacity(data.len() + self.query_prefix.len()),
+            replies: Vec::new(),
+        };
+        let mut prefix = std::mem::take(&mut self.query_prefix);
+        let mut has_cursor_report = false;
+        let mut offset = 0;
+        while offset < data.len() {
+            if prefix.is_empty() {
+                let plain = data[offset..]
+                    .iter()
+                    .position(|byte| *byte == 0x1b)
+                    .unwrap_or(data.len() - offset);
+                if plain != 0 {
+                    let bytes = &data[offset..offset + plain];
+                    self.parser.process(bytes);
+                    self.parser.callbacks_mut().reply.take();
+                    if !has_cursor_report {
+                        self.pty.discard_startup_cursor_preanswer();
+                    }
+                    output.data.extend_from_slice(bytes);
+                    offset += plain;
+                    continue;
+                }
+            }
+            let byte = data[offset];
+            offset += 1;
+            self.parser.process(std::slice::from_ref(&byte));
+            prefix.push(byte);
+            if OWNER_QUERIES.contains(&prefix.as_slice()) {
+                // vt100 dispatches an OSC at ESC, before the backslash of
+                // ST arrives. Keep the reply pending until the full match.
+                if let Some(reply) = self.parser.callbacks_mut().reply.take() {
+                    has_cursor_report |= matches!(reply, TerminalReply::CursorPosition(_));
+                    output.replies.push(reply);
+                    output.data.push(0x18);
+                } else {
+                    output.data.extend_from_slice(&prefix);
+                }
+                prefix.clear();
+            } else if !is_owner_query_prefix(&prefix) {
+                self.parser.callbacks_mut().reply.take();
+                // An ESC that looked like part of ST can start the next
+                // query instead. Preserve that suffix if it still matches.
+                let public_len = prefix[1..]
+                    .iter()
+                    .rposition(|byte| *byte == 0x1b)
+                    .map(|index| index + 1)
+                    .filter(|&start| is_owner_query_prefix(&prefix[start..]))
+                    .unwrap_or(prefix.len());
+                output.data.extend_from_slice(&prefix[..public_len]);
+                prefix.drain(..public_len);
+            }
+            // The native query precedes public child output. Once output
+            // progressed, even a later query back at 1;1 needs its own reply.
+            // Output after a query in this same read must not discard that
+            // query's preanswer before the caller writes its captured reports.
+            if !output.data.is_empty() && !has_cursor_report {
+                self.pty.discard_startup_cursor_preanswer();
+            }
+        }
+        self.query_prefix = prefix;
+        self.record_parsed_output(data);
+        output
+    }
+
+    fn record_parsed_output(&mut self, data: &[u8]) {
         // Issue #4909: publish the child's bracketed-paste mode on the shared
         // PTY handle, where prompt injection reads it without the pane lock.
         self.pty
             .set_bracketed_paste(self.parser.screen().bracketed_paste());
+        // Codex renders this header on the first visible row, including when
+        // --no-alt-screen is used. Read parsed cells so split/ANSI output and
+        // old scrollback cannot masquerade as the active input surface.
+        let screen = self.parser.screen();
+        let cols = screen.size().1;
+        const TRANSCRIPT_HEADER: &str = "/ T R A N S C R I P T";
+        // The minimum agent pane width is 20: Codex clips the final letter
+        // there. Trim padding because vt100 rows omit trailing blank cells.
+        let header = TRANSCRIPT_HEADER[..usize::from(cols).min(TRANSCRIPT_HEADER.len())].trim_end();
+        self.pty.set_transcript_overlay(
+            cols >= 20
+                && screen.rows(0, cols).next().is_some_and(|row| {
+                    row.strip_prefix(header)
+                        .is_some_and(|tail| tail.chars().all(|c| c == ' ' || c == '/'))
+                }),
+        );
         self.output_seq = NEXT_OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-        self.incomplete_escape_tail = if self.incomplete_escape_tail.is_empty() {
-            incomplete_escape_suffix(data).to_vec()
+        self.incomplete_output_tail = if self.incomplete_output_tail.is_empty() {
+            incomplete_output_suffix(data).to_vec()
         } else {
-            let mut carried = std::mem::take(&mut self.incomplete_escape_tail);
+            let mut carried = std::mem::take(&mut self.incomplete_output_tail);
             carried.extend_from_slice(data);
-            incomplete_escape_suffix(&carried).to_vec()
+            incomplete_output_suffix(&carried).to_vec()
         };
-        if self.incomplete_escape_tail.len() > MAX_INCOMPLETE_ESCAPE_TAIL {
-            // A string sequence this long is not one the PTY split; treat it
-            // as abandoned rather than letting the tail grow unbounded.
-            self.incomplete_escape_tail.clear();
+        if self.incomplete_output_tail.len() > MAX_INCOMPLETE_OUTPUT_TAIL {
+            let marker = if self.incomplete_output_tail.starts_with(b"\x1b]") {
+                // An invalid selector prevents replayed title/clipboard effects.
+                Some(b"\x1b]_".as_slice())
+            } else if self.incomplete_output_tail.starts_with(b"\x1b_") {
+                Some(b"\x1b_".as_slice())
+            } else {
+                None
+            };
+            if let Some(marker) = marker {
+                // Future string payload stays invisible until its own terminator.
+                let utf8 = incomplete_output_suffix(&self.incomplete_output_tail[2..]).to_vec();
+                self.incomplete_output_tail = marker.to_vec();
+                self.incomplete_output_tail.extend_from_slice(&utf8);
+            } else {
+                self.incomplete_output_tail.clear();
+            }
         }
+        let grok_readiness =
+            if self.incomplete_output_tail.is_empty() && self.query_prefix.is_empty() {
+                grok_prompt_readiness(self.parser.screen())
+            } else {
+                GrokPromptReadiness::Unknown
+            };
+        self.pty.set_grok_prompt_readiness(grok_readiness);
+    }
+
+    /// At physical EOF an unfinished candidate cannot become a handled query.
+    /// Publish its original bytes once, with a fresh stream position.
+    pub fn finish_owner_output(&mut self) -> Vec<u8> {
+        if self.query_prefix.is_empty() {
+            return Vec::new();
+        }
+        self.pty.discard_startup_cursor_preanswer();
+        self.snapshot_cache.take();
+        self.output_seq = NEXT_OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+        self.parser.callbacks_mut().reply.take();
+        std::mem::take(&mut self.query_prefix)
     }
 
     /// Get the current vt100 screen.
@@ -369,12 +720,20 @@ impl Pane {
     /// cursor/attributes are best effort. Representable saved states remain
     /// exact.
     pub fn snapshot_bytes(&self) -> Vec<u8> {
-        let mut snapshot = self
-            .parser
-            .screen()
-            .snapshot_formatted(SNAPSHOT_SCROLLBACK_REPLAY_LIMIT);
-        snapshot.extend_from_slice(&self.incomplete_escape_tail);
-        snapshot
+        self.snapshot_cache
+            .get_or_init(|| {
+                let mut snapshot = self
+                    .parser
+                    .screen()
+                    .snapshot_formatted(SNAPSHOT_SCROLLBACK_REPLAY_LIMIT);
+                // A withheld query belongs to the owner. For a split OSC
+                // terminator, the parsed tail is just its trailing ESC.
+                if !self.query_prefix.ends_with(&self.incomplete_output_tail) {
+                    snapshot.extend_from_slice(&self.incomplete_output_tail);
+                }
+                snapshot
+            })
+            .clone()
     }
 
     /// Get the current pane status.
@@ -427,25 +786,12 @@ impl Pane {
         self.last_exit.as_ref()
     }
 
-    /// Join the last `max_lines` non-empty screen rows into a single line.
-    ///
-    /// The final frame is the only readable trace of what the child was doing
-    /// when it went away. Shared by the logged exit record (Issue #3341) and
-    /// the persistent error detail (Issue #3274) so both describe the same
-    /// frame instead of drifting apart.
+    /// Join the last `max_lines` non-empty screen rows with spaces.
     pub fn screen_tail(&self, max_lines: usize) -> Option<String> {
         if max_lines == 0 {
             return None;
         }
-        let contents = self.parser.screen().contents();
-        let lines: Vec<&str> = contents
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let start = lines.len().saturating_sub(max_lines);
-        let tail = lines[start..].join(" ");
-        (!tail.is_empty()).then_some(tail)
+        screen_tail_text(&self.parser.screen().contents(), max_lines, " ")
     }
 
     /// Record the child exit in the Process facet log stream, mirroring the
@@ -502,7 +848,11 @@ impl Pane {
     /// `resize_parser_preserving_state` regressions inside the parser.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let started = std::time::Instant::now();
+        // Require a fresh child redraw after changing the observed geometry.
+        self.pty
+            .set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
         self.pty.resize(cols, rows)?;
+        self.snapshot_cache.take();
         let pty_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let parser_started = std::time::Instant::now();
         resize_parser_preserving_state(&mut self.parser, rows, cols);
@@ -530,6 +880,18 @@ impl Pane {
     pub fn reader(&self) -> Result<Box<dyn std::io::Read + Send>, TerminalError> {
         self.pty.reader()
     }
+}
+
+/// Join the last `max_lines` non-empty rows of a rendered terminal screen.
+pub fn screen_tail_text(contents: &str, max_lines: usize, separator: &str) -> Option<String> {
+    let lines: Vec<&str> = contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let tail = lines[start..].join(separator);
+    (!tail.is_empty()).then_some(tail)
 }
 
 #[cfg(test)]
@@ -631,7 +993,7 @@ mod tests {
             {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(100));
         }
         pane.last_exit()
             .cloned()
@@ -761,6 +1123,157 @@ mod tests {
     }
 
     #[test]
+    fn grok_composer_readiness_uses_current_cursor_and_normal_footer() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("grok-composer-input", sleep_command("60"));
+        let pty = pane.shared_pty();
+        assert!(pty.ensure_grok_prompt_input_ready().is_err());
+        // These are the native prefix and root footer, including legacy
+        // ConHost's ASCII prefix. A quoted prompt in history is insufficient.
+        for prefix in ["❯", ">"] {
+            pane.process_bytes(
+                format!(
+                    "\x1b[2J\x1b[20;1H╭{}╮\x1b[21;1H  {prefix} \x1b[22;1H╰{}╯\x1b[24;1HShift+Tab mode\x1b[21;5H\x1b[?25h",
+                    "─".repeat(78), "─".repeat(78),
+                )
+                .as_bytes(),
+            );
+            assert!(
+                pty.ensure_grok_prompt_input_ready().is_ok(),
+                "idle {prefix}"
+            );
+            pane.process_bytes(
+                b"\x1b[24;1HEnter queue  Shift+Enter/Alt+Enter newline  Shift+Tab mode\x1b[21;5H",
+            );
+            assert!(
+                pty.ensure_grok_prompt_input_ready().is_ok(),
+                "Working {prefix}"
+            );
+        }
+        // A legal one-line paste can soft-wrap NBSP into a visually blank
+        // continuation. Grok keeps the prefix gutter on every text row.
+        pane.process_bytes(
+            format!(
+                "\x1b[2J\x1b[16;1H╭{}╮\x1b[17;1H  ❯ notification\x1b[18;1H    {}\x1b[19;1H    tail\x1b[20;1H╰{}╯\x1b[24;1HEnter send  Shift+Tab mode\x1b[19;9H\x1b[?25h",
+                "─".repeat(78), "\u{a0}".repeat(75), "─".repeat(78),
+            )
+            .as_bytes(),
+        );
+        assert!(pty.ensure_grok_prompt_input_ready().is_ok(), "NBSP wrap");
+        // The native textarea omits its caret when the last row fills exactly.
+        // Its complete current root box and explicit submit hint remain visible.
+        pane.resize(205, 24).unwrap();
+        pane.process_bytes(
+            format!(
+                "\x1b[2J\x1b[20;1H╭{}╮\x1b[21;1H  ❯ {}\x1b[22;1H╰{}╯\x1b[24;1HEnter send  Shift+Tab mode\x1b[?25l",
+                "─".repeat(203), "x".repeat(200), "─".repeat(203),
+            )
+            .as_bytes(),
+        );
+        assert!(pty.ensure_grok_prompt_input_ready().is_err(), "hidden body");
+        assert!(
+            pty.ensure_grok_prompt_submit_ready().is_ok(),
+            "owned exact fill"
+        );
+        pane.process_bytes(
+            "\x1b[2J\x1b[H❯ historical prompt\x1b[24;1HEnter send  Shift+Tab mode\x1b[?25l"
+                .as_bytes(),
+        );
+        assert!(
+            pty.ensure_grok_prompt_input_ready().is_err(),
+            "hidden history"
+        );
+        assert!(
+            pty.ensure_grok_prompt_submit_ready().is_err(),
+            "hidden history submit"
+        );
+        // Feedback retains the root footer and history to its left, but its
+        // own visible caret cannot borrow a historical user prompt prefix.
+        pane.process_bytes(
+            format!(
+                "\x1b[2J\x1b[20;1H╭{}╮\x1b[21;1H  ❯ \x1b[22;1H╰{}╯\x1b[11;1H  ❯ previous prompt\x1b[8;33H┌ Feedback ┐\x1b[9;33H│ Write  Drafts\x1b[10;33H├─────────\x1b[11;33H│  Tell us what happened\x1b[15;33H└─────────┘\x1b[24;1HShift+Tab mode\x1b[11;36H\x1b[?25h",
+                "─".repeat(203), "─".repeat(203),
+            )
+            .as_bytes(),
+        );
+        assert!(
+            pty.ensure_grok_prompt_input_ready().is_err(),
+            "Feedback caret above the current root box"
+        );
+        pane.process_bytes(b"\x1b[2J\x1b[H1. Yes, always allow\x1b[24;1H1/2 select  Ctrl+O always-approve\x1b[?25l");
+        assert!(pty.ensure_grok_prompt_input_ready().is_err());
+        pty.write_input(b"\x1b").expect("ordinary recovery input");
+        pane.process_bytes(
+            "\x1b[2J\x1b[H❯ pattern\x1b[24;1HEnter save  Esc cancel\x1b[1;10H\x1b[?25h".as_bytes(),
+        );
+        assert!(
+            pty.ensure_grok_prompt_input_ready().is_err(),
+            "pattern editor"
+        );
+        pane.process_bytes("\x1b[2J\x1b[H❯ historical prompt\x1b[24;1HShift+Tab mode\x1b[23;1Hunknown surface\x1b[?25h".as_bytes());
+        assert!(
+            pty.ensure_grok_prompt_input_ready().is_err(),
+            "cursor outside composer"
+        );
+        let _ = pane.kill();
+    }
+
+    /// Issue #5839: prompt transactions must not feed Codex's Transcript/Find
+    /// surface, including a transaction reserved before the overlay appeared.
+    #[test]
+    fn transcript_overlay_refuses_prompt_input_and_allows_raw_key_recovery() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-transcript-input", sleep_command("60"));
+        let pty = pane.shared_pty();
+        pane.process_bytes(b"\x1b[2J\x1b[Hquoted / T R A N S C R I P T\r\nFind: in documentation");
+        let reservation = pty.reserve_input_transaction().expect("ordinary output");
+
+        // Codex --no-alt-screen also renders this header; DECSET 1049 is not
+        // required. The parser must join a header split across output chunks.
+        pane.process_bytes(b"\x1b[2J\x1b[H/ T R A N S C");
+        pane.process_bytes(b" R I P T / / / /\x1b[21;1HFind: ");
+        let error = reservation
+            .write_input(b"notification")
+            .expect_err("overlay blocks reserved input");
+        assert!(error.to_string().contains("Transcript"), "{error}");
+        let authorize_called = std::cell::Cell::new(false);
+        assert!(reservation
+            .write_input_authorized(b"notification", |_| {
+                authorize_called.set(true);
+                Ok(())
+            })
+            .is_err());
+        assert!(
+            !authorize_called.get(),
+            "refusal must precede the physical commit"
+        );
+        drop(reservation);
+        assert!(
+            pty.reserve_input_transaction().is_err(),
+            "overlay blocks new delivery"
+        );
+
+        // Agent panes can shrink to twenty columns, clipping the final T.
+        pane.resize(20, 24).expect("narrow pane");
+        pane.process_bytes(b"\x1b[2J\x1b[H/ T R A N S C R I P \x1b[21;1HFind: ");
+        assert!(
+            pty.reserve_input_transaction().is_err(),
+            "clipped overlay still blocks delivery"
+        );
+
+        // Raw user keys can close the overlay. The next rendered composer
+        // clears the guard and allows notification delivery again.
+        pty.write_input(b"\x1b").expect("raw Esc remains available");
+        pane.process_bytes(b"\x1b[2J\x1b[Hcodex\r\n> ");
+        let reservation = pty.reserve_input_transaction().expect("composer recovered");
+        reservation
+            .write_input(b"notification")
+            .expect("normal input");
+        drop(reservation);
+        let _ = pane.kill();
+    }
+
+    #[test]
     fn process_exit_probe_does_not_treat_display_error_as_child_exit() {
         let _pty_guard = lock_pty_test();
         let mut pane = test_pane("test-exit-proof", sleep_command("60"));
@@ -782,7 +1295,7 @@ mod tests {
                 );
                 return;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(100));
         }
         panic!("killed child was not reaped");
     }
@@ -816,6 +1329,33 @@ mod tests {
         let mut screen = screen.clone();
         screen.set_scrollback(usize::MAX);
         screen
+    }
+
+    #[test]
+    fn test_semantic_snapshot_clears_history_without_erasing_visible_screen() {
+        let mut source = vt100::Parser::new(3, 8, 32);
+        source.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        let visible = source.screen().clone();
+        source.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(source.screen().scrollback(), 2);
+
+        source.process(b"\x1b[3J");
+
+        assert_eq!(source.screen().scrollback(), 0);
+        assert_eq!(screen_at_oldest_scrollback(source.screen()).scrollback(), 0);
+        assert_eq!(
+            source.screen().contents_formatted(),
+            visible.contents_formatted()
+        );
+        assert_eq!(source.screen().cursor_position(), visible.cursor_position());
+        let replay = replay_snapshot(&source, 32);
+        assert_eq!(screen_at_oldest_scrollback(replay.screen()).scrollback(), 0);
+        assert_eq!(replay.screen().contents(), visible.contents());
+
+        source.process(b"\r\nsix");
+        let oldest = screen_at_oldest_scrollback(source.screen());
+        assert_eq!(oldest.scrollback(), 1);
+        assert_eq!(oldest.contents(), "three\nfour\nfive");
     }
 
     #[test]
@@ -856,6 +1396,46 @@ mod tests {
             pending_replay.screen().cursor_position(),
             pending_source.screen().cursor_position()
         );
+    }
+
+    #[test]
+    fn test_semantic_snapshot_retains_top_anchored_scroll_region_history() {
+        let mut source = vt100::Parser::new(6, 20, 5000);
+        // Codex inline reserves the bottom rows for its composer and scrolls
+        // the transcript above it with DECSTBM and line feeds.
+        source.process(b"\x1b[6;1Hcomposer\x1b[1;4r\x1b[1;1H");
+        for line in 1..=1500 {
+            source.process(format!("line-{line:04}\r\n").as_bytes());
+        }
+        let oldest = screen_at_oldest_scrollback(source.screen());
+        assert!(oldest.scrollback() >= 1000);
+        assert!(oldest.contents().contains("line-0001"));
+
+        let replay = replay_snapshot(&source, 5000);
+        let restored = screen_at_oldest_scrollback(replay.screen());
+        assert_eq!(restored.scrollback(), oldest.scrollback());
+        assert_eq!(restored.contents(), oldest.contents());
+        assert_eq!(replay.screen().contents(), source.screen().contents());
+        assert!(replay.screen().contents().contains("composer"));
+    }
+
+    #[test]
+    fn test_interior_scroll_region_does_not_add_history() {
+        let mut source = vt100::Parser::new(6, 20, 5000);
+        source.process(b"header\x1b[2;4r\x1b[2;1H");
+        for _ in 0..10 {
+            source.process(b"interior\r\n");
+        }
+        assert_eq!(screen_at_oldest_scrollback(source.screen()).scrollback(), 0);
+        assert!(source.screen().contents().starts_with("header"));
+    }
+
+    #[test]
+    fn test_partial_region_explicit_scroll_does_not_add_history() {
+        let mut source = vt100::Parser::new(6, 20, 5000);
+        source.process(b"first\x1b[2;1Hsecond\x1b[1;4r\x1b[S");
+        assert_eq!(screen_at_oldest_scrollback(source.screen()).scrollback(), 0);
+        assert!(source.screen().contents().starts_with("second"));
     }
 
     #[test]
@@ -1274,6 +1854,35 @@ mod tests {
     }
 
     #[test]
+    fn test_semantic_snapshot_preserves_top_anchored_partial_region_history() {
+        let mut source = vt100::Parser::new(4, 8, 32);
+        source.process(b"one\r\ntwo\r\nthree\r\nstatus");
+        source.process(b"\x1b[1;3r\x1b[3;1H\r\n\x1b[r");
+
+        assert_eq!(source.screen().contents(), "two\nthree\n\nstatus");
+        let oldest = screen_at_oldest_scrollback(source.screen());
+        assert_eq!(oldest.scrollback(), 1);
+
+        let replay = replay_snapshot(&source, 32);
+        let replay_oldest = screen_at_oldest_scrollback(replay.screen());
+        assert_eq!(replay_oldest.scrollback(), 1);
+        assert_eq!(replay_oldest.contents(), oldest.contents());
+        assert_eq!(replay.screen().contents(), source.screen().contents());
+
+        let mut explicit_scroll = vt100::Parser::new(4, 8, 32);
+        explicit_scroll.process(b"one\r\ntwo\r\nthree\r\nstatus\x1b[1;3r\x1b[1S");
+        assert_eq!(
+            explicit_scroll.screen().contents(),
+            source.screen().contents()
+        );
+        assert_eq!(
+            screen_at_oldest_scrollback(explicit_scroll.screen()).scrollback(),
+            0,
+            "explicit partial-region scroll must retain its existing no-history behavior"
+        );
+    }
+
+    #[test]
     fn test_semantic_snapshot_preserves_scroll_region_for_lf_continuation() {
         let mut source = vt100::Parser::new(5, 8, 32);
         source.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
@@ -1283,6 +1892,8 @@ mod tests {
         source.process(b"\nX");
         replay.process(b"\nX");
 
+        assert_eq!(screen_at_oldest_scrollback(source.screen()).scrollback(), 0);
+        assert_eq!(screen_at_oldest_scrollback(replay.screen()).scrollback(), 0);
         assert_eq!(replay.screen().contents(), source.screen().contents());
         assert_eq!(
             replay.screen().cursor_position(),
@@ -1330,6 +1941,8 @@ mod tests {
 
         source.process(b"\x1b8R\nN");
         replay.process(b"\x1b8R\nN");
+        source.process(b"\x1b[3J");
+        replay.process(b"\x1b[3J");
         assert!(replay.screen().alternate_screen());
         assert_eq!(replay.screen().contents(), source.screen().contents());
         assert_eq!(
@@ -1349,6 +1962,39 @@ mod tests {
         assert_eq!(
             replay.screen().cursor_position(),
             source.screen().cursor_position()
+        );
+    }
+
+    #[test]
+    fn unchanged_snapshot_only_allocates_the_returned_bytes() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("idle-snapshot", 6, sleep_command("60"));
+        for line in 0..600 {
+            pane.process_bytes(format!("\x1b[36mhistory-{line:04}\x1b[0m\r\n").as_bytes());
+        }
+        let expected = pane.snapshot_bytes();
+        let before = crate::test_util::thread_allocations();
+        let repeated = pane.snapshot_bytes();
+        let allocations = crate::test_util::thread_allocations().wrapping_sub(before);
+        assert_eq!(repeated, expected);
+        assert!(
+            allocations <= 2,
+            "unchanged snapshot allocated {allocations} times"
+        );
+
+        // Output (including an unfinished escape) and resize must both replace
+        // the serialized state even when the PTY emits nothing after resize.
+        pane.process_bytes(b"changed\x1b[");
+        let changed = pane.snapshot_bytes();
+        assert_ne!(changed, expected);
+        assert!(changed.ends_with(b"\x1b["));
+        pane.process_bytes(b"31mred");
+        let _ = pane.snapshot_bytes();
+        pane.resize(40, 8).unwrap();
+        assert_eq!(
+            pane.snapshot_bytes(),
+            pane.screen()
+                .snapshot_formatted(SNAPSHOT_SCROLLBACK_REPLAY_LIMIT)
         );
     }
 
@@ -1459,6 +2105,146 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_snapshot_bytes_carries_incomplete_utf8_scalar_across_owner_output() {
+        #[derive(Default)]
+        struct ReplacementCallbacks {
+            replacements: usize,
+        }
+
+        impl vt100::Callbacks for ReplacementCallbacks {
+            fn unhandled_char(&mut self, _: &mut vt100::Screen, c: char) {
+                if c == '\u{fffd}' {
+                    self.replacements += 1;
+                }
+            }
+        }
+
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("test-utf8-tail", 6, sleep_command("60"));
+        pane.process_owner_output(b"before \xf0");
+        pane.process_owner_output(b"\x9f\xa6");
+
+        let snapshot = pane.snapshot_bytes();
+        assert!(
+            snapshot.ends_with(b"\xf0\x9f\xa6"),
+            "snapshot must carry the pending UTF-8 scalar prefix"
+        );
+        let mut replay = vt100::Parser::new_with_callbacks(
+            6,
+            80,
+            SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
+            ReplacementCallbacks::default(),
+        );
+        replay.process(&snapshot);
+        let continuation = pane.process_owner_output(b"\x80 after");
+        replay.process(&continuation.data);
+
+        assert_eq!(pane.screen().contents(), "before 🦀 after");
+        assert_eq!(replay.screen().contents(), pane.screen().contents());
+        assert_eq!(
+            replay.screen().cursor_position(),
+            pane.screen().cursor_position()
+        );
+        assert_eq!(replay.callbacks().replacements, 0);
+        assert_eq!(
+            pane.snapshot_bytes(),
+            pane.screen()
+                .snapshot_formatted(SNAPSHOT_SCROLLBACK_REPLAY_LIMIT)
+        );
+        let _ = pane.kill();
+    }
+
+    #[test]
+    fn test_snapshot_bytes_preserves_overlong_osc_context() {
+        #[derive(Default)]
+        struct ReplayCallbacks {
+            side_effects: usize,
+        }
+        impl vt100::Callbacks for ReplayCallbacks {
+            fn set_window_title(&mut self, _: &mut vt100::Screen, _: &[u8]) {
+                self.side_effects += 1;
+            }
+            fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, _: &[u8], _: &[u8]) {
+                self.side_effects += 1;
+            }
+        }
+
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("test-osc-tail", 6, sleep_command("60"));
+        for terminator in [b"\x07".as_slice(), b"\x18", b"\x1a", b"\x1b\\"] {
+            pane.process_owner_output(b"\x1bc before \x1b]0;");
+            pane.process_owner_output(&vec![b'x'; MAX_INCOMPLETE_OUTPUT_TAIL + 1]);
+            // Overflow again mid-scalar, preserving the streaming decoder prefix.
+            let mut overflow = vec![b'x'; MAX_INCOMPLETE_OUTPUT_TAIL + 1];
+            overflow.push(0xf0);
+            pane.process_owner_output(&overflow);
+            assert!(pane.snapshot_bytes().ends_with(b"\xf0"));
+            pane.process_owner_output(b"\x9f\xa6\x80");
+            pane.process_owner_output(&vec![b'x'; MAX_INCOMPLETE_OUTPUT_TAIL + 1]);
+            // A bare OSC introducer would turn this payload into a title command.
+            pane.process_owner_output(b"2;title\xf0\x9f\xa6");
+            assert!(pane.incomplete_output_tail.len() <= MAX_INCOMPLETE_OUTPUT_TAIL);
+            let mut replay = vt100::Parser::new_with_callbacks(
+                6,
+                80,
+                SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
+                ReplayCallbacks::default(),
+            );
+            replay.process(&pane.snapshot_bytes());
+            let rest = [b"\x80".as_slice(), terminator, b" after"].concat();
+            replay.process(&pane.process_owner_output(&rest).data);
+            assert_eq!(pane.screen().contents(), " before  after");
+            assert_eq!(replay.screen().contents(), pane.screen().contents());
+            assert_eq!(
+                replay.screen().cursor_position(),
+                pane.screen().cursor_position()
+            );
+            assert_eq!(replay.callbacks().side_effects, 0);
+            // A snapshot after termination must not re-enter the discarded OSC.
+            replay.process(&pane.snapshot_bytes());
+            replay.process(&pane.process_owner_output(" 🦀".as_bytes()).data);
+            assert_eq!(replay.screen().contents(), pane.screen().contents());
+            assert!(pane.incomplete_output_tail.is_empty());
+        }
+        let _ = pane.kill();
+    }
+
+    #[test]
+    fn test_snapshot_bytes_preserves_overlong_apc_context() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("test-apc-tail", 6, sleep_command("60"));
+        for terminator in [b"\x18".as_slice(), b"\x1a", b"\x1b\\"] {
+            pane.process_owner_output(b"\x1bc before \x1b_");
+            pane.process_owner_output(&vec![b'x'; MAX_INCOMPLETE_OUTPUT_TAIL + 1]);
+            // The new scalar starts only after the ASCII payload overflowed.
+            pane.process_owner_output(b"\xf0");
+            assert!(pane.snapshot_bytes().ends_with(b"\xf0"));
+            pane.process_owner_output(b"\x9f\xa6");
+            assert!(pane.snapshot_bytes().ends_with(b"\xf0\x9f\xa6"));
+            assert!(pane.incomplete_output_tail.len() <= MAX_INCOMPLETE_OUTPUT_TAIL);
+            let mut replay = vt100::Parser::new(6, 80, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT);
+            replay.process(&pane.snapshot_bytes());
+            replay.process(&pane.process_owner_output(b"\x80\x07").data);
+            assert_eq!(replay.screen().contents(), pane.screen().contents());
+            // BEL is payload in APC; a later snapshot must still hide its body.
+            replay.process(&pane.snapshot_bytes());
+            let rest = [b"hidden".as_slice(), terminator, b" after"].concat();
+            replay.process(&pane.process_owner_output(&rest).data);
+            assert_eq!(pane.screen().contents(), " before  after");
+            assert_eq!(replay.screen().contents(), pane.screen().contents());
+            assert_eq!(
+                replay.screen().cursor_position(),
+                pane.screen().cursor_position()
+            );
+            assert!(pane.incomplete_output_tail.is_empty());
+            replay.process(&pane.snapshot_bytes());
+            replay.process(&pane.process_owner_output(" 🦀".as_bytes()).data);
+            assert_eq!(replay.screen().contents(), pane.screen().contents());
+        }
+        let _ = pane.kill();
+    }
+
     /// Issue #4095: a restarted window reuses its id but gets a fresh pane.
     /// Its first chunks must sort after any snapshot of the previous pane, or
     /// the client queue would discard them as already-covered output.
@@ -1479,8 +2265,137 @@ mod tests {
     }
 
     #[test]
-    fn test_incomplete_escape_suffix_recognizes_sequence_shapes() {
-        let cases: [(&[u8], &[u8]); 9] = [
+    fn owner_output_consumes_startup_queries_across_pty_reads() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("owner-startup-queries", 6, sleep_command("60"));
+        for (query, reply) in [
+            (b"\x1b[c".as_slice(), TerminalReply::PrimaryDeviceAttributes),
+            (b"\x1b[0c", TerminalReply::PrimaryDeviceAttributes),
+            (b"\x1b]10;?\x07", TerminalReply::ForegroundColor),
+            (b"\x1b]11;?\x1b\\", TerminalReply::BackgroundColor),
+        ] {
+            // Every byte arrives separately, including the two-byte OSC
+            // terminator. A snapshot between reads must not expose a prefix.
+            for byte in &query[..query.len() - 1] {
+                let output = pane.process_owner_output(&[*byte]);
+                assert!(output.data.is_empty());
+                assert!(output.replies.is_empty());
+            }
+            assert!(!pane.snapshot_bytes().ends_with(b"\x1b"));
+            let output = pane.process_owner_output(&query[query.len() - 1..]);
+            assert_eq!(output.data, b"\x18", "query {query:?}");
+            assert_eq!(output.replies, [reply], "query {query:?}");
+        }
+
+        // A lone ESC at the end of an OSC may start a new query instead
+        // of terminating that OSC with ST.
+        let interrupted = pane.process_owner_output(b"\x1b]11;?\x1b[cX");
+        assert_eq!(interrupted.data, b"\x1b]11;?\x18X");
+        assert_eq!(
+            interrupted.replies,
+            [TerminalReply::PrimaryDeviceAttributes]
+        );
+
+        let custom = b"\x1b]11;#ffaa00\x07\x1b]11;?\x07";
+        let output = pane.process_owner_output(custom);
+        assert_eq!(output.data, custom);
+        assert!(output.replies.is_empty());
+        let restored = pane.process_owner_output(b"\x1b]111\x07\x1b]11;?\x07");
+        assert_eq!(restored.data, b"\x1b]111\x07\x18");
+        assert_eq!(restored.replies, [TerminalReply::BackgroundColor]);
+    }
+
+    #[test]
+    fn owner_output_consumes_each_split_cursor_query_at_its_actual_cursor() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("owner-cursor-query", 6, sleep_command("60"));
+        for split in 0..=CURSOR_POSITION_QUERY.len() {
+            pane.process_owner_output(b"\x1b[4;8H");
+            let first = pane.process_owner_output(&CURSOR_POSITION_QUERY[..split]);
+            if split < CURSOR_POSITION_QUERY.len() {
+                assert!(first.data.is_empty());
+            }
+            if (1..CURSOR_POSITION_QUERY.len()).contains(&split) {
+                assert!(first.replies.is_empty());
+                assert!(!pane
+                    .snapshot_bytes()
+                    .ends_with(&CURSOR_POSITION_QUERY[..split]));
+            }
+            let second = pane.process_owner_output(&CURSOR_POSITION_QUERY[split..]);
+            let displayed: Vec<_> = first.data.into_iter().chain(second.data).collect();
+            assert_eq!(displayed, b"\x18");
+            let reports: Vec<_> = first.replies.into_iter().chain(second.replies).collect();
+            assert_eq!(
+                reports,
+                vec![TerminalReply::CursorPosition(
+                    CursorPositionReport::from_screen_position(3, 7)
+                )]
+            );
+            let following = pane.process_owner_output(b"x");
+            assert_eq!(following.data, b"x");
+            assert!(following.replies.is_empty(), "a query is consumed once");
+        }
+
+        let output = pane.process_owner_output(b"\x1b[2;3H\x1b[6nabc\x1b[6n");
+        assert_eq!(output.data, b"\x1b[2;3H\x18abc\x18");
+        assert_eq!(
+            output.replies,
+            vec![
+                TerminalReply::CursorPosition(CursorPositionReport::from_screen_position(1, 2)),
+                TerminalReply::CursorPosition(CursorPositionReport::from_screen_position(1, 5)),
+            ]
+        );
+        assert!(pane.process_owner_output(b"").replies.is_empty());
+
+        // A new ESC aborts a preceding incomplete escape. Consuming its DSR
+        // must also leave the public parser ready for the following text.
+        for (original, expected) in [
+            (b"\x1b\x1b[6nX".as_slice(), b"\x1b\x18X".as_slice()),
+            (b"\x1b[\x1b[6nX".as_slice(), b"\x1b[\x18X".as_slice()),
+        ] {
+            pane.process_bytes(b"\x1bc");
+            let output = pane.process_owner_output(original);
+            assert_eq!(
+                output.replies.len(),
+                1,
+                "the interrupted query remains owned"
+            );
+            assert_eq!(output.data, expected);
+            let mut public = vt100::Parser::new(6, 80, 0);
+            public.process(&output.data);
+            assert_eq!(public.screen().contents(), "X");
+            assert_eq!(public.screen().contents(), pane.screen().contents());
+            assert_eq!(
+                public.screen().cursor_position(),
+                pane.screen().cursor_position()
+            );
+        }
+
+        // Ordinary ANSI, UTF-8, OSC and queries not owned by this handler keep
+        // their exact bytes, including arbitrary read boundaries.
+        let original =
+            "\x1b]0;title [6n\x07通常\x1b[31mred\x1b[0m\x1b[06n\x1b[?6n\x1b[6K".as_bytes();
+        let mut displayed = Vec::new();
+        for byte in original {
+            let output = pane.process_owner_output(std::slice::from_ref(byte));
+            displayed.extend(output.data);
+            assert!(output.replies.is_empty());
+            assert!(pane.query_prefix.len() < CURSOR_POSITION_QUERY.len());
+        }
+        assert_eq!(displayed, original);
+        let partial = pane.process_owner_output(b"\x1b[6");
+        assert!(partial.data.is_empty());
+        assert!(partial.replies.is_empty());
+        let before_eof = pane.output_seq();
+        assert_eq!(pane.finish_owner_output(), b"\x1b[6");
+        assert!(pane.output_seq() > before_eof);
+        assert!(pane.finish_owner_output().is_empty());
+        let _ = pane.kill();
+    }
+
+    #[test]
+    fn test_incomplete_output_suffix_recognizes_sequence_shapes() {
+        let cases: [(&[u8], &[u8]); 13] = [
             (b"plain text", b""),
             (b"text\x1b", b"\x1b"),
             (b"text\x1b[2", b"\x1b[2"),
@@ -1490,10 +2405,14 @@ mod tests {
             (b"text\x1b]0;title\x07", b""),
             (b"text\x1b]0;title\x1b\\", b""),
             (b"text\x1b(", b"\x1b("),
+            (b"text\x1b[2K\xf0\x9f", b"\xf0\x9f"),
+            (b"text\x1b]0;title \xf0\x9f", b"\x1b]0;title \xf0\x9f"),
+            (b"text\xf0\x90\x80\x80", b""),
+            (b"text\xf0\x80", b""),
         ];
         for (input, expected) in cases {
             assert_eq!(
-                incomplete_escape_suffix(input),
+                incomplete_output_suffix(input),
                 expected,
                 "input {:?}",
                 String::from_utf8_lossy(input)
@@ -1749,6 +2668,7 @@ mod tests {
         let mut pane = test_pane("test-exit-once", exit_code_command(3));
 
         let first = wait_for_exit(&mut pane);
+        // test-hygiene: allow-short-duration lets the clock advance so a re-stamp would differ; no ordering depends on it
         std::thread::sleep(Duration::from_millis(20));
         let _ = pane.check_status();
 
@@ -1789,6 +2709,19 @@ mod tests {
         let _ = pane.kill();
     }
 
+    #[test]
+    fn screen_tail_text_preserves_the_requested_separator() {
+        let screen = "first\n  second  \n\n third\n";
+        assert_eq!(
+            super::screen_tail_text(screen, 2, "\n").as_deref(),
+            Some("second\nthird")
+        );
+        assert_eq!(
+            super::screen_tail_text(screen, 2, " ").as_deref(),
+            Some("second third")
+        );
+    }
+
     /// Issue #3341: gwt logged every `git` spawn but nothing at all for the
     /// agent PTY that matters most. A clean `exit 0` in particular reached no
     /// log line, and the final screen tail was kept only for `Error` exits, so
@@ -1798,7 +2731,7 @@ mod tests {
         let _pty_guard = lock_pty_test();
         let capture = SummaryFieldCapture::default();
         let mut pane = test_pane("test-exit-log", success_command());
-        pane.process_bytes(b"thinking about the next step\r\n");
+        pane.process_bytes(b"old output\r\nfirst\r\n second\r\n\r\nthird\r\n");
 
         {
             use tracing_subscriber::layer::SubscriberExt as _;
@@ -1823,7 +2756,7 @@ mod tests {
         );
         assert_eq!(
             capture.field("screen_tail").as_deref(),
-            Some("thinking about the next step"),
+            Some("first second third"),
             "a clean exit must still log the final screen tail"
         );
         assert_eq!(
@@ -1899,6 +2832,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "child did not exit within {within:?}"
             );
+            // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
             std::thread::sleep(Duration::from_millis(5));
         }
     }

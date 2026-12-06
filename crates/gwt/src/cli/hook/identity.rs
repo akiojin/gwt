@@ -11,7 +11,7 @@ pub(crate) struct GwtSessionId(String);
 
 impl GwtSessionId {
     pub(crate) fn from_env() -> Option<Self> {
-        let value = std::env::var_os(GWT_SESSION_ID_ENV)?;
+        let value = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
         Self::parse(value.to_string_lossy().as_ref())
     }
 
@@ -73,8 +73,10 @@ pub(crate) enum HookAgentSessionId {
 #[serde(from = "RawHookEventWire")]
 pub(crate) struct RawHookEvent {
     tool_name: Option<String>,
+    tool_use_id: Option<String>,
     tool_input: Option<serde_json::Value>,
     session_id: Option<String>,
+    prompt_id: Option<String>,
     transcript_path: Option<String>,
     prompt: Option<String>,
     cwd: Option<String>,
@@ -92,12 +94,18 @@ struct RawHookEventWire {
     tool_name: Option<String>,
     #[serde(rename = "toolName")]
     tool_name_camel: Option<String>,
+    tool_use_id: Option<String>,
+    #[serde(rename = "toolUseId")]
+    tool_use_id_camel: Option<String>,
     tool_input: Option<serde_json::Value>,
     #[serde(rename = "toolInput")]
     tool_input_camel: Option<serde_json::Value>,
     session_id: Option<String>,
     #[serde(rename = "sessionId")]
     session_id_camel: Option<String>,
+    prompt_id: Option<String>,
+    #[serde(rename = "promptId")]
+    prompt_id_camel: Option<String>,
     transcript_path: Option<String>,
     #[serde(rename = "transcriptPath")]
     transcript_path_camel: Option<String>,
@@ -116,8 +124,10 @@ impl From<RawHookEventWire> for RawHookEvent {
     fn from(wire: RawHookEventWire) -> Self {
         Self {
             tool_name: wire.tool_name.or(wire.tool_name_camel),
+            tool_use_id: wire.tool_use_id.or(wire.tool_use_id_camel),
             tool_input: wire.tool_input.or(wire.tool_input_camel),
             session_id: wire.session_id.or(wire.session_id_camel),
+            prompt_id: wire.prompt_id.or(wire.prompt_id_camel),
             transcript_path: wire.transcript_path.or(wire.transcript_path_camel),
             prompt: wire.prompt,
             cwd: wire.cwd,
@@ -149,8 +159,22 @@ impl RawHookEvent {
         HookSessionId::parse(self.session_id.as_deref())
     }
 
+    pub(crate) fn native_prompt_id(&self) -> Option<&str> {
+        self.prompt_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
+
     pub(crate) fn tool_name(&self) -> Option<&str> {
         self.tool_name.as_deref()
+    }
+
+    pub(crate) fn tool_use_id(&self) -> Option<&str> {
+        self.tool_use_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
     }
 
     pub(crate) fn prompt(&self) -> Option<&str> {
@@ -202,53 +226,16 @@ fn is_codex_session(session: &Session) -> bool {
 }
 
 fn codex_thread_id_from_env() -> Option<HookSessionId> {
-    let value = std::env::var_os(CODEX_THREAD_ID_ENV)?;
+    let value = gwt_core::env::var_os(CODEX_THREAD_ID_ENV)?;
     HookSessionId::parse(Some(value.to_string_lossy().as_ref()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use gwt_agent::{AgentId, Session};
+    use gwt_core::test_support::ScopedEnvOverride;
 
     use super::*;
-
-    struct EnvGuard {
-        saved: Vec<(&'static str, Option<OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn new() -> Self {
-            Self { saved: Vec::new() }
-        }
-
-        fn set(&mut self, key: &'static str, value: impl Into<OsString>) {
-            if !self.saved.iter().any(|(saved_key, _)| *saved_key == key) {
-                self.saved.push((key, std::env::var_os(key)));
-            }
-            std::env::set_var(key, value.into());
-        }
-
-        fn remove(&mut self, key: &'static str) {
-            if !self.saved.iter().any(|(saved_key, _)| *saved_key == key) {
-                self.saved.push((key, std::env::var_os(key)));
-            }
-            std::env::remove_var(key);
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (key, value) in self.saved.iter().rev() {
-                if let Some(value) = value {
-                    std::env::set_var(key, value);
-                } else {
-                    std::env::remove_var(key);
-                }
-            }
-        }
-    }
 
     fn codex_session() -> Session {
         Session::new("/tmp/worktree", "work/recover", AgentId::Codex)
@@ -257,8 +244,10 @@ mod tests {
     fn raw_event(session_id: &str) -> RawHookEvent {
         RawHookEvent {
             tool_name: None,
+            tool_use_id: None,
             tool_input: None,
             session_id: Some(session_id.to_string()),
+            prompt_id: None,
             transcript_path: None,
             prompt: None,
             cwd: None,
@@ -270,12 +259,13 @@ mod tests {
     #[test]
     fn raw_hook_event_accepts_both_key_spellings_and_prefers_snake_case() {
         let raw = RawHookEvent::read_from_str(
-            r#"{"sessionId":"camel","session_id":"snake","toolName":"run_command","tool_name":"Bash","transcriptPath":"/c","transcript_path":"/s"}"#,
+            r#"{"sessionId":"camel","session_id":"snake","promptId":"camel-turn","prompt_id":"snake-turn","toolName":"run_command","tool_name":"Bash","transcriptPath":"/c","transcript_path":"/s"}"#,
         )
         .unwrap()
         .unwrap();
 
         assert_eq!(raw.session_id().unwrap().as_str(), "snake");
+        assert_eq!(raw.native_prompt_id(), Some("snake-turn"));
         assert_eq!(raw.tool_name(), Some("Bash"));
         assert_eq!(raw.transcript_path.as_deref(), Some("/s"));
     }
@@ -304,11 +294,8 @@ mod tests {
 
     #[test]
     fn codex_hook_identity_prefers_thread_id_env_over_placeholder_payload() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut env = EnvGuard::new();
-        env.set(CODEX_THREAD_ID_ENV, "019e4646-9d79-79f0-b74a-df9f74f9f0fd");
+        let _thread_id =
+            ScopedEnvOverride::set(CODEX_THREAD_ID_ENV, "019e4646-9d79-79f0-b74a-df9f74f9f0fd");
         let session = codex_session();
 
         let resolved = resolve_hook_agent_session_id(
@@ -325,11 +312,7 @@ mod tests {
 
     #[test]
     fn codex_hook_identity_rejects_placeholder_without_thread_id_env() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut env = EnvGuard::new();
-        env.remove(CODEX_THREAD_ID_ENV);
+        let _thread_id = ScopedEnvOverride::unset(CODEX_THREAD_ID_ENV);
         let session = codex_session();
 
         let resolved = resolve_hook_agent_session_id(
@@ -342,11 +325,7 @@ mod tests {
 
     #[test]
     fn codex_hook_identity_uses_raw_payload_when_thread_id_env_is_missing() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut env = EnvGuard::new();
-        env.remove(CODEX_THREAD_ID_ENV);
+        let _thread_id = ScopedEnvOverride::unset(CODEX_THREAD_ID_ENV);
         let session = codex_session();
 
         let resolved = resolve_hook_agent_session_id(
@@ -367,6 +346,7 @@ mod tests {
             r#"{
                 "sessionId":"grok-session",
                 "toolName":"ask_user_question",
+                "toolUseId":"grok-tool-call",
                 "toolInput":{"question":"Continue?"},
                 "transcriptPath":"/tmp/grok-transcript.jsonl",
                 "cwd":"/tmp/worktree"
@@ -380,6 +360,7 @@ mod tests {
             Some("grok-session")
         );
         assert_eq!(raw.tool_name(), Some("ask_user_question"));
+        assert_eq!(raw.tool_use_id(), Some("grok-tool-call"));
         assert_eq!(raw.cwd(), Some("/tmp/worktree"));
         let canonical = HookEvent::from(raw);
         assert_eq!(

@@ -39,24 +39,38 @@ export function createProjectIndexSearchSurface({
   requestKnowledgeDetail,
   renderIndexPanelInAllSettingsWindows,
   requestFullIndexStatusRefresh,
+  scheduleFrame,
 }) {
       const indexSearchStateMap = new Map();
-      const indexSearchModel = createUiStateStore({});
+      const indexSearchModel = createUiStateStore({}, { scheduleFrame });
+      const renderedSearchResponses = new WeakMap();
       let indexSearchRequestId = 0;
       const pendingIndexOpenTargetsByPreset = new Map();
-      const indexStatusModel = createUiStateStore({ byProjectRoot: {}, lastChangedProjectRoot: null });
+      const indexStatusModel = createUiStateStore({
+        byProjectRoot: {}, lastChangedProjectRoot: null, renderProjectRoot: null,
+      }, { scheduleFrame });
       function getIndexStatus(projectRoot) {
         const statuses = indexStatusModel.read().byProjectRoot;
         return Object.hasOwn(statuses, projectRoot) ? statuses[projectRoot] : null;
       }
+      // Classify receipts synchronously; only presentation waits for a frame.
+      indexStatusModel.subscribe(snapshot => snapshot.byProjectRoot, () => {
+        const snapshot = indexStatusModel.read();
+        const activeRoot = activeProjectTab()?.project_root;
+        const renderProjectRoot = snapshot.lastChangedProjectRoot === activeRoot
+          ? activeRoot : snapshot.renderProjectRoot === activeRoot ? activeRoot : null;
+        if (renderProjectRoot !== snapshot.renderProjectRoot) {
+          indexStatusModel.update(current => ({ ...current, renderProjectRoot }));
+        }
+      });
       // Independent subscriptions keep both surfaces on the committed snapshot,
       // even if one renderer fails. Initial null avoids late-bound Settings calls.
-      const selectActiveIndexStatus = snapshot => snapshot.lastChangedProjectRoot === activeProjectTab()?.project_root
-        ? snapshot.byProjectRoot[snapshot.lastChangedProjectRoot] : null;
-      indexStatusModel.subscribe(selectActiveIndexStatus, status => {
+      const selectActiveIndexStatus = snapshot => snapshot.renderProjectRoot === activeProjectTab()?.project_root
+        ? snapshot.byProjectRoot[snapshot.renderProjectRoot] : null;
+      indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
         if (status) renderIndexPanelInAllSettingsWindows();
       });
-      indexStatusModel.subscribe(selectActiveIndexStatus, status => {
+      indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
         if (status) renderProjectIndexWindows();
       });
 
@@ -70,6 +84,7 @@ export function createProjectIndexSearchSurface({
           return;
         }
         indexStatusModel.update(snapshot => ({
+          ...snapshot,
           lastChangedProjectRoot: projectRoot,
           byProjectRoot: { ...snapshot.byProjectRoot, [projectRoot]: {
             state: status?.state || "",
@@ -82,6 +97,8 @@ export function createProjectIndexSearchSurface({
         }));
       }
 
+      // Issue #7729 AC-3 (SPEC #7007 item 15): the nine scopes, in the order
+      // of INDEX_SCOPE_IDS, which the health summary counts over.
       const INDEX_SEARCH_SCOPES = Object.freeze([
         { id: "issues", label: "Issues" },
         { id: "specs", label: "SPECs" },
@@ -91,9 +108,9 @@ export function createProjectIndexSearchSurface({
         // so similar prior work can be found before starting duplicate work.
         { id: "works", label: "Work" },
         { id: "reports", label: "Reports" },
+        { id: "memory", label: "Memory" },
         { id: "files", label: "Files" },
         { id: "files-docs", label: "Docs" },
-        { id: "memory", label: "Memory" },
       ]);
       const INDEX_SEARCH_DEFAULT_SCOPES = Object.freeze([
         "issues",
@@ -123,9 +140,9 @@ export function createProjectIndexSearchSurface({
           indexSearchModel.update(snapshot => ({ ...snapshot, [windowId]: {
             searching: false, results: [], suggestions: [], error: "",
           } }));
-          indexSearchStateMap.get(windowId).unsubscribe = indexSearchModel.subscribe(
+          indexSearchStateMap.get(windowId).unsubscribe = indexSearchModel.subscribeFrame(
             snapshot => snapshot[windowId],
-            response => { if (response) renderProjectIndexSearch(windowId); },
+            response => { if (response) renderProjectIndexSearch(windowId, true); },
           );
         }
         return indexSearchStateMap.get(windowId);
@@ -241,8 +258,7 @@ export function createProjectIndexSearchSurface({
         return `${Math.round(score * 100)}% match`;
       }
 
-      function indexSearchVisibleResults(state) {
-        const response = indexSearchModel.read()[state.windowId];
+      function indexSearchVisibleResults(state, response = indexSearchModel.read()[state.windowId]) {
         return [
           ...response.results.map((result) => ({ result, suggestion: false })),
           ...response.suggestions.map((result) => ({ result, suggestion: true })),
@@ -252,6 +268,14 @@ export function createProjectIndexSearchSurface({
       function selectedIndexSearchItem(state) {
         const visible = indexSearchVisibleResults(state);
         return visible[state.selectedResultIndex] || visible[0] || null;
+      }
+
+      function renderedIndexSearchItem(windowId, selectedIndex) {
+        const root = document.querySelector(`[data-id='${CSS.escape(windowId)}'] .index-search-root`);
+        const rendered = renderedSearchResponses.get(root);
+        if (!rendered) return null;
+        const visible = indexSearchVisibleResults({ windowId }, rendered.response);
+        return visible[selectedIndex ?? rendered.selectedResultIndex] || visible[0] || null;
       }
 
       function formatIndexSearchEvidence(result, includeMissing = false) {
@@ -300,6 +324,7 @@ export function createProjectIndexSearchSurface({
         if (scopes.length === 0) {
           invalidateProjectIndexSearchRequest(state);
           updateIndexSearchResponse(state, { error: "Select at least one scope.", searching: false });
+          renderProjectIndexSearch(windowId);
           return;
         }
         const status = activeIndexStatus();
@@ -317,6 +342,7 @@ export function createProjectIndexSearchSurface({
         state.inFlightRequestId = requestId;
         state.inFlightSignature = searchSignature;
         updateIndexSearchResponse(state, { searching: true, error: "" });
+        renderProjectIndexSearch(windowId);
         send({
           kind: "search_project_index",
           id: windowId,
@@ -326,7 +352,6 @@ export function createProjectIndexSearchSurface({
           match_mode: state.matchMode,
           worktree_hash: worktreeHash || null,
         });
-        renderProjectIndexSearch(windowId);
       }
 
       function resyncProjectIndexSearch(windowIds) {
@@ -340,13 +365,17 @@ export function createProjectIndexSearchSurface({
         }
       }
 
-      function renderProjectIndexSearch(windowId) {
+      function renderProjectIndexSearch(windowId, fromFrame = false) {
         const local = ensureIndexSearchState(windowId);
-        const state = { ...local, ...indexSearchModel.read()[windowId] };
+        const response = indexSearchModel.read()[windowId];
+        const state = { ...local, ...response };
         const root = document.querySelector(
           `[data-id='${CSS.escape(windowId)}'] .index-search-root`,
         );
         if (!root) return;
+        // Local operations and remounts hydrate immediately. A pending receipt
+        // must not replace their DOM again with the same committed response.
+        if (fromFrame && renderedSearchResponses.get(root)?.response === response) return;
         const status = activeIndexStatus();
         const statusRefreshPending = ensureIndexStatusRefresh(local, status);
         const searchPanel = root.querySelector("[data-index-panel='search']");
@@ -374,6 +403,7 @@ export function createProjectIndexSearchSurface({
             send,
           });
         }
+        renderedSearchResponses.set(root, { response, selectedResultIndex: state.selectedResultIndex });
       }
 
       function renderProjectIndexSearchControls(root, state, status, statusRefreshPending = false) {
@@ -460,16 +490,16 @@ export function createProjectIndexSearchSurface({
         if (!summaryNode) return;
         clearChildren(summaryNode);
         const summary = buildIndexHealthSummary(status);
-        const { readyCount, degradedScopes } = summary;
-        summaryNode.classList.toggle("is-degraded", degradedScopes.length > 0);
+        const attentionScopes = summary.available ? summary.attentionScopes : [];
+        summaryNode.classList.toggle("is-degraded", attentionScopes.length > 0);
         summaryNode.classList.toggle("is-unavailable", !summary.available);
         summaryNode.classList.toggle("is-refreshing", !summary.available && statusRefreshPending);
-        summaryNode.classList.toggle("is-ready", summary.available && degradedScopes.length === 0);
+        summaryNode.classList.toggle("is-ready", summary.available && attentionScopes.length === 0);
 
         const inline = makeEl("div", { className: "index-search-health-inline" });
         inline.appendChild(makeEl("strong", {
           text: summary.available
-            ? `${readyCount} ready`
+            ? `Ready ${summary.scopeReadyCount}/${summary.scopeTotal}`
             : statusRefreshPending
               ? "Refreshing status"
               : "Status unavailable",
@@ -488,16 +518,18 @@ export function createProjectIndexSearchSurface({
           summaryNode.appendChild(inline);
           return;
         }
-        if (degradedScopes.length === 0) {
-          inline.appendChild(makeEl("span", { text: `${summary.totalCount} scopes indexed` }));
+        if (attentionScopes.length === 0) {
+          inline.appendChild(makeEl("span", { text: "All search scopes are indexed" }));
           summaryNode.appendChild(inline);
           return;
         }
 
-        inline.appendChild(makeEl("span", { text: `${summary.degradedCount} degraded` }));
+        inline.appendChild(makeEl("span", {
+          text: `${summary.scopeTotal - summary.scopeReadyCount} need attention`,
+        }));
         inline.appendChild(makeEl("span", {
           className: "index-search-health-scopes",
-          text: degradedScopes.map((scope) => scope.label).join(", "),
+          text: attentionScopes.map((scope) => scope.label).join(", "),
         }));
         inline.appendChild(makeEl("button", {
           className: "index-health-cta",
@@ -694,7 +726,7 @@ export function createProjectIndexSearchSurface({
           requestKnowledgeDetail(windowId, knowledgeKind, number);
           return;
         }
-        pendingIndexOpenTargetsByPreset.set(knowledgeKind === "issue" ? "settings" : preset, { knowledgeKind, number });
+        pendingIndexOpenTargetsByPreset.set(knowledgeKind === "issue" ? "issue" : preset, { knowledgeKind, number });
       }
 
       // SPEC-3064 Phase 3 (E3): the Index window mount moved here from the
@@ -841,8 +873,7 @@ export function createProjectIndexSearchSurface({
           body.querySelector(".index-result-list").addEventListener("dblclick", (event) => {
             const row = event.target.closest("[data-result-index]");
             if (!row) return;
-            state.selectedResultIndex = Number(row.dataset.resultIndex || 0);
-            const result = selectedIndexSearchItem(state)?.result;
+            const result = renderedIndexSearchItem(windowData.id, Number(row.dataset.resultIndex || 0))?.result;
             openIndexResultTarget(result);
           });
           body.querySelector(".index-result-list").addEventListener("keydown", (event) => {
@@ -854,13 +885,13 @@ export function createProjectIndexSearchSurface({
               moveIndexResultSelection(windowData.id, -1);
             } else if (event.key === "Enter") {
               event.preventDefault();
-              const result = selectedIndexSearchItem(state)?.result;
+              const result = renderedIndexSearchItem(windowData.id)?.result;
               openIndexResultTarget(result);
             }
           });
           body.querySelector(".index-result-detail").addEventListener("click", (event) => {
             if (!event.target.closest("[data-action='open-index-result']")) return;
-            const result = selectedIndexSearchItem(state)?.result;
+            const result = renderedIndexSearchItem(windowData.id)?.result;
             openIndexResultTarget(result);
           });
           renderProjectIndexSearch(windowData.id);

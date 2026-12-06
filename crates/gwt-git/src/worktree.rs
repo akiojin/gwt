@@ -19,6 +19,33 @@ const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const REMOTE_TRACKING_FETCH_MAX_ATTEMPTS: usize = 3;
 const REMOTE_TRACKING_FETCH_RETRY_DELAY: Duration = Duration::from_millis(150);
 
+/// A background remote-branch publication still in flight (Issue #7670),
+/// keyed by the repository and branch that started it (Issue #7723). The
+/// thread yields `Err("<branch>: <error>")` when its publication failed.
+struct RemoteBranchPublication {
+    repo_path: PathBuf,
+    branch: String,
+    handle: JoinHandle<std::result::Result<(), String>>,
+}
+static PENDING_REMOTE_BRANCH_PUBLICATIONS: std::sync::Mutex<Vec<RemoteBranchPublication>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn track_remote_branch_publication(
+    repo_path: &Path,
+    branch: &str,
+    handle: JoinHandle<std::result::Result<(), String>>,
+) {
+    let mut pending = PENDING_REMOTE_BRANCH_PUBLICATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pending.retain(|publication| !publication.handle.is_finished());
+    pending.push(RemoteBranchPublication {
+        repo_path: repo_path.to_path_buf(),
+        branch: branch.to_string(),
+        handle,
+    });
+}
+
 /// Information about a single worktree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorktreeInfo {
@@ -98,10 +125,10 @@ pub enum ResidentBranchMaterialization {
     RetainedBranchHead { head: String },
 }
 
-struct GitOutput {
-    success: bool,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct GitOutput {
+    pub(crate) success: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
 /// Issue #4378 AC-4: told about every `git worktree list` run so the host can
@@ -116,7 +143,7 @@ pub fn set_worktree_list_observer(observer: fn(std::time::Instant)) {
     let _ = WORKTREE_LIST_OBSERVER.set(observer);
 }
 
-fn run_git_observing_operation_deadline(
+pub(crate) fn run_git_observing_operation_deadline(
     args: &[&str],
     current_dir: &Path,
 ) -> std::io::Result<GitOutput> {
@@ -260,6 +287,10 @@ impl WorktreeManager {
 
     /// List all worktrees for this repository.
     pub fn list(&self) -> Result<Vec<WorktreeInfo>> {
+        crate::worktree_inventory::list(&self.repo_path, || self.list_uncached())
+    }
+
+    fn list_uncached(&self) -> Result<Vec<WorktreeInfo>> {
         let started = std::time::Instant::now();
         let output = run_git_observing_operation_deadline(
             &["worktree", "list", "--porcelain"],
@@ -398,6 +429,9 @@ impl WorktreeManager {
         let tracking_ref = to_tracking_ref(remote_ref)
             .ok_or_else(|| GwtError::Git(format!("invalid remote ref: {remote_ref}")))?;
 
+        // Git reads shared config even for show-ref. Wait for concurrent
+        // upstream configuration so Windows cannot observe its replacement.
+        let _config_read = crate::repository::lock_repository_config_write(&self.repo_path)?;
         let output = gwt_core::process::run_git_logged(
             &["show-ref", "--verify", "--quiet", &tracking_ref],
             Some(&self.repo_path),
@@ -417,6 +451,7 @@ impl WorktreeManager {
     /// Create a new worktree at `path` for `branch`.
     pub fn create(&self, branch: &str, path: &Path) -> Result<()> {
         let path_arg = path_arg_for_git(path);
+        let _config_write = crate::repository::lock_repository_config_write(&self.repo_path)?;
         let output = gwt_core::process::run_git_logged(
             &["worktree", "add", path_arg.as_str(), branch],
             Some(&self.repo_path),
@@ -447,6 +482,7 @@ impl WorktreeManager {
         }
 
         let path_arg = path_arg_for_git(path);
+        let _config_write = crate::repository::lock_repository_config_write(&self.repo_path)?;
         let output = gwt_core::process::run_git_logged(
             &["worktree", "add", "--detach", path_arg.as_str(), base_ref],
             Some(&self.repo_path),
@@ -680,6 +716,7 @@ impl WorktreeManager {
                 ResidentBranchMaterialization::RetainedBranchHead { head: head.clone() },
             ),
         };
+        let _config_write = crate::repository::lock_repository_config_write(&self.repo_path)?;
         let output = run_git_observing_operation_deadline(&args, &self.repo_path)
             .map_err(|e| GwtError::Git(format!("worktree add {branch}: {e}")))?;
         if !output.success {
@@ -1005,6 +1042,7 @@ impl WorktreeManager {
         }
 
         let path_arg = path_arg_for_git(path);
+        let _config_write = crate::repository::lock_repository_config_write(&self.repo_path)?;
         let output = run_git_observing_operation_deadline(
             &[
                 "worktree",
@@ -1037,6 +1075,12 @@ impl WorktreeManager {
         base_remote_ref: &str,
         new_branch: &str,
     ) -> Result<()> {
+        self.push_remote_branch_from_base(base_remote_ref, new_branch)?;
+        self.fetch_remote_branch_tracking_ref(new_branch)?;
+        Ok(())
+    }
+
+    fn push_remote_branch_from_base(&self, base_remote_ref: &str, new_branch: &str) -> Result<()> {
         let base_ref = normalize_remote_ref(base_remote_ref);
         let push_refspec = format!("{base_ref}:refs/heads/{new_branch}");
         let args = push_args_with_github_token_helper(&push_refspec);
@@ -1048,9 +1092,142 @@ impl WorktreeManager {
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
             return Err(GwtError::Git(stderr));
         }
-
-        self.fetch_remote_branch_tracking_ref(new_branch)?;
         Ok(())
+    }
+
+    /// Create a worktree for a new branch whose remote counterpart does not
+    /// exist yet, without touching the network (Issue #7670).
+    ///
+    /// `new_branch` starts at `base_remote_ref` and is configured to track
+    /// `origin/<new_branch>`, so the first `git push` publishes it under the
+    /// same name. Publishing itself is left to
+    /// [`publish_remote_branch_in_background`](Self::publish_remote_branch_in_background):
+    /// a push that takes minutes must not consume the caller's deadline.
+    pub fn create_from_base_tracking_unpublished_remote(
+        &self,
+        base_remote_ref: &str,
+        new_branch: &str,
+        path: &Path,
+    ) -> Result<()> {
+        let _configuration_lock = self.lock_branch_configuration()?;
+        let base_ref = normalize_remote_ref(base_remote_ref);
+        let path_arg = path_arg_for_git(path);
+        let _config_write = crate::repository::lock_repository_config_write(&self.repo_path)?;
+        // `--no-track`: the base is a remote-tracking ref, and inheriting it as
+        // the upstream would aim the branch's pushes at the base branch.
+        let merge_ref = format!("refs/heads/{new_branch}");
+        let remote_key = format!("branch.{new_branch}.remote");
+        let merge_key = format!("branch.{new_branch}.merge");
+        let steps: [(&str, Vec<&str>); 3] = [
+            (
+                "worktree add --no-track -b",
+                vec![
+                    "worktree",
+                    "add",
+                    "--no-track",
+                    "-b",
+                    new_branch,
+                    path_arg.as_str(),
+                    &base_ref,
+                ],
+            ),
+            (
+                "config branch remote",
+                vec!["config", &remote_key, "origin"],
+            ),
+            (
+                "config branch merge",
+                vec!["config", &merge_key, &merge_ref],
+            ),
+        ];
+        for (label, args) in steps {
+            let output = run_git_observing_operation_deadline(&args, &self.repo_path)
+                .map_err(|e| GwtError::Git(format!("{label}: {e}")))?;
+            if !output.success {
+                return Err(GwtError::Git(git_output_stderr(&output)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Publish `origin/<new_branch>` from `base_remote_ref` on a background
+    /// thread, outside any operation deadline of the caller (Issue #7670).
+    ///
+    /// Best effort: the branch already tracks `origin/<new_branch>`, so a
+    /// failed or lost publication is repaired by the branch's first push. A
+    /// remote branch that has advanced in the meantime rejects this push as a
+    /// non-fast-forward and is left untouched. Each stage's duration is logged
+    /// so a slow remote is attributable.
+    pub fn publish_remote_branch_in_background(&self, base_remote_ref: &str, new_branch: &str) {
+        let manager = Self::new(&self.repo_path);
+        let base_remote_ref = base_remote_ref.to_string();
+        let branch = new_branch.to_string();
+        let spawned = thread::Builder::new()
+            .name("gwt-remote-branch-publish".to_string())
+            .spawn(move || {
+                let push_started = Instant::now();
+                let pushed = manager.push_remote_branch_from_base(&base_remote_ref, &branch);
+                let push_ms = push_started.elapsed().as_secs_f64() * 1000.0;
+                let fetch_started = Instant::now();
+                let result =
+                    pushed.and_then(|()| manager.fetch_remote_branch_tracking_ref(&branch));
+                let fetch_ms = fetch_started.elapsed().as_secs_f64() * 1000.0;
+                match result {
+                    Ok(()) => {
+                        tracing::info!(target: "gwt.launch.timing", branch = %branch,
+                            base = %base_remote_ref, push_ms, fetch_ms,
+                            "remote work branch published after launch");
+                        Ok(())
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: "gwt.launch.timing", branch = %branch,
+                            base = %base_remote_ref, push_ms, fetch_ms, %error,
+                            "remote work branch publication failed; the branch's first push creates it");
+                        Err(format!("{branch}: {error}"))
+                    }
+                }
+            });
+        match spawned {
+            Ok(handle) => track_remote_branch_publication(&self.repo_path, new_branch, handle),
+            Err(error) => tracing::warn!(target: "gwt.launch.timing", branch = new_branch, %error,
+                "remote work branch publication could not start; the branch's first push creates it"),
+        }
+    }
+
+    /// Block, with no time limit, until the background publications this
+    /// repository started for `branch` have finished, and return their first
+    /// failure. Publications of other repositories and branches are neither
+    /// waited for nor reported (Issue #7723). Launches never call this; it
+    /// lets a caller that needs the remote branch (or a test) observe the
+    /// publication instead of guessing its timing. The repository is matched
+    /// by the path this manager was created with. A publication that had
+    /// already finished when a later one started is no longer tracked, so a
+    /// caller still checks the remote branch itself (Issue #7714).
+    pub fn wait_for_remote_branch_publication(
+        &self,
+        branch: &str,
+    ) -> std::result::Result<(), String> {
+        let own = {
+            let mut pending = PENDING_REMOTE_BRANCH_PUBLICATIONS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (own, others) = std::mem::take(&mut *pending)
+                .into_iter()
+                .partition::<Vec<_>, _>(|publication| {
+                    publication.repo_path == self.repo_path && publication.branch == branch
+                });
+            *pending = others;
+            own
+        };
+        let mut outcome = Ok(());
+        for publication in own {
+            let joined = publication
+                .handle
+                .join()
+                .unwrap_or_else(|_| Err(format!("{branch}: remote branch publication panicked")));
+            outcome = outcome.and(joined);
+        }
+        outcome
     }
 
     /// Delete the remote branch that corresponds to `local_branch`.
@@ -1111,6 +1288,7 @@ impl WorktreeManager {
         let _configuration_lock = self.lock_branch_configuration()?;
         let remote_ref = normalize_remote_ref(remote_ref);
         let path_arg = path_arg_for_git(path);
+        let _config_write = crate::repository::lock_repository_config_write(&self.repo_path)?;
         let output = run_git_observing_operation_deadline(
             &[
                 "worktree",
@@ -1233,7 +1411,10 @@ impl WorktreeManager {
     /// The function is idempotent against missing worktrees, missing
     /// branches, and orphaned worktree metadata: a `git worktree prune`
     /// fallback handles entries whose on-disk path has already vanished.
-    pub fn cleanup_branch(&self, branch: &str) -> Result<()> {
+    ///
+    /// Returns the rescue ref that preserves uncommitted work when the
+    /// removed worktree was dirty (Issue #3649).
+    pub fn cleanup_branch(&self, branch: &str) -> Result<Option<String>> {
         self.cleanup_branch_with_force_filesystem_delete(branch, false)
     }
 
@@ -1248,7 +1429,7 @@ impl WorktreeManager {
         &self,
         branch: &str,
         force_filesystem_delete: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let worktree_path = self
             .list()?
             .into_iter()
@@ -1273,7 +1454,7 @@ impl WorktreeManager {
         branch: &str,
         expected_path: &Path,
         force_filesystem_delete: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let current_path = self
             .list()?
             .into_iter()
@@ -1314,8 +1495,14 @@ impl WorktreeManager {
         branch: &str,
         worktree_path: Option<&Path>,
         force_filesystem_delete: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
+        let mut rescue_ref = None;
         if let Some(path) = worktree_path {
+            // Issue #3649: fail closed — never force-remove a worktree whose
+            // uncommitted work could not be preserved first.
+            if path.exists() {
+                rescue_ref = self.rescue_uncommitted_work(path, branch)?;
+            }
             let remove_result = if force_filesystem_delete {
                 self.remove_force_twice(path)
             } else {
@@ -1337,7 +1524,79 @@ impl WorktreeManager {
         }
 
         crate::branch::delete_local_branch(&self.repo_path, branch, true)?;
-        Ok(())
+        Ok(rescue_ref)
+    }
+
+    /// Snapshot the uncommitted work of the worktree at `path` (tracked
+    /// edits, staged files and untracked non-ignored files) into a commit
+    /// whose parent is the worktree HEAD, and point
+    /// `refs/gwt/rescue/<branch>/<UTC timestamp>-<short sha>` at it
+    /// (Issue #3649). The worktree, its index and the branch are untouched.
+    /// Returns `None` when the worktree has nothing uncommitted.
+    pub fn rescue_uncommitted_work(&self, path: &Path, branch: &str) -> Result<Option<String>> {
+        if !self.is_worktree_dirty(path)? {
+            return Ok(None);
+        }
+        let git = |args: &[&str], index: Option<&Path>| -> Result<String> {
+            let mut command = gwt_core::process::hidden_command("git");
+            command.args(args).current_dir(path);
+            if let Some(index) = index {
+                command.env("GIT_INDEX_FILE", index);
+            }
+            let output = command
+                .output()
+                .map_err(|e| GwtError::Git(format!("rescue git {args:?}: {e}")))?;
+            if !output.status.success() {
+                return Err(GwtError::Git(format!(
+                    "rescue git {args:?} in {}: {}",
+                    path.display(),
+                    command_stderr(&output)
+                )));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+
+        let head = git(&["rev-parse", "--verify", "--quiet", "HEAD"], None).ok();
+        let git_dir = PathBuf::from(git(&["rev-parse", "--absolute-git-dir"], None)?);
+        let index = git_dir.join("gwt-rescue-index");
+        let _ = std::fs::remove_file(&index);
+        let snapshot = (|| {
+            if head.is_some() {
+                git(&["read-tree", "HEAD"], Some(&index))?;
+            }
+            git(&["add", "-A", "--", "."], Some(&index))?;
+            git(&["write-tree"], Some(&index))
+        })();
+        let _ = std::fs::remove_file(&index);
+        let tree = snapshot?;
+
+        let message = format!("gwt rescue: uncommitted work of {branch}");
+        let mut commit_args = vec!["commit-tree", tree.as_str(), "-m", message.as_str()];
+        if let Some(head) = head.as_deref() {
+            commit_args.extend(["-p", head]);
+        }
+        let commit = git(&commit_args, None)?;
+        let timestamp = time::OffsetDateTime::now_utc()
+            .format(time::macros::format_description!(
+                "[year][month][day]T[hour][minute][second]Z"
+            ))
+            .map_err(|e| GwtError::Git(format!("rescue timestamp: {e}")))?;
+        let short = commit.get(..12).unwrap_or(commit.as_str());
+        let rescue_ref = format!(
+            "refs/gwt/rescue/{}/{timestamp}-{short}",
+            branch.trim_matches('/')
+        );
+        git(
+            &["update-ref", rescue_ref.as_str(), commit.as_str(), ""],
+            None,
+        )?;
+        tracing::warn!(
+            branch,
+            worktree = %path.display(),
+            rescue_ref,
+            "saved uncommitted worktree changes before removal"
+        );
+        Ok(Some(rescue_ref))
     }
 }
 
@@ -2008,6 +2267,42 @@ mod tests {
         }
     }
 
+    /// Issue #7723: a wait observes only the publications registered for its
+    /// own repository and branch. The failing publications of another branch
+    /// and another repository are still in flight when the wait returns, so
+    /// they were neither waited for nor reported.
+    #[test]
+    fn remote_branch_publication_wait_ignores_other_repositories_and_branches() {
+        let own_repo = Path::new("/issue-7723/own-repo");
+        let other_repo = Path::new("/issue-7723/other-repo");
+        let held_failure = |message: &str| {
+            let message = message.to_string();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let handle = thread::spawn(move || {
+                let _ = released.recv();
+                Err(message)
+            });
+            (release, handle)
+        };
+        let (release_other_branch, other_branch) = held_failure("feature/config-env-2: failed");
+        let (release_other_repo, other_repo_publication) = held_failure("work/issue-7723: failed");
+        track_remote_branch_publication(own_repo, "feature/config-env-2", other_branch);
+        track_remote_branch_publication(other_repo, "work/issue-7723", other_repo_publication);
+        track_remote_branch_publication(own_repo, "work/issue-7723", thread::spawn(|| Ok(())));
+
+        assert_eq!(
+            WorktreeManager::new(own_repo).wait_for_remote_branch_publication("work/issue-7723"),
+            Ok(()),
+            "another repository's or branch's failure leaked into this wait"
+        );
+
+        drop((release_other_branch, release_other_repo));
+        let _ = WorktreeManager::new(own_repo)
+            .wait_for_remote_branch_publication("feature/config-env-2");
+        let _ =
+            WorktreeManager::new(other_repo).wait_for_remote_branch_publication("work/issue-7723");
+    }
+
     #[test]
     fn remote_tracking_fetch_retries_with_fresh_state_after_cas_conflict() {
         let old_oid = "a11455208099e2197289ba600c21092dcccbdd07";
@@ -2179,9 +2474,9 @@ mod tests {
     fn worktree_listing_honors_the_active_operation_deadline() {
         let repository = tempfile::tempdir().expect("repository");
         init_git_repo(repository.path());
-        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() - Duration::from_millis(1),
-        );
+        let now = Instant::now();
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(now);
+        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(now);
 
         let error = WorktreeManager::new(repository.path())
             .list()
@@ -3401,6 +3696,93 @@ prunable gitdir file points to non-existent location
         assert!(!worktree_path.exists());
     }
 
+    fn git_stdout(path: &Path, args: &[&str]) -> String {
+        let output = gwt_core::process::run_git_logged(args, Some(path)).unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn cleanup_branch_rescues_uncommitted_work_before_removing_worktree() {
+        // Issue #3649: Branch Cleanup force-removes the worktree and deletes
+        // the branch, so a dirty worktree must be snapshotted to a rescue ref
+        // first (tracked edits, staged files, untracked files, branch commits).
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        std::fs::write(repo_path.join("tracked.txt"), "base\n").unwrap();
+        gwt_core::process::run_git_logged(&["add", "tracked.txt"], Some(&repo_path)).unwrap();
+        git_commit_allow_empty(&repo_path, "initial commit");
+
+        let manager = WorktreeManager::new(&repo_path);
+        let worktree_path = sibling_worktree_path(&repo_path, "work/rescue");
+        manager
+            .create_from_base("main", "work/rescue", &worktree_path)
+            .or_else(|_| manager.create_from_base("master", "work/rescue", &worktree_path))
+            .unwrap();
+        git_commit_allow_empty(&worktree_path, "unpushed branch commit");
+        let branch_head = git_stdout(&worktree_path, &["rev-parse", "HEAD"]);
+
+        std::fs::write(worktree_path.join("tracked.txt"), "edited\n").unwrap();
+        std::fs::write(worktree_path.join("staged.txt"), "staged\n").unwrap();
+        gwt_core::process::run_git_logged(&["add", "staged.txt"], Some(&worktree_path)).unwrap();
+        std::fs::write(worktree_path.join("untracked.txt"), "untracked\n").unwrap();
+
+        let rescue_ref = manager
+            .cleanup_branch("work/rescue")
+            .unwrap()
+            .expect("a dirty worktree must produce a rescue ref");
+
+        assert!(!worktree_path.exists());
+        assert!(
+            rescue_ref.starts_with("refs/gwt/rescue/work/rescue/"),
+            "unexpected rescue ref: {rescue_ref}"
+        );
+        assert_eq!(
+            git_stdout(&repo_path, &["rev-parse", &format!("{rescue_ref}^")]),
+            branch_head,
+            "the rescue commit must keep the deleted branch's commits reachable"
+        );
+        for (file, content) in [
+            ("tracked.txt", "edited"),
+            ("staged.txt", "staged"),
+            ("untracked.txt", "untracked"),
+        ] {
+            assert_eq!(
+                git_stdout(&repo_path, &["show", &format!("{rescue_ref}:{file}")]),
+                content
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_branch_does_not_create_rescue_ref_for_clean_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+
+        let manager = WorktreeManager::new(&repo_path);
+        let worktree_path = sibling_worktree_path(&repo_path, "work/clean");
+        manager
+            .create_from_base("main", "work/clean", &worktree_path)
+            .or_else(|_| manager.create_from_base("master", "work/clean", &worktree_path))
+            .unwrap();
+
+        assert_eq!(manager.cleanup_branch("work/clean").unwrap(), None);
+        assert!(!worktree_path.exists());
+        assert_eq!(
+            git_stdout(&repo_path, &["for-each-ref", "refs/gwt/rescue/"]),
+            ""
+        );
+    }
+
     #[test]
     fn cleanup_branch_force_filesystem_mode_removes_locked_worktree() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3659,6 +4041,29 @@ prunable gitdir file points to non-existent location
         assert!(!manager
             .remote_branch_exists("origin/feature/missing")
             .unwrap());
+
+        let holder = crate::repository::lock_repository_config_write(&repo_path).unwrap();
+        let (notice_tx, notice_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            crate::repository::CONFIG_WRITE_CONTENTION.with(|slot| {
+                *slot.borrow_mut() = Some(notice_tx.clone());
+            });
+            let result = manager.remote_branch_exists("origin/develop");
+            notice_tx.send("completed").unwrap();
+            result
+        });
+        // Observe contention rather than guessing when a parallel config
+        // writer has replaced the file. Release and reap even on RED.
+        // test-hygiene: allow-wall-clock-deadline hang guard for the causal lock-contention notification
+        let first_notice = notice_rx.recv_timeout(Duration::from_secs(60));
+        drop(holder);
+        let exists = reader.join().expect("config reader thread").unwrap();
+        assert_eq!(
+            first_notice.expect("reader contention or completion"),
+            "contended",
+            "Issue #5694: ref reads must wait for shared Git config writers"
+        );
+        assert!(exists);
     }
 
     #[test]
@@ -3969,13 +4374,40 @@ prunable gitdir file points to non-existent location
             .unwrap());
 
         let worktree_path = sibling_worktree_path(&repo_path, "feature/materialized");
-        manager
-            .create_from_remote(
+        let common = std::fs::canonicalize(
+            gwt_core::repo_hash::resolve_repository_common_dir(&repo_path).unwrap(),
+        )
+        .unwrap();
+        let holder = gwt_core::operation_deadline::NamedFileLock::acquire(
+            &common.join("gwt-config-write.lock"),
+            "test held config writer",
+        )
+        .unwrap();
+        let (notice_tx, notice_rx) = std::sync::mpsc::channel();
+        let worker_path = worktree_path.clone();
+        let worker = std::thread::spawn(move || {
+            crate::repository::CONFIG_WRITE_CONTENTION.with(|slot| {
+                *slot.borrow_mut() = Some(notice_tx.clone());
+            });
+            let result = manager.create_from_remote(
                 "origin/feature/materialized",
                 "feature/materialized",
-                &worktree_path,
-            )
-            .unwrap();
+                &worker_path,
+            );
+            notice_tx.send("completed").unwrap();
+            result.map_err(|error| error.to_string())
+        });
+        // Observe the writer's actual lock contention or its completion, not
+        // an elapsed-time guess. Always release and reap before asserting RED.
+        // test-hygiene: allow-wall-clock-deadline hang guard for the causal lock-contention notification
+        let first_notice = notice_rx.recv_timeout(Duration::from_secs(60));
+        drop(holder);
+        worker.join().expect("config writer thread").unwrap();
+        assert_eq!(
+            first_notice.expect("writer contention or completion"),
+            "contended",
+            "tracking worktree creation must observe the shared config writer lock"
+        );
         assert!(worktree_path.exists());
 
         let branch_output =

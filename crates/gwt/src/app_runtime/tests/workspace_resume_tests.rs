@@ -1,4 +1,71 @@
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
+
+#[test]
+fn bootstrap_defers_physical_restores_until_runtime_ownership_is_installed() {
+    // Quit can discard PendingApp before the event loop installs its owner
+    // subscribers. Bootstrap therefore prepares restores without starting a
+    // physical process; StartupReady resumes Continue without waiting for UI.
+    let source = include_str!("../startup.rs").replace("\r\n", "\n");
+    for source in [source.clone(), source.replace('\n', "\r\n")] {
+        let source = source.replace("\r\n", "\n");
+        let bootstrap = source
+            .split_once("pub(crate) fn bootstrap(&mut self)")
+            .expect("bootstrap implementation")
+            .1
+            .split_once("\n    }\n")
+            .expect("bootstrap boundary")
+            .0;
+        assert!(
+            !bootstrap.contains("self.start_window("),
+            "startup Quit must not inherit a shell launched before GUI ownership is installed"
+        );
+        assert!(
+            !bootstrap.contains("self.startup_auto_resume_ready_events()"),
+            "Continue must resume after GUI ownership is installed, including legacy PM restores"
+        );
+    }
+}
+
+#[test]
+fn installed_startup_resumes_continue_without_a_browser_ready_event() {
+    // The legacy Git recorder fixtures still replace the process PATH.
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    gwt_core::project_execution_policy::choose(
+        &repo,
+        &gwt_core::project_execution_policy::ChoiceRequest {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: 0,
+            generation: 1,
+            choice: gwt_core::project_execution_policy::Choice::Continue,
+            consent_source_id: "explicit-continue".into(),
+            actor: "browser:fixture".into(),
+            authorized_work_lineage: vec!["pm".into()],
+        },
+    )
+    .unwrap();
+    runtime.bootstrap();
+    assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1"]);
+    runtime.resume_bootstrapped_runtimes();
+    assert!(
+        runtime.pending_startup_pm_tabs.is_empty(),
+        "Continue must consume its prepared PM queue before any browser-ready event"
+    );
+    assert!(recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, UserEvent::Dispatch(_))));
+}
 
 #[test]
 fn startup_reaper_runs_after_restore_selection_before_monitor_and_pm_dispatch() {
@@ -10,9 +77,41 @@ fn startup_reaper_runs_after_restore_selection_before_monitor_and_pm_dispatch() 
         .split_once("pub(super) fn queue_startup_auto_resume_sessions")
         .expect("bootstrap boundary")
         .0;
-    let durable_recovery = bootstrap
-        .find("self.reconcile_durable_fresh_execution_launches()")
-        .expect("durable recovery");
+    let owner = include_str!("../../project_runtime/owner.rs");
+    let owner_start = owner
+        .split_once("pub(crate) fn start(")
+        .expect("owner startup")
+        .1
+        .split_once("fn run(")
+        .expect("owner dispatch boundary")
+        .0;
+    let durable_recovery = owner_start
+        .find("state.initialize_shared_registry()")
+        .expect("owner initialization calls durable recovery");
+    let admission = owner_start
+        .find("state.run(receiver)")
+        .expect("owner admission loop");
+    assert!(
+        durable_recovery < admission,
+        "actual owner recovery must precede restore and Monitor command admission"
+    );
+    let initializer = owner_start
+        .split_once("fn initialize_shared_registry(")
+        .expect("owner initializer")
+        .1;
+    assert!(initializer.contains("super::startup::reconcile_durable_launches"));
+    let readonly_selection = source
+        .split_once("fn load_recovery_session(")
+        .expect("GUI source read")
+        .1;
+    assert!(
+        readonly_selection.contains("durable_launch_recovery_exists"),
+        "GUI must not select a source still owned by launch recovery"
+    );
+    assert!(
+        !readonly_selection.contains("update_session_if_changed"),
+        "GUI selection cannot mutate Session lifecycle before owner admission"
+    );
     let restore_selection = bootstrap
         .find("self.queue_startup_auto_resume_sessions")
         .expect("restore selection");
@@ -22,7 +121,6 @@ fn startup_reaper_runs_after_restore_selection_before_monitor_and_pm_dispatch() 
     let pm_queue = bootstrap
         .find("self.pending_startup_pm_tabs")
         .expect("PM queue");
-    assert!(durable_recovery < restore_selection);
     assert!(restore_selection < generation_reaper);
     assert!(generation_reaper < pm_queue);
 
@@ -42,8 +140,7 @@ fn open_project_restore_resumes_paused_agent_even_after_stopped_drift() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -68,7 +165,7 @@ fn open_project_restore_resumes_paused_agent_even_after_stopped_drift() {
     let mut persisted = empty_workspace_state();
     let mut agent_window =
         sample_window("agent-1", WindowPreset::Agent, WindowProcessStatus::Stopped);
-    agent_window.agent_id = Some("claude".to_string());
+    agent_window.agent_id = Some("fixture".to_string());
     agent_window.session_id = Some("session-open-resume".to_string());
     persisted.windows.push(agent_window);
     persisted.next_z_index = 2;
@@ -77,20 +174,23 @@ fn open_project_restore_resumes_paused_agent_even_after_stopped_drift() {
         title: "Open Resume".to_string(),
         project_root: worktree.clone(),
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-open"));
+    runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    fs::create_dir_all(&runtime.sessions_dir).unwrap();
 
     // The backing session drifted to `Stopped` via idle timeout but was
     // never explicitly closed; it must still be restored (Issue #2942).
     let mut session = gwt_agent::Session::new(
         &worktree,
         "work/open-project-resume",
-        gwt_agent::AgentId::ClaudeCode,
+        gwt_agent::AgentId::Custom("fixture".into()),
     );
     session.id = "session-open-resume".to_string();
+    session.project_state_root = Some(repo.clone());
     session.agent_session_id = Some("native-open-resume".to_string());
     session.restore_window_on_startup = true;
     session.record_hook_event("Stop");
@@ -100,11 +200,32 @@ fn open_project_restore_resumes_paused_agent_even_after_stopped_drift() {
         .save(&runtime.sessions_dir)
         .expect("save resumable session");
 
-    let events = runtime.restore_open_project_windows("tab-open");
-
+    let (command, args) = long_running_test_command();
+    persist_owner_fixture_agent(command, args);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let owner = executor.block_on(production_owner_fixture(&worktree));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut events = runtime.restore_open_project_windows("tab-open");
+    assert_eq!(runtime.pending_auto_resume_sources.len(), 1);
+    assert!(runtime
+        .pending_auto_resume_sources
+        .values()
+        .any(|source| source == "session-open-resume"));
+    drain_queued_blocking_tasks(&tasks);
+    let completion = take_remote_owner_launch_completion(match &runtime.proxy {
+        AppEventProxy::Stub(events) => events,
+        _ => unreachable!(),
+    });
+    assert!(
+        completion.result.is_ok(),
+        "actual restore: {:?}",
+        completion.result.as_ref().err()
+    );
+    events.extend(runtime.handle_remote_owner_launch_complete(completion));
     assert!(
         !events.is_empty(),
-        "Open Project restore should spawn the resumable agent window"
+        "actual restore completion must publish the live window"
     );
     let agent_windows = runtime
         .tab("tab-open")
@@ -119,15 +240,20 @@ fn open_project_restore_resumes_paused_agent_even_after_stopped_drift() {
         agent_windows, 1,
         "the paused placeholder should be replaced by one live agent window"
     );
-    assert_eq!(
-        runtime.pending_auto_resume_sources.len(),
-        1,
-        "the source session must be tracked so it is retired on launch complete"
+    assert!(
+        runtime.pending_auto_resume_sources.is_empty(),
+        "the actual completed restore retires its pending source"
     );
-    assert!(runtime
-        .pending_auto_resume_sources
-        .values()
-        .any(|source| source == "session-open-resume"));
+    let window_id = combined_window_id("tab-open", "agent-1");
+    let projection = &runtime.runtimes[&window_id];
+    let pane = executor
+        .block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
+        .expect("actual restored owner runtime");
+    assert!(pane.pty.try_wait().unwrap().is_none());
+    close_test_owner_runtime(&mut runtime, &window_id);
+    assert!(pane.pty.tree_exit_confirmed());
+    drop(runtime);
+    executor.block_on(owner.shutdown());
 }
 
 // SPEC-1921 Phase 65 (T335): restored Agent-family windows with exact
@@ -140,8 +266,7 @@ fn app_runtime_startup_auto_resume_removes_stale_placeholders_across_agent_famil
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -192,7 +317,7 @@ fn app_runtime_startup_auto_resume_removes_stale_placeholders_across_agent_famil
         title: "Family Restore".to_string(),
         project_root: worktree.clone(),
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
@@ -233,12 +358,7 @@ fn app_runtime_startup_auto_resume_removes_stale_placeholders_across_agent_famil
     }
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     let agent_windows = runtime.tabs[0]
         .workspace
@@ -278,10 +398,18 @@ fn app_runtime_startup_auto_resume_without_exact_id_keeps_placeholder_with_diagn
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
+    run_git(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "unlanded missing native fixture",
+        ],
+    );
     let worktree = temp.path().join("worktrees").join("no-exact-id");
     run_git(
         &repo,
@@ -309,17 +437,20 @@ fn app_runtime_startup_auto_resume_without_exact_id_keeps_placeholder_with_diagn
         title: "No Exact Id".to_string(),
         project_root: worktree.clone(),
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-noid"));
+    runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    fs::create_dir_all(&runtime.sessions_dir).unwrap();
 
     // The Codex placeholder session id is structurally unusable for exact
     // resume, so this session has no exact provider id.
     let mut session =
         gwt_agent::Session::new(&worktree, "work/no-exact-id", gwt_agent::AgentId::Codex);
     session.id = "session-no-exact-id".to_string();
+    session.project_state_root = Some(repo.clone());
     session.agent_session_id = Some("agent-session".to_string());
     session.restore_window_on_startup = true;
     session.record_hook_event("Stop");
@@ -329,13 +460,26 @@ fn app_runtime_startup_auto_resume_without_exact_id_keeps_placeholder_with_diagn
         .expect("save session without exact id");
 
     runtime.seed_restored_window_details();
-    runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let owner = executor.block_on(production_owner_fixture(&worktree));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    drain_startup_auto_resume(&mut runtime);
+    drain_queued_blocking_tasks(&tasks);
+    let completion = take_remote_owner_launch_completion(match &runtime.proxy {
+        AppEventProxy::Stub(events) => events,
+        _ => unreachable!(),
+    });
+    assert_eq!(
+        completion
+            .restore_refusal
+            .as_ref()
+            .map(|refusal| refusal.code.as_str()),
+        Some("no_resume_session")
     );
+    runtime.handle_remote_owner_launch_complete(completion);
+    executor.block_on(owner.shutdown());
 
     let windows = runtime.tabs[0].workspace.persisted().windows.clone();
     assert_eq!(windows.len(), 1, "no fallback window may be spawned");
@@ -375,8 +519,7 @@ fn app_runtime_startup_auto_resume_candidate_skips_generic_paused_detail() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let worktree = temp.path().join("worktrees").join("candidate-detail");
@@ -411,7 +554,7 @@ fn app_runtime_startup_auto_resume_candidate_skips_generic_paused_detail() {
         title: "Candidate Detail".to_string(),
         project_root: worktree.clone(),
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
@@ -451,13 +594,12 @@ fn app_runtime_startup_auto_resume_candidate_skips_generic_paused_detail() {
 }
 
 #[test]
-fn app_runtime_startup_auto_resume_uses_centered_stack_bounds() {
+fn app_runtime_startup_auto_resume_restores_each_eligible_session() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -465,14 +607,14 @@ fn app_runtime_startup_auto_resume_uses_centered_stack_bounds() {
         &repo,
         &["commit", "--allow-empty", "-m", "unlanded restore fixture"],
     );
-    let worktree = temp.path().join("worktrees").join("centered-stack");
+    let worktree = temp.path().join("worktrees").join("restore-all");
     run_git(
         &repo,
         &[
             "worktree",
             "add",
             "-b",
-            "work/centered-stack",
+            "work/restore-all",
             worktree.to_str().expect("worktree path"),
         ],
     );
@@ -484,9 +626,13 @@ fn app_runtime_startup_auto_resume_uses_centered_stack_bounds() {
         &[],
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-auto"));
-    for (index, native_session_id) in ["native-stack-one", "native-stack-two", "native-stack-three"]
-        .into_iter()
-        .enumerate()
+    for (index, native_session_id) in [
+        "native-restore-one",
+        "native-restore-two",
+        "native-restore-three",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let worktree = temp.path().join("worktrees").join(native_session_id);
         let branch = format!("work/{native_session_id}");
@@ -495,12 +641,13 @@ fn app_runtime_startup_auto_resume_uses_centered_stack_bounds() {
             &["worktree", "add", "-b", &branch, worktree.to_str().unwrap()],
         );
         let mut session = gwt_agent::Session::new(&worktree, &branch, gwt_agent::AgentId::Codex);
-        session.id = format!("session-centered-stack-{index}");
+        session.id = format!("session-restore-all-{index}");
         session.agent_session_id = Some(native_session_id.to_string());
         session.restore_window_on_startup = true;
         session.record_hook_event("Stop");
         session.record_completed_stop();
-        session.last_activity_at = chrono::Utc::now() - chrono::Duration::seconds(index as i64);
+        session.last_activity_at =
+            gwt_core::timestamp::UtcTimestamp::now() - time::Duration::seconds(index as i64);
         session.updated_at = session.last_activity_at;
         session
             .save(&runtime.sessions_dir)
@@ -508,33 +655,28 @@ fn app_runtime_startup_auto_resume_uses_centered_stack_bounds() {
     }
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
-    let geometries = runtime.tabs[0]
+    let agents = runtime.tabs[0]
         .workspace
         .persisted()
         .windows
         .iter()
         .filter(|window| window.preset == WindowPreset::Agent)
-        .map(|window| window.geometry.clone())
         .collect::<Vec<_>>();
-    assert_eq!(geometries.len(), 3);
     assert_eq!(
-        geometries
+        agents.len(),
+        3,
+        "every eligible Session must restore a pane"
+    );
+    assert_eq!(
+        agents
             .iter()
-            .map(|geometry| (geometry.x, geometry.y, geometry.width, geometry.height))
-            .collect::<Vec<_>>(),
-        vec![
-            (32.0, 26.0, 1280.0, 800.0),
-            (60.0, 50.0, 1280.0, 800.0),
-            (88.0, 74.0, 1280.0, 800.0),
-        ],
-        "restored agent windows should form a stack centered in the startup canvas"
+            .map(|window| &window.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3,
+        "restored panes must keep distinct identities"
     );
 }
 
@@ -544,8 +686,7 @@ fn app_runtime_startup_auto_resume_excludes_closed_stopped_windows() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -592,12 +733,7 @@ fn app_runtime_startup_auto_resume_excludes_closed_stopped_windows() {
     }
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     let resumed_sources = runtime
         .pending_auto_resume_sources
@@ -724,6 +860,7 @@ fn app_runtime_startup_recovery_persists_legacy_migration_and_skips_malformed() 
     let runtime = sample_runtime(temp.path(), Vec::new(), None);
     let mut session = gwt_agent::Session::new(&worktree, "work/legacy", gwt_agent::AgentId::Codex);
     session.id = "session-legacy-startup".to_string();
+    session.project_state_root = Some(worktree.clone());
     session.schema_version = 2;
     session.status = gwt_agent::AgentStatus::Running;
     session.last_hook_event = None;
@@ -738,6 +875,15 @@ fn app_runtime_startup_recovery_persists_legacy_migration_and_skips_malformed() 
     )
     .expect("write malformed session");
 
+    let source = fs::read(runtime.sessions_dir.join("session-legacy-startup.toml")).unwrap();
+    let selected = runtime.load_recovery_sessions();
+    assert_eq!(selected.len(), 1, "malformed Session must remain isolated");
+    assert_eq!(selected[0].schema_version, 2, "GUI selection is read-only");
+    assert_eq!(
+        fs::read(runtime.sessions_dir.join("session-legacy-startup.toml")).unwrap(),
+        source,
+    );
+    gwt::project_runtime::startup::reconcile_durable_launches(&worktree, &runtime.sessions_dir);
     let loaded = runtime.load_recovery_sessions();
 
     assert_eq!(loaded.len(), 1, "malformed Session must remain isolated");
@@ -854,7 +1000,7 @@ fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_res
     persisted.windows.push(placeholder);
     persisted.next_z_index = 2;
     let mut tab = sample_project_tab("tab-repo", "Repo", worktree.clone(), ProjectKind::Git, &[]);
-    tab.workspace = WindowCanvasState::from_persisted(persisted);
+    tab.workspace = WindowRegistry::from_persisted(persisted);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-repo"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
@@ -870,6 +1016,7 @@ fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_res
         let mut session =
             gwt_agent::Session::new(&worktree, "work/recovery", gwt_agent::AgentId::Codex);
         session.id = session_id.to_string();
+        session.project_state_root = Some(worktree.clone());
         session.record_hook_event("UserPromptSubmit");
         session.status = gwt_agent::AgentStatus::Running;
         session.save(&runtime.sessions_dir).expect("save session");
@@ -891,13 +1038,10 @@ fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_res
     assert_eq!(
         loaded,
         vec![
-            (
-                "session-fresh".to_string(),
-                gwt_agent::AgentStatus::Interrupted
-            ),
+            ("session-fresh".to_string(), gwt_agent::AgentStatus::Running),
             (
                 "session-placeholder".to_string(),
-                gwt_agent::AgentStatus::Interrupted
+                gwt_agent::AgentStatus::Running
             ),
         ]
     );
@@ -919,8 +1063,23 @@ fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_res
     }
     assert_eq!(
         gwt_agent::Session::load(&stale_path).expect("stale").status,
+        gwt_agent::AgentStatus::Running,
+        "deferred GUI reads cannot write Session lifecycle",
+    );
+    gwt::project_runtime::startup::reconcile_durable_launches(&worktree, &runtime.sessions_dir);
+    for session_id in ["session-fresh", "session-placeholder"] {
+        assert_eq!(
+            gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{session_id}.toml")))
+                .unwrap()
+                .status,
+            gwt_agent::AgentStatus::Interrupted,
+            "owner startup applies the same lifecycle judgment to selected candidates",
+        );
+    }
+    assert_eq!(
+        gwt_agent::Session::load(&stale_path).expect("stale").status,
         gwt_agent::AgentStatus::Interrupted,
-        "the deferred sweep must apply the same Interrupted judgement"
+        "owner startup must apply the same Interrupted judgment to deferred candidates"
     );
 
     // Issue #4038: an update-resumed project bypasses the freshness gate, so
@@ -949,7 +1108,8 @@ fn startup_restore_defers_1500_old_sessions_without_git_spawns() {
     for index in 0..1500 {
         let mut session = gwt_agent::Session::new(&repo, "work/history", gwt_agent::AgentId::Codex);
         session.id = format!("history-{index}");
-        session.last_activity_at = chrono::Utc::now() - chrono::Duration::days(3);
+        session.last_activity_at =
+            gwt_core::timestamp::UtcTimestamp::now() - time::Duration::days(3);
         let path = runtime.sessions_dir.join(format!("{}.toml", session.id));
         fs::write(&path, toml::to_string(&session).unwrap()).unwrap();
         fs::File::options()
@@ -1009,7 +1169,8 @@ fn startup_restore_update_marker_1500_sessions_bounds_git_spawns() {
             gwt_agent::AgentId::Codex,
         );
         session.id = format!("update-history-{index}");
-        session.last_activity_at = chrono::Utc::now() - chrono::Duration::days(3);
+        session.last_activity_at =
+            gwt_core::timestamp::UtcTimestamp::now() - time::Duration::days(3);
         fs::write(
             runtime.sessions_dir.join(format!("{}.toml", session.id)),
             toml::to_string(&session).unwrap(),
@@ -1037,8 +1198,7 @@ fn app_runtime_startup_auto_resume_includes_legacy_non_stopped_sessions() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -1077,12 +1237,7 @@ fn app_runtime_startup_auto_resume_includes_legacy_non_stopped_sessions() {
         .expect("save legacy open session");
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     let resumed_sources = runtime
         .pending_auto_resume_sources
@@ -1100,59 +1255,73 @@ fn app_runtime_startup_auto_resume_includes_legacy_non_stopped_sessions() {
 fn app_runtime_close_agent_window_clears_startup_restore_eligibility() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some(tab_id));
-    let mut session =
-        gwt_agent::Session::new(&worktree, "work/restore-flag", gwt_agent::AgentId::Codex);
-    session.id = "session-close-clears-restore".to_string();
-    session.restore_window_on_startup = true;
-    session
-        .save(&runtime.sessions_dir)
-        .expect("save active session");
+    let (mut runtime, pane, window_id) = owner_browser_input_fixture(temp.path());
+    let source = pane.session.as_ref().unwrap();
+    let session_path = runtime.sessions_dir.join(format!("{}.toml", source.id));
     runtime.launch_wizard_cache = LaunchWizardMemoryCache::load(&runtime.sessions_dir);
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: session.id.clone(),
-            agent_id: "codex".to_string(),
-            branch_name: "work/restore-flag".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
-    );
-    let (spawner, finalizers) = BlockingTaskSpawner::queued();
-    runtime.blocking_tasks = spawner;
+    assert!(runtime
+        .launch_wizard_cache
+        .session_by_id(&source.id)
+        .is_some());
 
-    runtime.close_window_events(&window_id);
-    let finalizer = finalizers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .pop()
-        .expect("close finalizer");
-    finalizer();
-
-    let loaded = gwt_agent::Session::load(
-        &runtime
-            .sessions_dir
-            .join("session-close-clears-restore.toml"),
+    // Persist the provider's late native identity through the canonical hook
+    // writer after the GUI cache was created, then close the actual owner tree.
+    let session = gwt_agent::persist_session_hook_metadata_with_wait(
+        &runtime.sessions_dir,
+        &source.id,
+        "Stop",
+        Some("native-close-clears-restore"),
+        source.project_state_root.as_deref(),
+        Duration::from_secs(2),
     )
-    .expect("load session");
+    .expect("persist hook update");
+    gwt_agent::persist_session_completed_stop(&runtime.sessions_dir, &source.id)
+        .expect("persist completed Stop");
+    let session = gwt_agent::Session::load(&session_path).unwrap_or(session);
+    runtime.close_window_events(&window_id);
+    drain_browser_owner_input(&mut runtime);
+    assert!(pane.pty.tree_exit_confirmed());
+
+    let loaded = gwt_agent::Session::load(&session_path).expect("load exact closed Session");
     assert!(!loaded.restore_window_on_startup);
+    assert_eq!(loaded.agent_session_id, session.agent_session_id);
+    assert_eq!(loaded.last_hook_event_at, session.last_hook_event_at);
+
+    gwt_agent::persist_session_hook_event(&runtime.sessions_dir, &session.id, "Stop")
+        .expect("persist late Stop hook");
+    gwt_agent::persist_session_completed_stop(&runtime.sessions_dir, &session.id)
+        .expect("persist late completed Stop");
+    let mut open = gwt_agent::Session::new(
+        &session.worktree_path,
+        &session.branch,
+        session.agent_id.clone(),
+    );
+    open.id = "session-unclosed-peer".into();
+    open.project_state_root = session.project_state_root.clone();
+    open.agent_session_id = Some("native-unclosed-peer".into());
+    open.restore_window_on_startup = true;
+    open.record_hook_event("Stop");
+    open.record_completed_stop();
+    open.save(&runtime.sessions_dir)
+        .expect("save unclosed peer");
+    let root = runtime.tabs[0].project_root.clone();
+    drop(runtime);
+    let tab = sample_project_tab("tab-1", "Repo", root, ProjectKind::Git, &[]);
+    let mut restarted = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    restarted.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let restore_root = restarted.tabs[0].project_root.clone();
+    let peer_admission = restarted.restore_admission(&open, &restore_root, None);
+    restarted.queue_startup_auto_resume_sessions(&HashSet::new());
+    assert_eq!(
+        restarted
+            .pending_startup_auto_resume_sessions
+            .iter()
+            .map(|pending| pending.session.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["session-unclosed-peer"],
+        "unclosed peer: candidate={}, admission={peer_admission:?}",
+        open.exact_auto_resume_candidate()
+    );
 }
 
 #[test]
@@ -1161,8 +1330,7 @@ fn app_runtime_bootstrap_auto_resumes_same_repo_worktree_session_from_restored_p
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -1198,12 +1366,7 @@ fn app_runtime_bootstrap_auto_resumes_same_repo_worktree_session_from_restored_p
         .expect("save resumable session");
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     assert_eq!(
         runtime.tabs.len(),
@@ -1230,8 +1393,7 @@ fn app_runtime_bootstrap_ignores_same_repo_worktree_session_without_lifecycle() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let worktree = temp.path().join("worktrees").join("no-lifecycle-session");
@@ -1261,12 +1423,7 @@ fn app_runtime_bootstrap_ignores_same_repo_worktree_session_without_lifecycle() 
         .expect("save stale session");
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     let agent_windows = runtime.tabs[0]
         .workspace
@@ -1287,8 +1444,7 @@ fn app_runtime_bootstrap_ignores_same_repo_worktree_session_with_placeholder_res
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let worktree = temp.path().join("worktrees").join("placeholder-session");
@@ -1319,12 +1475,7 @@ fn app_runtime_bootstrap_ignores_same_repo_worktree_session_with_placeholder_res
         .expect("save placeholder session");
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     let agent_windows = runtime.tabs[0]
         .workspace
@@ -1345,8 +1496,7 @@ fn app_runtime_bootstrap_does_not_auto_resume_sessions_outside_restored_tabs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let worktree = temp.path().join("worktrees").join("unlisted-auto-resume");
@@ -1376,12 +1526,7 @@ fn app_runtime_bootstrap_does_not_auto_resume_sessions_outside_restored_tabs() {
         .expect("save resumable session");
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     assert!(
             runtime.tabs.is_empty(),
@@ -1399,8 +1544,7 @@ fn app_runtime_bootstrap_auto_resume_dedupes_and_skips_stale_without_count_cap()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     // Restore remains eligible only while this checkout has unlanded work.
@@ -1427,7 +1571,7 @@ fn app_runtime_bootstrap_auto_resume_dedupes_and_skips_stale_without_count_cap()
         &[],
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-worktree"));
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let cases = [
         ("session-fresh-1", "native-one", 1_i64),
         ("session-duplicate-native-one", "native-one", 2_i64),
@@ -1449,7 +1593,7 @@ fn app_runtime_bootstrap_auto_resume_dedupes_and_skips_stale_without_count_cap()
         session.restore_window_on_startup = true;
         session.record_hook_event("Stop");
         session.record_completed_stop();
-        session.last_activity_at = now - chrono::Duration::seconds(age_secs);
+        session.last_activity_at = now - time::Duration::seconds(age_secs);
         session.updated_at = session.last_activity_at;
         session
             .save(&runtime.sessions_dir)
@@ -1457,12 +1601,7 @@ fn app_runtime_bootstrap_auto_resume_dedupes_and_skips_stale_without_count_cap()
     }
 
     runtime.bootstrap();
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::StartupAutoResumeReady {
-            bounds: canvas_bounds(),
-        },
-    );
+    handle_startup_auto_resume_ready(&mut runtime, "client-1");
 
     assert_eq!(
         runtime.pending_auto_resume_sources.len(),
@@ -1501,8 +1640,7 @@ fn app_runtime_resume_workspace_journal_populates_quick_start_entries_from_prior
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let branch = "work/20260518-resume-qs";
@@ -1567,8 +1705,7 @@ fn app_runtime_resume_workspace_journal_falls_back_to_new_work_branch_when_branc
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     gwt_core::workspace_projection::save_workspace_projection(
@@ -1622,8 +1759,7 @@ fn app_runtime_resume_workspace_current_ignores_idle_stale_git_details() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let stale_branch = "work/20260507-stale";
@@ -1644,7 +1780,7 @@ fn app_runtime_resume_workspace_current_ignores_idle_stale_git_details() {
         pr_url: None,
         pr_created_at: None,
         created_by_start_work: true,
-        created_at: chrono::Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
         .expect("save projection");
@@ -1684,8 +1820,7 @@ fn app_runtime_resume_workspace_journal_derives_feature_branch_under_work_named_
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("work").join("repo");
     init_git_clone_with_origin(&repo);
     let branch = "feature/resume-existing";
@@ -1741,13 +1876,144 @@ fn app_runtime_resume_workspace_journal_derives_feature_branch_under_work_named_
 }
 
 #[test]
+fn closed_issue_worktrees_remain_cleanup_workspaces_without_reopening_work() {
+    use gwt_core::workspace_projection::{
+        WorkEvent, WorkEventKind, WorkItemsProjection, WorkspaceExecutionContainerRef,
+    };
+
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let at = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-11-13T07:00:00Z").unwrap();
+    let mut items = WorkItemsProjection::empty(at);
+    for (number, close) in [
+        (3447, WorkEventKind::Done),
+        (3448, WorkEventKind::Discard),
+        (3449, WorkEventKind::Done),
+        (3450, WorkEventKind::Done),
+    ] {
+        let branch = format!("work/issue-{number}");
+        let worktree = repo.join(&branch);
+        if number != 3449 {
+            fs::create_dir_all(&worktree).unwrap();
+        }
+        let mut event = WorkEvent::new(WorkEventKind::Update, format!("closed-{number}"), at);
+        event.title = Some(format!("Closed Issue {number}"));
+        event.owner = Some(format!("Issue #{number}"));
+        event.execution_container = Some(WorkspaceExecutionContainerRef {
+            branch: Some(branch),
+            worktree_path: Some(worktree),
+            pr_number: Some(number + 100),
+            pr_url: None,
+            pr_state: Some("MERGED".into()),
+        });
+        items.apply_event(event);
+        items.apply_event(WorkEvent::new(close, format!("closed-{number}"), at));
+    }
+    let mut current = WorkEvent::new(WorkEventKind::Update, "current-3450", at);
+    current.owner = Some("Issue #3450".into());
+    current.execution_container = Some(WorkspaceExecutionContainerRef {
+        branch: Some("work/issue-3450".into()),
+        worktree_path: Some(repo.join("work/issue-3450")),
+        pr_number: None,
+        pr_url: None,
+        pr_state: None,
+    });
+    items.apply_event(current);
+    let path = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&repo);
+    gwt_core::workspace_projection::save_workspace_work_items_projection_to_path(&path, &items)
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    runtime
+        .work_dirty_branches
+        .insert(repo.clone(), HashSet::new());
+    runtime
+        .work_live_process_branches
+        .insert(repo.clone(), HashSet::new());
+    runtime.work_cleanup_ready_branches.insert(
+        repo.clone(),
+        [3447, 3448]
+            .map(|n| (format!("work/issue-{n}"), "pr_merged".into()))
+            .into(),
+    );
+
+    let view = runtime
+        .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
+        .expect("projection");
+    assert_eq!(
+        view.active_works.len(),
+        3,
+        "include physical closed worktrees, omit missing paths"
+    );
+    for (number, lifecycle) in [(3447, "done"), (3448, "discarded")] {
+        let row = view
+            .active_works
+            .iter()
+            .find(|row| row.branch.as_deref() == Some(format!("work/issue-{number}").as_str()))
+            .expect("closed Work's remaining physical Workspace");
+        assert_eq!(row.owner, None);
+        assert!(
+            row.linked_issue_numbers.is_empty(),
+            "closed materialization belongs in Other"
+        );
+        assert_eq!(row.lifecycle_state, lifecycle);
+        assert_eq!(row.closed_at.as_deref(), Some("2026-11-13T07:00:00Z"));
+        assert!(row.cleanup_candidate.is_some());
+        let child = row
+            .works
+            .iter()
+            .find(|child| child.id == format!("closed-{number}"))
+            .unwrap();
+        assert_eq!(child.lifecycle_state, lifecycle);
+        assert_eq!(child.owner, Some(format!("Issue #{number}")));
+        assert_eq!(child.closed_at, row.closed_at);
+        assert!(!child.manual_close_allowed);
+    }
+    let current = view
+        .active_works
+        .iter()
+        .find(|row| row.branch.as_deref() == Some("work/issue-3450"))
+        .unwrap();
+    assert_eq!(current.owner.as_deref(), Some("Issue #3450"));
+    assert_eq!(current.lifecycle_state, "paused");
+    assert!(current.works.iter().any(|child| child.id == "current-3450"));
+    assert!(!current.works.iter().any(|child| child.id == "closed-3450"));
+    runtime
+        .work_cleanup_ready_branches
+        .insert(repo.clone(), HashMap::new());
+    let unproven = runtime
+        .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
+        .expect("projection without positive readiness");
+    assert_eq!(unproven.active_works.len(), 3);
+    assert!(
+        unproven
+            .active_works
+            .iter()
+            .filter(|row| matches!(row.lifecycle_state.as_str(), "done" | "discarded"))
+            .all(|row| row.cleanup_candidate.is_none()),
+        "historical MERGED PR metadata cannot replace current base evidence"
+    );
+    assert_eq!(
+        fs::read(path).unwrap(),
+        original,
+        "view construction never reopens or writes Work"
+    );
+}
+
+#[test]
 fn app_runtime_active_work_projection_exposes_done_workspace_cleanup_candidate() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -1762,7 +2028,7 @@ fn app_runtime_active_work_projection_exposes_done_workspace_cleanup_candidate()
         pr_url: None,
         pr_created_at: None,
         created_by_start_work: true,
-        created_at: chrono::Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
         .expect("save projection");
@@ -1788,8 +2054,7 @@ fn app_runtime_active_work_projection_does_not_spawn_git_for_cleanup_candidate()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_bin = temp.path().join("fake-bin");
     fs::create_dir_all(&fake_bin).expect("create fake bin");
     let fake_git = write_fake_git_recorder(&fake_bin);
@@ -1810,7 +2075,7 @@ fn app_runtime_active_work_projection_does_not_spawn_git_for_cleanup_candidate()
         pr_url: None,
         pr_created_at: None,
         created_by_start_work: true,
-        created_at: chrono::Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
         .expect("save projection");
@@ -1838,8 +2103,7 @@ fn active_work_projection_many_workspaces_does_not_probe_dirty_worktrees() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1851,7 +2115,7 @@ fn active_work_projection_many_workspaces_does_not_probe_dirty_worktrees() {
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Update,
             format!("work-process-free-{index}"),
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         );
         event.title = Some(format!("Process-free work {index}"));
         if index == 0 {
@@ -1875,8 +2139,7 @@ fn active_work_projection_many_workspaces_does_not_probe_dirty_worktrees() {
                 pr_state: Some("MERGED".to_string()),
             },
         );
-        gwt_core::workspace_projection::record_workspace_work_event(&repo, event)
-            .expect("record work");
+        record_legacy_workspace_work_event_for_test(&repo, event).expect("record work");
     }
 
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -1956,8 +2219,8 @@ fn active_work_projection_592_rows_keep_shared_loader_counts_constant() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("isolated shared projection sources");
     let _home = ScopedGwtHome::set(temp.path());
-    let _hook_bin = ScopedEnvVar::unset("GWT_HOOK_BIN");
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _hook_bin = ScopedEnvOverride::unset("GWT_HOOK_BIN");
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1996,7 +2259,7 @@ fn active_work_projection_592_rows_keep_shared_loader_counts_constant() {
     session
         .save(&runtime.sessions_dir)
         .expect("save one Session ledger entry");
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut projection = WorkItemsProjection::empty(now);
     for rows in [1, 592] {
         for index in projection.work_items.len()..rows {
@@ -2119,24 +2382,20 @@ fn active_work_projection_source_has_no_live_process_scan_helper() {
 /// Issue #3611 AC-1/AC-2/AC-3: a Session whose worktree was deleted used to
 /// fall through `session_exact_resume_materializable` into
 /// `git rev-parse --git-common-dir` + `git show-ref` **per Session**, on the
-/// GUI event-loop thread. `pane.*` is served from that same single-threaded
-/// loop, so its response latency *is* the projection's occupancy (#3510: 6ms
-/// idle, >2s during a scan). At this fixture's scale the old path meant ~384
-/// short-lived Git processes (~6s) per build.
+/// GUI event-loop thread.
 ///
-/// Both assertions target that cost: the spawn count must stay flat at zero
-/// however many Sessions exist, and the build must finish inside a budget well
-/// below the pre-fix cost while leaving ~40x headroom over the measured
-/// process-free build (~45ms), so a loaded machine cannot flake it.
+/// Preparation now runs off the loop; this synchronous test helper exercises
+/// the same build. Issue #5864 / SPEC #4740: its work budget is one build and
+/// one load of each shared source for all 128 Sessions, with no Git probes.
 #[test]
 fn active_work_projection_with_missing_worktrees_does_not_spawn_git_per_session() {
+    use crate::app_runtime::workspace_views;
+
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    // Share the fixture root with every HOME reader throughout the measurement.
+    // Share the fixture root with every HOME reader during preparation.
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -2153,7 +2412,7 @@ fn active_work_projection_with_missing_worktrees_does_not_spawn_git_per_session(
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Update,
             format!("work-missing-worktree-{index}"),
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         );
         event.title = Some(format!("Missing worktree work {index}"));
         event.agent_session_id = Some(session_id.clone());
@@ -2175,8 +2434,7 @@ fn active_work_projection_with_missing_worktrees_does_not_spawn_git_per_session(
                 pr_state: None,
             },
         );
-        gwt_core::workspace_projection::record_workspace_work_event(&repo, event)
-            .expect("record work");
+        record_legacy_workspace_work_event_for_test(&repo, event).expect("record work");
     }
 
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -2194,11 +2452,13 @@ fn active_work_projection_with_missing_worktrees_does_not_spawn_git_per_session(
     let _path = prepend_tool_parent_to_path(&fake_git);
     let _git_log = ScopedEnvVar::set("GWT_FAKE_GIT_LOG", &git_log);
 
-    let started = Instant::now();
+    let loads_before = workspace_views::active_work_projection_shared_loads();
+    let builds_before = workspace_views::full_active_work_projection_builds();
     let view = runtime
         .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
         .expect("projection view");
-    let elapsed = started.elapsed();
+    let loads_after = workspace_views::active_work_projection_shared_loads();
+    let loads: [usize; 3] = std::array::from_fn(|index| loads_after[index] - loads_before[index]);
 
     assert_eq!(view.active_works.len(), 128);
     assert!(
@@ -2212,12 +2472,13 @@ fn active_work_projection_with_missing_worktrees_does_not_spawn_git_per_session(
     assert!(
         invocations.trim().is_empty(),
         "Session resumability must resolve from the background ref snapshot, \
-         never from a per-Session Git spawn on the event loop; invocations:\n{invocations}"
+         never from a per-Session Git spawn during preparation; invocations:\n{invocations}"
     );
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "128 Sessions held the event loop for {elapsed:?}; \
-         `pane.*` cannot answer while this runs"
+    assert_eq!(loads, [1, 1, 1], "shared sources must load once per build");
+    assert_eq!(
+        workspace_views::full_active_work_projection_builds() - builds_before,
+        1,
+        "all 128 Sessions must render in one projection build"
     );
 }
 
@@ -2231,8 +2492,7 @@ fn active_work_projection_resumability_follows_published_branch_refs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -2246,7 +2506,7 @@ fn active_work_projection_resumability_follows_published_branch_refs() {
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Update,
             format!("work-ref-snapshot-{index}"),
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         );
         event.title = Some(format!("Ref snapshot work {index}"));
         event.agent_session_id = Some(session_id.clone());
@@ -2269,8 +2529,7 @@ fn active_work_projection_resumability_follows_published_branch_refs() {
                 pr_state: None,
             },
         );
-        gwt_core::workspace_projection::record_workspace_work_event(&repo, event)
-            .expect("record work");
+        record_legacy_workspace_work_event_for_test(&repo, event).expect("record work");
     }
 
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -2324,8 +2583,7 @@ fn workspace_cleanup_failure_does_not_emit_done_work_item() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let branch = "work/missing";
@@ -2340,7 +2598,7 @@ fn workspace_cleanup_failure_does_not_emit_done_work_item() {
         pr_url: Some("https://github.com/akiojin/gwt/pull/2828".to_string()),
         pr_created_at: None,
         created_by_start_work: true,
-        created_at: chrono::Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
     let work_item_id = projection.id.clone();
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
@@ -2348,7 +2606,7 @@ fn workspace_cleanup_failure_does_not_emit_done_work_item() {
     let start = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,
         &work_item_id,
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     );
     gwt_core::workspace_projection::record_workspace_work_event(&repo, start)
         .expect("record start");
@@ -2402,8 +2660,7 @@ fn app_runtime_active_work_projection_exposes_saved_pr_metadata_without_live_age
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2419,7 +2676,7 @@ fn app_runtime_active_work_projection_exposes_saved_pr_metadata_without_live_age
         pr_url: Some("https://github.com/akiojin/gwt/pull/2538".to_string()),
         pr_created_at: Some("2026-05-07T08:20:00Z".parse().expect("pr created_at")),
         created_by_start_work: true,
-        created_at: chrono::Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
         .expect("save projection");
@@ -2449,8 +2706,7 @@ fn app_runtime_active_work_projection_hides_cleanup_candidate_for_live_agent_bra
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let tab = sample_project_tab_with_window_at(
@@ -2472,7 +2728,7 @@ fn app_runtime_active_work_projection_hides_cleanup_candidate_for_live_agent_bra
         pr_url: None,
         pr_created_at: None,
         created_by_start_work: true,
-        created_at: chrono::Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
         .expect("save projection");
@@ -2512,8 +2768,7 @@ fn app_runtime_active_work_projection_hides_row_cleanup_candidate_for_live_agent
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let tab = sample_project_tab_with_window_at(
@@ -2535,7 +2790,7 @@ fn app_runtime_active_work_projection_hides_row_cleanup_candidate_for_live_agent
         pr_url: None,
         pr_created_at: None,
         created_by_start_work: true,
-        created_at: chrono::Utc::now(),
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
     });
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
         .expect("save projection");
@@ -2588,7 +2843,7 @@ fn active_work_projection_592_container_rows_reuse_the_prepared_session_binding(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("isolated Session ledger");
     let _home = ScopedGwtHome::set(temp.path());
-    let _session_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
     let project = temp.path().join("project");
     let session_id = "session-projection-snapshot";
     let binding = materialize_active_agent_pane_binding(&project, session_id);
@@ -2613,7 +2868,7 @@ fn active_work_projection_592_container_rows_reuse_the_prepared_session_binding(
         .expect("rotate the disk Session after preparing the projection index");
     assert_eq!(rotated.capability_generation, 2);
 
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut event = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Update,
         "work-session-snapshot",

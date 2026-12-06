@@ -18,6 +18,20 @@ const TRACKED_ROOTS: &[&str] = &[
     ".gwt/hermes/skills",
 ];
 
+/// PM capabilities and the search/registration dependencies of discussion.
+/// Implementation worktrees continue to receive the complete bundled set.
+/// The generated gwt-pm skill is added by the caller after distribution.
+const PM_SHARED_SKILLS: &[&str] = &[
+    "gwt-agent",
+    "gwt-coordination",
+    "gwt-discussion",
+    "gwt-feedback",
+    "gwt-plan-spec",
+    "gwt-register-issue",
+    "gwt-register-spec",
+    "gwt-search",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ManagedAssetTarget {
     ClaudeCode,
@@ -177,15 +191,73 @@ pub fn plan_distribution_to_worktree_for_targets(
     targets: &[ManagedAssetTarget],
     policy: TrackedAssetWritePolicy,
 ) -> io::Result<DistributePlan> {
+    plan_distribution(worktree, targets, policy, &CLAUDE_SKILLS, &CLAUDE_COMMANDS)
+}
+
+/// Select the PM's bundled skills and their gwt-* command aliases before
+/// planning either writes or stale-asset removal. Preserve non-gwt commands
+/// and the same tracked-file protections as ordinary distribution.
+pub fn plan_pm_distribution_to_worktree_for_targets(
+    worktree: &Path,
+    targets: &[ManagedAssetTarget],
+    policy: TrackedAssetWritePolicy,
+) -> io::Result<DistributePlan> {
+    let skills: Vec<_> = CLAUDE_SKILLS
+        .entries()
+        .iter()
+        .filter(|entry| {
+            entry
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| PM_SHARED_SKILLS.contains(&name))
+        })
+        .cloned()
+        .collect();
+    let commands: Vec<_> = CLAUDE_COMMANDS
+        .entries()
+        .iter()
+        .filter(|entry| {
+            entry
+                .path()
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| !name.starts_with("gwt-") || PM_SHARED_SKILLS.contains(&name))
+        })
+        .cloned()
+        .collect();
+    plan_distribution(
+        worktree,
+        targets,
+        policy,
+        &Dir::new("", &skills),
+        &Dir::new("", &commands),
+    )
+}
+
+fn plan_distribution(
+    worktree: &Path,
+    targets: &[ManagedAssetTarget],
+    policy: TrackedAssetWritePolicy,
+    skills: &Dir<'_>,
+    commands: &Dir<'_>,
+) -> io::Result<DistributePlan> {
     let mut plan = DistributePlan::default();
     let tracked_paths = tracked_gwt_asset_paths(worktree);
     let targets = normalize_targets(targets);
 
-    prune_managed_asset_roots_for_targets(worktree, &tracked_paths, &targets, &mut plan)?;
+    prune_managed_asset_roots_for_targets(
+        worktree,
+        &tracked_paths,
+        &targets,
+        skills,
+        commands,
+        &mut plan,
+    )?;
 
     if targets.contains(&ManagedAssetTarget::ClaudeCode) {
         write_gwt_skill_dir_assets(
-            &CLAUDE_SKILLS,
+            skills,
             worktree,
             &worktree.join(".claude/skills"),
             &tracked_paths,
@@ -193,7 +265,7 @@ pub fn plan_distribution_to_worktree_for_targets(
             &mut plan,
         )?;
         write_dir_assets(
-            &CLAUDE_COMMANDS,
+            commands,
             worktree,
             &worktree.join(".claude/commands"),
             &tracked_paths,
@@ -204,7 +276,7 @@ pub fn plan_distribution_to_worktree_for_targets(
 
     if targets.contains(&ManagedAssetTarget::Codex) {
         write_gwt_skill_dir_assets(
-            &CLAUDE_SKILLS,
+            skills,
             worktree,
             &worktree.join(".codex/skills"),
             &tracked_paths,
@@ -215,7 +287,7 @@ pub fn plan_distribution_to_worktree_for_targets(
 
     if targets.contains(&ManagedAssetTarget::Hermes) {
         write_gwt_skill_dir_assets(
-            &CLAUDE_SKILLS,
+            skills,
             worktree,
             &worktree.join(".gwt/hermes/skills"),
             &tracked_paths,
@@ -240,7 +312,14 @@ pub fn prune_stale_gwt_assets_for_targets(
     let mut plan = DistributePlan::default();
     let tracked_paths = tracked_gwt_asset_paths(worktree);
     let targets = normalize_targets(targets);
-    prune_managed_asset_roots_for_targets(worktree, &tracked_paths, &targets, &mut plan)?;
+    prune_managed_asset_roots_for_targets(
+        worktree,
+        &tracked_paths,
+        &targets,
+        &CLAUDE_SKILLS,
+        &CLAUDE_COMMANDS,
+        &mut plan,
+    )?;
     Ok(plan.apply()?.paths_removed)
 }
 
@@ -248,11 +327,13 @@ fn prune_managed_asset_roots_for_targets(
     worktree: &Path,
     tracked_paths: &HashSet<PathBuf>,
     targets: &[ManagedAssetTarget],
+    skills: &Dir<'_>,
+    commands: &Dir<'_>,
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
     if targets.contains(&ManagedAssetTarget::ClaudeCode) {
         prune_dir_against_source(
-            &CLAUDE_SKILLS,
+            skills,
             worktree,
             &worktree.join(".claude/skills"),
             Some(RootEntryKind::Directories),
@@ -261,7 +342,7 @@ fn prune_managed_asset_roots_for_targets(
             plan,
         )?;
         prune_dir_against_source(
-            &CLAUDE_COMMANDS,
+            commands,
             worktree,
             &worktree.join(".claude/commands"),
             Some(RootEntryKind::Files),
@@ -274,7 +355,7 @@ fn prune_managed_asset_roots_for_targets(
 
     if targets.contains(&ManagedAssetTarget::Codex) {
         prune_dir_against_source(
-            &CLAUDE_SKILLS,
+            skills,
             worktree,
             &worktree.join(".codex/skills"),
             Some(RootEntryKind::Directories),
@@ -287,7 +368,7 @@ fn prune_managed_asset_roots_for_targets(
 
     if targets.contains(&ManagedAssetTarget::Hermes) {
         prune_dir_against_source(
-            &CLAUDE_SKILLS,
+            skills,
             worktree,
             &worktree.join(".gwt/hermes/skills"),
             Some(RootEntryKind::Directories),
@@ -311,6 +392,15 @@ fn normalize_targets(targets: &[ManagedAssetTarget]) -> Vec<ManagedAssetTarget> 
 }
 
 fn prune_retired_hook_scripts(dest: &Path, plan: &mut DistributePlan) -> io::Result<()> {
+    // This shared directory may belong entirely to the project. Inspect its
+    // names without mutating through a link; only selected gwt leaves require
+    // rejection, and indirect shared roots never receive optional cleanup.
+    let cleanup_shared_roots =
+        match crate::asset_io::ensure_safe_mutation(dest, crate::asset_io::AssetRoute::Delete) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
+            Err(error) => return Err(error.into()),
+        };
     if dest.exists() {
         for entry in crate::asset_io::read_dir(dest)? {
             let entry = entry?;
@@ -319,14 +409,23 @@ fn prune_retired_hook_scripts(dest: &Path, plan: &mut DistributePlan) -> io::Res
             if !name.starts_with("gwt-") {
                 continue;
             }
+            crate::asset_io::ensure_safe_mutation(
+                &entry.path(),
+                crate::asset_io::AssetRoute::Delete,
+            )?;
             plan.operations
                 .push(DistributionOperation::Remove(entry.path()));
         }
 
-        plan.operations
-            .push(DistributionOperation::RemoveIfEmpty(dest.to_path_buf()));
+        if cleanup_shared_roots {
+            plan.operations
+                .push(DistributionOperation::RemoveIfEmpty(dest.to_path_buf()));
+        }
     }
 
+    if !cleanup_shared_roots {
+        return Ok(());
+    }
     let Some(parent) = dest.parent() else {
         return Ok(());
     };
@@ -421,6 +520,9 @@ fn prune_dir_against_source(
     if !dest.exists() {
         return Ok(());
     }
+    if root_kind.is_none() {
+        crate::asset_io::ensure_safe_mutation(dest, crate::asset_io::AssetRoute::Delete)?;
+    }
     // A differently-cased bundle directory can resolve to a subtree already
     // scheduled for removal. The old eager prune had removed it before this
     // recursion; planning must likewise avoid scheduling its children twice.
@@ -467,6 +569,10 @@ fn prune_dir_against_source(
             if should_skip_tracked_path(worktree, &entry.path(), tracked_paths) {
                 continue;
             }
+            crate::asset_io::ensure_safe_mutation(
+                &entry.path(),
+                crate::asset_io::AssetRoute::Delete,
+            )?;
             plan.operations
                 .push(DistributionOperation::Remove(entry.path()));
         }
@@ -880,14 +986,12 @@ mod tests {
     }
 
     #[test]
-    fn distribute_creates_canonical_project_search_skills() {
+    fn distribute_creates_canonical_search_skills() {
         let dir = tempfile::tempdir().unwrap();
         distribute_to_worktree(dir.path()).unwrap();
 
-        let claude_skill = dir
-            .path()
-            .join(".claude/skills/gwt-project-search/SKILL.md");
-        let codex_skill = dir.path().join(".codex/skills/gwt-project-search/SKILL.md");
+        let claude_skill = dir.path().join(".claude/skills/gwt-search/SKILL.md");
+        let codex_skill = dir.path().join(".codex/skills/gwt-search/SKILL.md");
 
         assert!(claude_skill.exists(), "expected {}", claude_skill.display());
         assert!(codex_skill.exists(), "expected {}", codex_skill.display());
@@ -912,15 +1016,15 @@ mod tests {
     }
 
     #[test]
-    fn distribute_creates_canonical_project_search_command() {
+    fn distribute_creates_canonical_search_command() {
         let dir = tempfile::tempdir().unwrap();
         distribute_to_worktree(dir.path()).unwrap();
 
-        let command = dir.path().join(".claude/commands/gwt-project-search.md");
+        let command = dir.path().join(".claude/commands/gwt-search.md");
         assert!(command.exists(), "expected {}", command.display());
 
         let content = fs::read_to_string(&command).unwrap();
-        assert!(content.contains(".claude/skills/gwt-project-search/SKILL.md"));
+        assert!(content.contains(".claude/skills/gwt-search/SKILL.md"));
         assert!(!content.contains("gwt-file-search"));
     }
 
@@ -951,7 +1055,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         let stale_skill = dir.path().join(".codex/skills/gwt-agent-read");
-        let stale_command = dir.path().join(".claude/commands/gwt-issue-search.md");
+        let stale_command = dir.path().join(".claude/commands/gwt-retired-search.md");
         let stale_hook = dir
             .path()
             .join(".claude/hooks/scripts/gwt-legacy-hook.retired");
@@ -987,7 +1091,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         init_git_repo(dir.path());
 
-        let tracked_command = dir.path().join(".claude/commands/gwt-issue-search.md");
+        let tracked_command = dir.path().join(".claude/commands/gwt-retired-search.md");
         let tracked_hook = dir
             .path()
             .join(".codex/hooks/scripts/gwt-legacy-hook.retired");
@@ -997,7 +1101,7 @@ mod tests {
         fs::write(&tracked_command, "tracked command").unwrap();
         fs::write(&tracked_hook, "tracked hook").unwrap();
 
-        track_path(dir.path(), ".claude/commands/gwt-issue-search.md");
+        track_path(dir.path(), ".claude/commands/gwt-retired-search.md");
         track_path(dir.path(), ".codex/hooks/scripts/gwt-legacy-hook.retired");
 
         distribute_to_worktree(dir.path()).unwrap();
@@ -1138,7 +1242,7 @@ mod tests {
     fn prune_stale_gwt_assets_removes_extras_without_materializing_bundle() {
         let dir = tempfile::tempdir().unwrap();
 
-        let stale_command = dir.path().join(".claude/commands/gwt-issue-search.md");
+        let stale_command = dir.path().join(".claude/commands/gwt-retired-search.md");
         let stale_skill = dir.path().join(".codex/skills/gwt-agent-read/SKILL.md");
         let stale_hook = dir
             .path()

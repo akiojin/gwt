@@ -1,5 +1,9 @@
 use std::{io::IsTerminal, path::PathBuf, process::ExitCode};
 
+#[cfg(windows)]
+#[path = "gwtd/windows_verification_recovery.rs"]
+mod windows_verification_recovery;
+
 // Issue #3675: unit tests must never reach the real GitHub API. Armed before
 // any test runs; unsandboxed ProcessKind::Gh spawns then fail explicitly.
 // SAFETY(pre-main): only stores a relaxed AtomicBool.
@@ -11,6 +15,17 @@ fn forbid_real_gh_in_tests() {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
+    if let Some(code) = windows_verification_recovery::run_private_role(&argv, |input| {
+        dispatch_json_envelope("gwtd", input)
+    }) {
+        return ExitCode::from(code.clamp(0, 255) as u8);
+    }
+    if let Some(code) = gwt::cli::run_feedback_private_role(&argv) {
+        // A bounded private owner may still have an unobserved bookkeeping
+        // thread. This role must not enter ordinary startup or join that I/O.
+        std::process::exit(code.clamp(0, 255));
+    }
     if argv.get(1).map(String::as_str)
         == Some(gwt::cli::verification_record::interruption::WATCHDOG_ARG)
     {
@@ -104,41 +119,146 @@ fn main() -> ExitCode {
 }
 
 fn print_help() {
-    println!("gwtd {}", env!("CARGO_PKG_VERSION"));
-    println!("Headless CLI for gwt agent, hook, and workflow automation.");
-    println!();
-    println!("Usage: gwtd < stdin-json-envelope");
-    println!("       gwtd hook event <Event>   Managed hook transport exception");
-    println!("       gwtd --help <command>   Show subcommands for a family");
-    println!();
-    println!("Commands:");
-    println!("  issue       Manage GitHub Issues and SPEC sections");
-    println!("  pr          Manage pull requests, reviews, checks, threads");
-    println!("  actions     Read logs, re-run failures, and cancel GitHub Actions runs");
-    println!("  board       Read/write the coordination Board (SPEC-1974)");
-    println!("  hook        Dispatch Claude Code / Codex hook events");
-    println!("  index       Manage the local search index");
-    println!("  search      Semantic search over SPECs, Issues, files, memory");
-    println!("  memory      Append reusable project memory");
-    println!("  lessons     Legacy alias for memory add");
-    println!("  discuss     gwt-discussion exit CLI (SPEC-1935)");
-    println!("  discussion  Persist/update Git-managed discussion notes");
-    println!("  plan        gwt-plan-spec exit CLI (SPEC-1935)");
-    println!("  build       gwt-build-spec exit CLI (SPEC-1935)");
-    println!("  register    gwt-register-spec exit CLI (SPEC-2784)");
-    println!("  pane        Inspect and control live agent panes");
-    println!("  pm          PM agent diagnostics (SPEC-3431)");
-    println!("  provider    Free quota reset proposals and native user consent");
-    println!("  workspace   Update Work current projection and summary journal");
-    println!("  update      Check / apply gwt updates");
-    println!("  daemon      Long-running runtime daemon (SPEC-2077)");
-    println!("  errors      List host-wide persistent error ledger rows");
-    println!("  perf        Summarize the always-on performance log (SPEC-3700)");
+    print!("{}", format_global_help());
 }
+
+fn format_global_help() -> String {
+    let mut help = String::new();
+    help.push_str(&format!("gwtd {}\n", env!("CARGO_PKG_VERSION")));
+    help.push_str("Headless CLI for gwt agent, hook, and workflow automation.\n\n");
+    help.push_str("Usage: gwtd < stdin-json-envelope\n");
+    help.push_str("       gwtd hook event <Event>   Managed hook transport exception\n");
+    help.push_str("       gwtd --help <command>   Show subcommands for a family\n\n");
+    help.push_str("Commands:\n");
+    help.push_str(&gwt::cli::operation_catalog::family_index(FAMILY_SUMMARIES));
+    help.push('\n');
+    help.push_str("Every family help ends with its complete operation list, generated from\n");
+    help.push_str("the operation catalog. `pm.capabilities` returns the whole catalog as JSON:\n");
+    help.push_str("  gwtd <<'JSON'\n");
+    help.push_str("  {\"schema_version\":1,\"operation\":\"pm.capabilities\",\"params\":{}}\n");
+    help.push_str("  JSON\n");
+    help
+}
+
+/// One-line description per help family, in display order. The rows are
+/// rendered by `operation_catalog::family_index`, which also lists a catalog
+/// family this table has not described yet (Issue #7522).
+const FAMILY_SUMMARIES: &[(&str, &str)] = &[
+    ("issue", "Manage GitHub Issues and SPEC sections"),
+    ("pr", "Manage pull requests, reviews, checks, threads"),
+    (
+        "actions",
+        "Read logs, re-run failures, and cancel GitHub Actions runs",
+    ),
+    ("board", "Read/write the coordination Board (SPEC-1974)"),
+    ("hook", "Dispatch Claude Code / Codex hook events"),
+    ("index", "Manage the local search index"),
+    (
+        "search",
+        "Semantic search over SPECs, Issues, files, memory",
+    ),
+    ("memory", "Append reusable project memory"),
+    ("lessons", "Legacy alias for memory add"),
+    ("discuss", "gwt-discussion exit CLI (SPEC-1935)"),
+    ("discussion", "Persist/update Git-managed discussion notes"),
+    ("plan", "gwt-plan-spec exit CLI (SPEC-1935)"),
+    ("build", "gwt-build-spec exit CLI (SPEC-1935)"),
+    ("register", "gwt-register-spec exit CLI (SPEC-2784)"),
+    ("pane", "Inspect and control live agent panes"),
+    (
+        "pm",
+        "PM agent diagnostics and steering, e.g. pm.message.send (SPEC-3431)",
+    ),
+    (
+        "provider",
+        "Free quota reset proposals and native user consent",
+    ),
+    (
+        "workspace",
+        "Update Work current projection and summary journal",
+    ),
+    ("update", "Check / apply gwt updates"),
+    ("daemon", "Long-running runtime daemon (SPEC-2077)"),
+    ("errors", "List host-wide persistent error ledger rows"),
+    (
+        "perf",
+        "Summarize the always-on performance log (SPEC-3700)",
+    ),
+    ("agent", "Inspect and reconcile the agent registry"),
+    ("branch", "Prune merged work branches"),
+    (
+        "concern",
+        "Track, measure, and resolve user concerns (SPEC #4320)",
+    ),
+    (
+        "decision",
+        "Register, bundle, answer, and defer decisions in the project decision queue (Issue #7742)",
+    ),
+    ("diagnostics", "Host CPU diagnostics"),
+    (
+        "execution",
+        "Settle and recover the Execution Control Record",
+    ),
+    ("feedback", "Report gwt friction and track its intake"),
+    ("fleet", "Inventory agent processes and dispose of orphans"),
+    ("github", "Read the GitHub API budget"),
+    ("intake", "Record an intake session outcome (SPEC-3248)"),
+    (
+        "project",
+        "Read or choose the project execution environment",
+    ),
+    ("release", "Release status, metadata, and update deferral"),
+    ("repository", "Repository settings and required checks"),
+    ("verify", "Plan and run recorded verification"),
+    ("workflow", "Workflow policy bypass mode"),
+    ("worktree", "Reclaim worktree build artifacts"),
+];
 
 /// SPEC-1942 T-204: render family-scoped help text. Returns `None` for
 /// unknown families so the caller can fall back to the global help.
+///
+/// Issue #7522: the hand-written text describes a family; the operation list
+/// that closes every family help is generated from the operation catalog, so
+/// no dispatched operation can be missing from it. A catalog family without
+/// hand-written text gets a generated page instead of the global fallback.
 fn family_help(family: &str) -> Option<String> {
+    // `lessons` is the legacy spelling of the `memory` family.
+    let catalog_family = if family == "lessons" {
+        "memory"
+    } else {
+        family
+    };
+    let operations = gwt::cli::operation_catalog::family_operations_section(catalog_family);
+    match (described_family_help(family), operations) {
+        (Some(described), Some(operations)) => Some(format!("{described}\n{operations}")),
+        (Some(described), None) => Some(described),
+        (None, Some(operations)) => Some(format!(
+            "{}\n{operations}",
+            format_undescribed_family_help(family)
+        )),
+        (None, None) => None,
+    }
+}
+
+/// Header of a family that has no hand-written help text.
+fn format_undescribed_family_help(family: &str) -> String {
+    let summary = FAMILY_SUMMARIES
+        .iter()
+        .find(|(described, _)| *described == family)
+        .map_or("JSON envelope operations", |(_, summary)| summary);
+    [
+        format!("{family}.* — {summary} via JSON envelope.").as_str(),
+        "",
+        "Usage:",
+        "  gwtd <<'JSON'",
+        "  {\"schema_version\":1,\"operation\":\"<operation>\",\"params\":{}}",
+        "  JSON",
+        "",
+    ]
+    .join("\n")
+}
+
+fn described_family_help(family: &str) -> Option<String> {
     match family {
         "issue" => Some(format_issue_help()),
         "pr" => Some(format_pr_help()),
@@ -212,6 +332,8 @@ fn format_workspace_help() -> String {
         "  workspace.work_prune                   Repair stale Works: close closed-owner Works,",
         "                                         discard orphaned placeholders, detach container",
         "                                         refs owned by another canonical Work",
+        "  workspace.work_repair                  Refold one Work's portable container aliases",
+        "                                         from accepted source evidence (dry-run default)",
         "  workspace.projection_list              List Workspace projections (--stale/--all)",
         "  workspace.projection_prune             Archive/delete stale Workspace projections",
         "  workspace.store_consolidate            Move durable Workspace state to the split root",
@@ -221,7 +343,8 @@ fn format_workspace_help() -> String {
         "  current_focus                          Current phase/activity",
         "  agent_session                          Defaults to GWT_SESSION_ID when omitted",
         "  ids                                    Scope work_prune/projection_prune to these ids",
-        "  dry_run                                Both prune operations default to dry-run;",
+        "  work_id                                Existing Work for work_repair",
+        "  dry_run                                work_prune/work_repair default to dry-run;",
         "                                         pass false to apply",
         "",
         "Resolving an ambiguous execution container:",
@@ -344,7 +467,7 @@ fn format_issue_help() -> String {
         "                                        finding. issue.spec.inspection.complete then",
         "                                        checks the GitHub-entity readback per section",
         "                                        and refuses undisposed critical findings",
-        "  project_root                          Optional Issue Monitor project scope",
+        "  project_root                          Optional Issues project scope",
         "  number, position                      Move one priority (head or numeric index)",
         "  reason, claim_id, delivery_id, window_id  issue.monitor.stop identity + audit",
         "  number, reason                        issue.monitor.requeue releases a dead",
@@ -364,7 +487,7 @@ fn format_issue_help() -> String {
         "                                        settled execution / dead binding) and closes",
         "                                        their panes; dry_run reports only",
         "  issue_numbers                         Replace the complete priority order",
-        "  enabled=false, autonomous_mode=false  Safe Issue Monitor kill switches",
+        "  enabled=false, autonomous_mode=false  Safe Issues kill switches",
         "  max_active                            Positive concurrent-agent limit",
         "  launch_agent                          Switch the saved launch profile's agent",
         "                                        (codex / claude); model resets to default",
@@ -386,13 +509,17 @@ fn format_pr_help() -> String {
         "",
         "Operations:",
         "  pr.current | pr.list | pr.view | pr.checks | pr.reviews | pr.review_threads",
-        "  pr.create | pr.edit | pr.ready | pr.draft | pr.close | pr.comment",
+        "  pr.create | pr.edit | pr.ready | pr.close | pr.comment",
         "  pr.update_branch | pr.review_threads.reply_and_resolve",
         "",
         "Key params:",
-        "  number, base, head, title, body, labels, add_labels, draft, comment",
+        "  number, base, head, title, body, labels, add_labels, comment",
+        "  pr.create: creates a verified Ready PR; Draft PRs are prohibited.",
         "  pr.edit: base alone is a valid update; existing edit authority applies.",
         "  pr.close: number and optional comment; preserves the branch.",
+        "  pr.review_threads.reply_and_resolve: number, body (plain text), optional thread_id.",
+        "  thread_id selects one thread; omitted, processes all unresolved threads.",
+        "  Unknown thread_id and JSON array bodies are rejected before mutations.",
         "",
     ]
     .join("\n")
@@ -413,16 +540,38 @@ fn format_actions_help() -> String {
         "  actions.rerun                           Re-run a failed run or a single failed job",
         "  actions.cancel                          Request cancellation of a queued or in-progress run",
         "  actions.queued                          List queued runs without jobs, with elapsed age_seconds",
+        "  actions.diagnostic.observe              Inspect the fixed historical Windows profile or request",
+        "  actions.diagnostic.request              Reserve and submit that fixed profile once",
+        "  actions.diagnostic.cancel               Cancel the exact bound live run once",
+        "  actions.diagnostic.policy.status        Read fixed akiojin/gwt diagnostic permission and token",
+        "  actions.diagnostic.policy.add           Allow windows-diagnostic.yml with exact scoped authority",
+        "  actions.diagnostic.policy.rollback      Undo only the diagnostic permission added by its receipt",
+        "  actions.release_policy.status           Read current release permission, CAS token and recovery",
+        "  actions.release_policy.add              Allow prepare-release.yml for this repository only",
+        "  actions.release_policy.rollback         Undo a successful add with unchanged post-state",
         "",
         "Key params:",
         "  run_id, job_id",
         "  failed_only  actions.rerun with run_id: re-run only the failed jobs",
+        "  request_id (UUID), expected_token, reason   Fixed workflow policy mutations",
+        "  instruction_id | approval_id              Optional scoped human authority; omit for audited autonomous PM runs",
+        "  added_by                                  rollback: the original successful add request_id",
+        "  profile_id, expected_profile_digest        Fixed diagnostic profile; request_id is a UUID",
+        "  expected_run_id, expected_revision         Diagnostic cancellation requires current binding",
+        "  preexecution_of, expected_predecessor_revision   One correction after verified NoStart only",
         "",
         "Notes:",
         "  actions.rerun refuses a run_id/job_id the current repository does not own.",
         "  actions.cancel refuses completed runs and a run_id the current repository does not own.",
         "  actions.queued takes no params.",
         "  Prefer job_id so one flaky check does not re-run every job in the run.",
+        "  Release policy uses stdin JSON only and preserves other workflow permissions.",
+        "  Read status first; a verified checkout CLI uses the existing PM Host bridge.",
+        "  Changed Host/Session/generation or stale token refuses before settings persistence.",
+        "  UNKNOWN: inspect status without resending. Existing QA scopes cannot be expanded.",
+        "  Diagnostic requests require the registered PM, live Host proof and explicit repository permission.",
+        "  In akiojin/gwt, generic dispatch cannot submit windows-diagnostic.yml; use actions.diagnostic.request.",
+        "  Diagnostic receipt acceptance is separate from case PASS, cleanup and Ready verification.",
         "",
     ]
     .join("\n")
@@ -759,11 +908,25 @@ fn format_pm_help() -> String {
         "  JSON",
         "",
         "Operations:",
+        "  pm.message.send Deliver text to an authorized live agent pane in this project.",
+        "               PM principal only. Params: id, text (operation_id to replay a delivery).",
+        "               Use it instead of pane.send, which is self-only.",
         "  pm.peer.send Send request/reply/notice to another live project's PM.",
         "               Requires this project's registered PM. Params: project (absolute path),",
         "               kind, text, reply_to (required for reply), timeout_seconds (1..86400; default 900).",
         "               Unavailable peers return status=unavailable; Reports retain the attempt.",
         "               Unread messages reach the peer's next prompt; a successful reply acknowledges.",
+        "  pm.agent.add Register one member in the shared Agent roster.",
+        "               Required: name (unique display name), agent_id (coding tool).",
+        "               The current project's registered PM receives the new member and its ID.",
+        "               Use issue.monitor.profiles.set to select the member for Issues launches.",
+        "  pm.plan.status Read the stored typed planning snapshot (read-only, ownerless-safe).",
+        "                 Params must be empty; no derived health or WIP projections.",
+        "  pm.plan.apply Upsert one typed planning record (registered PM only).",
+        "                Required: action {kind, value}, expected_revision, reason, idempotency_key.",
+        "                kind: goal|milestone|risk|decision|policy|recurring|link; link uses RoadmapItem.",
+        "                reason and idempotency_key must be nonempty. Exact retries return the receipt.",
+        "                No project_root, path, or actor override; the current PM supplies authority.",
         "  pm.status    Report the per-project PM registration, auto-start setting,",
         "               a stale hint from the durable session store, and every PM",
         "               registration in this repository including other project",
@@ -772,13 +935,20 @@ fn format_pm_help() -> String {
         "  pm.status.set Save the PM's current explanation and retain history.",
         "               Requires a registered PM or a direct user CLI call.",
         "               Identical content and Monitor state do not renew it.",
+        "  pm.branch_freshness.refresh Fetch origin and record success for the current PM turn.",
+        "               Registered PM only. Params must be empty.",
+        "  pm.theme.record Record the current human PM turn's theme decision (registered PM only).",
+        "               Required: original (the latest human message), decision create|update|none|declined.",
+        "               create: title, summary (new gwt-theme Issue). update: number, note (comment).",
+        "               none/declined: reason (nothing is written to GitHub). Settles the turn's theme gate.",
+        "  pm.theme.list Read the project's themes (number, title, summary, url; read-only).",
         "  pm.stop      Clear a PM registration in this repository and mark its",
         "               Session unrestorable. Only a registered PM of the same",
         "               repository may call it; `session_id` defaults to the",
         "               caller's own registration (Issue #3607).",
         "",
         "Key params:",
-        "  project_root (optional; defaults to the current repository path)",
+        "  project_root (where supported; optional; defaults to the current repository path)",
         "  session_id   (pm.stop; defaults to the calling PM's own Session)",
         "  items        (pm.status.set; 1-3 {kind: working|waiting, text, started_at})",
         "  next_trigger (pm.status.set; required, nonempty)",
@@ -812,6 +982,8 @@ fn format_pane_help() -> String {
         "  - Managed panes use the authenticated agent listener (loopback on Host; runtime bridge in containers).",
         "  - send is self-only: it targets the pane bound to GWT_SESSION_ID and",
         "    rejects panes owned by other sessions (SPEC-3050).",
+        "  - To steer another agent pane, the PM uses pm.message.send.",
+        "    Params: id, text (see gwtd --help pm).",
         "",
     ]
     .join("\n")
@@ -928,9 +1100,17 @@ fn run_json_envelope_cli(argv: &[String]) -> i32 {
         eprintln!("{prog}: failed to read JSON envelope: {error}");
         return 1;
     }
+    #[cfg(windows)]
+    if let Some(code) = windows_verification_recovery::forward_if_needed(&input) {
+        return code;
+    }
+    dispatch_json_envelope(prog, &input)
+}
+
+fn dispatch_json_envelope(prog: &str, input: &str) -> i32 {
     let repo_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut env = json_envelope_env(repo_path, &input);
-    gwt::cli::dispatch_json_input(&mut env, prog, &input)
+    let mut env = json_envelope_env(repo_path, input);
+    gwt::cli::dispatch_json_input(&mut env, prog, input)
 }
 
 fn json_envelope_env(repo_path: PathBuf, input: &str) -> gwt::cli::DefaultCliEnv {
@@ -1168,6 +1348,49 @@ mod tests {
         assert_eq!(did_you_mean("baord"), Some("board"));
     }
 
+    #[test]
+    fn issue_3789_pr_help_documents_targeted_and_bulk_replies() {
+        let help = family_help("pr").expect("pr family help");
+        for expected in [
+            "thread_id",
+            "omitted",
+            "all unresolved",
+            "plain text",
+            "JSON array",
+        ] {
+            assert!(help.contains(expected), "missing {expected}: {help}");
+        }
+    }
+
+    #[test]
+    fn release_policy_actions_help_documents_fixed_scope_and_recovery() {
+        let help = family_help("actions").unwrap();
+        for expected in [
+            "actions.diagnostic.request",
+            "actions.diagnostic.observe",
+            "actions.diagnostic.cancel",
+            "actions.diagnostic.policy.status",
+            "actions.diagnostic.policy.add",
+            "actions.diagnostic.policy.rollback",
+            "actions.release_policy.status",
+            "actions.release_policy.add",
+            "actions.release_policy.rollback",
+            "prepare-release.yml",
+            "request_id",
+            "expected_token",
+            "added_by",
+            "instruction_id",
+            "approval_id",
+            "registered PM",
+            "stdin JSON",
+            "UNKNOWN",
+            "without resending",
+            "Host bridge",
+        ] {
+            assert!(help.contains(expected), "missing {expected}: {help}");
+        }
+    }
+
     /// Issue #3515 AC-3: `gwtd --help actions` must name the rerun operation
     /// and both of its target params, so an agent blocked on `gh run rerun`
     /// can discover the sanctioned replacement from the help alone.
@@ -1193,30 +1416,102 @@ mod tests {
         }
     }
 
-    /// Issue #4465 AC-6'': every workspace operation that exists must be
-    /// discoverable from `gwtd --help workspace`. `workspace.work_prune` and
-    /// the projection operations were absent, so a refusal telling an agent to
-    /// prune had no discoverable route at all — the help, the refusal text and
-    /// four guessed names all missed on 2026-09-16.
+    /// Whether `help` names `operation` as a whole token, so `pr.review` is
+    /// not satisfied by `pr.review_threads`.
+    fn help_names_operation(help: &str, operation: &str) -> bool {
+        help.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+            .any(|token| token.trim_matches('.') == operation)
+    }
+
+    /// Issue #7522, generalizing Issue #4465 AC-6'': every canonical operation
+    /// that exists must be discoverable from `gwtd --help <family>`, in every
+    /// family. The #4465 guard covered only `workspace` and pinned ten
+    /// hand-picked names while the family had grown to seventeen; 87 canonical
+    /// operations and twelve whole families were unreachable from help. The
+    /// expected set is the catalog itself, which
+    /// `catalog_covers_every_dispatched_operation` ties to the dispatch
+    /// source, so an operation added without a help entry fails here.
     #[test]
-    fn workspace_family_help_lists_every_workspace_operation() {
-        let help = family_help("workspace").expect("workspace family help");
-        for expected in [
-            "workspace.update",
-            "workspace.create",
-            "workspace.ensure",
-            "workspace.join",
-            "workspace.candidates",
-            "workspace.work_prune",
-            "workspace.projection_list",
-            "workspace.projection_prune",
-            "workspace.store_consolidate",
-        ] {
+    fn every_family_help_lists_every_canonical_operation() {
+        let mut unlisted = Vec::new();
+        for operation in gwt::cli::operation_catalog::canonical_names() {
+            let family = gwt::cli::operation_catalog::family_of(operation);
+            let listed =
+                family_help(family).is_some_and(|help| help_names_operation(&help, operation));
+            if !listed {
+                unlisted.push(operation);
+            }
+        }
+        assert!(
+            unlisted.is_empty(),
+            "{} canonical operation(s) are missing from their family help: {unlisted:?}",
+            unlisted.len()
+        );
+    }
+
+    /// Issue #7522: the reverse direction. The hand-written family text is
+    /// kept, so a renamed or removed operation could survive in it and send a
+    /// caller to a name that no longer dispatches. Every operation-shaped
+    /// token in a family help must be a catalog spelling, or the prefix of
+    /// one (`issue.spec.*`).
+    #[test]
+    fn family_help_names_only_catalogued_operations() {
+        use gwt::cli::operation_catalog::{families, names};
+        let families = families();
+        let mut stale = Vec::new();
+        for family in families.iter().copied().chain(["lessons"]) {
+            let help = family_help(family).expect("catalog family help");
+            for token in help
+                .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+                .map(|token| token.trim_matches('.'))
+            {
+                let Some((head, _)) = token.split_once('.') else {
+                    continue;
+                };
+                let known = names().any(|name| {
+                    name == token
+                        || name
+                            .strip_prefix(token)
+                            .is_some_and(|rest| rest.starts_with('.'))
+                });
+                if families.contains(&head) && !known {
+                    stale.push(format!("{family}: {token}"));
+                }
+            }
+        }
+        assert!(
+            stale.is_empty(),
+            "family help names operations the catalog does not dispatch: {stale:?}"
+        );
+    }
+
+    /// Issue #7522: the global help names every family and the one operation
+    /// that enumerates the whole catalog machine-readably.
+    #[test]
+    fn global_help_lists_every_family_and_the_full_enumeration_route() {
+        let help = format_global_help();
+        for family in gwt::cli::operation_catalog::families() {
             assert!(
-                help.contains(expected),
-                "workspace help must mention {expected}, got:\n{help}"
+                help.lines()
+                    .any(|line| line.starts_with(&format!("  {family} "))),
+                "global help must list the {family} family, got:\n{help}"
+            );
+            assert!(
+                FAMILY_SUMMARIES
+                    .iter()
+                    .any(|(described, _)| *described == family),
+                "add a FAMILY_SUMMARIES description for the {family} family"
             );
         }
+        assert!(help_names_operation(&help, "pm.capabilities"), "{help}");
+    }
+
+    /// Issue #7522: generating the operation list must not turn an unknown
+    /// family into a help page; the caller falls back to the global help.
+    #[test]
+    fn family_help_stays_none_for_an_unknown_family() {
+        assert!(family_help("nonexistent").is_none());
+        assert!(family_help("lessons").is_some());
     }
 
     #[test]
@@ -1396,6 +1691,42 @@ mod tests {
                 "board help must document {expected}. help:\n{help}",
             );
         }
+    }
+
+    #[test]
+    fn format_pm_help_documents_planning_authority_and_request() {
+        let help = format_pm_help();
+        for expected in [
+            "pm.plan.status",
+            "pm.plan.apply",
+            "expected_revision",
+            "idempotency_key",
+            "goal|milestone|risk|decision|policy|recurring|link",
+            "registered PM only",
+            "No project_root, path, or actor override",
+        ] {
+            assert!(
+                help.contains(expected),
+                "PM help must document {expected}: {help}"
+            );
+        }
+    }
+
+    /// Issue #4061: the PM steering route must be discoverable from the PM,
+    /// pane, and global help, with its required params.
+    #[test]
+    fn help_documents_pm_message_send_with_params() {
+        for (page, help) in [("pm", format_pm_help()), ("pane", format_pane_help())] {
+            assert!(
+                help.contains("pm.message.send") && help.contains("Params: id, text"),
+                "{page} help must document pm.message.send and its params: {help}"
+            );
+        }
+        let global = format_global_help();
+        assert!(
+            global.contains("pm.message.send"),
+            "global help must mention pm.message.send: {global}"
+        );
     }
 
     #[test]

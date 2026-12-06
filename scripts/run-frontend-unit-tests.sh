@@ -3,31 +3,41 @@ set -euo pipefail
 
 bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/close-project.test.mjs \
+  crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
   crates/gwt/web/__tests__/socket-project-scope.test.mjs \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
   crates/gwt/web/__tests__/hub-app.test.mjs \
+  crates/gwt/web/__tests__/home-conversation.test.mjs \
+  crates/gwt/web/__tests__/first-run-setup.test.mjs \
+  crates/gwt/web/__tests__/project-themes.test.mjs \
+  crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \
   crates/gwt/web/__tests__/theme-manager.test.mjs \
   crates/gwt/web/__tests__/theme-segmented.test.mjs \
   crates/gwt/web/__tests__/hotkey.test.mjs \
   crates/gwt/web/__tests__/index-settings-panel.test.mjs \
+  crates/gwt/web/__tests__/hook-center-panel.test.mjs \
   crates/gwt/web/__tests__/index-status-controller.test.mjs \
   crates/gwt/web/__tests__/index-works-scope.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-intake.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-agent-setup.test.mjs \
+  crates/gwt/web/__tests__/launch-wizard-agent-settings-sets.test.mjs \
   crates/gwt/web/__tests__/operator-chrome-structure.test.mjs \
   crates/gwt/web/__tests__/operator-shell-runtime.test.mjs \
   crates/gwt/web/__tests__/provider-usage-surface.test.mjs \
+  crates/gwt/web/__tests__/execution-environments.test.mjs \
   crates/gwt/web/__tests__/dynamic-import-paths.test.mjs \
   crates/gwt/web/__tests__/unused-code.test.mjs \
   crates/gwt/web/__tests__/operator-rail.test.mjs \
   crates/gwt/web/__tests__/surface-rail.test.mjs \
   crates/gwt/web/__tests__/split-surfaces.test.mjs \
   crates/gwt/web/__tests__/surface-layout-only.test.mjs \
+  crates/gwt/web/__tests__/works-surface.test.mjs \
   crates/gwt/web/__tests__/agents-surface.test.mjs \
   crates/gwt/web/__tests__/terminal-text-preview.test.mjs \
   crates/gwt/web/__tests__/pm-launcher.test.mjs \
   crates/gwt/web/__tests__/pm-chat.test.mjs \
+  crates/gwt/web/__tests__/window-command-error.test.mjs \
   crates/gwt/web/__tests__/gui-english-copy.test.mjs \
   crates/gwt/web/__tests__/pm-settings-panel.test.mjs \
   crates/gwt/web/__tests__/board-surface.test.mjs \
@@ -41,6 +51,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/knowledge-event-refresh.test.mjs \
   crates/gwt/web/__tests__/knowledge-issue-monitor.test.mjs \
   crates/gwt/web/__tests__/agent-kanban-surface.test.mjs \
+  crates/gwt/web/__tests__/agent-activity-model.test.mjs \
   crates/gwt/web/__tests__/issue-preview-placement.test.mjs \
   crates/gwt/web/__tests__/issue-preview-pane.test.mjs \
   crates/gwt/web/__tests__/issue-row-work-info.test.mjs \
@@ -52,7 +63,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/issue-other-surface.test.mjs \
   crates/gwt/web/__tests__/launch-pending-controller.test.mjs \
   crates/gwt/web/__tests__/workspace-resume-picker-pending.test.mjs \
-  crates/gwt/web/__tests__/recovery-center-modal.test.mjs \
   crates/gwt/web/__tests__/connection-overlay.test.mjs \
   crates/gwt/web/__tests__/update-button.test.mjs \
   crates/gwt/web/__tests__/terminal-context-menu.test.mjs \
@@ -71,9 +81,11 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/launch-wizard-controls.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-model-fallback.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-pool-impact.test.mjs \
+  crates/gwt/web/__tests__/launch-wizard-issue-plan.test.mjs \
   crates/gwt/web/__tests__/socket-receive-dispatcher.test.mjs \
   crates/gwt/web/__tests__/ui-state-store.test.mjs \
   crates/gwt/web/__tests__/ui-content.test.mjs \
+  crates/gwt/web/__tests__/pull-render-structure.test.mjs \
   crates/gwt/web/__tests__/pull-render-contract.test.mjs \
   crates/gwt/web/__tests__/issue-render-sync.test.mjs \
   crates/gwt/web/__tests__/render-degradation-banner.test.mjs \
@@ -94,9 +106,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/recent-row-style.test.mjs \
   crates/gwt/web/__tests__/release-notes-window.test.mjs \
   crates/gwt/web/__tests__/surface-window-reopen.test.mjs \
-  crates/gwt/web/__tests__/preset-modal-surface-deck.test.mjs \
   crates/gwt/web/__tests__/logs-process-facet.test.mjs \
   crates/gwt/web/__tests__/logs-scope-facet.test.mjs \
-  crates/gwt/web/__tests__/window-runtime-state.test.mjs \
-  crates/gwt/web/__tests__/window-list-model.test.mjs \
-  crates/gwt/web/__tests__/window-close-confirm-modal.test.mjs
+  crates/gwt/web/__tests__/window-runtime-state.test.mjs

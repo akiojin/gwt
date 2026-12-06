@@ -18,7 +18,7 @@
 //!
 //! Connect, publish, and ack are each bounded by `timeout` (default
 //! 200 ms per stage, so the worst-case wall time is ~600 ms across
-//! the three stages). Generic notifications remain best-effort. Issue Monitor
+//! the three stages). Generic notifications remain best-effort. Issues
 //! controls use a stricter typed path: after a live endpoint establishes daemon
 //! authority, connection/send/receipt uncertainty never authorizes a local
 //! fallback writer.
@@ -53,6 +53,18 @@ use crate::runtime_daemon_events::{
 /// simplicity. Callers needing a different budget should use
 /// [`publish_event_with_timeout`].
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Normal controls keep the hot-path default; outcome fixtures may pin it.
+pub const ISSUE_MONITOR_CONTROL_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new("ISSUE_MONITOR_CONTROL", DEFAULT_TIMEOUT);
+
+/// Durable controls wait for the daemon's actual commit. Outcome fixtures pin
+/// this incidental budget explicitly; production still gets five seconds.
+pub const DURABLE_ISSUE_MONITOR_CONTROL_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new(
+        "DURABLE_ISSUE_MONITOR_CONTROL",
+        Duration::from_secs(5),
+    );
 
 const ENDPOINT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_CACHED_PROJECT_ROOTS: usize = 32;
@@ -168,7 +180,7 @@ pub fn publish_event(project_root: &Path, channel: &str, payload: Value) -> Resu
     publish_event_with_timeout(project_root, channel, payload, DEFAULT_TIMEOUT)
 }
 
-/// Publish an Issue Monitor command with an outcome classification that lets
+/// Publish an Issues command with an outcome classification that lets
 /// the GUI distinguish a definitely-unsent transport failure from an
 /// ambiguous or explicitly rejected command. Only the former may use the
 /// local single-writer fallback.
@@ -176,11 +188,29 @@ pub fn publish_issue_monitor_control(
     project_root: &Path,
     payload: Value,
 ) -> Result<(), IssueMonitorControlPublishError> {
-    publish_issue_monitor_control_with_timeout(project_root, payload, DEFAULT_TIMEOUT)
+    publish_issue_monitor_control_with_timeout(
+        project_root,
+        payload,
+        ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
+    )
+}
+
+/// Publish a durable command from a CLI or background worker. These callers
+/// can wait for the serialized prefs commit without blocking the GUI event
+/// loop. An ambiguous timeout still forbids replay or a local fallback.
+pub fn publish_durable_issue_monitor_control(
+    project_root: &Path,
+    payload: Value,
+) -> Result<(), IssueMonitorControlPublishError> {
+    publish_issue_monitor_control_with_timeout(
+        project_root,
+        payload,
+        DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
+    )
 }
 
 /// Use a bounded custom budget for controls outside the GUI hot path.
-pub(crate) fn publish_issue_monitor_control_with_timeout(
+pub fn publish_issue_monitor_control_with_timeout(
     project_root: &Path,
     payload: Value,
     timeout: Duration,
@@ -197,6 +227,7 @@ pub(crate) fn publish_issue_monitor_control_with_timeout(
 enum EndpointAbsenceEvidence {
     Missing,
     DefinitelyDead,
+    Unavailable(String),
     Uncertain(String),
 }
 
@@ -209,7 +240,7 @@ fn authority_owned_endpoint(
     let daemon_dir = requested_scope.daemon_dir(gwt_home);
     let entries = std::fs::read_dir(&daemon_dir).map_err(|error| {
         format!(
-            "Issue Monitor authority fence pid {} endpoint directory {} is unavailable: {error}",
+            "Issues authority fence pid {} endpoint directory {} is unavailable: {error}",
             fence.pid,
             daemon_dir.display()
         )
@@ -246,15 +277,23 @@ fn authority_owned_endpoint(
             || endpoint.scope.repo_hash != requested_scope.repo_hash
             || endpoint.scope.target != requested_scope.target
             || endpoint.scope.endpoint_path(gwt_home) != path
-            || !endpoint.is_usable(&endpoint.scope, DAEMON_PROTOCOL_VERSION, is_process_alive)
         {
+            continue;
+        }
+        if endpoint.protocol_version != DAEMON_PROTOCOL_VERSION {
+            return Err(format!(
+                "incompatible daemon protocol: actual={}, expected={DAEMON_PROTOCOL_VERSION}; use a compatible gwtd build before retrying",
+                endpoint.protocol_version
+            ));
+        }
+        if !endpoint.is_usable(&endpoint.scope, DAEMON_PROTOCOL_VERSION, is_process_alive) {
             continue;
         }
         matches.push(endpoint);
     }
     if !unreadable.is_empty() {
         return Err(format!(
-            "Issue Monitor authority fence pid {} cannot prove a unique endpoint in {}; unreadable endpoint evidence: {}",
+            "Issues authority fence pid {} cannot prove a unique endpoint in {}; unreadable endpoint evidence: {}",
             fence.pid,
             daemon_dir.display(),
             unreadable.join(" | ")
@@ -272,7 +311,7 @@ fn authority_owned_endpoint(
                 .map(|socket| crate::cli::daemon::transport::bind_is_present(&socket.path))
                 .unwrap_or(false);
             Err(format!(
-                "Issue Monitor authority fence pid {} has no usable endpoint in {} \
+                "Issues authority fence pid {} has no usable endpoint in {} \
                  (diagnosis: fence pid alive={}, descriptor json present={}, \
                  socket present={}; a live fence-holding daemon rewrites its missing \
                  descriptor within seconds — retry, and restart the GWT app if this \
@@ -285,7 +324,7 @@ fn authority_owned_endpoint(
             ))
         }
         count => Err(format!(
-            "Issue Monitor authority fence pid {} matched {count} endpoints in {}",
+            "Issues authority fence pid {} matched {count} endpoints in {}",
             fence.pid,
             daemon_dir.display()
         )),
@@ -300,7 +339,7 @@ enum AuthorityResolutionPurpose {
 
 enum ProjectAuthorityResolution {
     Missing,
-    Live(DaemonEndpoint),
+    Live(Box<DaemonEndpoint>),
     Recover,
 }
 
@@ -315,10 +354,10 @@ pub(crate) fn resolve_live_project_authority(
         is_process_alive,
         AuthorityResolutionPurpose::Route,
     )? {
-        ProjectAuthorityResolution::Live(endpoint) => Ok(Some(endpoint)),
+        ProjectAuthorityResolution::Live(endpoint) => Ok(Some(*endpoint)),
         ProjectAuthorityResolution::Missing => Ok(None),
         ProjectAuthorityResolution::Recover => {
-            Err("Issue Monitor authority fence retains pending crash recovery".to_string())
+            Err("Issues authority fence retains pending crash recovery".to_string())
         }
     }
 }
@@ -356,6 +395,7 @@ fn resolve_project_authority(
                     return authority_owned_endpoint(gwt_home, scope, fence, &|pid| {
                         is_process_alive(pid)
                     })
+                    .map(Box::new)
                     .map(ProjectAuthorityResolution::Live);
                 }
                 Err(error) => {
@@ -370,6 +410,7 @@ fn resolve_project_authority(
         crate::IssueMonitorAuthorityFenceState::Missing => Ok(ProjectAuthorityResolution::Missing),
         crate::IssueMonitorAuthorityFenceState::Active(fence) if is_process_alive(fence.pid) => {
             authority_owned_endpoint(gwt_home, scope, &fence, &|pid| is_process_alive(pid))
+                .map(Box::new)
                 .map(ProjectAuthorityResolution::Live)
         }
         crate::IssueMonitorAuthorityFenceState::Active(_)
@@ -381,7 +422,7 @@ fn resolve_project_authority(
                     Ok(ProjectAuthorityResolution::Missing)
                 }
                 AuthorityResolutionPurpose::Route => {
-                    Err("Issue Monitor authority fence retains pending crash recovery".to_string())
+                    Err("Issues authority fence retains pending crash recovery".to_string())
                 }
             }
         }
@@ -404,6 +445,7 @@ pub(crate) fn resolve_project_daemon_bootstrap(
         AuthorityResolutionPurpose::RecoverUnderLease,
     )? {
         ProjectAuthorityResolution::Live(endpoint) => {
+            let endpoint = *endpoint;
             return Ok(
                 if expected_version.is_some_and(|version| endpoint.daemon_version != version) {
                     DaemonBootstrapAction::RetireStaleVersion { endpoint }
@@ -450,10 +492,12 @@ fn resolve_issue_monitor_endpoint_with_liveness(
     project_root: &Path,
     is_process_alive: &impl Fn(u32) -> bool,
 ) -> Result<Option<DaemonEndpoint>, IssueMonitorControlPublishError> {
-    use IssueMonitorControlPublishError::OutcomeUnknown;
+    use IssueMonitorControlPublishError::{OutcomeUnknown, TransportUnavailable};
 
+    // Discovery failures have not sent a control. The local writer must still
+    // recheck the authority fence under the prefs lock before committing.
     let scope = RuntimeScope::from_project_root(project_root, RuntimeTarget::Host)
-        .map_err(|error| OutcomeUnknown(format!("scope resolution failed: {error}")))?;
+        .map_err(|error| TransportUnavailable(format!("scope resolution failed: {error}")))?;
     let gwt_home = paths::gwt_home();
     if let Some(endpoint) = resolve_live_project_authority(&gwt_home, &scope, is_process_alive)
         .map_err(OutcomeUnknown)?
@@ -466,7 +510,7 @@ fn resolve_issue_monitor_endpoint_with_liveness(
     let action = resolve_bootstrap_action(&gwt_home, &scope, DAEMON_PROTOCOL_VERSION, |pid| {
         is_process_alive(pid)
     })
-    .map_err(|error| OutcomeUnknown(format!("bootstrap resolve failed: {error}")))?;
+    .map_err(|error| TransportUnavailable(format!("bootstrap resolve failed: {error}")))?;
     match action {
         DaemonBootstrapAction::Reuse(endpoint) => Ok(Some(endpoint)),
         // Issue #4038: version-agnostic resolution never yields this arm; a
@@ -476,6 +520,7 @@ fn resolve_issue_monitor_endpoint_with_liveness(
         )),
         DaemonBootstrapAction::Spawn { .. } => match absence_evidence {
             EndpointAbsenceEvidence::Missing | EndpointAbsenceEvidence::DefinitelyDead => Ok(None),
+            EndpointAbsenceEvidence::Unavailable(reason) => Err(TransportUnavailable(reason)),
             EndpointAbsenceEvidence::Uncertain(reason) => Err(OutcomeUnknown(reason)),
         },
     }
@@ -491,7 +536,7 @@ fn endpoint_absence_evidence(
             return EndpointAbsenceEvidence::Missing;
         }
         Err(error) => {
-            return EndpointAbsenceEvidence::Uncertain(format!(
+            return EndpointAbsenceEvidence::Unavailable(format!(
                 "endpoint evidence is unreadable: {error}"
             ));
         }
@@ -499,13 +544,18 @@ fn endpoint_absence_evidence(
     let endpoint = match serde_json::from_slice::<gwt_core::daemon::DaemonEndpoint>(&payload) {
         Ok(endpoint) => endpoint,
         Err(error) => {
-            return EndpointAbsenceEvidence::Uncertain(format!(
+            return EndpointAbsenceEvidence::Unavailable(format!(
                 "endpoint evidence is malformed: {error}"
             ));
         }
     };
     if endpoint.pid > 0 && !is_process_alive(endpoint.pid) {
         EndpointAbsenceEvidence::DefinitelyDead
+    } else if endpoint.protocol_version != DAEMON_PROTOCOL_VERSION {
+        EndpointAbsenceEvidence::Uncertain(format!(
+            "incompatible daemon protocol: actual={}, expected={DAEMON_PROTOCOL_VERSION}; use a compatible gwtd build before retrying",
+            endpoint.protocol_version
+        ))
     } else {
         EndpointAbsenceEvidence::Uncertain(format!(
             "live endpoint mismatch or invalid endpoint metadata for pid {}",
@@ -548,17 +598,33 @@ pub fn publish_issue_monitor_window_snapshot(
     snapshot: &crate::IssueMonitorWindowSnapshot,
     project_tab_ids: &std::collections::BTreeSet<String>,
 ) -> Result<(), IssueMonitorControlPublishError> {
-    publish_issue_monitor_control(
+    publish_issue_monitor_window_snapshot_with_timeout(
+        project_root,
+        snapshot,
+        project_tab_ids,
+        DEFAULT_TIMEOUT,
+    )
+}
+
+/// Publish the same canvas control with a caller-owned timeout budget.
+pub fn publish_issue_monitor_window_snapshot_with_timeout(
+    project_root: &Path,
+    snapshot: &crate::IssueMonitorWindowSnapshot,
+    project_tab_ids: &std::collections::BTreeSet<String>,
+    timeout: Duration,
+) -> Result<(), IssueMonitorControlPublishError> {
+    publish_issue_monitor_control_with_timeout(
         project_root,
         crate::runtime_daemon_events::issue_monitor_payload(
             "control",
             serde_json::json!({ "window_snapshot": snapshot, "window_snapshot_project_tabs": project_tab_ids }),
             std::process::id(),
         ),
+        timeout,
     )
 }
 
-/// Read the daemon-owned atomic Issue Monitor projection. `Ok(None)` means no
+/// Read the daemon-owned atomic Issues projection. `Ok(None)` means no
 /// live daemon has authority and callers may use their offline cache fallback.
 /// A live daemon without a projection is an ambiguous read and fails closed.
 pub fn read_issue_monitor_status(
@@ -573,7 +639,21 @@ pub(crate) fn read_issue_monitor_status_with_timeout(
     timeout: Duration,
 ) -> Result<Option<Value>, IssueMonitorControlPublishError> {
     let started = std::time::Instant::now();
-    let Some(endpoint) = resolve_issue_monitor_endpoint_with_liveness(project_root, &is_alive)?
+    let Some(endpoint) = resolve_issue_monitor_endpoint_with_liveness(project_root, &is_alive)
+        .map_err(|error| match error {
+            IssueMonitorControlPublishError::OutcomeUnknown(cause) => {
+                let prefs = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+                IssueMonitorControlPublishError::OutcomeUnknown(format!(
+                    "{cause}; prefs={} authority_marker={}. Recovery: preserve the prefs and \
+                     authority marker, resolve the reported lock or invalid durable state with \
+                     the PM, then restart only this project's daemon. Do not delete the \
+                     authority marker or pending effects.",
+                    prefs.display(),
+                    crate::issue_monitor_authority_fence_path(&prefs).display(),
+                ))
+            }
+            error => error,
+        })?
     else {
         return Ok(None);
     };
@@ -631,7 +711,7 @@ fn read_issue_monitor_status_from_endpoint(
             .map_err(OutcomeUnknown)?;
         match response {
             DaemonFrame::Status(status) => status.issue_monitor.ok_or_else(|| {
-                OutcomeUnknown("live daemon omitted Issue Monitor status projection".to_string())
+                OutcomeUnknown("live daemon omitted Issues status projection".to_string())
             }),
             DaemonFrame::Error { message } => Err(Rejected(message)),
             other => Err(OutcomeUnknown(format!(
@@ -643,7 +723,7 @@ fn read_issue_monitor_status_from_endpoint(
 
 fn publish_issue_monitor_control_to_endpoint(
     endpoint: DaemonEndpoint,
-    payload: Value,
+    mut payload: Value,
     timeout: Duration,
     started: std::time::Instant,
 ) -> Result<(), IssueMonitorControlPublishError> {
@@ -665,6 +745,12 @@ fn publish_issue_monitor_control_to_endpoint(
         .build()
         .map_err(|error| OutcomeUnknown(format!("tokio runtime build failed: {error}")))?;
     let remaining = remaining_budget()?;
+    let control = &payload["payload"];
+    let receipt_id = (control.get("wait").is_some() || control.get("review_verdict").is_some())
+        .then(|| uuid::Uuid::new_v4().to_string());
+    if let Some(id) = &receipt_id {
+        payload["ack_receipt_id"] = Value::String(id.clone());
+    }
     runtime.block_on(async move {
         let deadline = tokio::time::Instant::now() + remaining;
         let mut busy_backoff = Duration::from_millis(5);
@@ -688,15 +774,38 @@ fn publish_issue_monitor_control_to_endpoint(
                     ))
                 })?
                 .map_err(|error| OutcomeUnknown(format!("publish send failed: {error}")))?;
-            let response: DaemonFrame = tokio::time::timeout_at(deadline, client.read_frame())
+            let response = tokio::time::timeout_at(deadline, client.read_frame())
                 .await
                 .map_err(|_| {
                     OutcomeUnknown(format!(
                         "publish ack timeout after {}ms",
                         timeout.as_millis()
                     ))
-                })?
-                .map_err(OutcomeUnknown)?;
+                })
+                .and_then(|frame| frame.map_err(OutcomeUnknown));
+            let response = match response {
+                Ok(frame) => frame,
+                Err(error) => {
+                    // This single read goes back to the exact authenticated daemon.
+                    // An unavailable or missing receipt still leaves the outcome unknown.
+                    let Some(id) = receipt_id else {
+                        return Err(error);
+                    };
+                    let receipt = tokio::time::timeout(timeout, async {
+                        let mut observer = DaemonClient::connect(&endpoint).await?;
+                        observer
+                            .send_frame(&ClientFrame::IssueMonitorControlReceipt { id })
+                            .await?;
+                        observer.read_frame::<DaemonFrame>().await
+                    })
+                    .await;
+                    return if matches!(receipt, Ok(Ok(DaemonFrame::Ack))) {
+                        Ok(())
+                    } else {
+                        Err(error)
+                    };
+                }
+            };
             match response {
                 DaemonFrame::Ack => return Ok(()),
                 DaemonFrame::Error { message }
@@ -798,18 +907,99 @@ async fn send_event(
 // `crate::process::is_process_alive`.
 use crate::process::is_process_alive as is_alive;
 
+#[cfg(test)]
+mod issue_monitor_status_tests {
+    #[test]
+    fn issue_4193_monitor_status_reports_incompatible_protocol_versions() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let project = temp.path().join("repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let scope =
+            super::RuntimeScope::from_project_root(&project, super::RuntimeTarget::Host).unwrap();
+        let mut endpoint = super::DaemonEndpoint::new(
+            scope.clone(),
+            std::process::id(),
+            "unused-incompatible-bind".into(),
+            "token".into(),
+            "test-daemon".into(),
+        );
+        for (actual, fenced) in [
+            (super::DAEMON_PROTOCOL_VERSION - 1, false),
+            (super::DAEMON_PROTOCOL_VERSION + 1, true),
+        ] {
+            endpoint.protocol_version = actual;
+            gwt_core::daemon::persist_endpoint(
+                &scope.endpoint_path(&super::paths::gwt_home()),
+                &endpoint,
+            )
+            .unwrap();
+            if fenced {
+                crate::persist_issue_monitor_authority_fence(
+                    &crate::issue_monitor_prefs_path_for_repo_path(&project),
+                    &crate::IssueMonitorAuthorityFence::current_process(),
+                )
+                .unwrap();
+            }
+            let error =
+                super::read_issue_monitor_status(&project).expect_err("incompatible protocol");
+            assert!(!error.allows_local_fallback());
+            let message = error.to_string();
+            assert!(message.contains(&format!("actual={actual}")), "{message}");
+            assert!(
+                message.contains(&format!("expected={}", super::DAEMON_PROTOCOL_VERSION)),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn issue_5694_blocked_status_reports_authority_cause_and_recovery_without_fallback() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let project = temp.path().join("repo");
+        std::fs::create_dir_all(&project).expect("project");
+        let prefs = crate::issue_monitor_prefs_path_for_repo_path(&project);
+        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default())
+            .expect("prefs");
+        let marker = crate::issue_monitor_authority_fence_path(&prefs);
+        std::fs::write(&marker, "{broken").expect("malformed authority marker");
+
+        let error = super::read_issue_monitor_status(&project).expect_err("blocked authority");
+        assert!(!error.allows_local_fallback());
+        let diagnostic = error.to_string();
+        assert!(
+            diagnostic.contains("malformed or unreadable"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("Recovery:"), "{diagnostic}");
+        assert!(
+            diagnostic.contains(&prefs.display().to_string()),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains(&marker.display().to_string()),
+            "{diagnostic}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(marker).expect("retained marker"),
+            "{broken"
+        );
+    }
+}
+
 /// Issue #4131: the canvas publish must reach the transport on every host the
 /// daemon runs on, Windows included. Kept out of the `unix`-only module below
 /// on purpose — that is exactly the gate this regression is about.
 #[cfg(test)]
 mod window_snapshot_publish_tests {
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
 
     use crate::runtime_daemon_events::IssueMonitorControlPublishError;
 
     /// Without a daemon the publish must report a real transport outcome. A
-    /// platform where it silently does nothing leaves the Issue Monitor's idle
+    /// platform where it silently does nothing leaves Issues' idle
     /// classifier blind and its slots leaked (Issue #4131 AC-1).
     #[test]
     fn window_snapshot_publish_reaches_the_transport_on_every_platform() {
@@ -818,8 +1008,7 @@ mod window_snapshot_publish_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let snapshot = crate::IssueMonitorWindowSnapshot {
             project_tab_id: "tab-1".to_string(),
@@ -863,7 +1052,7 @@ mod persistent_event_publish_tests {
             persist_endpoint, ClientFrame, DaemonEndpoint, DaemonFrame, IpcHandshakeRequest,
             IpcHandshakeResponse, RuntimeScope, RuntimeTarget, DAEMON_PROTOCOL_VERSION,
         },
-        test_support::ScopedEnvVar,
+        test_support::ScopedGwtHome,
     };
     use serde_json::{json, Value};
     use tempfile::TempDir;
@@ -872,15 +1061,114 @@ mod persistent_event_publish_tests {
     use super::{CachedEndpointError, PersistentEventPublisher, MAX_CACHED_PROJECT_ROOTS};
     use crate::cli::daemon::transport::IpcListener;
 
+    #[tokio::test]
+    async fn committed_wait_and_review_verdict_survive_ack_timeout() {
+        let temp = gwt_core::test_support::socket_tempdir().unwrap();
+        let scope = RuntimeScope::from_project_root(temp.path(), RuntimeTarget::Host).unwrap();
+        let bind = temp.path().join("control-receipt.sock");
+        #[cfg(windows)]
+        let bind = std::path::PathBuf::from(gwt_core::daemon::windows_pipe_name_for(
+            &bind.to_string_lossy(),
+        ));
+        let mut listener =
+            IpcListener::bind(gwt_core::test_support::checked_socket_path(&bind)).unwrap();
+        let endpoint = DaemonEndpoint::new(
+            scope,
+            std::process::id(),
+            bind.to_string_lossy().into_owned(),
+            "test-token".into(),
+            "test-daemon".into(),
+        );
+        let server = tokio::spawn(async move {
+            for committed in [true, true, false] {
+                let mut request_id = Value::Null;
+                let mut publish_connection = None;
+                for publish in [true, false] {
+                    let (reader, mut writer) = listener.accept().await.unwrap().into_split();
+                    let mut lines = BufReader::new(reader).lines();
+                    let _: IpcHandshakeRequest =
+                        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    let handshake = IpcHandshakeResponse {
+                        protocol_version: DAEMON_PROTOCOL_VERSION,
+                        daemon_version: "test-daemon".into(),
+                        accepted: true,
+                        rejection_reason: None,
+                    };
+                    writer
+                        .write_all(
+                            format!("{}\n", serde_json::to_string(&handshake).unwrap()).as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                    let frame: Value =
+                        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    if publish {
+                        assert_eq!(frame["type"], "publish");
+                        request_id = frame["payload"]["ack_receipt_id"].clone();
+                        // Keep the connection open without an ACK until the read-only query.
+                        publish_connection = Some((lines, writer));
+                    } else {
+                        assert_eq!(frame["type"], "issue_monitor_control_receipt");
+                        assert!(request_id.is_string());
+                        assert_eq!(frame["id"], request_id);
+                        let reply = if committed {
+                            DaemonFrame::Ack
+                        } else {
+                            DaemonFrame::Error {
+                                message: "no commit receipt".into(),
+                            }
+                        };
+                        writer
+                            .write_all(
+                                format!("{}\n", serde_json::to_string(&reply).unwrap()).as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                    }
+                }
+                drop(publish_connection);
+            }
+        });
+
+        for (command, committed) in [
+            (json!({"wait": {"issue_number": 42}}), true),
+            (json!({"review_verdict": {"issue_number": 42}}), true),
+            (json!({"wait": {"issue_number": 43}}), false),
+        ] {
+            let payload =
+                crate::runtime_daemon_events::issue_monitor_payload("control", command, 1);
+            let endpoint = endpoint.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                super::publish_issue_monitor_control_to_endpoint(
+                    endpoint,
+                    payload,
+                    Duration::from_secs(2),
+                    std::time::Instant::now(),
+                )
+            })
+            .await
+            .unwrap();
+            if committed {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(super::IssueMonitorControlPublishError::OutcomeUnknown(message))
+                        if message.contains("publish ack timeout")
+                ));
+            }
+        }
+        server.await.unwrap();
+    }
+
     #[test]
     fn persistent_event_publisher_reuses_connection_without_resolving_each_frame() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
-        let home = TempDir::new().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let home = gwt_core::test_support::socket_tempdir().unwrap();
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
         let endpoint_path = scope.endpoint_path(&gwt_core::paths::gwt_home());
         let (endpoint, server) = start_test_daemon(scope, &home.path().join("reuse.sock"), 2);
@@ -908,9 +1196,8 @@ mod persistent_event_publish_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
-        let home = TempDir::new().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let home = gwt_core::test_support::socket_tempdir().unwrap();
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
         let endpoint_path = scope.endpoint_path(&gwt_core::paths::gwt_home());
         let (endpoint, first_server) =
@@ -945,9 +1232,8 @@ mod persistent_event_publish_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
-        let home = TempDir::new().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let home = gwt_core::test_support::socket_tempdir().unwrap();
+        let _home_guard = ScopedGwtHome::set(home.path());
         let mut publisher = PersistentEventPublisher::new().unwrap();
         publisher.timeout = Duration::from_secs(5);
         for index in 0..MAX_CACHED_PROJECT_ROOTS {
@@ -1001,7 +1287,7 @@ mod persistent_event_publish_tests {
             .unwrap();
         let mut listener = {
             let _entered = runtime.enter();
-            IpcListener::bind(bind).unwrap()
+            IpcListener::bind(gwt_core::test_support::checked_socket_path(bind)).unwrap()
         };
         let endpoint = DaemonEndpoint::new(
             scope,
@@ -1100,8 +1386,7 @@ mod tests {
         let home = TempDir::new().expect("home tempdir");
         std::fs::create_dir_all(project.path()).expect("project dir");
 
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let err = publish_event_with_timeout(
             project.path(),
@@ -1123,8 +1408,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let endpoint = DaemonEndpoint::new(
@@ -1162,31 +1446,30 @@ mod tests {
     }
 
     #[test]
-    fn scope_resolution_failure_is_outcome_unknown_not_fallback() {
+    fn scope_resolution_failure_allows_local_fallback() {
         let error = publish_issue_monitor_control_with_timeout(
             Path::new("relative-project-root"),
             json!({"enabled": false}),
             Duration::from_millis(100),
         )
-        .expect_err("relative project root cannot establish daemon absence");
+        .expect_err("scope failure prevents sending the control");
 
-        assert!(!error.allows_local_fallback());
+        assert!(error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(message)
                 if message.contains("scope resolution failed")
         ));
     }
 
     #[test]
-    fn bootstrap_resolution_failure_is_outcome_unknown_not_fallback() {
+    fn bootstrap_resolution_failure_allows_local_fallback() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         std::fs::create_dir_all(scope.endpoint_path(&gwt_core::paths::gwt_home()))
@@ -1197,25 +1480,24 @@ mod tests {
             json!({"enabled": false}),
             Duration::from_millis(100),
         )
-        .expect_err("unreadable endpoint cannot establish daemon absence");
+        .expect_err("unreadable endpoint prevents sending the control");
 
-        assert!(!error.allows_local_fallback());
+        assert!(error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(message)
                 if message.contains("bootstrap resolve failed")
         ));
     }
 
     #[test]
-    fn malformed_endpoint_spawn_is_outcome_unknown_not_fallback() {
+    fn malformed_endpoint_spawn_allows_local_fallback() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let endpoint_path = scope.endpoint_path(&gwt_core::paths::gwt_home());
@@ -1228,12 +1510,12 @@ mod tests {
             json!({"enabled": false}),
             Duration::from_millis(100),
         )
-        .expect_err("malformed endpoint cannot prove daemon absence");
+        .expect_err("malformed endpoint prevents sending the control");
 
-        assert!(!error.allows_local_fallback());
+        assert!(error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(message)
                 if message.contains("endpoint evidence")
         ));
     }
@@ -1245,8 +1527,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let mut endpoint = DaemonEndpoint::new(
@@ -1277,7 +1558,9 @@ mod tests {
         assert!(matches!(
             error,
             crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
-                if message.contains("live endpoint mismatch")
+                if message.contains("incompatible daemon protocol")
+                    && message.contains(&format!("actual={}", DAEMON_PROTOCOL_VERSION + 1))
+                    && message.contains(&format!("expected={DAEMON_PROTOCOL_VERSION}"))
         ));
     }
 
@@ -1289,8 +1572,7 @@ mod tests {
         let project = TempDir::new().expect("project tempdir");
         let other_project = TempDir::new().expect("other project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let other_scope =
@@ -1334,8 +1616,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
 
         let missing = publish_issue_monitor_control_with_timeout_and_liveness(
             project.path(),
@@ -1377,8 +1658,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
         crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
             .expect("seed prefs");
@@ -1414,8 +1694,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
         crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
             .expect("seed prefs");
@@ -1487,9 +1766,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let sibling = TempDir::new().expect("sibling worktree tempdir");
-        let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let home = gwt_core::test_support::socket_tempdir().expect("home tempdir");
+        let _home_guard = ScopedGwtHome::set(home.path());
         let caller_scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("caller runtime scope");
         let sibling_scope = RuntimeScope::new(
@@ -1500,7 +1778,9 @@ mod tests {
         )
         .expect("sibling runtime scope");
         let socket_path = home.path().join("sibling-control.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind sibling daemon");
+        let listener =
+            UnixListener::bind(gwt_core::test_support::checked_socket_path(&socket_path))
+                .expect("bind sibling daemon");
         listener
             .set_nonblocking(true)
             .expect("nonblocking sibling daemon");
@@ -1632,8 +1912,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
         crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
             .expect("seed prefs");
@@ -1668,8 +1947,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host).unwrap();
         let endpoint = DaemonEndpoint::new(
             scope.clone(),
@@ -1708,8 +1986,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let endpoint = DaemonEndpoint::new(
@@ -1753,13 +2030,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = TempDir::new().expect("project tempdir");
-        let home = TempDir::new().expect("home tempdir");
-        let _home_guard = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile_guard = ScopedEnvVar::set("USERPROFILE", home.path());
+        let home = gwt_core::test_support::socket_tempdir().expect("home tempdir");
+        let _home_guard = ScopedGwtHome::set(home.path());
         let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
             .expect("runtime scope");
         let socket_path = home.path().join("busy-retry.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind test daemon");
+        let listener =
+            UnixListener::bind(gwt_core::test_support::checked_socket_path(&socket_path))
+                .expect("bind test daemon");
         let endpoint = DaemonEndpoint::new(
             scope.clone(),
             std::process::id(),
@@ -1875,8 +2153,6 @@ mod tests {
         ));
     }
 
-    /// Minimal scoped env-var helper used by tests in this module to
-    /// avoid pulling in the workspace-wide test_support graph.
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedGwtHome;
     use std::path::Path;
 }

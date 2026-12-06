@@ -1,4 +1,4 @@
-/* Issue #4911 — the Issue Monitor settings form repeats the Agent Settings
+/* Issue #4911 — Issues settings form repeats the Agent Settings
  * block once per launch candidate: `＋` adds a set, `−` removes one, the arrows
  * reorder them, and the order is the launch order. Only the open set carries
  * the editable form; the others show what they will launch with.
@@ -15,7 +15,7 @@ import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 
 const LAST_SET_REASON =
-  "At least one Agent Settings set is required: Issue Monitor needs an agent to launch.";
+  "At least one Agent Settings set is required: Issues needs an agent to launch.";
 const ALL_AGENTS_USED_REASON = "Every available agent already has an Agent Settings set.";
 
 const CLAUDE_SUMMARY = [
@@ -26,7 +26,7 @@ const CLAUDE_SUMMARY = [
 ];
 
 const SETTINGS_WIZARD = {
-  title: "Configure Issue Monitor",
+  title: "Configure Issues",
   branch_name: "develop",
   selected_branch_name: "develop",
   branch_mode: "use_selected",
@@ -52,14 +52,21 @@ const SETTINGS_WIZARD = {
     { value: "claude", label: "Claude Code", description: "Detected · 2.1.0" },
     { value: "grok", label: "Grok Build", description: "Detected · 1.0.3" },
   ],
+  agent_member_options: [
+    { value: "m-codex", label: "Aster (Codex)", description: "Fixed tool: codex" },
+    { value: "m-codex-two", label: "Birch (Codex)", description: "Fixed tool: codex" },
+    { value: "m-claude", label: "Cedar (Claude Code)", description: "Fixed tool: claude" },
+    { value: "m-grok", label: "Dahlia (Grok Build)", description: "Fixed tool: grok" },
+  ],
+  selected_agent_member_id: "m-codex",
   selected_agent_id: "codex",
   model_options: [{ value: "gpt-6-astra", label: "gpt-6-astra", description: "" }],
   selected_model: "gpt-6-astra",
   issue_monitor_pool: {
     active_index: 0,
     sets: [
-      { agent_id: "codex", summary: [] },
-      { agent_id: "claude", summary: CLAUDE_SUMMARY },
+      { agent_member_id: "m-codex", agent_id: "codex", summary: [] },
+      { agent_member_id: "m-claude", agent_id: "claude", summary: CLAUDE_SUMMARY },
     ],
     add_disabled_reason: null,
     remove_disabled_reason: null,
@@ -68,7 +75,7 @@ const SETTINGS_WIZARD = {
   },
 };
 
-test.describe("Launch Wizard — Issue Monitor Agent Settings sets", () => {
+test.describe("Launch Wizard — Issues Agent Settings sets", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test("adds, removes, reorders and opens sets through wizard actions", async ({
@@ -94,6 +101,11 @@ test.describe("Launch Wizard — Issue Monitor Agent Settings sets", () => {
     await expect(sets.nth(0)).toHaveAttribute("data-agent-id", "codex");
     await expect(sets.nth(0).locator(".launch-section").first()).toContainText("Launch");
     await expect(sets.nth(0).getByLabel("Model")).toHaveValue("gpt-6-astra");
+    await expect(sets.nth(0)).toHaveAttribute("data-agent-member-id", "m-codex");
+    await expect(modal.getByLabel("Agent", { exact: true })).toHaveValue("m-codex");
+    await expect(modal.getByLabel("Agent", { exact: true }).locator("option")).toHaveText(["Aster (Codex)", "Birch (Codex)", "Cedar (Claude Code)", "Dahlia (Grok Build)"]);
+    await modal.getByLabel("Agent", { exact: true }).selectOption("m-codex-two");
+
     // A set that is not open shows what it launches with instead.
     await expect(sets.nth(1)).not.toHaveClass(/is-open/);
     await expect(sets.nth(1)).toContainText("Claude Code");
@@ -105,6 +117,7 @@ test.describe("Launch Wizard — Issue Monitor Agent Settings sets", () => {
     await modal.getByRole("button", { name: "Remove Agent Settings 2", exact: true }).click();
     await modal.getByRole("button", { name: "Edit Agent Settings 2", exact: true }).click();
     expect(await sentWizardActions(page)).toEqual([
+      { kind: "set_agent_member", agent_member_id: "m-codex-two" },
       { kind: "add_agent_settings_set" },
       { kind: "move_agent_settings_set", index: 1, to: 0 },
       { kind: "remove_agent_settings_set", index: 1 },
@@ -122,6 +135,7 @@ test.describe("Launch Wizard — Issue Monitor Agent Settings sets", () => {
     await injectWizard(page, {
       ...SETTINGS_WIZARD,
       selected_agent_id: "grok",
+      selected_agent_member_id: "m-grok",
       model_options: [],
       selected_model: "",
       issue_monitor_pool: {
@@ -136,8 +150,8 @@ test.describe("Launch Wizard — Issue Monitor Agent Settings sets", () => {
               { label: "Runtime", value: "host" },
             ],
           },
-          { agent_id: "claude", summary: CLAUDE_SUMMARY },
-          { agent_id: "grok", summary: [] },
+          { agent_member_id: "m-claude", agent_id: "claude", summary: CLAUDE_SUMMARY },
+          { agent_member_id: "m-grok", agent_id: "grok", summary: [] },
         ],
         add_disabled_reason: ALL_AGENTS_USED_REASON,
         remove_disabled_reason: null,
@@ -175,7 +189,7 @@ test.describe("Launch Wizard — Issue Monitor Agent Settings sets", () => {
       ...SETTINGS_WIZARD,
       issue_monitor_pool: {
         active_index: 0,
-        sets: [{ agent_id: "codex", summary: [] }],
+        sets: [{ agent_member_id: "m-codex", agent_id: "codex", summary: [] }],
         add_disabled_reason: null,
         remove_disabled_reason: LAST_SET_REASON,
         resulting_summary: "codex / gpt-6-astra / auto / host / fast:off",
@@ -213,6 +227,98 @@ test.describe("Launch Wizard — Issue Monitor Agent Settings sets", () => {
       modal.locator(".launch-panel > .launch-section", { hasText: "Choose what to launch" }),
     ).toHaveCount(1);
     expect(browserErrors).toEqual([]);
+  });
+
+  // SPEC #6476 T-005lw (AC-1): on a phone the wizard kept its desktop control
+  // sizes (segmented 32px, footer 36px, set reorder icons 24px, selects 38px).
+  test.describe("Launch Wizard touch targets", () => {
+    test.use({ hasTouch: true });
+    const LAUNCH_WIZARD = {
+      ...SETTINGS_WIZARD,
+      title: "Launch Agent",
+      primary_action_label: "Launch",
+      show_branch_controls: true,
+      show_back_button: true,
+      issue_monitor_pool: null,
+      selected_agent_id: "claude",
+      agent_member_options: [],
+      selected_agent_member_id: "",
+      show_fast_mode: true,
+      fast_mode: false,
+      show_reasoning: true,
+      reasoning_options: [
+        { value: "auto", label: "Auto", description: "Let the agent decide" },
+        { value: "low", label: "Low", description: "" },
+        { value: "medium", label: "Medium", description: "" },
+        { value: "high", label: "High", description: "" },
+      ],
+      selected_reasoning: "medium",
+      progress_steps: [
+        { key: "path", label: "Branch", state: "done" },
+        { key: "setup", label: "Settings", state: "active" },
+        { key: "runtime", label: "Runtime", state: "pending" },
+        { key: "start", label: "Start", state: "pending" },
+      ],
+    };
+    const CONTROLS = [
+      "button", "select", "textarea", '[role="button"]',
+      'input:not([type="checkbox"])', 'label:has(input[type="checkbox"])',
+    ].map(selector => `#wizard-modal .modal-shell ${selector}:visible`).join(", ");
+
+    for (const [name, wizard] of [["launch", LAUNCH_WIZARD], ["issues settings", SETTINGS_WIZARD]] as const) {
+      test(`${name} wizard controls are 44px tap targets on a phone`, async ({ page }, info) => {
+        const browserErrors = collectBrowserErrors(page);
+        await installEmbeddedRoutes(page);
+        await installWorkspaceFixture(page);
+        await page.setViewportSize({ width: 601, height: 900 });
+        await page.goto(APP_URL);
+        await keepLaunchWizardModalVisible(page);
+        await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
+        await injectWizard(page, wizard);
+        const modal = page.locator("#wizard-modal");
+        await expect(modal).toHaveClass(/open/);
+        const measure = () => page.locator(CONTROLS).evaluateAll(nodes => nodes.map(node => {
+          const box = node.getBoundingClientRect();
+          return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 24) || node.className,
+            left: box.left, right: box.right, width: box.width, height: box.height,
+            minSize: `${getComputedStyle(node).minWidth} ${getComputedStyle(node).minHeight}` };
+        }));
+        const desktop = (await measure()).map(control => control.minSize);
+        expect(desktop.join(" "), "601px keeps the desktop control sizes").not.toContain("44px");
+        const shell = modal.locator(".modal-shell");
+        for (const [width, height] of [[320, 568], [390, 844]]) {
+          await page.setViewportSize({ width, height });
+          await expect(async () => {
+            const measured = await measure();
+            expect(measured.length).toBeGreaterThan(5);
+            for (const control of measured) {
+              expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
+              expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
+              expect(control.left, `${control.name} is on screen at ${width}px`).toBeGreaterThanOrEqual(0);
+              expect(control.right, `${control.name} is on screen at ${width}px`).toBeLessThanOrEqual(width);
+            }
+            expect(await shell.evaluate(node => node.scrollWidth - node.clientWidth),
+              `the wizard must not scroll sideways at ${width}px`).toBeLessThanOrEqual(0);
+          }).toPass({ timeout: 5_000 });
+          // The footer actions stay on screen while the form scrolls.
+          const primary = modal.locator(".wizard-button.primary");
+          await expect(primary).toBeInViewport({ ratio: 1 });
+          const model = modal.getByRole("combobox", { name: "Model", exact: true });
+          await model.scrollIntoViewIfNeeded();
+          await expect(model, `the form scrolls to Model at ${width}px`).toBeInViewport({ ratio: 1 });
+          await expect(primary).toBeInViewport({ ratio: 1 });
+          await page.screenshot({ path: info.outputPath(`wizard-${name.replace(" ", "-")}-${width}.png`) });
+        }
+        // A tap on an enlarged option still reaches the backend.
+        await modal.getByRole("radio", { name: "Shell" }).tap();
+        await expect.poll(() => sentWizardActions(page)).toContainEqual(
+          expect.objectContaining({ kind: expect.stringMatching(/launch_target/) }));
+        await page.setViewportSize({ width: 601, height: 900 });
+        await expect.poll(async () => (await measure()).map(control => control.minSize),
+          { message: "601px returns to the desktop control sizes" }).toEqual(desktop);
+        expect(browserErrors).toEqual([]);
+      });
+    }
   });
 });
 

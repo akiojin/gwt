@@ -41,7 +41,12 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
    - inject the `spec` body with JSON operation `issue.spec.edit`
    - perform a roundtrip read with JSON operation `issue.spec.section`
    - return the Issue number and next step
-8. Return the chosen owner and next step in the current user's language.
+8. When multiple owners are involved, read `Issue relationship markers` in the
+   generated `gwt-coordination` skill's `references/work.md` before handoff.
+   Apply that shared contract: persist the classified relationships on the correct
+   owners and read each changed body or SPEC section back. Keep the existing
+   PM registration and mutation authority boundaries.
+9. Return the chosen owner and next step in the current user's language.
 
 ## Spec Status
 
@@ -66,12 +71,12 @@ If duplicate search finds an existing owner SPEC, treat that SPEC as the decisio
 ## Autonomous Eligibility Defaults
 
 The registration template produces Issues that qualify for autonomous
-resolution by the Issue Monitor by default (acceptance-criteria checkboxes
+resolution by Issues by default (acceptance-criteria checkboxes
 plus the `auto-merge` label):
 
 - The plain Issue body MUST contain an `## Acceptance Criteria` section with
   `- [ ] AC-N:` checkbox lines. Every criterion is one verifiable statement.
-- Readiness format (what the Issue Monitor's classifier actually reads):
+- Readiness format (what the Issues classifier actually reads):
   - Recognized headings: `## Acceptance Criteria`, `## 受け入れ基準`,
     `## 受け入れ条件`. `## 成功基準` is not scanned.
   - Items: `- [ ] AC-N: <text>` checkbox lines directly under that heading
@@ -86,7 +91,10 @@ plus the `auto-merge` label):
     sub-tasks outside the acceptance block.
   - Design-required (`gwt-spec`) Issues keep the block in the `spec`
     section; the classifier reads it wherever the storage layer placed that
-    section (body or comment), so no body rewrite is needed.
+    section (body or comment), so no body rewrite is needed. Never put the
+    block in the `tasks` section: it is not read as criteria, and readiness
+    rejects `AC-N:` items found only there with a reason naming the
+    misplacement.
   - When readiness fails, the `needs_human` reason names the missing
     element (no recognized heading, or a heading with no checklist items).
     Fix it with `issue.edit` / `issue.spec.edit`, then run
@@ -101,7 +109,7 @@ plus the `auto-merge` label):
   for human review, or the change touches surfaces where auto-merge is
   forbidden (hooks/gates, launch authority, release machinery, security
   boundaries). State the opt-out reason in the Issue body `## Notes`.
-- Alignment: the Issue Monitor treats `auto-merge` + AC checkboxes as the
+- Alignment: Issues treats `auto-merge` + AC checkboxes as the
   autonomous-eligibility signal; an opted-out Issue stays on the human gate.
 - The `issue.create` operation itself stays neutral: `labels` is optional and
   no label is applied unconditionally. The default lives in this template.

@@ -5,7 +5,7 @@
 //! same Stop-block semantics: while the skill state is `active: true` for the
 //! current agent session, block Stop so the skill keeps running; honour
 //! `stop_hook_active: true` to cap forced continuation at one per cycle
-//! (FR-014o); fail open on any I/O or JSON error (FR-014u); and stay silent
+//! (FR-014o); warn and fail open on any I/O or JSON error (FR-014u); and stay silent
 //! when the recorded `session_id` differs from the current session (FR-014t).
 //!
 //! Before P2 this body lived inside `skill_plan_spec_stop_check` and the other
@@ -31,8 +31,15 @@ pub(crate) fn decide(
     if stop_hook_active_from(input) {
         return HookOutput::Silent;
     }
-    let Ok(Some(state)) = skill_state::load(worktree, skill_name) else {
-        return HookOutput::Silent;
+    let state = match skill_state::load(worktree, skill_name) {
+        Ok(Some(state)) => state,
+        Ok(None) => return HookOutput::Silent,
+        Err(error) => {
+            tracing::warn!(%error, skill_name, "skill state is unreadable");
+            return HookOutput::system_message(format!(
+                "Warning: {skill_display} skill state is unreadable ({error}). Stop is not blocked by this infrastructure failure."
+            ));
+        }
     };
     if !state.active {
         return HookOutput::Silent;
@@ -75,7 +82,6 @@ fn action_prefix_for(skill_name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use gwt_core::skill_state::{save, SkillState};
 
     fn active_state(session: &str, phase: &str) -> SkillState {
@@ -83,7 +89,7 @@ mod tests {
             start_evidence: None,
             active: true,
             owner_spec: Some(3248),
-            started_at: Utc.with_ymd_and_hms(2026, 7, 5, 9, 0, 0).unwrap(),
+            started_at: "2026-07-05T09:00:00Z".parse().unwrap(),
             phase: Some(phase.to_string()),
             session_id: session.to_string(),
         }

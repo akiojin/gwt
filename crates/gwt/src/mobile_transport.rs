@@ -1,0 +1,831 @@
+//! Command decoding, event scoping, and outbound framing for the mobile transport.
+
+use std::io::{self, Write};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use gwt_core::repo_hash::ProjectKey;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    mobile_connection::{AuthorizationError, MobileConnection},
+    mobile_host::transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+    pane_runtime::OUTPUT_BATCH_MAX_BYTES,
+    persistence::WindowPlacement,
+    project_runtime::agent_dispatch::collect_running_agents,
+    project_transport::ClientProjectBinding,
+    protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
+};
+
+const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+const FRAME_CHUNK_BYTES: usize = 12_000;
+const MAX_SNAPSHOT_ID_BYTES: usize = 128;
+
+/// Build a delivery candidate from one Host-selected Project tab and the current
+/// pane scope. The caller still checks live authorization at send time.
+pub fn build_mobile_snapshot(
+    app_version: &str,
+    tab: &ProjectTabView,
+    authorized_project: &ProjectKey,
+    source_project: &ProjectKey,
+    allows_pane: impl Fn(&str) -> bool,
+) -> Option<BackendEvent> {
+    if source_project != authorized_project || tab.project_key != authorized_project.as_str() {
+        return None;
+    }
+
+    let windows: Vec<_> = tab
+        .workspace
+        .windows
+        .iter()
+        .filter(|pane| allows_pane(&pane.id))
+        .cloned()
+        .map(|mut pane| {
+            pane.placement = WindowPlacement::Surface;
+            pane.is_pm = false;
+            pane.pm_activity = None;
+            pane
+        })
+        .collect();
+    let running_agents = collect_running_agents(&windows);
+    let mobile_tab = ProjectTabView {
+        id: tab.id.clone(),
+        project_key: tab.project_key.clone(),
+        title: tab.title.clone(),
+        project_root: tab.project_root.clone(),
+        project_scope: tab.project_scope.clone(),
+        kind: tab.kind,
+        workspace: WorkspaceView {
+            windows,
+            work_items: Vec::new(),
+        },
+        running_agent_count: running_agents.len() as u32,
+        running_agents,
+        execution: None,
+    };
+
+    Some(BackendEvent::WorkspaceState {
+        workspace: AppStateView {
+            app_version: app_version.to_owned(),
+            active_tab_id: Some(mobile_tab.id.clone()),
+            tabs: vec![mobile_tab],
+            recent_projects: Vec::new(),
+        },
+    })
+}
+
+/// Check whether the event is eligible for mobile delivery. The caller supplies
+/// trusted Host provenance and the panes currently permitted in the authorized
+/// Project. Live session authorization is checked separately at send time.
+pub fn allows_backend_event(
+    event: &BackendEvent,
+    authorized_project: &ProjectKey,
+    source_project: &ProjectKey,
+    allows_pane: impl Fn(&str) -> bool,
+) -> bool {
+    if source_project != authorized_project {
+        return false;
+    }
+
+    match event {
+        BackendEvent::WorkspaceState { workspace } => {
+            let [tab] = workspace.tabs.as_slice() else {
+                return false;
+            };
+            tab.project_key == authorized_project.as_str()
+                && workspace.active_tab_id.as_deref() == Some(tab.id.as_str())
+                && workspace.recent_projects.is_empty()
+                && tab.workspace.work_items.is_empty()
+                && tab.execution.as_ref().is_none_or(|execution| {
+                    execution.project_key == authorized_project.as_str()
+                        && execution.operation_outcome.is_none()
+                })
+                && tab
+                    .workspace
+                    .windows
+                    .iter()
+                    .all(|window| window.pm_activity.is_none() && allows_pane(&window.id))
+        }
+        BackendEvent::TerminalOutput { id, .. }
+        | BackendEvent::TerminalSnapshot { id, .. }
+        | BackendEvent::TerminalPreview { id, .. } => allows_pane(id),
+        _ => false,
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MobileReadError {
+    #[error("mobile read event is outside the authorized scope")]
+    NotAllowed,
+    #[error("invalid mobile snapshot ID")]
+    InvalidId,
+    #[error("mobile read event or frame exceeds the byte limit")]
+    TooLarge,
+    #[error("invalid mobile terminal output encoding")]
+    InvalidTerminalOutput,
+    #[error("cannot serialize mobile read event: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+pub use MobileReadError as MobileSnapshotError;
+
+#[derive(Serialize)]
+struct SnapshotChunk<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    snapshot_id: &'a str,
+    index: usize,
+    count: usize,
+    data_base64: String,
+}
+
+#[derive(Default)]
+struct SnapshotBytes(Vec<u8>);
+
+impl Write for SnapshotBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_SNAPSHOT_BYTES - self.0.len() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Frame a candidate from `build_mobile_snapshot` using a unique Host-selected ID.
+/// Outbound frames share the inbound DataChannel byte limit. The caller handles
+/// connection authorization and queue pressure at delivery.
+pub fn encode_mobile_snapshot(
+    event: &BackendEvent,
+    snapshot_id: &str,
+    authorized_project: &ProjectKey,
+    source_project: &ProjectKey,
+    allows_pane: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, MobileSnapshotError> {
+    if !matches!(event, BackendEvent::WorkspaceState { .. })
+        || !allows_backend_event(event, authorized_project, source_project, allows_pane)
+    {
+        return Err(MobileSnapshotError::NotAllowed);
+    }
+    encode_snapshot_chunks(event, snapshot_id)
+}
+
+fn encode_snapshot_chunks(
+    event: &BackendEvent,
+    snapshot_id: &str,
+) -> Result<Vec<String>, MobileSnapshotError> {
+    if snapshot_id.is_empty()
+        || snapshot_id.len() > MAX_SNAPSHOT_ID_BYTES
+        || !snapshot_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return Err(MobileSnapshotError::InvalidId);
+    }
+
+    let mut bytes = SnapshotBytes::default();
+    serde_json::to_writer(&mut bytes, event).map_err(|error| {
+        if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+            MobileSnapshotError::TooLarge
+        } else {
+            MobileSnapshotError::Serialize(error)
+        }
+    })?;
+
+    let chunks = bytes.0.chunks(FRAME_CHUNK_BYTES);
+    let count = chunks.len();
+    chunks
+        .enumerate()
+        .map(|(index, bytes)| {
+            encode_text_frame(&SnapshotChunk {
+                kind: "snapshot_chunk",
+                snapshot_id,
+                index,
+                count,
+                data_base64: STANDARD.encode(bytes),
+            })
+        })
+        .collect()
+}
+
+fn encode_text_frame(payload: &impl Serialize) -> Result<String, MobileReadError> {
+    let frame = serde_json::to_string(payload)?;
+    if frame.len() > MAX_FRAME_BYTES {
+        return Err(MobileReadError::TooLarge);
+    }
+    Ok(frame)
+}
+
+/// Encoded frames and the exact pane scope they carry.
+pub struct MobileReadDelivery {
+    project: ProjectKey,
+    pane_ids: Vec<String>,
+    frames: Vec<String>,
+}
+
+pub use MobileReadDelivery as MobileSnapshotDelivery;
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MobileReadSendError {
+    #[error("mobile read frame index is out of range")]
+    FrameIndex,
+    #[error("mobile read client or pane scope is no longer current")]
+    Scope,
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+    #[error(transparent)]
+    Transport(#[from] HostWebRtcError),
+}
+
+pub use MobileReadSendError as SnapshotSendError;
+
+impl MobileReadDelivery {
+    /// Prepare a bounded snapshot from a trusted Host projection before taking
+    /// the session and authorization locks.
+    pub fn new(
+        app_version: &str,
+        tab: &ProjectTabView,
+        snapshot_id: &str,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileSnapshotError> {
+        let event = build_mobile_snapshot(
+            app_version,
+            tab,
+            authorized_project,
+            source_project,
+            &allows_pane,
+        )
+        .ok_or(MobileSnapshotError::NotAllowed)?;
+        let frames = encode_mobile_snapshot(
+            &event,
+            snapshot_id,
+            authorized_project,
+            source_project,
+            allows_pane,
+        )?;
+        let BackendEvent::WorkspaceState { workspace } = event else {
+            return Err(MobileSnapshotError::NotAllowed);
+        };
+        let [tab] = workspace.tabs.as_slice() else {
+            return Err(MobileSnapshotError::NotAllowed);
+        };
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: tab
+                .workspace
+                .windows
+                .iter()
+                .map(|pane| pane.id.clone())
+                .collect(),
+            frames,
+        })
+    }
+
+    /// Prepare one terminal snapshot from a trusted Host Project. The caller
+    /// assigns a unique snapshot ID across both workspace and pane snapshots.
+    pub fn from_terminal_snapshot(
+        event: &BackendEvent,
+        snapshot_id: &str,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileSnapshotError> {
+        let BackendEvent::TerminalSnapshot { id, .. } = event else {
+            return Err(MobileSnapshotError::NotAllowed);
+        };
+        if !allows_backend_event(event, authorized_project, source_project, allows_pane) {
+            return Err(MobileSnapshotError::NotAllowed);
+        }
+
+        let frames = encode_snapshot_chunks(event, snapshot_id)?;
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: vec![id.clone()],
+            frames,
+        })
+    }
+
+    /// Prepare independently decodable frames for one trusted Host output batch.
+    pub fn from_terminal_output(
+        event: &BackendEvent,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileReadError> {
+        let BackendEvent::TerminalOutput { id, data_base64 } = event else {
+            return Err(MobileReadError::NotAllowed);
+        };
+        if !allows_backend_event(event, authorized_project, source_project, allows_pane) {
+            return Err(MobileReadError::NotAllowed);
+        }
+        if id.len() > MAX_FRAME_BYTES || data_base64.len() > OUTPUT_BATCH_MAX_BYTES.div_ceil(3) * 4
+        {
+            return Err(MobileReadError::TooLarge);
+        }
+        let bytes = STANDARD
+            .decode(data_base64)
+            .map_err(|_| MobileReadError::InvalidTerminalOutput)?;
+        if bytes.len() > OUTPUT_BATCH_MAX_BYTES {
+            return Err(MobileReadError::TooLarge);
+        }
+        let frames = bytes
+            .chunks(FRAME_CHUNK_BYTES)
+            .map(|chunk| {
+                encode_text_frame(&BackendEvent::TerminalOutput {
+                    id: id.clone(),
+                    data_base64: STANDARD.encode(chunk),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: vec![id.clone()],
+            frames,
+        })
+    }
+
+    /// Prepare one bounded preview from a trusted Host Project.
+    pub fn from_terminal_preview(
+        event: &BackendEvent,
+        authorized_project: &ProjectKey,
+        source_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileReadError> {
+        let BackendEvent::TerminalPreview { id, text } = event else {
+            return Err(MobileReadError::NotAllowed);
+        };
+        if !allows_backend_event(event, authorized_project, source_project, allows_pane) {
+            return Err(MobileReadError::NotAllowed);
+        }
+        if id.len().saturating_add(text.len()) > MAX_FRAME_BYTES {
+            return Err(MobileReadError::TooLarge);
+        }
+        let frame = encode_text_frame(event)?;
+        Ok(Self {
+            project: authorized_project.clone(),
+            pane_ids: vec![id.clone()],
+            frames: vec![frame],
+        })
+    }
+
+    pub fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Attempt one write. Backpressure returns false and leaves retry or
+    /// discard to the caller. The caller supplies the binding captured for
+    /// this connection and a current Host pane scope. The scope check runs
+    /// under both fences and must stay synchronous and avoid reentering them.
+    pub fn try_send_frame(
+        &self,
+        index: usize,
+        peer: &mut HostWebRtcPeer,
+        connection: &MobileConnection,
+        client: &ClientProjectBinding,
+        now: impl FnOnce() -> u64,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<bool, MobileReadSendError> {
+        let frame = self
+            .frames
+            .get(index)
+            .ok_or(MobileReadSendError::FrameIndex)?;
+        let binding = peer.peer_binding().ok_or(HostWebRtcError::Channel)?;
+        connection
+            .with_authorized_read(&self.project, &binding, now, || {
+                Ok(client.while_current(&self.project, || {
+                    if !self.pane_ids.iter().all(|id| allows_pane(id)) {
+                        return Err(MobileReadSendError::Scope);
+                    }
+                    Ok(peer.try_send_text(frame)?)
+                }))
+            })?
+            .ok_or(MobileReadSendError::Scope)?
+    }
+}
+
+/// Decoded payload. The caller supplies the authenticated session and Project
+/// and authorizes the command before processing it.
+pub enum MobileCommand {
+    SnapshotResync,
+    TerminalInput {
+        window: String,
+        data: String,
+        sequence: u64,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid mobile command frame")]
+pub struct InvalidMobileCommand;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum WireCommand {
+    SnapshotResync {},
+    TerminalInput {
+        window: String,
+        data: String,
+        sequence: String,
+    },
+}
+
+/// Decode a bounded text message from the DataChannel.
+pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, InvalidMobileCommand> {
+    if binary || frame.len() > MAX_FRAME_BYTES {
+        return Err(InvalidMobileCommand);
+    }
+    // Serde's internally tagged enums also accept positional arrays.
+    if frame
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        != Some(b'{')
+    {
+        return Err(InvalidMobileCommand);
+    }
+
+    match serde_json::from_slice(frame).map_err(|_| InvalidMobileCommand)? {
+        WireCommand::SnapshotResync {} => Ok(MobileCommand::SnapshotResync),
+        WireCommand::TerminalInput {
+            window,
+            data,
+            sequence,
+        } => {
+            if !sequence.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(InvalidMobileCommand);
+            }
+            let sequence = sequence.parse().map_err(|_| InvalidMobileCommand)?;
+            Ok(MobileCommand::TerminalInput {
+                window,
+                data,
+                sequence,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use gwt_core::repo_hash::ProjectKey;
+
+    use super::{
+        allows_backend_event, build_mobile_snapshot, decode_command, encode_mobile_snapshot,
+        MobileCommand, MobileSnapshotError,
+    };
+    use crate::{
+        mobile_host::transport::MAX_FRAME_BYTES,
+        persistence::{default_workspace_state, ProjectKind, WindowPlacement},
+        project_runtime::agent_dispatch::collect_running_agents,
+        protocol::{
+            AppStateView, BackendEvent, HubStateView, ProjectExecutionStatusView, ProjectTabView,
+            RecentProjectView, RunningAgentSummary, WorkspaceHistoryView, WorkspaceView,
+        },
+    };
+
+    fn project_tab(project: &ProjectKey) -> ProjectTabView {
+        ProjectTabView {
+            id: "tab-1".into(),
+            project_key: project.to_string(),
+            title: "Project".into(),
+            project_root: "/project".into(),
+            project_scope: project.to_string(),
+            kind: ProjectKind::Git,
+            workspace: WorkspaceView {
+                windows: default_workspace_state().windows,
+                work_items: Vec::new(),
+            },
+            running_agent_count: 0,
+            running_agents: Vec::new(),
+            execution: None,
+        }
+    }
+
+    #[test]
+    fn builds_a_snapshot_from_only_the_authorized_project_and_panes() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let mut tab = project_tab(&project);
+        let allowed = &mut tab.workspace.windows[0];
+        assert_eq!(allowed.id, "claude-1");
+        allowed.dynamic_title = Some("Visible agent".into());
+        allowed.is_pm = true;
+        allowed.pm_activity = Some(crate::pm_activity::PmActivity::Starting);
+        allowed.placement = WindowPlacement::IssuePreview {
+            issue_window_id: "desktop-parent".into(),
+            issue_number: 10,
+        };
+        let hidden = &mut tab.workspace.windows[1];
+        hidden.dynamic_title = Some("Hidden agent".into());
+        hidden.dynamic_title_detail = Some("private-branch".into());
+        tab.running_agents = collect_running_agents(&tab.workspace.windows);
+        tab.running_agent_count = tab.running_agents.len() as u32;
+        assert_eq!(tab.running_agent_count, 2);
+        tab.workspace.work_items.push(
+            serde_json::from_value::<WorkspaceHistoryView>(serde_json::json!({
+                "id": "work-1", "title": "Private Work", "status_category": "active",
+                "created_at": "", "updated_at": "", "agents": [], "execution_containers": [],
+                "board_refs": [], "related_workspace_ids": [], "events": []
+            }))
+            .unwrap(),
+        );
+        tab.execution = Some(
+            serde_json::from_value::<ProjectExecutionStatusView>(serde_json::json!({
+                "project_key": project.as_str(), "generation": 1, "revision": 1,
+                "effective_state": "running", "start_reason": "private", "view_state": "ready",
+                "lineage_summary": [], "observed_at": "", "degraded": false, "view_set_revision": 0
+            }))
+            .unwrap(),
+        );
+
+        let allows_pane = |id: &str| id == "claude-1";
+        assert!(build_mobile_snapshot("1.0.0", &tab, &project, &foreign, allows_pane).is_none());
+        let foreign_tab = project_tab(&foreign);
+        assert!(
+            build_mobile_snapshot("1.0.0", &foreign_tab, &project, &project, allows_pane).is_none()
+        );
+        let event = build_mobile_snapshot("1.0.0", &tab, &project, &project, allows_pane).unwrap();
+        assert!(allows_backend_event(
+            &event,
+            &project,
+            &project,
+            allows_pane
+        ));
+        let BackendEvent::WorkspaceState { workspace } = event else {
+            panic!("expected a workspace snapshot");
+        };
+        let [tab] = workspace.tabs.as_slice() else {
+            panic!("expected one project tab");
+        };
+        assert_eq!(workspace.app_version, "1.0.0");
+        assert!(tab.execution.is_none());
+        let [pane] = tab.workspace.windows.as_slice() else {
+            panic!("expected one permitted pane");
+        };
+        assert_eq!(pane.id, "claude-1");
+        assert!(!pane.is_pm);
+        assert_eq!(pane.placement, WindowPlacement::Surface);
+        assert_eq!(tab.running_agent_count, 1);
+        assert_eq!(
+            tab.running_agents,
+            [RunningAgentSummary {
+                display_name: "Visible agent".into(),
+                branch: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn allows_only_a_single_project_snapshot_with_authorized_panes() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let mut workspace = AppStateView {
+            app_version: "1.0.0".into(),
+            tabs: vec![project_tab(&project)],
+            active_tab_id: Some("tab-1".into()),
+            recent_projects: Vec::new(),
+        };
+        let allows = |workspace, source| {
+            allows_backend_event(
+                &BackendEvent::WorkspaceState { workspace },
+                &project,
+                source,
+                |id| id == "claude-1",
+            )
+        };
+        assert!(!allows(workspace.clone(), &project));
+        workspace.tabs[0].workspace.windows.truncate(1);
+        assert!(allows(workspace.clone(), &project));
+        assert!(!allows(workspace.clone(), &foreign));
+        workspace.tabs.push(workspace.tabs[0].clone());
+        assert!(!allows(workspace.clone(), &project));
+        workspace.tabs.pop();
+        workspace.recent_projects.push(RecentProjectView {
+            path: "/other-project".into(),
+            title: "Other Project".into(),
+            kind: ProjectKind::Git,
+            project_key: Some(foreign.to_string()),
+        });
+        assert!(!allows(workspace.clone(), &project));
+        workspace.recent_projects.clear();
+        workspace.tabs[0].workspace.windows[0].pm_activity =
+            Some(crate::pm_activity::PmActivity::Starting);
+        assert!(!allows(workspace.clone(), &project));
+        workspace.tabs[0].workspace.windows[0].pm_activity = None;
+        workspace.tabs[0].project_key = foreign.to_string();
+        assert!(!allows(workspace, &project));
+    }
+
+    #[test]
+    fn round_trips_authorized_snapshot_through_bounded_frames() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let mut tab = project_tab(&project);
+        tab.title = "端末".repeat(3_000);
+        let allows_pane = |id: &str| id == "claude-1";
+        let event = build_mobile_snapshot("1.0.0", &tab, &project, &project, allows_pane).unwrap();
+        let snapshot_id = "gwt-_".repeat(25) + "end";
+        let frames =
+            encode_mobile_snapshot(&event, &snapshot_id, &project, &project, allows_pane).unwrap();
+        assert!(frames.len() > 1);
+
+        let mut assembled = Vec::new();
+        for (index, frame) in frames.iter().enumerate() {
+            assert!(frame.len() <= 16 * 1024);
+            let message: serde_json::Value = serde_json::from_str(frame).unwrap();
+            assert_eq!(message["type"], "snapshot_chunk");
+            assert_eq!(message["snapshot_id"], snapshot_id);
+            assert_eq!(message["index"], index);
+            assert_eq!(message["count"], frames.len());
+            let chunk = STANDARD
+                .decode(message["data_base64"].as_str().unwrap())
+                .unwrap();
+            assert!(chunk.len() <= 12_000);
+            assembled.extend(chunk);
+        }
+        assert_eq!(assembled, serde_json::to_vec(&event).unwrap());
+        let max_frame = frames.iter().map(String::len).max().unwrap();
+        println!(
+            "{} snapshot bytes, {} frames, {max_frame} max frame bytes",
+            assembled.len(),
+            frames.len()
+        );
+
+        assert!(matches!(
+            encode_mobile_snapshot(&event, &snapshot_id, &project, &foreign, allows_pane),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        assert!(matches!(
+            encode_mobile_snapshot(&event, &snapshot_id, &project, &project, |_| false),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        let terminal = BackendEvent::TerminalSnapshot {
+            id: "claude-1".into(),
+            data_base64: "YQ==".into(),
+        };
+        assert!(matches!(
+            encode_mobile_snapshot(&terminal, &snapshot_id, &project, &project, allows_pane),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        for invalid in ["", "line\nbreak", &"a".repeat(129)] {
+            assert!(matches!(
+                encode_mobile_snapshot(&event, invalid, &project, &project, allows_pane),
+                Err(MobileSnapshotError::InvalidId)
+            ));
+        }
+    }
+
+    #[test]
+    fn bounds_serialized_snapshot_at_four_mib() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let tab = project_tab(&project);
+        let mut event = build_mobile_snapshot("1.0.0", &tab, &project, &project, |_| true).unwrap();
+        let remaining_bytes = 4 * 1024 * 1024 - serde_json::to_vec(&event).unwrap().len();
+        let BackendEvent::WorkspaceState { workspace } = &mut event else {
+            panic!("expected a workspace snapshot");
+        };
+        workspace.tabs[0]
+            .title
+            .push_str(&"a".repeat(remaining_bytes));
+        let frames =
+            encode_mobile_snapshot(&event, "snapshot-1", &project, &project, |_| true).unwrap();
+        assert_eq!(frames.len(), 350);
+        assert!(frames.iter().all(|frame| frame.len() <= 16 * 1024));
+
+        let BackendEvent::WorkspaceState { workspace } = &mut event else {
+            panic!("expected a workspace snapshot");
+        };
+        workspace.tabs[0].title.push('a');
+        assert!(matches!(
+            encode_mobile_snapshot(&event, "snapshot-1", &project, &project, |_| true),
+            Err(MobileSnapshotError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn accepts_only_allowed_terminal_events_from_the_bound_project() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let allows = |event: &BackendEvent, source: &ProjectKey| {
+            allows_backend_event(event, &project, source, |id| id == "pane-1")
+        };
+        let output = |id: &str| BackendEvent::TerminalOutput {
+            id: id.into(),
+            data_base64: "YQ==".into(),
+        };
+        assert!(allows(&output("pane-1"), &project));
+        assert!(allows(
+            &BackendEvent::TerminalSnapshot {
+                id: "pane-1".into(),
+                data_base64: "YQ==".into(),
+            },
+            &project,
+        ));
+        assert!(allows(
+            &BackendEvent::TerminalPreview {
+                id: "pane-1".into(),
+                text: "a".into(),
+            },
+            &project,
+        ));
+        assert!(!allows(&output("pane-1"), &foreign));
+        assert!(!allows(&output("pane-2"), &project));
+        assert!(!allows(
+            &BackendEvent::HubState {
+                hub: HubStateView {
+                    orphan_daemons: Vec::new(),
+                    app_version: "1.0.0".into(),
+                    projects: Vec::new(),
+                    recent_projects: Vec::new(),
+                },
+            },
+            &project,
+        ));
+        assert!(!allows(
+            &BackendEvent::ProjectViewChallenge {
+                project_key: project.to_string(),
+                generation: 1,
+                nonce: "private".into(),
+            },
+            &project,
+        ));
+    }
+
+    #[test]
+    fn decodes_only_the_mobile_command_payload() {
+        assert!(matches!(
+            decode_command(br#"{"type":"snapshot_resync"}"#, false),
+            Ok(MobileCommand::SnapshotResync)
+        ));
+        for sequence in [0, u64::MAX] {
+            let frame = format!(
+                r#"{{"type":"terminal_input","window":"pane-1","data":"日本\r","sequence":"{sequence}"}}"#
+            );
+            assert!(matches!(
+                decode_command(frame.as_bytes(), false),
+                Ok(MobileCommand::TerminalInput { window, data, sequence: decoded })
+                    if window == "pane-1" && data == "日本\r" && decoded == sequence
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_binary_malformed_and_oversized_frames() {
+        let snapshot = br#"{"type":"snapshot_resync"}"#;
+        assert!(decode_command(snapshot, true).is_err());
+        assert!(decode_command(b"{", false).is_err());
+        let mut invalid_utf8 =
+            br#"{"type":"terminal_input","window":"pane-1","sequence":"0","data":""#.to_vec();
+        invalid_utf8.extend_from_slice(b"\xff\"}");
+        assert!(decode_command(&invalid_utf8, false).is_err());
+
+        let mut frame = snapshot.to_vec();
+        frame.resize(MAX_FRAME_BYTES, b' ');
+        assert!(decode_command(&frame, false).is_ok());
+        frame.push(b' ');
+        assert!(decode_command(&frame, false).is_err());
+    }
+
+    #[test]
+    fn rejects_extra_authority_generic_commands_and_duplicate_fields() {
+        for frame in [
+            r#"{"type":"snapshot_resync","project":"other"}"#,
+            r#"{"type":"terminal_input","window":"pane-1","data":"","sequence":"0","client":"other"}"#,
+            r#"{"type":"terminal_input","window":"pane-1","data":"","sequence":"0","session":"other"}"#,
+            r#"{"type":"terminal_input","window":"pane-1","data":"","sequence":"0","sequence":"1"}"#,
+            r#"{"type":"snapshot_resync","type":"snapshot_resync"}"#,
+            r#"{"type":"frontend_ready"}"#,
+            r#"{"type":"pane_send_input","id":"pane-1","data":""}"#,
+            r#"{"type":"stop_window","id":"pane-1"}"#,
+            r#"{"type":"unknown"}"#,
+            r#"["snapshot_resync"]"#,
+            r#"["terminal_input","pane-1","","0"]"#,
+        ] {
+            assert!(decode_command(frame.as_bytes(), false).is_err(), "{frame}");
+        }
+    }
+
+    #[test]
+    fn requires_a_decimal_u64_string_for_the_sequence() {
+        for sequence in [
+            r#""""#,
+            r#""+1""#,
+            r#""-1""#,
+            r#"" 1""#,
+            r#""1 ""#,
+            r#""1e0""#,
+            r#""18446744073709551616""#,
+            "1",
+        ] {
+            let frame = format!(
+                r#"{{"type":"terminal_input","window":"pane-1","data":"","sequence":{sequence}}}"#
+            );
+            assert!(decode_command(frame.as_bytes(), false).is_err(), "{frame}");
+        }
+    }
+}

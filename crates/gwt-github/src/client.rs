@@ -72,6 +72,7 @@ pub enum IssueState {
 pub enum IssueCloseReason {
     Completed,
     NotPlanned,
+    Duplicate(IssueNumber),
 }
 
 impl IssueCloseReason {
@@ -80,11 +81,12 @@ impl IssueCloseReason {
         match self {
             Self::Completed => "completed",
             Self::NotPlanned => "not_planned",
+            Self::Duplicate(_) => "duplicate",
         }
     }
 
-    /// Parse an operation parameter. Accepts the REST spellings plus the
-    /// hyphenated form agents type by habit.
+    /// Parse a reason that needs no other arguments. A duplicate requires a
+    /// target Issue number and must be constructed with that number.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
             "completed" => Some(Self::Completed),
@@ -94,13 +96,15 @@ impl IssueCloseReason {
     }
 
     /// Every accepted spelling, for refusal messages.
-    pub const ACCEPTED: [&'static str; 2] = ["completed", "not_planned"];
+    pub const ACCEPTED: [&'static str; 3] = ["completed", "not_planned", "duplicate"];
 }
 
 /// Snapshot of a single Issue including its body and every artifact comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueSnapshot {
     pub number: IssueNumber,
+    /// Original creator reported by GitHub; absent in legacy caches.
+    pub author_login: Option<String>,
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
@@ -348,6 +352,51 @@ pub trait IssueClient: Send + Sync {
     ) -> Result<IssueSnapshot, ApiError>;
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError>;
+
+    /// List the themes of the repository: open Issues that have sub-issues or
+    /// carry [`THEME_LABEL`], with GitHub's own sub-issue totals (Issue #7643,
+    /// Issue #7644).
+    fn list_themes(&self) -> Result<ThemeListing, ApiError> {
+        Err(ApiError::Unexpected("list themes unsupported".into()))
+    }
+}
+
+/// The label of a theme the PM recorded from the conversation (Issue #7644).
+/// Such an Issue is a theme before any issue sits under it.
+pub const THEME_LABEL: &str = "gwt-theme";
+
+/// One theme: an open Issue that has sub-issues or carries [`THEME_LABEL`]
+/// (Issue #7643, Issue #7644).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeIssue {
+    pub number: IssueNumber,
+    pub title: String,
+    pub body: String,
+    pub url: String,
+    /// GitHub's sub-issue summary: every sub-issue, and the completed ones.
+    pub sub_issues_total: u64,
+    pub sub_issues_completed: u64,
+    pub sub_issues: Vec<ThemeSubIssue>,
+}
+
+/// One Issue under a theme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeSubIssue {
+    pub number: IssueNumber,
+    pub title: String,
+    pub state: IssueState,
+    pub url: String,
+    /// Whether the sub-issue lives in the theme's own repository. A sub-issue
+    /// of another repository shares no number space with this one.
+    pub in_repository: bool,
+}
+
+/// The themes of a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ThemeListing {
+    pub themes: Vec<ThemeIssue>,
+    /// The repository has more open Issues than one listing reads.
+    pub truncated: bool,
 }
 
 /// Explicit GitHub repository identity used by owner-resolution operations.

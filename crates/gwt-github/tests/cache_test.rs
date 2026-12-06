@@ -8,7 +8,7 @@ use std::{
 };
 
 use gwt_github::{
-    body::{Comment, SectionLocation, SectionsIndex, SpecBody, SpecMeta},
+    body::{SectionLocation, SectionsIndex, SpecBody, SpecMeta},
     cache::{Cache, CacheEntry, ValidatedCacheEntry, ValidationReceiptRenewal},
     client::{CommentId, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState, UpdatedAt},
     sections::SectionName,
@@ -39,6 +39,7 @@ tasks=body\n\
 
 fn mk_snapshot(number: u64, body: String) -> IssueSnapshot {
     IssueSnapshot {
+        author_login: None,
         number: IssueNumber(number),
         title: format!("Spec {}", number),
         body,
@@ -136,6 +137,7 @@ fn red_53_meta_json_round_trips() {
     let cache = Cache::new(tmp.path().to_path_buf());
     let body = mk_body_with_spec_and_tasks_in_body("a", "b");
     let mut snapshot = mk_snapshot(99, body);
+    snapshot.author_login = Some("OriginalCreator".to_string());
     snapshot.updated_at = UpdatedAt::new("2026-04-08T12:34:56Z");
     snapshot.state = IssueState::Closed;
 
@@ -143,12 +145,25 @@ fn red_53_meta_json_round_trips() {
 
     let entry = cache.load_entry(IssueNumber(99)).unwrap();
     assert_eq!(entry.snapshot.number, IssueNumber(99));
+    assert_eq!(entry.snapshot.author_login, snapshot.author_login);
     assert_eq!(
         entry.snapshot.updated_at,
         UpdatedAt::new("2026-04-08T12:34:56Z")
     );
     assert_eq!(entry.snapshot.state, IssueState::Closed);
     assert_eq!(entry.snapshot.labels, vec!["gwt-spec", "phase/review"]);
+
+    let meta_path = tmp.path().join("99/meta.json");
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("author_login");
+    fs::write(meta_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert!(cache
+        .load_entry(IssueNumber(99))
+        .unwrap()
+        .snapshot
+        .author_login
+        .is_none());
 }
 
 // RED-54: read_section returns the current cache for a body-resident section
@@ -249,6 +264,15 @@ fn validation_receipt_is_bound_to_the_snapshot_contents() {
         .renew_validation_receipt_if_current(&snapshot)
         .unwrap()
         .renewed());
+
+    let mut changed_author = snapshot.clone();
+    changed_author.author_login = Some("different-creator".into());
+    assert_eq!(
+        cache
+            .renew_validation_receipt_if_current(&changed_author)
+            .unwrap(),
+        ValidationReceiptRenewal::SnapshotMismatch
+    );
 
     let mut replacement = snapshot.clone();
     replacement.body = "concurrent replacement".to_string();
@@ -618,6 +642,7 @@ fn write_snapshot_prunes_stale_comment_files() {
     let cache = Cache::new(tmp.path().to_path_buf());
 
     let mk = |comment_ids: &[u64]| IssueSnapshot {
+        author_login: None,
         number: IssueNumber(7),
         title: "Spec 7".into(),
         body: mk_body_with_spec_and_tasks_in_body("s", "t"),
@@ -647,12 +672,6 @@ fn write_snapshot_prunes_stale_comment_files() {
         "v2 must prune the dropped 200.md"
     );
     assert!(comments_dir.join("300.md").exists());
-}
-
-// Keep Comment in use so the import is not a lint warning.
-#[allow(dead_code)]
-fn _ensure_comment_is_used(c: Comment) -> Comment {
-    c
 }
 
 // SPEC-2017 T-008: apply_phase_change rewrites the labels array on the cached
@@ -783,6 +802,7 @@ fn write_snapshot_falls_back_to_plain_when_sections_index_is_malformed() {
 Rest of the body is human prose, not a real SPEC.\n"
         .to_string();
     let snapshot = IssueSnapshot {
+        author_login: None,
         number: IssueNumber(123),
         title: "Plain Issue with SPEC-looking prose".into(),
         body: body.clone(),
@@ -861,6 +881,7 @@ fn load_entry_surfaces_plain_issue_with_empty_spec_body() {
 
     let body = "Just a plain bug report.\nNo gwt-spec markers here.\n".to_string();
     let snapshot = IssueSnapshot {
+        author_login: None,
         number: IssueNumber(456),
         title: "Plain bug".into(),
         body: body.clone(),
@@ -953,4 +974,105 @@ fn every_renewal_outcome_names_the_operation_that_recovers_it() {
             outcome.remedy()
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Issue #7643: the close intake record behind "completed today"
+// ---------------------------------------------------------------------------
+
+fn snapshot_in_state(number: u64, state: IssueState) -> IssueSnapshot {
+    IssueSnapshot {
+        state,
+        ..mk_snapshot(number, "plain body".to_string())
+    }
+}
+
+#[test]
+fn taking_in_a_close_of_a_cached_open_issue_records_it_once() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    cache
+        .write_snapshot(&snapshot_in_state(10, IssueState::Open))
+        .unwrap();
+    assert!(cache.close_intake_records().is_empty());
+
+    cache
+        .write_snapshot(&snapshot_in_state(10, IssueState::Closed))
+        .unwrap();
+    // Writing the already closed Issue again is not another close.
+    cache
+        .write_snapshot(&snapshot_in_state(10, IssueState::Closed))
+        .unwrap();
+
+    let records = cache.close_intake_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].number, 10);
+    assert!(
+        gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&records[0].ingested_at).is_some(),
+        "the record carries when gwt took the close in: {}",
+        records[0].ingested_at
+    );
+}
+
+#[test]
+fn an_issue_first_seen_closed_is_not_a_close_taken_in() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    cache
+        .write_snapshot(&snapshot_in_state(11, IssueState::Closed))
+        .unwrap();
+    assert!(cache.close_intake_records().is_empty());
+}
+
+#[test]
+fn close_intake_keeps_only_recent_records() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    fs::create_dir_all(tmp.path()).unwrap();
+    fs::write(
+        tmp.path().join("close-intake.jsonl"),
+        "{\"number\":1,\"ingested_at\":\"2020-01-01T00:00:00Z\"}\nnot json\n",
+    )
+    .unwrap();
+    cache
+        .write_snapshot(&snapshot_in_state(12, IssueState::Open))
+        .unwrap();
+    cache
+        .write_snapshot(&snapshot_in_state(12, IssueState::Closed))
+        .unwrap();
+
+    let numbers: Vec<u64> = cache
+        .close_intake_records()
+        .iter()
+        .map(|record| record.number)
+        .collect();
+    assert_eq!(numbers, vec![12], "old and unreadable lines are dropped");
+    let persisted = fs::read_to_string(tmp.path().join("close-intake.jsonl")).unwrap();
+    assert_eq!(persisted.lines().count(), 1);
+}
+
+#[test]
+fn removing_an_issue_drops_it_from_every_read() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    cache
+        .write_snapshot(&snapshot_in_state(13, IssueState::Open))
+        .unwrap();
+    cache
+        .write_snapshot(&snapshot_in_state(14, IssueState::Open))
+        .unwrap();
+    assert_eq!(cache.list_summaries().unwrap().len(), 2);
+
+    cache.remove_issue(IssueNumber(13)).unwrap();
+    // Removing what is already gone is not an error.
+    cache.remove_issue(IssueNumber(13)).unwrap();
+
+    assert!(cache.load_entry(IssueNumber(13)).is_none());
+    let numbers: Vec<u64> = cache
+        .list_summaries()
+        .unwrap()
+        .iter()
+        .map(|summary| summary.number)
+        .collect();
+    assert_eq!(numbers, vec![14]);
 }

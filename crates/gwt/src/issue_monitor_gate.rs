@@ -1,4 +1,4 @@
-//! SPEC #3200 — Issue Monitor Autonomous Mode: strong automated merge gate.
+//! SPEC #3200 — Issues Autonomous Mode: strong automated merge gate.
 //! Composes CI required-check existence + gwt-verify matrix + independent review
 //! into a fail-closed, reviewed-SHA-bound gate. Populated in Phase 3 (Gap #1/#6).
 //!
@@ -22,6 +22,9 @@ pub enum AcceptanceDefect {
         /// The heading as written (without the leading `#`s).
         heading: String,
     },
+    /// SPEC #3836 AC-12: explicit `AC-N:` checklist items exist only inside
+    /// the `tasks` section, which the classifier never reads as criteria.
+    MisplacedInTasks,
 }
 
 /// Outcome of the deterministic pre-launch acceptance-criteria classification.
@@ -32,6 +35,9 @@ pub struct AcceptanceCriteria {
     /// the block (Issue #3930 AC-5) unless the block already carries explicit
     /// ids, in which case only those count.
     pub ids: Vec<String>,
+    /// Accepted criterion text paired with its stable id. Checkbox state is
+    /// excluded so completion updates do not appear as criteria drift.
+    pub criterion_texts: Vec<(String, String)>,
     /// True only when a well-formed acceptance-criteria block with at least one
     /// criterion is present. Absence / malformation ⇒ `false` ⇒ the Issue is
     /// ineligible for autonomous resolution (routes to `NeedsHuman`).
@@ -41,8 +47,8 @@ pub struct AcceptanceCriteria {
     pub visual_surface: bool,
     /// Criterion ids whose checklist box is not `[x]` (Issue #3917 AC-2).
     /// Unnumbered unchecked items in an explicitly numbered block retain their text.
-    /// Kept beside `ids` on purpose: [`AcceptanceSnapshot`] compares the id
-    /// set only, so ticking a box is completion evidence, never drift.
+    /// Kept separate from criterion identity: ticking a box is completion
+    /// evidence, never drift in [`AcceptanceSnapshot`].
     pub unchecked: Vec<String>,
     /// `Some` exactly when `machine_checkable` is false: what is missing.
     pub defect: Option<AcceptanceDefect>,
@@ -53,6 +59,66 @@ impl AcceptanceCriteria {
     /// missing block is never vacuously complete (fail-closed).
     pub fn all_checked(&self) -> bool {
         self.machine_checkable && self.unchecked.is_empty()
+    }
+
+    /// Only explicit tags may defer remaining work for production measurement.
+    /// Unknown or mixed implementation criteria must keep the work runnable.
+    pub fn only_measurement_remaining(&self) -> bool {
+        self.machine_checkable
+            && !self.unchecked.is_empty()
+            && self.unchecked.iter().all(|id| {
+                let mut matching = self
+                    .criterion_texts
+                    .iter()
+                    .filter(|(criterion_id, _)| criterion_id == id)
+                    .peekable();
+                matching.peek().is_some()
+                    && matching.all(|(_, text)| {
+                        let text = text.to_ascii_lowercase();
+                        text.contains("(measurement)") || text.contains("[measurement]")
+                    })
+            })
+    }
+
+    /// External verification is opt-in. Never infer a release or host wait
+    /// from prose that could also describe implementation work.
+    pub fn only_external_verification_remaining(&self) -> bool {
+        let mut external = false;
+        self.machine_checkable
+            && !self.unchecked.is_empty()
+            && self.unchecked.iter().all(|id| {
+                let mut matching = self
+                    .criterion_texts
+                    .iter()
+                    .filter(|(criterion_id, _)| criterion_id == id)
+                    .peekable();
+                matching.peek().is_some()
+                    && matching.all(|(_, text)| {
+                        let tagged = is_external_verification_text(text);
+                        external |= tagged;
+                        let text = text.to_ascii_lowercase();
+                        tagged || text.contains("(measurement)") || text.contains("[measurement]")
+                    })
+            })
+            && external
+    }
+
+    /// Issue #7954: ids whose every criterion text carries an external
+    /// verification tag. Those are confirmed after merge, so a pre-merge
+    /// independent review cannot prove them.
+    pub fn external_verification_ids(&self) -> Vec<String> {
+        external_verification_ids(&self.ids, &self.criterion_texts)
+    }
+
+    /// Issue #7954 AC-1: the ids an independent review must cover — every id
+    /// except the externally verified ones.
+    pub fn review_required_ids(&self) -> Vec<String> {
+        let external = self.external_verification_ids();
+        self.ids
+            .iter()
+            .filter(|id| !external.contains(id))
+            .cloned()
+            .collect()
     }
 
     /// Actionable rejection reason naming the missing element (Issue #3930
@@ -70,15 +136,20 @@ impl AcceptanceCriteria {
                  under it; write each criterion as `- [ ] AC-1: ...` (a `- [ ]` line without \
                  the `AC-N:` prefix is accepted and numbered by position)"
             ),
+            AcceptanceDefect::MisplacedInTasks => "`AC-N:` checklist items were found only \
+                 inside the `tasks` section, which is never read as acceptance criteria; move \
+                 them under a `## 受け入れ基準` / `## Acceptance Criteria` heading in the `spec` \
+                 section (or the Issue body of a plain Issue)"
+                .to_string(),
         })
     }
 
     /// Capture the launch-time snapshot used to detect post-launch drift
-    /// (SPEC #3200 T-018 / FR-014). Only the stable id set and the
-    /// visual-surface flag are retained — these are the gate-relevant facts.
+    /// (SPEC #3200 T-018 / FR-014). Criterion identity excludes checkbox state.
     pub fn snapshot(&self) -> AcceptanceSnapshot {
         AcceptanceSnapshot {
             ids: self.ids.clone(),
+            criterion_texts: Some(self.criterion_texts.clone()),
             visual_surface: self.visual_surface,
         }
     }
@@ -92,14 +163,27 @@ impl AcceptanceCriteria {
 pub struct AcceptanceSnapshot {
     /// Stable criterion ids present at launch.
     pub ids: Vec<String>,
+    /// Criterion text paired with each stable id at launch. Older persisted
+    /// snapshots lack text and must be refreshed before they can match.
+    #[serde(default)]
+    pub criterion_texts: Option<Vec<(String, String)>>,
     /// Whether any criterion targeted a visual surface at launch.
     pub visual_surface: bool,
 }
 
 impl AcceptanceSnapshot {
+    /// Issue #7954: externally verified ids of the launch snapshot. A legacy
+    /// snapshot without criterion text defers nothing (fail-closed).
+    pub fn external_verification_ids(&self) -> Vec<String> {
+        self.criterion_texts
+            .as_ref()
+            .map(|texts| external_verification_ids(&self.ids, texts))
+            .unwrap_or_default()
+    }
+
     /// Fail-closed equality: the current criteria match the snapshot iff they
-    /// carry the exact same id set (order-independent) AND the same
-    /// visual-surface flag. Any divergence ⇒ `false` ⇒ the gate must not pass.
+    /// carry the same ids and text (order-independent), with a known text
+    /// snapshot and the same visual-surface flag. Checkbox state is ignored.
     pub fn matches(&self, current: &AcceptanceCriteria) -> bool {
         if self.visual_surface != current.visual_surface {
             return false;
@@ -111,33 +195,82 @@ impl AcceptanceSnapshot {
         let mut have = current.ids.clone();
         want.sort();
         have.sort();
+        if want != have {
+            return false;
+        }
+        let Some(mut want) = self.criterion_texts.clone() else {
+            return false;
+        };
+        let mut have = current.criterion_texts.clone();
+        want.sort();
+        have.sort();
         want == have
     }
 }
 
+/// Issue #7954: explicit tags for criteria confirmed after merge (release,
+/// `main`, or another host). Never inferred from prose.
+fn is_external_verification_text(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "(release-verification)",
+        "[release-verification]",
+        "(main-verification)",
+        "[main-verification]",
+        "(host-verification)",
+        "[host-verification]",
+    ]
+    .iter()
+    .any(|tag| text.contains(tag))
+}
+
+fn external_verification_ids(ids: &[String], texts: &[(String, String)]) -> Vec<String> {
+    ids.iter()
+        .filter(|id| {
+            let mut matching = texts.iter().filter(|(criterion_id, _)| criterion_id == *id);
+            let mut any = false;
+            matching.all(|(_, text)| {
+                any = true;
+                is_external_verification_text(text)
+            }) && any
+        })
+        .cloned()
+        .collect()
+}
+
 /// Heading lines (case-insensitive, trimmed of leading `#`/spaces) that open the
-/// structured acceptance-criteria block.
-const ACCEPTANCE_HEADINGS: &[&str] = &[
+/// structured acceptance-criteria block. Japanese entries are stored in the
+/// okurigana-less spelling `heading_text` normalizes to.
+pub(crate) const ACCEPTANCE_HEADINGS: &[&str] = &[
     "acceptance criteria",
-    "受け入れ基準",
-    "受け入れ条件",
-    "受け入れシナリオ",
+    "受入基準",
+    "受入条件",
+    "受入シナリオ",
 ];
 
 /// The heading text without its `#` markers: lower-cased for matching and as
 /// written for messages. `None` for a non-heading line.
-fn heading_text(line: &str) -> Option<(String, String)> {
+///
+/// Issue #7359: the matching form folds the okurigana variants of 受け入れ
+/// (`受け入れ` / `受入れ` / `受け入` / `受入`) into `受入`, so `## 受入条件`
+/// opens the block exactly like `## 受け入れ条件`.
+pub(crate) fn heading_text(line: &str) -> Option<(String, String)> {
     let trimmed = line.trim_start();
     if !trimmed.starts_with('#') {
         return None;
     }
     let written = trimmed.trim_start_matches('#').trim();
-    Some((written.to_ascii_lowercase(), written.to_string()))
+    let matching = written
+        .to_ascii_lowercase()
+        .replace("受け入れ", "受入")
+        .replace("受入れ", "受入")
+        .replace("受け入", "受入");
+    Some((matching, written.to_string()))
 }
 
 /// Split an item's text into its explicit `AC-<id>` (when the item starts with
 /// a well-formed `AC-<id>:` token) and the remaining criterion text.
-fn split_explicit_id(rest: &str) -> (Option<String>, &str) {
+pub(crate) fn split_explicit_id(rest: &str) -> (Option<String>, &str) {
     if let Some(after_ac) = rest.strip_prefix("AC-") {
         if let Some(colon) = after_ac.find(':') {
             let id_part = after_ac[..colon].trim();
@@ -170,21 +303,28 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
     // (explicit id, checked, criterion text) for every checklist / explicit-id
     // item. `checked` is Issue #3917 AC-2 completion evidence.
     let mut items: Vec<(Option<String>, bool, String)> = Vec::new();
+    // SPEC #3836 AC-12: explicit `AC-N:` checklist items seen inside the
+    // `tasks` section, used only to name the misplacement in the defect.
+    let mut in_tasks_section = false;
+    let mut tasks_section_ac_items = false;
 
     for line in issue_body.lines() {
+        let item = line.trim_start();
+        if item.starts_with("<!--") && item.contains("artifact:tasks ") {
+            in_tasks_section = item.contains(" BEGIN");
+            in_block = false;
+            continue;
+        }
         if let Some((heading, written)) = heading_text(line) {
-            // Entering the block iff this heading matches; any other heading
-            // closes a previously open block.
-            in_block = ACCEPTANCE_HEADINGS.iter().any(|h| heading == *h);
+            in_block = !in_tasks_section && ACCEPTANCE_HEADINGS.iter().any(|h| heading == *h);
             if in_block && heading_found.is_none() {
                 heading_found = Some(written);
             }
             continue;
         }
-        if !in_block {
+        if !in_block && !in_tasks_section {
             continue;
         }
-        let item = line.trim_start();
         // A gwt-spec section boundary (`<!-- artifact:NAME BEGIN/END -->`)
         // closes the block too: a `tasks` section that follows without a
         // markdown heading must not contribute positional criteria.
@@ -207,6 +347,10 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
             .or_else(|| after_bullet.strip_prefix("[X]"))
             .map(str::trim_start);
         let (explicit_id, text) = split_explicit_id(checkbox.unwrap_or(after_bullet));
+        if in_tasks_section {
+            tasks_section_ac_items |= checkbox.is_some() && explicit_id.is_some();
+            continue;
+        }
         if explicit_id.is_none() && checkbox.is_none() {
             continue;
         }
@@ -247,9 +391,15 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
             })
         })
         .collect();
+    let criterion_texts = accepted
+        .iter()
+        .map(|(id, _, text)| (id.clone(), text.trim().to_string()))
+        .collect();
     let ids: Vec<String> = accepted.into_iter().map(|(id, _, _)| id).collect();
     let defect = if !ids.is_empty() {
         None
+    } else if tasks_section_ac_items {
+        Some(AcceptanceDefect::MisplacedInTasks)
     } else if let Some(heading) = heading_found {
         Some(AcceptanceDefect::NoChecklistItems { heading })
     } else {
@@ -259,6 +409,7 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
     AcceptanceCriteria {
         machine_checkable: !ids.is_empty(),
         ids,
+        criterion_texts,
         visual_surface,
         unchecked,
         defect,
@@ -380,6 +531,69 @@ pub fn evaluate_autonomous_gate(inputs: &AutonomousGateInputs) -> GateDecision {
     }
 
     GateDecision::Pass
+}
+
+/// Issue #7810 AC-2: every gate input that keeps the gate closed, named so
+/// the log and `issue.monitor.status` say why nothing was merged. Empty when
+/// the gate passes. `base_branch` is the branch whose protection was applied.
+pub fn closed_gate_inputs(
+    inputs: &AutonomousGateInputs,
+    rollup_json: &str,
+    base_branch: &str,
+) -> Vec<String> {
+    use crate::issue_monitor_review::ReviewGateOutcome;
+
+    let mut closed = Vec::new();
+    match &inputs.branch_protection {
+        gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks }
+            if !required_checks.is_empty() =>
+        {
+            let items: Vec<serde_json::Value> = match serde_json::from_str(rollup_json) {
+                Ok(serde_json::Value::Array(items)) => items,
+                _ => Vec::new(),
+            };
+            let unpassed: Vec<String> = required_checks
+                .iter()
+                .filter_map(|required| {
+                    let state = items
+                        .iter()
+                        .find(|item| ci_item_name(item) == Some(required.as_str()))
+                        .map(ci_item_state);
+                    match state {
+                        Some(CiItemState::Success) => None,
+                        Some(CiItemState::Failed) => Some(format!("{required} (failed)")),
+                        Some(CiItemState::Pending) => Some(format!("{required} (pending)")),
+                        None => Some(format!("{required} (not reported)")),
+                    }
+                })
+                .collect();
+            if !unpassed.is_empty() {
+                closed.push(format!(
+                    "ci: required checks of {base_branch} not passed: {}",
+                    unpassed.join(", ")
+                ));
+            }
+        }
+        _ => closed.push(format!(
+            "branch protection: {base_branch} has no verified required checks"
+        )),
+    }
+    if inputs.review != ReviewGateOutcome::Pass {
+        closed.push("review: the independent review did not pass".to_string());
+    }
+    if !inputs.acceptance_unchanged {
+        closed.push("acceptance: criteria changed after launch".to_string());
+    }
+    if inputs.reviewed_sha.is_empty() || inputs.reviewed_sha != inputs.head_sha {
+        closed.push(format!(
+            "sha: reviewed {:?} is not the head {:?}",
+            inputs.reviewed_sha, inputs.head_sha
+        ));
+    }
+    if let Some(reason) = unmergeable_reason(inputs.mergeability) {
+        closed.push(format!("mergeability: {reason}"));
+    }
+    closed
 }
 
 /// Issue #4726: why GitHub will not merge a PR in this state, if it will not.
@@ -546,6 +760,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn issue_7954_review_required_ids_exclude_external_verification() {
+        let c = classify_acceptance_criteria(
+            "## Acceptance Criteria\n- [ ] AC-1: implement\n- [ ] AC-2: PM checks main [main-verification]\n- [ ] AC-3: Windows (host-verification)\n- [ ] AC-4: release [release-verification]\n- [ ] AC-5: observe (measurement)\n",
+        );
+        assert_eq!(c.review_required_ids(), ["AC-1", "AC-5"]);
+        assert_eq!(
+            c.snapshot().external_verification_ids(),
+            ["AC-2", "AC-3", "AC-4"]
+        );
+    }
+
+    #[test]
+    fn issue_7536_only_explicit_external_verification_can_wait() {
+        let source = "## Acceptance Criteria\n- [x] AC-1: implement\n- [ ] AC-2: PM checks main [main-verification]\n- [ ] AC-3: owner checks Windows (host-verification)\n- [ ] AC-4: observe release [release-verification]\n- [ ] AC-5: observe results (measurement)\n";
+        assert!(classify_acceptance_criteria(source).only_external_verification_remaining());
+        for replacement in ["implement remaining work", "check main after release"] {
+            let changed = source.replace("PM checks main [main-verification]", replacement);
+            assert!(!classify_acceptance_criteria(&changed).only_external_verification_remaining());
+        }
+        let duplicate = "## Acceptance Criteria\n- [x] AC-1: [release-verification] check release\n- [ ] AC-1: implement\n";
+        assert!(!classify_acceptance_criteria(duplicate).only_external_verification_remaining());
+        assert!(!classify_acceptance_criteria(
+            "## Acceptance Criteria\n- [ ] AC-1: (measurement) observe\n"
+        )
+        .only_external_verification_remaining());
+    }
+
+    #[test]
+    fn issue_6994_duplicate_ids_cannot_borrow_a_measurement_tag() {
+        let criteria = classify_acceptance_criteria(
+            "## Acceptance Criteria\n- [x] AC-1: (measurement) observe results\n- [ ] AC-1: implement the fix\n",
+        );
+        assert!(!criteria.only_measurement_remaining());
+    }
+
+    #[test]
     fn register_spec_body_template_is_autonomy_eligible() {
         // Issue #3873 AC-4: writing a SPEC exactly as the canonical template
         // dictates must already satisfy the Monitor's eligibility classifier.
@@ -672,6 +922,26 @@ mod tests {
     }
 
     #[test]
+    fn japanese_headings_without_okurigana_are_recognized() {
+        // Issue #7359 (feedback #6565): an ordinary Issue wrote its three
+        // Japanese checkbox criteria under `## 受入条件`. The okurigana-less
+        // spelling opened no block, so the independent review was dispatched
+        // with zero required criteria and parked the Issue as needs_human.
+        for heading in ["受入条件", "受入基準", "受入れ条件", "受け入れ条件"] {
+            let body = format!(
+                "## {heading}\n\
+                 - [ ] 設定が保存される\n\
+                 - [ ] 一覧が更新される\n\
+                 - [ ] エラーが表示されない\n"
+            );
+            let c = classify_acceptance_criteria(&body);
+            assert!(c.machine_checkable, "`## {heading}` must open the block");
+            assert_eq!(c.ids, vec!["AC-1", "AC-2", "AC-3"], "{heading}");
+            assert_eq!(c.rejection_reason(), None, "{heading}");
+        }
+    }
+
+    #[test]
     fn unprefixed_checkboxes_get_positional_ids() {
         // Issue #3930 AC-5: a checklist whose items lack the `AC-N:` prefix is
         // still a machine-checkable block — ids are assigned by position so
@@ -722,6 +992,34 @@ mod tests {
     }
 
     #[test]
+    fn issue_3836_ac_items_only_in_tasks_section_name_the_misplacement() {
+        // SPEC #3836 AC-12: `AC-N:` items written in the `tasks` section stay
+        // non-criteria, but the rejection reason must say where they went.
+        let body = "<!-- artifact:spec BEGIN -->\n## Summary\ntext\n<!-- artifact:spec END -->\n\
+                    <!-- artifact:tasks BEGIN -->\n## Phase 1\n- [ ] T-001 do it\n\
+                    - [ ] AC-1: criterion in the wrong place\n<!-- artifact:tasks END -->\n";
+        let c = classify_acceptance_criteria(body);
+        assert!(!c.machine_checkable, "tasks-only criteria are not accepted");
+        assert_eq!(c.defect, Some(AcceptanceDefect::MisplacedInTasks));
+        let reason = c.rejection_reason().expect("a defect carries a reason");
+        assert!(reason.contains("`tasks`"), "{reason}");
+        assert!(reason.contains("`spec`"), "{reason}");
+        assert!(!crate::issue_monitor::is_legacy_acceptance_failure(&reason));
+    }
+
+    #[test]
+    fn issue_3836_ac_items_outside_tasks_keep_the_missing_heading_defect() {
+        // SPEC #3836 AC-6: only the `tasks` placement changes the reason.
+        let c = classify_acceptance_criteria("## Notes\n- [ ] AC-1: no heading\n");
+        assert_eq!(c.defect, Some(AcceptanceDefect::MissingHeading));
+        let after_tasks = classify_acceptance_criteria(
+            "<!-- artifact:tasks BEGIN -->\n- [ ] T-001\n<!-- artifact:tasks END -->\n\
+             ## Notes\n- [ ] AC-1: after the tasks section\n",
+        );
+        assert_eq!(after_tasks.defect, Some(AcceptanceDefect::MissingHeading));
+    }
+
+    #[test]
     fn readiness_matrix_prefix_by_heading() {
         // Issue #3930 AC-7 (text dimension): `AC-N:` present / absent ×
         // English / Japanese heading. Every cell is machine-checkable; the
@@ -765,6 +1063,13 @@ mod tests {
         let body = "## Acceptance Criteria\n- [ ] AC-1: x\n- [ ] AC-2: y (visual)\n";
         let snapshot = classify_acceptance_criteria(body).snapshot();
         assert_eq!(snapshot.ids, vec!["AC-1", "AC-2"]);
+        assert_eq!(
+            snapshot.criterion_texts,
+            Some(vec![
+                ("AC-1".to_string(), "x".to_string()),
+                ("AC-2".to_string(), "y (visual)".to_string()),
+            ])
+        );
         assert!(snapshot.visual_surface);
     }
 
@@ -774,6 +1079,10 @@ mod tests {
         let snapshot = classify_acceptance_criteria(body).snapshot();
         // Re-classifying the same body yields criteria the snapshot accepts.
         assert!(snapshot.matches(&classify_acceptance_criteria(body)));
+        assert!(
+            snapshot.matches(&classify_acceptance_criteria(&body.replace("[ ]", "[x]"))),
+            "checking criteria must not change their identity"
+        );
     }
 
     #[test]
@@ -790,6 +1099,9 @@ mod tests {
         let removed =
             classify_acceptance_criteria("## Acceptance Criteria\n- [ ] AC-9: different\n");
         assert!(!at_launch.matches(&removed), "changed id must not match");
+        let edited =
+            classify_acceptance_criteria("## Acceptance Criteria\n- [ ] AC-1: different\n");
+        assert!(!at_launch.matches(&edited), "changed text must not match");
         let visual =
             classify_acceptance_criteria("## Acceptance Criteria\n- [ ] AC-1: x (visual)\n");
         assert!(
@@ -808,6 +1120,22 @@ mod tests {
         let b =
             classify_acceptance_criteria("## Acceptance Criteria\n- [ ] AC-2: y\n- [ ] AC-1: x\n");
         assert!(a.matches(&b), "id set equality is order-independent");
+    }
+
+    #[test]
+    fn legacy_snapshot_requires_fresh_criteria() {
+        let current = classify_acceptance_criteria("## Acceptance Criteria\n- [ ] AC-1: x\n");
+        let legacy: AcceptanceSnapshot =
+            serde_json::from_str(r#"{"ids":["AC-1"],"visual_surface":false}"#).unwrap();
+        assert!(
+            !legacy.matches(&current),
+            "unknown legacy text must not authorize matching current criteria"
+        );
+
+        let fresh = current.snapshot();
+        let roundtrip: AcceptanceSnapshot =
+            serde_json::from_str(&serde_json::to_string(&fresh).unwrap()).unwrap();
+        assert!(roundtrip.matches(&current), "a fresh snapshot must recover");
     }
 
     mod gate {

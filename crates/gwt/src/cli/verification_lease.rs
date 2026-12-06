@@ -362,20 +362,23 @@ fn classify_cargo_scope(
             }
             continue;
         }
-        if matches!(
-            flag,
-            "--features"
-                | "-F"
-                | "--jobs"
-                | "-j"
-                | "--target"
-                | "--manifest-path"
-                | "--target-dir"
-                | "--profile"
-                | "--config"
-                | "--color"
-                | "--message-format"
-        ) {
+        // Issue #7317: nextest's retry count selects no target.
+        if (nextest && flag == "--retries")
+            || matches!(
+                flag,
+                "--features"
+                    | "-F"
+                    | "--jobs"
+                    | "-j"
+                    | "--target"
+                    | "--manifest-path"
+                    | "--target-dir"
+                    | "--profile"
+                    | "--config"
+                    | "--color"
+                    | "--message-format"
+            )
+        {
             if inline_value.or_else(|| args.next()).is_none() {
                 return CommandWeight::Heavy;
             }
@@ -476,6 +479,7 @@ pub(super) fn run<E: CliEnv>(
             let mut status = status()?;
             let worktree = resolve_current_worktree_root(env.repo_path());
             observe_holder_activity(&mut status, &worktree)?;
+            status.caller_target = Some(verification_key(env)?.file_stem());
             render(
                 out,
                 "held",
@@ -483,6 +487,16 @@ pub(super) fn run<E: CliEnv>(
                 &status,
                 project_scope_hash(&worktree).as_str(),
             );
+            // Placement can refuse before admission creates a holder. Report
+            // the current caller separately from the pool's holder (Issue #4473).
+            match crate::cli::daemon::verification_host::resolve(&worktree) {
+                Ok((host, _)) => {
+                    out.push_str(&format!("current_spawn_host: {}\n", host.label()));
+                }
+                Err(error) => out.push_str(&format!(
+                    "current_spawn_host: refused\ncurrent_spawn_error: {error}\n"
+                )),
+            }
             Ok(0)
         }
         VerificationLeaseCommand::Acquire { .. }
@@ -514,6 +528,9 @@ fn release(
     reclaimer: &mut dyn OrphanReclaimer,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
+    if lease_id.starts_with(gwt_core::index_coordinator::UNTRACKED_HEAVY_LEASE_PREFIX) {
+        return release_untracked(current_project, lease_id, reason, reclaimer, out);
+    }
     let snapshot = status_for_lease(lease_id)?.ok_or_else(|| missing_lease(lease_id))?;
     let relation = holder_project_relation(snapshot.target.as_deref(), current_project);
     if relation != HolderProjectRelation::SameProject {
@@ -549,6 +566,57 @@ fn release(
     Ok(0)
 }
 
+/// Issue #7630 AC-2: a lock with no ticket has no owner to observe or end
+/// and no TTL to wait out, so without this route a hung holder blocks every
+/// verification on the host. It must still be untracked after
+/// [`ORPHAN_CONFIRM_WINDOW`] — a fresh holder writes its ticket right after
+/// it locks — and the caller must say why. The lock file is then detached;
+/// no process is ended.
+fn release_untracked(
+    current_project: &str,
+    lease_id: &str,
+    reason: Option<&str>,
+    reclaimer: &mut dyn OrphanReclaimer,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    let coordinator = open_coordinator()?;
+    let present = |coordinator: &IndexCoordinator| {
+        coordinator
+            .untracked_heavy_holder_present(lease_id)
+            .map_err(|err| unexpected(format!("failed to read the verification lease: {err}")))
+    };
+    if !present(&coordinator)? {
+        return Err(missing_lease(lease_id));
+    }
+    let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) else {
+        return Err(unexpected(format!(
+            "verification lease {lease_id} is held with no ticket. Detaching it frees the \
+             slot for the next claimant and is recorded in the lease ledger, so it needs a \
+             reason: pass `params.reason`."
+        )));
+    };
+    reclaimer.pause(ORPHAN_CONFIRM_WINDOW);
+    let released = coordinator
+        .release_untracked_heavy_holder(lease_id, reason)
+        .map_err(|err| {
+            unexpected(format!(
+                "failed to detach verification lease {lease_id}: {err}"
+            ))
+        })?;
+    if !released {
+        return Err(missing_lease(lease_id));
+    }
+    out.push_str("verification lease: released\n");
+    out.push_str(&format!("lease_id: {lease_id}\n"));
+    out.push_str(&format!("reason: {reason}\n"));
+    out.push_str(&format!(
+        "recorded: {} (kind reclaimed)\n",
+        coordinator.lease_event_log_path().display()
+    ));
+    push_status_fields(out, &status()?, current_project);
+    Ok(0)
+}
+
 /// How long a holder that looked reclaimable is watched again
 /// before it is ended. The first reading spans [`PROGRESS_WINDOW`]; this one
 /// has to show the same — nothing of its own running, no CPU
@@ -572,6 +640,11 @@ trait OrphanReclaimer {
 
     /// End the holder: politely first, then — `force` — unconditionally.
     fn terminate(&mut self, pid: u32, force: bool) -> Result<(), String>;
+
+    /// Wait between two readings of a holder that has no process to sample.
+    fn pause(&mut self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
 }
 
 struct SystemReclaimer {
@@ -893,10 +966,118 @@ fn holder_project_relation(target: Option<&str>, current_project: &str) -> Holde
     }
 }
 
+/// Issue #4358: one identity reading for admission and every status slot.
+/// Self-hold is diagnostic evidence, never permission to end a live holder.
+struct HolderDiagnostics {
+    exe: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+    has_live_children: Option<bool>,
+    self_hold: bool,
+}
+
+fn holder_is_self(
+    status: &HeavyLeaseStatus,
+    caller_target: Option<&str>,
+    caller_session: Option<&str>,
+) -> bool {
+    status.held
+        && !status.holder_stale
+        && status.holder_alive != Some(false)
+        && status.holder_kind == Some(HeavyHolderKind::Verification)
+        && (caller_target.is_some_and(|target| status.target.as_deref() == Some(target))
+            || caller_session
+                .filter(|session| !session.is_empty())
+                .is_some_and(|session| {
+                    status
+                        .holder_context
+                        .as_ref()
+                        .and_then(|context| context.session_id.as_deref())
+                        == Some(session)
+                }))
+}
+
+impl HolderDiagnostics {
+    fn read(status: &HeavyLeaseStatus, caller_target: Option<&str>) -> Self {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let Ok(mut system) = System::new() else {
+            return Self {
+                exe: None,
+                cwd: None,
+                has_live_children: None,
+                self_hold: holder_is_self(
+                    status,
+                    caller_target,
+                    std::env::var("GWT_SESSION_ID").ok().as_deref(),
+                ),
+            };
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let pid = status.owner.as_ref().map(|owner| Pid::from_u32(owner.pid));
+        if let Some(pid) = pid {
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[pid]),
+                true,
+                ProcessRefreshKind::nothing()
+                    .with_exe(UpdateKind::Always)
+                    .with_cwd(UpdateKind::Always),
+            );
+        }
+        let process = pid.and_then(|pid| system.process(pid));
+        Self {
+            exe: process
+                .and_then(|process| process.exe())
+                .map(Path::to_path_buf),
+            cwd: process
+                .and_then(|process| process.cwd())
+                .map(Path::to_path_buf),
+            has_live_children: process.map(|_| {
+                system.processes().values().any(|child| {
+                    child.parent() == pid && child.status() != sysinfo::ProcessStatus::Zombie
+                })
+            }),
+            self_hold: process.is_some()
+                && holder_is_self(
+                    status,
+                    caller_target,
+                    std::env::var("GWT_SESSION_ID").ok().as_deref(),
+                ),
+        }
+    }
+
+    fn detail(&self, status: &HeavyLeaseStatus) -> String {
+        format!(
+            "holder_pid: {}, holder_exe: {}, acquired_at_ms: {}, holder_has_live_children: {}, self_hold: {}",
+            status.owner.as_ref().map_or_else(|| "unknown".into(), |owner| owner.pid.to_string()),
+            self.exe.as_ref().map_or_else(|| "unknown".into(), |exe| exe.display().to_string()),
+            status.acquired_at_ms.map_or_else(|| "unknown".into(), |at| at.to_string()),
+            self.has_live_children.map_or_else(|| "unknown".into(), |children| children.to_string()),
+            self.self_hold,
+        )
+    }
+
+    fn push_fields(&self, out: &mut String, prefix: &str) {
+        out.push_str(&format!(
+            "{prefix}holder_exe: {}\n{prefix}holder_has_live_children: {}\n{prefix}self_hold: {}\n",
+            self.exe
+                .as_ref()
+                .map_or_else(|| "unknown".into(), |exe| exe.display().to_string()),
+            self.has_live_children
+                .map_or_else(|| "unknown".into(), |children| children.to_string()),
+            self.self_hold,
+        ));
+    }
+}
+
 /// Status rendering and the pre-upgrade detached holder wire format.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct LeaseStatusSnapshot {
     held: bool,
+    #[serde(skip)]
+    caller_target: Option<String>,
     /// Pool diagnostics are additive output, not part of legacy control outcomes.
     #[serde(skip)]
     capacity: Option<usize>,
@@ -912,6 +1093,9 @@ struct LeaseStatusSnapshot {
     legacy_release_available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lease_id: Option<String>,
+    /// Issue #7630 AC-2: a held lock no ticket describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    untracked_lease_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1012,6 +1196,7 @@ impl From<HeavyLeaseStatus> for LeaseStatusSnapshot {
             held: status.held,
             legacy_release_available: false,
             lease_id: status.lease_id,
+            untracked_lease_id: status.untracked_lease_id,
             target: status.target,
             owner_pid: status.owner.map(|owner| owner.pid),
             acquired_at_ms: status.acquired_at_ms,
@@ -1090,6 +1275,17 @@ fn status() -> Result<LeaseStatusSnapshot, SpecOpsError> {
     Ok(snapshot)
 }
 
+/// Observe the same pool and legacy holders as `verify.lease.status`, without
+/// entering admission. An unreadable pool remains unknown rather than empty.
+pub fn capacity_snapshot() -> Option<crate::issue_monitor::VerificationCapacity> {
+    let snapshot = status().ok()?;
+    Some(crate::issue_monitor::VerificationCapacity {
+        capacity: snapshot.capacity?,
+        running: snapshot.running,
+        available: snapshot.available,
+    })
+}
+
 /// A representative holder is unsuitable for control and renewal: another
 /// slot can remain active after that representative changes or finishes.
 pub(super) fn holder_for_lease(
@@ -1125,17 +1321,21 @@ fn status_for_lease(lease_id: &str) -> Result<Option<LeaseStatusSnapshot>, SpecO
 pub(super) fn open_coordinator() -> Result<IndexCoordinator, SpecOpsError> {
     let settings = gwt_config::Settings::load()
         .map_err(|err| unexpected(format!("verification configuration invalid: {err}")))?;
-    let capacity = settings.verification.slots.map_or_else(
-        || {
-            let mut host = sysinfo::System::new();
+    let capacity = match settings.verification.slots {
+        None => {
+            let mut host = sysinfo::System::new().map_err(|error| {
+                unexpected(format!(
+                    "verification host observation unavailable: {error}"
+                ))
+            })?;
             host.refresh_memory();
             automatic_slot_capacity(
                 std::thread::available_parallelism().map_or(1, usize::from),
                 host.total_memory(),
             )
-        },
-        |slots| usize::from(slots.get()),
-    );
+        }
+        Some(slots) => usize::from(slots.get()),
+    };
     IndexCoordinator::open_verification(verification_coordinator_root(), capacity)
         .map_err(|err| unexpected(format!("verification lease coordinator unavailable: {err}")))
 }
@@ -1311,6 +1511,20 @@ pub(super) fn command_temporary_base(worktree: &Path, command: &str) -> Result<P
     })
 }
 
+pub(super) fn command_admission_disk_budgets(
+    worktree: &Path,
+    command: &str,
+    target: Option<&Path>,
+) -> Result<Vec<gwt_core::index_coordinator::VerificationDiskBudget>, String> {
+    let temporary = command_temporary_base(worktree, command)?;
+    command_disk_budgets(&[
+        target
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| worktree.join("target")),
+        temporary,
+    ])
+}
+
 // #5082: sampled target growth 4,650,508,061 + temporary growth 269,853,053
 // bytes across the changed-surface matrix, with 20% headroom (rounded up).
 const DEFAULT_VERIFICATION_DISK_BUDGET_BYTES: u64 = 5_904_433_337;
@@ -1325,14 +1539,15 @@ pub(super) fn command_disk_budgets(
 fn command_disk_budgets_with_inventory(
     paths: &[PathBuf],
     settings: &gwt_config::Settings,
-    _disk_inventory: impl FnOnce() -> sysinfo::Disks,
+    _disk_inventory: impl FnOnce() -> Result<sysinfo::Disks, sysinfo::Error>,
 ) -> Result<Vec<gwt_core::index_coordinator::VerificationDiskBudget>, String> {
     let bytes = settings
         .verification
         .disk_budget_bytes
         .unwrap_or(DEFAULT_VERIFICATION_DISK_BUDGET_BYTES);
     #[cfg(not(unix))]
-    let disks = _disk_inventory();
+    let disks = _disk_inventory()
+        .map_err(|error| format!("verification disk observation unavailable: {error}"))?;
     let mut budgets: Vec<gwt_core::index_coordinator::VerificationDiskBudget> = Vec::new();
     for path in paths {
         let mut probe = path.clone();
@@ -1599,6 +1814,7 @@ fn push_status_fields(out: &mut String, status: &LeaseStatusSnapshot, current_pr
             "capacity: {capacity}\nrunning: {}\navailable: {}\n",
             status.running, status.available
         ));
+        out.push_str("disk_admission_scope: sampled per resident queued command; available slots alone do not establish disk admission\n");
         out.push_str("exclusive_commands: commands without a resolved build directory (Cargo metadata or inline CARGO_TARGET_DIR); legacy root locks also exclude all slots\n");
         let exclusive_held = status
             .slots
@@ -1634,28 +1850,18 @@ fn push_status_fields(out: &mut String, status: &LeaseStatusSnapshot, current_pr
                 holder_project_relation(holder.target.as_deref(), current_project).as_str(),
             ));
             if holder.held || holder.holder_stale {
-                use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-                let mut system = System::new();
-                if let Some(owner) = &holder.owner {
-                    system.refresh_processes_specifics(
-                        ProcessesToUpdate::Some(&[Pid::from_u32(owner.pid)]),
-                        true,
-                        ProcessRefreshKind::nothing()
-                            .with_exe(UpdateKind::Always)
-                            .with_cwd(UpdateKind::Always),
-                    );
-                }
-                let process = holder
-                    .owner
-                    .as_ref()
-                    .and_then(|owner| system.process(Pid::from_u32(owner.pid)));
+                let identity = HolderDiagnostics::read(holder, status.caller_target.as_deref());
                 push_slot_admission_fields(
                     out,
                     &label,
                     holder,
-                    process.and_then(|process| process.exe()),
-                    process.and_then(|process| process.cwd()),
+                    identity.exe.as_deref(),
+                    identity.cwd.as_deref(),
                 );
+                identity.push_fields(out, &format!("slots[{label}]."));
+                if holder.lease_id == status.lease_id {
+                    identity.push_fields(out, "");
+                }
             }
         }
     }
@@ -1665,7 +1871,13 @@ fn push_status_fields(out: &mut String, status: &LeaseStatusSnapshot, current_pr
     if let Some(target) = &status.target {
         out.push_str(&format!("target: {target}\n"));
     }
-    if status.held {
+    if let (true, Some(untracked)) = (status.held, &status.untracked_lease_id) {
+        out.push_str(&format!("untracked_lease_id: {untracked}\n"));
+        out.push_str("holder_project_relation: unknown\n");
+        out.push_str("holder_reclaim_candidate: true\n");
+        out.push_str("holder_intervention: untracked_release\n");
+        out.push_str("holder_intervention_reason: no ticket describes this holder, so it has no project, lease_id, owner or TTL and can never expire; verify.lease.release with this untracked_lease_id and params.reason re-checks it and detaches the lock without ending any process; never use kill or pkill\n");
+    } else if status.held {
         let relation = holder_project_relation(status.target.as_deref(), current_project);
         let candidate = relation == HolderProjectRelation::SameProject
             && (status.legacy_release_available
@@ -1783,6 +1995,30 @@ fn push_status_fields(out: &mut String, status: &LeaseStatusSnapshot, current_pr
             if let Some(reason) = &entry.scheduling_reason {
                 out.push_str(&format!("queue[{position}].scheduling: {reason}\n"));
             }
+            if let Some(disks) = &entry.disk_admission {
+                out.push_str(&format!(
+                    "queue[{position}].disk_blocked: {}\n",
+                    disks.iter().any(|disk| disk.blocked)
+                ));
+                for (disk_index, disk) in disks.iter().enumerate() {
+                    out.push_str(&format!(
+                        "queue[{position}].disk[{disk_index}]: volume={} path={} free_bytes={} reserved_bytes={} reserve_bytes={} floor_bytes={} required_bytes={} shortfall_bytes={} blocked={}\n",
+                        disk.volume,
+                        disk.path.display(),
+                        disk.free_bytes,
+                        disk.reserved_bytes,
+                        disk.reserve_bytes,
+                        disk.floor_bytes,
+                        disk.required_bytes,
+                        disk.shortfall_bytes,
+                        disk.blocked,
+                    ));
+                }
+            } else if let Some(error) = &entry.disk_admission_error {
+                out.push_str(&format!("queue[{position}].disk_blocked: unknown\nqueue[{position}].disk_error: active reservation or disk measurement unavailable at {error}\n"));
+            } else {
+                out.push_str(&format!("queue[{position}].disk_blocked: unknown (no current command budget; non-resident or older claimant)\n"));
+            }
         }
     }
 }
@@ -1827,6 +2063,51 @@ fn unexpected(message: String) -> SpecOpsError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn self_hold_matches_session_or_worktree_but_not_foreign_or_stale_holders() {
+        use gwt_core::index_coordinator::{HeavyHolderContext, HeavyHolderKind, HeavyLeaseStatus};
+        let mut holder = HeavyLeaseStatus {
+            held: true,
+            holder_alive: Some(true),
+            holder_kind: Some(HeavyHolderKind::Verification),
+            target: Some("repo--verification--first".into()),
+            holder_context: Some(
+                serde_json::from_value::<HeavyHolderContext>(serde_json::json!({
+                    "project_root": "/work/first", "action": "cargo build", "qos": "exclusive"
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        assert!(
+            holder.holder_context.as_ref().unwrap().session_id.is_none(),
+            "legacy context must remain readable"
+        );
+        assert!(super::holder_is_self(
+            &holder,
+            Some("repo--verification--first"),
+            None
+        ));
+        assert!(!super::holder_is_self(
+            &holder,
+            Some("repo--verification--second"),
+            Some("caller")
+        ));
+        holder.holder_context.as_mut().unwrap().session_id = Some("caller".into());
+        assert!(super::holder_is_self(
+            &holder,
+            Some("repo--verification--second"),
+            Some("caller")
+        ));
+        assert!(!super::holder_is_self(&holder, None, Some("other")));
+        holder.holder_stale = true;
+        assert!(!super::holder_is_self(
+            &holder,
+            Some("repo--verification--first"),
+            Some("caller")
+        ));
+    }
+
     #[test]
     fn canonical_refusal_names_the_authorized_recovery_operations() {
         let error = super::canonical_refusal("held", None).to_string();
@@ -1922,6 +2203,14 @@ mod tests {
         );
         assert!(out.contains("slots[0]:"), "{out}");
         assert!(out.contains("slots[1]:"), "{out}");
+        for field in [
+            "holder_exe:",
+            "self_hold: false",
+            "slots[0].holder_exe:",
+            "slots[1].holder_exe:",
+        ] {
+            assert!(out.contains(field), "missing {field}: {out}");
+        }
         struct NoWork;
         impl super::OrphanReclaimer for NoWork {
             fn observe(
@@ -2152,6 +2441,25 @@ mod tests {
             ),
             CommandWeight::Light,
         );
+    }
+
+    #[test]
+    fn nextest_retry_count_does_not_widen_a_named_target() {
+        // Issue #7317 (#6044): the canonical Windows matrix appends
+        // `--profile gwt-verify --retries 0`; a retry count selects no target.
+        for command in [
+            "cargo nextest run -p gwt-core --test test_hygiene_test --profile gwt-verify --retries 0",
+            "cargo nextest run -p gwt-core --test test_hygiene_test --retries=0",
+        ] {
+            assert_eq!(classify_command(command), CommandWeight::Light, "{command}");
+        }
+        for command in [
+            "cargo nextest run -p gwt-core --all-features --profile gwt-verify --retries 0",
+            "cargo nextest run -p gwt-core --test test_hygiene_test --retries",
+            "cargo test -p gwt-core --test test_hygiene_test --retries 0",
+        ] {
+            assert_eq!(classify_command(command), CommandWeight::Heavy, "{command}");
+        }
     }
 
     /// Issue #4196 AC-1 / AC-3: what a requested command weighs follows the
@@ -2388,6 +2696,8 @@ mod tests {
                 project_root: PathBuf::from("/work/owner"),
                 action: "node scripts/coverage-summary.mjs".into(),
                 qos: "coverage requires exclusive host resources".into(),
+                session_id: None,
+                artifact_lock: None,
             }),
             ..HeavyLeaseStatus::default()
         };
@@ -2524,6 +2834,8 @@ mod tests {
                         priority: JobPriority::ManualRebuild,
                         mode: gwt_core::index_coordinator::HeavyQueueMode::Exclusive,
                         scheduling_reason: None,
+                        disk_admission: None,
+                        disk_admission_error: None,
                         queued_at_ms: 500,
                         waiting_ms: 90_000,
                         resident: true,
@@ -2536,6 +2848,8 @@ mod tests {
                         priority: JobPriority::ManualRebuild,
                         mode: gwt_core::index_coordinator::HeavyQueueMode::Exclusive,
                         scheduling_reason: None,
+                        disk_admission: None,
+                        disk_admission_error: None,
                         queued_at_ms: 900,
                         waiting_ms: 89_600,
                         resident: true,
@@ -2594,6 +2908,50 @@ mod tests {
              queue[1]: target=repo--verification--late priority=manual-rebuild \
              queued_at_ms=900 waiting_ms=89600 resident=true attempt_id=unknown job_status=unknown\n"
         );
+    }
+
+    #[test]
+    fn status_renders_disk_blocker_beside_free_capacity() {
+        use gwt_core::index_coordinator::{
+            HeavyQueueEntry, HeavyQueueMode, VerificationDiskAdmission,
+        };
+
+        let snapshot = super::LeaseStatusSnapshot {
+            capacity: Some(3),
+            available: 3,
+            pending: 1,
+            queue: vec![HeavyQueueEntry {
+                target: Some("repo--verification--waiter".into()),
+                priority: JobPriority::ManualRebuild,
+                mode: HeavyQueueMode::Shared,
+                queued_at_ms: 1,
+                waiting_ms: 1,
+                resident: true,
+                attempt_id: None,
+                job_status: None,
+                bypass_reason: None,
+                scheduling_reason: None,
+                disk_admission: Some(vec![VerificationDiskAdmission {
+                    volume: "C:".into(),
+                    path: std::path::PathBuf::from("C:/Temp"),
+                    free_bytes: 93_601_193_984,
+                    reserved_bytes: 0,
+                    reserve_bytes: 1,
+                    floor_bytes: 99_961_379_020,
+                    required_bytes: 99_961_379_021,
+                    shortfall_bytes: 6_360_185_037,
+                    blocked: true,
+                }]),
+                disk_admission_error: None,
+            }],
+            ..Default::default()
+        };
+        let mut out = String::new();
+        super::push_status_fields(&mut out, &snapshot, "repo");
+        assert!(out.contains("available: 3\n"), "{out}");
+        assert!(out.contains("queue[0].disk_blocked: true\n"), "{out}");
+        assert!(out.contains("path=C:/Temp"), "{out}");
+        assert!(out.contains("shortfall_bytes=6360185037"), "{out}");
     }
 
     /// Issue #4561 AC-4: `holder_state` on its own was read as a decision —
@@ -2868,6 +3226,8 @@ mod tests {
                 self.held.lease.take();
                 Ok(())
             }
+
+            fn pause(&mut self, _pause: Duration) {}
         }
 
         /// Reads the real process table but refuses to end anything: the
@@ -2997,6 +3357,79 @@ mod tests {
         /// Issue #4633 AC-2 / AC-6 (b): an orphan confirmed twice is ended,
         /// the lease frees without waiting for its TTL, and the ledger says
         /// who reclaimed it and why.
+        /// Issue #7630 AC-2: a held lock that no ticket describes has no
+        /// project, lease_id, owner or TTL. Status used to forbid any
+        /// intervention and `verify.lease.release` had no id to address it,
+        /// so a hung holder blocked every verification on the host. Status
+        /// now names it by slot, and release re-checks it and detaches the
+        /// lock without ending any process.
+        #[test]
+        fn an_untracked_holder_is_named_and_released_without_ending_a_process() {
+            let mut held = hold_lease();
+            let ticket = open_coordinator()
+                .unwrap()
+                .heavy_ticket_path_for_lease(&held.lease_id)
+                .unwrap()
+                .expect("the held lease has a ticket");
+            std::fs::remove_file(&ticket).unwrap();
+            let worktree = tempfile::tempdir().unwrap();
+            let mut env = crate::cli::TestEnv::new(worktree.path().to_path_buf());
+            let mut out = String::new();
+            run(&mut env, VerificationLeaseCommand::Status, &mut out).unwrap();
+            assert!(out.contains("verification lease: held\n"), "{out}");
+            let untracked = out
+                .lines()
+                .find_map(|line| line.strip_prefix("untracked_lease_id: "))
+                .unwrap_or_else(|| panic!("status names the untracked holder: {out}"))
+                .to_string();
+            assert!(
+                out.contains("holder_intervention: untracked_release\n"),
+                "{out}"
+            );
+
+            let mut reclaimer = ScriptedReclaimer {
+                readings: Vec::new(),
+                held: &mut held,
+                terminated: Vec::new(),
+            };
+            let mut refused = String::new();
+            let error = release(
+                "99a8660247f5bc49",
+                &untracked,
+                None,
+                &mut reclaimer,
+                &mut refused,
+            )
+            .expect_err("detaching an untracked holder needs a reason");
+            assert!(format!("{error:?}").contains("params.reason"), "{error:?}");
+
+            let mut out = String::new();
+            release(
+                "99a8660247f5bc49",
+                &untracked,
+                Some("holder hung with no ticket since 00:31"),
+                &mut reclaimer,
+                &mut out,
+            )
+            .unwrap();
+            assert!(reclaimer.terminated.is_empty(), "no process is ended");
+            assert!(out.contains("verification lease: released\n"), "{out}");
+            assert!(out.contains("running: 0\n"), "{out}");
+            assert!(!out.contains("untracked_lease_id"), "{out}");
+            let events = open_coordinator().unwrap().lease_events().unwrap();
+            let event = events.last().expect("the release is recorded");
+            assert_eq!(event.kind, LeaseEventKind::Reclaimed, "{events:?}");
+            assert_eq!(event.lease_id, untracked);
+            assert!(
+                event
+                    .reason
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("holder hung"),
+                "{events:?}"
+            );
+        }
+
         #[test]
         fn a_confirmed_orphan_is_reclaimed_and_recorded() {
             let mut held = hold_lease();

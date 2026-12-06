@@ -66,9 +66,17 @@ impl IssueMonitorUrgentGrant {
 }
 
 impl IssueMonitorUrgentQueue {
+    /// Value-CAS token for all saved urgent state, independent of normal queues.
+    pub(crate) fn observation_token(&self) -> String {
+        let saved = serde_json::to_vec(self).expect("saved urgent queue serializes");
+        format!("urgent-v1:{:x}", Sha256::digest(saved))
+    }
+
     pub fn projection(
         &self,
         queue: &IssueMonitorTerminalQueue,
+        priority_order: &[u64],
+        priority_launch_now: Option<u64>,
     ) -> IssueMonitorUrgentQueueProjection {
         let mut urgent = queue
             .entries
@@ -113,9 +121,15 @@ impl IssueMonitorUrgentQueue {
                 if self.demoted.contains(&entry.number) {
                     "pm_demoted"
                 } else if is_urgent {
-                    "urgent_label"
+                    "urgent"
                 } else if grant.is_some() {
                     "urgent_limit_reached"
+                } else if priority_order.first() == Some(&entry.number)
+                    && priority_launch_now == Some(entry.number)
+                {
+                    "launch_now"
+                } else if priority_order.contains(&entry.number) {
+                    "priority_order"
                 } else {
                     "normal_order"
                 }
@@ -175,7 +189,8 @@ impl IssueMonitorState {
                 .entries
                 .retain(|entry| !self.label_excluded_issues.contains(&entry.number));
         }
-        self.urgent_queue.projection(&queue)
+        self.urgent_queue
+            .projection(&queue, &self.priority_order, self.priority_launch_now)
     }
 
     pub(crate) fn observe_urgent_issue(&mut self, issue: &IssueMonitorIssue, now: &str) {
@@ -235,7 +250,8 @@ impl IssueMonitorState {
     pub(super) fn admit_urgent_candidates(&mut self, issues: &[IssueMonitorIssue], now: &str) {
         for issue in issues {
             self.observe_urgent_issue(issue, now);
-            if self.allows_issue_labels(issue) && issue_monitor_candidate_exclusion(issue).is_none()
+            if self.allows_issue_labels(issue)
+                && issue_monitor_candidate_exclusion(issue, self.source_repository).is_none()
             {
                 self.admit_observed_urgent(issue.number, now);
             }

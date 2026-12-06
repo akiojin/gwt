@@ -1,11 +1,11 @@
 //! Project-scoped Reports polling. Stable inputs do not decode stores or census.
 
 use super::{project_dir, snapshot_from_inventory, status_path, PmCurrentSnapshot};
-use chrono::{DateTime, Utc};
+use crate::protocol::PmReportsVersion;
+use gwt_core::timestamp::UtcTimestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -20,19 +20,41 @@ pub struct PmReportsData {
     pub reports: Vec<gwt_core::pm_report::PmReport>,
     pub current: Option<PmCurrentSnapshot>,
     pub error: Option<String>,
-    refresh_at: Option<DateTime<Utc>>,
+    /// A failed Current card never freezes independently readable reports.
+    pub current_error: Option<String>,
+    /// The gwtd decision queue (Issue #7742); `None` when it is unreadable.
+    pub decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
+    refresh_at: Option<UtcTimestamp>,
     processes: Vec<(u32, u64)>,
     uncertain: bool,
     payload: Option<PathBuf>,
 }
 
 impl PmReportsData {
+    fn refresh_stale(&mut self, now: UtcTimestamp) -> bool {
+        let Some(current) = &mut self.current else {
+            return false;
+        };
+        let stale = current
+            .status
+            .as_ref()
+            .and_then(|status| status.stale_minutes(now));
+        let changed = current.stale_minutes != stale;
+        current.stale_minutes = stale;
+        changed
+    }
+
     fn same_content(&self, other: &Self) -> bool {
         self.reports == other.reports
             && self.error == other.error
+            && self.current_error == other.current_error
+            && self.decisions == other.decisions
             && match (&self.current, &other.current) {
                 (Some(a), Some(b)) => {
-                    a.status == b.status && a.stale_minutes == b.stale_minutes && a.facts == b.facts
+                    a.status == b.status
+                        && a.stale_minutes == b.stale_minutes
+                        && a.facts == b.facts
+                        && a.request_tasks == b.request_tasks
                 }
                 (None, None) => true,
                 _ => false,
@@ -53,14 +75,29 @@ pub(super) enum SourceStamp {
 }
 
 /// Shared by viewers of one Project and serialized on the blocking pool.
-#[derive(Default)]
 pub struct PmReportsReader {
     paths: Option<(Vec<PathBuf>, PathBuf)>,
     trees: Option<TreeWatch>,
     preferences: Option<(SourceStamp, SourceStamp)>,
     inputs: Option<Vec<SourceStamp>>,
     data: Option<PmReportsData>,
-    delivered: HashSet<String>,
+    version: PmReportsVersion,
+}
+
+impl Default for PmReportsReader {
+    fn default() -> Self {
+        Self {
+            paths: None,
+            trees: None,
+            preferences: None,
+            inputs: None,
+            data: None,
+            version: PmReportsVersion {
+                epoch: uuid::Uuid::new_v4().to_string(),
+                revision: 0,
+            },
+        }
+    }
 }
 
 impl PmReportsReader {
@@ -68,13 +105,14 @@ impl PmReportsReader {
         &mut self,
         repo: &Path,
         update: Option<&gwt_core::update::UpdateState>,
-        viewer: &str,
-    ) -> Option<PmReportsData> {
+        version: Option<&PmReportsVersion>,
+    ) -> Option<(PmReportsVersion, PmReportsData)> {
         if self.paths.is_none() {
             let home = gwt_core::paths::gwt_home();
             self.paths = Some((
                 vec![
                     gwt_core::pm_report::reports_path(repo),
+                    gwt_core::decision_queue::queue_path(repo),
                     gwt_core::user_instruction::instructions_path(repo),
                     home.join("pm-peer-messages.json"),
                     status_path(repo),
@@ -82,6 +120,8 @@ impl PmReportsReader {
                     project_dir(repo).join(gwt_git::PR_INVENTORY_CACHE_FILE),
                     home.join("config.toml"),
                     gwt_core::update::pending_update_manifest_path(),
+                    project_dir(repo).join("project-state/request-tasks/state.json"),
+                    project_dir(repo).join("project-state/request-tasks/state.initialized"),
                 ],
                 crate::issue_monitor_prefs_path_for_repo_path(repo),
             ));
@@ -112,6 +152,7 @@ impl PmReportsReader {
         match crate::daemon_publisher::read_issue_monitor_status(repo) {
             Ok(status) => inputs.push(SourceStamp::Monitor(status.map(|status| serde_json::json!({
                 "queue": status["queue"], "needs_human": status["needs_human"],
+                "needs_human_count": status["needs_human_count"],
                 "activity": status["inbox"].as_array().map(|rows| rows.iter().map(|row| (&row["issue_number"], &row["last_activity_at"])).collect::<Vec<_>>()),
             })).unwrap_or(Value::Null))),
             Err(_) => readable = false,
@@ -119,54 +160,71 @@ impl PmReportsReader {
         inputs.push(SourceStamp::Update(
             serde_json::to_value(update).unwrap_or(Value::Null),
         ));
-        self.poll_with(readable.then_some(inputs), viewer, Utc::now(), || {
-            load(repo, update)
-        })
+        self.poll_with(
+            readable.then_some(inputs),
+            version,
+            gwt_core::timestamp::UtcTimestamp::now(),
+            || load(repo, update),
+        )
     }
 
     pub(super) fn poll_with(
         &mut self,
         inputs: Option<Vec<SourceStamp>>,
-        viewer: &str,
-        now: DateTime<Utc>,
+        version: Option<&PmReportsVersion>,
+        now: UtcTimestamp,
         load: impl FnOnce() -> PmReportsData,
-    ) -> Option<PmReportsData> {
+    ) -> Option<(PmReportsVersion, PmReportsData)> {
         let due = self
             .data
             .as_ref()
             .and_then(|data| data.refresh_at)
             .is_some_and(|at| now >= at);
+        let mut changed = false;
         if self.data.is_none() || inputs.is_none() || self.inputs != inputs || due {
-            let next = load();
-            if self
+            let mut next = load();
+            next.refresh_stale(now);
+            changed = self
                 .data
                 .as_ref()
-                .is_none_or(|old| !old.same_content(&next))
-            {
-                self.delivered.clear();
+                .is_none_or(|old| !old.same_content(&next));
+            let task_failed = matches!(
+                next.current
+                    .as_ref()
+                    .and_then(|current| current.request_tasks.as_ref()),
+                Some(super::PmTaskOverview::Error { .. })
+            );
+            if task_failed {
+                // Share the existing retry cadence across viewers instead of
+                // rebuilding the whole projection on every failed Task poll.
+                let retry_at = now + time::Duration::seconds(5);
+                next.refresh_at = Some(
+                    next.refresh_at
+                        .map_or(retry_at, |deadline| deadline.min(retry_at)),
+                );
             }
-            self.inputs = if next.error.is_none() { inputs } else { None };
+            self.inputs = if next.error.is_none() && next.current_error.is_none() {
+                inputs
+            } else {
+                None
+            };
             self.data = Some(next);
         }
         let data = self.data.as_mut()?;
         // Advancing the stale label does not require reading any file.
-        if let Some(current) = &mut data.current {
-            let stale = current
-                .status
-                .as_ref()
-                .and_then(|status| status.stale_minutes(now));
-            if current.stale_minutes != stale {
-                current.stale_minutes = stale;
-                self.delivered.clear();
+        changed |= data.refresh_stale(now);
+        if changed {
+            // Keep every revision exactly representable by JavaScript numbers.
+            const MAX_SAFE_REVISION: u64 = (1_u64 << 53) - 1;
+            if self.version.revision >= MAX_SAFE_REVISION {
+                self.version.epoch = uuid::Uuid::new_v4().to_string();
+                self.version.revision = 0;
             }
+            self.version.revision += 1;
         }
-        // Bound disconnected viewer history without retaining any client handles.
-        if self.delivered.len() >= 256 {
-            self.delivered.clear();
-        }
-        self.delivered
-            .insert(viewer.to_owned())
-            .then(|| data.clone())
+        // Enqueueing is not an acknowledgement: a dropped response must be
+        // retried until the client supplies the version it actually applied.
+        (version != Some(&self.version)).then(|| (self.version.clone(), data.clone()))
     }
 }
 
@@ -307,8 +365,29 @@ fn relevant_tree_change(event: &notify::Event, roots: &[PathBuf]) -> bool {
             }))
 }
 
+/// Decisions the PM raised through its reports are bridged into the queue
+/// first, so the snapshot never loses a decision that was already waiting.
+pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
+    if let Err(error) = gwt_core::decision_queue::sync_pm_report_decisions(repo) {
+        tracing::warn!(
+            error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
+            "PM report decisions could not be bridged into the decision queue"
+        );
+    }
+    match gwt_core::decision_queue::snapshot(repo) {
+        Ok(snapshot) => Some(snapshot),
+        Err(error) => {
+            tracing::warn!(
+                error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
+                "decision queue is unreadable"
+            );
+            None
+        }
+    }
+}
+
 fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReportsData {
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut data = PmReportsData::default();
     match gwt_core::pm_report::load_reports_with_deadline(repo) {
         Ok((reports, deadline)) => {
@@ -317,6 +396,8 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
         }
         Err(error) => data.error = Some(format!("PM reports could not be loaded: {error}")),
     }
+    data.decisions = load_decisions(repo);
+    crate::pm_report_board::publish_best_effort(repo);
     let inventory =
         crate::session_inventory::observe_sessions(repo, &gwt_core::paths::gwt_sessions_dir());
     data.processes = inventory
@@ -327,7 +408,23 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
     data.uncertain = !inventory.uncertainties.is_empty();
     match snapshot_from_inventory(repo, update, now, &inventory) {
         Ok(current) => data.current = Some(current),
-        Err(error) => data.error = Some(data.error.unwrap_or(error)),
+        Err(error) => {
+            // A broken PM explanation must not hide independently readable
+            // request tracking or saved reports (Issue #6950). The error fences
+            // only the current card; its client keeps the last confirmed one.
+            data.current = Some(PmCurrentSnapshot {
+                observed_at: now,
+                status: None,
+                stale_minutes: None,
+                facts: super::PmMonitorFacts {
+                    source: "unavailable".into(),
+                    error: Some(error.clone()),
+                    ..Default::default()
+                },
+                request_tasks: Some(super::tasks::load(repo)),
+            });
+            data.current_error = Some(error);
+        }
     }
     let settings =
         gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_home().join("config.toml"))
@@ -336,11 +433,9 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
         &project_dir(repo).join(gwt_git::PR_INVENTORY_CACHE_FILE),
     );
     let refresh = cache.fetched_at.unwrap_or(now)
-        + chrono::Duration::seconds(
-            settings.pr_inventory.cache_ttl_secs.min(i64::MAX as u64) as i64
-        );
+        + time::Duration::seconds(settings.pr_inventory.cache_ttl_secs.min(i64::MAX as u64) as i64);
     // Retry a failed/budget-denied refresh on the existing five-second cadence.
-    let refresh = refresh.max(now + chrono::Duration::seconds(5));
+    let refresh = refresh.max(now + time::Duration::seconds(5));
     data.refresh_at = Some(
         data.refresh_at
             .map_or(refresh, |deadline| deadline.min(refresh)),
@@ -362,6 +457,72 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_current_status_does_not_hide_saved_reports() {
+        // Issue #6950: saved reports must reach the view even when the PM's
+        // current status is unreadable; only the current card is fenced.
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let saved = gwt_core::pm_report::post_report(
+            &repo,
+            gwt_core::pm_report::PmReportKind::Qa,
+            "answer",
+            Some("question"),
+        )
+        .unwrap();
+        fs::create_dir_all(status_path(&repo).parent().unwrap()).unwrap();
+        fs::write(status_path(&repo), "not json\n").unwrap();
+        let data = load(&repo, None);
+        assert_eq!(data.reports, vec![saved]);
+        assert_eq!(data.error, None);
+        assert!(data.current_error.is_some());
+    }
+
+    #[test]
+    fn snapshots_are_resent_until_the_client_acknowledges_them() {
+        let mut reader = PmReportsReader::default();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let (version, _) = reader
+            .poll_with(Some(vec![]), None, now, PmReportsData::default)
+            .unwrap();
+        let (retry_version, _) = reader
+            .poll_with(Some(vec![]), None, now, || {
+                panic!("an unacknowledged retry reuses the cached snapshot")
+            })
+            .expect("sending a snapshot does not acknowledge its application");
+        assert_eq!(retry_version, version);
+        assert!(reader
+            .poll_with(Some(vec![]), Some(&version), now, || panic!(
+                "an acknowledged poll reuses the cached snapshot"
+            ))
+            .is_none());
+    }
+
+    #[test]
+    fn a_new_reader_or_revision_limit_starts_a_new_epoch() {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let (old, _) = PmReportsReader::default()
+            .poll_with(Some(vec![]), None, now, PmReportsData::default)
+            .unwrap();
+        let mut reader = PmReportsReader::default();
+        let (first, _) = reader
+            .poll_with(Some(vec![]), Some(&old), now, PmReportsData::default)
+            .unwrap();
+        assert_ne!(first.epoch, old.epoch);
+        assert_eq!(first.revision, 1);
+        reader.version.revision = (1_u64 << 53) - 1;
+        let (rotated, _) = reader
+            .poll_with(None, Some(&first), now, || PmReportsData {
+                error: Some("unavailable".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_ne!(rotated.epoch, first.epoch);
+        assert_eq!(rotated.revision, 1);
+    }
 
     #[test]
     fn preferences_ignore_observation_clocks_but_track_counts_and_decisions() {
@@ -418,10 +579,10 @@ mod tests {
 
     #[test]
     fn clock_changes_refresh_deadlines_and_advance_stale_without_store_reads() {
-        let now = Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let status = serde_json::from_value(serde_json::json!({
             "items": [{"kind":"waiting", "text":"CI", "started_at":now}],
-            "next_trigger":"CI", "updated_at":now - chrono::Duration::minutes(15),
+            "next_trigger":"CI", "updated_at":now - time::Duration::minutes(15),
             "stale_after_minutes":15,
         }))
         .unwrap();
@@ -431,28 +592,31 @@ mod tests {
                 status: Some(status),
                 stale_minutes: Some(15),
                 facts: Default::default(),
+                request_tasks: None,
             }),
-            refresh_at: Some(now + chrono::Duration::minutes(2)),
+            refresh_at: Some(now + time::Duration::minutes(2)),
             ..Default::default()
         };
         let mut reader = PmReportsReader::default();
-        reader
-            .poll_with(Some(vec![]), "a", now, || data.clone())
+        let (version, _) = reader
+            .poll_with(Some(vec![]), None, now, || data.clone())
             .unwrap();
         let later = reader
             .poll_with(
                 Some(vec![]),
-                "a",
-                now + chrono::Duration::minutes(1),
+                Some(&version),
+                now + time::Duration::minutes(1),
                 || panic!("stale clock uses cached status"),
             )
             .unwrap();
-        assert_eq!(later.current.unwrap().stale_minutes, Some(16));
+        assert_eq!(later.0.epoch, version.epoch);
+        assert_eq!(later.0.revision, version.revision + 1);
+        assert_eq!(later.1.current.unwrap().stale_minutes, Some(16));
         let mut refreshed = false;
         reader.poll_with(
             Some(vec![]),
-            "a",
-            now + chrono::Duration::minutes(2),
+            Some(&later.0),
+            now + time::Duration::minutes(2),
             || {
                 refreshed = true;
                 data.clone()
@@ -466,7 +630,7 @@ mod tests {
 
     #[test]
     fn metadata_changes_reload_but_observation_time_alone_is_not_resent() {
-        let now = Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("runtime/host/session.json");
         let fingerprint = || {
@@ -481,14 +645,15 @@ mod tests {
                 status: None,
                 stale_minutes: None,
                 facts: Default::default(),
+                request_tasks: None,
             }),
             ..Default::default()
         };
-        reader
-            .poll_with(fingerprint(), "a", now, || data.clone())
+        let (version, _) = reader
+            .poll_with(fingerprint(), None, now, || data.clone())
             .unwrap();
         assert!(reader
-            .poll_with(fingerprint(), "a", now, || panic!(
+            .poll_with(fingerprint(), Some(&version), now, || panic!(
                 "stable metadata must not decode files"
             ))
             .is_none());
@@ -496,17 +661,17 @@ mod tests {
         fs::write(&path, "not parsed by the fingerprint").unwrap();
         let mut loaded = false;
         assert!(reader
-            .poll_with(fingerprint(), "a", now, || {
+            .poll_with(fingerprint(), Some(&version), now, || {
                 loaded = true;
                 let mut next = data.clone();
-                next.current.as_mut().unwrap().observed_at = now + chrono::Duration::seconds(5);
+                next.current.as_mut().unwrap().observed_at = now + time::Duration::seconds(5);
                 next
             })
             .is_none());
         assert!(loaded);
         fs::remove_file(&path).unwrap();
         let mut removed = false;
-        reader.poll_with(fingerprint(), "a", now, || {
+        reader.poll_with(fingerprint(), Some(&version), now, || {
             removed = true;
             data
         });

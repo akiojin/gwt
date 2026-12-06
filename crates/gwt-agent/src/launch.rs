@@ -17,6 +17,34 @@ use crate::{
     },
 };
 
+/// The native Codex argv mapping, shared with future-launch editors/pickers.
+/// Unknown models retain passthrough; this is deliberately not a model catalog.
+pub fn codex_reasoning_effort<'a>(model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
+    match (model, effort) {
+        (Some("gpt-6-astra"), Some("none" | "minimal")) => Some("low"),
+        (Some("gpt-6-astra"), Some(level @ ("low" | "medium" | "high" | "xhigh" | "max"))) => {
+            Some(level)
+        }
+        (Some("gpt-6-astra"), _) | (_, Some("ultracode")) => None,
+        (_, level) => level,
+    }
+}
+
+/// Reject only inputs that the existing native lowering demonstrably discards.
+pub fn validate_native_tuning(
+    agent: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), String> {
+    if crate::resolve_agent_id(agent) == Some(AgentId::Codex)
+        && effort.is_some()
+        && codex_reasoning_effort(model, effort).is_none()
+    {
+        return Err("This reasoning value is unsupported by native Codex. Choose a supported effort or provider default.".into());
+    }
+    Ok(())
+}
+
 /// `RUST_LOG` filter that turns on Codex's own file logging (Issue #3341).
 ///
 /// Codex writes `$CODEX_HOME/log/codex-tui.log` (default
@@ -27,6 +55,17 @@ use crate::{
 /// Codex documents for diagnostics; it names Codex crates only so the value
 /// cannot be confused with gwt's own logging filter.
 pub const CODEX_FILE_LOG_FILTER: &str = "codex_core=info,codex_tui=info";
+
+/// Explicit Codex service tier selection. Legacy fast-mode booleans do not
+/// populate this setting, preserving their existing effective Off behavior.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexSpeed {
+    #[default]
+    Off,
+    Fast,
+    Ultrafast,
+}
 
 /// Build the Claude Code `--settings` inline JSON for session-level toggles.
 ///
@@ -419,7 +458,7 @@ pub enum ExecutionLaunchIntent {
     PreparedManualSuccessor(crate::SessionExecutionBinding),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManualLaunchRuntimeProof {
     pub host_pid: u32,
     pub runtime_incarnation: u64,
@@ -434,7 +473,7 @@ pub struct ManualLaunchRuntimeProof {
 /// evidence — a launched Session always publishes a sidecar into its own
 /// Host's namespace — so it is modeled alongside the proof rather than folded
 /// into "no evidence".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ManualLaunchRuntimeEvidence {
     Proof(ManualLaunchRuntimeProof),
     Absent,
@@ -446,7 +485,7 @@ impl From<ManualLaunchRuntimeProof> for ManualLaunchRuntimeEvidence {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ManualLaunchSuccessorPredecessor {
     Blocked,
     Completed,
@@ -454,7 +493,7 @@ pub enum ManualLaunchSuccessorPredecessor {
 }
 
 /// Final configuration used to spawn an agent process.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LaunchConfig {
     pub agent_id: AgentId,
     pub command: String,
@@ -480,12 +519,17 @@ pub struct LaunchConfig {
     /// (SPEC-3393 FR-012): lets the launch path recover producing authority
     /// through the continuation coordinator before spawn.
     pub predecessor_session_id: Option<String>,
+    /// Account to try for an explicit provider switch on Resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account_switch_reason: Option<crate::AccountSwitchReason>,
     pub skip_permissions: bool,
     pub fast_mode: bool,
-    /// Legacy Codex-only compatibility field. New callers should use
-    /// `fast_mode`; this remains populated for persisted/session consumers
-    /// that still distinguish Codex's service-tier implementation.
+    /// Legacy Codex-only compatibility field. Explicit Codex selections use
+    /// `codex_speed`; this bool alone retains its effective Off behavior.
     pub codex_fast_mode: bool,
+    pub codex_speed: CodexSpeed,
     pub runtime_target: LaunchRuntimeTarget,
     pub docker_service: Option<String>,
     pub docker_lifecycle_intent: DockerLifecycleIntent,
@@ -517,6 +561,8 @@ pub struct LaunchConfig {
     /// Blocked merely because it has no new PR to show. It never reopens the
     /// GitHub Issue; materially different scope belongs to a new owner.
     pub explicit_follow_up: bool,
+    // Prepared authority is created and validated inside the project owner.
+    #[serde(skip)]
     pub execution_intent: ExecutionLaunchIntent,
     /// Issue #4217 FR-002: who started this launch. Only the launcher knows,
     /// so it is stamped here and persisted onto the Session rather than being
@@ -541,7 +587,63 @@ pub struct LaunchConfig {
     pub permission_decision: PermissionModeDecision,
 }
 
+/// Issue #3910: the provider config env that points OpenClaw / OpenCode /
+/// Hermes at the worktree-local `.gwt/<provider>` config generated by gwt.
+///
+/// Every launch route funnels through this one function: the argument
+/// builders apply it when the worktree is already known, and
+/// [`LaunchConfig::apply_worktree_config_env`] applies it once an intake or
+/// new-branch launch has materialized its worktree.
+pub fn worktree_config_env(
+    agent_id: &AgentId,
+    worktree: &std::path::Path,
+    skip_permissions: bool,
+) -> Vec<(&'static str, String)> {
+    let at = |rel: &str| worktree.join(rel).to_string_lossy().into_owned();
+    match agent_id {
+        AgentId::OpenCode => {
+            let mut env = vec![("OPENCODE_CONFIG_DIR", at(".gwt/opencode"))];
+            // SPEC-3151 FR-005: OpenCode has no skip-permissions CLI flag; honor
+            // the per-launch toggle by layering the permissive permission overlay
+            // (generated under .gwt/opencode) on top of OPENCODE_CONFIG_DIR via
+            // OPENCODE_CONFIG. Left unset otherwise so OpenCode's default
+            // permission prompts apply.
+            if skip_permissions {
+                env.push(("OPENCODE_CONFIG", at(".gwt/opencode/skip-permissions.json")));
+            }
+            env
+        }
+        AgentId::OpenClaw => vec![
+            ("OPENCLAW_CONFIG_PATH", at(".gwt/openclaw/openclaw.json")),
+            ("OPENCLAW_INCLUDE_ROOTS", at(".gwt/openclaw")),
+        ],
+        AgentId::Hermes => vec![("HERMES_HOME", at(".gwt/hermes"))],
+        _ => Vec::new(),
+    }
+}
+
 impl LaunchConfig {
+    /// Issue #3910: apply the worktree config env for the resolved
+    /// `working_dir`. Keys already present (set by the builder for a known
+    /// worktree, or by an explicit override) are kept as they are.
+    pub fn apply_worktree_config_env(&mut self) {
+        let Some(dir) = self.working_dir.as_deref() else {
+            return;
+        };
+        for (key, value) in worktree_config_env(&self.agent_id, dir, self.skip_permissions) {
+            self.env_vars.entry(key.to_string()).or_insert(value);
+        }
+    }
+
+    /// Append an initial task using the provider's interactive CLI syntax.
+    /// File-backed tasks use this same path for their short reading instruction.
+    pub fn append_initial_prompt(&mut self, prompt: String) {
+        if self.agent_id == AgentId::Hermes {
+            self.args.push("--query".to_string());
+        }
+        self.args.push(prompt);
+    }
+
     /// Revalidate captured provenance against the final child environment and cwd.
     pub fn validated_codex_auth_root_for_cwd(
         &self,
@@ -581,6 +683,7 @@ pub struct AgentLaunchBuilder {
     base_branch: Option<String>,
     model: Option<String>,
     fast_mode: bool,
+    codex_speed: CodexSpeed,
     skip_permissions: bool,
     /// Issue #4543: the permission preference the launch *source* carried, as
     /// a tri-state. `None` means the source stored nothing at all, which the
@@ -640,6 +743,7 @@ impl AgentLaunchBuilder {
             base_branch: None,
             model: None,
             fast_mode: false,
+            codex_speed: CodexSpeed::Off,
             skip_permissions: false,
             requested_skip_permissions: None,
             permission_launch_source: PermissionLaunchSource::Unspecified,
@@ -681,7 +785,7 @@ impl AgentLaunchBuilder {
     }
 
     /// SPEC-3248 P8a: mark this launch as subordinate to another session's
-    /// execution (e.g. the Issue Monitor's independent review dispatch) so no
+    /// execution (e.g. Issues' independent review dispatch) so no
     /// Execution Control Record is materialized for it.
     pub fn suppress_execution_control(mut self) -> Self {
         self.suppress_execution_control = true;
@@ -739,6 +843,11 @@ impl AgentLaunchBuilder {
 
     pub fn fast_mode(mut self, enabled: bool) -> Self {
         self.fast_mode = enabled;
+        self
+    }
+
+    pub fn codex_speed(mut self, speed: CodexSpeed) -> Self {
+        self.codex_speed = speed;
         self
     }
 
@@ -998,6 +1107,12 @@ impl AgentLaunchBuilder {
             }
             AgentId::GrokBuild => {
                 self.build_grok_build_args(&mut args);
+                // Issue #7465: Grok runs `.claude/settings.local.json` hooks
+                // under its auto-detected Windows shell (pwsh first), but the
+                // managed hook commands are POSIX. Pin it to Git Bash.
+                if cfg!(windows) {
+                    env_vars.insert("GROK_SHELL".to_string(), "bash".to_string());
+                }
             }
             AgentId::Antigravity => {
                 self.build_antigravity_args(&mut args);
@@ -1049,6 +1164,11 @@ impl AgentLaunchBuilder {
         let predecessor_session_id = self.predecessor_session_id.clone();
         let fast_mode = self.fast_mode && self.agent_id.supports_fast_mode();
         let codex_fast_mode = matches!(self.agent_id, AgentId::Codex) && self.fast_mode;
+        let codex_speed = if matches!(self.agent_id, AgentId::Codex) {
+            self.codex_speed
+        } else {
+            CodexSpeed::Off
+        };
         // Issue #4543 AC-6: the shared validator runs on the materialized argv
         // and environment, so a provider builder that silently stopped
         // emitting its skip flag is caught here rather than at a prompt nobody
@@ -1078,9 +1198,12 @@ impl AgentLaunchBuilder {
             session_mode,
             resume_session_id,
             predecessor_session_id,
+            execution_account_id: None,
+            execution_account_switch_reason: None,
             skip_permissions,
             fast_mode,
             codex_fast_mode,
+            codex_speed,
             runtime_target: self.runtime_target,
             docker_service: self.docker_service,
             docker_lifecycle_intent: self.docker_lifecycle_intent,
@@ -1297,17 +1420,30 @@ impl AgentLaunchBuilder {
             args.push(format!("--model={model}"));
         }
 
-        // Reasoning level (Codex-specific). `ultracode` is a Claude-only
-        // session setting and not a valid Codex reasoning effort, so skip the
-        // override defensively (Codex falls back to its own default) instead of
-        // emitting `model_reasoning_effort=ultracode`, which would fail to start.
-        if let Some(ref level) = self.reasoning_level {
-            if level != "ultracode" {
-                args.push("-c".to_string());
-                args.push(format!("model_reasoning_effort={level}"));
-                args.push("-c".to_string());
-                args.push("model_reasoning_summaries=detailed".to_string());
-            }
+        let speed_config = match self.codex_speed {
+            CodexSpeed::Off => None,
+            CodexSpeed::Fast => Some(("fast", "fast_mode")),
+            CodexSpeed::Ultrafast => Some(("ultrafast", "ultrafast_mode")),
+        };
+        if let Some((tier, feature)) = speed_config {
+            args.extend([
+                "-c".to_string(),
+                format!("service_tier={tier}"),
+                "-c".to_string(),
+                format!("features.{feature}=true"),
+            ]);
+        }
+
+        // Issue #4108: migrate Astra's legacy efforts and omit unsupported
+        // overrides so Codex can use its default. Other models keep their
+        // existing passthrough, excluding the Claude-only ultracode setting.
+        let reasoning_level =
+            codex_reasoning_effort(self.model.as_deref(), self.reasoning_level.as_deref());
+        if let Some(level) = reasoning_level {
+            args.push("-c".to_string());
+            args.push(format!("model_reasoning_effort={level}"));
+            args.push("-c".to_string());
+            args.push("model_reasoning_summaries=detailed".to_string());
         }
 
         if self.skip_permissions {
@@ -1388,7 +1524,10 @@ impl AgentLaunchBuilder {
 
         if let Some(ref model) = self.model {
             args.push("--model".to_string());
-            args.push(model.clone());
+            args.push(crate::antigravity_models::antigravity_model_arg(
+                model,
+                self.reasoning_level.as_deref(),
+            ));
         }
 
         if self.skip_permissions {
@@ -1396,26 +1535,16 @@ impl AgentLaunchBuilder {
         }
     }
 
-    fn build_opencode_args(&self, args: &mut Vec<String>, env_vars: &mut HashMap<String, String>) {
+    fn insert_worktree_config_env(&self, env_vars: &mut HashMap<String, String>) {
         if let Some(ref dir) = self.working_dir {
-            env_vars.insert(
-                "OPENCODE_CONFIG_DIR".to_string(),
-                dir.join(".gwt/opencode").to_string_lossy().into_owned(),
-            );
-            // SPEC-3151 FR-005: OpenCode has no skip-permissions CLI flag; honor
-            // the per-launch toggle by layering the permissive permission overlay
-            // (generated under .gwt/opencode) on top of OPENCODE_CONFIG_DIR via
-            // OPENCODE_CONFIG. Left unset otherwise so OpenCode's default
-            // permission prompts apply.
-            if self.skip_permissions {
-                env_vars.insert(
-                    "OPENCODE_CONFIG".to_string(),
-                    dir.join(".gwt/opencode/skip-permissions.json")
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+            for (key, value) in worktree_config_env(&self.agent_id, dir, self.skip_permissions) {
+                env_vars.insert(key.to_string(), value);
             }
         }
+    }
+
+    fn build_opencode_args(&self, args: &mut Vec<String>, env_vars: &mut HashMap<String, String>) {
+        self.insert_worktree_config_env(env_vars);
         match self.session_mode {
             SessionMode::Continue => args.push("--continue".to_string()),
             SessionMode::Resume => {
@@ -1437,18 +1566,7 @@ impl AgentLaunchBuilder {
     fn build_openclaw_args(&self, args: &mut Vec<String>, env_vars: &mut HashMap<String, String>) {
         args.push("tui".to_string());
         args.push("--local".to_string());
-        if let Some(ref dir) = self.working_dir {
-            env_vars.insert(
-                "OPENCLAW_CONFIG_PATH".to_string(),
-                dir.join(".gwt/openclaw/openclaw.json")
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-            env_vars.insert(
-                "OPENCLAW_INCLUDE_ROOTS".to_string(),
-                dir.join(".gwt/openclaw").to_string_lossy().into_owned(),
-            );
-        }
+        self.insert_worktree_config_env(env_vars);
         match self.session_mode {
             SessionMode::Continue => {}
             SessionMode::Resume => {
@@ -1471,12 +1589,7 @@ impl AgentLaunchBuilder {
         args.push("chat".to_string());
         args.push("--accept-hooks".to_string());
         args.push("--pass-session-id".to_string());
-        if let Some(ref dir) = self.working_dir {
-            env_vars.insert(
-                "HERMES_HOME".to_string(),
-                dir.join(".gwt/hermes").to_string_lossy().into_owned(),
-            );
-        }
+        self.insert_worktree_config_env(env_vars);
         env_vars.insert("HERMES_ACCEPT_HOOKS".to_string(), "1".to_string());
         match self.session_mode {
             SessionMode::Continue => args.push("--continue".to_string()),
@@ -1960,6 +2073,135 @@ mod tests {
     }
 
     #[test]
+    fn codex_astra_reasoning_maps_legacy_and_preserves_supported_efforts() {
+        for (requested, expected) in [
+            ("none", "low"),
+            ("minimal", "low"),
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+        ] {
+            let config = AgentLaunchBuilder::new(AgentId::Codex)
+                .model("gpt-6-astra")
+                .reasoning_level(requested)
+                .build();
+            let expected = format!("model_reasoning_effort={expected}");
+            assert!(
+                config
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "-c" && pair[1] == expected),
+                "Astra effort {requested} must emit {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn future_tuning_rejects_only_known_native_omissions() {
+        assert!(validate_native_tuning("codex", Some("private-model"), Some("ultracode")).is_err());
+        assert!(validate_native_tuning("codex", Some("gpt-6-astra"), Some("ultra")).is_err());
+        assert!(validate_native_tuning("codex", Some("gpt-6-astra"), Some("minimal")).is_ok());
+        assert!(validate_native_tuning(
+            "codex",
+            Some("private-model"),
+            Some("provider-experimental")
+        )
+        .is_ok());
+        assert!(validate_native_tuning(
+            "grok",
+            Some("private-model"),
+            Some("provider-experimental")
+        )
+        .is_ok());
+        assert!(validate_native_tuning("claude", Some("opusplan"), Some("ultracode")).is_ok());
+    }
+
+    #[test]
+    fn codex_astra_reasoning_omits_unsupported_efforts() {
+        for effort in ["ultra", "ultracode", "future-effort"] {
+            let config = AgentLaunchBuilder::new(AgentId::Codex)
+                .model("gpt-6-astra")
+                .reasoning_level(effort)
+                .build();
+            assert!(
+                !config
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "-c" && pair[1].starts_with("model_reasoning_effort=")),
+                "Astra must omit unsupported effort {effort}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_non_astra_reasoning_keeps_existing_passthrough() {
+        for effort in ["none", "minimal", "ultra"] {
+            let config = AgentLaunchBuilder::new(AgentId::Codex)
+                .model("gpt-6.1-sol")
+                .reasoning_level(effort)
+                .build();
+            let expected = format!("model_reasoning_effort={effort}");
+            assert!(config
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == expected));
+        }
+    }
+
+    #[test]
+    fn codex_astra_fast_mode_omits_service_tier_override() {
+        let config = AgentLaunchBuilder::new(AgentId::Codex)
+            .model("gpt-6-astra")
+            .fast_mode(true)
+            .build();
+
+        assert!(!config
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "-c" && pair[1] == "service_tier=fast"));
+    }
+
+    #[test]
+    fn explicit_codex_speed_sets_tier_and_feature_without_migrating_legacy_bool() {
+        for (speed, tier, feature) in [
+            (CodexSpeed::Fast, "fast", "fast_mode"),
+            (CodexSpeed::Ultrafast, "ultrafast", "ultrafast_mode"),
+        ] {
+            let config = AgentLaunchBuilder::new(AgentId::Codex)
+                .codex_speed(speed)
+                .build();
+            assert_eq!(config.codex_speed, speed);
+            for value in [
+                format!("service_tier={tier}"),
+                format!("features.{feature}=true"),
+            ] {
+                assert!(config
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "-c" && pair[1] == value));
+            }
+        }
+        let legacy = AgentLaunchBuilder::new(AgentId::Codex)
+            .fast_mode(true)
+            .build();
+        assert_eq!(legacy.codex_speed, CodexSpeed::Off);
+        assert!(!legacy
+            .args
+            .iter()
+            .any(|arg| arg.starts_with("service_tier=")));
+        let claude = AgentLaunchBuilder::new(AgentId::ClaudeCode)
+            .codex_speed(CodexSpeed::Ultrafast)
+            .build();
+        assert_eq!(claude.codex_speed, CodexSpeed::Off);
+        assert!(!claude
+            .args
+            .iter()
+            .any(|arg| arg.starts_with("service_tier=")));
+    }
+
+    #[test]
     fn build_codex_ultracode_does_not_emit_reasoning_effort() {
         let config = AgentLaunchBuilder::new(AgentId::Codex)
             .reasoning_level("ultracode")
@@ -2118,17 +2360,19 @@ mod tests {
     fn build_antigravity_maps_model_skip_permissions_and_resume_id() {
         let agent_id = crate::types::resolve_agent_id("agy").expect("Antigravity must resolve");
         let config = AgentLaunchBuilder::new(agent_id)
-            .model("gemini-3.5-pro")
+            .model("Gemini 3.1 Pro")
+            .reasoning_level("low")
             .skip_permissions(true)
             .session_mode(SessionMode::Resume)
             .resume_session_id("conversation-123")
             .build();
 
         assert_eq!(config.command, "agy");
+        // Issue #7778: agy takes the `agy models` label, reasoning included.
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "--model" && pair[1] == "gemini-3.5-pro"));
+            .any(|pair| pair[0] == "--model" && pair[1] == "Gemini 3.1 Pro (Low)"));
         assert!(config
             .args
             .contains(&"--dangerously-skip-permissions".to_string()));
@@ -2491,7 +2735,7 @@ mod tests {
             },
             capability_generation: 2,
         };
-        let config = AgentLaunchBuilder::new(AgentId::Codex)
+        let mut config = AgentLaunchBuilder::new(AgentId::Codex)
             .session_mode(SessionMode::Resume)
             .resume_session_id("conversation-existing")
             .prepared_continuation(binding.clone())
@@ -2500,11 +2744,27 @@ mod tests {
         assert_eq!(config.session_mode, SessionMode::Resume);
         assert_eq!(
             config.execution_intent,
-            ExecutionLaunchIntent::PreparedContinuation(binding)
+            ExecutionLaunchIntent::PreparedContinuation(binding.clone())
         );
         assert!(
             config.args.iter().any(|arg| arg == "conversation-existing"),
             "the provider conversation remains a Resume even though execution is producing"
+        );
+
+        // The private owner request carries settings, never prepared authority.
+        config.env_vars = HashMap::from([("LAUNCH_TEST_SETTING".into(), "value".into())]);
+        let settings = serde_json::to_value(&config).expect("serialize launch settings");
+        assert!(settings.get("execution_intent").is_none());
+        let mut incoming = settings.clone();
+        incoming["execution_intent"] = serde_json::json!({
+            "PreparedContinuation": binding,
+        });
+        let restored: LaunchConfig =
+            serde_json::from_value(incoming).expect("deserialize launch settings");
+        assert_eq!(restored.execution_intent, ExecutionLaunchIntent::Automatic);
+        assert_eq!(
+            serde_json::to_value(restored).expect("roundtrip launch settings"),
+            settings,
         );
     }
 
@@ -2576,6 +2836,21 @@ mod tests {
                 "gwt must not inject {key}"
             );
         }
+    }
+
+    /// Issue #7465: Grok reads the POSIX managed hooks from
+    /// `.claude/settings.local.json`, but on Windows it runs hook commands
+    /// under its auto-detected shell (pwsh first), which fails with
+    /// `ParserError`. The launch pins Grok's Windows shell to Git Bash.
+    #[test]
+    fn issue_7465_grok_runs_managed_hooks_under_git_bash_on_windows() {
+        let grok = AgentLaunchBuilder::new(AgentId::GrokBuild).build();
+        assert_eq!(
+            grok.env_vars.get("GROK_SHELL").map(String::as_str),
+            cfg!(windows).then_some("bash")
+        );
+        let claude = AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        assert!(!claude.env_vars.contains_key("GROK_SHELL"));
     }
 
     #[test]

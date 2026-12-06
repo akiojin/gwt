@@ -1,7 +1,7 @@
 //! Execution Control Record (SPEC-3248 P8a, FR-033/FR-034).
 //!
 //! Every Execution launch with a linked owner — SPEC or plain Issue, from
-//! Issue Monitor or Start Work — materializes a worktree-local Execution
+//! Issues or Start Work — materializes a worktree-local Execution
 //! Control Record **before prompt injection** (T-107). The record makes the
 //! execution lifecycle machine-visible independent of skill state: the Stop
 //! gate (`hook/execution_control_stop_check`) keeps the session working until
@@ -36,13 +36,17 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
-use gwt_core::workspace_projection::{
-    ExternalWorkspaceCommitAuthority, ExternalWorkspaceCommitDecision,
-    ExternalWorkspaceCommitResolution,
+use gwt_core::{
+    timestamp::UtcTimestamp,
+    workspace_projection::{
+        ExternalWorkspaceCommitAuthority, ExternalWorkspaceCommitDecision,
+        ExternalWorkspaceCommitRecovery, ExternalWorkspaceCommitResolution,
+    },
 };
 use gwt_github::{client::ApiError, SpecOpsError};
 use serde::{Deserialize, Serialize};
+
+use crate::issue_monitor::IssueMonitorWaitSubject;
 
 use super::CliEnv;
 
@@ -71,6 +75,7 @@ const GENERATION_LEDGER_SCHEMA_VERSION: u32 = 1;
 const GENERATION_LEDGER_FILE: &str = "generation-ledger.json";
 const GENERATION_POINTER_FILE: &str = "execution-generation-pointer.json";
 const EXECUTION_REPAIR_AUDIT_FILE: &str = "execution-repair-audit.json";
+const PM_SESSION_REPAIR_GUIDANCE: &str = "A registered repository PM can run execution.repair with params.session_id naming the owning Session and params.reason. Valid Session metadata and a readable trusted holder are required; every owner Session runtime must be absent. Pending Workspace launches are preserved in the repair audit for exact execution.release_prepared retry. After repair/reconciliation, run issue.monitor.stop and issue.monitor.requeue for this owner.";
 #[doc(hidden)]
 pub const BINDING_REPAIR_OUTCOME_FILE: &str = "binding-repair-outcome.json";
 const BINDING_REPAIR_OUTCOME_SCHEMA_VERSION: u32 = 1;
@@ -203,7 +208,7 @@ fn inject_repair_binding_authority_race_if_requested(worktree: &Path) -> io::Res
         return Ok(());
     };
     let context = GenerationTransactionContext::resolve(worktree, owner)?;
-    let now = Utc::now();
+    let now = UtcTimestamp::now();
     let mut record = ExecutionControlRecord {
         owner_kind: owner.kind,
         owner_number: owner.number,
@@ -404,6 +409,8 @@ fn fail_continuation_rebind_if_requested(point: ContinuationRebindFailurePoint) 
 std::thread_local! {
     static REPAIR_AUDIT_WRITE_FAILURE: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    static REPAIR_INTERRUPT_BEFORE_BINDING: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -491,7 +498,7 @@ pub struct OwnershipTransfer {
     pub from_session_id: String,
     pub to_session_id: String,
     pub reason: String,
-    pub transferred_at: DateTime<Utc>,
+    pub transferred_at: UtcTimestamp,
 }
 
 /// One audited recovery of a terminal Blocked execution (FR-196): the
@@ -505,16 +512,16 @@ pub struct ExecutionRecovery {
     pub prior_blocked_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prior_missing_verification: Option<String>,
-    pub blocked_at: DateTime<Utc>,
+    pub blocked_at: UtcTimestamp,
     pub verification_record_id: String,
     pub verification_run_hash: String,
     pub verification_plan_hash: String,
-    pub verification_plan_created_at: DateTime<Utc>,
+    pub verification_plan_created_at: UtcTimestamp,
     pub plan_derived: bool,
     pub worktree_fingerprint: String,
-    pub verification_started_at: DateTime<Utc>,
-    pub verification_created_at: DateTime<Utc>,
-    pub reopened_at: DateTime<Utc>,
+    pub verification_started_at: UtcTimestamp,
+    pub verification_created_at: UtcTimestamp,
+    pub reopened_at: UtcTimestamp,
     /// Hash of the preceding recovery entry, or empty for the first entry.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub previous_recovery_hash: String,
@@ -553,9 +560,9 @@ pub struct ExecutionControlRecord {
     pub blocked_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_verification: Option<String>,
-    pub launched_at: DateTime<Utc>,
+    pub launched_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settled_at: Option<DateTime<Utc>>,
+    pub settled_at: Option<UtcTimestamp>,
     /// Exact integrity-protected verification snapshot that authorized a
     /// Completed transition. Ready handoff must consume this same snapshot;
     /// replacing or deleting the run after completion cannot erase a typed
@@ -606,6 +613,15 @@ pub struct ExecutionOwnerKey {
 impl ExecutionOwnerKey {
     fn storage_key(self) -> String {
         format!("owner-{}", self.number)
+    }
+
+    /// Canonical spelling persisted in Work owner fields.
+    #[must_use]
+    pub fn canonical_work_owner_label(self) -> String {
+        match self.kind {
+            ExecutionOwnerKind::Issue => format!("Issue #{}", self.number),
+            ExecutionOwnerKind::Spec => format!("SPEC-{}", self.number),
+        }
     }
 }
 
@@ -696,7 +712,7 @@ pub struct ExecutionGenerationIdentity {
     pub initial_session_id: String,
     pub worktree_binding_hash: String,
     pub entrypoint: String,
-    pub activated_at: DateTime<Utc>,
+    pub activated_at: UtcTimestamp,
 }
 
 /// Immutable snapshot created at generation activation/import.
@@ -727,7 +743,7 @@ pub struct SuccessorRequest {
     pub session_binding_id: String,
     pub initial_session_id: String,
     pub entrypoint: String,
-    pub requested_at: DateTime<Utc>,
+    pub requested_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -819,26 +835,29 @@ pub fn holder_status_permits_generation_reclaim(status: gwt_agent::AgentStatus) 
 
 /// Issue #3964: the refusal every fresh launch produces while an owner's
 /// generation is held by another Session. The GUI launch path formats it and
-/// the Issue Monitor keys its stranded-hold release on it, so the text has one
+/// Issues keys its stranded-hold release on it, so the text has one
 /// source.
 pub const EXECUTION_GENERATION_CONFLICT_PREFIX: &str = "an execution generation already exists for";
+pub(crate) const MISSING_MONITOR_HOLDER_DETAIL: &str =
+    "already has an Active execution: the holder Session is missing.";
 
 /// Whether a launch failure message is the held-generation refusal.
 #[must_use]
 pub fn is_execution_generation_conflict(message: &str) -> bool {
     message.contains(EXECUTION_GENERATION_CONFLICT_PREFIX)
+        || message.contains(MISSING_MONITOR_HOLDER_DETAIL)
 }
 
 /// Issue #3964 AC-1 / AC-4: what still holds an owner's generation, read from
 /// the owner ledger alone.
 ///
-/// The Issue Monitor keeps an `agent_failed` row for every launch the held
+/// Issues keeps an `agent_failed` row for every launch the held
 /// generation refused. Once the generation is Blocked or Completed the hold
 /// protects nothing — a fresh launch takes the successor route — so the row
 /// can return to the queue without an operator.
 ///
 /// Issue #4042 AC-1: this is the single projection of a held generation. The
-/// Issue Monitor's reclaim probe and the launch refusal both read the holder
+/// Issues's reclaim probe and the launch refusal both read the holder
 /// through it, so the two can never describe one holder differently, and the
 /// generation id lets the Monitor tell a repeated refusal on the generation it
 /// just released from a refusal on a successor.
@@ -856,7 +875,7 @@ pub struct OwnerGenerationHold {
 
 /// Project the current generation of `ledger` and its holder Session, read
 /// from `sessions_dir`, into [`OwnerGenerationHold`]. `None` when the ledger
-/// has no current generation.
+/// has no current generation or parseable effective execution projection.
 #[must_use]
 pub fn owner_generation_hold_from_ledger(
     sessions_dir: &Path,
@@ -864,7 +883,10 @@ pub fn owner_generation_hold_from_ledger(
 ) -> Option<OwnerGenerationHold> {
     let current = ledger.current_generation()?;
     let status = ledger.effective_status_for(current);
-    let holder_session_id = current.identity.initial_session_id.clone();
+    let holder_session_id =
+        serde_json::from_str::<ExecutionControlRecord>(ledger.effective_projection_for(current))
+            .ok()?
+            .primary_session_id;
     let holder_path = sessions_dir.join(format!("{holder_session_id}.toml"));
     let holder_session_state = match gwt_agent::inspect_session_path(&holder_path) {
         gwt_agent::SessionPathState::Present(holder) => format!("{:?}", holder.status),
@@ -881,7 +903,7 @@ pub fn owner_generation_hold_from_ledger(
 
 /// The refusal a fresh launch produces while `owner`'s generation is held
 /// (Issue #3426 / #3964). Formatted from the same [`OwnerGenerationHold`] the
-/// Issue Monitor reclaim reads, so the text names the generation and the
+/// Issues reclaim reads, so the text names the generation and the
 /// holder state the reclaim will see; `None` describes a ledger without a
 /// current generation.
 #[must_use]
@@ -1015,7 +1037,7 @@ pub(crate) fn live_active_owner_generation(
 /// current generation from the repository's owner ledger tree.
 ///
 /// Resolved from the project root like [`owner_generation_hold_for_project`],
-/// because the Issue Monitor asks about owners whose worktree publication does
+/// because Issues asks about owners whose worktree publication does
 /// not exist: the launch it is about to retry is the one that never happened.
 pub fn blocking_prepared_transactions_for_project(
     project_root: &Path,
@@ -1031,6 +1053,13 @@ pub fn blocking_prepared_transactions_for_project(
     let ledger = serde_json::from_str::<ExecutionGenerationLedger>(&contents).map_err(|error| {
         invalid_generation_data(format!("malformed generation ledger: {error}"))
     })?;
+    validate_generation_ledger(
+        &ledger,
+        ExecutionOwnerKey {
+            kind: ledger.owner.kind,
+            number: owner_number,
+        },
+    )?;
     Ok(blocking_prepared_transactions(
         &gwt_core::paths::gwt_sessions_dir(),
         &ledger,
@@ -1075,6 +1104,17 @@ pub fn classify_exact_session_runtime(
     sessions_dir: &Path,
     expected: &gwt_agent::SessionExecutionIdentity,
 ) -> io::Result<ExactSessionRuntimeDisposition> {
+    classify_session_runtime(sessions_dir, &expected.session_id, false, |identity| {
+        identity == expected
+    })
+}
+
+fn classify_session_runtime(
+    sessions_dir: &Path,
+    session_id: &str,
+    require_exact_child: bool,
+    matches_holder: impl Fn(&gwt_agent::SessionExecutionIdentity) -> bool,
+) -> io::Result<ExactSessionRuntimeDisposition> {
     gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
     let runtime_root = sessions_dir.join("runtime");
     let entries = match fs::read_dir(&runtime_root) {
@@ -1106,9 +1146,7 @@ pub fn classify_exact_session_runtime(
         else {
             continue;
         };
-        let sidecar = namespace
-            .path()
-            .join(format!("{}.json", expected.session_id));
+        let sidecar = namespace.path().join(format!("{session_id}.json"));
         match sidecar.try_exists() {
             Ok(false) => continue,
             Ok(true) => saw_sidecar = true,
@@ -1119,7 +1157,7 @@ pub fn classify_exact_session_runtime(
             Err(_) => {
                 // Issue #3934: an unreadable sidecar is ambiguous only while
                 // its Host is still around to be asked.
-                if crate::process::is_host_process_alive(host_pid) {
+                if require_exact_child || crate::process::is_host_process_alive(host_pid) {
                     saw_unknown = true;
                 } else {
                     saw_dead_host = true;
@@ -1134,8 +1172,12 @@ pub fn classify_exact_session_runtime(
         // partial sidecar left by a dead Host made the holder unclassifiable
         // and its generation could never be released.
         let host_alive = sidecar_host_is_alive(host_pid, &runtime);
-        if runtime.execution_identity.as_ref() != Some(expected) {
-            if host_alive {
+        if !runtime
+            .execution_identity
+            .as_ref()
+            .is_some_and(&matches_holder)
+        {
+            if require_exact_child || host_alive {
                 saw_unknown = true;
             } else {
                 saw_dead_host = true;
@@ -1147,7 +1189,7 @@ pub fn classify_exact_session_runtime(
             .zip(runtime.child_started_at)
             .filter(|(pid, started_at)| *pid > 0 && *started_at > 0)
         else {
-            if host_alive {
+            if require_exact_child || host_alive {
                 saw_unknown = true;
             } else {
                 saw_dead_host = true;
@@ -1159,6 +1201,18 @@ pub fn classify_exact_session_runtime(
         gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
         if child_alive {
             return Ok(ExactSessionRuntimeDisposition::Live);
+        }
+        if require_exact_child {
+            match crate::process::host_process_liveness(child_pid) {
+                Some(false) => saw_exited_child = true,
+                Some(true) => match crate::process::host_process_start_time(child_pid) {
+                    Some(started_at) if started_at != child_started_at => saw_exited_child = true,
+                    Some(_) => return Ok(ExactSessionRuntimeDisposition::Live),
+                    None => saw_unknown = true,
+                },
+                None => saw_unknown = true,
+            }
+            continue;
         }
         // Issue #5535: the child identity proves runtime absence even when
         // the sidecar cannot supply a unique successor-fencing proof.
@@ -1194,16 +1248,13 @@ pub fn classify_exact_session_runtime(
                 saw_exited_child = true;
                 continue;
             }
-            let handoff = fs::read(gwt_agent::manual_handoff_path(
-                sessions_dir,
-                &expected.session_id,
-            ))
-            .ok()
-            .and_then(|bytes| {
-                serde_json::from_slice::<gwt_agent::SessionManualHandoffFence>(&bytes).ok()
-            });
+            let handoff = fs::read(gwt_agent::manual_handoff_path(sessions_dir, session_id))
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<gwt_agent::SessionManualHandoffFence>(&bytes).ok()
+                });
             if handoff.as_ref().is_none_or(|handoff| {
-                handoff.execution_identity != *expected
+                !matches_holder(&handoff.execution_identity)
                     || handoff.host_pid != host_pid
                     || handoff.host_started_at != host_started_at
             }) {
@@ -1268,6 +1319,28 @@ pub fn classify_exact_session_runtime(
     })
 }
 
+fn classify_bound_pty_runtime(
+    sessions_dir: &Path,
+    session_id: &str,
+    ledger: &ExecutionGenerationLedger,
+    generation: &ExecutionGeneration,
+) -> io::Result<ExactSessionRuntimeDisposition> {
+    classify_session_runtime(sessions_dir, session_id, true, |identity| {
+        identity.session_id == session_id
+            && identity.execution_binding.owner_kind == ledger.owner.kind.as_str()
+            && identity.execution_binding.owner_number == ledger.owner.number
+            && dunce::canonicalize(&identity.worktree_path).is_ok_and(|path| {
+                worktree_binding_hash(&path) == generation.identity.worktree_binding_hash
+            })
+            && execution_binding_authorizes_lifecycle_descendant(
+                ledger,
+                generation,
+                session_id,
+                &identity.execution_binding.identity,
+            )
+    })
+}
+
 /// Read a startup candidate's exact durable Session holder without scanning
 /// runtime namespaces. The reaper uses this only after the canonical coarse
 /// liveness prefilter; the reaper transaction still revalidates exact runtime
@@ -1288,10 +1361,29 @@ pub fn startup_candidate_holder_identity(
         gwt_agent::SessionPathState::Missing => return Ok(None),
         gwt_agent::SessionPathState::Error(error) => return Err(error),
     };
+    // Lifecycle transitions leave the durable Session bound to an authentic
+    // earlier head. Read the owner ledger so missing worktree publications
+    // still reach the reaper's leased repair/revalidation below.
+    let Some(ledger) = load_owner_generation_ledger(&candidate.worktree, candidate.owner)? else {
+        return Ok(None);
+    };
+    let Some(current) = ledger.current_generation() else {
+        return Ok(None);
+    };
+    if execution_binding_for_generation(&ledger, current) != candidate.execution_binding {
+        return Ok(None);
+    }
     Ok(gwt_agent::SessionExecutionIdentity::from_session(&holder)
         .ok()
         .flatten()
-        .filter(|identity| identity.execution_binding.identity == candidate.execution_binding))
+        .filter(|identity| {
+            execution_binding_authorizes_lifecycle_descendant(
+                &ledger,
+                current,
+                &candidate.session_id,
+                &identity.execution_binding.identity,
+            )
+        }))
 }
 
 /// Issue #3457 / Issue #3472: identify the current generation's holder when no
@@ -1667,6 +1759,7 @@ pub enum StartupActiveGenerationReapOutcome {
     Unchanged,
 }
 
+const MISSING_SESSION_REAPER_REASON: &str = "missing Session recovery: ";
 const STARTUP_ACTIVE_REAPER_OPERATION_PREFIX: &str = "startup-active-reaper-v1:";
 
 fn startup_active_reaper_operation_id(candidate: &StartupActiveGenerationCandidate) -> String {
@@ -1869,14 +1962,31 @@ pub fn reap_startup_defunct_active_generation(
     expected_session: &gwt_agent::SessionExecutionIdentity,
     protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
 ) -> io::Result<StartupActiveGenerationReapOutcome> {
+    reap_active_generation(
+        candidate,
+        sessions_dir,
+        Some(expected_session),
+        protected_exact_sessions,
+        None,
+    )
+}
+
+fn reap_active_generation(
+    candidate: &StartupActiveGenerationCandidate,
+    sessions_dir: &Path,
+    expected_session: Option<&gwt_agent::SessionExecutionIdentity>,
+    protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
+    snapshot: Option<&crate::IssueMonitorWindowSnapshot>,
+) -> io::Result<StartupActiveGenerationReapOutcome> {
     validate_owner(candidate.owner)?;
     gwt_agent::validate_session_id_path_component(&candidate.session_id)
         .map_err(|error| invalid_generation_data(format!("invalid Session id: {error}")))?;
     if candidate.generation_id != candidate.execution_binding.generation_id
-        || candidate.session_id != expected_session.session_id
-        || expected_session.execution_binding.owner_kind != candidate.owner.kind.as_str()
-        || expected_session.execution_binding.owner_number != candidate.owner.number
-        || expected_session.execution_binding.identity != candidate.execution_binding
+        || expected_session.is_some_and(|expected| {
+            candidate.session_id != expected.session_id
+                || expected.execution_binding.owner_kind != candidate.owner.kind.as_str()
+                || expected.execution_binding.owner_number != candidate.owner.number
+        })
     {
         return Ok(StartupActiveGenerationReapOutcome::Unchanged);
     }
@@ -1960,6 +2070,14 @@ pub fn reap_startup_defunct_active_generation(
             || current.identity.worktree_binding_hash != context.worktree_binding_hash
             || strict.effective_status_for(&current) != ExecutionControlStatus::Active
             || execution_binding_for_generation(&strict, &current) != candidate.execution_binding
+            || !execution_binding_authorizes_lifecycle_descendant(
+                &strict,
+                &current,
+                &candidate.session_id,
+                expected_session.map_or(&candidate.execution_binding, |expected| {
+                    &expected.execution_binding.identity
+                }),
+            )
             || current_generation_has_prepared_transaction(&strict, &current.identity.generation_id)
         {
             return Ok(StartupActiveGenerationReapOutcome::Unchanged);
@@ -1967,36 +2085,111 @@ pub fn reap_startup_defunct_active_generation(
         owner_ledger = strict;
 
         gwt_agent::with_session_path_lease(sessions_dir, &candidate.session_id, |session_state| {
-            let gwt_agent::SessionPathState::Present(session) = session_state else {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            };
-            let Some(exact_session) = gwt_agent::SessionExecutionIdentity::from_session(&session)
-                .ok()
-                .flatten()
-            else {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            };
-            if exact_session != *expected_session
-                || dunce::canonicalize(&session.worktree_path).ok().as_ref()
-                    != Some(&context.worktree)
+            let reason = if let (gwt_agent::SessionPathState::Missing, Some(snapshot)) =
+                (&session_state, snapshot)
             {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            }
-            if protected_exact_sessions
-                .iter()
-                .any(|protected| protected == &exact_session)
-            {
-                return Ok(StartupActiveGenerationReapOutcome::Protected);
-            }
-            match gwt_agent::read_session_active_launch_handshake_under_lease(
-                sessions_dir,
-                &exact_session,
-            ) {
-                Ok(None) => {}
-                Ok(Some(_)) | Err(_) => return Ok(StartupActiveGenerationReapOutcome::Unchanged),
-            }
-            let (reason, exact_terminal) =
-                match classify_exact_session_runtime(sessions_dir, &exact_session)? {
+                let fresh = UtcTimestamp::parse_from_rfc3339(&snapshot.observed_at).is_ok_and(
+                    |observed_at| {
+                        let age = (UtcTimestamp::now() - observed_at).whole_seconds();
+                        observed_at > current.identity.activated_at
+                            && (0..=crate::issue_monitor::IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS)
+                                .contains(&age)
+                    },
+                );
+                if !fresh {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                if gwt_agent::active_launch_handshake_path(sessions_dir, &candidate.session_id)
+                    .try_exists()?
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                let mut pane = "absent";
+                for window in &snapshot.windows {
+                    let names_holder =
+                        window.session_id.as_deref() == Some(candidate.session_id.as_str());
+                    if names_holder
+                        || (!window.review_dispatch
+                            && window.issue_number == Some(candidate.owner.number))
+                    {
+                        if crate::issue_monitor::idle_window_is_alive(window.status) {
+                            return Ok(StartupActiveGenerationReapOutcome::Protected);
+                        }
+                        if names_holder {
+                            pane = "terminal";
+                        }
+                    }
+                }
+                let prefs = crate::load_issue_monitor_prefs(
+                    &crate::issue_monitor_prefs_path_for_repo_path(&candidate.worktree),
+                )?;
+                if crate::IssueMonitorState::with_prefs(Default::default(), prefs)
+                    .stop_only_reason(candidate.owner.number)
+                    .is_some()
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                let runtime = classify_bound_pty_runtime(
+                    sessions_dir,
+                    &candidate.session_id,
+                    &owner_ledger,
+                    &current,
+                )?;
+                if runtime != ExactSessionRuntimeDisposition::ChildExited {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                format!("{MISSING_SESSION_REAPER_REASON}holder pane {pane}; recorded PTY PID/start identity has no surviving process")
+            } else {
+                let gwt_agent::SessionPathState::Present(session) = session_state else {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                };
+                let Some(exact_session) =
+                    gwt_agent::SessionExecutionIdentity::from_session(&session)
+                        .ok()
+                        .flatten()
+                else {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                };
+                if Some(&exact_session) != expected_session
+                    || dunce::canonicalize(&session.worktree_path).ok().as_ref()
+                        != Some(&context.worktree)
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                }
+                if protected_exact_sessions
+                    .iter()
+                    .any(|protected| protected == &exact_session)
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                // An operator stop revokes its runtime, not the recoverable owner.
+                // Keep that authority while the exact stop's operator hold remains,
+                // including the interval before the host finishes tree teardown.
+                let prefs = crate::load_issue_monitor_prefs(
+                    &crate::issue_monitor_prefs_path_for_repo_path(&candidate.worktree),
+                )?;
+                if prefs.monitor_runtime_stop_requests.iter().any(|request| {
+                    request.issue_number == candidate.owner.number
+                        && request.execution_identity == exact_session
+                }) && crate::IssueMonitorState::with_prefs(Default::default(), prefs)
+                    .stop_only_reason(candidate.owner.number)
+                    .is_some()
+                {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
+                match gwt_agent::read_session_active_launch_handshake_under_lease(
+                    sessions_dir,
+                    &exact_session,
+                ) {
+                    Ok(None) => {}
+                    Ok(Some(_)) | Err(_) => {
+                        return Ok(StartupActiveGenerationReapOutcome::Unchanged)
+                    }
+                }
+                let (reason, exact_terminal) = match classify_exact_session_runtime(
+                    sessions_dir,
+                    &exact_session,
+                )? {
                     ExactSessionRuntimeDisposition::Absent => (
                         "startup recovery found no runtime for the exact Active holder",
                         true,
@@ -2024,9 +2217,12 @@ pub fn reap_startup_defunct_active_generation(
                     ExactSessionRuntimeDisposition::Live
                     | ExactSessionRuntimeDisposition::Unknown => ("", false),
                 };
-            if !exact_terminal {
-                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
-            }
+                if !exact_terminal {
+                    return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+                }
+
+                reason.to_string()
+            };
 
             let current = owner_ledger.current_generation().cloned().ok_or_else(|| {
                 invalid_generation_data("startup reaper current generation disappeared")
@@ -2052,9 +2248,9 @@ pub fn reap_startup_defunct_active_generation(
             super::verification_record::archive_untracked_work_events_for_recovery(
                 &context.worktree,
             )?;
-            let recorded_at = Utc::now();
+            let recorded_at = UtcTimestamp::now();
             record.status = ExecutionControlStatus::Blocked;
-            record.blocked_reason = Some(reason.to_string());
+            record.blocked_reason = Some(reason.clone());
             record.missing_verification = Some("startup Active holder liveness".to_string());
             record.settled_at = Some(recorded_at);
             let projection = serialized_execution_projection(&record)?;
@@ -2066,7 +2262,7 @@ pub fn reap_startup_defunct_active_generation(
                     from_status: ExecutionControlStatus::Active,
                     to_status: ExecutionControlStatus::Blocked,
                     session_id: candidate.session_id.clone(),
-                    reason: reason.to_string(),
+                    reason,
                     operation_id: Some(operation_id.clone()),
                     recorded_at,
                     execution_control_json: projection.clone(),
@@ -2087,6 +2283,80 @@ pub fn reap_startup_defunct_active_generation(
             Ok(StartupActiveGenerationReapOutcome::Reaped)
         })
     })
+}
+
+/// Recover a missing Session on the native Issues launch path, using the
+/// physical owner's pane census and the same exact PTY probe as the reaper.
+pub(crate) fn recover_missing_monitor_holder(
+    worktree: &Path,
+    sessions_dir: &Path,
+    issue_number: u64,
+    snapshot: &crate::IssueMonitorWindowSnapshot,
+) -> Result<bool, String> {
+    let active = || {
+        load(worktree).ok().flatten().filter(|record| {
+            record.owner_number == issue_number && record.status == ExecutionControlStatus::Active
+        })
+    };
+    let Some(mut record) = active() else {
+        return Ok(false);
+    };
+    let owner = ExecutionOwnerKey {
+        kind: record.owner_kind,
+        number: issue_number,
+    };
+    if !integrity_ok(&record) {
+        // Keep the same authoritative publication repair as launch finalization.
+        let _ = heal_missing_generation_publication(worktree, owner);
+        let Some(healed) = active().filter(integrity_ok) else {
+            return Ok(false);
+        };
+        record = healed;
+    }
+    let session_id = &record.primary_session_id;
+    if gwt_agent::validate_session_id_path_component(session_id).is_err()
+        || !matches!(
+            gwt_agent::inspect_session_path(&sessions_dir.join(format!("{session_id}.toml"))),
+            gwt_agent::SessionPathState::Missing
+        )
+    {
+        return Ok(false);
+    }
+    let Some(ledger) = load_generation_ledger(worktree, owner).ok().flatten() else {
+        // Launch finalization owns legacy or lost publication recovery.
+        return Ok(false);
+    };
+    let Some(current) = ledger
+        .current_generation()
+        .filter(|current| ledger.effective_status_for(current) == ExecutionControlStatus::Active)
+    else {
+        return Ok(false);
+    };
+    let candidate = StartupActiveGenerationCandidate {
+        worktree: dunce::canonicalize(worktree).map_err(|error| error.to_string())?,
+        owner,
+        generation_id: current.identity.generation_id.clone(),
+        session_id: session_id.clone(),
+        execution_binding: execution_binding_for_generation(&ledger, current),
+        replay_operation_id: None,
+    };
+    match reap_active_generation(&candidate, sessions_dir, None, &[], Some(snapshot)) {
+        Ok(
+            StartupActiveGenerationReapOutcome::Reaped
+            | StartupActiveGenerationReapOutcome::Replayed,
+        ) => return Ok(true),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(issue_number, %error, "missing Session holder recovery refused")
+        }
+    }
+    Err(missing_monitor_holder_refusal(issue_number))
+}
+
+pub(crate) fn missing_monitor_holder_refusal(issue_number: u64) -> String {
+    format!(
+        "Issues owner #{issue_number} {MISSING_MONITOR_HOLDER_DETAIL} A fresh launch requires both an absent or terminal pane and confirmed exit of the recorded PTY process tree. The PM must confirm the PTY has exited and close any remaining pane before using issue.monitor.stop with params {{\"number\":{issue_number},\"reason\":\"release stranded execution\"}} for audited operator recovery."
+    )
 }
 
 /// Issue #4200: operation-id prefix for a generation released because the
@@ -2306,8 +2576,8 @@ fn unstarted_launch_refusal(
     session_id: &str,
     record: &ExecutionControlRecord,
 ) -> Option<&'static str> {
-    if Utc::now().signed_duration_since(record.launched_at)
-        < chrono::Duration::minutes(UNSTARTED_LAUNCH_RELEASE_GRACE_MINUTES)
+    if UtcTimestamp::now().signed_duration_since(record.launched_at)
+        < time::Duration::minutes(UNSTARTED_LAUNCH_RELEASE_GRACE_MINUTES)
     {
         return Some("the generation is still inside the launch start-up grace, so a silent holder may yet be coming up");
     }
@@ -2434,7 +2704,7 @@ fn release_launch_generation(
             &current.identity.generation_id,
             &current.identity.session_binding_id,
         );
-        let recorded_at = Utc::now();
+        let recorded_at = UtcTimestamp::now();
         record.status = ExecutionControlStatus::Blocked;
         record.blocked_reason = Some(reason.to_string());
         record.missing_verification = Some(authority.missing_verification().to_string());
@@ -2513,7 +2783,7 @@ pub struct ContinuationAttempt {
     pub predecessor_generation_content_hash: String,
     pub candidate_generation_id: String,
     pub status: ContinuationAttemptStatus,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2537,7 +2807,7 @@ pub struct GenerationTakeoverRequest {
     pub from_session_id: String,
     pub to_session_id: String,
     pub reason: String,
-    pub requested_at: DateTime<Utc>,
+    pub requested_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2557,7 +2827,7 @@ pub struct GenerationTakeoverAttempt {
     pub generation_id: String,
     pub predecessor_head_hash: String,
     pub status: GenerationTakeoverAttemptStatus,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2575,7 +2845,7 @@ pub struct GenerationTakeoverAudit {
     pub from_session_id: String,
     pub to_session_id: String,
     pub reason: String,
-    pub observed_at: DateTime<Utc>,
+    pub observed_at: UtcTimestamp,
     pub execution_control_json: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub previous_event_hash: String,
@@ -2596,7 +2866,7 @@ pub struct GenerationLifecycleEvent {
     /// and agent-authored transitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     pub execution_control_json: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub previous_event_hash: String,
@@ -2612,7 +2882,7 @@ pub struct ExecutionContinuationValidationAudit {
     pub generation_id: String,
     pub execution_binding: gwt_agent::ExecutionBindingIdentity,
     pub capability_generation: u64,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub previous_audit_hash: String,
     pub content_hash: String,
@@ -2672,13 +2942,19 @@ impl ExecutionGenerationLedger {
     /// one they are looking at.
     #[must_use]
     pub fn current_generation_settled_by_host_reaper(&self) -> bool {
-        self.current_generation().is_some_and(|generation| {
+        self.current_generation_reaped_at().is_some()
+    }
+
+    fn current_generation_reaped_at(&self) -> Option<UtcTimestamp> {
+        self.current_generation().and_then(|generation| {
             self.lifecycle_events_for(&generation.identity.generation_id)
                 .max_by_key(|event| event.sequence)
-                .and_then(|event| event.operation_id.as_deref())
-                .is_some_and(|operation_id| {
-                    operation_id.starts_with(STARTUP_ACTIVE_REAPER_OPERATION_PREFIX)
+                .filter(|event| {
+                    event.operation_id.as_deref().is_some_and(|operation_id| {
+                        operation_id.starts_with(STARTUP_ACTIVE_REAPER_OPERATION_PREFIX)
+                    })
                 })
+                .map(|event| event.recorded_at)
         })
     }
 
@@ -2725,7 +3001,7 @@ pub enum LegacyActiveDisposition {
     Stale {
         new_session_id: String,
         reason: String,
-        observed_at: DateTime<Utc>,
+        observed_at: UtcTimestamp,
     },
     Unknown,
 }
@@ -2800,6 +3076,13 @@ impl QuarantinedExecutionAuthority {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExecutionRepairBindingTarget {
+    session_id: String,
+    worktree_path: PathBuf,
+    preimage_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ExecutionRepairAudit {
     repair_id: String,
     actor_session_id: String,
@@ -2807,7 +3090,11 @@ struct ExecutionRepairAudit {
     reason: String,
     sources: Vec<ExecutionRepairSource>,
     new_generation_id: String,
-    repaired_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workspace_recoveries: Vec<ExternalWorkspaceCommitRecovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding_target: Option<ExecutionRepairBindingTarget>,
+    repaired_at: UtcTimestamp,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     previous_audit_hash: String,
     content_hash: String,
@@ -3096,15 +3383,17 @@ pub struct OwnerExecutionDiagnosis {
     /// which is interrupted work rather than a settled outcome.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ecr_settled_by_host_reaper: bool,
+    #[serde(skip)]
+    pub(crate) reaped_at: Option<UtcTimestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_entrypoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub generation_activated_at: Option<DateTime<Utc>>,
+    pub generation_activated_at: Option<UtcTimestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder_session_id: Option<String>,
-    /// Durable holder state: one of the `AgentStatus` names, or `missing` /
+    /// Durable holder state: an `AgentStatus` wire value, or `missing` /
     /// `unreadable` when the durable Session cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder_session_state: Option<String>,
@@ -3146,10 +3435,18 @@ fn append_holder_worktree_facts(
     diagnosis: &mut OwnerExecutionDiagnosis,
     worktree: &Path,
     session_id: &str,
+    recheck_settlement: bool,
 ) {
     diagnosis.obligation_revival =
         obligation_revival_diagnosis(worktree, session_id, &mut diagnosis.warnings);
     match crate::cli::verification_record::load_work_event_settlement_record(worktree) {
+        Ok(Some(settlement)) if !recheck_settlement => {
+            // Issue #7851: one `git status` per owner made the fleet-wide
+            // status read scale with worktree count. Report the record as
+            // persisted; `execution.status` for one owner re-checks it live.
+            diagnosis.settlement_severity = Some(settlement_severity_label(&settlement.status));
+            diagnosis.settlement = Some(settlement.status);
+        }
         Ok(Some(settlement)) => {
             let live = live_settlement_diagnosis(worktree, settlement.status);
             diagnosis.warnings.extend(live.warnings);
@@ -3166,12 +3463,31 @@ fn append_holder_worktree_facts(
 
 /// Issue #3934: diagnose any owner in this repository without owning it.
 pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecutionDiagnosis {
+    diagnose_owner_with(worktree, owner, true)
+}
+
+/// Issue #7851: the same diagnosis for a fleet-wide read. A persisted
+/// settlement record is reported as stored, without a live `git status`
+/// in the holder worktree.
+pub fn diagnose_owner_without_settlement_recheck(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+) -> OwnerExecutionDiagnosis {
+    diagnose_owner_with(worktree, owner, false)
+}
+
+fn diagnose_owner_with(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    recheck_settlement: bool,
+) -> OwnerExecutionDiagnosis {
     let mut diagnosis = OwnerExecutionDiagnosis {
         schema_version: 1,
         owner_kind: owner.kind,
         owner_number: owner.number,
         ecr_status: None,
         ecr_settled_by_host_reaper: false,
+        reaped_at: None,
         generation_id: None,
         generation_entrypoint: None,
         generation_activated_at: None,
@@ -3203,7 +3519,10 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
     };
     let contents = match read_owner_ledger_from_dir(&context.owner_dir) {
         Ok(Some(contents)) => contents,
-        Ok(None) => return diagnosis,
+        Ok(None) => {
+            diagnose_legacy_active_owner(&context.worktree, owner, &mut diagnosis);
+            return diagnosis;
+        }
         Err(error) => {
             diagnosis.warnings.push(error.to_string());
             diagnosis.recommended_recovery = "unavailable".to_string();
@@ -3220,12 +3539,23 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
                 .push(format!("malformed generation ledger: {error}"));
             diagnosis.recommended_recovery = "execution.repair".to_string();
             diagnosis.recommended_recovery_reason =
-                "The owner generation ledger is malformed and needs an audited repair.".to_string();
+                format!("The owner generation ledger is malformed and needs an audited repair. {PM_SESSION_REPAIR_GUIDANCE}");
             return diagnosis;
         }
     };
-    if let Err(error) = validate_generation_ledger(&ledger, ledger.owner) {
+    if let Err(error) = validate_generation_ledger(
+        &ledger,
+        ExecutionOwnerKey {
+            kind: ledger.owner.kind,
+            number: owner.number,
+        },
+    ) {
         diagnosis.warnings.push(error.to_string());
+        diagnosis.recommended_recovery = "execution.repair".to_string();
+        diagnosis.recommended_recovery_reason = format!(
+            "The owner ledger failed validation: {error}. Inspect execution.status in the owning Session/worktree for audited execution.repair authority. {PM_SESSION_REPAIR_GUIDANCE}"
+        );
+        return diagnosis;
     }
     // An owner is stored by number alone, so the ledger is the authority on
     // whether that number is an Issue or a SPEC. Report what it says instead
@@ -3244,14 +3574,22 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
     };
     let status = ledger.effective_status_for(current);
     diagnosis.ecr_status = Some(status);
-    diagnosis.ecr_settled_by_host_reaper = ledger.current_generation_settled_by_host_reaper();
+    diagnosis.reaped_at = ledger.current_generation_reaped_at();
+    diagnosis.ecr_settled_by_host_reaper = diagnosis.reaped_at.is_some();
     diagnosis.generation_id = Some(current.identity.generation_id.clone());
     diagnosis.generation_entrypoint = Some(current.identity.entrypoint.clone());
     diagnosis.generation_activated_at = Some(current.identity.activated_at);
-    let holder_session_id = current.identity.initial_session_id.clone();
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let Some(hold) = owner_generation_hold_from_ledger(&sessions_dir, &ledger) else {
+        diagnosis.recommended_recovery = "execution.repair".to_string();
+        diagnosis.recommended_recovery_reason =
+            "The current generation's effective execution projection could not be read."
+                .to_string();
+        return diagnosis;
+    };
+    let holder_session_id = hold.holder_session_id;
     diagnosis.holder_session_id = Some(holder_session_id.clone());
 
-    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
     let holder = match gwt_agent::inspect_session_path(
         &sessions_dir.join(format!("{holder_session_id}.toml")),
     ) {
@@ -3267,11 +3605,26 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
         }
     };
     if let Some(holder) = &holder {
-        diagnosis.holder_session_state = Some(format!("{:?}", holder.status));
+        diagnosis.holder_session_state = Some(
+            match holder.status {
+                gwt_agent::AgentStatus::Unknown => "Unknown",
+                gwt_agent::AgentStatus::Running => "Running",
+                gwt_agent::AgentStatus::Idle => "Idle",
+                gwt_agent::AgentStatus::WaitingInput => "Waiting",
+                gwt_agent::AgentStatus::Stopped => "Stopped",
+                gwt_agent::AgentStatus::Interrupted => "Interrupted",
+            }
+            .to_string(),
+        );
         diagnosis.holder_branch = Some(holder.branch.clone());
         diagnosis.holder_worktree = Some(holder.worktree_path.display().to_string());
         if holder.worktree_path.is_dir() {
-            append_holder_worktree_facts(&mut diagnosis, &holder.worktree_path, &holder_session_id);
+            append_holder_worktree_facts(
+                &mut diagnosis,
+                &holder.worktree_path,
+                &holder_session_id,
+                recheck_settlement,
+            );
         }
     }
     let holder_identity = holder.as_ref().and_then(|holder| {
@@ -3287,6 +3640,28 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
                 None
             }
         },
+        None if diagnosis.holder_session_state.as_deref() == Some("missing")
+            && status == ExecutionControlStatus::Blocked
+            && diagnosis.reaped_at.is_some()
+            && ledger
+                .lifecycle_events_for(&current.identity.generation_id)
+                .max_by_key(|event| event.sequence)
+                .is_some_and(|event| {
+                    event.session_id == holder_session_id
+                        && event.reason.starts_with(MISSING_SESSION_REAPER_REASON)
+                }) =>
+        {
+            match classify_bound_pty_runtime(&sessions_dir, &holder_session_id, &ledger, current) {
+                Ok(ExactSessionRuntimeDisposition::Absent) => {
+                    Some(ExactSessionRuntimeDisposition::ChildExited)
+                }
+                Ok(runtime) => Some(runtime),
+                Err(error) => {
+                    diagnosis.warnings.push(error.to_string());
+                    None
+                }
+            }
+        }
         None => None,
     };
     diagnosis.holder_runtime = Some(
@@ -3335,7 +3710,7 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
             if runtime_releases {
                 diagnosis.recommended_recovery = "generation-reaper".to_string();
                 diagnosis.recommended_recovery_reason =
-                    "The holder is gone. The next Issue Monitor scan reaper releases this generation, and the launch after it succeeds."
+                    "The holder is gone. The next Issues scan reaper releases this generation, and the launch after it succeeds."
                         .to_string();
             } else if matches!(runtime, Some(ExactSessionRuntimeDisposition::Live)) {
                 diagnosis.recommended_recovery = "execution.continue".to_string();
@@ -3354,7 +3729,7 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
     // Issue #4161: a Prepared successor/takeover fences the generation whatever
     // its status is, so it decides the recovery route. Recommending a launch
     // that the fence will refuse is how an owner became unlaunchable from both
-    // the Issue Monitor and the GUI with no route out.
+    // Issues and the GUI with no route out.
     diagnosis.blocking_prepared_transactions =
         blocking_prepared_transactions(&sessions_dir, &ledger);
     if !diagnosis.blocking_prepared_transactions.is_empty() {
@@ -3365,6 +3740,80 @@ pub fn diagnose_owner(worktree: &Path, owner: ExecutionOwnerKey) -> OwnerExecuti
         );
     }
     diagnosis
+}
+
+/// Read-only pre-generation diagnosis, including a PM in another worktree.
+fn diagnose_legacy_active_owner(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    diagnosis: &mut OwnerExecutionDiagnosis,
+) {
+    let inspect = |path: &Path, diagnosis: &mut OwnerExecutionDiagnosis| {
+        let contents = match read_record_contents(path) {
+            Ok(Some(contents)) => contents,
+            Ok(None) => return false,
+            Err(error) => {
+                diagnosis
+                    .warnings
+                    .push(format!("{}: {error}", path.display()));
+                return false;
+            }
+        };
+        let Ok(record) = serde_json::from_str::<ExecutionControlRecord>(&contents)
+            .map(hydrate_recovery_envelopes)
+        else {
+            return false;
+        };
+        if record.owner_kind != owner.kind
+            || record.owner_number != owner.number
+            || record.status != ExecutionControlStatus::Active
+        {
+            return false;
+        }
+        // A damaged generation pointer is not a legacy execution.
+        let has_generation_pointer = generation_pointer_path(path).exists()
+            || crate::cli::trusted_store::trusted_dir_for_worktree(path)
+                .is_some_and(|dir| dir.join(GENERATION_POINTER_FILE).exists());
+        diagnosis.ecr_status = Some(record.status);
+        diagnosis.holder_session_id = Some(record.primary_session_id.clone());
+        diagnosis.holder_worktree = Some(
+            dunce::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .display()
+                .to_string(),
+        );
+        diagnosis.generation_entrypoint = Some(record.entrypoint.clone());
+        diagnosis.generation_activated_at = Some(record.launched_at);
+        diagnosis.holder_runtime = Some("unknown".to_string());
+        diagnosis.recommended_recovery_reason =
+            "A legacy Active execution exists without a generation ledger. The next Issues launch will import it while preserving its holder and Active status, then refuse duplicate production. Read execution.status again after import and use its issue.monitor.stop recovery before requeueing."
+                .to_string();
+        if has_generation_pointer {
+            diagnosis.recommended_recovery = "unavailable".to_string();
+            diagnosis.recommended_recovery_reason =
+                "A generation pointer exists without its owner ledger; this is damaged generation authority, not a legacy execution."
+                    .to_string();
+        } else if !integrity_ok(&record) {
+            diagnosis.recommended_recovery = "unavailable".to_string();
+            diagnosis.recommended_recovery_reason =
+                "The legacy Active execution failed integrity validation; it cannot be imported safely."
+                    .to_string();
+        }
+        true
+    };
+    if inspect(worktree, diagnosis) {
+        return;
+    }
+    match crate::worktree_inventory::enumerate_worktrees(worktree, None) {
+        Ok(worktrees) => {
+            for entry in worktrees {
+                if entry.path != worktree && inspect(&entry.path, diagnosis) {
+                    break;
+                }
+            }
+        }
+        Err(error) => diagnosis.warnings.push(error.to_string()),
+    }
 }
 
 fn owner_generation_ledger_exists(worktree: &Path, owner: ExecutionOwnerKey) -> io::Result<bool> {
@@ -3420,10 +3869,18 @@ fn worktree_binding_hash(worktree: &Path) -> String {
     sha256_hex(normalized)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static GENERATION_LEDGER_VALIDATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GENERATION_SNAPSHOT_DECODE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn validate_generation_ledger(
     ledger: &ExecutionGenerationLedger,
     expected_owner: ExecutionOwnerKey,
 ) -> io::Result<()> {
+    #[cfg(test)]
+    GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(count.get() + 1));
     if ledger.schema_version != GENERATION_LEDGER_SCHEMA_VERSION {
         return Err(invalid_generation_data(format!(
             "unsupported execution generation ledger schema {}",
@@ -3449,6 +3906,8 @@ fn validate_generation_ledger(
     }
 
     let mut generation_ids = std::collections::HashSet::new();
+    let mut effective_projections =
+        std::collections::HashMap::with_capacity(ledger.generations.len());
     for (index, generation) in ledger.generations.iter().enumerate() {
         if !generation_ids.insert(generation.identity.generation_id.as_str()) {
             return Err(invalid_generation_data(
@@ -3473,6 +3932,8 @@ fn validate_generation_ledger(
                 "execution generation failed integrity validation",
             ));
         }
+        #[cfg(test)]
+        GENERATION_SNAPSHOT_DECODE_COUNT.with(|count| count.set(count.get() + 1));
         let snapshot =
             serde_json::from_str::<ExecutionControlRecord>(&generation.execution_control_json)
                 .map(hydrate_recovery_envelopes)
@@ -3520,6 +3981,7 @@ fn validate_generation_ledger(
                 ));
             }
         }
+        effective_projections.insert(generation.identity.generation_id.as_str(), snapshot);
     }
 
     let mut previous_attempt_hash = "";
@@ -3851,17 +4313,6 @@ fn validate_generation_ledger(
                 generation.identity.generation_id.as_str(),
                 generation.status,
             )
-        })
-        .collect::<std::collections::HashMap<_, _>>();
-    let mut effective_projections = ledger
-        .generations
-        .iter()
-        .map(|generation| {
-            let projection =
-                serde_json::from_str::<ExecutionControlRecord>(&generation.execution_control_json)
-                    .map(hydrate_recovery_envelopes)
-                    .expect("generation snapshots were validated above");
-            (generation.identity.generation_id.as_str(), projection)
         })
         .collect::<std::collections::HashMap<_, _>>();
     let mut projection_events = ledger
@@ -4403,7 +4854,7 @@ pub enum GenerationPublicationHeal {
 /// a marker-less sibling and survives). Both used to make every later launch
 /// on the same worktree fail before the PTY with
 /// "execution generation pointer is missing after ledger ownership was
-/// established", burning the Issue Monitor retry budget on a state that only
+/// established", burning Issues retry budget on a state that only
 /// a rewrite could fix.
 ///
 /// The repair is limited to the exact invariant violation: the trusted
@@ -4438,50 +4889,59 @@ pub fn heal_missing_generation_publication(
             Err(_) => GenerationPublicationHeal::NotApplicable,
         });
     }
-    with_generation_activation_leases(worktree, owner, |context| {
-        let Some(ledger) = load_owner_generation_ledger_from_context(context)? else {
-            return Ok(GenerationPublicationHeal::NoLedger);
-        };
-        if crate::cli::trusted_store::read_from_resolved_dir(
-            &context.worktree_trusted_dir,
-            GENERATION_POINTER_FILE,
-        )?
-        .is_some()
-        {
-            // Another writer published while we waited for the leases.
-            return Ok(match load_generation_ledger_from_context(context) {
-                Ok(Some(_)) => GenerationPublicationHeal::AlreadyPublished,
-                Ok(None) => GenerationPublicationHeal::NoLedger,
-                Err(_) => GenerationPublicationHeal::NotApplicable,
-            });
-        }
-        let current = ledger.current_generation().ok_or_else(|| {
-            invalid_generation_data("execution generation ledger current id is missing")
-        })?;
-        if current.identity.worktree_binding_hash != context.worktree_binding_hash {
-            return Ok(GenerationPublicationHeal::ForeignWorktree);
-        }
-        validate_generation_activation_owner(context, true)?;
-        let projection = ledger.effective_projection_for(current).to_string();
-        write_execution_projection(context, &projection)?;
-        write_generation_pointer(context, &ledger, &projection)?;
-        let readback = load_generation_ledger_from_context(context)?.ok_or_else(|| {
-            invalid_generation_data("generation publication heal lost the owner ledger")
-        })?;
-        if readback != ledger {
-            return Err(invalid_generation_data(
-                "generation publication heal readback does not match the owner ledger",
-            ));
-        }
-        tracing::info!(
-            owner_kind = owner.kind.as_str(),
-            owner_number = owner.number,
-            generation_id = %current.identity.generation_id,
-            worktree = %context.worktree.display(),
-            "republished lost execution generation pointer/projection from the owner ledger"
-        );
-        Ok(GenerationPublicationHeal::Republished)
-    })
+    with_generation_activation_leases(
+        worktree,
+        owner,
+        heal_missing_generation_publication_under_lease,
+    )
+}
+
+fn heal_missing_generation_publication_under_lease(
+    context: &GenerationTransactionContext,
+) -> io::Result<GenerationPublicationHeal> {
+    let owner = context.owner;
+    let Some(ledger) = load_owner_generation_ledger_from_context(context)? else {
+        return Ok(GenerationPublicationHeal::NoLedger);
+    };
+    if crate::cli::trusted_store::read_from_resolved_dir(
+        &context.worktree_trusted_dir,
+        GENERATION_POINTER_FILE,
+    )?
+    .is_some()
+    {
+        // Another writer published while we waited for the leases.
+        return Ok(match load_generation_ledger_from_context(context) {
+            Ok(Some(_)) => GenerationPublicationHeal::AlreadyPublished,
+            Ok(None) => GenerationPublicationHeal::NoLedger,
+            Err(_) => GenerationPublicationHeal::NotApplicable,
+        });
+    }
+    let current = ledger.current_generation().ok_or_else(|| {
+        invalid_generation_data("execution generation ledger current id is missing")
+    })?;
+    if current.identity.worktree_binding_hash != context.worktree_binding_hash {
+        return Ok(GenerationPublicationHeal::ForeignWorktree);
+    }
+    validate_generation_activation_owner(context, true)?;
+    let projection = ledger.effective_projection_for(current).to_string();
+    write_execution_projection(context, &projection)?;
+    write_generation_pointer(context, &ledger, &projection)?;
+    let readback = load_generation_ledger_from_context(context)?.ok_or_else(|| {
+        invalid_generation_data("generation publication heal lost the owner ledger")
+    })?;
+    if readback != ledger {
+        return Err(invalid_generation_data(
+            "generation publication heal readback does not match the owner ledger",
+        ));
+    }
+    tracing::info!(
+        owner_kind = owner.kind.as_str(),
+        owner_number = owner.number,
+        generation_id = %current.identity.generation_id,
+        worktree = %context.worktree.display(),
+        "republished lost execution generation pointer/projection from the owner ledger"
+    );
+    Ok(GenerationPublicationHeal::Republished)
 }
 
 pub fn current_generation_identity(
@@ -4889,7 +5349,11 @@ fn durable_session_binding_authorizes_generation(
     let repo_hash =
         crate::index_worker::detect_repo_hash(&context.worktree).map(|value| value.to_string());
     Ok(session.id == session_id
-        && session.worktree_path.exists()
+        && match fs::metadata(&session.worktree_path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        }
         && worktree_binding_hash(&session.worktree_path) == context.worktree_binding_hash
         && session.repo_hash == repo_hash
         && binding.schema_version == gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION
@@ -4957,6 +5421,32 @@ pub(crate) fn execution_binding_authorizes_current_generation(
             expected_session_id,
             expected,
         ))
+}
+
+/// Authenticate bookkeeping provenance across audited takeovers of the same
+/// generation. This proves the historical writer and head, never the caller's
+/// authority to produce mutations or reuse another Session's verification.
+pub(crate) fn execution_binding_has_current_generation_provenance(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    receipt_session_id: &str,
+    receipt_binding: &gwt_agent::ExecutionBindingIdentity,
+) -> io::Result<bool> {
+    let Some(ledger) = load_generation_ledger(worktree, owner)? else {
+        return Ok(false);
+    };
+    let current = ledger.current_generation().ok_or_else(|| {
+        invalid_generation_data("execution generation ledger current id is missing")
+    })?;
+    Ok(
+        current.identity.worktree_binding_hash == worktree_binding_hash(worktree)
+            && execution_binding_matches_historical_prefix(
+                &ledger,
+                current,
+                receipt_session_id,
+                receipt_binding,
+            ),
+    )
 }
 
 /// Recovery-only identity derived from the authoritative owner ledger without
@@ -5028,6 +5518,9 @@ pub(crate) fn snapshot_pr_mutation_execution_binding(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CurrentExecutionBindingAuthority {
     ActiveMutation,
+    /// Retire a captured runtime without granting producing authority or
+    /// changing its owner's execution lifecycle.
+    RuntimeCleanup,
     BlockedBuildAbort,
     PrMutation,
     /// Exact GitHub CI admits only Ready creation, without reopening Blocked.
@@ -5044,6 +5537,12 @@ impl CurrentExecutionBindingAuthority {
     fn allows(self, status: ExecutionControlStatus) -> bool {
         match self {
             Self::ActiveMutation => status == ExecutionControlStatus::Active,
+            Self::RuntimeCleanup => matches!(
+                status,
+                ExecutionControlStatus::Active
+                    | ExecutionControlStatus::Completed
+                    | ExecutionControlStatus::Blocked
+            ),
             Self::ProjectionUpdate => matches!(
                 status,
                 ExecutionControlStatus::Active | ExecutionControlStatus::Blocked
@@ -5244,7 +5743,29 @@ pub fn with_current_active_execution_binding_lease_wait<T>(
     with_current_execution_binding_lease_wait(
         sessions_dir,
         expected,
+        None,
         session_wait,
+        CurrentExecutionBindingAuthority::ActiveMutation,
+        operation,
+    )
+}
+
+/// Lease the exact Active binding for the remainder of an activation wait.
+///
+/// The default owner write lease gives up after 2s. Activation publishes
+/// Current while it still holds that lease, so an in-flight pane request must
+/// use the same activation budget instead of the short cap.
+pub(crate) fn with_current_active_execution_binding_activation_lease<T>(
+    sessions_dir: &Path,
+    expected: &gwt_agent::SessionExecutionBinding,
+    wait: Duration,
+    operation: impl FnOnce() -> T,
+) -> io::Result<Option<T>> {
+    with_current_execution_binding_lease_wait(
+        sessions_dir,
+        expected,
+        Some(wait),
+        wait,
         CurrentExecutionBindingAuthority::ActiveMutation,
         operation,
     )
@@ -5263,6 +5784,7 @@ pub(crate) fn with_current_pr_mutation_execution_binding_lease<T>(
     with_current_execution_binding_lease_wait(
         sessions_dir,
         expected,
+        None,
         ACTIVE_BINDING_LEASE_WAIT,
         CurrentExecutionBindingAuthority::PrMutation,
         operation,
@@ -5279,6 +5801,7 @@ pub(crate) fn with_current_ci_pr_creation_binding_lease<T>(
     with_current_execution_binding_lease_wait(
         sessions_dir,
         expected,
+        None,
         ACTIVE_BINDING_LEASE_WAIT,
         CurrentExecutionBindingAuthority::CiPrCreation,
         operation,
@@ -5288,6 +5811,7 @@ pub(crate) fn with_current_ci_pr_creation_binding_lease<T>(
 fn with_current_execution_binding_lease_wait<T>(
     sessions_dir: &Path,
     expected: &gwt_agent::SessionExecutionBinding,
+    owner_wait: Option<Duration>,
     session_wait: Duration,
     authority: CurrentExecutionBindingAuthority,
     operation: impl FnOnce() -> T,
@@ -5327,10 +5851,11 @@ fn with_current_execution_binding_lease_wait<T>(
         Err(error) => return Err(error),
     };
 
-    with_resolved_generation_owner_lease(&context, |context| {
-        gwt_agent::with_session_lease_wait(
+    let run = |context: &GenerationTransactionContext| {
+        gwt_agent::session::with_named_session_lease_wait(
             sessions_dir,
             &expected.session_id,
+            &format!("execution binding {authority:?}"),
             session_wait,
             |session| {
                 let canonical_worktree = match dunce::canonicalize(&session.worktree_path) {
@@ -5354,6 +5879,381 @@ fn with_current_execution_binding_lease_wait<T>(
                 Ok(Some(operation()))
             },
         )
+    };
+    if let Some(wait) = owner_wait {
+        crate::cli::trusted_store::with_write_lease_for_resolved_dir_wait(
+            &context.owner_dir,
+            wait,
+            || {
+                context.validate_unchanged()?;
+                run(&context)
+            },
+        )
+    } else {
+        with_resolved_generation_owner_lease(&context, run)
+    }
+}
+
+fn wait_subject_owner(
+    identity: &gwt_agent::SessionExecutionIdentity,
+) -> io::Result<ExecutionOwnerKey> {
+    gwt_agent::validate_session_id_path_component(&identity.session_id)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    if identity.execution_binding.session_id != identity.session_id {
+        return Err(invalid_generation_data(
+            "wait subject Session binding is inconsistent",
+        ));
+    }
+    let kind = match identity.execution_binding.owner_kind.as_str() {
+        "issue" => ExecutionOwnerKind::Issue,
+        "spec" => ExecutionOwnerKind::Spec,
+        _ => {
+            return Err(invalid_generation_data(
+                "wait subject owner kind is invalid",
+            ))
+        }
+    };
+    let owner = ExecutionOwnerKey {
+        kind,
+        number: identity.execution_binding.owner_number,
+    };
+    validate_owner(owner)?;
+    Ok(owner)
+}
+
+fn wait_subject_owner_ledger(
+    owner_dir: &Path,
+    owner_number: u64,
+) -> io::Result<Option<ExecutionGenerationLedger>> {
+    let Some(contents) = read_owner_ledger_from_dir(owner_dir)? else {
+        return Ok(None);
+    };
+    let ledger: ExecutionGenerationLedger = serde_json::from_str(&contents).map_err(|error| {
+        invalid_generation_data(format!("malformed wait subject owner ledger: {error}"))
+    })?;
+    validate_generation_ledger(&ledger, ledger.owner)?;
+    if ledger.owner.number != owner_number {
+        return Err(invalid_generation_data(
+            "wait subject owner directory changed",
+        ));
+    }
+    Ok(Some(ledger))
+}
+
+fn observe_wait_subject_runtime(
+    sessions_dir: &Path,
+    session: &gwt_agent::Session,
+    identity: &gwt_agent::SessionExecutionIdentity,
+    lifecycle_identity: &gwt_agent::ExecutionBindingIdentity,
+) -> io::Result<Option<IssueMonitorWaitSubject>> {
+    gwt_core::operation_deadline::ensure_remaining("wait subject runtime observation")?;
+    let inventory = crate::session_inventory::observe_session(session, sessions_dir);
+    gwt_core::operation_deadline::ensure_remaining("wait subject runtime observation")?;
+    if !inventory.uncertainties.is_empty() || inventory.sessions.len() > 1 {
+        return Err(generation_conflict(
+            "wait subject native runtime identity is uncertain",
+        ));
+    }
+    let Some(observed) = inventory.sessions.first() else {
+        return Ok(None);
+    };
+    let runtime = gwt_agent::SessionRuntimeState::load(&gwt_agent::runtime_state_path_for_pid(
+        sessions_dir,
+        observed.host_pid,
+        &identity.session_id,
+    ))?;
+    let host_started_at = runtime.host_started_at.filter(|start| {
+        *start > 0 && Some(*start) == crate::process::host_process_start_time(observed.host_pid)
+    });
+    let runtime_incarnation = runtime.runtime_incarnation.filter(|value| *value > 0);
+    if runtime.execution_identity.as_ref() != Some(identity)
+        || runtime.child_pid != Some(observed.child_pid)
+        || runtime.child_started_at != Some(observed.child_started_at)
+        || matches!(
+            runtime.status,
+            gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
+        )
+    {
+        return Err(generation_conflict(
+            "wait subject native runtime changed during observation",
+        ));
+    }
+    let (Some(host_started_at), Some(runtime_incarnation)) = (host_started_at, runtime_incarnation)
+    else {
+        return Err(generation_conflict(
+            "wait subject native runtime lacks exact process identity",
+        ));
+    };
+    gwt_core::operation_deadline::ensure_remaining("wait subject runtime observation")?;
+    Ok(Some(IssueMonitorWaitSubject {
+        execution_identity: identity.clone(),
+        lifecycle_identity: lifecycle_identity.clone(),
+        host_pid: observed.host_pid,
+        host_started_at,
+        runtime_incarnation,
+        child_pid: observed.child_pid,
+        child_started_at: observed.child_started_at,
+    }))
+}
+
+/// Classify only while the repository owner and Session paths are fenced.
+/// `false` is a positively non-current subject; unreadable authority is an error.
+fn wait_subject_is_current_under_leases(
+    sessions_dir: &Path,
+    project_context: &GenerationTransactionContext,
+    subject: &IssueMonitorWaitSubject,
+) -> io::Result<bool> {
+    let expected = &subject.execution_identity;
+    let owner = wait_subject_owner(expected)?;
+    let ledger = wait_subject_owner_ledger(&project_context.owner_dir, owner.number)?
+        .ok_or_else(|| generation_conflict("wait subject owner authority is missing"))?;
+    let current = ledger.current_generation().ok_or_else(|| {
+        invalid_generation_data("wait subject owner current generation is missing")
+    })?;
+    let projection: ExecutionControlRecord =
+        serde_json::from_str(ledger.effective_projection_for(current)).map_err(|error| {
+            invalid_generation_data(format!("malformed wait subject holder: {error}"))
+        })?;
+    if ledger.owner != owner
+        || ledger.effective_status_for(current) != ExecutionControlStatus::Active
+        || execution_binding_for_generation(&ledger, current) != subject.lifecycle_identity
+        || projection.primary_session_id != expected.session_id
+    {
+        return Ok(false);
+    }
+    let session = match gwt_agent::inspect_session_path(
+        &sessions_dir.join(format!("{}.toml", expected.session_id)),
+    ) {
+        gwt_agent::SessionPathState::Missing => return Ok(false),
+        gwt_agent::SessionPathState::Error(error) => return Err(error),
+        gwt_agent::SessionPathState::Present(session) => session,
+    };
+    let current_identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+        .map_err(invalid_generation_data)?;
+    if current_identity.as_ref() != Some(expected) {
+        return Ok(false);
+    }
+    match dunce::canonicalize(&expected.worktree_path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let context = GenerationTransactionContext::resolve(&expected.worktree_path, owner)?;
+    let repo_hash = crate::index_worker::detect_repo_hash(&context.worktree)
+        .ok_or_else(|| generation_conflict("wait subject repository identity is unreadable"))?;
+    if context.owner_dir != project_context.owner_dir
+        || expected.repo_hash.as_deref() != Some(repo_hash.as_str())
+    {
+        return Ok(false);
+    }
+    context.validate_unchanged()?;
+    if !current_active_execution_binding_matches_context(
+        &context,
+        &expected.session_id,
+        &expected.execution_binding.identity,
+    )? {
+        return Ok(false);
+    }
+    if gwt_agent::read_session_active_launch_handshake_under_lease(sessions_dir, expected)?
+        .is_some()
+        || gwt_agent::read_session_manual_handoff_under_lease(sessions_dir, expected)?.is_some()
+    {
+        return Err(generation_conflict(
+            "wait subject has an unresolved native launch or handoff",
+        ));
+    }
+    match observe_wait_subject_runtime(
+        sessions_dir,
+        &session,
+        expected,
+        &subject.lifecycle_identity,
+    )? {
+        Some(observed) => Ok(observed == *subject),
+        None if crate::process::exact_pty_process_tree_is_alive(
+            subject.child_pid,
+            subject.child_started_at,
+        ) =>
+        {
+            Err(generation_conflict(
+                "wait subject runtime evidence disappeared while its child remains live",
+            ))
+        }
+        None => Ok(false),
+    }
+}
+
+fn with_wait_subject_owner_leases<T>(
+    contexts: &[GenerationTransactionContext],
+    operation: &mut dyn FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let Some((context, remaining)) = contexts.split_first() else {
+        return operation();
+    };
+    let deadline = gwt_core::operation_deadline::ensure_remaining("wait subject owner leases")?;
+    let wait = deadline.map_or(ACTIVE_BINDING_LEASE_WAIT, |deadline| {
+        ACTIVE_BINDING_LEASE_WAIT
+            .min(deadline.saturating_duration_since(gwt_core::operation_deadline::now()))
+    });
+    crate::cli::trusted_store::with_write_lease_for_resolved_dir_wait(
+        &context.owner_dir,
+        wait,
+        || {
+            context.validate_unchanged()?;
+            with_wait_subject_owner_leases(remaining, operation)
+        },
+    )
+}
+
+/// Fence every candidate before a full-state preference transaction. Retired
+/// subjects remain protected, but cannot authorize adopting an effective wait.
+pub(crate) fn with_wait_subject_leases<T>(
+    project_root: &Path,
+    subjects: &[IssueMonitorWaitSubject],
+    operation: impl FnOnce(&[IssueMonitorWaitSubject], &[IssueMonitorWaitSubject]) -> io::Result<T>,
+) -> io::Result<T> {
+    if subjects.is_empty() {
+        return operation(&[], &[]);
+    }
+    if gwt_agent::current_thread_holds_session_lease() {
+        return Err(generation_conflict(
+            "wait subject owner leases must precede every Session lease",
+        ));
+    }
+    let mut contexts = subjects
+        .iter()
+        .map(|subject| {
+            GenerationTransactionContext::resolve(
+                project_root,
+                wait_subject_owner(&subject.execution_identity)?,
+            )
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    contexts.sort_by(|left, right| left.owner_dir.cmp(&right.owner_dir));
+    contexts.dedup_by(|left, right| left.owner_dir == right.owner_dir);
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let session_ids = subjects
+        .iter()
+        .map(|subject| subject.execution_identity.session_id.as_str())
+        .collect::<Vec<_>>();
+    let mut operation = Some(operation);
+    with_wait_subject_owner_leases(&contexts, &mut || {
+        gwt_core::operation_deadline::ensure_remaining("wait subject Session leases")?;
+        let _sessions = gwt_agent::acquire_session_path_leases(&sessions_dir, &session_ids)?;
+        gwt_core::operation_deadline::ensure_remaining("wait subject Session leases")?;
+        let mut live = Vec::new();
+        let mut retired = Vec::new();
+        for subject in subjects {
+            let context = contexts
+                .iter()
+                .find(|context| {
+                    context.owner.number
+                        == subject.execution_identity.execution_binding.owner_number
+                })
+                .expect("every wait subject has a protected owner directory");
+            context.validate_unchanged()?;
+            let target = if wait_subject_is_current_under_leases(&sessions_dir, context, subject)? {
+                &mut live
+            } else {
+                &mut retired
+            };
+            if !target.contains(subject) {
+                target.push(subject.clone());
+            }
+        }
+        gwt_core::operation_deadline::ensure_remaining("wait subject preference commit")?;
+        operation
+            .take()
+            .expect("wait subject transaction runs once")(&live, &retired)
+    })
+}
+
+/// Capture provenance from the canonical current holder, never from caller
+/// claims or runtime counts. Only absent legacy authority remains identity-less;
+/// incomplete canonical authority must not silently downgrade a new control.
+pub(crate) fn capture_current_wait_subject(
+    project_root: &Path,
+    owner_number: u64,
+) -> io::Result<Option<IssueMonitorWaitSubject>> {
+    if gwt_agent::current_thread_holds_session_lease() {
+        return Err(generation_conflict(
+            "wait subject owner lease must precede the Session lease",
+        ));
+    }
+    let context = match GenerationTransactionContext::resolve(
+        project_root,
+        ExecutionOwnerKey {
+            kind: ExecutionOwnerKind::Issue,
+            number: owner_number,
+        },
+    ) {
+        Ok(context) => context,
+        Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    with_wait_subject_owner_leases(std::slice::from_ref(&context), &mut || {
+        let Some(ledger) = wait_subject_owner_ledger(&context.owner_dir, owner_number)? else {
+            if context
+                .worktree_trusted_dir
+                .join(GENERATION_POINTER_FILE)
+                .try_exists()?
+                || generation_pointer_path(&context.worktree).try_exists()?
+            {
+                return Err(generation_conflict(
+                    "wait subject owner ledger is missing while generation pointer exists",
+                ));
+            }
+            return Ok(None);
+        };
+        let current = ledger.current_generation().ok_or_else(|| {
+            invalid_generation_data("wait subject owner current generation is missing")
+        })?;
+        if ledger.effective_status_for(current) != ExecutionControlStatus::Active {
+            return Err(generation_conflict(
+                "wait subject canonical holder is not Active",
+            ));
+        }
+        let projection: ExecutionControlRecord =
+            serde_json::from_str(ledger.effective_projection_for(current)).map_err(|error| {
+                invalid_generation_data(format!("malformed wait holder projection: {error}"))
+            })?;
+        let lifecycle_identity = execution_binding_for_generation(&ledger, current);
+        let _sessions = gwt_agent::acquire_session_path_leases(
+            &gwt_core::paths::gwt_sessions_dir(),
+            &[&projection.primary_session_id],
+        )?;
+        gwt_core::operation_deadline::ensure_remaining("wait subject intake")?;
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let session = match gwt_agent::inspect_session_path(
+            &sessions_dir.join(format!("{}.toml", projection.primary_session_id)),
+        ) {
+            gwt_agent::SessionPathState::Missing => {
+                return Err(generation_conflict(
+                    "wait subject canonical holder Session is missing",
+                ))
+            }
+            gwt_agent::SessionPathState::Error(error) => return Err(error),
+            gwt_agent::SessionPathState::Present(session) => session,
+        };
+        let Some(identity) = gwt_agent::SessionExecutionIdentity::from_session(&session)
+            .map_err(invalid_generation_data)?
+        else {
+            return Err(generation_conflict(
+                "wait subject canonical holder has no execution identity",
+            ));
+        };
+        let Some(subject) =
+            observe_wait_subject_runtime(&sessions_dir, &session, &identity, &lifecycle_identity)?
+        else {
+            return Err(generation_conflict(
+                "wait subject canonical holder has no exact native runtime observation",
+            ));
+        };
+        if !wait_subject_is_current_under_leases(&sessions_dir, &context, &subject)? {
+            return Err(generation_conflict(
+                "wait subject canonical holder is no longer current",
+            ));
+        }
+        Ok(Some(subject))
     })
 }
 
@@ -5373,6 +6273,22 @@ pub fn with_current_active_session_execution_identity_lease<T>(
         sessions_dir,
         expected,
         CurrentExecutionBindingAuthority::ActiveMutation,
+        operation,
+    )
+}
+
+/// Clean up one exact captured holder runtime, including a historical generation.
+/// The caller must recheck its captured runtime proof under this lease before
+/// signalling the PTY. This authority never permits producing operations.
+pub(crate) fn with_current_runtime_cleanup_session_execution_identity_lease<T>(
+    sessions_dir: &Path,
+    expected: &gwt_agent::SessionExecutionIdentity,
+    operation: impl FnOnce() -> T,
+) -> io::Result<Option<T>> {
+    with_current_session_execution_identity_lease(
+        sessions_dir,
+        expected,
+        CurrentExecutionBindingAuthority::RuntimeCleanup,
         operation,
     )
 }
@@ -5452,13 +6368,33 @@ fn with_current_session_execution_identity_lease<T>(
                 .as_ref()
                 != Some(expected)
                 || canonical_worktree != context.worktree
-                || !current_execution_binding_matches_context(
+            {
+                return Ok(None);
+            }
+            let binding_matches = match authority {
+                CurrentExecutionBindingAuthority::RuntimeCleanup => {
+                    let Some(ledger) = load_owner_generation_ledger_from_context(context)? else {
+                        return Ok(None);
+                    };
+                    ledger.generations.iter().any(|generation| {
+                        generation.identity.worktree_binding_hash == context.worktree_binding_hash
+                            && authority.allows(ledger.effective_status_for(generation))
+                            && execution_binding_matches_historical_prefix(
+                                &ledger,
+                                generation,
+                                &expected.session_id,
+                                &binding.identity,
+                            )
+                    })
+                }
+                _ => current_execution_binding_matches_context(
                     context,
                     &expected.session_id,
                     &binding.identity,
                     authority,
-                )?
-            {
+                )?,
+            };
+            if !binding_matches {
                 return Ok(None);
             }
             Ok(Some(operation()))
@@ -5596,6 +6532,42 @@ pub fn with_exact_active_manual_runtime_lease<T>(
     retain_handoff_after_success: bool,
     operation: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<Option<T>> {
+    with_exact_manual_runtime_lease(
+        sessions_dir,
+        expected,
+        runtime,
+        CurrentExecutionBindingAuthority::ActiveMutation,
+        retain_handoff_after_success,
+        operation,
+    )
+}
+
+/// Retire one captured runtime without granting mutation of a settled execution.
+/// The callback must validate the captured physical child under the same lease.
+pub(crate) fn with_exact_owned_runtime_cleanup_lease<T>(
+    sessions_dir: &Path,
+    expected: &gwt_agent::SessionExecutionIdentity,
+    runtime: gwt_agent::ManualLaunchRuntimeProof,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    with_exact_manual_runtime_lease(
+        sessions_dir,
+        expected,
+        runtime,
+        CurrentExecutionBindingAuthority::RuntimeCleanup,
+        false,
+        operation,
+    )
+}
+
+fn with_exact_manual_runtime_lease<T>(
+    sessions_dir: &Path,
+    expected: &gwt_agent::SessionExecutionIdentity,
+    runtime: gwt_agent::ManualLaunchRuntimeProof,
+    authority: CurrentExecutionBindingAuthority,
+    retain_handoff_after_success: bool,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<Option<T>> {
     if runtime.host_pid != std::process::id() || runtime.runtime_incarnation == 0 {
         return Ok(None);
     }
@@ -5603,7 +6575,7 @@ pub fn with_exact_active_manual_runtime_lease<T>(
         return Ok(None);
     };
     let handoff_nonce = uuid::Uuid::new_v4().to_string();
-    with_current_active_session_execution_identity_lease(sessions_dir, expected, || {
+    with_current_session_execution_identity_lease(sessions_dir, expected, authority, || {
         let sidecar = gwt_agent::runtime_state_path_for_pid(
             sessions_dir,
             runtime.host_pid,
@@ -5615,10 +6587,11 @@ pub fn with_exact_active_manual_runtime_lease<T>(
         };
         if current.execution_identity.as_ref() != Some(expected)
             || current.runtime_incarnation != Some(runtime.runtime_incarnation)
-            || matches!(
-                current.status,
-                gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
-            )
+            || (authority == CurrentExecutionBindingAuthority::ActiveMutation
+                && matches!(
+                    current.status,
+                    gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
+                ))
         {
             return Err(generation_conflict(
                 "manual holder runtime proof changed before stop",
@@ -6109,6 +7082,7 @@ fn with_current_session_execution_identity_held_global_lease<T>(
                 }
                 CurrentExecutionBindingAuthority::PrMutation
                 | CurrentExecutionBindingAuthority::CiPrCreation
+                | CurrentExecutionBindingAuthority::RuntimeCleanup
                 | CurrentExecutionBindingAuthority::ProjectionUpdate => false,
             };
             if gwt_agent::SessionExecutionIdentity::from_session(session)
@@ -6202,6 +7176,7 @@ fn with_current_session_execution_identity_global_lease<T>(
                         }
                         CurrentExecutionBindingAuthority::PrMutation
                         | CurrentExecutionBindingAuthority::CiPrCreation
+                        | CurrentExecutionBindingAuthority::RuntimeCleanup
                         | CurrentExecutionBindingAuthority::ProjectionUpdate => false,
                     };
                     if gwt_agent::SessionExecutionIdentity::from_session(session)
@@ -6268,7 +7243,75 @@ struct GenerationAuthorityHint {
     strictly_validated_owner: Option<ExecutionOwnerKey>,
 }
 
-fn generation_authority_hint(worktree: &Path) -> io::Result<Option<GenerationAuthorityHint>> {
+/// Owner ledgers decoded for one projection build (Issue #8121).
+///
+/// The authority fallback below lists and decodes every owner ledger under an
+/// `execution-owners` root. A projection diagnoses each Work row, so without
+/// this the whole store is decoded once per row. The cache belongs to a single
+/// build and is dropped with it: ledger freshness is unchanged across builds.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ProjectionOwnerLedgerCache {
+    owners: std::cell::RefCell<
+        std::collections::HashMap<PathBuf, std::rc::Rc<[ExecutionGenerationLedger]>>,
+    >,
+}
+
+impl ProjectionOwnerLedgerCache {
+    /// Every readable, decodable owner ledger under `owners_root`, in directory
+    /// order. A missing root is an empty store; any other listing error is
+    /// returned uncached so each caller applies its own pointer rule.
+    fn ledgers(&self, owners_root: &Path) -> io::Result<std::rc::Rc<[ExecutionGenerationLedger]>> {
+        if let Some(ledgers) = self.owners.borrow().get(owners_root) {
+            return Ok(std::rc::Rc::clone(ledgers));
+        }
+        let ledgers: Vec<ExecutionGenerationLedger> = match fs::read_dir(owners_root) {
+            Ok(entries) => entries
+                .flatten()
+                .filter_map(|entry| read_owner_ledger_for_authority_hint(&entry.path()))
+                .collect(),
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let ledgers: std::rc::Rc<[ExecutionGenerationLedger]> = ledgers.into();
+        self.owners
+            .borrow_mut()
+            .insert(owners_root.to_path_buf(), std::rc::Rc::clone(&ledgers));
+        Ok(ledgers)
+    }
+}
+
+/// One owner directory's ledger for the authority fallback. Unreadable or
+/// malformed ledgers are skipped, never reported.
+fn read_owner_ledger_for_authority_hint(owner_dir: &Path) -> Option<ExecutionGenerationLedger> {
+    let contents = fs::read_to_string(owner_dir.join(GENERATION_LEDGER_FILE)).ok()?;
+    serde_json::from_str::<ExecutionGenerationLedger>(&contents).ok()
+}
+
+/// The owner and projection `ledger` contributes to the authority fallback
+/// when its valid current generation is bound to `worktree_binding`.
+fn owner_ledger_authority_for_binding(
+    ledger: &ExecutionGenerationLedger,
+    worktree_binding: &str,
+) -> Option<(ExecutionOwnerKey, Option<ExecutionControlRecord>)> {
+    let current_for_worktree = ledger
+        .current_generation()
+        .is_some_and(|generation| generation.identity.worktree_binding_hash == worktree_binding);
+    if !current_for_worktree || validate_generation_ledger(ledger, ledger.owner).is_err() {
+        return None;
+    }
+    let projection = ledger.current_generation().and_then(|generation| {
+        serde_json::from_str::<ExecutionControlRecord>(ledger.effective_projection_for(generation))
+            .ok()
+            .map(hydrate_recovery_envelopes)
+    });
+    Some((ledger.owner, projection))
+}
+
+fn generation_authority_hint(
+    worktree: &Path,
+    owner_ledgers: Option<&ProjectionOwnerLedgerCache>,
+) -> io::Result<Option<GenerationAuthorityHint>> {
     let worktree_binding = worktree_binding_hash(worktree);
     let trusted_dir = crate::cli::trusted_store::trusted_dir_for_worktree(worktree);
     let mut pointer_present = false;
@@ -6325,38 +7368,30 @@ fn generation_authority_hint(worktree: &Path) -> io::Result<Option<GenerationAut
     if let Some(trusted_dir) = &trusted_dir {
         if let Some(trusted_root) = trusted_dir.parent() {
             let owners_root = trusted_root.join("execution-owners");
-            match fs::read_dir(&owners_root) {
-                Ok(entries) => {
-                    for entry in entries.flatten() {
-                        let ledger_path = entry.path().join(GENERATION_LEDGER_FILE);
-                        let Ok(contents) = fs::read_to_string(&ledger_path) else {
-                            continue;
-                        };
-                        let Ok(ledger) =
-                            serde_json::from_str::<ExecutionGenerationLedger>(&contents)
-                        else {
-                            continue;
-                        };
-                        let current_for_worktree =
-                            ledger.current_generation().is_some_and(|generation| {
-                                generation.identity.worktree_binding_hash == worktree_binding
-                            });
-                        if !current_for_worktree
-                            || validate_generation_ledger(&ledger, ledger.owner).is_err()
-                        {
-                            continue;
-                        }
-                        matched_owner = Some(ledger.owner);
-                        matched_projection = ledger.current_generation().and_then(|generation| {
-                            serde_json::from_str::<ExecutionControlRecord>(
-                                ledger.effective_projection_for(generation),
-                            )
-                            .ok()
-                            .map(hydrate_recovery_envelopes)
-                        });
-                        break;
-                    }
+            // The first ledger in directory order whose valid current
+            // generation is bound to this worktree wins. A build-scoped cache
+            // only replaces the listing and decoding, never this match.
+            let matched = match owner_ledgers {
+                Some(cache) => cache.ledgers(&owners_root).map(|ledgers| {
+                    ledgers.iter().find_map(|ledger| {
+                        owner_ledger_authority_for_binding(ledger, &worktree_binding)
+                    })
+                }),
+                None => fs::read_dir(&owners_root).map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| read_owner_ledger_for_authority_hint(&entry.path()))
+                        .find_map(|ledger| {
+                            owner_ledger_authority_for_binding(&ledger, &worktree_binding)
+                        })
+                }),
+            };
+            match matched {
+                Ok(Some((owner, projection))) => {
+                    matched_owner = Some(owner);
+                    matched_projection = projection;
                 }
+                Ok(None) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(_) if pointer_present => {}
                 Err(error) => return Err(error),
@@ -6391,7 +7426,7 @@ fn invalid_generation_authority_record(hint: &GenerationAuthorityHint) -> Execut
             status: ExecutionControlStatus::Active,
             blocked_reason: None,
             missing_verification: None,
-            launched_at: Utc::now(),
+            launched_at: UtcTimestamp::now(),
             settled_at: None,
             completion_evidence: None,
             transfers: Vec::new(),
@@ -6409,7 +7444,16 @@ fn invalid_generation_authority_record(hint: &GenerationAuthorityHint) -> Execut
 }
 
 pub fn load(worktree: &Path) -> io::Result<Option<ExecutionControlRecord>> {
-    let authority = generation_authority_hint(worktree)?;
+    load_with_owner_ledgers(worktree, None)
+}
+
+/// [`load`], with the authority fallback's owner ledgers supplied by one
+/// projection build instead of being listed and decoded again.
+fn load_with_owner_ledgers(
+    worktree: &Path,
+    owner_ledgers: Option<&ProjectionOwnerLedgerCache>,
+) -> io::Result<Option<ExecutionControlRecord>> {
+    let authority = generation_authority_hint(worktree, owner_ledgers)?;
     let contents = match read_record_contents(worktree) {
         Ok(Some(contents)) => contents,
         Ok(None) if authority.is_some() => {
@@ -6626,6 +7670,140 @@ pub fn with_workspace_successor_supersession_lease<T>(
     operation: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
     with_generation_activation_leases(worktree, owner, |_| operation())
+}
+
+/// Fence fleet cleanup against lifecycle acquisition by the selected runtime.
+/// Contention refuses immediately so the GUI can retain the pane and retry.
+/// An unassociated process cannot be cleaned while any execution is active.
+pub fn with_fleet_cleanup_lease<T>(
+    worktree: &Path,
+    sessions_dir: &Path,
+    session_id: Option<&str>,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let canonical_worktree = dunce::canonicalize(worktree)?;
+    let worktree = canonical_worktree.as_path();
+    let protected = |reason| io::Error::new(ErrorKind::PermissionDenied, reason);
+    let session_owner = |session: &gwt_agent::Session| -> io::Result<Option<ExecutionOwnerKey>> {
+        session
+            .execution_binding
+            .as_ref()
+            .map(|binding| {
+                let kind = match binding.owner_kind.as_str() {
+                    "issue" => ExecutionOwnerKind::Issue,
+                    "spec" => ExecutionOwnerKind::Spec,
+                    _ => return Err(protected("fleet target Session authority is invalid")),
+                };
+                Ok(ExecutionOwnerKey {
+                    kind,
+                    number: binding.owner_number,
+                })
+            })
+            .transpose()
+    };
+    crate::cli::trusted_store::with_write_lease_wait(worktree, Duration::ZERO, || {
+        let record = load(worktree)?;
+        let record_owner = record.as_ref().map(|record| ExecutionOwnerKey {
+            kind: record.owner_kind,
+            number: record.owner_number,
+        });
+        let session = session_id
+            .map(|id| {
+                gwt_agent::validate_session_id_path_component(id)
+                    .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+                match gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml"))) {
+                    Ok(session) => Ok(Some(session)),
+                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .transpose()?
+            .flatten();
+        let bound_owner = session.as_ref().map(session_owner).transpose()?.flatten();
+        if record_owner
+            .zip(bound_owner)
+            .is_some_and(|(left, right)| left != right)
+        {
+            return Err(protected(
+                "fleet target Session authority changed; refresh fleet inventory",
+            ));
+        }
+        let context = record_owner
+            .or(bound_owner)
+            .map(|owner| GenerationTransactionContext::resolve(worktree, owner))
+            .transpose()?;
+        let cleanup = || {
+            let check_and_run = |state: Option<gwt_agent::SessionPathState>| {
+                if let Some(state) = state {
+                    match state {
+                        gwt_agent::SessionPathState::Present(current) => {
+                            if dunce::canonicalize(&current.worktree_path)?
+                                != dunce::canonicalize(worktree)?
+                                || session_owner(&current)? != bound_owner
+                            {
+                                return Err(protected("fleet target Session authority changed; refresh fleet inventory"));
+                            }
+                        }
+                        gwt_agent::SessionPathState::Error(error) => return Err(error),
+                        gwt_agent::SessionPathState::Missing => {
+                            if session.is_some() {
+                                return Err(protected(
+                                    "fleet target Session disappeared; refresh fleet inventory",
+                                ));
+                            }
+                        }
+                    }
+                }
+                let mut records = load(worktree)?.into_iter().collect::<Vec<_>>();
+                if let Some(context) = context.as_ref() {
+                    if let Some(ledger) = load_owner_generation_ledger_from_context(context)? {
+                        if let Some(current) = ledger.current_generation() {
+                            records.push(
+                                serde_json::from_str::<ExecutionControlRecord>(
+                                    ledger.effective_projection_for(current),
+                                )
+                                .map(hydrate_recovery_envelopes)
+                                .map_err(io::Error::other)?,
+                            );
+                        }
+                    }
+                }
+                for record in records {
+                    if !integrity_ok(&record) {
+                        return Err(protected(
+                            "fleet target execution authority is unreadable; use execution.status",
+                        ));
+                    }
+                    if record.status == ExecutionControlStatus::Active
+                        && session_id.is_none_or(|id| id == record.primary_session_id)
+                    {
+                        return Err(protected("current execution holder is protected; use its owner lifecycle operation"));
+                    }
+                }
+                operation()
+            };
+            match session_id {
+                Some(id) => gwt_agent::with_session_path_lease_wait(
+                    sessions_dir,
+                    id,
+                    Duration::ZERO,
+                    |state| check_and_run(Some(state)),
+                ),
+                None => check_and_run(None),
+            }
+        };
+        match context.as_ref() {
+            Some(context) => crate::cli::trusted_store::with_write_lease_for_resolved_dir_wait(
+                &context.owner_dir,
+                Duration::ZERO,
+                || {
+                    context.validate_unchanged()?;
+                    cleanup()
+                },
+            ),
+            None => cleanup(),
+        }
+    })
 }
 
 fn with_resolved_generation_owner_lease<T>(
@@ -7572,7 +8750,7 @@ pub fn record_rebound_continuation_validation(
                 generation_id: binding.identity.generation_id.clone(),
                 execution_binding: binding.identity.clone(),
                 capability_generation: binding.capability_generation,
-                recorded_at: Utc::now(),
+                recorded_at: UtcTimestamp::now(),
                 previous_audit_hash: String::new(),
                 content_hash: String::new(),
             },
@@ -7955,7 +9133,7 @@ fn abort_generation_takeover_bound_to(
     }
     let mut aborted = latest;
     aborted.status = GenerationTakeoverAttemptStatus::Aborted;
-    aborted.recorded_at = Utc::now();
+    aborted.recorded_at = UtcTimestamp::now();
     aborted.resolution_reason = Some(reason.to_string());
     aborted.activated_binding = None;
     aborted.previous_attempt_hash.clear();
@@ -8076,7 +9254,7 @@ fn activate_generation_takeover_in_context(
     }
     let mut activated = latest;
     activated.status = GenerationTakeoverAttemptStatus::Activated;
-    activated.recorded_at = Utc::now();
+    activated.recorded_at = UtcTimestamp::now();
     activated.resolution_reason = None;
     activated.activated_binding = Some(committed_binding.clone());
     activated.previous_attempt_hash.clear();
@@ -8751,10 +9929,7 @@ pub fn prepare_exact_terminal_active_successor(
                     }
                 }
             }
-            let session_is_terminal = matches!(
-                session.status,
-                gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
-            );
+            let session_is_terminal = holder_status_permits_generation_reclaim(session.status);
             if reconcile_active_launch_handshake_under_lease(sessions_dir, expected_session)? {
                 return Err(io::Error::new(
                     ErrorKind::PermissionDenied,
@@ -8925,7 +10100,7 @@ pub fn prepare_exact_terminal_active_successor(
                 }
             }
 
-            let recorded_at = Utc::now();
+            let recorded_at = UtcTimestamp::now();
             record.status = ExecutionControlStatus::Blocked;
             record.blocked_reason = Some(reason.to_string());
             record.missing_verification = Some("authenticated SessionStart readiness".to_string());
@@ -9128,7 +10303,7 @@ fn abort_successor_bound_to(
     }
     let mut aborted = latest;
     aborted.status = ContinuationAttemptStatus::Aborted;
-    aborted.recorded_at = Utc::now();
+    aborted.recorded_at = UtcTimestamp::now();
     aborted.reason = Some(reason.to_string());
     aborted.previous_attempt_hash.clear();
     aborted.content_hash.clear();
@@ -9170,6 +10345,79 @@ where
             },
         )
     })
+}
+
+/// Recover a receipt-backed Prepared successor while retaining any live
+/// candidate Session. Normal launch-failure rollback owns a separate path.
+#[allow(clippy::too_many_arguments)]
+pub fn abort_abandoned_successor_and_remove_exact_session<F>(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    request: &SuccessorRequest,
+    reason: &str,
+    sessions_dir: &Path,
+    expected_session: &gwt_agent::SessionExecutionIdentity,
+    after_abort: F,
+) -> io::Result<bool>
+where
+    F: FnOnce() -> io::Result<()>,
+{
+    validate_successor_request(request)?;
+    if reason.trim().is_empty() {
+        return Err(invalid_generation_data(
+            "aborting a successor requires a non-empty reason",
+        ));
+    }
+    let mut live_candidate = false;
+    let result = with_generation_owner_lease(worktree, owner, |context| {
+        gwt_agent::remove_session_if_execution_identity_matches_or_missing_with(
+            sessions_dir,
+            &expected_session.session_id,
+            expected_session,
+            || {
+                let handshake = gwt_agent::read_session_active_launch_handshake_under_lease(
+                    sessions_dir,
+                    expected_session,
+                )?;
+                let launching_process_is_live = handshake.as_ref().is_some_and(|handshake| {
+                    let started_at = crate::process::host_process_start_time(handshake.host_pid);
+                    started_at == Some(handshake.host_started_at)
+                        || (started_at.is_none()
+                            && crate::process::is_host_process_alive(handshake.host_pid))
+                        || matches!(handshake.phase,
+                            gwt_agent::SessionActiveLaunchPhase::ChildSpawned { child_pid, child_started_at }
+                                if crate::process::exact_pty_process_tree_is_alive(child_pid, child_started_at))
+                });
+                if launching_process_is_live
+                    || exact_session_runtime_fences_active_launch(sessions_dir, expected_session)?
+                {
+                    live_candidate = true;
+                    return Err(io::Error::new(
+                        ErrorKind::WouldBlock,
+                        "receipt-backed Prepared candidate still has live launch evidence",
+                    ));
+                }
+                abort_successor_in_context(context, request, reason)?;
+                after_abort()?;
+                if let Some(handshake) = handshake {
+                    if !gwt_agent::clear_session_active_launch_handshake_under_lease(
+                        sessions_dir,
+                        &handshake,
+                    )? {
+                        return Err(io::Error::other(
+                            "abandoned launch handshake changed during receipt cleanup",
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )
+    });
+    if live_candidate {
+        Ok(false)
+    } else {
+        result
+    }
 }
 
 /// Recover a Prepared launch without a receipt only with exact proof that
@@ -9312,7 +10560,7 @@ pub struct BlockingPreparedTransaction {
     pub candidate_session_id: String,
     /// `missing`, `unreadable`, or the durable `AgentStatus` name.
     pub candidate_session_state: String,
-    pub prepared_at: DateTime<Utc>,
+    pub prepared_at: UtcTimestamp,
 }
 
 impl BlockingPreparedTransaction {
@@ -9324,7 +10572,7 @@ impl BlockingPreparedTransaction {
     /// materializing, so a transaction that is still Prepared belongs to one
     /// that never finished and will fence the owner until something clears it.
     #[must_use]
-    pub fn is_stale_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_stale_at(&self, now: UtcTimestamp) -> bool {
         now.signed_duration_since(self.prepared_at) >= PREPARED_TRANSACTION_RELEASE_GRACE
     }
 }
@@ -9528,10 +10776,7 @@ fn recover_terminal_workspace_commit(
         if expected.decision == ExternalWorkspaceCommitDecision::Commit {
             validate_generation_activation_owner(context, true)?;
         }
-        let owner_label = match owner.kind {
-            ExecutionOwnerKind::Issue => format!("Issue #{}", owner.number),
-            ExecutionOwnerKind::Spec => format!("SPEC-{}", owner.number),
-        };
+        let owner_label = owner.canonical_work_owner_label();
         let resolution =
             gwt_core::workspace_projection::resolve_workspace_state_external_commit_for_authority(
                 &context.worktree,
@@ -9565,11 +10810,25 @@ fn recover_terminal_workspace_commit(
 /// still Prepared long after it belongs to a launch that is never coming back.
 /// Naming an exact `operation_id` bypasses the wait, because the operator then
 /// releases something they read out of `execution.status` themselves.
-const PREPARED_TRANSACTION_RELEASE_GRACE: chrono::Duration = chrono::Duration::minutes(10);
+const PREPARED_TRANSACTION_RELEASE_GRACE: time::Duration = time::Duration::minutes(10);
 
 fn describe_candidate_session(sessions_dir: &Path, session_id: &str) -> String {
     match gwt_agent::inspect_session_path(&sessions_dir.join(format!("{session_id}.toml"))) {
-        gwt_agent::SessionPathState::Present(session) => format!("{:?}", session.status),
+        gwt_agent::SessionPathState::Present(session) => {
+            let runtime = gwt_agent::SessionExecutionIdentity::from_session(&session)
+                .ok()
+                .flatten()
+                .and_then(|identity| classify_exact_session_runtime(sessions_dir, &identity).ok());
+            match runtime {
+                Some(ExactSessionRuntimeDisposition::Live) => format!("{:?}", session.status),
+                Some(ExactSessionRuntimeDisposition::Absent) => "runtime_absent".to_string(),
+                Some(ExactSessionRuntimeDisposition::HostDead) => "host_dead".to_string(),
+                Some(ExactSessionRuntimeDisposition::ChildExited) => "child_exited".to_string(),
+                Some(ExactSessionRuntimeDisposition::Terminal(_)) => "terminal".to_string(),
+                Some(ExactSessionRuntimeDisposition::Defunct(_)) => "defunct".to_string(),
+                Some(ExactSessionRuntimeDisposition::Unknown) | None => "unknown".to_string(),
+            }
+        }
         gwt_agent::SessionPathState::Missing => "missing".to_string(),
         gwt_agent::SessionPathState::Error(_) => "unreadable".to_string(),
     }
@@ -9641,7 +10900,7 @@ pub fn release_blocking_prepared_transactions(
     sessions_dir: &Path,
     operation_id: Option<&str>,
     reason: &str,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> io::Result<PreparedTransactionReleaseOutcome> {
     if reason.trim().is_empty() {
         return Err(invalid_generation_data(
@@ -9651,10 +10910,48 @@ pub fn release_blocking_prepared_transactions(
     let operation_id = operation_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    // Storage is keyed by number. Recovery must agree with diagnosis about
+    // the immutable ledger kind, even if the caller's label/cache says Issue.
+    // Keep number and integrity validation strict; later leased reloads still
+    // validate this exact owner before any transaction is changed.
+    let context = GenerationTransactionContext::resolve(worktree, owner)?;
+    let mut known_operation = false;
+    let owner = match read_owner_ledger_from_dir(&context.owner_dir)? {
+        Some(contents) => {
+            let ledger =
+                serde_json::from_str::<ExecutionGenerationLedger>(&contents).map_err(|error| {
+                    invalid_generation_data(format!("malformed generation ledger: {error}"))
+                })?;
+            validate_generation_ledger(
+                &ledger,
+                ExecutionOwnerKey {
+                    kind: ledger.owner.kind,
+                    ..owner
+                },
+            )?;
+            known_operation = operation_id.is_some_and(|id| {
+                ledger
+                    .continuation_attempts
+                    .iter()
+                    .any(|attempt| attempt.request.operation_id == id)
+                    || ledger
+                        .takeover_attempts
+                        .iter()
+                        .any(|attempt| attempt.request.operation_id == id)
+            });
+            ledger.owner
+        }
+        None => owner,
+    };
     if let Some(operation_id) = operation_id {
-        if let Some((generation_id, resolution)) =
-            recover_terminal_workspace_commit(worktree, owner, operation_id)?
-        {
+        let recovered = match recover_terminal_workspace_commit(worktree, owner, operation_id)? {
+            Some(recovery) => Some(recovery),
+            None if !known_operation => {
+                recover_audited_repair_workspace_commit(worktree, owner, operation_id)?
+            }
+            None => None,
+        };
+        if let Some((generation_id, resolution)) = recovered {
             return Ok(PreparedTransactionReleaseOutcome {
                 status: "external_commit_resolved",
                 owner_kind: owner.kind,
@@ -9924,7 +11221,7 @@ fn activate_successor_from_ledger_in_context(
 
     let mut activated = latest;
     activated.status = ContinuationAttemptStatus::Activated;
-    activated.recorded_at = Utc::now();
+    activated.recorded_at = UtcTimestamp::now();
     activated.activated_generation = Some(identity.clone());
     activated.reason = None;
     activated.previous_attempt_hash.clear();
@@ -10045,8 +11342,7 @@ pub fn activate_successor_with_session_rebind(
     {
         return Ok(None);
     }
-    let expected_session_toml = toml::to_string(&expected_session)
-        .map_err(|error| invalid_generation_data(format!("serialize expected Session: {error}")))?;
+    let expected_session_toml = canonical_recovery_session_snapshot(&expected_session)?;
     with_generation_activation_leases(worktree, owner, |context| {
         let expected_repo_hash = expected_session
             .repo_hash
@@ -10061,9 +11357,7 @@ pub fn activate_successor_with_session_rebind(
             sessions_dir,
             &expected_session.id,
             |session| {
-                let durable_session_toml = toml::to_string(session).map_err(|error| {
-                    invalid_generation_data(format!("serialize durable Session: {error}"))
-                })?;
+                let durable_session_toml = canonical_recovery_session_snapshot(session)?;
                 if durable_session_toml != expected_session_toml
                     || session.repo_hash.as_deref() != Some(expected_repo_hash.as_str())
                     || dunce::canonicalize(&session.worktree_path).ok().as_ref()
@@ -10419,7 +11713,7 @@ fn block_uncommitted_genesis_launch_in_context(
             "failed genesis projection no longer matches the exact Active launch",
         ));
     }
-    let recorded_at = Utc::now();
+    let recorded_at = UtcTimestamp::now();
     record.status = ExecutionControlStatus::Blocked;
     record.blocked_reason = Some(reason.to_string());
     record.missing_verification = Some("genesis launch readiness".to_string());
@@ -10610,7 +11904,16 @@ fn persist_generation_lifecycle_transition_if_owned(
 }
 
 fn canonical_recovery_session_snapshot(session: &gwt_agent::Session) -> io::Result<String> {
-    toml::to_string(session).map_err(|error| {
+    // SPEC #3590: ordinary hooks may advance observations during recovery.
+    // Keep every other field exact, including incarnation, status, Stop/exit,
+    // permissions and execution binding. Do not migrate here: legacy migration
+    // can change status and interruption counts, which must still compare exact.
+    let mut snapshot = session.clone();
+    snapshot.updated_at = snapshot.created_at;
+    snapshot.last_activity_at = snapshot.created_at;
+    snapshot.last_hook_event = None;
+    snapshot.last_hook_event_at = None;
+    toml::to_string(&snapshot).map_err(|error| {
         invalid_generation_data(format!("serialize recovery Session snapshot: {error}"))
     })
 }
@@ -10642,9 +11945,11 @@ fn update_exact_recovery_session_with_publisher<T>(
     mutate: impl FnOnce(&mut gwt_agent::Session) -> io::Result<T>,
     publisher: &mut Option<&mut dyn ExecutionAdoptionPublisher>,
 ) -> io::Result<T> {
-    match gwt_agent::update_session_if_unchanged_with(
+    let expected = canonical_recovery_session_snapshot(expected_session)?;
+    match gwt_agent::update_session_if_matches_with(
         &gwt_core::paths::gwt_sessions_dir(),
         expected_session,
+        |session, _| Ok(canonical_recovery_session_snapshot(session)? == expected),
         |session| {
             if let Some(publisher) = publisher.as_mut() {
                 publisher.acquire()?;
@@ -10669,19 +11974,13 @@ fn update_exact_recovery_session_with_publisher<T>(
             }
             Ok(value)
         }
-        Ok(gwt_agent::SessionSnapshotUpdateOutcome::SnapshotChanged) => Err(io::Error::new(
-            ErrorKind::PermissionDenied,
-            format!(
-                "{RECOVERY_SESSION_CHANGED_PREFIX} durable Session changed after recovery preflight"
-            ),
-        )),
+        Ok(gwt_agent::SessionSnapshotUpdateOutcome::SnapshotChanged) => Err(
+            recovery_session_changed_error("durable Session changed after recovery preflight"),
+        ),
         Ok(gwt_agent::SessionSnapshotUpdateOutcome::SnapshotUnreadable(error)) => {
-            Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                format!(
-                    "{RECOVERY_SESSION_CHANGED_PREFIX} durable Session became unreadable after recovery preflight: {error}"
-                ),
-            ))
+            Err(recovery_session_changed_error(format!(
+                "durable Session became unreadable after recovery preflight: {error}"
+            )))
         }
         Ok(gwt_agent::SessionSnapshotUpdateOutcome::MutationFailed(error)) => Err(error),
         Err(error) => Err(error),
@@ -10920,9 +12219,9 @@ where
                     record
                         .recoveries
                         .last()
-                        .map_or_else(Utc::now, |recovery| recovery.reopened_at)
+                        .map_or_else(UtcTimestamp::now, |recovery| recovery.reopened_at)
                 } else {
-                    record.settled_at.unwrap_or_else(Utc::now)
+                    record.settled_at.unwrap_or_else(UtcTimestamp::now)
                 };
                 let transition = || {
                     append_lifecycle_event(
@@ -11423,7 +12722,7 @@ fn materialize_at_launch_locked(
                 } else {
                     "launch-takeover".to_string()
                 },
-                transferred_at: Utc::now(),
+                transferred_at: UtcTimestamp::now(),
             });
         }
     }
@@ -11438,7 +12737,7 @@ fn materialize_at_launch_locked(
             status: ExecutionControlStatus::Active,
             blocked_reason: None,
             missing_verification: None,
-            launched_at: Utc::now(),
+            launched_at: UtcTimestamp::now(),
             settled_at: None,
             completion_evidence: None,
             transfers,
@@ -11479,7 +12778,7 @@ pub fn detect_owner_kind_evidence(repo_path: &Path, number: u64) -> Option<Execu
 }
 
 /// Derive the launch entrypoint for the record: the `$gwt-*` skill token from
-/// the initial prompt when the launch carried one (Issue Monitor / Start Work
+/// the initial prompt when the launch carried one (Issues / Start Work
 /// inject e.g. `$gwt-execute #N` as the trailing argv), `resume` for resumed
 /// sessions, `launch` otherwise.
 #[must_use]
@@ -11656,7 +12955,7 @@ fn settle_locked(
                 | ExecutionSettlement::CompletedWithEvidence { .. }
                 | ExecutionSettlement::NoAction { .. }
         ) {
-            complete_matching_build_lifecycle(worktree, &record)?;
+            complete_matching_build_lifecycle(worktree, &record);
         }
         return Ok(SettleResult::AlreadySettled(record));
     }
@@ -11684,7 +12983,7 @@ fn settle_locked(
             reason
         }
     };
-    record.settled_at = Some(Utc::now());
+    record.settled_at = Some(UtcTimestamp::now());
     let generation_updated = match persist_generation_lifecycle_transition_if_owned(
         worktree,
         &record,
@@ -11717,7 +13016,7 @@ fn settle_locked(
         // settled projection is returned from the transition itself.
         record
     };
-    complete_matching_build_lifecycle(worktree, &record)?;
+    complete_matching_build_lifecycle(worktree, &record);
     Ok(SettleResult::Settled(record))
 }
 
@@ -11725,28 +13024,36 @@ fn settle_locked(
 /// is terminal, a separate build.complete cannot rely on its live binding.
 /// Run after the durable transition, and on completion retries, so cleanup I/O
 /// failures never reopen or discard an execution that already completed.
-fn complete_matching_build_lifecycle(
-    worktree: &Path,
-    record: &ExecutionControlRecord,
-) -> io::Result<()> {
+fn complete_matching_build_lifecycle(worktree: &Path, record: &ExecutionControlRecord) {
     if record.status != ExecutionControlStatus::Completed {
-        return Ok(());
+        return;
     }
-    crate::cli::verification_record::close_completed_work_event_obligation_locked(
-        worktree, record,
-    )?;
-    let Some(mut state) = gwt_core::skill_state::load(worktree, crate::cli::build::SKILL_NAME)?
-    else {
-        return Ok(());
+    if let Err(error) =
+        crate::cli::verification_record::close_completed_work_event_obligation_locked(
+            worktree, record,
+        )
+    {
+        tracing::warn!(%error, "completed execution retains failed Work receipt cleanup for audit");
+    }
+    let mut state = match gwt_core::skill_state::load(worktree, crate::cli::build::SKILL_NAME) {
+        Ok(Some(state)) => state,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(%error, "completed execution retains unreadable build bookkeeping for audit");
+            return;
+        }
     };
     if state.active
         && state.owner_spec == Some(record.owner_number)
         && state.session_id == record.primary_session_id
     {
         state.active = false;
-        gwt_core::skill_state::save(worktree, crate::cli::build::SKILL_NAME, &state)?;
+        if let Err(error) =
+            gwt_core::skill_state::save(worktree, crate::cli::build::SKILL_NAME, &state)
+        {
+            tracing::warn!(%error, "completed execution retains failed build bookkeeping cleanup for audit");
+        }
     }
-    Ok(())
 }
 
 /// Complete an active execution only when the exact plan/run snapshot is
@@ -11889,7 +13196,7 @@ fn evaluate_pr_handoff(
     ready_handoff: bool,
     allow_ready_adjudication: bool,
 ) -> Result<Vec<crate::cli::verification_record::VerificationAdjudicationRef>, String> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -11933,10 +13240,13 @@ fn evaluate_pr_handoff(
         }
     };
     if caller_authenticated.is_err() {
-        return Err(
-            "PR mutation refused: current execution authority requires the exact durable owning Session and generation binding; relaunch or continue the owning Session before retrying."
-                .to_string(),
-        );
+        return Err(format!(
+            "PR mutation refused: current execution authority requires the exact durable owning Session and generation binding; relaunch or continue the owning Session before retrying.{}",
+            crate::cli::verification_record::current_holder_recovery_guidance(
+                &worktree,
+                session_id.as_deref(),
+            ),
+        ));
     }
     let Some(session_id) = session_id else {
         return Ok(Vec::new());
@@ -12041,6 +13351,11 @@ pub enum ExecutionCommand {
     Repair {
         reason: String,
     },
+    /// Registered PM recovery for an absent Session that cannot resume.
+    RepairSession {
+        session_id: String,
+        reason: String,
+    },
     /// Ask the current Host to establish producing authority for this Session.
     Continue {
         operation_id: String,
@@ -12121,7 +13436,7 @@ pub struct ExecutionRepairDiagnosis {
     pub outcome: String,
     pub repair_id: String,
     pub new_generation_id: String,
-    pub repaired_at: DateTime<Utc>,
+    pub repaired_at: UtcTimestamp,
     pub source_kinds: Vec<ExecutionRepairSourceKind>,
 }
 
@@ -12175,7 +13490,7 @@ pub struct BindingRepairOutcomeRecord {
     pub owner: ExecutionOwnerKey,
     pub binding: gwt_agent::SessionExecutionBinding,
     pub outcome: BindingRepairOutcome,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     pub content_hash: String,
 }
 
@@ -12192,7 +13507,7 @@ pub struct ExecutionBindingRepairDiagnosis {
     pub host_instance_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_generation_id: Option<String>,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: UtcTimestamp,
     pub matches_current_generation: bool,
     pub validated: bool,
 }
@@ -12211,7 +13526,7 @@ pub fn new_binding_repair_outcome_record(
         owner,
         binding: binding.clone(),
         outcome,
-        recorded_at: Utc::now(),
+        recorded_at: UtcTimestamp::now(),
         content_hash: String::new(),
     }
 }
@@ -12358,7 +13673,7 @@ fn obligation_revival_diagnosis(
     session_id: &str,
     warnings: &mut Vec<String>,
 ) -> Option<ExecutionObligationRevivalDiagnosis> {
-    use crate::cli::action_obligation::ObligationRevivalOutcome;
+    use crate::cli::action_obligation::{ObligationRevivalOutcome, RevivalRecordCheck};
     match crate::cli::action_obligation::load_revival_record(worktree, session_id) {
         Ok(Some(record)) => {
             match &record.result {
@@ -12375,10 +13690,20 @@ fn obligation_revival_diagnosis(
         Ok(None) => None,
         Err(error) => {
             let validation =
-                crate::cli::action_obligation::revival_record_validation_failure(&error).cloned();
+                crate::cli::action_obligation::revival_record_validation_failure(&error);
+            // A worktree can retain the previous session's intact revival record.
+            if validation.is_some_and(|failure| {
+                failure.check == RevivalRecordCheck::Identity
+                    && failure.expected_content_hash == failure.actual_content_hash
+            }) {
+                return None;
+            }
             let error = error.to_string();
             warnings.push(format!("obligation revival status is unreadable: {error}"));
-            Some(ExecutionObligationRevivalDiagnosis::StatusUnreadable { error, validation })
+            Some(ExecutionObligationRevivalDiagnosis::StatusUnreadable {
+                error,
+                validation: validation.cloned(),
+            })
         }
     }
 }
@@ -12392,22 +13717,27 @@ struct LiveSettlementDiagnosis {
     warnings: Vec<String>,
 }
 
+fn settlement_severity_label(
+    status: &crate::cli::verification_record::WorkEventSettlementStatus,
+) -> String {
+    use crate::cli::verification_record::WorkEventSettlementSeverity;
+    match status.severity() {
+        WorkEventSettlementSeverity::Clear => "clear",
+        WorkEventSettlementSeverity::Warning => "warning",
+        WorkEventSettlementSeverity::Blocked => "blocked",
+    }
+    .to_string()
+}
+
 fn live_settlement_diagnosis(
     worktree: &Path,
     status: crate::cli::verification_record::WorkEventSettlementStatus,
 ) -> LiveSettlementDiagnosis {
     use crate::cli::verification_record::{
         WorkEventDirtyBasis, WorkEventPathState, WorkEventSettlementBlocker,
-        WorkEventSettlementSeverity, WorkEventSettlementStatus,
+        WorkEventSettlementStatus,
     };
-    let severity = |status: &WorkEventSettlementStatus| {
-        match status.severity() {
-            WorkEventSettlementSeverity::Clear => "clear",
-            WorkEventSettlementSeverity::Warning => "warning",
-            WorkEventSettlementSeverity::Blocked => "blocked",
-        }
-        .to_string()
-    };
+    let severity = settlement_severity_label;
     let path_dirty = matches!(
         status,
         WorkEventSettlementStatus::Blocked(
@@ -12423,7 +13753,7 @@ fn live_settlement_diagnosis(
             warnings: Vec::new(),
         };
     }
-    match crate::cli::verification_record::work_event_dirty_paths(worktree) {
+    match crate::cli::verification_record::work_event_dirty_paths_for_diagnosis(worktree) {
         Ok(dirty_paths) if dirty_paths.is_empty() => LiveSettlementDiagnosis {
             status: None,
             severity: "unknown".to_string(),
@@ -12685,6 +14015,25 @@ fn probe_blocked_build_abort_recovery(
         }
         Err(error) => return unavailable(GovernanceCause::Integrity, &error.to_string()),
     }
+    match crate::agent_project_state::snapshot_done_build_abort_authority(
+        worktree,
+        session_id,
+        owner_number,
+    ) {
+        Ok(Some(_)) => {
+            let mut probe = RecoveryProbe::available(
+                "build.abort",
+                GovernanceMetadata {
+                    target_state: Some("build_inactive".into()),
+                    ..governance
+                },
+            );
+            probe.reason = Some("Current Blocked execution has an exact Done Work and same active build; build.abort requires a non-empty reason and ends only the build lifecycle, preserving Done Work and execution history".into());
+            return probe;
+        }
+        Ok(None) => {}
+        Err(error) => return unavailable(GovernanceCause::Authority, &error.to_string()),
+    }
     match crate::agent_project_state::snapshot_bound_terminal_compatibility_authority(
         worktree,
         session_id,
@@ -12723,7 +14072,7 @@ enum ExecutionDiagnosisMode {
     Projection,
 }
 
-const PROTECTED_RECOVERY_OPERATIONS: [&str; 7] = [
+const PROTECTED_RECOVERY_OPERATIONS: [&str; 9] = [
     "build.abort",
     "execution.continue",
     "execution.repair",
@@ -12731,6 +14080,8 @@ const PROTECTED_RECOVERY_OPERATIONS: [&str; 7] = [
     "execution.reopen",
     "workspace.update",
     "workspace.ensure",
+    "workspace.reopen",
+    "workspace.repair_close_proof",
 ];
 
 /// Verification recoveries that `verify.*` accepts only from the Session
@@ -12801,7 +14152,7 @@ fn gate_closed_refused_recoveries(
 /// Ordered so that a name containing another is matched first;
 /// [`recovery_operations_named_in`] then reports the specific operation rather
 /// than the one embedded in it.
-pub const AGENT_RECOVERY_OPERATIONS: [&str; 20] = [
+pub const AGENT_RECOVERY_OPERATIONS: [&str; 23] = [
     "execution.settle_delivered",
     "pr.create_from_ci",
     "execution.release_prepared",
@@ -12813,10 +14164,13 @@ pub const AGENT_RECOVERY_OPERATIONS: [&str; 20] = [
     "execution.adopt",
     "workspace.ensure",
     "workspace.update",
+    "workspace.reopen",
+    "workspace.repair_close_proof",
     // Issue #4465: the container-ambiguity refusal names these three. They
     // were absent, so the one refusal that actually needed a prune route could
     // not carry it across the bridge and the agent was left guessing.
     "workspace.work_prune",
+    "workspace.work_repair",
     "workspace.candidates",
     "workspace.join",
     // Issue #5288: exact registered-PM supersession, live member stop, and
@@ -12915,7 +14269,7 @@ fn base_execution_recoveries(
 /// (Issue #4217 FR-002).
 ///
 /// `GWT_AUTONOMOUS_EXECUTION` is written only when the project opted into
-/// unattended autonomous mode, so an Issue Monitor launch made while that
+/// unattended autonomous mode, so an Issues launch made while that
 /// preference reads false looked human-driven to every gate downstream — the
 /// agent then demanded a visual check from a human who was never there
 /// (#3777, #3697). The Session record is written by the launcher on every
@@ -12952,7 +14306,7 @@ pub fn session_launch_route_from_session(session: &gwt_agent::Session) -> gwt_ag
     session.launch_route
 }
 
-/// Whether the Issue Monitor composed this session's launch prompt.
+/// Whether Issues composed this session's launch prompt.
 ///
 /// The prompt is written into `launch_args` by the launcher and says so in
 /// its own words, so it is evidence from the launch route itself — the same
@@ -12962,19 +14316,19 @@ fn launched_by_issue_monitor(session: &gwt_agent::Session) -> bool {
     session
         .launch_args
         .iter()
-        .any(|arg| arg.contains(crate::issue_monitor::ISSUE_MONITOR_LAUNCH_PROVENANCE))
+        .any(|arg| crate::issue_monitor::has_issue_monitor_launch_provenance(arg))
 }
 
-/// Whether a settlement reason blames a human who was supposed to look at the
-/// change.
+/// Find the marker claiming an absent human verifier, excluding declared
+/// `n/a` or `deferred` results without hiding other claims in the same text.
 ///
 /// The agent's own automated `Agent Visual Check` is deliberately excluded: a
 /// headed run that found console errors is a real defect, not an absent
 /// reviewer, and refusing to record it would hide a genuine blocker.
-fn blames_absent_human_verification(text: &str) -> bool {
+fn absent_human_verification_claim(text: &str) -> Option<&'static str> {
     let lowered = text.to_ascii_lowercase();
     if lowered.contains("agent visual check") {
-        return false;
+        return None;
     }
     [
         "user verification",
@@ -12984,8 +14338,24 @@ fn blames_absent_human_verification(text: &str) -> bool {
         "ユーザー確認",
         "ユーザ確認",
     ]
-    .iter()
-    .any(|needle| lowered.contains(needle))
+    .into_iter()
+    .find(|needle| {
+        lowered.match_indices(needle).any(|(index, _)| {
+            let suffix = &lowered[index + needle.len()..];
+            let Some(value) = suffix.strip_prefix(" result") else {
+                return true;
+            };
+            let value = value.trim_start_matches([' ', '\t', ':', '：', '*', '`', 'は']);
+            !["n/a", "deferred"].iter().any(|status| {
+                value.strip_prefix(status).is_some_and(|rest| {
+                    rest.chars().next().is_none_or(|ch| {
+                        ch.is_whitespace()
+                            || matches!(ch, '(' | ')' | '.' | ',' | ';' | '。' | '*' | '`')
+                    })
+                })
+            })
+        })
+    })
 }
 
 /// Issue #4217 AC-6: refuse a terminal block whose only blocker is that
@@ -13004,20 +14374,27 @@ fn autonomous_verification_block_refusal(
     if route != Some(gwt_agent::LaunchRoute::Autonomous) {
         return None;
     }
-    let names_absent_human = blames_absent_human_verification(reason)
-        || missing_verification.is_some_and(blames_absent_human_verification);
-    if !names_absent_human {
-        return None;
-    }
+    let (field, marker) = [
+        ("params.reason", reason),
+        (
+            "params.missing_verification",
+            missing_verification.unwrap_or_default(),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(field, text)| {
+        absent_human_verification_claim(text).map(|marker| (field, marker))
+    })?;
     Some(format!(
-        "execution: blocked refused — this is an autonomous launch \
+        "execution: blocked refused — matched `{marker}` in {field}; this is an autonomous launch \
          (launch_route: autonomous), so a missing user or visual verification \
          is not a blocker: nobody is watching by design. Record \
          `{label} n/a (autonomous)` in the PR body. Run the required automated \
          verification, including headed E2E for UI changes, hand off a Ready PR \
          for CI auto-merge, and settle this execution normally. If \
-         something else is genuinely blocking you, restate params.reason \
-         without the verification clause.\n",
+         something else is genuinely blocking you, describe that blocker and \
+         record `{label} n/a (autonomous)` (or `{label} deferred`) as a separate \
+         status declaration; these values do not claim a missing reviewer.\n",
         label = gwt_git::pr_status::USER_VERIFICATION_RESULT_LABEL,
     ))
 }
@@ -13029,6 +14406,7 @@ pub fn diagnose(worktree: &Path, session_id: Option<&str>) -> ExecutionDiagnosis
         worktree,
         session_id,
         ExecutionDiagnosisMode::OperationLocal,
+        None,
         None,
     )
 }
@@ -13053,6 +14431,7 @@ pub fn diagnose_for_projection(
         session_id,
         ExecutionDiagnosisMode::Projection,
         session.as_ref(),
+        None,
     )
 }
 
@@ -13065,6 +14444,20 @@ pub fn diagnose_for_projection_with_session(
     session_id: Option<&str>,
     session: Option<&gwt_agent::Session>,
 ) -> ExecutionDiagnosisSnapshot {
+    diagnose_for_projection_with_owner_ledgers(worktree, session_id, session, None)
+}
+
+/// [`diagnose_for_projection_with_session`] for a caller diagnosing many Work
+/// rows in one projection build: `owner_ledgers` lets those rows share one
+/// decode of the owner ledger store. `None` reads the store for this call.
+#[doc(hidden)]
+#[must_use]
+pub fn diagnose_for_projection_with_owner_ledgers(
+    worktree: &Path,
+    session_id: Option<&str>,
+    session: Option<&gwt_agent::Session>,
+    owner_ledgers: Option<&ProjectionOwnerLedgerCache>,
+) -> ExecutionDiagnosisSnapshot {
     let session_id = session_id.map(str::trim).filter(|value| !value.is_empty());
     let session = session.filter(|session| Some(session.id.as_str()) == session_id);
     diagnose_with_mode(
@@ -13072,6 +14465,7 @@ pub fn diagnose_for_projection_with_session(
         session_id,
         ExecutionDiagnosisMode::Projection,
         session,
+        owner_ledgers,
     )
 }
 
@@ -13080,6 +14474,7 @@ fn diagnose_with_mode(
     session_id: Option<&str>,
     mode: ExecutionDiagnosisMode,
     projection_session: Option<&gwt_agent::Session>,
+    owner_ledgers: Option<&ProjectionOwnerLedgerCache>,
 ) -> ExecutionDiagnosisSnapshot {
     let session_id = session_id.map(str::trim).filter(|value| !value.is_empty());
     let recovery_context = (mode == ExecutionDiagnosisMode::OperationLocal)
@@ -13154,7 +14549,7 @@ fn diagnose_with_mode(
             .flatten(),
     };
 
-    let record = match load(worktree) {
+    let record = match load_with_owner_ledgers(worktree, owner_ledgers) {
         Ok(Some(record)) => record,
         Ok(None) => {
             return finalize_diagnosis(
@@ -13219,7 +14614,9 @@ fn diagnose_with_mode(
         number: record.owner_number,
     };
     match load_generation_ledger(worktree, owner) {
-        Ok(Some(ledger)) if generation_ledger_integrity_ok(&ledger) => {
+        // The strict loader has already validated this immutable ledger and
+        // its worktree pointer/projection. Revalidating adds no fresh facts.
+        Ok(Some(ledger)) => {
             snapshot.generation_id = Some(ledger.current_generation_id.clone());
             let mut continuation_evidence = Vec::new();
             if let Some(attempt) = ledger
@@ -13353,13 +14750,6 @@ fn diagnose_with_mode(
                 },
             }
         }
-        Ok(Some(_)) => {
-            snapshot.binding_state = ExecutionBindingState::Corrupt;
-            snapshot.binding_cause = "generation_ledger_integrity_failure".to_string();
-            snapshot
-                .warnings
-                .push("generation ledger integrity validation failed".to_string());
-        }
         Ok(None) => {
             snapshot.binding_state = ExecutionBindingState::Missing;
             snapshot.binding_cause = "generation_ledger_missing".to_string();
@@ -13393,7 +14783,7 @@ fn diagnose_with_mode(
             }
         }
         if snapshot.binding_state == ExecutionBindingState::Bound
-            && std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
+            && gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some()
         {
             match crate::daemon_runtime::HookForwardTarget::from_env_strict() {
                 Ok(Some(_)) => {}
@@ -13695,6 +15085,8 @@ fn finalize_recovery_probes(
                 crate::agent_project_state::probe_session_work_mutation_target(worktree, caller),
             ),
             crate::cli::workspace::probe_workspace_ensure(worktree, &ensure_candidate),
+            workspace_reopen_recovery_probe(&snapshot, caller, recovery_context),
+            workspace_close_proof_repair_recovery_probe(&snapshot, caller, recovery_context),
         ]
     } else {
         [
@@ -13705,6 +15097,8 @@ fn finalize_recovery_probes(
             "execution.reopen",
             "workspace.update",
             "workspace.ensure",
+            "workspace.reopen",
+            "workspace.repair_close_proof",
         ]
         .into_iter()
         .map(invalid_execution_recovery_scope_probe)
@@ -13777,8 +15171,9 @@ fn finalize_recovery_probes(
     snapshot.recovery_hint = if prepared_launch {
         Some("prepared_launch_readiness_required".to_string())
     } else if gate_closed && snapshot.available_recoveries.is_empty() {
+        let handoff = recovery_exhausted_pm_handoff(&snapshot, session_id);
         snapshot.warnings.push(format!(
-            "{RECOVERY_HINT_RECOVERY_EXHAUSTED}: the Workspace identity gate is closed and no recovery it admits can lift it (gate-refused: [{}]); record execution.blocked with params.reason and escalate with board.post kind:\"blocked\" or issue.comment",
+            "{RECOVERY_HINT_RECOVERY_EXHAUSTED}: the Workspace identity gate is closed and no recovery it admits can lift it (gate-refused: [{}]); record execution.blocked with params.reason and escalate with board.post kind:\"blocked\" or issue.comment, copying this pm_handoff into the body. {handoff}",
             gate_refused.join(", ")
         ));
         Some(RECOVERY_HINT_RECOVERY_EXHAUSTED.to_string())
@@ -13800,6 +15195,151 @@ fn finalize_recovery_probes(
         snapshot.warnings.push(guidance);
     }
     snapshot
+}
+
+/// Issue #7630 AC-1: when no recovery the identity gate admits remains, the
+/// agent cannot proceed on its own. Name everything a PM needs to take over
+/// in one line, so the escalation does not have to be re-diagnosed: the
+/// owner, the Session, the ECR generation against the Session's bound
+/// generation, and why each probed recovery was refused.
+fn recovery_exhausted_pm_handoff(
+    snapshot: &ExecutionDiagnosisSnapshot,
+    session_id: Option<&str>,
+) -> String {
+    let owner = match (snapshot.owner_kind, snapshot.owner_number) {
+        (Some(kind), Some(number)) => format!("{} #{number}", kind.as_str()),
+        _ => "unknown".to_string(),
+    };
+    let session = session_id.unwrap_or("unknown");
+    let session_generation = session_id
+        .and_then(|id| {
+            gwt_agent::Session::load(
+                &gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml")),
+            )
+            .ok()
+        })
+        .and_then(|session| session.execution_binding)
+        .map_or_else(
+            || "none".to_string(),
+            |binding| binding.identity.generation_id,
+        );
+    let refusals = snapshot
+        .recovery_probes
+        .iter()
+        .filter(|probe| probe.state != crate::cli::governance::RecoveryProbeState::Satisfied)
+        .map(|probe| {
+            format!(
+                "{}={}",
+                probe.operation,
+                probe.reason.as_deref().unwrap_or("unavailable")
+            )
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "pm_handoff: owner={owner} session={session} execution_generation={} \
+         session_generation={session_generation} binding={}({}) refused=[{}]",
+        snapshot.generation_id.as_deref().unwrap_or("none"),
+        serde_json::to_value(snapshot.binding_state)
+            .ok()
+            .and_then(|state| state.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        snapshot.binding_cause,
+        refusals.join(", "),
+    )
+}
+
+/// Advertise Work-only recovery only to the current primary actor while its
+/// execution remains Active and an attributable Done event can be reversed.
+fn workspace_reopen_recovery_probe(
+    snapshot: &ExecutionDiagnosisSnapshot,
+    caller: &str,
+    recovery_context: Option<
+        &Result<crate::agent_project_state::ExecutionRecoveryContext, gwt_core::GwtError>,
+    >,
+) -> crate::cli::governance::RecoveryProbe {
+    use crate::cli::governance::{GovernanceCause, RecoveryProbe};
+    let unavailable = |cause, reason| {
+        RecoveryProbe::unavailable(
+            "workspace.reopen",
+            protected_recovery_metadata(Some(cause), false),
+            reason,
+        )
+    };
+    if snapshot.ecr_status != ExecutionDiagnosisState::Active
+        || snapshot.binding_state != ExecutionBindingState::Bound
+    {
+        return unavailable(
+            GovernanceCause::DomainInvalid,
+            "workspace_reopen_requires_current_active_execution",
+        );
+    }
+    let Some(Ok(context)) = recovery_context else {
+        return invalid_execution_recovery_scope_probe("workspace.reopen");
+    };
+    let claim = crate::cli::workspace::native_primary_provider_session_id();
+    match crate::agent_project_state::diagnose_terminal_work_for_session(
+        context.project_state_root(),
+        caller,
+        claim.as_deref(),
+    ) {
+        Ok(Some(error))
+            if error
+                .details
+                .as_ref()
+                .is_some_and(|details| details.recoverable) =>
+        {
+            RecoveryProbe::available("workspace.reopen", protected_recovery_metadata(None, false))
+        }
+        Ok(None) => unavailable(
+            GovernanceCause::DomainInvalid,
+            "workspace_reopen_requires_observed_done_event",
+        ),
+        _ => unavailable(
+            GovernanceCause::Authority,
+            "workspace_reopen_primary_or_terminal_authority_unavailable",
+        ),
+    }
+}
+
+fn workspace_close_proof_repair_recovery_probe(
+    snapshot: &ExecutionDiagnosisSnapshot,
+    caller: &str,
+    recovery_context: Option<
+        &Result<crate::agent_project_state::ExecutionRecoveryContext, gwt_core::GwtError>,
+    >,
+) -> crate::cli::governance::RecoveryProbe {
+    use crate::cli::governance::{GovernanceCause, RecoveryProbe};
+    let operation = "workspace.repair_close_proof";
+    if snapshot.ecr_status != ExecutionDiagnosisState::Active
+        || snapshot.binding_state != ExecutionBindingState::Bound
+    {
+        return RecoveryProbe::unavailable(
+            operation,
+            protected_recovery_metadata(Some(GovernanceCause::DomainInvalid), false),
+            "close_proof_repair_requires_current_active_execution",
+        );
+    }
+    let Some(Ok(context)) = recovery_context else {
+        return invalid_execution_recovery_scope_probe(operation);
+    };
+    let claim = crate::cli::workspace::native_primary_provider_session_id();
+    match crate::agent_project_state::close_proof_repair_needed_for_session(
+        context.project_state_root(),
+        caller,
+        claim.as_deref(),
+    ) {
+        Ok(true) => RecoveryProbe::available(operation, protected_recovery_metadata(None, false)),
+        Ok(false) => RecoveryProbe::unavailable(
+            operation,
+            protected_recovery_metadata(Some(GovernanceCause::DomainInvalid), false),
+            "close_proof_repair_not_needed",
+        ),
+        Err(_) => RecoveryProbe::unavailable(
+            operation,
+            protected_recovery_metadata(Some(GovernanceCause::Authority), false),
+            "close_proof_repair_primary_or_done_authority_unavailable",
+        ),
+    }
 }
 
 /// The Host permits identity updates only for the exact current Active or
@@ -13970,8 +15510,8 @@ fn terminal_canonical_work_guidance(
             "canonical Work {work_id} is {terminal_status} (terminal); run gwt-execute for {owner} \
              in a new Session using the regular linked-owner fresh launch \
              (Launch Agent / Start Work workflow). \
-             The launch coordinator provides successor Work materialization (#4074) and binding \
-             after authenticated readiness. Preserve the old Work \
+             That launch materializes the successor Work and binds it after authenticated \
+             readiness. Preserve the old Work \
              and Session; release the previous live launch before retrying."
         )
     })
@@ -14150,7 +15690,7 @@ fn execution_reopen_work_prerequisite(
                 format!(
                     "reopen requires an Assigned Session and nonterminal canonical Work: {error}; \
                      use the linked-owner fresh launch (Launch Agent / Start Work) to materialize \
-                     successor Work after authenticated readiness (#4074)"
+                     successor Work after authenticated readiness"
                 ),
             )
         })
@@ -14600,10 +16140,10 @@ enum ExecutionReopenPrerequisites {
     Available {
         record: ExecutionControlRecord,
         binding: Option<gwt_agent::ExecutionBindingIdentity>,
-        blocked_at: DateTime<Utc>,
+        blocked_at: UtcTimestamp,
         plan: Box<crate::cli::verification_record::VerificationPlanRecord>,
         verification: Box<crate::cli::verification_record::VerificationRunRecord>,
-        verification_started_at: DateTime<Utc>,
+        verification_started_at: UtcTimestamp,
     },
     Satisfied {
         record: ExecutionControlRecord,
@@ -15219,29 +16759,27 @@ fn repair_session_binding_if_unchanged(
     let repo_hash = gwt_core::repo_hash::detect_repo_hash(worktree)
         .ok_or_else(|| invalid_generation_data("execution repair repository hash is unavailable"))?
         .to_string();
-    let mut updated = expected_session.clone();
-    let capability_generation = updated
-        .execution_binding
-        .as_ref()
-        .map_or(1, |binding| binding.capability_generation.saturating_add(1));
-    updated
-        .set_execution_binding(Some(gwt_agent::SessionExecutionBinding {
-            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-            session_id: expected_session.id.clone(),
-            repo_hash,
-            owner_kind: owner.kind.as_str().to_string(),
-            owner_number: owner.number,
-            identity,
-            capability_generation,
-        }))
-        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
-    if updated.save_if_unchanged(&gwt_core::paths::gwt_sessions_dir(), expected_session)? {
-        Ok(())
-    } else {
-        Err(recovery_session_changed_error(
-            "durable Session changed before repair binding CAS",
-        ))
-    }
+    update_exact_recovery_session_with_publisher(
+        expected_session,
+        |session| {
+            let capability_generation = session
+                .execution_binding
+                .as_ref()
+                .map_or(1, |binding| binding.capability_generation.saturating_add(1));
+            session
+                .set_execution_binding(Some(gwt_agent::SessionExecutionBinding {
+                    schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+                    session_id: expected_session.id.clone(),
+                    repo_hash,
+                    owner_kind: owner.kind.as_str().to_string(),
+                    owner_number: owner.number,
+                    identity,
+                    capability_generation,
+                }))
+                .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
+        },
+        &mut None,
+    )
 }
 
 fn restore_quarantined_execution_authority(
@@ -15321,6 +16859,7 @@ struct ExecutionRepairPendingCommit {
     quarantined: Vec<QuarantinedExecutionAuthority>,
     audit_dir: PathBuf,
     previous_audit_bytes: Option<Vec<u8>>,
+    workspace_recoveries: Vec<ExternalWorkspaceCommitRecovery>,
 }
 
 fn rollback_pending_execution_repair(
@@ -15376,8 +16915,15 @@ fn repair_corrupt_execution_with_session_snapshot(
     session_id: &str,
     expected_session: &gwt_agent::Session,
     reason: &str,
+    pm_requester: Option<&str>,
 ) -> io::Result<ExecutionRepairOutcome> {
-    repair_corrupt_execution_impl(worktree, session_id, Some(expected_session), reason)
+    repair_corrupt_execution_impl(
+        worktree,
+        session_id,
+        Some(expected_session),
+        reason,
+        pm_requester,
+    )
 }
 
 #[cfg(test)]
@@ -15386,7 +16932,7 @@ fn repair_corrupt_execution(
     session_id: &str,
     reason: &str,
 ) -> io::Result<ExecutionRepairOutcome> {
-    repair_corrupt_execution_impl(worktree, session_id, None, reason)
+    repair_corrupt_execution_impl(worktree, session_id, None, reason, None)
 }
 
 fn repair_corrupt_execution_impl(
@@ -15394,6 +16940,7 @@ fn repair_corrupt_execution_impl(
     session_id: &str,
     expected_session: Option<&gwt_agent::Session>,
     reason: &str,
+    pm_requester: Option<&str>,
 ) -> io::Result<ExecutionRepairOutcome> {
     if reason.trim().is_empty() {
         return Err(io::Error::new(
@@ -15417,6 +16964,19 @@ fn repair_corrupt_execution_impl(
     let authority_expectation =
         discover_repair_authority_expectation(&worktree, session_id, &trusted_dir)?;
     let owner = authority_expectation.owner;
+    let pm_holder = if pm_requester.is_some() {
+        let holder = authority_expectation.projection.as_deref()
+            .and_then(|bytes| serde_json::from_slice::<ExecutionControlRecord>(bytes).ok())
+            .map(hydrate_recovery_envelopes)
+            .filter(|record| integrity_ok(record)
+                && record.owner_kind == owner.kind && record.owner_number == owner.number
+                && !record.primary_session_id.trim().is_empty())
+            .ok_or_else(|| invalid_generation_data(
+                "execution PM repair cannot prove the current holder from trusted authority; inspect execution.status in the owning Session/worktree"))?;
+        Some(holder.primary_session_id)
+    } else {
+        None
+    };
     let fallback_session_snapshot = gwt_agent::Session::load(
         &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
     )
@@ -15425,7 +16985,7 @@ fn repair_corrupt_execution_impl(
     #[cfg(test)]
     inject_repair_owner_activation_race_if_requested(&worktree);
     with_generation_activation_leases(&worktree, owner, |context| {
-        let repair = || {
+        let repair = |workspace_recoveries: Vec<ExternalWorkspaceCommitRecovery>| {
             // Owner discovery happens before the activation leases so the
             // lock target can be selected. Revalidate global authority only
             // after global -> owner -> exact Session are all held; otherwise
@@ -15433,6 +16993,47 @@ fn repair_corrupt_execution_impl(
             // quarantined as though it were the originally observed corrupt
             // authority.
             validate_repair_authority_expectation(context, session_id, &authority_expectation)?;
+            if let Some(requester) = pm_requester {
+                if gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+                    .ok()
+                    .as_deref()
+                    != Some(requester)
+                    || !crate::cli::pm::caller_is_registered_pm(&worktree)
+                {
+                    return Err(io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        "execution PM repair requires the registered requesting PM",
+                    ));
+                }
+                let session = expected_session.expect("PM repair requires a validated Session");
+                if gwt_core::repo_hash::detect_repo_hash(&worktree)
+                    .as_ref()
+                    .map(|hash| hash.as_str())
+                    != session.repo_hash.as_deref()
+                {
+                    return Err(generation_conflict(
+                        "execution PM repair target repository changed after validation",
+                    ));
+                }
+                if session.linked_issue_number != Some(owner.number) {
+                    return Err(generation_conflict(
+                        "execution PM repair target Session does not match the discovered owner",
+                    ));
+                }
+                require_absent_pm_repair_target(session)?;
+            }
+            // Capture the exact pre-publication Session before quarantining any
+            // authority. A crash after activation can safely finish this CAS.
+            let binding_target = pm_requester
+                .map(|_| {
+                    let session = expected_session.expect("PM repair has a validated Session");
+                    Ok::<_, io::Error>(ExecutionRepairBindingTarget {
+                        session_id: session.id.clone(),
+                        worktree_path: worktree.clone(),
+                        preimage_hash: sha256_hex(canonical_recovery_session_snapshot(session)?),
+                    })
+                })
+                .transpose()?;
             let audit_dir = repair_audit_dir(context)?;
             let previous_audit_bytes = match fs::read(audit_dir.join(EXECUTION_REPAIR_AUDIT_FILE)) {
                 Ok(bytes) => Some(bytes),
@@ -15571,7 +17172,7 @@ fn repair_corrupt_execution_impl(
                 ));
             }
 
-            let now = Utc::now();
+            let now = UtcTimestamp::now();
             let mut record = ExecutionControlRecord {
                 owner_kind: owner.kind,
                 owner_number: owner.number,
@@ -15636,12 +17237,19 @@ fn repair_corrupt_execution_impl(
                 .collect::<Vec<_>>();
             let mut audit = ExecutionRepairAudit {
                 repair_id: repair_id.clone(),
-                actor_session_id: session_id.to_string(),
+                actor_session_id: pm_requester.unwrap_or(session_id).to_string(),
                 owner,
-                reason: reason.to_string(),
+                reason: match pm_requester {
+                    Some(requester) => {
+                        format!("PM {requester} repairing Session {session_id}: {reason}")
+                    }
+                    None => reason.to_string(),
+                },
                 sources: audit_sources.clone(),
                 new_generation_id: generation_id.clone(),
-                repaired_at: Utc::now(),
+                workspace_recoveries: workspace_recoveries.clone(),
+                binding_target,
+                repaired_at: UtcTimestamp::now(),
                 previous_audit_hash: audits
                     .last()
                     .map_or_else(String::new, |entry| entry.content_hash.clone()),
@@ -15781,13 +17389,79 @@ fn repair_corrupt_execution_impl(
                 quarantined,
                 audit_dir,
                 previous_audit_bytes,
+                workspace_recoveries,
             })
         };
-        let mut pending = match expected_session {
-            Some(expected_session) => with_exact_recovery_session_lease(expected_session, repair),
-            None => repair(),
+        let mut pending = match (expected_session, pm_holder.as_deref()) {
+            (Some(expected_session), Some(holder_id)) => {
+                let sessions = gwt_core::paths::gwt_sessions_dir();
+                let related = pm_repair_owner_sessions(&worktree, owner, &authority_expectation)?;
+                let mut ids = related
+                    .iter()
+                    .map(|session| session.id.as_str())
+                    .collect::<Vec<_>>();
+                ids.extend([session_id, holder_id]);
+                // The projection may lag an owner-wide successor or a concurrent
+                // predecessor. Lease every owner Session, not only its holder.
+                let _sessions = gwt_agent::acquire_session_path_leases(&sessions, &ids)?;
+                let current = pm_repair_owner_sessions(&worktree, owner, &authority_expectation)?;
+                if related
+                    .iter()
+                    .map(|s| &s.id)
+                    .ne(current.iter().map(|s| &s.id))
+                {
+                    return Err(generation_conflict(
+                        "execution PM repair owner Sessions changed; retry execution.status",
+                    ));
+                }
+                for session in &related {
+                    ensure_recovery_session_snapshot_unchanged(
+                        &gwt_agent::inspect_session_path(
+                            &sessions.join(format!("{}.toml", session.id)),
+                        ),
+                        session,
+                    )?;
+                    require_absent_pm_repair_target(session)?;
+                }
+                let inventory = crate::session_inventory::observe_sessions(&worktree, &sessions);
+                if !inventory.uncertainties.is_empty()
+                    || inventory
+                        .sessions
+                        .iter()
+                        .any(|session| ids.contains(&session.session_id.as_str()))
+                {
+                    return Err(generation_conflict("execution PM repair owner runtime inventory is uncertain; inspect execution.status"));
+                }
+                ensure_recovery_session_snapshot_unchanged(
+                    &gwt_agent::inspect_session_path(&sessions.join(format!("{session_id}.toml"))),
+                    expected_session,
+                )?;
+                let holder = crate::agent_project_state::resolve_execution_recovery_context(
+                    &worktree, holder_id,
+                )
+                .map_err(io::Error::other)?;
+                if holder.worktree() != worktree
+                    || holder.session().linked_issue_number != Some(owner.number)
+                {
+                    return Err(generation_conflict(
+                        "execution PM repair holder scope mismatch",
+                    ));
+                }
+                require_absent_pm_repair_target(holder.session())?;
+                repair(pm_repair_workspace_recoveries(&worktree, owner, &related)?)
+            }
+            (Some(expected_session), None) => {
+                with_exact_recovery_session_lease(expected_session, || repair(Vec::new()))
+            }
+            (None, _) => repair(Vec::new()),
         }?;
 
+        #[cfg(test)]
+        if REPAIR_INTERRUPT_BEFORE_BINDING.with(|flag| flag.replace(false)) {
+            return Err(io::Error::other(
+                "injected interruption after activation before Session binding",
+            ));
+        }
         #[cfg(test)]
         inject_repair_binding_session_race_if_requested(session_id);
         #[cfg(test)]
@@ -15830,8 +17504,491 @@ fn repair_corrupt_execution_impl(
                 "execution_repair_binding_warning: fresh authority is valid, but the Session projection was not updated: {error}"
             )),
         }
+        // Binding publication is the last rollback boundary. Workspace
+        // decisions are irreversible; retain fresh authority and its audit on
+        // Busy/IO so exact-operation release can resume after interruption.
+        for recovery in &pending.workspace_recoveries {
+            if let Err(error) = resolve_repair_workspace_recovery(recovery) {
+                pending.outcome.warnings.push(format!(
+                    "execution repair preserved pending Workspace operation {}: {error}; run execution.release_prepared with issue/spec {}, operation_id {}, and a non-empty reason",
+                    recovery.operation_id, owner.number, recovery.operation_id,
+                ));
+            }
+        }
         Ok(pending.outcome)
     })
+}
+
+fn recover_audited_repair_workspace_commit(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    operation_id: &str,
+) -> io::Result<Option<(String, ExternalWorkspaceCommitResolution)>> {
+    let caller = GenerationTransactionContext::resolve(worktree, owner)?;
+    let root = caller
+        .worktree_trusted_dir
+        .parent()
+        .ok_or_else(|| generation_conflict("execution repair audit repository is unknown"))?
+        .join("execution-repairs");
+    let Some(ledger) = load_owner_generation_ledger_from_context(&caller)? else {
+        return Ok(None);
+    };
+    let scopes = ledger
+        .generations
+        .iter()
+        .filter(|generation| generation.identity.entrypoint == "execution.repair")
+        .map(|generation| generation.identity.worktree_binding_hash.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut matches = Vec::new();
+    for scope in scopes {
+        for audit in load_repair_audits(&root.join(&scope))? {
+            if audit.owner != owner
+                || !ledger.generations.iter().any(|generation| {
+                    generation.identity.generation_id == audit.new_generation_id
+                        && generation.identity.entrypoint == "execution.repair"
+                        && generation.identity.worktree_binding_hash == scope
+                })
+            {
+                continue;
+            }
+            for recovery in &audit.workspace_recoveries {
+                if recovery.operation_id == operation_id {
+                    matches.push((audit.clone(), scope.clone(), recovery.clone()));
+                }
+            }
+        }
+    }
+    if matches.is_empty() {
+        return Ok(None);
+    }
+    let [(audit, scope, recovery)] = matches.as_slice() else {
+        return Err(generation_conflict(
+            "execution repair Workspace audit is ambiguous; inspect execution.status",
+        ));
+    };
+    let target = if let Some(binding) = &audit.binding_target {
+        dunce::canonicalize(&binding.worktree_path)?
+    } else {
+        // Older audits can validate an already-published binding, but cannot
+        // authorize overwriting Session metadata without its preimage.
+        let candidates = gwt_git::worktree::WorktreeManager::new(worktree)
+            .list()
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .into_iter()
+            .filter_map(|entry| dunce::canonicalize(entry.path).ok())
+            .filter(|path| worktree_binding_hash(path) == *scope)
+            .collect::<Vec<_>>();
+        let [target] = candidates.as_slice() else {
+            return Err(generation_conflict(
+                "execution repair target worktree is missing or ambiguous",
+            ));
+        };
+        target.clone()
+    };
+    let target_context = GenerationTransactionContext::resolve(&target, owner)?;
+    if target_context.owner_dir != caller.owner_dir
+        || target_context.worktree_binding_hash != *scope
+    {
+        return Err(generation_conflict(
+            "execution repair audit target repository/worktree changed",
+        ));
+    }
+    // Acquire the actual target's global -> owner lease before its Session.
+    // Recheck materialization after discovery and resume binding publication
+    // before any irreversible Workspace decision.
+    with_generation_activation_leases(&target, owner, |context| {
+        let ledger = load_owner_generation_ledger_from_context(context)?.ok_or_else(|| {
+            generation_conflict("execution repair Workspace authority is missing")
+        })?;
+        let generation = ledger
+            .generations
+            .iter()
+            .find(|generation| {
+                generation.identity.generation_id == audit.new_generation_id
+                    && generation.identity.entrypoint == "execution.repair"
+                    && generation.identity.worktree_binding_hash == *scope
+            })
+            .ok_or_else(|| {
+                generation_conflict(
+                    "execution repair Workspace audit has no materialized authority",
+                )
+            })?;
+        if ledger.current_generation_id != audit.new_generation_id {
+            return Err(generation_conflict(
+                "execution repair Workspace authority was superseded; inspect execution.status",
+            ));
+        }
+        if gwt_core::repo_hash::detect_repo_hash(&recovery.worktree_path)
+            != gwt_core::repo_hash::detect_repo_hash(worktree)
+        {
+            return Err(generation_conflict(
+                "execution repair Workspace target repository changed",
+            ));
+        }
+        match heal_missing_generation_publication_under_lease(context)? {
+            GenerationPublicationHeal::AlreadyPublished
+            | GenerationPublicationHeal::Republished => {}
+            _ => {
+                return Err(generation_conflict(
+                    "execution repair Workspace publication changed; inspect execution.status",
+                ));
+            }
+        }
+        resume_audited_repair_session_binding(
+            &target,
+            owner,
+            &ledger,
+            generation,
+            audit.binding_target.as_ref(),
+        )?;
+        Ok(Some((
+            audit.new_generation_id.clone(),
+            resolve_repair_workspace_recovery(recovery)?,
+        )))
+    })
+}
+
+fn resume_audited_repair_session_binding(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    ledger: &ExecutionGenerationLedger,
+    generation: &ExecutionGeneration,
+    target: Option<&ExecutionRepairBindingTarget>,
+) -> io::Result<()> {
+    let session_id = &generation.identity.initial_session_id;
+    if target.is_some_and(|target| target.session_id != *session_id) {
+        return Err(generation_conflict(
+            "execution repair audit Session target disagrees",
+        ));
+    }
+    let context =
+        crate::agent_project_state::resolve_execution_recovery_context(worktree, session_id)
+            .map_err(io::Error::other)?;
+    if context.session().linked_issue_number != Some(owner.number) {
+        return Err(generation_conflict(
+            "execution repair Session owner changed",
+        ));
+    }
+    let identity = execution_binding_for_generation(ledger, generation);
+    let repo_hash = gwt_core::repo_hash::detect_repo_hash(worktree)
+        .ok_or_else(|| generation_conflict("execution repair repository is unknown"))?
+        .to_string();
+    update_exact_recovery_session_with_publisher(
+        context.session(),
+        |session| {
+            if session.execution_binding.as_ref().is_some_and(|binding| {
+                binding.schema_version == gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION
+                    && binding.capability_generation > 0
+                    && binding.session_id == *session_id
+                    && binding.repo_hash == repo_hash
+                    && binding.owner_number == owner.number
+                    && binding.owner_kind == owner.kind.as_str()
+                    && execution_binding_authorizes_lifecycle_descendant(
+                        ledger,
+                        generation,
+                        session_id,
+                        &binding.identity,
+                    )
+            }) {
+                return Ok(());
+            }
+            let preimage_hash = sha256_hex(canonical_recovery_session_snapshot(session)?);
+            if target.is_none_or(|target| target.preimage_hash != preimage_hash) {
+                return Err(recovery_session_changed_error("Session changed or lacks an audited binding preimage; inspect execution.status"));
+            }
+            if current_execution_binding(worktree, owner)? != Some(identity.clone()) {
+                return Err(generation_conflict(
+                    "repair generation changed before Session binding retry",
+                ));
+            }
+            require_absent_pm_repair_target(session)?;
+            let capability_generation = session
+                .execution_binding
+                .as_ref()
+                .map_or(1, |binding| binding.capability_generation.saturating_add(1));
+            session
+                .set_execution_binding(Some(gwt_agent::SessionExecutionBinding {
+                    schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+                    session_id: session_id.clone(),
+                    repo_hash,
+                    owner_kind: owner.kind.as_str().to_string(),
+                    owner_number: owner.number,
+                    identity,
+                    capability_generation,
+                }))
+                .map_err(io::Error::other)
+        },
+        &mut None,
+    )
+}
+
+fn pm_repair_workspace_recoveries(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    sessions: &[gwt_agent::Session],
+) -> io::Result<Vec<ExternalWorkspaceCommitRecovery>> {
+    let repo = gwt_core::repo_hash::detect_repo_hash(worktree)
+        .ok_or_else(|| generation_conflict("execution PM repair repository is unknown"))?;
+    let mut recoveries = Vec::new();
+    let mut mismatches = std::collections::BTreeSet::new();
+    for session in sessions {
+        let root = session
+            .project_state_root
+            .as_deref()
+            .unwrap_or(&session.worktree_path);
+        if !root.exists() || !session.worktree_path.exists() {
+            continue;
+        }
+        let root = dunce::canonicalize(root)?;
+        let event_root = dunce::canonicalize(&session.worktree_path)?;
+        if gwt_core::repo_hash::detect_repo_identity(&root).map(|identity| identity.hash)
+            != Some(repo.clone())
+            || gwt_core::repo_hash::detect_repo_hash(&event_root) != Some(repo.clone())
+        {
+            return Err(generation_conflict(
+                "execution PM repair Workspace repository is unknown or foreign",
+            ));
+        }
+        let recovery = match gwt_core::workspace_projection::inspect_workspace_state_external_commit_recovery_for_work_event_root(&root, &event_root) {
+            Ok(Some(recovery)) => recovery,
+            Ok(None) => continue,
+            Err(gwt_core::GwtError::ExternalWorkspacePathPairMismatch { operation_id }) => {
+                mismatches.insert((gwt_core::paths::gwt_workspace_projection_path_for_repo_path(&root), operation_id));
+                continue;
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        // The same project root can have several historical Session roots.
+        // Only the launch Session can nominate its legacy reconciliation root.
+        if recovery.project_state_root.is_some() && recovery.session_id != session.id {
+            mismatches.insert((recovery.current_path.clone(), recovery.operation_id.clone()));
+            continue;
+        }
+        let scoped = [
+            format!("Issue #{}", owner.number),
+            format!("SPEC-{}", owner.number),
+        ]
+        .contains(&recovery.owner)
+            && sessions.iter().any(|session| {
+                session.id == recovery.session_id
+                    && session.linked_issue_number == Some(owner.number)
+                    && dunce::canonicalize(&session.worktree_path)
+                        .ok()
+                        .zip(dunce::canonicalize(&recovery.worktree_path).ok())
+                        .is_some_and(|(session, transaction)| session == transaction)
+            });
+        if !scoped {
+            return Err(generation_conflict("execution PM repair found a foreign or unknown pending Workspace launch; inspect execution.status without deleting markers"));
+        }
+        if !recoveries.contains(&recovery) {
+            recoveries.push(recovery);
+        }
+    }
+    if mismatches.iter().any(|(current_path, operation_id)| {
+        !recoveries.iter().any(|recovery| {
+            &recovery.current_path == current_path && &recovery.operation_id == operation_id
+        })
+    }) {
+        return Err(generation_conflict("pending Workspace operation has no validated Session root pair; inspect execution.status without deleting markers"));
+    }
+    Ok(recoveries)
+}
+
+fn resolve_repair_workspace_recovery(
+    recovery: &ExternalWorkspaceCommitRecovery,
+) -> io::Result<ExternalWorkspaceCommitResolution> {
+    let resolution =
+        gwt_core::workspace_projection::resolve_workspace_state_external_commit_recovery(recovery)
+            .map_err(io::Error::other)?;
+    match resolution {
+        ExternalWorkspaceCommitResolution::Committed | ExternalWorkspaceCommitResolution::Rejected => Ok(resolution),
+        ExternalWorkspaceCommitResolution::Busy | ExternalWorkspaceCommitResolution::Missing =>
+            Err(generation_conflict("audited Workspace recovery is busy or missing; retry exact execution.release_prepared")),
+    }
+}
+
+fn pm_repair_owner_sessions(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    expected: &RepairAuthorityExpectation,
+) -> io::Result<Vec<gwt_agent::Session>> {
+    let repo = gwt_core::repo_hash::detect_repo_hash(worktree)
+        .ok_or_else(|| generation_conflict("execution PM repair repository is unknown"))?;
+    let ledger = expected
+        .owner_ledger
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<ExecutionGenerationLedger>(bytes).ok());
+    // A readable ledger misplaced under this owner's path can name another
+    // owner's holders/candidates. They supply additional negative evidence;
+    // their own owner ledger and bindings are never repaired by this action.
+    let owners = [
+        owner.number,
+        ledger
+            .as_ref()
+            .map_or(owner.number, |ledger| ledger.owner.number),
+    ];
+    let mut related = std::collections::BTreeMap::new();
+    // The cached UI loader skips unreadable files. Recovery cannot treat an
+    // unscoped, unreadable Session as proof that no owner holder exists.
+    for entry in fs::read_dir(gwt_core::paths::gwt_sessions_dir())? {
+        let path = entry?.path();
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
+            continue;
+        }
+        let session = gwt_agent::Session::load(&path)?;
+        gwt_agent::validate_session_id_path_component(&session.id).map_err(io::Error::other)?;
+        if path.file_stem().and_then(|stem| stem.to_str()) != Some(session.id.as_str()) {
+            return Err(generation_conflict(
+                "execution PM repair Session filename/identity mismatch",
+            ));
+        }
+        let same_owner = session
+            .linked_issue_number
+            .is_some_and(|number| owners.contains(&number))
+            || session
+                .execution_binding
+                .as_ref()
+                .is_some_and(|binding| owners.contains(&binding.owner_number));
+        let actual_repo = same_owner
+            .then(|| gwt_core::repo_hash::detect_repo_hash(&session.worktree_path))
+            .flatten();
+        if same_owner
+            && (session.repo_hash.as_deref() == Some(repo.as_str())
+                || actual_repo.as_ref() == Some(&repo))
+        {
+            if actual_repo.as_ref().is_some_and(|actual| actual != &repo)
+                || session.repo_hash.as_deref() != Some(repo.as_str())
+            {
+                return Err(generation_conflict("execution PM repair owner Session repository metadata disagrees; inspect execution.status"));
+            }
+            if related.insert(session.id.clone(), session).is_some() {
+                return Err(generation_conflict(
+                    "execution PM repair Session identity has multiple ledger paths",
+                ));
+            }
+        }
+    }
+    // A readable ledger can supply additional negative evidence even when its
+    // hash is corrupt. Never erase an Active generation whose Session is lost.
+    if let Some(ledger) = ledger {
+        for generation in &ledger.generations {
+            if ledger.effective_status_for(generation) == ExecutionControlStatus::Active {
+                let projection: ExecutionControlRecord = serde_json::from_str(
+                    ledger.effective_projection_for(generation),
+                )
+                .map_err(|error| {
+                    generation_conflict(format!("execution PM repair holder is unknown: {error}"))
+                })?;
+                if !related.contains_key(&projection.primary_session_id) {
+                    return Err(generation_conflict("execution PM repair Active owner holder Session is missing or unscoped; inspect execution.status"));
+                }
+                if related[&projection.primary_session_id].linked_issue_number
+                    != Some(projection.owner_number)
+                {
+                    return Err(generation_conflict("execution PM repair ledger holder owner metadata disagrees; inspect execution.status"));
+                }
+            }
+        }
+    }
+    Ok(related.into_values().collect())
+}
+
+fn require_absent_pm_repair_target(session: &gwt_agent::Session) -> io::Result<()> {
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let absent = match gwt_agent::SessionExecutionIdentity::from_session(session)
+        .map_err(io::Error::other)?
+    {
+        Some(identity) => {
+            if gwt_agent::read_session_active_launch_handshake_under_lease(
+                &sessions_dir,
+                &identity,
+            )?
+            .is_some()
+                || gwt_agent::read_session_manual_handoff_under_lease(&sessions_dir, &identity)?
+                    .is_some()
+            {
+                return Err(io::Error::new(ErrorKind::WouldBlock,
+                    "execution PM repair found an unresolved launch or handoff; inspect execution.status before retrying"));
+            }
+            matches!(
+                classify_exact_session_runtime(&sessions_dir, &identity)?,
+                ExactSessionRuntimeDisposition::Absent
+                    | ExactSessionRuntimeDisposition::HostDead
+                    | ExactSessionRuntimeDisposition::ChildExited
+                    | ExactSessionRuntimeDisposition::Terminal(_)
+                    | ExactSessionRuntimeDisposition::Defunct(_)
+            )
+        }
+        None => {
+            let observed = crate::session_inventory::observe_session(session, &sessions_dir);
+            observed.sessions.is_empty() && observed.uncertainties.is_empty()
+        }
+    };
+    if absent {
+        Ok(())
+    } else {
+        Err(io::Error::new(ErrorKind::WouldBlock,
+            "execution PM repair target runtime is live or unknown; inspect execution.status before retrying"))
+    }
+}
+
+fn run_pm_session_repair(
+    invocation_scope: &Path,
+    session_id: &str,
+    reason: &str,
+    out: &mut String,
+    refusal: &mut Option<crate::cli::governance::OperationRefusal>,
+) -> Result<i32, SpecOpsError> {
+    if !crate::cli::pm::caller_is_registered_pm(invocation_scope) {
+        out.push_str("execution: targeted repair refused — requires this repository's registered PM; inspect pm.status\n");
+        return Ok(2);
+    }
+    let requester = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+        .expect("registered PM has an ambient Session");
+    let context = (|| {
+        gwt_agent::validate_session_id_path_component(session_id).map_err(io::Error::other)?;
+        let session = gwt_agent::Session::load(
+            &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+        )
+        .map_err(io::Error::other)?;
+        let context = crate::agent_project_state::resolve_execution_recovery_context(
+            &session.worktree_path,
+            session_id,
+        )
+        .map_err(io::Error::other)?;
+        let same_repository = gwt_core::repo_hash::detect_repo_hash(invocation_scope)
+            .zip(gwt_core::repo_hash::detect_repo_hash(context.worktree()))
+            .is_some_and(|(caller, target)| caller == target);
+        if !same_repository {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "target Session belongs to another or unresolvable repository",
+            ));
+        }
+        // A sibling PM worktree is not the target's invocation scope. Reuse
+        // the target's validated context only after proving repository scope.
+        Ok(context)
+    })();
+    let context = match context {
+        Ok(context) => context,
+        Err(error) => {
+            out.push_str(&format!("execution: targeted repair refused — {error}; inspect execution.status for the target Session\n"));
+            return Ok(2);
+        }
+    };
+    run_repair_governed(
+        context.worktree(),
+        session_id,
+        context.session(),
+        reason,
+        Some(&requester),
+        out,
+        refusal,
+    )
 }
 
 fn run_repair_governed(
@@ -15839,6 +17996,7 @@ fn run_repair_governed(
     session_id: &str,
     expected_session: &gwt_agent::Session,
     reason: &str,
+    pm_requester: Option<&str>,
     out: &mut String,
     refusal: &mut Option<crate::cli::governance::OperationRefusal>,
 ) -> Result<i32, SpecOpsError> {
@@ -15885,6 +18043,7 @@ fn run_repair_governed(
         session_id,
         expected_session,
         reason,
+        pm_requester,
     ) {
         Ok(outcome) => {
             out.push_str(&serde_json::to_string_pretty(&outcome).map_err(|error| {
@@ -15953,7 +18112,7 @@ fn run_release_prepared(
     owner: ExecutionOwnerKey,
     operation_id: Option<&str>,
     reason: &str,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let outcome = match release_blocking_prepared_transactions(
@@ -15966,7 +18125,11 @@ fn run_release_prepared(
     ) {
         Ok(outcome) => outcome,
         Err(error) => {
-            out.push_str(&format!("execution: release_prepared refused — {error}\n"));
+            out.push_str(&format!(
+                "execution: release_prepared refused — {error}\n\
+                 Next: inspect execution.status with params {{\"issue\":{}}} for owner-scoped recovery. Validation failures require audited repair in the owning Session/worktree. {PM_SESSION_REPAIR_GUIDANCE}\n",
+                owner.number,
+            ));
             return Ok(2);
         }
     };
@@ -16366,6 +18529,9 @@ fn run_impl<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     let invocation_scope = env.repo_path().to_path_buf();
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+    if let ExecutionCommand::RepairSession { session_id, reason } = &command {
+        return run_pm_session_repair(&invocation_scope, session_id, reason, out, refusal);
+    }
     if let ExecutionCommand::OwnerStatus { owner } = &command {
         let diagnosis = diagnose_owner(&worktree, *owner);
         out.push_str(&serde_json::to_string_pretty(&diagnosis).map_err(|error| {
@@ -16387,12 +18553,12 @@ fn run_impl<E: CliEnv>(
             *owner,
             operation_id.as_deref(),
             reason,
-            Utc::now(),
+            UtcTimestamp::now(),
             out,
         );
     }
     if matches!(&command, ExecutionCommand::Status) {
-        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+        let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
         let snapshot = diagnose(&invocation_scope, session_id.as_deref());
         out.push_str(&serde_json::to_string_pretty(&snapshot).map_err(|error| {
             SpecOpsError::from(ApiError::Unexpected(format!(
@@ -16409,7 +18575,7 @@ fn run_impl<E: CliEnv>(
         ExecutionCommand::Reopen { .. } => Some("reopen"),
         _ => None,
     };
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -16526,6 +18692,7 @@ fn run_impl<E: CliEnv>(
             &session_id,
             expected_session,
             reason,
+            None,
             out,
             refusal,
         );
@@ -16694,6 +18861,7 @@ fn run_impl<E: CliEnv>(
         | ExecutionCommand::ReleasePrepared { .. }
         | ExecutionCommand::Adopt { .. }
         | ExecutionCommand::Repair { .. }
+        | ExecutionCommand::RepairSession { .. }
         | ExecutionCommand::Continue { .. }
         | ExecutionCommand::Reopen { .. }
         | ExecutionCommand::NoAction { .. }
@@ -16713,16 +18881,18 @@ fn run_impl<E: CliEnv>(
                 ));
                 return Ok(2);
             }
+            let record = load(&worktree).ok().flatten();
+            let completed_by_session = record.as_ref().is_some_and(|record| {
+                record.status == ExecutionControlStatus::Completed
+                    && record.primary_session_id == session_id
+            });
             let evidence = crate::cli::verification_record::evaluate_evidence(
                 &worktree,
                 &session_id,
-                load(&worktree)
-                    .ok()
-                    .flatten()
-                    .map(|record| record.owner_number),
+                record.as_ref().map(|record| record.owner_number),
             );
             let mut expected_verification_hash =
-                match super::completion_pr::admit(env, &session_id, None, out) {
+                match super::completion_pr::admit(env, &session_id, None, None, out) {
                     Ok(hash) => hash,
                     Err(reason) => {
                         out.push_str(&format!("execution: completion refused — {reason}\n"));
@@ -16733,7 +18903,11 @@ fn run_impl<E: CliEnv>(
                         return Ok(2);
                     }
                 };
-            if evidence == crate::cli::verification_record::EvidenceStatus::FreshWithQuarantine {
+            // Completed replay confirms the pinned receipt through settle below;
+            // only a new completion depends on the current remote marker.
+            if !completed_by_session
+                && evidence == crate::cli::verification_record::EvidenceStatus::FreshWithQuarantine
+            {
                 let verification = crate::cli::verification_record::load(&worktree)
                     .map_err(|error| {
                         SpecOpsError::from(ApiError::Unexpected(format!(
@@ -16852,11 +19026,15 @@ fn run_impl<E: CliEnv>(
             if let Ok(session) = gwt_agent::Session::load(
                 &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
             ) {
-                crate::session_launch::record_named_issue_activity(
+                if let Err(error) = crate::session_launch::record_named_issue_activity(
                     env.client(),
                     &session,
                     crate::session_launch::NamedIssueActivity::Completed,
-                )?;
+                ) {
+                    out.push_str(&format!(
+                        "execution: warning — named Issue completion history could not be recorded: {error}\n"
+                    ));
+                }
             }
         }
     }
@@ -17243,7 +19421,7 @@ fn run_reopen_locked(
         return Ok(2);
     }
 
-    let reopened_at = Utc::now();
+    let reopened_at = UtcTimestamp::now();
     record.recoveries.push(ExecutionRecovery {
         session_id: session_id.to_string(),
         reason: reason.trim().to_string(),
@@ -17676,7 +19854,7 @@ fn run_adopt_locked(
         from_session_id: record.primary_session_id.clone(),
         to_session_id: session_id.to_string(),
         reason: reason.trim().to_string(),
-        transferred_at: Utc::now(),
+        transferred_at: UtcTimestamp::now(),
     };
     record.transfers.push(transfer.clone());
     record.primary_session_id = session_id.to_string();
@@ -17752,7 +19930,20 @@ fn run_adopt_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+
+    #[test]
+    fn execution_owner_key_generates_the_canonical_work_owner_label() {
+        for (kind, number, expected) in [
+            (ExecutionOwnerKind::Issue, 3441, "Issue #3441"),
+            (ExecutionOwnerKind::Spec, 2359, "SPEC-2359"),
+        ] {
+            assert_eq!(
+                ExecutionOwnerKey { kind, number }.canonical_work_owner_label(),
+                expected,
+            );
+        }
+    }
 
     #[test]
     fn issue_5644_expired_runtime_scan_cannot_prove_absence() {
@@ -17900,7 +20091,7 @@ mod tests {
 
     #[test]
     fn app_runtime_missing_session_cleanup_uses_owner_first_composites() {
-        let source = include_str!("../app_runtime/continuation.rs");
+        let source = include_str!("../project_runtime/startup.rs");
         let fresh = source
             .split_once("fn reconcile_fresh_launch_without_session")
             .unwrap()
@@ -17908,7 +20099,7 @@ mod tests {
             .split_once("fn reconcile_durable_genesis_launch")
             .unwrap()
             .0;
-        assert!(fresh.contains("abort_successor_and_remove_exact_session"));
+        assert!(fresh.contains("abort_abandoned_successor_and_remove_exact_session"));
         assert!(fresh.contains("abort_successor_if_session_missing_with"));
         assert!(fresh.contains("commit_if_session_missing_with_owner_lease"));
         assert!(!fresh.contains("execution_state::abort_successor("));
@@ -17924,7 +20115,8 @@ mod tests {
         assert!(genesis.contains("block_genesis_if_session_missing_with"));
         assert!(!genesis.contains("block_uncommitted_genesis_launch("));
 
-        let aborted = source
+        let continuation = include_str!("../project_runtime/continuation.rs");
+        let aborted = continuation
             .split_once("fn reconcile_aborted_continue_work_attempt")
             .unwrap()
             .1
@@ -17947,9 +20139,9 @@ mod tests {
         blocked_reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         missing_verification: Option<String>,
-        launched_at: DateTime<Utc>,
+        launched_at: UtcTimestamp,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        settled_at: Option<DateTime<Utc>>,
+        settled_at: Option<UtcTimestamp>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         transfers: Vec<OwnershipTransfer>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -17969,9 +20161,9 @@ mod tests {
         blocked_reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         missing_verification: Option<String>,
-        launched_at: DateTime<Utc>,
+        launched_at: UtcTimestamp,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        settled_at: Option<DateTime<Utc>>,
+        settled_at: Option<UtcTimestamp>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         transfers: Vec<OwnershipTransfer>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -17990,7 +20182,7 @@ mod tests {
             status: ExecutionControlStatus::Active,
             blocked_reason: None,
             missing_verification: None,
-            launched_at: Utc::now(),
+            launched_at: UtcTimestamp::now(),
             settled_at: None,
             completion_evidence: None,
             transfers: Vec::new(),
@@ -18010,7 +20202,13 @@ mod tests {
     /// readable across the release that introduced it.
     #[test]
     fn the_permission_mode_decision_stays_out_of_the_record_body_hash() {
-        let without = active_record("sess-4591");
+        let mut without = active_record("sess-4591");
+        without.launched_at = "2026-08-01T00:00:00.007980Z".parse().unwrap();
+        // Preserve the SHA-256 of the previous Chrono-backed JSON projection.
+        assert_eq!(
+            compute_content_hash(&without),
+            "c005b3ef8f82c38a59efd7eb8c8ccdb6f8de73be3bb72b4015cbba5eafbdc5d3"
+        );
         let mut with = without.clone();
         with.permission_decision = Some(gwt_agent::PermissionModeDecision::default());
 
@@ -18028,10 +20226,13 @@ mod tests {
             serde_json::from_slice(&serialize_execution_control(&with).unwrap()).unwrap();
         assert_eq!(stored.permission_decision, with.permission_decision);
         assert!(integrity_ok(&stored));
+        let mut edited = stored;
+        edited.launched_at += time::Duration::nanoseconds(1);
+        assert!(!integrity_ok(&edited));
     }
 
     fn test_recovery(session: &str, index: usize) -> ExecutionRecovery {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         ExecutionRecovery {
             session_id: session.to_string(),
             reason: format!("recovery {index}"),
@@ -18059,6 +20260,149 @@ mod tests {
         }
     }
 
+    fn with_new_hook_observations(session: &gwt_agent::Session) -> gwt_agent::Session {
+        let mut current = session.clone();
+        let observed_at = session.updated_at + time::Duration::seconds(1);
+        current.updated_at = observed_at;
+        current.last_activity_at = observed_at;
+        current.last_hook_event = Some("PreToolUse".to_string());
+        current.last_hook_event_at = Some(observed_at);
+        current
+    }
+
+    fn assert_hook_observations_preserved(
+        current: &gwt_agent::Session,
+        observed: &gwt_agent::Session,
+    ) {
+        assert_eq!(current.last_activity_at, observed.last_activity_at);
+        assert_eq!(current.last_hook_event, observed.last_hook_event);
+        assert_eq!(current.last_hook_event_at, observed.last_hook_event_at);
+    }
+
+    #[test]
+    fn recovery_session_lease_contention_remains_retryable() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let session = gwt_agent::Session::new(home.path(), "work", gwt_agent::AgentId::Codex);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let path = sessions.join(format!("{}.toml", session.id));
+        let before = fs::read(&path).unwrap();
+        gwt_agent::with_session_path_lease(&sessions, &session.id, |_| {
+            let error = update_exact_recovery_session_with_publisher::<()>(
+                &session,
+                |_| panic!("contended recovery must not mutate"),
+                &mut None,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn recovery_snapshot_keeps_legacy_status_and_interruption_changes_exact() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut expected = gwt_agent::Session::new(repo.path(), "work", gwt_agent::AgentId::Codex);
+        expected.schema_version = 2;
+        expected.status = gwt_agent::AgentStatus::Running;
+        expected.consecutive_interruptions = 1;
+        let mut changed = expected.clone();
+        changed.status = gwt_agent::AgentStatus::Idle;
+        assert_ne!(
+            canonical_recovery_session_snapshot(&expected).unwrap(),
+            canonical_recovery_session_snapshot(&changed).unwrap()
+        );
+        changed = expected.clone();
+        changed.consecutive_interruptions = 2;
+        assert_ne!(
+            canonical_recovery_session_snapshot(&expected).unwrap(),
+            canonical_recovery_session_snapshot(&changed).unwrap()
+        );
+    }
+
+    #[test]
+    fn continuation_rebind_preserves_hook_observations_after_preflight() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let repo = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
+        let owner = generation_owner();
+        let mut active = active_record("session-original");
+        active.owner_number = owner.number;
+        save(repo.path(), &active).unwrap();
+        ensure_generation_ledger(repo.path(), owner, LegacyActiveDisposition::Live).unwrap();
+        let binding = current_execution_binding(repo.path(), owner)
+            .unwrap()
+            .unwrap();
+        persist_generation_session_binding(repo.path(), owner, "session-original", binding.clone());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let path = sessions.join("session-original.toml");
+        let expected = gwt_agent::Session::load(&path).unwrap();
+        let observed = with_new_hook_observations(&expected);
+        observed.save(&sessions).unwrap();
+        let mut request = successor_request("hook-activity", "host", "execution-continue");
+        request.initial_session_id = expected.id.clone();
+
+        let (_, rebound) = activate_successor_with_session_rebind(
+            repo.path(),
+            owner,
+            &request,
+            SuccessorPredecessorStatus::Active,
+            &binding,
+            &sessions,
+            &expected,
+        )
+        .unwrap()
+        .expect("hook activity must not fence continuation");
+
+        let current = gwt_agent::Session::load(&path).unwrap();
+        assert_hook_observations_preserved(&current, &observed);
+        assert_eq!(current.execution_binding, Some(rebound));
+    }
+
+    #[test]
+    fn repair_binding_preserves_hook_observations_after_preflight() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let repo = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
+        let owner = generation_owner();
+        let mut active = active_record("session-original");
+        active.owner_number = owner.number;
+        save(repo.path(), &active).unwrap();
+        ensure_generation_ledger(repo.path(), owner, LegacyActiveDisposition::Live).unwrap();
+        let binding = current_execution_binding(repo.path(), owner)
+            .unwrap()
+            .unwrap();
+        let expected = persist_recovery_session_snapshot(repo.path(), owner, "session-original");
+        let observed = with_new_hook_observations(&expected);
+        observed.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+
+        repair_session_binding_if_unchanged(repo.path(), &expected, owner, binding.clone())
+            .expect("hook activity must not fence repair binding");
+
+        let current = gwt_agent::Session::load(
+            &gwt_core::paths::gwt_sessions_dir().join("session-original.toml"),
+        )
+        .unwrap();
+        assert_hook_observations_preserved(&current, &observed);
+        assert_eq!(current.execution_binding.unwrap().identity, binding);
+    }
+
     fn successor_request(operation_id: &str, principal_id: &str, source: &str) -> SuccessorRequest {
         SuccessorRequest {
             operation_id: operation_id.to_string(),
@@ -18068,7 +20412,7 @@ mod tests {
             session_binding_id: format!("binding-{operation_id}"),
             initial_session_id: format!("session-{operation_id}"),
             entrypoint: "continue-work".to_string(),
-            requested_at: Utc::now(),
+            requested_at: UtcTimestamp::now(),
         }
     }
 
@@ -18078,8 +20422,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18110,8 +20453,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18275,17 +20617,16 @@ mod tests {
     }
 
     /// Issue #3472: an exact terminal runtime exit record releases the holder
-    /// to a fresh-launch supersede only once the durable Session agrees it
-    /// stopped. A terminal sidecar under a still-Running durable Session is
+    /// to a fresh-launch supersede only once the durable Session is reclaimable.
+    /// A terminal sidecar under a still-Running durable Session is
     /// conflicting evidence and must keep refusing.
     #[test]
-    fn unreachable_holder_requires_durably_stopped_session_for_terminal_proof() {
+    fn unreachable_holder_requires_reclaimable_durable_status_for_terminal_proof() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18328,7 +20669,7 @@ mod tests {
             unreachable_current_generation_holder(&sessions_dir, dir.path(), owner)
                 .unwrap()
                 .is_none(),
-            "a terminal exit record under a non-stopped durable Session must not qualify",
+            "a terminal exit record under a non-reclaimable durable Session must not qualify",
         );
 
         let mut stopped = gwt_agent::Session::load(&session_path).unwrap();
@@ -18348,6 +20689,32 @@ mod tests {
             }),
             "the qualifying holder must carry its exact runtime proof for revalidation",
         );
+
+        stopped.update_status(gwt_agent::AgentStatus::Idle);
+        stopped.save(&sessions_dir).unwrap();
+        let (identity, evidence) =
+            unreachable_current_generation_holder(&sessions_dir, dir.path(), owner)
+                .unwrap()
+                .expect("an Idle holder with an exact terminal runtime must qualify");
+        assert!(matches!(
+            evidence,
+            gwt_agent::ManualLaunchRuntimeEvidence::Proof(_)
+        ));
+        let prepared = prepare_exact_terminal_active_successor(
+            dir.path(),
+            owner,
+            &successor_request(
+                "idle-terminal-successor",
+                "gwt-host-manual-launch",
+                FRESH_LINKED_OWNER_LAUNCH_SOURCE,
+            ),
+            &sessions_dir,
+            &identity,
+            evidence,
+            "exact producing runtime terminated before manual Launch Agent",
+        )
+        .expect("successor preparation must accept the same durable states as terminal proof");
+        assert_eq!(prepared.status, ContinuationAttemptStatus::Prepared);
     }
 
     #[test]
@@ -18356,8 +20723,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18436,8 +20802,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18480,8 +20845,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18553,8 +20917,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18610,8 +20973,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18732,8 +21094,7 @@ mod tests {
             1_791_187_159,
         );
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18881,8 +21242,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -18958,8 +21318,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -19055,8 +21414,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, (status, settlement, source)) in [
             (
@@ -19127,7 +21485,7 @@ mod tests {
     /// successor appends an Aborted event and leaves the original Prepared
     /// event in place. A guard that scans raw events instead of the latest
     /// event per operation therefore fences the generation forever: every
-    /// later launch is refused, the Issue Monitor records the same failure on
+    /// later launch is refused, Issues records the same failure on
     /// every scan, and the owner can only be worked on under a new number.
     #[test]
     fn aborted_successor_does_not_fence_a_completed_generation_forever() {
@@ -19135,8 +21493,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -19205,8 +21562,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -19246,20 +21602,40 @@ mod tests {
         // The launch got as far as persisting its candidate Session and then
         // never activated the successor — the shape production actually leaves
         // behind, and the one a Session-existence gate would refuse to clear.
-        persist_recovery_session_snapshot(dir.path(), owner, &leaked.initial_session_id);
+        let mut candidate =
+            persist_recovery_session_snapshot(dir.path(), owner, &leaked.initial_session_id);
+        candidate.status = gwt_agent::AgentStatus::Running;
+        candidate.save(&sessions_dir).unwrap();
+        assert_eq!(
+            describe_candidate_session(&sessions_dir, &candidate.id),
+            "unknown",
+            "an unbound durable Running status does not prove a live runtime"
+        );
+        let planned = prepared_successor_execution_binding(dir.path(), owner, &leaked).unwrap();
+        persist_generation_session_binding(dir.path(), owner, &candidate.id, planned);
+        candidate.execution_binding =
+            gwt_agent::Session::load(&sessions_dir.join(format!("{}.toml", candidate.id)))
+                .unwrap()
+                .execution_binding;
+        candidate.save(&sessions_dir).unwrap();
+        let caller_owner = ExecutionOwnerKey {
+            kind: ExecutionOwnerKind::Issue,
+            ..owner
+        };
 
-        let fenced = diagnose_owner(dir.path(), owner);
+        let fenced = diagnose_owner(dir.path(), caller_owner);
+        assert_eq!(fenced.owner_kind, owner.kind);
         assert_eq!(fenced.recommended_recovery, "execution.release_prepared");
         assert_eq!(fenced.blocking_prepared_transactions.len(), 1);
         let blocking = &fenced.blocking_prepared_transactions[0];
         assert_eq!(blocking.kind, "successor");
         assert_eq!(blocking.operation_id, leaked.operation_id);
-        assert_ne!(blocking.candidate_session_state, "missing");
+        assert_eq!(blocking.candidate_session_state, "runtime_absent");
 
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let held = release_blocking_prepared_transactions(
             dir.path(),
-            owner,
+            caller_owner,
             &sessions_dir,
             None,
             "operator release without naming the operation",
@@ -19275,9 +21651,21 @@ mod tests {
             "a launch may still be between preparing its successor and persisting its Session"
         );
 
+        let context = GenerationTransactionContext::resolve(dir.path(), owner).unwrap();
+        let unrelated_audit = context
+            .worktree_trusted_dir
+            .parent()
+            .unwrap()
+            .join("execution-repairs/unrelated-owner");
+        fs::create_dir_all(&unrelated_audit).unwrap();
+        fs::write(
+            unrelated_audit.join(EXECUTION_REPAIR_AUDIT_FILE),
+            b"{broken unrelated audit",
+        )
+        .unwrap();
         let released = release_blocking_prepared_transactions(
             dir.path(),
-            owner,
+            caller_owner,
             &sessions_dir,
             Some(&leaked.operation_id),
             "the launch that prepared this successor is gone",
@@ -19285,6 +21673,7 @@ mod tests {
         )
         .expect("naming the operation releases it now");
         assert_eq!(released.status, "released");
+        assert_eq!(released.owner_kind, owner.kind);
         assert_eq!(released.released.len(), 1);
         assert!(released.retained.is_empty());
 
@@ -19306,15 +21695,13 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for activated in [true, false] {
             let iteration_home = home
                 .path()
                 .join(if activated { "activated" } else { "aborted" });
-            let _home = ScopedEnvVar::set("HOME", &iteration_home);
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", &iteration_home);
+            let _home = ScopedGwtHome::set(&iteration_home);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let worktree = dir.path().join("owner-worktree");
@@ -19347,7 +21734,7 @@ mod tests {
             let mut event = gwt_core::workspace_projection::WorkEvent::new(
                 gwt_core::workspace_projection::WorkEventKind::Resume,
                 &work_id,
-                Utc::now(),
+                UtcTimestamp::now(),
             );
             event.owner = Some(format!("SPEC-{}", owner.number));
             event.agent_session_id = Some(request.initial_session_id.clone());
@@ -19360,24 +21747,48 @@ mod tests {
                     pr_state: None,
                 },
             );
-            let staged = gwt_core::workspace_projection::transact_workspace_state_with_commit(
-                dir.path(),
-                &request.operation_id,
-                |_, _, _| Ok(((), vec![event])),
-                || {
-                    if activated {
-                        activate_successor(&worktree, owner, &request).unwrap();
-                    } else {
-                        abort_successor(&worktree, owner, &request, "launch failed").unwrap();
-                    }
-                    Err(gwt_core::GwtError::Other("lost external response".into()))
-                },
+            // Model the v4 marker left by the old writer after losing an
+            // external response. Its main-root store contains an absolute
+            // linked-worktree path that new portable writes must reject.
+            let current_path =
+                gwt_core::paths::gwt_workspace_projection_path_for_repo_path(dir.path());
+            let work_items_path =
+                gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(dir.path());
+            let mut work_items =
+                gwt_core::workspace_projection::load_or_synthesize_workspace_work_items(dir.path())
+                    .unwrap();
+            work_items.apply_event(event.clone());
+            let fingerprint = |path: &Path| match std::fs::read(path) {
+                Ok(bytes) => format!("sha256:{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes)),
+                Err(error) if error.kind() == ErrorKind::NotFound => "missing".to_string(),
+                Err(error) => panic!("read fixture precondition: {error}"),
+            };
+            let marker = serde_json::json!({
+                "version": 4,
+                "transaction_id": uuid::Uuid::new_v4().to_string(),
+                "current_path": current_path,
+                "work_items_path": work_items_path,
+                "current_precondition": fingerprint(&current_path),
+                "work_items_precondition": fingerprint(&work_items_path),
+                "projection": projection,
+                "work_items": work_items,
+                "events_path": gwt_core::paths::gwt_repo_local_work_events_dir(dir.path()),
+                "events": [event],
+                "external_commit": {
+                    "operation_id": request.operation_id,
+                    "phase": "prepared"
+                }
+            });
+            std::fs::write(
+                current_path.with_file_name("pending-state-transaction.json"),
+                serde_json::to_vec_pretty(&marker).unwrap(),
             )
-            .unwrap_err();
-            assert!(
-                staged.to_string().contains("lost external response"),
-                "{staged}"
-            );
+            .unwrap();
+            if activated {
+                activate_successor(&worktree, owner, &request).unwrap();
+            } else {
+                abort_successor(&worktree, owner, &request, "launch failed").unwrap();
+            }
             let authority_before = generation_authority_bytes(&worktree, owner);
             let sessions_dir = gwt_core::paths::gwt_sessions_dir();
             assert!(!sessions_dir
@@ -19385,11 +21796,14 @@ mod tests {
                 .exists());
             let result = release_blocking_prepared_transactions(
                 dir.path(),
-                owner,
+                ExecutionOwnerKey {
+                    kind: ExecutionOwnerKind::Issue,
+                    ..owner
+                },
                 &sessions_dir,
                 Some(&request.operation_id),
                 "recover the exact abandoned external transaction",
-                Utc::now(),
+                UtcTimestamp::now(),
             )
             .expect("terminal ledger decision must recover the matching Work transaction");
             assert_eq!(result.status, "external_commit_resolved");
@@ -19415,7 +21829,7 @@ mod tests {
                 &sessions_dir,
                 Some(&request.operation_id),
                 "repeat the exact recovery",
-                Utc::now(),
+                UtcTimestamp::now(),
             )
             .expect("terminal receipt makes repeated recovery safe");
 
@@ -19482,8 +21896,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -19555,8 +21968,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_owner();
@@ -19651,7 +22063,7 @@ mod tests {
             from_session_id: "session-original".to_string(),
             to_session_id: format!("session-{operation_id}"),
             reason: "verified dead pane".to_string(),
-            requested_at: Utc::now(),
+            requested_at: UtcTimestamp::now(),
         }
     }
 
@@ -19731,7 +22143,7 @@ mod tests {
             owner,
             session_id,
             status,
-            chrono::Duration::zero(),
+            time::Duration::ZERO,
         )
     }
 
@@ -19742,7 +22154,7 @@ mod tests {
         owner: ExecutionOwnerKey,
         session_id: &str,
         status: gwt_agent::AgentStatus,
-        age: chrono::Duration,
+        age: time::Duration,
     ) -> (
         StartupActiveGenerationCandidate,
         gwt_agent::SessionExecutionIdentity,
@@ -19774,6 +22186,345 @@ mod tests {
         (candidate, identity)
     }
 
+    struct Issue3744ChildCleanup(std::sync::Arc<gwt_terminal::PtyHandle>);
+
+    impl Drop for Issue3744ChildCleanup {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+
+    fn issue_3744_runtime(
+        worktree: &Path,
+        session_id: &str,
+        incarnation: u64,
+    ) -> (
+        gwt_agent::SessionExecutionIdentity,
+        std::sync::Arc<gwt_terminal::PtyHandle>,
+    ) {
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree);
+        let (_, identity) = startup_reaper_active_fixture_with_status(
+            worktree,
+            generation_owner(),
+            session_id,
+            gwt_agent::AgentStatus::Running,
+        );
+        assert_eq!(
+            with_current_active_session_execution_identity_lease(
+                &gwt_core::paths::gwt_sessions_dir(),
+                &identity,
+                || (),
+            )
+            .unwrap(),
+            Some(()),
+            "the finalizer fixture must have exact active owner and Session authority"
+        );
+        let (command, args) = if cfg!(windows) {
+            ("cmd", vec!["/D", "/S", "/C", "ping -n 121 127.0.0.1 >NUL"])
+        } else {
+            ("/bin/sh", vec!["-c", "sleep 120"])
+        };
+        let pane = gwt_terminal::Pane::new(
+            "issue-3744".into(),
+            command.into(),
+            args.into_iter().map(str::to_owned).collect(),
+            80,
+            24,
+            std::collections::HashMap::new(),
+            Some(worktree.to_owned()),
+        )
+        .unwrap();
+        let pty = pane.shared_pty();
+        let child_pid = pty.process_id().expect("actual finalizer fixture child");
+        gwt_agent::SessionRuntimeState::for_execution_process(
+            gwt_agent::AgentStatus::Running,
+            &identity,
+            incarnation,
+            crate::process::host_process_start_time(std::process::id())
+                .expect("actual finalizer fixture host birth"),
+            child_pid,
+            crate::process::host_process_start_time(child_pid)
+                .expect("actual finalizer fixture child birth"),
+        )
+        .save(&gwt_agent::runtime_state_path(
+            &gwt_core::paths::gwt_sessions_dir(),
+            session_id,
+        ))
+        .unwrap();
+        (identity, pty)
+    }
+
+    fn issue_3744_wait_until(mut condition: impl FnMut() -> bool) {
+        // test-hygiene: allow-wall-clock-deadline Observe detached finalizer files; no completion event is exposed.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !condition() {
+            assert!(
+                // test-hygiene: allow-wall-clock-deadline Bound observation of the real detached finalizer's durable output.
+                std::time::Instant::now() < deadline,
+                "finalizer did not converge"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn issue_3744_failure_path(sessions: &Path, session: &str, incarnation: u64) -> PathBuf {
+        sessions
+            .join("teardown-failures")
+            .join(session)
+            .join(format!("{}-{incarnation}.json", std::process::id()))
+    }
+
+    fn issue_3744_stopped(
+        sessions: &Path,
+        identity: &gwt_agent::SessionExecutionIdentity,
+        incarnation: u64,
+    ) -> bool {
+        gwt_agent::Session::load(&sessions.join(format!("{}.toml", identity.session_id)))
+            .is_ok_and(|session| session.status == gwt_agent::AgentStatus::Stopped)
+            && gwt_agent::SessionRuntimeState::load(&gwt_agent::runtime_state_path(
+                sessions,
+                &identity.session_id,
+            ))
+            .is_ok_and(|runtime| {
+                runtime.status == gwt_agent::AgentStatus::Stopped
+                    && runtime.execution_identity.as_ref() == Some(identity)
+                    && runtime.runtime_incarnation == Some(incarnation)
+            })
+    }
+
+    #[test]
+    fn issue_3744_late_exit_is_persisted_after_diagnostic_deadline() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        // Detached finalizers must share this home; ScopedGwtHome is thread-local.
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (identity, pty) = issue_3744_runtime(worktree.path(), "late-exit-3744", 3744);
+        let _cleanup = Issue3744ChildCleanup(pty.clone());
+        assert!(!crate::session_finalizer::persist_terminal_after_exit(
+            pty.clone(),
+            sessions.clone(),
+            identity.clone(),
+            3744,
+            "late-exit".into(),
+        ));
+        let marker = issue_3744_failure_path(&sessions, &identity.session_id, 3744);
+        issue_3744_wait_until(|| marker.is_file());
+        let failure: serde_json::Value =
+            serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        assert_eq!(failure["exit_confirmed"], false);
+        assert_eq!(
+            gwt_agent::Session::load(&sessions.join("late-exit-3744.toml"))
+                .unwrap()
+                .status,
+            gwt_agent::AgentStatus::Running,
+            "a diagnostic timeout must not fabricate child exit proof"
+        );
+        assert!(crate::session_finalizer::kill_and_reap(&pty, "late-exit").unwrap());
+        issue_3744_wait_until(|| issue_3744_stopped(&sessions, &identity, 3744));
+        assert!(
+            marker.is_file(),
+            "the diagnostic must remain durable after recovery"
+        );
+    }
+
+    #[test]
+    fn issue_3744_terminal_persist_reacquires_owner_lease_and_recovers_after_timeout() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (identity, pty) = issue_3744_runtime(worktree.path(), "leased-stop-3744", 3744);
+        let _cleanup = Issue3744ChildCleanup(pty.clone());
+        let marker = issue_3744_failure_path(&sessions, &identity.session_id, 3744);
+        let context =
+            GenerationTransactionContext::resolve(worktree.path(), generation_owner()).unwrap();
+        with_resolved_generation_owner_lease(&context, |_| {
+            let sessions = sessions.clone();
+            let identity = identity.clone();
+            let child = pty.clone();
+            let worker = std::thread::spawn(move || {
+                crate::session_finalizer::persist_terminal_after_exit(
+                    child,
+                    sessions,
+                    identity,
+                    3744,
+                    "leased-stop".into(),
+                )
+            });
+            assert!(
+                !worker.join().unwrap(),
+                "live PTY must take the deferred path"
+            );
+            assert!(crate::session_finalizer::kill_and_reap(&pty, "leased-stop").unwrap());
+            issue_3744_wait_until(|| marker.is_file());
+            assert!(
+                marker.is_file(),
+                "owner lease failure must leave a durable marker"
+            );
+            let failure: serde_json::Value =
+                serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+            assert_eq!(failure["exit_confirmed"], true);
+            Ok(())
+        })
+        .unwrap();
+        issue_3744_wait_until(|| issue_3744_stopped(&sessions, &identity, 3744));
+    }
+
+    #[test]
+    fn issue_3744_terminal_persist_rejection_records_failure_and_preserves_successor() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedEnvVar::set("HOME", home.path());
+        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (identity, pty) = issue_3744_runtime(worktree.path(), "replaced-stop-3744", 3744);
+        let _cleanup = Issue3744ChildCleanup(pty.clone());
+        assert!(crate::session_finalizer::kill_and_reap(&pty, "replaced-stop").unwrap());
+        let sidecar = gwt_agent::runtime_state_path(&sessions, &identity.session_id);
+        gwt_agent::SessionRuntimeState::for_execution(
+            gwt_agent::AgentStatus::Running,
+            &identity,
+            3745,
+        )
+        .save(&sidecar)
+        .unwrap();
+        let session_path = sessions.join("replaced-stop-3744.toml");
+        let session_before = fs::read(&session_path).unwrap();
+        let runtime_before = fs::read(&sidecar).unwrap();
+        assert!(!crate::session_finalizer::persist_terminal_after_exit(
+            pty,
+            sessions.clone(),
+            identity.clone(),
+            3744,
+            "replaced-stop".into(),
+        ));
+        let marker = issue_3744_failure_path(&sessions, &identity.session_id, 3744);
+        issue_3744_wait_until(|| marker.is_file());
+        assert!(marker.is_file(), "a false persist result must be recorded");
+        assert_eq!(fs::read(session_path).unwrap(), session_before);
+        assert_eq!(fs::read(sidecar).unwrap(), runtime_before);
+    }
+
+    #[test]
+    fn completed_exact_close_persists_terminal_session_without_changing_authority() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session_env = unset_live_session_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let worktree = tempfile::tempdir().unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let session_id = "completed-exact-close-3590";
+        let (identity, pty) = issue_3744_runtime(worktree.path(), session_id, 3590);
+        let _cleanup = Issue3744ChildCleanup(pty.clone());
+        assert!(matches!(
+            settle(worktree.path(), session_id, ExecutionSettlement::Completed).unwrap(),
+            SettleResult::Settled(_)
+        ));
+        let before = generation_authority_bytes(worktree.path(), generation_owner());
+        assert!(crate::session_finalizer::finalize_exact_close(
+            &sessions, &identity, 3591, &pty, session_id
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        assert!(
+            pty.try_wait().unwrap().is_none(),
+            "a stale incarnation cannot signal the captured child"
+        );
+        assert_eq!(
+            crate::session_finalizer::finalize_exact_close(
+                &sessions, &identity, 3590, &pty, session_id
+            )
+            .unwrap(),
+            Some(())
+        );
+        assert!(issue_3744_stopped(&sessions, &identity, 3590));
+        assert!(
+            !gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml")))
+                .unwrap()
+                .restore_window_on_startup
+        );
+        assert_eq!(
+            generation_authority_bytes(worktree.path(), generation_owner()),
+            before
+        );
+    }
+
+    #[test]
+    fn issue_3744_terminal_persist_cleans_up_completed_and_blocked_current_generations() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session_env = unset_live_session_env();
+        for (session_id, settlement) in [
+            ("completed-cleanup-3744", ExecutionSettlement::Completed),
+            (
+                "blocked-cleanup-3744",
+                ExecutionSettlement::Blocked {
+                    reason: "current generation cleanup".into(),
+                    missing_verification: None,
+                },
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedEnvVar::set("HOME", home.path());
+            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let worktree = tempfile::tempdir().unwrap();
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let (identity, pty) = issue_3744_runtime(worktree.path(), session_id, 3744);
+            let _cleanup = Issue3744ChildCleanup(pty.clone());
+            assert!(matches!(
+                settle(worktree.path(), session_id, settlement).unwrap(),
+                SettleResult::Settled(_)
+            ));
+            assert_eq!(
+                with_current_active_session_execution_identity_lease(&sessions, &identity, || ())
+                    .unwrap(),
+                None,
+                "terminal cleanup must not grant Active mutation authority"
+            );
+            assert!(crate::session_finalizer::kill_and_reap(&pty, session_id).unwrap());
+            let authority_before = generation_authority_bytes(worktree.path(), generation_owner());
+            assert!(!crate::session_finalizer::persist_terminal_after_exit(
+                pty,
+                sessions.clone(),
+                identity.clone(),
+                3744,
+                session_id.into(),
+            ));
+            let marker = issue_3744_failure_path(&sessions, session_id, 3744);
+            issue_3744_wait_until(|| {
+                marker.is_file() || issue_3744_stopped(&sessions, &identity, 3744)
+            });
+            assert!(
+                issue_3744_stopped(&sessions, &identity, 3744),
+                "terminal cleanup must persist for the same Completed or Blocked generation"
+            );
+            assert_eq!(
+                generation_authority_bytes(worktree.path(), generation_owner()),
+                authority_before,
+                "runtime cleanup must preserve owner lifecycle authority"
+            );
+        }
+    }
+
     /// SPEC-2359 W-37 / Issue #3735: startup cost is bounded by repository
     /// trusted roots, not by `worktrees × owners`. Duplicate inventory paths
     /// must therefore still scan one owner tree exactly once, including when
@@ -19784,8 +22535,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -19858,8 +22608,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -19899,6 +22648,17 @@ mod tests {
             .as_deref()
             .is_some_and(|id| id.starts_with("startup-active-reaper-v1:")));
         assert!(!event.reason.trim().is_empty());
+        assert_eq!(fs::read(&session_path).unwrap(), session_bytes);
+        with_generation_activation_leases(worktree.path(), owner, |_| {
+            resume_audited_repair_session_binding(
+                worktree.path(),
+                owner,
+                &ledger,
+                ledger.current_generation().unwrap(),
+                None,
+            )
+        })
+        .expect("an already-published Session binding survives its own lifecycle transition");
         assert_eq!(fs::read(&session_path).unwrap(), session_bytes);
         let authority_after_first = generation_authority_bytes(worktree.path(), owner);
         #[cfg(unix)]
@@ -19975,6 +22735,125 @@ mod tests {
         );
     }
 
+    #[test]
+    fn monitor_recovers_missing_session_only_with_dead_pane_and_pty_evidence() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let host_pid = std::process::id();
+        let host_started_at = crate::process::host_process_start_time(host_pid).unwrap();
+
+        for (index, (session_id, child)) in [
+            ("missing-session-dead-pty", Some((i32::MAX as u32, 1))),
+            (
+                "missing-session-live-pty",
+                Some((host_pid, host_started_at)),
+            ),
+            ("missing-session-unknown-pty", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let worktree = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+            let owner = ExecutionOwnerKey {
+                number: generation_owner().number + index as u64,
+                ..generation_owner()
+            };
+            let (candidate, identity) =
+                startup_reaper_active_fixture(worktree.path(), owner, session_id);
+            if let Some((child_pid, child_started_at)) = child {
+                gwt_agent::SessionRuntimeState::for_execution_process(
+                    gwt_agent::AgentStatus::Running,
+                    &identity,
+                    1,
+                    host_started_at,
+                    child_pid,
+                    child_started_at,
+                )
+                .save(&gwt_agent::runtime_state_path_for_pid(
+                    &sessions_dir,
+                    host_pid,
+                    session_id,
+                ))
+                .unwrap();
+            }
+            fs::remove_file(sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+            let snapshot = crate::IssueMonitorWindowSnapshot {
+                project_tab_id: "project".into(),
+                observed_at: UtcTimestamp::now().to_rfc3339(),
+                windows: Vec::new(),
+            };
+            let before = generation_authority_bytes(worktree.path(), owner);
+
+            let result = recover_missing_monitor_holder(
+                worktree.path(),
+                &sessions_dir,
+                owner.number,
+                &snapshot,
+            );
+
+            if session_id == "missing-session-dead-pty" {
+                assert!(result.unwrap());
+                let ledger = load_generation_ledger(worktree.path(), owner)
+                    .unwrap()
+                    .unwrap();
+                let events = ledger
+                    .lifecycle_events_for(&candidate.generation_id)
+                    .collect::<Vec<_>>();
+                assert_eq!(events.len(), 1);
+                assert!(events[0].reason.contains("pane"));
+                assert_eq!(
+                    diagnose_owner(worktree.path(), owner)
+                        .holder_runtime
+                        .as_deref(),
+                    Some("child_exited"),
+                );
+                let inventory =
+                    crate::session_inventory::observe_sessions(worktree.path(), &sessions_dir);
+                assert!(inventory.uncertainties.iter().any(|row| {
+                    row.session_id.as_deref() == Some(session_id)
+                        && row.reason.starts_with("session_unreadable:")
+                }));
+                let observations =
+                    crate::issue_monitor_worker::read_execution_observations_from_inventory(
+                        worktree.path(),
+                        &[owner.number],
+                        &inventory,
+                    );
+                let observation = &observations[&owner.number];
+                assert!(!observation.process_held);
+                assert_eq!(
+                    observation.exited_holder_session_id.as_deref(),
+                    Some(session_id)
+                );
+                assert!(observation.held_holder_session_id.is_none());
+                assert!(ledger.current_generation_reaped_at().is_some());
+                assert!(events[0].reason.contains("PID"));
+                assert_eq!(events[0].to_status, ExecutionControlStatus::Blocked);
+                let request = successor_request(
+                    "missing-session-successor",
+                    "gwt-host-launch",
+                    FRESH_LINKED_OWNER_LAUNCH_SOURCE,
+                );
+                prepare_fresh_linked_owner_launch_successor(worktree.path(), owner, &request)
+                    .expect("dead holder must admit a new genesis launch");
+                let successor = activate_successor(worktree.path(), owner, &request).unwrap();
+                assert_eq!(
+                    load_generation_ledger(worktree.path(), owner)
+                        .unwrap()
+                        .unwrap()
+                        .current_generation_id,
+                    successor.generation_id,
+                );
+            } else {
+                let message = result.unwrap_err();
+                assert!(message.contains("issue.monitor.stop"), "{message}");
+                assert_eq!(generation_authority_bytes(worktree.path(), owner), before);
+            }
+        }
+    }
+
     /// A selected startup restore holder is protected by its complete durable
     /// Session identity. A stale classification alone may not mutate it.
     #[test]
@@ -19983,8 +22862,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -20013,7 +22891,54 @@ mod tests {
             generation_authority_bytes(worktree.path(), owner),
             authority_before
         );
-        assert_eq!(fs::read(session_path).unwrap(), session_before);
+        assert_eq!(fs::read(&session_path).unwrap(), session_before);
+
+        // Runtime revocation preserves the same recovery contract after stop,
+        // even when startup has no selected restore window or runtime sidecar.
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(worktree.path());
+        let mut prefs = crate::IssueMonitorPrefs::default();
+        prefs
+            .failed_issues
+            .push(crate::issue_monitor::IssueMonitorFailedIssue {
+                issue_number: owner.number,
+                message: "stopped: operator pause".into(),
+                window_id: None,
+            });
+        prefs.monitor_runtime_stop_requests.push(
+            crate::issue_monitor::IssueMonitorRuntimeStopRequest {
+                issue_number: owner.number,
+                window_id: "gone-window".into(),
+                session_id: session_id.into(),
+                execution_identity: identity.clone(),
+                host_pid: 10,
+                host_started_at: 11,
+                runtime_incarnation: 12,
+                child_pid: 13,
+                child_started_at: 14,
+                requested_at: UtcTimestamp::now().to_rfc3339(),
+            },
+        );
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        assert!(matches!(
+            reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[])
+                .unwrap(),
+            StartupActiveGenerationReapOutcome::Protected,
+        ));
+        assert_eq!(
+            generation_authority_bytes(worktree.path(), owner),
+            authority_before
+        );
+        assert_eq!(fs::read(&session_path).unwrap(), session_before);
+
+        // Releasing the operator hold restores ordinary recovery even though
+        // its historical receipt remains on disk.
+        prefs.failed_issues.clear();
+        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        assert!(matches!(
+            reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[])
+                .unwrap(),
+            StartupActiveGenerationReapOutcome::Reaped,
+        ));
     }
 
     /// Ledger-first and projection-first crash points are durable commits. The
@@ -20024,8 +22949,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         for (index, failure_point) in [
@@ -20099,8 +23023,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         for (index, artifact) in ["projection", "pointer"].into_iter().enumerate() {
@@ -20155,8 +23078,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -20207,8 +23129,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         for (index, evidence) in ["live", "unknown"].into_iter().enumerate() {
@@ -20285,8 +23206,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         let worktree = tempfile::tempdir().unwrap();
@@ -20408,8 +23328,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         let worktree = tempfile::tempdir().unwrap();
@@ -20477,8 +23396,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         let worktree = tempfile::tempdir().unwrap();
@@ -20505,7 +23423,7 @@ mod tests {
                 session_binding_id: uuid::Uuid::new_v4().to_string(),
                 initial_session_id: "revoked-launch-successor".to_string(),
                 entrypoint: "gwt-execute".to_string(),
-                requested_at: Utc::now(),
+                requested_at: UtcTimestamp::now(),
             },
         )
         .expect("prepare a successor on the Active generation");
@@ -20544,8 +23462,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         // Each owner needs its own worktree: the flat execution-control mirror
@@ -20575,7 +23492,7 @@ mod tests {
                 unstarted_owner,
                 unstarted_session,
                 gwt_agent::AgentStatus::Running,
-                chrono::Duration::minutes(UNSTARTED_LAUNCH_RELEASE_GRACE_MINUTES + 1),
+                time::Duration::minutes(UNSTARTED_LAUNCH_RELEASE_GRACE_MINUTES + 1),
             );
         gwt_agent::SessionRuntimeState::for_execution_process(
             gwt_agent::AgentStatus::Running,
@@ -20671,7 +23588,7 @@ mod tests {
                 started_owner,
                 started_session,
                 gwt_agent::AgentStatus::Running,
-                chrono::Duration::minutes(UNSTARTED_LAUNCH_RELEASE_GRACE_MINUTES + 1),
+                time::Duration::minutes(UNSTARTED_LAUNCH_RELEASE_GRACE_MINUTES + 1),
             );
         gwt_agent::SessionRuntimeState::for_execution_process(
             gwt_agent::AgentStatus::Running,
@@ -20784,8 +23701,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
 
         // Issue #3964 AC-2: a durably Running holder whose every Host is gone
@@ -20887,8 +23803,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -20903,9 +23818,7 @@ mod tests {
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         // A legacy sidecar: no `host_started_at`, written years before this
         // test process (the "Host" its PID namespace now names) started.
-        let written_at = chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let written_at = UtcTimestamp::parse_rfc3339("2020-01-01T00:00:00Z").unwrap();
         let mut stale = gwt_agent::SessionRuntimeState::for_execution(
             gwt_agent::AgentStatus::Running,
             &identity,
@@ -20935,7 +23848,7 @@ mod tests {
             &identity,
             17,
         );
-        fresh.updated_at = Utc::now();
+        fresh.updated_at = UtcTimestamp::now();
         fresh.last_activity_at = fresh.updated_at;
         fresh
             .save(&gwt_agent::runtime_state_path(&sessions_dir, session_id))
@@ -20947,7 +23860,7 @@ mod tests {
         );
     }
 
-    /// Issue #4042 AC-1: the Issue Monitor's reclaim probe and the launch
+    /// Issue #4042 AC-1: Issues' reclaim probe and the launch
     /// refusal used to read the holder Session through two separate code
     /// paths and describe it in two vocabularies (`unreadable` versus
     /// `durable Session unreadable`), which is how production ended up with a
@@ -20960,8 +23873,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21023,7 +23935,7 @@ mod tests {
         assert!(bare.contains("(unknown generation)"), "unexpected: {bare}");
     }
 
-    /// Issue #3964 AC-1 / AC-4: the Issue Monitor releases a stranded
+    /// Issue #3964 AC-1 / AC-4: Issues releases a stranded
     /// `agent_failed` row by asking whether the owner's generation is still
     /// Active. That question has to be answerable from a project root and
     /// from the owner ledger alone, because the refused launch never published
@@ -21034,8 +23946,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21100,8 +24011,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21162,13 +24072,78 @@ mod tests {
     }
 
     #[test]
+    fn issue_6118_owner_status_finds_legacy_active_in_another_worktree_without_writing() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let project = tempfile::tempdir().unwrap();
+        let main = project.path().join("main");
+        fs::create_dir_all(&main).unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(&main);
+        let legacy_worktree = project.path().join("legacy");
+        let status = gwt_core::process::hidden_command("git")
+            .args(["worktree", "add", "--detach", "-q"])
+            .arg(&legacy_worktree)
+            .arg("HEAD")
+            .current_dir(&main)
+            .status()
+            .unwrap();
+        assert!(status.success(), "create linked fixture worktree");
+        let owner = ExecutionOwnerKey {
+            kind: ExecutionOwnerKind::Issue,
+            number: 6118,
+        };
+        let mut legacy = active_record("legacy-july-holder");
+        legacy.owner_kind = owner.kind;
+        legacy.owner_number = owner.number;
+        legacy.launched_at = "2026-07-28T00:00:00Z".parse().unwrap();
+        let legacy_bytes = serde_json::to_vec_pretty(&legacy).unwrap();
+        let legacy_path = state_path(&legacy_worktree);
+        fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        fs::write(&legacy_path, &legacy_bytes).unwrap();
+
+        let diagnosis = diagnose_owner(&main, owner);
+
+        assert_eq!(diagnosis.ecr_status, Some(ExecutionControlStatus::Active));
+        assert_eq!(
+            diagnosis.holder_session_id.as_deref(),
+            Some("legacy-july-holder")
+        );
+        assert_eq!(
+            diagnosis.holder_worktree.as_deref().map(Path::new),
+            Some(dunce::canonicalize(&legacy_worktree).unwrap().as_path())
+        );
+        assert_eq!(diagnosis.generation_activated_at, Some(legacy.launched_at));
+        assert!(diagnosis.generation_id.is_none());
+        assert!(!diagnosis.reclaimable);
+        assert_eq!(diagnosis.recommended_recovery, "gwt-execute");
+        assert!(diagnosis.recommended_recovery_reason.contains("import"));
+        assert!(diagnosis
+            .recommended_recovery_reason
+            .contains("issue.monitor.stop"));
+        assert!(!diagnosis
+            .recommended_recovery_reason
+            .contains("a fresh launch can take it"));
+        assert_eq!(fs::read(&legacy_path).unwrap(), legacy_bytes);
+        assert!(!generation_ledger_path(&legacy_worktree, owner)
+            .unwrap()
+            .exists());
+        assert!(!generation_pointer_path(&legacy_worktree).exists());
+        assert!(!crate::cli::trusted_store::under_trusted_management(
+            &legacy_worktree
+        ));
+    }
+
+    #[test]
     fn issue_5535_unknown_holder_names_the_pm_stop_recovery() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21213,20 +24188,54 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let owner = generation_owner();
         let session_id = "owner-status-idle-holder";
-        let (candidate, identity) = startup_reaper_active_fixture_with_status(
+        let (_, identity) = startup_reaper_active_fixture_with_status(
             worktree.path(),
             owner,
             session_id,
             gwt_agent::AgentStatus::Idle,
         );
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        // Issue #5876: a same-Session recovery advances only the ledger head.
+        // Reproduce Issue #4777 without rebinding its durable Session/runtime.
+        let session_path = sessions_dir.join(format!("{session_id}.toml"));
+        let session_before = fs::read(&session_path).unwrap();
+        let active = load(worktree.path()).unwrap().unwrap();
+        settle(
+            worktree.path(),
+            session_id,
+            ExecutionSettlement::Blocked {
+                reason: "recoverable dependency".into(),
+                missing_verification: None,
+            },
+        )
+        .unwrap();
+        assert!(persist_generation_lifecycle_transition_if_owned(
+            worktree.path(),
+            &active,
+            ExecutionControlStatus::Blocked,
+            "same-Session recovery",
+        )
+        .unwrap());
+        assert_eq!(fs::read(&session_path).unwrap(), session_before);
+        let candidate = inspect_startup_active_generation_ledgers(&[worktree.path().to_path_buf()])
+            .candidates
+            .pop()
+            .unwrap();
+        assert_ne!(
+            candidate.execution_binding,
+            identity.execution_binding.identity
+        );
+        assert_eq!(
+            startup_candidate_holder_identity(&sessions_dir, &candidate).unwrap(),
+            Some(identity.clone()),
+            "the reaper must admit the unchanged holder after same-Session recovery"
+        );
         let dead_host_pid = i32::MAX as u32;
         gwt_agent::SessionRuntimeState::for_execution_process(
             gwt_agent::AgentStatus::Running,
@@ -21253,6 +24262,27 @@ mod tests {
         assert!(held.reclaimable);
         assert_eq!(held.recommended_recovery, "generation-reaper");
 
+        // Issue #3953: the JSON diagnosis uses the Session's canonical wire
+        // values, including WaitingInput -> "Waiting", rather than Debug.
+        for status in [
+            gwt_agent::AgentStatus::Unknown,
+            gwt_agent::AgentStatus::Running,
+            gwt_agent::AgentStatus::WaitingInput,
+            gwt_agent::AgentStatus::Stopped,
+            gwt_agent::AgentStatus::Interrupted,
+            gwt_agent::AgentStatus::Idle,
+        ] {
+            let mut session =
+                gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+            session.update_status(status);
+            session.save(&sessions_dir).unwrap();
+            let json = serde_json::to_value(diagnose_owner(worktree.path(), owner)).unwrap();
+            assert_eq!(
+                json["holder_session_state"],
+                serde_json::to_value(status).unwrap()
+            );
+        }
+
         reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[]).unwrap();
         let released = diagnose_owner(worktree.path(), owner);
 
@@ -21278,8 +24308,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21341,8 +24370,8 @@ mod tests {
 
     /// Issue #5072 AC-1..AC-4: the checkout-side and owner-side diagnoses
     /// report the same obligation/settlement facts. A clean tree with a valid
-    /// record reports nothing; a foreign revival record carries a structured
-    /// reason; a stale `path_dirty` is dropped, and a real one names its path.
+    /// record reports nothing; an intact predecessor revival record is ignored;
+    /// a stale `path_dirty` is dropped, and a real one names its path.
     #[test]
     fn checkout_and_owner_diagnosis_share_structured_obligation_and_settlement_facts() {
         use crate::cli::verification_record::{
@@ -21353,8 +24382,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21398,36 +24426,23 @@ mod tests {
         assert_eq!(relevant(&local.warnings), relevant(&remote.warnings));
         assert_eq!(local.obligation_revival, remote.obligation_revival);
 
-        // A continuation predecessor's record: identity failure, structured.
+        // A continuation predecessor's intact record is outside the holder's status.
         crate::cli::action_obligation::revive_deferred(
             worktree.path(),
             "diagnosis-parity-predecessor",
             &[crate::cli::action_obligation::ObligationKind::IssueUpdate],
         );
         let (local, remote) = both();
-        let Some(ExecutionObligationRevivalDiagnosis::StatusUnreadable {
-            validation: Some(ref validation),
-            ..
-        }) = local.obligation_revival
-        else {
-            panic!("structured revival failure: {:?}", local.obligation_revival);
-        };
-        assert_eq!(
-            validation.check,
-            crate::cli::action_obligation::RevivalRecordCheck::Identity
-        );
-        assert_eq!(validation.expected_session_id, session_id);
-        assert_eq!(validation.actual_session_id, "diagnosis-parity-predecessor");
-        assert!(!validation.path.is_empty());
-        assert_eq!(local.obligation_revival, remote.obligation_revival);
-        assert!(!relevant(&local.warnings).is_empty());
-        assert_eq!(relevant(&local.warnings), relevant(&remote.warnings));
+        assert!(local.obligation_revival.is_none());
+        assert!(remote.obligation_revival.is_none());
+        assert!(relevant(&local.warnings).is_empty());
+        assert!(relevant(&remote.warnings).is_empty());
 
         // A persisted path_dirty while `git status --porcelain` is clean.
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Done,
             "work-diagnosis-parity",
-            Utc::now(),
+            UtcTimestamp::now(),
         );
         event.agent_session_id = Some(session_id.to_string());
         let journal = gwt_core::workspace_projection::WorkspaceJournalEntry {
@@ -21516,8 +24531,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21538,7 +24552,7 @@ mod tests {
                 session_binding_id: "guidance-binding".to_string(),
                 initial_session_id: "guidance-candidate".to_string(),
                 entrypoint: "continue-work".to_string(),
-                requested_at: Utc::now() - chrono::Duration::hours(2),
+                requested_at: UtcTimestamp::now() - time::Duration::hours(2),
             },
         )
         .unwrap();
@@ -21562,8 +24576,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21581,6 +24594,43 @@ mod tests {
 
         let context = GenerationTransactionContext::resolve(worktree.path(), owner)
             .expect("owner transaction context");
+        let request = successor_request("invalid-ledger-prepared", "host", "continue-work:resume");
+        prepare_active_continuation_successor(worktree.path(), owner, &request).unwrap();
+        let mut ledger = load_owner_generation_ledger(worktree.path(), owner)
+            .unwrap()
+            .unwrap();
+        ledger.content_hash.push_str("-invalid");
+        let invalid_bytes = serde_json::to_vec_pretty(&ledger).unwrap();
+        fs::write(
+            context.owner_dir.join(GENERATION_LEDGER_FILE),
+            &invalid_bytes,
+        )
+        .unwrap();
+        let diagnosis = diagnose_owner(worktree.path(), owner);
+        assert_eq!(diagnosis.recommended_recovery, "execution.repair");
+        assert!(diagnosis
+            .recommended_recovery_reason
+            .contains("owning Session"));
+        assert!(blocking_prepared_transactions_for_project(worktree.path(), owner.number).is_err());
+        let mut output = String::new();
+        assert_eq!(
+            run_release_prepared(
+                worktree.path(),
+                owner,
+                Some(&request.operation_id),
+                "do not release corrupt authority",
+                UtcTimestamp::now(),
+                &mut output,
+            )
+            .unwrap(),
+            2
+        );
+        assert!(output.contains("failed integrity validation"), "{output}");
+        assert!(output.contains("execution.status"), "{output}");
+        assert_eq!(
+            fs::read(context.owner_dir.join(GENERATION_LEDGER_FILE)).unwrap(),
+            invalid_bytes
+        );
         fs::write(
             context.owner_dir.join(GENERATION_LEDGER_FILE),
             b"{not-a-ledger",
@@ -21605,8 +24655,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21659,8 +24708,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21695,8 +24743,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21730,8 +24777,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21770,8 +24816,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, kind) in [ExecutionOwnerKind::Issue, ExecutionOwnerKind::Spec]
             .into_iter()
@@ -21805,6 +24850,9 @@ mod tests {
                 &identity.session_id,
             ))
             .unwrap();
+            let wait_subject = capture_current_wait_subject(worktree.path(), owner.number)
+                .unwrap()
+                .expect("the current native holder has a canonical wait subject");
             let authority_before = generation_authority_bytes(worktree.path(), owner);
 
             assert_eq!(
@@ -21853,8 +24901,354 @@ mod tests {
                     Some(candidate.generation_id),
                     "same-session lifecycle events preserve the holder's runtime authority",
                 );
+                let fresh_subject = capture_current_wait_subject(worktree.path(), owner.number)
+                    .unwrap()
+                    .unwrap();
+                let mut expected_recovery = wait_subject.clone();
+                expected_recovery.lifecycle_identity =
+                    current_execution_binding(worktree.path(), owner)
+                        .unwrap()
+                        .unwrap();
+                assert_ne!(
+                    fresh_subject.lifecycle_identity,
+                    wait_subject.lifecycle_identity
+                );
+                assert_eq!(
+                    fresh_subject, expected_recovery,
+                    "same-session recovery changes canonical lifecycle provenance while retaining the exact durable Session and native tuple",
+                );
+                with_wait_subject_leases(
+                    worktree.path(),
+                    &[wait_subject.clone(), fresh_subject.clone()],
+                    |live, retired| {
+                        assert_eq!(live, std::slice::from_ref(&fresh_subject));
+                        assert_eq!(retired, std::slice::from_ref(&wait_subject));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                let mut ended_control = crate::AutonomousIssueRecord::new(owner.number);
+                assert!(crate::issue_monitor::apply_wait_subject_on_record(
+                    &mut ended_control,
+                    &wait_subject,
+                ));
+                ended_control.wait_control.as_mut().unwrap().ended = true;
+                ended_control.wait = None;
+                assert!(
+                    crate::issue_monitor::apply_wait_subject_on_record(
+                        &mut ended_control,
+                        &fresh_subject,
+                    ),
+                    "a fresh canonical declaration after same-Session recovery must not inherit the predecessor's ended control",
+                );
             }
         }
+    }
+
+    fn issue_5876_wait_subject_fixture(worktree: &Path) -> IssueMonitorWaitSubject {
+        let (_, identity) = startup_reaper_active_fixture_with_status(
+            worktree,
+            generation_owner(),
+            "wait-subject-holder",
+            gwt_agent::AgentStatus::Running,
+        );
+        let started_at = crate::process::host_process_start_time(std::process::id()).unwrap();
+        gwt_agent::SessionRuntimeState::for_execution_process(
+            gwt_agent::AgentStatus::Running,
+            &identity,
+            41,
+            started_at,
+            std::process::id(),
+            started_at,
+        )
+        .save(&gwt_agent::runtime_state_path(
+            &gwt_core::paths::gwt_sessions_dir(),
+            &identity.session_id,
+        ))
+        .unwrap();
+        capture_current_wait_subject(worktree, generation_owner().number)
+            .unwrap()
+            .expect("the canonical holder has exact native runtime proof")
+    }
+
+    #[test]
+    fn issue_5876_wait_capture_rejects_pointer_without_owner_ledger() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        issue_5876_wait_subject_fixture(worktree.path());
+        let owner = generation_owner();
+        fs::remove_file(generation_ledger_path(worktree.path(), owner).unwrap()).unwrap();
+        let mirror = generation_pointer_path(worktree.path());
+        let pointer = fs::read(&mirror).unwrap();
+        let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(worktree.path())
+            .unwrap()
+            .join(GENERATION_POINTER_FILE);
+
+        fs::remove_file(&mirror).unwrap();
+        assert!(
+            capture_current_wait_subject(worktree.path(), owner.number).is_err(),
+            "a trusted-only generation pointer without its ledger is damaged authority, not legacy"
+        );
+        fs::remove_file(&trusted).unwrap();
+        fs::write(&mirror, pointer).unwrap();
+        assert!(
+            capture_current_wait_subject(worktree.path(), owner.number).is_err(),
+            "a mirror-only generation pointer without its ledger cannot admit an identity-less wait"
+        );
+        fs::remove_file(&mirror).unwrap();
+        assert_eq!(
+            capture_current_wait_subject(worktree.path(), owner.number).unwrap(),
+            None,
+            "absent generation authority preserves legacy wait admission"
+        );
+    }
+
+    #[test]
+    fn issue_5876_wait_subject_batch_fences_current_and_classifies_replaced_or_missing_sessions() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let subject = issue_5876_wait_subject_fixture(worktree.path());
+        assert_eq!(
+            subject.execution_identity.execution_binding.owner_kind,
+            "spec"
+        );
+        assert_eq!(
+            GenerationTransactionContext::resolve(
+                worktree.path(),
+                ExecutionOwnerKey {
+                    kind: ExecutionOwnerKind::Issue,
+                    number: generation_owner().number,
+                }
+            )
+            .unwrap()
+            .owner_dir,
+            generation_owner_dir(worktree.path(), generation_owner()).unwrap(),
+            "Issue-kind intake routing shares the canonical SPEC owner directory",
+        );
+        let owner_dir = generation_owner_dir(worktree.path(), generation_owner()).unwrap();
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let session_id = subject.execution_identity.session_id.clone();
+        crate::cli::trusted_store::set_write_lease_acquired_hook(|| {
+            assert!(!gwt_agent::current_thread_holds_session_lease());
+        });
+        with_wait_subject_leases(
+            worktree.path(),
+            &[subject.clone(), subject.clone()],
+            |live, retired| {
+                assert_eq!(live, std::slice::from_ref(&subject));
+                assert!(retired.is_empty());
+                let sessions_dir = sessions_dir.clone();
+                let session_id = session_id.clone();
+                std::thread::spawn(move || {
+                    let owner = crate::cli::trusted_store::with_write_lease_for_resolved_dir_wait(
+                        &owner_dir,
+                        Duration::ZERO,
+                        || Ok(()),
+                    )
+                    .unwrap_err();
+                    let session = gwt_agent::with_session_path_lease_wait(
+                        &sessions_dir,
+                        &session_id,
+                        Duration::ZERO,
+                        |_| Ok(()),
+                    )
+                    .unwrap_err();
+                    assert_eq!(owner.kind(), ErrorKind::WouldBlock);
+                    assert_eq!(session.kind(), ErrorKind::WouldBlock);
+                })
+                .join()
+                .unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
+        let mut replacement = gwt_agent::SessionRuntimeState::load(&runtime_path).unwrap();
+        replacement.runtime_incarnation = Some(subject.runtime_incarnation + 1);
+        replacement.save(&runtime_path).unwrap();
+        let successor = capture_current_wait_subject(worktree.path(), generation_owner().number)
+            .unwrap()
+            .unwrap();
+        let mut foreign = subject.clone();
+        foreign
+            .execution_identity
+            .execution_binding
+            .identity
+            .generation_id = "foreign-generation".into();
+        with_wait_subject_leases(
+            worktree.path(),
+            &[subject.clone(), successor.clone(), foreign.clone()],
+            |live, retired| {
+                assert_eq!(live, std::slice::from_ref(&successor));
+                assert_eq!(retired, &[subject.clone(), foreign]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        fs::remove_file(sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+        assert!(
+            capture_current_wait_subject(worktree.path(), generation_owner().number).is_err(),
+            "an incomplete canonical holder cannot be admitted as a legacy wait"
+        );
+        with_wait_subject_leases(
+            worktree.path(),
+            &[subject.clone(), successor.clone()],
+            |live, retired| {
+                assert!(live.is_empty());
+                assert_eq!(retired, &[subject, successor]);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn issue_5876_wait_subject_deleted_worktree_retires_under_the_current_project_owner_fence() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let project = tempfile::tempdir().unwrap();
+        let main = project.path().join("main");
+        fs::create_dir_all(&main).unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(&main);
+        let old_worktree = project.path().join("old");
+        assert!(gwt_core::process::hidden_command("git")
+            .args(["worktree", "add", "-q", "-b", "old-wait-holder"])
+            .arg(&old_worktree)
+            .arg("HEAD")
+            .current_dir(&main)
+            .status()
+            .unwrap()
+            .success());
+        let subject = issue_5876_wait_subject_fixture(&old_worktree);
+        fs::remove_dir_all(&old_worktree).unwrap();
+        with_wait_subject_leases(&main, std::slice::from_ref(&subject), |live, retired| {
+            assert!(live.is_empty());
+            assert_eq!(retired, std::slice::from_ref(&subject));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn issue_5876_wait_subject_unknown_runtime_or_launch_fence_never_calls_the_writer() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let subject = issue_5876_wait_subject_fixture(worktree.path());
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let runtime_path =
+            gwt_agent::runtime_state_path(&sessions_dir, &subject.execution_identity.session_id);
+        let runtime_bytes = fs::read(&runtime_path).unwrap();
+        fs::write(&runtime_path, b"unreadable-runtime").unwrap();
+        let called = std::cell::Cell::new(false);
+        let write = |_: &[IssueMonitorWaitSubject], _: &[IssueMonitorWaitSubject]| {
+            called.set(true);
+            Ok(())
+        };
+        assert!(
+            with_wait_subject_leases(worktree.path(), std::slice::from_ref(&subject), write)
+                .is_err()
+        );
+        assert!(!called.get());
+        fs::remove_file(&runtime_path).unwrap();
+        assert!(
+            with_wait_subject_leases(worktree.path(), std::slice::from_ref(&subject), write)
+                .is_err()
+        );
+        assert!(
+            !called.get(),
+            "a live child with missing sidecar evidence is unknown"
+        );
+        assert!(
+            capture_current_wait_subject(worktree.path(), generation_owner().number).is_err(),
+            "first capture cannot downgrade missing canonical runtime proof to legacy"
+        );
+        fs::write(&runtime_path, runtime_bytes).unwrap();
+
+        // Reverse the input owners. The first acquired owner must precede
+        // the other owner and every Session lease, even for an unknown subject.
+        let owner = generation_owner();
+        let first_owner = generation_owner_dir(worktree.path(), owner).unwrap();
+        let second_owner = GenerationTransactionContext::resolve(
+            worktree.path(),
+            ExecutionOwnerKey {
+                number: owner.number + 1,
+                ..owner
+            },
+        )
+        .unwrap()
+        .owner_dir;
+        let mut unknown = subject.clone();
+        unknown.execution_identity.execution_binding.owner_number += 1;
+        unknown.execution_identity.linked_issue_number = Some(owner.number + 1);
+        crate::cli::trusted_store::set_write_lease_acquired_hook(move || {
+            assert!(!gwt_agent::current_thread_holds_session_lease());
+            std::thread::spawn(move || {
+                assert_eq!(
+                    crate::cli::trusted_store::with_write_lease_for_resolved_dir_wait(
+                        &first_owner,
+                        Duration::ZERO,
+                        || Ok(()),
+                    )
+                    .unwrap_err()
+                    .kind(),
+                    ErrorKind::WouldBlock
+                );
+                crate::cli::trusted_store::with_write_lease_for_resolved_dir_wait(
+                    &second_owner,
+                    Duration::ZERO,
+                    || Ok(()),
+                )
+                .expect("the second owner has not been acquired yet");
+            })
+            .join()
+            .unwrap();
+        });
+        assert!(
+            with_wait_subject_leases(worktree.path(), &[unknown, subject.clone()], write).is_err()
+        );
+        assert!(!called.get());
+        gwt_agent::with_session_path_lease(
+            &sessions_dir,
+            &subject.execution_identity.session_id,
+            |_| {
+                gwt_agent::begin_session_active_launch_handshake_under_lease(
+                    &sessions_dir,
+                    &subject.execution_identity,
+                    "pending-wait-launch",
+                    subject.host_started_at,
+                )
+                .map(|handshake| assert!(handshake.is_some()))
+            },
+        )
+        .unwrap();
+        assert!(
+            with_wait_subject_leases(worktree.path(), std::slice::from_ref(&subject), write)
+                .is_err()
+        );
+        assert!(!called.get());
     }
 
     #[test]
@@ -21863,8 +25257,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21902,7 +25295,7 @@ mod tests {
             from_session_id: original_identity.session_id.clone(),
             to_session_id: "heartbeat-current".to_string(),
             reason: "same-generation recovery".to_string(),
-            transferred_at: Utc::now(),
+            transferred_at: UtcTimestamp::now(),
         };
         record.primary_session_id = transfer.to_session_id.clone();
         record.transfers.push(transfer.clone());
@@ -21922,6 +25315,14 @@ mod tests {
             .unwrap()
             .unwrap();
         write_live_runtime(&current_identity);
+        assert_eq!(
+            owner_generation_hold_for_project(worktree.path(), owner.number)
+                .unwrap()
+                .unwrap()
+                .holder_session_id,
+            record.primary_session_id,
+            "the current generation hold must name the takeover holder"
+        );
 
         assert_eq!(
             live_active_owner_generation(worktree.path(), owner.number),
@@ -21960,8 +25361,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
@@ -21997,8 +25397,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let repo_a = tempfile::tempdir().unwrap();
         let repo_b = tempfile::tempdir().unwrap();
@@ -22054,8 +25453,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
 
@@ -22176,8 +25574,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
 
@@ -22217,7 +25614,7 @@ mod tests {
             &sessions_dir,
             None,
             "check resolved historical Prepared evidence",
-            Utc::now(),
+            UtcTimestamp::now(),
         )
         .unwrap();
         let diagnosis = diagnose(
@@ -22263,7 +25660,7 @@ mod tests {
             from_session_id: takeover_session_id.to_string(),
             to_session_id: "startup-reaper-resolved-takeover-successor".to_string(),
             reason: "test Prepared takeover".to_string(),
-            requested_at: Utc::now(),
+            requested_at: UtcTimestamp::now(),
         };
         prepare_generation_takeover(takeover_worktree.path(), takeover_owner, &takeover_request)
             .unwrap();
@@ -22308,8 +25705,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -22320,7 +25716,7 @@ mod tests {
         blocked.status = ExecutionControlStatus::Blocked;
         blocked.blocked_reason = Some("fresh launch predecessor".to_string());
         blocked.missing_verification = Some("fresh launch verification".to_string());
-        blocked.settled_at = Some(Utc::now());
+        blocked.settled_at = Some(UtcTimestamp::now());
         save(worktree.path(), &blocked).unwrap();
         ensure_generation_ledger(worktree.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request(
@@ -22380,8 +25776,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -22434,8 +25829,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let worktree = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -22571,8 +25965,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -22581,7 +25974,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
 
@@ -22616,8 +26009,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let predecessor_dir = tempfile::tempdir().unwrap();
         let successor_dir = tempfile::tempdir().unwrap();
@@ -22627,7 +26019,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(predecessor_dir.path(), &completed).unwrap();
         ensure_generation_ledger(
             predecessor_dir.path(),
@@ -22635,6 +26027,21 @@ mod tests {
             LegacyActiveDisposition::Unknown,
         )
         .unwrap();
+        let predecessor_binding = current_execution_binding(predecessor_dir.path(), owner)
+            .unwrap()
+            .unwrap();
+        persist_generation_session_binding(
+            predecessor_dir.path(),
+            owner,
+            "session-original",
+            predecessor_binding,
+        );
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let predecessor =
+            gwt_agent::Session::load(&sessions_dir.join("session-original.toml")).unwrap();
+        let identity = gwt_agent::SessionExecutionIdentity::from_session(&predecessor)
+            .unwrap()
+            .unwrap();
 
         let request = successor_request("operation-new-worktree", "principal-a", "continue-work");
         prepare_successor(successor_dir.path(), owner, &request).unwrap();
@@ -22652,6 +26059,38 @@ mod tests {
             !integrity_ok(&loaded),
             "a stale predecessor projection must fail closed instead of reviving completion"
         );
+        let ledger_before =
+            fs::read(generation_ledger_path(predecessor_dir.path(), owner).unwrap()).unwrap();
+        let successor_before = generation_authority_bytes(successor_dir.path(), owner);
+        assert!(
+            with_current_active_session_execution_identity_lease(&sessions_dir, &identity, || ())
+                .unwrap_or(None)
+                .is_none(),
+            "a historical predecessor must never regain producing authority"
+        );
+        assert_eq!(
+            with_current_runtime_cleanup_session_execution_identity_lease(
+                &sessions_dir,
+                &identity,
+                || "captured predecessor cleanup",
+            )
+            .expect("historical cleanup must not require the old worktree pointer"),
+            Some("captured predecessor cleanup"),
+        );
+        assert_eq!(
+            fs::read(generation_ledger_path(predecessor_dir.path(), owner).unwrap()).unwrap(),
+            ledger_before,
+            "cleanup authority must not change the owner ledger"
+        );
+        assert_eq!(
+            generation_authority_bytes(successor_dir.path(), owner),
+            successor_before,
+            "cleanup authority must not change successor projections"
+        );
+        assert!(!predecessor_trusted_dir
+            .join(GENERATION_POINTER_FILE)
+            .exists());
+        assert!(!generation_pointer_path(predecessor_dir.path()).exists());
     }
 
     #[test]
@@ -22660,8 +26099,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-original");
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -22670,7 +26108,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
 
@@ -22700,8 +26138,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -22710,7 +26147,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         let mirror_projection = fs::read_to_string(state_path(dir.path())).unwrap();
         let trusted_dir = crate::cli::trusted_store::trusted_dir_for_worktree(dir.path()).unwrap();
@@ -22735,8 +26172,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -22745,7 +26181,7 @@ mod tests {
         blocked.owner_number = owner.number;
         blocked.status = ExecutionControlStatus::Blocked;
         blocked.blocked_reason = Some("recover with execution.reopen".to_string());
-        blocked.settled_at = Some(Utc::now());
+        blocked.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &blocked).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
 
@@ -22769,8 +26205,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -22779,7 +26214,7 @@ mod tests {
         blocked.owner_number = owner.number;
         blocked.status = ExecutionControlStatus::Blocked;
         blocked.blocked_reason = Some("legacy terminal blocker".to_string());
-        blocked.settled_at = Some(Utc::now());
+        blocked.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &blocked).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let before = load_generation_ledger(dir.path(), owner)
@@ -22832,8 +26267,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let sessions = tempfile::tempdir().unwrap();
 
@@ -22848,7 +26282,7 @@ mod tests {
             blocked.owner_number = owner.number;
             blocked.status = ExecutionControlStatus::Blocked;
             blocked.blocked_reason = Some("terminal predecessor".to_string());
-            blocked.settled_at = Some(Utc::now());
+            blocked.settled_at = Some(UtcTimestamp::now());
             save(dir.path(), &blocked).unwrap();
             ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
             let request = successor_request(
@@ -22912,13 +26346,145 @@ mod tests {
     }
 
     #[test]
+    fn receipt_backed_prepared_cleanup_preserves_live_launch_and_runtime() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let owner = generation_owner();
+        let mut blocked = active_record("receipt-cleanup-predecessor");
+        blocked.owner_number = owner.number;
+        blocked.status = ExecutionControlStatus::Blocked;
+        blocked.blocked_reason = Some("terminal predecessor".to_string());
+        blocked.settled_at = Some(UtcTimestamp::now());
+        save(dir.path(), &blocked).unwrap();
+        ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
+        let request = successor_request(
+            "receipt-cleanup-live-candidate",
+            "gwt-host-launch",
+            FRESH_LINKED_OWNER_LAUNCH_SOURCE,
+        );
+        prepare_fresh_linked_owner_launch_successor(dir.path(), owner, &request).unwrap();
+        let binding = prepared_successor_execution_binding(dir.path(), owner, &request).unwrap();
+        persist_generation_session_binding(dir.path(), owner, &request.initial_session_id, binding);
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let session_path = sessions_dir.join(format!("{}.toml", request.initial_session_id));
+        let session = gwt_agent::Session::load(&session_path).unwrap();
+        let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+            .unwrap()
+            .unwrap();
+        let mut handshake =
+            claim_prepared_session_launch(dir.path(), owner, &sessions_dir, &session)
+                .unwrap()
+                .unwrap();
+        let handshake_path =
+            gwt_agent::active_launch_handshake_path(&sessions_dir, &identity.session_id);
+        let live_started_at = crate::process::host_process_start_time(std::process::id()).unwrap();
+        let runtime_path = gwt_agent::runtime_state_path_for_pid(
+            &sessions_dir,
+            i32::MAX as u32,
+            &identity.session_id,
+        );
+        let authority_before = generation_authority_bytes(dir.path(), owner);
+        let session_before = fs::read(&session_path).unwrap();
+
+        for live_evidence in ["Host", "child", "runtime"] {
+            match live_evidence {
+                "Host" => {}
+                "child" => {
+                    handshake.host_pid = i32::MAX as u32;
+                    handshake.host_started_at = 1;
+                    handshake.phase = gwt_agent::SessionActiveLaunchPhase::ChildSpawned {
+                        child_pid: std::process::id(),
+                        child_started_at: live_started_at,
+                    };
+                    fs::write(
+                        &handshake_path,
+                        serde_json::to_vec_pretty(&handshake).unwrap(),
+                    )
+                    .unwrap();
+                }
+                "runtime" => {
+                    fs::remove_file(&handshake_path).unwrap();
+                    gwt_agent::SessionRuntimeState::for_execution_process(
+                        gwt_agent::AgentStatus::Running,
+                        &identity,
+                        31,
+                        1,
+                        std::process::id(),
+                        live_started_at,
+                    )
+                    .save(&runtime_path)
+                    .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let callback_ran = std::cell::Cell::new(false);
+            assert!(
+                !abort_abandoned_successor_and_remove_exact_session(
+                    dir.path(),
+                    owner,
+                    &request,
+                    "Host restarted before fresh launch activation",
+                    &sessions_dir,
+                    &identity,
+                    || {
+                        callback_ran.set(true);
+                        Ok(())
+                    },
+                )
+                .unwrap(),
+                "live {live_evidence} must retain the Prepared candidate",
+            );
+            assert!(!callback_ran.get());
+            assert_eq!(
+                generation_authority_bytes(dir.path(), owner),
+                authority_before
+            );
+            assert_eq!(fs::read(&session_path).unwrap(), session_before);
+        }
+
+        gwt_agent::SessionRuntimeState::for_execution_process(
+            gwt_agent::AgentStatus::Stopped,
+            &identity,
+            31,
+            1,
+            (i32::MAX - 1) as u32,
+            1,
+        )
+        .save(&runtime_path)
+        .unwrap();
+        assert!(abort_abandoned_successor_and_remove_exact_session(
+            dir.path(),
+            owner,
+            &request,
+            "Host restarted before fresh launch activation",
+            &sessions_dir,
+            &identity,
+            || Ok(()),
+        )
+        .unwrap());
+        assert!(!session_path.exists());
+        assert_eq!(
+            continuation_attempt_for_operation(dir.path(), owner, &request.operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            ContinuationAttemptStatus::Aborted,
+        );
+    }
+
+    #[test]
     fn activated_successor_abort_conflict_does_not_run_after_abort_or_remove_session() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -22928,7 +26494,7 @@ mod tests {
         blocked.owner_number = owner.number;
         blocked.status = ExecutionControlStatus::Blocked;
         blocked.blocked_reason = Some("terminal predecessor".to_string());
-        blocked.settled_at = Some(Utc::now());
+        blocked.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &blocked).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request(
@@ -22996,8 +26562,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -23066,8 +26631,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let sessions = tempfile::tempdir().unwrap();
@@ -23077,7 +26641,7 @@ mod tests {
         blocked.owner_number = owner.number;
         blocked.status = ExecutionControlStatus::Blocked;
         blocked.blocked_reason = Some("terminal predecessor".to_string());
-        blocked.settled_at = Some(Utc::now());
+        blocked.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &blocked).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request(
@@ -23139,8 +26703,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23149,7 +26712,7 @@ mod tests {
         blocked.owner_number = owner.number;
         blocked.status = ExecutionControlStatus::Blocked;
         blocked.blocked_reason = Some("legacy terminal blocker".to_string());
-        blocked.settled_at = Some(Utc::now());
+        blocked.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &blocked).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let before = load_generation_ledger(dir.path(), owner)
@@ -23201,8 +26764,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let original = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
@@ -23212,7 +26774,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(original.path(), &completed).unwrap();
         ensure_generation_ledger(original.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request("operation-worktree", "principal-a", "quick-start");
@@ -23229,8 +26791,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23238,7 +26799,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
 
@@ -23269,8 +26830,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let original = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
@@ -23280,7 +26840,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(original.path(), &completed).unwrap();
         ensure_generation_ledger(original.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request("operation-activated", "principal-a", "quick-start");
@@ -23298,8 +26858,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23311,7 +26870,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request(
@@ -23346,8 +26905,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23359,7 +26917,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request(
@@ -23394,8 +26952,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23403,7 +26960,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let request = successor_request("operation-repair", "principal-a", "quick-start");
@@ -23433,8 +26990,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, failure_point) in [
             GenerationWriteFailurePoint::AfterLedger,
@@ -23452,7 +27008,7 @@ mod tests {
             let mut completed = active_record("session-original");
             completed.owner_number = owner.number;
             completed.status = ExecutionControlStatus::Completed;
-            completed.settled_at = Some(Utc::now());
+            completed.settled_at = Some(UtcTimestamp::now());
             save(dir.path(), &completed).unwrap();
             ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
             let request = successor_request(
@@ -23499,8 +27055,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         for (index, failure_point) in [
             GenerationWriteFailurePoint::AfterLedger,
@@ -23567,8 +27122,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23576,7 +27130,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
 
         set_generation_write_failure(GenerationWriteFailurePoint::AfterLedger);
@@ -23601,15 +27155,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         let owner = generation_owner();
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
 
         let error = ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown)
@@ -23630,8 +27183,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23639,7 +27191,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let original_ledger_path = generation_ledger_path(dir.path(), owner).unwrap();
@@ -23680,8 +27232,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let spec_worktree = tempfile::tempdir().unwrap();
         let issue_worktree = tempfile::tempdir().unwrap();
@@ -23696,7 +27247,7 @@ mod tests {
         let mut spec_completed = active_record("session-spec");
         spec_completed.owner_number = spec_owner.number;
         spec_completed.status = ExecutionControlStatus::Completed;
-        spec_completed.settled_at = Some(Utc::now());
+        spec_completed.settled_at = Some(UtcTimestamp::now());
         save(spec_worktree.path(), &spec_completed).unwrap();
         ensure_generation_ledger(
             spec_worktree.path(),
@@ -23725,8 +27276,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23734,7 +27284,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
         let mut transferred = load(dir.path()).unwrap().unwrap();
@@ -23742,7 +27292,7 @@ mod tests {
             from_session_id: "session-original".to_string(),
             to_session_id: "session-new".to_string(),
             reason: "terminal takeover must fail".to_string(),
-            transferred_at: Utc::now(),
+            transferred_at: UtcTimestamp::now(),
         };
         transferred.primary_session_id = transfer.to_session_id.clone();
         transferred.transfers.push(transfer.clone());
@@ -23763,8 +27313,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23780,7 +27329,7 @@ mod tests {
             from_session_id: "session-not-current".to_string(),
             to_session_id: "session-next".to_string(),
             reason: "wrong predecessor".to_string(),
-            transferred_at: Utc::now(),
+            transferred_at: UtcTimestamp::now(),
         };
         wrong_from.primary_session_id = wrong_transfer.to_session_id.clone();
         wrong_from.transfers.push(wrong_transfer.clone());
@@ -23796,7 +27345,7 @@ mod tests {
             from_session_id: "session-original".to_string(),
             to_session_id: "session-next".to_string(),
             reason: "valid predecessor".to_string(),
-            transferred_at: Utc::now(),
+            transferred_at: UtcTimestamp::now(),
         };
         mutated.primary_session_id = transfer.to_session_id.clone();
         mutated.entrypoint = "mutated-during-takeover".to_string();
@@ -23815,8 +27364,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23889,8 +27437,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23899,7 +27446,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         let terminal_bytes = crate::cli::trusted_store::read(dir.path(), "execution-control.json")
             .unwrap()
@@ -23946,8 +27493,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23957,7 +27503,7 @@ mod tests {
         blocked.status = ExecutionControlStatus::Blocked;
         blocked.blocked_reason = Some("verification dependency unresolved".to_string());
         blocked.missing_verification = Some("derived matrix".to_string());
-        blocked.settled_at = Some(Utc::now());
+        blocked.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &blocked).unwrap();
         let terminal_bytes = crate::cli::trusted_store::read(dir.path(), "execution-control.json")
             .unwrap()
@@ -23986,8 +27532,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -23995,7 +27540,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         let imported =
             ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
@@ -24049,8 +27594,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24058,7 +27602,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
 
@@ -24120,8 +27664,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24143,7 +27686,7 @@ mod tests {
             from_session_id: "session-original".to_string(),
             to_session_id: "session-successor".to_string(),
             reason: "verified dead pane".to_string(),
-            requested_at: Utc::now(),
+            requested_at: UtcTimestamp::now(),
         };
 
         let prepared = prepare_generation_takeover(dir.path(), owner, &request).unwrap();
@@ -24261,8 +27804,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let owner = generation_owner();
 
@@ -24379,8 +27921,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24421,8 +27962,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24463,8 +28003,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24481,7 +28020,7 @@ mod tests {
             from_session_id: "session-original".to_string(),
             to_session_id: "session-aborted".to_string(),
             reason: "verified dead pane".to_string(),
-            requested_at: Utc::now(),
+            requested_at: UtcTimestamp::now(),
         };
         prepare_generation_takeover(dir.path(), owner, &base_request).unwrap();
         abort_generation_takeover(
@@ -24500,11 +28039,11 @@ mod tests {
         let mut winner = base_request.clone();
         winner.operation_id = "operation-winner".to_string();
         winner.to_session_id = "session-winner".to_string();
-        winner.requested_at = Utc::now();
+        winner.requested_at = UtcTimestamp::now();
         let mut loser = base_request;
         loser.operation_id = "operation-loser".to_string();
         loser.to_session_id = "session-loser".to_string();
-        loser.requested_at = Utc::now();
+        loser.requested_at = UtcTimestamp::now();
         prepare_generation_takeover(dir.path(), owner, &winner).unwrap();
         prepare_generation_takeover(dir.path(), owner, &loser).unwrap();
         activate_generation_takeover(dir.path(), owner, &winner).unwrap();
@@ -24552,7 +28091,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(dir.path(), &completed).unwrap();
         ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown).unwrap();
 
@@ -24638,8 +28177,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24746,8 +28284,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24811,6 +28348,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn issue_3730_session_worktree_io_error_is_not_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let owner = generation_owner();
+        let session_id = "session-metadata-error";
+        let mut active = active_record(session_id);
+        active.owner_number = owner.number;
+        save(dir.path(), &active).unwrap();
+        ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Live).unwrap();
+        let binding = current_execution_binding(dir.path(), owner)
+            .unwrap()
+            .unwrap();
+        persist_generation_session_binding(dir.path(), owner, session_id, binding);
+        let mut session = gwt_agent::Session::load(
+            &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+        )
+        .unwrap();
+        let context = GenerationTransactionContext::resolve(dir.path(), owner).unwrap();
+        let ledger = load_generation_ledger(dir.path(), owner).unwrap().unwrap();
+        let check = |session: &gwt_agent::Session| {
+            durable_session_binding_authorizes_current_generation(
+                &context, &ledger, session_id, session,
+            )
+        };
+        assert!(
+            check(&session).unwrap(),
+            "existing worktree remains authorized"
+        );
+        session.worktree_path = dir.path().join("missing");
+        assert!(
+            !check(&session).unwrap(),
+            "NotFound remains a missing worktree"
+        );
+        session.worktree_path = dir.path().join("unreadable\0worktree");
+        assert_eq!(check(&session).unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+
     #[cfg(unix)]
     #[test]
     fn generation_lifecycle_refuses_dangling_legacy_session_without_mutation() {
@@ -24820,8 +28397,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24865,8 +28441,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -24885,7 +28460,7 @@ mod tests {
         ));
         let mut completed = active.clone();
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         let authority_before = generation_authority_bytes(dir.path(), owner);
         let current = current_owner_execution_binding(dir.path(), owner)
             .unwrap()
@@ -24948,8 +28523,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25013,8 +28587,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25140,14 +28713,93 @@ mod tests {
         assert_eq!(retried, Some("retried"));
     }
 
+    /// Issue #7704: an in-flight pane request must still become Current when
+    /// activation keeps the owner lease past the 2s write-lease cap.
     #[test]
-    fn leased_active_binding_refuses_session_to_owner_reverse_nesting() {
+    fn in_flight_pane_authority_waits_out_owner_lease_beyond_write_lease_cap() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedEnvVar::set("HOME", home.path());
         let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _session_env = unset_live_session_env();
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let owner = generation_owner();
+        let mut active = active_record("session-original");
+        active.owner_number = owner.number;
+        save(dir.path(), &active).unwrap();
+        ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Live).unwrap();
+        let identity = current_execution_binding(dir.path(), owner)
+            .unwrap()
+            .unwrap();
+        persist_generation_session_binding(dir.path(), owner, "session-original", identity);
+        let expected = gwt_agent::Session::load(
+            &gwt_core::paths::gwt_sessions_dir().join("session-original.toml"),
+        )
+        .unwrap()
+        .execution_binding
+        .unwrap();
+        let principal = crate::agent_capability::AgentSessionPrincipal::for_test_bound(
+            dir.path(),
+            "session-original",
+            expected.clone(),
+        )
+        .expect("bound producing principal");
+        let owner_dir = super::generation_owner_dir(dir.path(), owner).unwrap();
+        let (held_tx, held_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let holder = std::thread::spawn(move || {
+            crate::cli::trusted_store::with_write_lease_for_resolved_dir(&owner_dir, || {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        });
+        held_rx
+            // test-hygiene: allow-wall-clock-deadline Hang guard until the fixture holds the owner lease.
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("owner lease holder");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let task = runtime.spawn(async move {
+            let started = std::time::Instant::now();
+            let authority =
+                crate::agent_capability::durable_agent_execution_authority_with_lease_async(
+                    principal,
+                )
+                .await;
+            (authority, started.elapsed())
+        });
+        // The default owner write lease gives up at 2s. Hold past that cap, then
+        // release as the explicit activation-complete signal.
+        std::thread::sleep(std::time::Duration::from_millis(3500));
+        release_tx.send(()).unwrap();
+        let (authority, waited) = runtime.block_on(task).unwrap();
+        assert_eq!(
+            authority,
+            crate::agent_capability::AgentDurableAuthority::Current,
+            "in-flight activation must outwait the 2s owner-lease cap"
+        );
+        assert!(
+            waited >= std::time::Duration::from_secs(2),
+            "the request returned before the owner lease outlasted the write-lease cap: {waited:?}"
+        );
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn leased_active_binding_refuses_session_to_owner_reverse_nesting() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25192,8 +28844,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25246,6 +28897,13 @@ mod tests {
         );
         let record = load(dir.path()).unwrap().unwrap();
         assert_eq!(record.primary_session_id, "session-adopting");
+        assert_eq!(
+            diagnose_owner(dir.path(), owner)
+                .holder_session_id
+                .as_deref(),
+            Some("session-adopting"),
+            "owner status must name the effective holder after adoption"
+        );
         assert!(integrity_ok(&record));
         assert_eq!(record.transfers.len(), 1);
         let stop = crate::cli::hook::execution_control_stop_check::handle_with_input(
@@ -25285,8 +28943,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let owner = generation_owner();
 
@@ -25295,7 +28952,7 @@ mod tests {
         let mut completed = active_record("session-original");
         completed.owner_number = owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(terminal_dir.path(), &completed).unwrap();
         ensure_generation_ledger(terminal_dir.path(), owner, LegacyActiveDisposition::Unknown)
             .unwrap();
@@ -25365,8 +29022,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -25450,8 +29106,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let unknown_owner = generation_owner();
 
@@ -25498,7 +29153,7 @@ mod tests {
             LegacyActiveDisposition::Stale {
                 new_session_id: "session-successor".to_string(),
                 reason: "dead pane takeover".to_string(),
-                observed_at: Utc::now(),
+                observed_at: UtcTimestamp::now(),
             },
         )
         .unwrap();
@@ -25570,7 +29225,7 @@ mod tests {
         let mut completed = active.clone();
         completed.owner_number = old_writer_owner.number;
         completed.status = ExecutionControlStatus::Completed;
-        completed.settled_at = Some(Utc::now());
+        completed.settled_at = Some(UtcTimestamp::now());
         save(old_writer_dir.path(), &completed).unwrap();
         ensure_generation_ledger(
             old_writer_dir.path(),
@@ -25697,7 +29352,7 @@ mod tests {
             from_session_id: "sess-1".to_string(),
             to_session_id: "sess-old-writer".to_string(),
             reason: format!("{RECOVERY_ENVELOPE_PREFIX}legacy-prefix-collision"),
-            transferred_at: Utc::now(),
+            transferred_at: UtcTimestamp::now(),
         });
         pre_recovery.primary_session_id = "sess-old-writer".to_string();
         pre_recovery.content_hash = {
@@ -25783,7 +29438,7 @@ mod tests {
                 from_session_id: "a".to_string(),
                 to_session_id: "b".to_string(),
                 reason: "real transfer".to_string(),
-                transferred_at: Utc::now(),
+                transferred_at: UtcTimestamp::now(),
             },
         );
         fs::write(
@@ -25822,7 +29477,7 @@ mod tests {
         save(dir.path(), &previous).unwrap();
 
         let mut fresh = active_record("sess-2");
-        fresh.launched_at = previous.launched_at + chrono::Duration::nanoseconds(1);
+        fresh.launched_at = previous.launched_at + time::Duration::nanoseconds(1);
         save(dir.path(), &fresh).unwrap();
         let loaded = load(dir.path()).unwrap().unwrap();
         assert!(loaded.recoveries.is_empty());
@@ -25838,8 +29493,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -25866,8 +29520,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -25921,8 +29574,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -26003,15 +29655,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
         // Pre-P9b shape: a settled record living only in the mirror.
         let mut legacy = active_record("sess-old");
         legacy.status = ExecutionControlStatus::Completed;
-        legacy.settled_at = Some(Utc::now());
+        legacy.settled_at = Some(UtcTimestamp::now());
         legacy.content_hash = compute_content_hash(&legacy);
         let serialized = serde_json::to_vec_pretty(&legacy).unwrap();
         gwt_github::cache::write_atomic(&state_path(dir.path()), &serialized).unwrap();
@@ -26049,8 +29700,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -26328,14 +29978,14 @@ mod tests {
             from_session_id: record.primary_session_id.clone(),
             to_session_id: "sess-2".to_string(),
             reason: "tamper repair".to_string(),
-            transferred_at: Utc::now(),
+            transferred_at: UtcTimestamp::now(),
         });
         record.primary_session_id = "sess-2".to_string();
         let err = save(dir.path(), &record).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
 
         let mut fresh = active_record("sess-2");
-        fresh.launched_at = record.launched_at + chrono::Duration::nanoseconds(1);
+        fresh.launched_at = record.launched_at + time::Duration::nanoseconds(1);
         save(dir.path(), &fresh).unwrap();
         assert!(integrity_ok(&load(dir.path()).unwrap().unwrap()));
     }
@@ -26438,7 +30088,7 @@ mod tests {
         // The fixed origin maps every run to the same issue cache root; a
         // private gwt home keeps another run's issue #77 entry out of view.
         let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _home = ScopedGwtHome::set(home.path());
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         assert_eq!(detect_owner_kind_evidence(dir.path(), 77), None);
 
@@ -26463,15 +30113,16 @@ mod tests {
     mod command {
         use super::*;
         use crate::cli::{run_collect, CliCommand, TestEnv};
+        use gwt_core::test_support::ScopedEnvOverride;
 
         fn run_cmd(
             repo: &Path,
             command: ExecutionCommand,
         ) -> Result<(i32, String), gwt_github::SpecOpsError> {
-            let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
-            let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
+            let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+            let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
             if let ExecutionCommand::Reopen { reason } = &command {
-                if let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+                if let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                     .ok()
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty())
@@ -26597,7 +30248,7 @@ mod tests {
                     active,
                     start_evidence: None,
                     owner_spec,
-                    started_at: Utc::now(),
+                    started_at: UtcTimestamp::now(),
                     phase: Some("verify".to_string()),
                     session_id: session_id.to_string(),
                 },
@@ -26621,7 +30272,7 @@ mod tests {
                 Some(&worktree),
             )
             .expect("canonical fixture Work id");
-            let now = Utc::now();
+            let now = UtcTimestamp::now();
             let mut projection =
                 gwt_core::workspace_projection::WorkspaceProjection::default_for_project(repo);
             projection.id = work_id.clone();
@@ -26734,7 +30385,7 @@ mod tests {
         }
 
         fn status_snapshot(repo: &Path, session_id: &str) -> serde_json::Value {
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let (code, out) =
                 run_cmd(repo, ExecutionCommand::Status).expect("run execution.status");
             assert_eq!(code, 0, "{out}");
@@ -26794,7 +30445,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+            let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let dir = tempfile::tempdir().unwrap();
 
             let (code, out) = run_cmd(dir.path(), ExecutionCommand::Status).unwrap();
@@ -26810,7 +30461,7 @@ exit 1
             let probes = snapshot["recovery_probes"]
                 .as_array()
                 .expect("status recovery probes");
-            assert_eq!(probes.len(), 9);
+            assert_eq!(probes.len(), 11);
             assert!(probes.iter().all(|probe| {
                 let operation = probe["operation"].as_str().unwrap_or_default();
                 let expected_reason = if VERIFICATION_RECOVERY_OPERATIONS.contains(&operation) {
@@ -26852,19 +30503,37 @@ exit 1
             stamp_session_launch_route(session_id, route);
         }
 
-        /// Issue #4510 AC-1: a `Manual` stamp on a session the Issue Monitor
+        /// Issue #4510 AC-1: a `Manual` stamp on a session Issues
         /// started is a mis-stamp, not a human. The launch prompt the Monitor
         /// composed is in `launch_args`, and it says in its own words that no
         /// human authored it — so the route is read back from that, the same
         /// class of launch-route fact as the `gwt-auto-improve:` claim prefix.
+        #[test]
+        fn legacy_monitor_prompt_keeps_autonomous_route() {
+            let mut session = gwt_agent::Session::new(
+                Path::new("/fixture"),
+                "work/issue-5333",
+                gwt_agent::AgentId::Codex,
+            );
+            session.launch_route = gwt_agent::LaunchRoute::Manual;
+            session.launch_args = vec![concat!(
+                "$gwt-execute #5333\n\nThis prompt was generated by Issue",
+                " Monitor. It is not a statement, approval, or visual confirmation by a human user."
+            )
+            .to_string()];
+            assert_eq!(
+                session_launch_route_from_session(&session),
+                gwt_agent::LaunchRoute::Autonomous
+            );
+        }
+
         #[test]
         fn a_monitor_launch_reads_back_autonomous_despite_a_manual_stamp() {
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("sessions home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("worktree fixture");
             let sessions_dir = gwt_core::paths::gwt_sessions_dir();
 
@@ -26915,7 +30584,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("isolated Session ledger");
-            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("worktree fixture");
             let mut session = gwt_agent::Session::new(
                 repo.path(),
@@ -26968,8 +30637,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-route";
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
@@ -26997,10 +30665,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-autonomous";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
 
@@ -27020,6 +30687,14 @@ exit 1
             assert!(out.contains("launch_route: autonomous"), "{out}");
             assert!(out.contains("n/a (autonomous)"), "{out}");
             assert!(out.contains("Ready PR"), "{out}");
+            assert!(
+                out.contains("matched `user verification` in params.reason"),
+                "{out}"
+            );
+            assert!(
+                out.contains("User Verification Result: n/a (autonomous)"),
+                "{out}"
+            );
             assert_eq!(
                 load(repo.path())
                     .expect("load execution record")
@@ -27028,6 +30703,84 @@ exit 1
                 ExecutionControlStatus::Active,
                 "a refused block must leave the execution running, not half-settled"
             );
+        }
+
+        #[test]
+        fn autonomous_verification_status_declarations_are_not_blocker_claims() {
+            for declaration in [
+                "User Verification Result: n/a",
+                "User Verification Result n/a",
+                "User Verification Result: n/a (no UI surface)",
+                "User Verification Result: n/a (autonomous)",
+                "User Verification Resultはn/a (autonomous)",
+                "User Verification Result: deferred (autonomous execution)",
+                "User Verification Result: deferred",
+            ] {
+                for (reason, missing) in [
+                    (declaration, Some("host verification lease wedged")),
+                    ("host verification lease wedged", Some(declaration)),
+                ] {
+                    assert_eq!(
+                        autonomous_verification_block_refusal(
+                            Some(gwt_agent::LaunchRoute::Autonomous),
+                            reason,
+                            missing,
+                        ),
+                        None,
+                        "{declaration}",
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn autonomous_verification_status_does_not_hide_other_blocker_claims() {
+            for claim in [
+                "User Verification Result: pending",
+                "User Verification Result: confirmed required before a PR",
+                "User Verification Result: n/awaiting confirmation",
+                "User Verification Result: deferredly waiting",
+                "User Verification Result: n/a (autonomous); user confirmation pending",
+                "User Verification Result: deferred\nユーザー確認待ち",
+                "User Verification Result: n/a but visual verification is missing",
+            ] {
+                let refusal = autonomous_verification_block_refusal(
+                    Some(gwt_agent::LaunchRoute::Autonomous),
+                    "host verification lease wedged",
+                    Some(claim),
+                )
+                .unwrap_or_else(|| panic!("must refuse: {claim}"));
+                assert!(refusal.contains("params.missing_verification"), "{refusal}");
+            }
+        }
+
+        #[test]
+        fn autonomous_execution_records_a_real_blocker_with_na_verification_status() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().expect("trusted store home");
+            let _home = ScopedGwtHome::set(home.path());
+            let session_id = "session-4427-genuine";
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let repo = tempfile::tempdir().expect("execution fixture");
+            autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
+
+            let reason =
+                "host verification lease wedged\nUser Verification Result: n/a (no UI surface)";
+            let (code, out) = run_cmd(
+                repo.path(),
+                ExecutionCommand::Blocked {
+                    reason: reason.to_string(),
+                    missing_verification: Some("User Verification Result: deferred".to_string()),
+                },
+            )
+            .expect("run execution.blocked");
+
+            assert_eq!(code, 0, "{out}");
+            let record = load(repo.path()).expect("load record").expect("record");
+            assert_eq!(record.status, ExecutionControlStatus::Blocked);
+            assert_eq!(record.blocked_reason.as_deref(), Some(reason));
         }
 
         /// AC-6: the refusal reads the blocker, not the launch. A genuine
@@ -27040,10 +30793,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-genuine";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Autonomous);
 
@@ -27075,10 +30827,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-4217-manual";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             autonomous_blocked_fixture(repo.path(), session_id, gwt_agent::LaunchRoute::Manual);
 
@@ -27109,10 +30860,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-blocked-output";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             prepare_generation_bound_execution(
                 repo.path(),
@@ -27160,10 +30910,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-blocked-issue-output";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().expect("execution fixture");
             prepare_generation_bound_execution_for_owner(
                 repo.path(),
@@ -27206,8 +30955,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
 
             let matching = tempfile::tempdir().expect("matching fixture");
             let matching_session = "session-status-matching";
@@ -27354,8 +31102,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("active fixture");
             let session_id = "session-status-active-probe-reason";
             prepare_generation_bound_execution(
@@ -27396,8 +31143,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().expect("trusted store home");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().expect("projectionless blocked fixture");
             let session_id = "session-status-build-abort-without-work-authority";
             prepare_generation_bound_execution(
@@ -27457,6 +31203,8 @@ exit 1
                     "verify.plan",
                     "verify.run",
                     "workspace.ensure",
+                    "workspace.reopen",
+                    "workspace.repair_close_proof",
                     "workspace.update",
                 ],
             );
@@ -27594,8 +31342,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-adopting";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             // This exercises the local adopt path. An ambient Host bridge — the
@@ -27690,8 +31437,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopening";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
@@ -27792,8 +31538,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let original_owner = ExecutionOwnerKey {
@@ -27806,7 +31551,7 @@ exit 1
             };
             let session_id = "session-repair-owner-race";
             let foreign_session_id = "session-foreign-owner";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let mut active = active_record(session_id);
             active.owner_number = original_owner.number;
             save(repo.path(), &active).unwrap();
@@ -27877,10 +31622,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-adopt-satisfied";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             for race_index in 0..3 {
                 let repo = tempfile::tempdir().unwrap();
@@ -27952,10 +31696,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopen-satisfied";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
             for race_index in 0..3 {
                 let repo = tempfile::tempdir().unwrap();
@@ -27964,7 +31707,7 @@ exit 1
                     kind: ExecutionOwnerKind::Spec,
                     number: 3274 + race_index,
                 };
-                let now = Utc::now();
+                let now = UtcTimestamp::now();
                 let mut transitional = active_record(session_id);
                 transitional.owner_number = owner.number;
                 transitional.recoveries.push(ExecutionRecovery {
@@ -28070,8 +31813,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-repairing";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
@@ -28158,8 +31900,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -28192,7 +31933,7 @@ exit 1
                 .into_bytes();
             set_repair_binding_session_race(RecoverySessionRace::Replace(Box::new(replacement)));
 
-            let (code, out) = run_cmd(
+            let result = run_governed_cmd(
                 repo.path(),
                 ExecutionCommand::Repair {
                     reason: "recover corrupt authority".to_string(),
@@ -28200,8 +31941,18 @@ exit 1
             )
             .expect("binding CAS loss must return a typed refusal");
 
-            assert_eq!(code, 2, "{out}");
-            assert!(out.contains(RECOVERY_SESSION_CHANGED_PREFIX), "{out}");
+            assert_eq!(result.exit_code, 2, "{}", result.output);
+            assert!(
+                result.output.contains(RECOVERY_SESSION_CHANGED_PREFIX),
+                "{}",
+                result.output
+            );
+            let refusal = result.refusal.expect("binding CAS authority refusal");
+            assert_eq!(refusal.reason_code, "execution_recovery_session_changed");
+            assert_eq!(
+                refusal.governance.cause,
+                Some(crate::cli::governance::GovernanceCause::ManagedIdentity)
+            );
             assert_eq!(
                 fs::read(gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")))
                     .unwrap(),
@@ -28220,8 +31971,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let repair_owner = ExecutionOwnerKey {
@@ -28271,8 +32021,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let repair_owner = ExecutionOwnerKey {
@@ -28284,7 +32033,7 @@ exit 1
                 number: 3284,
             };
             let session_id = "session-repair-generation-race";
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let mut active = active_record(session_id);
             active.owner_number = repair_owner.number;
             save(repo.path(), &active).unwrap();
@@ -28343,8 +32092,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
 
             let active_repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(active_repo.path());
@@ -28421,8 +32169,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _live_session_env = unset_live_session_env();
             let owner = ExecutionOwnerKey {
                 kind: ExecutionOwnerKind::Spec,
@@ -28467,7 +32214,7 @@ exit 1
                         generated_outputs: vec!["projection-artifact.json".to_string()],
                         quarantines: Vec::new(),
                         worktree_fingerprint: String::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -28526,7 +32273,19 @@ exit 1
             );
             assert_projection_has_no_protected_recovery(&active);
 
+            GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
+            GENERATION_SNAPSHOT_DECODE_COUNT.with(|count| count.set(0));
             let blocked = diagnose_for_projection(blocked_repo.path(), Some("projection-blocked"));
+            assert_eq!(
+                GENERATION_LEDGER_VALIDATION_COUNT.with(std::cell::Cell::get),
+                2,
+                "each strict load validates once; diagnosis must not revalidate its loaded ledger"
+            );
+            assert_eq!(
+                GENERATION_SNAPSHOT_DECODE_COUNT.with(std::cell::Cell::get),
+                2,
+                "each strict validation must decode its generation snapshot only once"
+            );
             assert_eq!(blocked.ecr_status, ExecutionDiagnosisState::Blocked);
             assert_eq!(blocked.binding_state, ExecutionBindingState::Terminal);
             assert_eq!(
@@ -28545,6 +32304,54 @@ exit 1
             assert_eq!(corrupt.verification_state, "not_evaluated");
             assert_projection_has_no_protected_recovery(&corrupt);
 
+            // Issue #8121: one projection build shares a single decode of the
+            // owner ledger store across its rows. Every row must diagnose
+            // exactly as a per-row read does.
+            let owner_ledgers = ProjectionOwnerLedgerCache::default();
+            let diagnose_in_build = |worktree: &Path, session_id: &str| {
+                let session = gwt_agent::Session::load(
+                    &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+                )
+                .ok();
+                diagnose_for_projection_with_owner_ledgers(
+                    worktree,
+                    Some(session_id),
+                    session.as_ref(),
+                    Some(&owner_ledgers),
+                )
+            };
+            assert_eq!(
+                diagnose_in_build(active_repo.path(), "projection-active"),
+                active
+            );
+            assert_eq!(
+                diagnose_in_build(blocked_repo.path(), "projection-blocked"),
+                blocked
+            );
+            assert_eq!(
+                diagnose_in_build(corrupt_repo.path(), "projection-corrupt"),
+                corrupt
+            );
+            // With its pointer and flat record gone, only the authority
+            // fallback can still name this worktree's owner.
+            let blocked_trusted =
+                crate::cli::trusted_store::trusted_dir_for_worktree(blocked_repo.path())
+                    .expect("blocked fixture trusted directory");
+            for path in [
+                blocked_trusted.join(GENERATION_POINTER_FILE),
+                generation_pointer_path(blocked_repo.path()),
+                blocked_trusted.join("execution-control.json"),
+                state_path(blocked_repo.path()),
+            ] {
+                let _ = fs::remove_file(path);
+            }
+            let fallback = diagnose_for_projection(blocked_repo.path(), Some("projection-blocked"));
+            assert_eq!(fallback.owner_number, Some(blocked_owner.number));
+            assert_eq!(
+                diagnose_in_build(blocked_repo.path(), "projection-blocked"),
+                fallback
+            );
+
             let invocations = fs::read_to_string(&git_log).unwrap_or_default();
             assert!(
                 invocations.trim().is_empty(),
@@ -28558,8 +32365,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -28635,8 +32441,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -28707,8 +32512,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -28750,8 +32554,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             let owner = ExecutionOwnerKey {
@@ -28885,8 +32688,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -28900,7 +32702,7 @@ exit 1
                 .unwrap();
             persist_generation_session_binding(dir.path(), owner, "sess-status", binding);
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-status");
-            let _runtime = ScopedEnvVar::set(
+            let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 dir.path().join("runtime.json"),
             );
@@ -28939,6 +32741,14 @@ exit 1
                 "{:?}",
                 snapshot.warnings
             );
+            let _runtime = gwt_core::test_support::ScopedEnvOverride::unset(
+                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            );
+            assert_eq!(
+                diagnose(dir.path(), Some("sess-status")).binding_state,
+                ExecutionBindingState::Bound,
+                "the scoped absence of runtime evidence must skip the host bridge check"
+            );
         }
 
         #[test]
@@ -28947,8 +32757,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             save(dir.path(), &active_record("sess-status")).unwrap();
@@ -29028,8 +32837,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record("blocked-session")).unwrap();
@@ -29137,8 +32945,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29276,8 +33083,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29346,7 +33152,7 @@ exit 1
                         pending_delivery: None,
                         obligation_open,
                         status: status.clone(),
-                        updated_at: Utc::now(),
+                        updated_at: UtcTimestamp::now(),
                     },
                 )
                 .unwrap();
@@ -29368,8 +33174,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29448,8 +33253,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let deferred = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(deferred.path());
             save(deferred.path(), &active_record("sess-status")).unwrap();
@@ -29496,13 +33300,596 @@ exit 1
         }
 
         #[test]
+        fn registered_pm_repairs_readable_foreign_owner_ledger_at_the_selected_path() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _runtime_env = unset_live_session_env();
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "path-repair-pm");
+            let pm = tempfile::tempdir().unwrap();
+            let target = tempfile::tempdir().unwrap();
+            let foreign = tempfile::tempdir().unwrap();
+            for path in [pm.path(), target.path(), foreign.path()] {
+                crate::cli::trusted_store::init_git_repo_with_origin(path);
+            }
+            let owner = generation_owner();
+            let foreign_owner = ExecutionOwnerKey {
+                number: owner.number + 1000,
+                ..owner
+            };
+            for (path, key, id) in [
+                (target.path(), owner, "selected-holder"),
+                (foreign.path(), foreign_owner, "foreign-holder"),
+            ] {
+                let mut record = active_record(id);
+                record.owner_number = key.number;
+                save(path, &record).unwrap();
+                ensure_generation_ledger(path, key, LegacyActiveDisposition::Live).unwrap();
+                persist_generation_session_binding(
+                    path,
+                    key,
+                    id,
+                    current_execution_binding(path, key).unwrap().unwrap(),
+                );
+            }
+            let request = successor_request("wrong-path-prepared", "host", "continue-work:resume");
+            prepare_active_continuation_successor(foreign.path(), foreign_owner, &request).unwrap();
+            persist_generation_session_binding(
+                foreign.path(),
+                foreign_owner,
+                &request.initial_session_id,
+                prepared_successor_execution_binding(foreign.path(), foreign_owner, &request)
+                    .unwrap(),
+            );
+            let selected_context =
+                GenerationTransactionContext::resolve(target.path(), owner).unwrap();
+            let foreign_context =
+                GenerationTransactionContext::resolve(foreign.path(), foreign_owner).unwrap();
+            let foreign_path = foreign_context.owner_dir.join(GENERATION_LEDGER_FILE);
+            let foreign_bytes = fs::read(&foreign_path).unwrap();
+            let selected_path = selected_context.owner_dir.join(GENERATION_LEDGER_FILE);
+            fs::write(&selected_path, &foreign_bytes).unwrap();
+            let selected_before = generation_authority_bytes(target.path(), owner);
+            crate::pm_registry::save_pm_prefs(
+                &crate::pm_registry::pm_prefs_path_for_repo_path(pm.path()),
+                &crate::pm_registry::PmPrefs {
+                    registration: Some(crate::pm_registry::PmRegistration {
+                        session_id: "path-repair-pm".into(),
+                        agent_id: "codex".into(),
+                        worktree_path: pm.path().display().to_string(),
+                        created_at: None,
+                        consecutive_crashes: 0,
+                        next_not_before: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let invoke = || {
+                run_cmd(
+                    pm.path(),
+                    ExecutionCommand::RepairSession {
+                        session_id: "selected-holder".into(),
+                        reason: "recover the wrong owner path".into(),
+                    },
+                )
+                .unwrap()
+            };
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let candidate = gwt_agent::Session::load(
+                &sessions.join(format!("{}.toml", request.initial_session_id)),
+            )
+            .unwrap();
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&candidate)
+                .unwrap()
+                .unwrap();
+            let runtime = gwt_agent::runtime_state_path(&sessions, &candidate.id);
+            fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+            fs::write(&runtime, b"{unknown foreign candidate").unwrap();
+            assert_eq!(invoke().0, 2);
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                selected_before
+            );
+            let started = crate::process::host_process_start_time(std::process::id()).unwrap();
+            gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Running,
+                &identity,
+                41,
+                started,
+                std::process::id(),
+                started,
+            )
+            .save(&runtime)
+            .unwrap();
+            assert_eq!(invoke().0, 2);
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                selected_before
+            );
+            fs::remove_file(runtime).unwrap();
+            let (code, output) = invoke();
+            assert_eq!(
+                code, 0,
+                "absent foreign holders must permit selected-path recovery: {output}"
+            );
+            assert_eq!(
+                load(target.path()).unwrap().unwrap().owner_number,
+                owner.number
+            );
+            assert_eq!(
+                fs::read(&foreign_path).unwrap(),
+                foreign_bytes,
+                "the real foreign owner's ledger must not change"
+            );
+            let audits = load_repair_audits(&repair_audit_dir(&selected_context).unwrap()).unwrap();
+            let source = audits
+                .last()
+                .unwrap()
+                .sources
+                .iter()
+                .find(|source| source.source_path == selected_path.to_string_lossy())
+                .unwrap();
+            assert_eq!(fs::read(&source.quarantine_path).unwrap(), foreign_bytes);
+        }
+
+        #[test]
+        fn registered_pm_repairs_an_absent_fenced_session_from_another_worktree() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _runtime_env = unset_live_session_env();
+            let pm = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(pm.path());
+            let workspace_home = tempfile::tempdir().unwrap();
+            let bare = workspace_home.path().join("repo.git");
+            let target = tempfile::Builder::new()
+                .prefix("target-")
+                .tempdir_in(workspace_home.path())
+                .unwrap();
+            for args in [
+                vec![
+                    "clone",
+                    "--bare",
+                    pm.path().to_str().unwrap(),
+                    bare.to_str().unwrap(),
+                ],
+                vec![
+                    "-C",
+                    bare.to_str().unwrap(),
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://example.com/t/trusted-store.git",
+                ],
+                vec![
+                    "-C",
+                    bare.to_str().unwrap(),
+                    "worktree",
+                    "add",
+                    "-b",
+                    "repair-target",
+                    target.path().to_str().unwrap(),
+                ],
+            ] {
+                assert!(
+                    gwt_core::process::run_git_logged(&args, Some(workspace_home.path()))
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            assert!(gwt_core::repo_hash::detect_repo_hash(workspace_home.path()).is_none());
+            assert_eq!(
+                gwt_core::repo_hash::detect_repo_identity(workspace_home.path())
+                    .map(|identity| identity.hash),
+                gwt_core::repo_hash::detect_repo_hash(target.path())
+            );
+            let owner = generation_owner();
+            let mut active = active_record("previous-holder");
+            active.owner_number = owner.number;
+            save(target.path(), &active).unwrap();
+            ensure_generation_ledger(target.path(), owner, LegacyActiveDisposition::Live).unwrap();
+            persist_generation_session_binding(
+                target.path(),
+                owner,
+                "previous-holder",
+                current_execution_binding(target.path(), owner)
+                    .unwrap()
+                    .unwrap(),
+            );
+            let request = successor_request("pm-repair-fence", "host", "continue-work:resume");
+            prepare_active_continuation_successor(target.path(), owner, &request).unwrap();
+            let binding =
+                prepared_successor_execution_binding(target.path(), owner, &request).unwrap();
+            persist_generation_session_binding(
+                target.path(),
+                owner,
+                &request.initial_session_id,
+                binding,
+            );
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let session_path = sessions.join(format!("{}.toml", request.initial_session_id));
+            let mut session = gwt_agent::Session::load(&session_path).unwrap();
+            session.project_state_root = Some(workspace_home.path().to_path_buf());
+            session.save(&sessions).unwrap();
+            let session_before = fs::read(&session_path).unwrap();
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+                .unwrap()
+                .unwrap();
+            let context = GenerationTransactionContext::resolve(target.path(), owner).unwrap();
+            let corrupt_path = context.owner_dir.join(GENERATION_LEDGER_FILE);
+            fs::write(&corrupt_path, b"{corrupt fenced ledger").unwrap();
+            let invoke = || {
+                let command = crate::cli::json_envelope::parse_operation(
+                    "execution.repair",
+                    &serde_json::json!({
+                        "session_id": request.initial_session_id,
+                        "reason": "recover the abandoned candidate"
+                    }),
+                )
+                .unwrap();
+                let CliCommand::Execution(command) = command else {
+                    panic!("execution command")
+                };
+                run_cmd(pm.path(), command).unwrap()
+            };
+            let authority_before = generation_authority_bytes(target.path(), owner);
+            {
+                let _caller =
+                    ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary-agent");
+                assert_eq!(invoke().0, 2);
+                assert_eq!(
+                    generation_authority_bytes(target.path(), owner),
+                    authority_before
+                );
+            }
+            let _caller = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "requesting-pm");
+            crate::pm_registry::save_pm_prefs(
+                &crate::pm_registry::pm_prefs_path_for_repo_path(pm.path()),
+                &crate::pm_registry::PmPrefs {
+                    registration: Some(crate::pm_registry::PmRegistration {
+                        session_id: "requesting-pm".into(),
+                        agent_id: "codex".into(),
+                        worktree_path: pm.path().display().to_string(),
+                        created_at: None,
+                        consecutive_crashes: 0,
+                        next_not_before: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut foreign_owner = session.clone();
+            foreign_owner.linked_issue_number = Some(owner.number + 1);
+            foreign_owner.save(&sessions).unwrap();
+            assert_eq!(invoke().0, 2);
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            session.save(&sessions).unwrap();
+            let foreign = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(foreign.path());
+            assert!(gwt_core::process::run_git_logged(
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://example.com/foreign/project.git"
+                ],
+                Some(foreign.path()),
+            )
+            .unwrap()
+            .status
+            .success());
+            let mut foreign_repository =
+                persist_recovery_session_snapshot(foreign.path(), owner, &session.id);
+            foreign_repository.execution_binding = session.execution_binding.clone();
+            foreign_repository.save(&sessions).unwrap();
+            assert_eq!(invoke().0, 2);
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            session.save(&sessions).unwrap();
+            let runtime_path = gwt_agent::runtime_state_path(&sessions, &session.id);
+            fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
+            for live in [false, true] {
+                if live {
+                    let started =
+                        crate::process::host_process_start_time(std::process::id()).unwrap();
+                    gwt_agent::SessionRuntimeState::for_execution_process(
+                        gwt_agent::AgentStatus::Running,
+                        &identity,
+                        41,
+                        started,
+                        std::process::id(),
+                        started,
+                    )
+                    .save(&runtime_path)
+                    .unwrap();
+                } else {
+                    fs::write(&runtime_path, b"{unreadable runtime").unwrap();
+                }
+                assert_eq!(invoke().0, 2);
+                assert_eq!(
+                    generation_authority_bytes(target.path(), owner),
+                    authority_before
+                );
+                assert_eq!(fs::read(&session_path).unwrap(), session_before);
+            }
+            fs::remove_file(runtime_path).unwrap();
+            let started = crate::process::host_process_start_time(std::process::id()).unwrap();
+            let handshake = gwt_agent::with_session_path_lease(&sessions, &session.id, |_| {
+                gwt_agent::begin_session_active_launch_handshake_under_lease(
+                    &sessions,
+                    &identity,
+                    "pm-repair-live-launch",
+                    started,
+                )
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(invoke().0, 2);
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            gwt_agent::with_session_path_lease(&sessions, &session.id, |_| {
+                assert!(
+                    gwt_agent::clear_session_active_launch_handshake_under_lease(
+                        &sessions, &handshake,
+                    )?
+                );
+                Ok(())
+            })
+            .unwrap();
+            let holder = gwt_agent::Session::load(&sessions.join("previous-holder.toml")).unwrap();
+            let holder_identity = gwt_agent::SessionExecutionIdentity::from_session(&holder)
+                .unwrap()
+                .unwrap();
+            let holder_runtime = gwt_agent::runtime_state_path(&sessions, &holder.id);
+            let started = crate::process::host_process_start_time(std::process::id()).unwrap();
+            gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Running,
+                &holder_identity,
+                41,
+                started,
+                std::process::id(),
+                started,
+            )
+            .save(&holder_runtime)
+            .unwrap();
+            assert_eq!(invoke().0, 2);
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            fs::remove_file(holder_runtime).unwrap();
+            // A stale target projection must not hide another owner holder.
+            let peer_worktree = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(peer_worktree.path());
+            persist_generation_session_binding(
+                peer_worktree.path(),
+                owner,
+                "owner-peer",
+                session.execution_binding.as_ref().unwrap().identity.clone(),
+            );
+            let peer = gwt_agent::Session::load(&sessions.join("owner-peer.toml")).unwrap();
+            let peer_runtime = gwt_agent::runtime_state_path(&sessions, &peer.id);
+            fs::write(&peer_runtime, b"{unreadable peer runtime").unwrap();
+            let (code, output) = invoke();
+            assert_eq!(code, 2, "unknown owner peer must fence repair: {output}");
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            fs::remove_file(&peer_runtime).unwrap();
+            let peer_identity = gwt_agent::SessionExecutionIdentity::from_session(&peer)
+                .unwrap()
+                .unwrap();
+            gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Running,
+                &peer_identity,
+                41,
+                started,
+                std::process::id(),
+                started,
+            )
+            .save(&peer_runtime)
+            .unwrap();
+            let (code, output) = invoke();
+            assert_eq!(code, 2, "live owner peer must fence repair: {output}");
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            fs::remove_file(peer_runtime).unwrap();
+            // The Workspace marker is separate from Session launch markers.
+            let projection =
+                gwt_core::workspace_projection::WorkspaceProjection::default_for_project(
+                    target.path(),
+                );
+            let work_id = projection.id.clone();
+            gwt_core::workspace_projection::save_workspace_projection(target.path(), &projection)
+                .unwrap();
+            let mut event = gwt_core::workspace_projection::WorkEvent::new(
+                gwt_core::workspace_projection::WorkEventKind::Resume,
+                &work_id,
+                UtcTimestamp::now(),
+            );
+            event.owner = Some(format!("SPEC-{}", owner.number));
+            event.agent_session_id = Some(session.id.clone());
+            event.execution_container = Some(
+                gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
+                    worktree_path: Some(target.path().to_path_buf()),
+                    branch: None,
+                    pr_number: None,
+                    pr_url: None,
+                    pr_state: None,
+                },
+            );
+            gwt_core::workspace_projection::transact_workspace_state_for_work_event_root_with_commit(
+                workspace_home.path(),
+                target.path(),
+                &request.operation_id,
+                |_, _, _| Ok(((), vec![event])),
+                || Err(gwt_core::GwtError::Other("lost external response".into())),
+            )
+            .unwrap_err();
+            let current =
+                gwt_core::paths::gwt_workspace_projection_path_for_repo_path(target.path());
+            let marker = current.with_file_name("pending-state-transaction.json");
+            let marker_before = fs::read(&marker).unwrap();
+            set_repair_audit_write_failure();
+            let (code, output) = invoke();
+            assert_eq!(
+                code, 2,
+                "failed audit must preserve pending authority: {output}"
+            );
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            assert_eq!(fs::read(&marker).unwrap(), marker_before);
+            assert_eq!(fs::read(&session_path).unwrap(), session_before);
+            // Simulate interruption after authority commits but before the
+            // external resolver can acquire its exact operation lock.
+            let works = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(target.path());
+            let operation_lock =
+                gwt_core::workspace_projection::external_workspace_operation_lock_path(
+                    &current,
+                    &works,
+                    &request.operation_id,
+                );
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(operation_lock)
+                .unwrap();
+            fs2::FileExt::lock_exclusive(&held).unwrap();
+            REPAIR_INTERRUPT_BEFORE_BINDING.with(|flag| flag.set(true));
+            let (code, output) = invoke();
+            assert_eq!(
+                code, 2,
+                "interruption must precede binding publication: {output}"
+            );
+            assert_eq!(fs::read(&session_path).unwrap(), session_before);
+            assert_eq!(fs::read(&marker).unwrap(), marker_before);
+            // An earlier crash can leave only the committed owner ledger,
+            // before either worktree publication artifact is installed.
+            for path in [
+                context.worktree_trusted_dir.join("execution-control.json"),
+                context.worktree_trusted_dir.join(GENERATION_POINTER_FILE),
+                state_path(target.path()),
+                generation_pointer_path(target.path()),
+            ] {
+                fs::remove_file(path).unwrap();
+            }
+            let mut changed = session.clone();
+            changed.status = gwt_agent::AgentStatus::Stopped;
+            changed.save(&sessions).unwrap();
+            let changed_bytes = fs::read(&session_path).unwrap();
+            assert!(release_blocking_prepared_transactions(
+                pm.path(),
+                owner,
+                &sessions,
+                Some(&request.operation_id),
+                "resume repair",
+                UtcTimestamp::now(),
+            )
+            .is_err());
+            assert_eq!(fs::read(&session_path).unwrap(), changed_bytes);
+            assert_eq!(fs::read(&marker).unwrap(), marker_before);
+            session.save(&sessions).unwrap();
+            assert!(
+                release_blocking_prepared_transactions(
+                    pm.path(),
+                    owner,
+                    &sessions,
+                    Some(&request.operation_id),
+                    "resume repair",
+                    UtcTimestamp::now(),
+                )
+                .is_err(),
+                "the exact external operation remains locked"
+            );
+            let rebound = gwt_agent::Session::load(&session_path).unwrap();
+            assert_eq!(
+                rebound.execution_binding.as_ref().unwrap().identity,
+                current_execution_binding(target.path(), owner)
+                    .unwrap()
+                    .unwrap()
+            );
+            let rebound_bytes = fs::read(&session_path).unwrap();
+            drop(held);
+            let repaired_authority = generation_authority_bytes(target.path(), owner);
+            for _ in 0..2 {
+                let released = release_blocking_prepared_transactions(
+                    pm.path(),
+                    ExecutionOwnerKey {
+                        kind: ExecutionOwnerKind::Issue,
+                        ..owner
+                    },
+                    &sessions,
+                    Some(&request.operation_id),
+                    "finish audited PM repair",
+                    UtcTimestamp::now(),
+                )
+                .unwrap();
+                assert_eq!(
+                    released.external_commit_resolution,
+                    Some(ExternalWorkspaceCommitResolution::Rejected)
+                );
+                assert_eq!(
+                    generation_authority_bytes(target.path(), owner),
+                    repaired_authority
+                );
+                assert_eq!(fs::read(&session_path).unwrap(), rebound_bytes);
+            }
+            assert!(!marker.exists());
+            let record = load(target.path()).unwrap().unwrap();
+            assert_eq!(record.primary_session_id, session.id);
+            assert!(
+                blocking_prepared_transactions_for_project(target.path(), owner.number)
+                    .unwrap()
+                    .is_empty()
+            );
+            let audits = load_repair_audits(&repair_audit_dir(&context).unwrap()).unwrap();
+            let audit = audits.last().unwrap();
+            assert_eq!(audit.workspace_recoveries.len(), 1);
+            assert_eq!(
+                audit.workspace_recoveries[0].operation_id,
+                request.operation_id
+            );
+            assert_eq!(audit.actor_session_id, "requesting-pm");
+            assert!(audit.reason.contains("requesting-pm"));
+            assert!(audit.reason.contains("recover the abandoned candidate"));
+            let source = audit
+                .sources
+                .iter()
+                .find(|source| source.source_path == corrupt_path.to_string_lossy())
+                .unwrap();
+            assert_eq!(
+                fs::read(&source.quarantine_path).unwrap(),
+                b"{corrupt fenced ledger"
+            );
+        }
+
+        #[test]
         fn repair_quarantines_corrupt_ecr_or_ledger_and_materializes_fresh_authority() {
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
 
             let cases = tempfile::tempdir().unwrap();
             for (index, corrupt_ledger) in [false, true].into_iter().enumerate() {
@@ -29580,8 +33967,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29607,6 +33993,7 @@ exit 1
                 "repair-session",
                 &session,
                 "recover mirror pointer partial authority",
+                None,
             )
             .expect("an advertised mirror-partial repair must be executable");
 
@@ -29632,8 +34019,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29668,6 +34054,7 @@ exit 1
                 "repair-session",
                 &session,
                 "recover malformed mirror-only execution control",
+                None,
             )
             .expect("mirror-only corruption with an owner hint must be repairable");
 
@@ -29691,8 +34078,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let trusted_owner = ExecutionOwnerKey {
@@ -29771,8 +34157,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let ecr_owner = ExecutionOwnerKey {
@@ -29822,8 +34207,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29852,6 +34236,7 @@ exit 1
                 "repair-session",
                 &session,
                 "recover sole surviving owner ledger",
+                None,
             )
             .expect("a repair advertised from a valid owner ledger must be executable");
 
@@ -29865,8 +34250,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29914,8 +34298,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -29964,8 +34347,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -30009,8 +34391,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let canonical_worktree = dunce::canonicalize(dir.path()).unwrap();
@@ -30191,8 +34572,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -30265,8 +34645,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -30349,7 +34728,7 @@ exit 1
                     surfaces: Vec::new(),
                     generated_outputs: Vec::new(),
                     quarantines: Vec::new(),
-                    created_at: Utc::now(),
+                    created_at: UtcTimestamp::now(),
                     content_hash: String::new(),
                 }),
             )
@@ -30369,9 +34748,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -30403,6 +34781,11 @@ exit 1
             seed_build_abort_work_authority(dir.path(), "sess-reopen", owner);
             let verification_record_id = save_covering_evidence(dir.path(), "sess-reopen", true);
 
+            let session_path = gwt_core::paths::gwt_sessions_dir().join("sess-reopen.toml");
+            let observed =
+                with_new_hook_observations(&gwt_agent::Session::load(&session_path).unwrap());
+            set_recovery_session_race(RecoverySessionRace::Replace(Box::new(observed.clone())));
+
             let (code, out) = run_cmd(
                 dir.path(),
                 ExecutionCommand::Reopen {
@@ -30413,6 +34796,10 @@ exit 1
             .unwrap();
             assert_eq!(code, 0, "{out}");
             assert!(out.contains("reopened"), "{out}");
+            assert_hook_observations_preserved(
+                &gwt_agent::Session::load(&session_path).unwrap(),
+                &observed,
+            );
             assert!(
                 out.contains(r#""outcome":"deferred""#) && out.contains("obligation_state_missing"),
                 "{out}"
@@ -30541,13 +34928,14 @@ exit 1
         // successful *non*-delivery, never a completion claim.
         #[test]
         fn no_action_settles_a_delivered_owner_without_verification_or_completion() {
+            use gwt_core::workspace_projection as work;
+
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
             let dir = tempfile::tempdir().unwrap();
             delivered_repo(dir.path());
             let owner = ExecutionOwnerKey {
@@ -30556,6 +34944,48 @@ exit 1
             };
             save(dir.path(), &active_record("sess-no-action")).unwrap();
             ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Live).unwrap();
+            save_build_state(dir.path(), "sess-no-action", Some(3248), true);
+            // AC-WA3/WA4: delivered source can outlive a foreign terminal
+            // successor; No Action must not need or rewrite its Work authority.
+            let predecessor_id =
+                work::canonical_work_id(dir.path(), Some("work/issue-3248"), Some(dir.path()))
+                    .unwrap();
+            let successor_id = work::successor_work_id(&predecessor_id);
+            let now = UtcTimestamp::now();
+            let mut works = work::WorkItemsProjection::empty(now);
+            for (work_id, work_owner) in [
+                (&predecessor_id, "SPEC-3248"),
+                (&successor_id, "Issue #999"),
+            ] {
+                let mut start = work::WorkEvent::new(work::WorkEventKind::Start, work_id, now);
+                start.owner = Some(work_owner.to_string());
+                start.execution_container = Some(work::WorkspaceExecutionContainerRef {
+                    branch: Some("work/issue-3248".to_string()),
+                    worktree_path: Some(dir.path().to_path_buf()),
+                    pr_number: None,
+                    pr_url: None,
+                    pr_state: None,
+                });
+                if work_id == &successor_id {
+                    start.agent_session_id = Some("sess-no-action".to_string());
+                    start.related_work_item_id = Some(predecessor_id.clone());
+                }
+                works.apply_event(start);
+                works.apply_event(work::WorkEvent::new(
+                    work::WorkEventKind::Done,
+                    work_id,
+                    now,
+                ));
+            }
+            assert!(works.work_items.iter().any(|item| {
+                item.id == successor_id
+                    && item.owner.as_deref() == Some("Issue #999")
+                    && item.is_terminal()
+            }));
+            let work_path =
+                gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(dir.path());
+            work::save_workspace_work_items_projection_to_path(&work_path, &works).unwrap();
+            let work_before = fs::read(&work_path).unwrap();
             let before = record_contents(dir.path()).unwrap().unwrap();
             let head_before = gwt_core::process::hidden_command("git")
                 .arg("-C")
@@ -30591,6 +35021,28 @@ exit 1
                 record.completion_evidence.is_none(),
                 "No Action claims no verification evidence"
             );
+            assert!(
+                !gwt_core::skill_state::load(dir.path(), crate::cli::build::SKILL_NAME)
+                    .unwrap()
+                    .unwrap()
+                    .active,
+                "No Action must finish the matching build despite foreign terminal Work"
+            );
+            assert_eq!(fs::read(&work_path).unwrap(), work_before);
+            for output in [
+                crate::cli::hook::skill_build_spec_stop_check::handle_with_input(
+                    dir.path(),
+                    "{}",
+                    Some("sess-no-action"),
+                ),
+                crate::cli::hook::execution_control_stop_check::handle_with_input(
+                    dir.path(),
+                    "{}",
+                    Some("sess-no-action"),
+                ),
+            ] {
+                assert_eq!(output, crate::cli::hook::HookOutput::Silent);
+            }
             assert_eq!(
                 gwt_core::process::hidden_command("git")
                     .arg("-C")
@@ -30639,6 +35091,7 @@ exit 1
                 pr_handoff_refusal(dir.path(), true).is_some(),
                 "and it never opens the Ready PR gate"
             );
+            assert_eq!(fs::read(&work_path).unwrap(), work_before);
         }
 
         // AC-2 / AS-219: a worktree with real source work refuses, and the
@@ -30650,8 +35103,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-no-action");
             let dir = tempfile::tempdir().unwrap();
             delivered_repo(dir.path());
@@ -30690,8 +35142,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -30732,7 +35183,7 @@ exit 1
                         generated_outputs: vec!["artifacts/report.json".to_string()],
                         quarantines: Vec::new(),
                         worktree_fingerprint: String::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -30795,8 +35246,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let cases = tempfile::tempdir().unwrap();
             for (index, reason) in [
@@ -30937,8 +35387,7 @@ exit 1
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             let worktree = dir.path().to_path_buf();
@@ -31046,8 +35495,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -31099,9 +35547,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let missing = tempfile::tempdir().unwrap();
             settle_blocked(missing.path(), "sess-reopen");
@@ -31166,14 +35613,13 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let completed = tempfile::tempdir().unwrap();
             let mut completed_record = active_record("sess-reopen");
             completed_record.status = ExecutionControlStatus::Completed;
-            completed_record.settled_at = Some(Utc::now());
+            completed_record.settled_at = Some(UtcTimestamp::now());
             save(completed.path(), &completed_record).unwrap();
             let (code, out) = run_cmd(
                 completed.path(),
@@ -31226,9 +35672,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let explicit_then_derived = tempfile::tempdir().unwrap();
             settle_blocked(explicit_then_derived.path(), "sess-reopen");
@@ -31247,7 +35692,7 @@ exit 1
                         surfaces: Vec::new(),
                         generated_outputs: Vec::new(),
                         quarantines: Vec::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -31280,7 +35725,7 @@ exit 1
                         surfaces: Vec::new(),
                         generated_outputs: Vec::new(),
                         quarantines: Vec::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -31308,7 +35753,7 @@ exit 1
             let mut plan = crate::cli::verification_record::load_plan(metadata_only.path())
                 .unwrap()
                 .unwrap();
-            plan.created_at += chrono::Duration::seconds(1);
+            plan.created_at += time::Duration::seconds(1);
             crate::cli::verification_record::save_plan(metadata_only.path(), &plan).unwrap();
             let (code, out) = run_cmd(
                 metadata_only.path(),
@@ -31330,9 +35775,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
 
             let malformed = tempfile::tempdir().unwrap();
             let mut malformed_record = settle_blocked(malformed.path(), "sess-reopen");
@@ -31366,7 +35810,7 @@ exit 1
             let mut legacy = active_record("sess-reopen");
             legacy.status = ExecutionControlStatus::Blocked;
             legacy.blocked_reason = Some("legacy block".to_string());
-            legacy.settled_at = Some(Utc::now());
+            legacy.settled_at = Some(UtcTimestamp::now());
             fs::create_dir_all(state_path(hashless_ecr.path()).parent().unwrap()).unwrap();
             fs::write(
                 state_path(hashless_ecr.path()),
@@ -31434,7 +35878,7 @@ exit 1
             let mut run = crate::cli::verification_record::load(prestarted.path())
                 .unwrap()
                 .unwrap();
-            run.started_at = Some(blocked.settled_at.unwrap() - chrono::Duration::seconds(1));
+            run.started_at = Some(blocked.settled_at.unwrap() - time::Duration::seconds(1));
             crate::cli::verification_record::save(prestarted.path(), &run).unwrap();
             let (code, out) = run_cmd(
                 prestarted.path(),
@@ -31465,8 +35909,7 @@ exit 1
                 (None, false),
             ] {
                 let home = tempfile::tempdir().unwrap();
-                let _home = ScopedEnvVar::set("HOME", home.path());
-                let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+                let _home = ScopedGwtHome::set(home.path());
                 let repo = tempfile::tempdir().unwrap();
                 let owner = prepare_generation_bound_execution(
                     repo.path(),
@@ -31483,7 +35926,7 @@ exit 1
                         .unwrap();
                 if let Some(kind) = terminal {
                     let work_id = works.work_items[0].id.clone();
-                    works.apply_event(WorkEvent::new(kind, work_id, Utc::now()));
+                    works.apply_event(WorkEvent::new(kind, work_id, UtcTimestamp::now()));
                     gwt_core::workspace_projection::save_workspace_work_items_projection_to_path(
                         &work_path, &works,
                     )
@@ -31548,8 +35991,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopen-close-race";
             let repo = tempfile::tempdir().unwrap();
             let owner = prepare_generation_bound_execution(
@@ -31575,7 +36017,7 @@ exit 1
             let result = persist_generation_lifecycle_transition_if_owned_with_session_snapshot_and_before_lease(
                 repo.path(), &record, ExecutionControlStatus::Blocked, "close race", Some(&session), || {
                     gwt_core::workspace_projection::emit_workspace_done_event_if_absent(
-                        repo.path(), &work.work_id, Utc::now(),
+                        repo.path(), &work.work_id, UtcTimestamp::now(),
                     ).unwrap();
                 },
             );
@@ -31600,8 +36042,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "session-reopen-usable-work";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
@@ -31689,9 +36130,8 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             save(dir.path(), &active_record("sess-reopen")).unwrap();
@@ -31727,9 +36167,9 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
-            let now = Utc::now();
+            let now = UtcTimestamp::now();
             let mut transitional = active_record("sess-reopen");
             transitional.recoveries.push(ExecutionRecovery {
                 session_id: "sess-reopen".to_string(),
@@ -31883,7 +36323,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             let dir = tempfile::tempdir().unwrap();
             settle_blocked(dir.path(), "sess-reopen");
             let path = state_path(dir.path());
@@ -31923,8 +36363,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-reopen");
             use crate::cli::verification_record as vr;
 
@@ -31945,7 +36384,7 @@ exit 1
                     surfaces: Vec::new(),
                     generated_outputs: Vec::new(),
                     quarantines: Vec::new(),
-                    created_at: Utc::now(),
+                    created_at: UtcTimestamp::now(),
                     content_hash: String::new(),
                 }),
             )
@@ -31978,7 +36417,7 @@ exit 1
                     surfaces: Vec::new(),
                     generated_outputs: Vec::new(),
                     quarantines: Vec::new(),
-                    created_at: Utc::now(),
+                    created_at: UtcTimestamp::now(),
                     content_hash: String::new(),
                 }),
             )
@@ -32299,7 +36738,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-t247");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-t247");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-t247")).unwrap();
 
@@ -32364,7 +36803,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-health");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-health");
             let dir = tempfile::tempdir().unwrap();
             let path = state_path(dir.path());
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -32384,14 +36823,17 @@ exit 1
             assert!(message.contains("execution.adopt"), "{message}");
             assert!(!message.contains("network"), "{message}");
 
-            // The Stop gate keeps failing open on the same malformed state.
-            assert_eq!(
-                crate::cli::hook::execution_control_stop_check::handle_with_input(
-                    dir.path(),
-                    "{}",
-                    Some("sess-health"),
-                ),
-                crate::cli::hook::HookOutput::Silent
+            // The Stop gate warns while failing open on the same malformed state.
+            let output = crate::cli::hook::execution_control_stop_check::handle_with_input(
+                dir.path(),
+                "{}",
+                Some("sess-health"),
+            );
+            assert!(
+                matches!(&output, crate::cli::hook::HookOutput::SystemMessage(message)
+                    if message.contains("Execution control record is unreadable")
+                        && message.contains("Stop is not blocked")),
+                "{output:?}"
             );
         }
 
@@ -32400,7 +36842,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob2");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob2");
             let dir = tempfile::tempdir().unwrap();
 
             // NoRecord path (unlinked launch): blocked still defers.
@@ -32422,7 +36864,7 @@ exit 1
             // armed obligations either.
             let mut settled = active_record("sess-ob2");
             settled.status = ExecutionControlStatus::Completed;
-            settled.settled_at = Some(Utc::now());
+            settled.settled_at = Some(UtcTimestamp::now());
             save(dir.path(), &settled).unwrap();
             crate::cli::action_obligation::mark_from_prompt(dir.path(), "sess-ob2", "検証して")
                 .unwrap();
@@ -32444,7 +36886,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-intruder");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-intruder");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-owner")).unwrap();
 
@@ -32481,7 +36923,7 @@ exit 1
             // still refused, with the terminal-record handoff.
             let mut settled = active_record("sess-owner");
             settled.status = ExecutionControlStatus::Completed;
-            settled.settled_at = Some(Utc::now());
+            settled.settled_at = Some(UtcTimestamp::now());
             save(dir.path(), &settled).unwrap();
             let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
             assert_eq!(code, 2, "{out}");
@@ -32498,8 +36940,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-b");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -32560,7 +37001,7 @@ exit 1
                     surfaces: Vec::new(),
                     generated_outputs: Vec::new(),
                     quarantines: Vec::new(),
-                    created_at: Utc::now(),
+                    created_at: UtcTimestamp::now(),
                     content_hash: String::new(),
                 }),
             )
@@ -32595,8 +37036,7 @@ exit 1
                 // Owner ledgers are repo-scoped, so each owner-kind case
                 // needs a separate trusted HOME even with distinct worktrees.
                 let home = tempfile::tempdir().unwrap();
-                let _home = ScopedEnvVar::set("HOME", home.path());
-                let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+                let _home = ScopedGwtHome::set(home.path());
                 let dir = tempfile::tempdir().unwrap();
                 prepare_generation_bound_execution_for_owner(
                     dir.path(),
@@ -32607,6 +37047,15 @@ exit 1
                     },
                     ExecutionControlStatus::Active,
                 );
+                gwt_agent::update_session(
+                    &gwt_core::paths::gwt_sessions_dir(),
+                    "sess-op",
+                    |session| {
+                        session.agent_name = Some("completion-fixture".into());
+                        Ok(())
+                    },
+                )
+                .unwrap();
                 // This test exercises completion, not the managed start preflight.
                 // Starting without a Host/Work is correctly rejected; seed the fixture.
                 save_build_state(dir.path(), "sess-op", Some(3248), true);
@@ -32621,8 +37070,27 @@ exit 1
                 );
                 save_covering_evidence(dir.path(), "sess-op", false);
 
-                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                let mut env = TestEnv::new(dir.path().to_path_buf());
+                let issue = gwt_github::IssueNumber(3248);
+                env.client.seed(gwt_github::IssueSnapshot {
+                    number: issue,
+                    author_login: Some("akiojin".into()),
+                    title: "completion fixture".into(),
+                    body: String::new(),
+                    labels: vec![],
+                    state: gwt_github::IssueState::Open,
+                    updated_at: gwt_github::UpdatedAt::new("2026-11-06T00:00:00Z"),
+                    comments: vec![],
+                });
+                env.client.fail_create_comment_after(0);
+                let (code, out) =
+                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                        .expect("completed execution must survive named history write failure");
                 assert_eq!(code, 0, "{out}");
+                assert!(
+                    out.contains("warning") && out.contains("injected create_comment failure"),
+                    "{out}"
+                );
                 assert_eq!(
                     load(dir.path()).unwrap().unwrap().status,
                     ExecutionControlStatus::Completed
@@ -32634,6 +37102,46 @@ exit 1
                         .active,
                     "successful execution.complete must also finish the matching build"
                 );
+                let completed_bytes = record_contents(dir.path()).unwrap();
+                let build_path = gwt_core::skill_state::state_path(dir.path(), "build-spec");
+                let build_bytes = fs::read(&build_path).unwrap();
+                env.client.fail_next_fetch(gwt_github::ApiError::Unexpected(
+                    "named history fetch unavailable".into(),
+                ));
+                let (code, out) =
+                    run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                        .expect("completed replay must survive named history read failure");
+                assert_eq!(code, 0, "{out}");
+                assert!(
+                    out.contains("warning") && out.contains("named history fetch unavailable"),
+                    "{out}"
+                );
+                assert_eq!(record_contents(dir.path()).unwrap(), completed_bytes);
+                assert_eq!(fs::read(&build_path).unwrap(), build_bytes);
+                assert!(env.client.comments(issue).is_empty());
+                env.client.fail_create_comment_after(1);
+                for _ in 0..2 {
+                    let (code, out) =
+                        run_collect(&mut env, CliCommand::Execution(ExecutionCommand::Complete))
+                            .unwrap();
+                    assert_eq!(code, 0, "{out}");
+                    assert!(!out.contains("warning"), "{out}");
+                    assert_eq!(record_contents(dir.path()).unwrap(), completed_bytes);
+                    assert_eq!(fs::read(&build_path).unwrap(), build_bytes);
+                }
+                assert_eq!(env.client.comments(issue).len(), 1);
+                let mut env = TestEnv::new(dir.path().to_path_buf());
+                let (code, out) = run_collect(
+                    &mut env,
+                    CliCommand::Build(crate::cli::SkillStateAction::Complete {
+                        spec: 3248,
+                        pr: None,
+                    }),
+                )
+                .unwrap();
+                assert_eq!(code, 0, "build.complete after execution.complete: {out}");
+                assert_eq!(record_contents(dir.path()).unwrap(), completed_bytes);
+                assert_eq!(fs::read(&build_path).unwrap(), build_bytes);
                 assert_eq!(
                     crate::cli::hook::skill_build_spec_stop_check::handle_with_input(
                         dir.path(),
@@ -32652,10 +37160,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session_env = unset_live_session_env();
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             prepare_generation_bound_execution_for_owner(
                 dir.path(),
@@ -32695,7 +37202,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             for (build_session, build_owner) in [
                 ("sess-other", Some(3248)),
                 ("sess-op", Some(999)),
@@ -32716,38 +37223,151 @@ exit 1
         }
 
         #[test]
-        fn complete_op_reports_build_cleanup_io_error_and_can_retry() {
+        fn complete_op_warns_on_build_cleanup_io_error_and_can_retry() {
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _session_env = unset_live_session_env();
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
-            let dir = tempfile::tempdir().unwrap();
-            save(dir.path(), &active_record("sess-op")).unwrap();
-            save_build_state(dir.path(), "sess-op", Some(3248), true);
-            save_covering_evidence(dir.path(), "sess-op", false);
-            let path = gwt_core::skill_state::state_path(dir.path(), "build-spec");
-            let backup = path.with_extension("backup");
-            fs::rename(&path, &backup).unwrap();
-            fs::create_dir(&path).unwrap();
+            for read_failure in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                save(dir.path(), &active_record("sess-op")).unwrap();
+                save_build_state(dir.path(), "sess-op", Some(3248), true);
+                save_covering_evidence(dir.path(), "sess-op", false);
+                let path = gwt_core::skill_state::state_path(dir.path(), "build-spec");
+                let backup = path.with_extension("backup");
+                let original_bytes = fs::read(&path).unwrap();
+                let permissions = fs::metadata(&path).unwrap().permissions();
+                if read_failure {
+                    fs::rename(&path, &backup).unwrap();
+                    fs::create_dir(&path).unwrap();
+                } else {
+                    let mut readonly = permissions.clone();
+                    readonly.set_readonly(true);
+                    fs::set_permissions(&path, readonly).unwrap();
+                    assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+                }
+                let complete_build = |spec| {
+                    let mut env = TestEnv::new(dir.path().to_path_buf());
+                    run_collect(
+                        &mut env,
+                        CliCommand::Build(crate::cli::SkillStateAction::Complete {
+                            spec,
+                            pr: None,
+                        }),
+                    )
+                };
+                if read_failure {
+                    assert!(
+                        complete_build(3248).is_err(),
+                        "Active execution stays protected"
+                    );
+                }
 
-            assert!(
-                run_cmd(dir.path(), ExecutionCommand::Complete).is_err(),
-                "cleanup I/O errors must not be reported as successful completion"
-            );
-            let completed = load(dir.path()).unwrap().unwrap();
-            assert_eq!(completed.status, ExecutionControlStatus::Completed);
-            fs::remove_dir(&path).unwrap();
-            fs::rename(&backup, &path).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete)
+                    .expect("Completed build bookkeeping failures must only warn");
+                assert_eq!(code, 0, "{out}");
+                let completed = load(dir.path()).unwrap().unwrap();
+                assert_eq!(completed.status, ExecutionControlStatus::Completed);
+                let completed_bytes = record_contents(dir.path()).unwrap();
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                assert_eq!(code, 0, "{out}");
+                let output = crate::cli::hook::event_dispatcher::handle_with_input(
+                    "Stop",
+                    "{}",
+                    dir.path(),
+                    Some("sess-op"),
+                )
+                .unwrap();
+                let crate::cli::hook::HookOutput::SystemMessage(message) = output else {
+                    panic!("Stop must warn without blocking completed work: {output:?}");
+                };
+                assert!(
+                    message.contains("build") || message.contains("gwt-build-spec"),
+                    "{message}"
+                );
+                assert_eq!(record_contents(dir.path()).unwrap(), completed_bytes);
+                if read_failure {
+                    assert!(
+                        complete_build(999).is_err(),
+                        "another owner stays protected"
+                    );
+                    {
+                        let _foreign =
+                            ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-foreign");
+                        assert!(
+                            complete_build(3248).is_err(),
+                            "another Session stays protected"
+                        );
+                    }
+                    let original = completed_bytes.as_deref().unwrap();
+                    let tampered = original.replace(&completed.content_hash, "tampered");
+                    fs::write(state_path(dir.path()), &tampered).unwrap();
+                    assert!(!integrity_ok(&load(dir.path()).unwrap().unwrap()));
+                    assert!(
+                        complete_build(3248).is_err(),
+                        "invalid integrity stays protected"
+                    );
+                    assert_eq!(
+                        record_contents(dir.path()).unwrap().as_deref(),
+                        Some(tampered.as_str())
+                    );
+                    fs::write(state_path(dir.path()), original).unwrap();
+                    for _ in 0..2 {
+                        let (code, out) = complete_build(3248).expect(
+                            "completed build replay must only warn on unreadable bookkeeping",
+                        );
+                        assert_eq!(code, 0, "{out}");
+                        assert!(out.contains("warning"), "{out}");
+                        assert_eq!(record_contents(dir.path()).unwrap(), completed_bytes);
+                        assert!(path.is_dir());
+                        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+                        assert_eq!(fs::read(&backup).unwrap(), original_bytes);
+                    }
+                    crate::cli::action_obligation::mark_from_prompt(
+                        dir.path(),
+                        "sess-op",
+                        "Issue #1 にコメントを追加して",
+                    )
+                    .unwrap();
+                    let (code, out) = complete_build(3248).unwrap();
+                    assert_eq!(code, 2, "new prompt obligations stay protected: {out}");
+                    assert!(out.contains("open action obligations"), "{out}");
+                    assert_eq!(record_contents(dir.path()).unwrap(), completed_bytes);
+                    crate::cli::action_obligation::settle_kinds_best_effort(
+                        dir.path(),
+                        "sess-op",
+                        &[crate::cli::action_obligation::ObligationKind::IssueUpdate],
+                        "issue.comment fixture",
+                    );
+                    assert!(path.is_dir());
+                    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+                    assert_eq!(fs::read(&backup).unwrap(), original_bytes);
+                    fs::remove_dir(&path).unwrap();
+                    fs::rename(&backup, &path).unwrap();
+                } else {
+                    assert_eq!(fs::read(&path).unwrap(), original_bytes);
+                    assert!(
+                        gwt_core::skill_state::load(dir.path(), "build-spec")
+                            .unwrap()
+                            .unwrap()
+                            .active
+                    );
+                    fs::set_permissions(&path, permissions).unwrap();
+                }
 
-            let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
-            assert_eq!(code, 0, "{out}");
-            assert_eq!(load(dir.path()).unwrap().unwrap(), completed);
-            assert!(
-                !gwt_core::skill_state::load(dir.path(), "build-spec")
-                    .unwrap()
-                    .unwrap()
-                    .active
-            );
+                let (code, out) = run_cmd(dir.path(), ExecutionCommand::Complete).unwrap();
+                assert_eq!(code, 0, "{out}");
+                assert_eq!(load(dir.path()).unwrap().unwrap(), completed);
+                assert!(
+                    !gwt_core::skill_state::load(dir.path(), "build-spec")
+                        .unwrap()
+                        .unwrap()
+                        .active
+                );
+            }
         }
 
         #[test]
@@ -32755,7 +37375,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), &active_record("sess-op")).unwrap();
             settle(dir.path(), "sess-op", ExecutionSettlement::Completed).unwrap();
@@ -32809,7 +37429,7 @@ exit 1
                         surfaces: Vec::new(),
                         generated_outputs: Vec::new(),
                         quarantines: Vec::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -32859,7 +37479,7 @@ exit 1
                         surfaces: Vec::new(),
                         generated_outputs: Vec::new(),
                         quarantines: Vec::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -32984,8 +37604,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
 
             for (case, expected_reason) in [
@@ -33127,8 +37746,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-healthy-repair";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
@@ -33166,8 +37784,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-positive";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
 
@@ -33281,9 +37898,9 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
+            let _home = ScopedGwtHome::set(home.path());
+            let _session_env = unset_live_session_env();
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
             save(&fixture.repo, &active_record("sess-op")).unwrap();
             save_covering_evidence(&fixture.repo, "sess-op", false);
@@ -33326,6 +37943,54 @@ exit 1
                 preserved.execution_binding,
                 foreign_receipt.execution_binding
             );
+
+            // Receipt cleanup must not strand a matching build after the
+            // execution has durably completed, even when the receipt is unreadable.
+            save(&fixture.repo, &active_record("sess-op")).unwrap();
+            save_build_state(&fixture.repo, "sess-op", Some(3248), true);
+            let receipt_path = crate::cli::trusted_store::trusted_dir_for_worktree(&fixture.repo)
+                .unwrap()
+                .join("work-event-settlement.json");
+            fs::write(&receipt_path, "{not json").unwrap();
+            let mut completed = None;
+            for _ in 0..2 {
+                let (code, out) = run_cmd(&fixture.repo, ExecutionCommand::Complete)
+                    .expect("receipt cleanup failure must not refuse completion");
+                assert_eq!(code, 0, "{out}");
+                assert_eq!(
+                    load(&fixture.repo).unwrap().unwrap().status,
+                    ExecutionControlStatus::Completed
+                );
+                assert!(
+                    !gwt_core::skill_state::load(&fixture.repo, "build-spec")
+                        .unwrap()
+                        .unwrap()
+                        .active
+                );
+                assert_eq!(fs::read_to_string(&receipt_path).unwrap(), "{not json");
+                let bytes = record_contents(&fixture.repo).unwrap();
+                if let Some(previous) = &completed {
+                    assert_eq!(
+                        &bytes, previous,
+                        "completion replay must preserve the record"
+                    );
+                }
+                completed = Some(bytes);
+            }
+            let completed_bytes = record_contents(&fixture.repo).unwrap();
+            let output = crate::cli::hook::event_dispatcher::handle_with_input(
+                "Stop",
+                "{}",
+                &fixture.repo,
+                Some("sess-op"),
+            )
+            .unwrap();
+            let crate::cli::hook::HookOutput::SystemMessage(message) = output else {
+                panic!("Stop must warn without blocking completed work: {output:?}");
+            };
+            assert!(message.contains("receipt is unreadable"), "{message}");
+            assert_eq!(record_contents(&fixture.repo).unwrap(), completed_bytes);
+            assert_eq!(fs::read_to_string(&receipt_path).unwrap(), "{not json");
         }
 
         #[test]
@@ -33334,8 +37999,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-op");
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -33383,8 +38047,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-repairable";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
@@ -33439,14 +38102,14 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
             save(repo.path(), &active_record("sess-owner")).unwrap();
             let mut env = TestEnv::new(repo.path().to_path_buf());
             env.client.seed(gwt_github::IssueSnapshot {
+                author_login: None,
                 number: gwt_github::IssueNumber(3248),
                 title: "execution authority".to_string(),
                 body: String::new(),
@@ -33494,8 +38157,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let session_id = "sess-terminal";
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
             let repo = tempfile::tempdir().unwrap();
@@ -33512,6 +38174,7 @@ exit 1
             );
             let mut env = TestEnv::new(repo.path().to_path_buf());
             env.client.seed(gwt_github::IssueSnapshot {
+                author_login: None,
                 number: gwt_github::IssueNumber(3248),
                 title: "terminal execution".to_string(),
                 body: String::new(),
@@ -33606,14 +38269,94 @@ exit 1
                 dir.path(),
                 ExecutionCommand::Blocked {
                     reason: "environment blocker".to_string(),
+                    missing_verification: Some("runner unavailable".to_string()),
+                },
+            )
+            .unwrap();
+            assert_eq!(code, 0, "{out}");
+            let record = load(dir.path()).unwrap().unwrap();
+            assert_eq!(record.status, ExecutionControlStatus::Blocked);
+            assert_eq!(
+                record.blocked_reason.as_deref(),
+                Some("environment blocker")
+            );
+            assert_eq!(
+                record.missing_verification.as_deref(),
+                Some("runner unavailable")
+            );
+            assert!(record.settled_at.is_some());
+            let path = state_path(dir.path());
+            let original = fs::read(&path).unwrap();
+
+            // FR-022: a retry confirms the first settlement without replacing
+            // its reason, missing verification, timestamp, or integrity hash.
+            let retry = || ExecutionCommand::Blocked {
+                reason: "different environment blocker".to_string(),
+                missing_verification: None,
+            };
+            let (code, out) = run_cmd(dir.path(), retry()).unwrap();
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains("already settled"), "{out}");
+            assert_eq!(fs::read(&path).unwrap(), original);
+
+            // Terminal replay still checks ownership and integrity first.
+            {
+                let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-foreign");
+                let (code, out) = run_cmd(dir.path(), retry()).unwrap();
+                assert_eq!(code, 2, "{out}");
+                assert!(out.contains("settlement refused"), "{out}");
+                assert_eq!(fs::read(&path).unwrap(), original);
+            }
+            let tampered = String::from_utf8(original)
+                .unwrap()
+                .replace("environment blocker", "edited blocker");
+            fs::write(&path, &tampered).unwrap();
+            let (code, out) = run_cmd(dir.path(), retry()).unwrap();
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("integrity validation"), "{out}");
+            assert_eq!(fs::read(&path).unwrap(), tampered.as_bytes());
+        }
+
+        /// Issue #4363 AC-1: Monitor membership is not execution authority.
+        #[test]
+        fn monitor_unbound_session_can_block_its_current_execution() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "monitor-unbound");
+            let repo = tempfile::tempdir().unwrap();
+            prepare_generation_bound_execution_for_owner(
+                repo.path(),
+                "monitor-unbound",
+                ExecutionOwnerKey {
+                    kind: ExecutionOwnerKind::Issue,
+                    number: 4363,
+                },
+                ExecutionControlStatus::Active,
+            );
+            assert!(crate::load_issue_monitor_prefs(
+                &crate::issue_monitor_prefs_path_for_repo_path(repo.path())
+            )
+            .unwrap()
+            .launched_issues
+            .is_empty());
+
+            let (code, out) = run_cmd(
+                repo.path(),
+                ExecutionCommand::Blocked {
+                    reason: "trusted execution lost its Monitor row".to_string(),
                     missing_verification: None,
                 },
             )
             .unwrap();
             assert_eq!(code, 0, "{out}");
+            let record = load(repo.path()).unwrap().unwrap();
+            assert_eq!(record.status, ExecutionControlStatus::Blocked);
             assert_eq!(
-                load(dir.path()).unwrap().unwrap().status,
-                ExecutionControlStatus::Blocked
+                record.blocked_reason.as_deref(),
+                Some("trusted execution lost its Monitor row")
             );
         }
 
@@ -33667,7 +38410,7 @@ exit 1
                 let mut env = TestEnv::new(repo.to_path_buf());
                 run_collect(
                     &mut env,
-                    CliCommand::Build(crate::cli::SkillStateAction::Complete { spec }),
+                    CliCommand::Build(crate::cli::SkillStateAction::Complete { spec, pr: None }),
                 )
                 .unwrap()
             };
@@ -33689,7 +38432,7 @@ exit 1
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(999),
-                    started_at: Utc::now(),
+                    started_at: UtcTimestamp::now(),
                     phase: None,
                     session_id: "sess-op".to_string(),
                 },
@@ -33713,7 +38456,7 @@ exit 1
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(3248),
-                    started_at: Utc::now(),
+                    started_at: UtcTimestamp::now(),
                     phase: None,
                     session_id: "sess-op".to_string(),
                 },
@@ -33736,7 +38479,7 @@ exit 1
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(3248),
-                    started_at: Utc::now(),
+                    started_at: UtcTimestamp::now(),
                     phase: None,
                     session_id: "sess-op".to_string(),
                 },
@@ -33756,7 +38499,7 @@ exit 1
                         surfaces: Vec::new(),
                         generated_outputs: Vec::new(),
                         quarantines: Vec::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -33798,8 +38541,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let repo = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
@@ -33837,10 +38579,11 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
             let owner = ExecutionOwnerKey {
@@ -33855,6 +38598,8 @@ exit 1
             persist_generation_session_binding(dir.path(), owner, "sess-old", original_binding);
             let recovery_session = persist_recovery_session_snapshot(dir.path(), owner, "sess-new");
             assert!(recovery_session.execution_binding.is_none());
+            let observed = with_new_hook_observations(&recovery_session);
+            set_recovery_session_race(RecoverySessionRace::Replace(Box::new(observed.clone())));
 
             let (code, out) = run_cmd(
                 dir.path(),
@@ -33872,6 +38617,7 @@ exit 1
                 &gwt_core::paths::gwt_sessions_dir().join("sess-new.toml"),
             )
             .unwrap();
+            assert_hook_observations_preserved(&durable, &observed);
             let binding = durable
                 .execution_binding
                 .expect("adopting Session must receive the transferred execution binding");
@@ -33896,8 +38642,7 @@ exit 1
             let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
             let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             // Adopted authority is independent of the host's free disk space.
             gwt_config::Settings::update_global(|settings| {
                 settings.verification.disk_budget_bytes = Some(0);
@@ -33910,6 +38655,13 @@ exit 1
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+            // Establish the no-UI integration baseline before recording verification.
+            assert!(gwt_core::process::hidden_command("git")
+                .args(["update-ref", "refs/remotes/origin/develop", "HEAD"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success());
             let owner = ExecutionOwnerKey {
                 kind: ExecutionOwnerKind::Spec,
                 number: 3248,
@@ -33936,7 +38688,7 @@ exit 1
                 &gwt_core::paths::gwt_sessions_dir().join("sess-handoff.toml"),
             )
             .unwrap();
-            let now = chrono::Utc::now();
+            let now = UtcTimestamp::now();
             let mut work = gwt_core::workspace_projection::WorkEvent::new(
                 gwt_core::workspace_projection::WorkEventKind::Start,
                 "adopted-delivery-work",
@@ -34048,8 +38800,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             inherited_terminal_blocked_worktree(dir.path(), "sess-reaped", "sess-relaunched");
@@ -34096,8 +38847,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path();
@@ -34171,6 +38921,70 @@ exit 1
             );
         }
 
+        #[test]
+        fn status_advertises_work_reopen_only_for_primary_active_done_authority() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let repo = tempfile::tempdir().unwrap();
+            let session_id = "session-work-reopen-probe";
+            let owner = prepare_generation_bound_execution(
+                repo.path(),
+                session_id,
+                3725,
+                ExecutionControlStatus::Active,
+            );
+            seed_build_abort_work_authority(repo.path(), session_id, owner);
+            let session_path =
+                gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
+            let mut session = gwt_agent::Session::load(&session_path).unwrap();
+            session.agent_session_id = Some("private-reopen-primary".into());
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let _native = ScopedEnvVar::set("CODEX_THREAD_ID", "private-reopen-primary");
+            let advertised = |snapshot: &serde_json::Value| {
+                snapshot["available_recoveries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|operation| operation == "workspace.reopen")
+            };
+            assert!(!advertised(&status_snapshot(repo.path(), session_id)));
+            crate::apply_authenticated_work_terminalization(
+                repo.path(),
+                session_id,
+                crate::AgentWorkTerminalizationRequest {
+                    schema_version: crate::AGENT_WORK_TERMINALIZATION_SCHEMA_VERSION,
+                    claimed_session_id: session_id.into(),
+                    primary_provider_session_id: session.agent_session_id.clone(),
+                    observation: crate::observe_agent_runtime(repo.path()).unwrap(),
+                    terminal_kind: crate::AgentWorkTerminalKind::Done,
+                },
+            )
+            .unwrap();
+            let eligible = status_snapshot(repo.path(), session_id);
+            assert!(advertised(&eligible), "{eligible:?}");
+            assert_all_operation_local_recovery_probes(&diagnose(repo.path(), Some(session_id)));
+            assert_projection_has_no_protected_recovery(&diagnose_for_projection(
+                repo.path(),
+                Some(session_id),
+            ));
+            {
+                let _helper = ScopedEnvVar::set("CODEX_THREAD_ID", "private-helper-thread");
+                assert!(!advertised(&status_snapshot(repo.path(), session_id)));
+            }
+            replace_current_generation_authority(
+                repo.path(),
+                ExecutionOwnerKey {
+                    kind: owner.kind,
+                    number: 3726,
+                },
+            );
+            assert!(!advertised(&status_snapshot(repo.path(), session_id)));
+        }
+
         /// Issue #4154 AC-1 / AC-2: `execution.adopt` transfers a settled
         /// Blocked record to the relaunched Session without changing its
         /// lifecycle state, which reconnects the ordinary same-session recovery
@@ -34184,8 +38998,7 @@ exit 1
             let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
             let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             // Terminal recovery evidence is independent of the host's free disk space.
             gwt_config::Settings::update_global(|settings| {
                 settings.verification.disk_budget_bytes = Some(0);
@@ -34313,8 +39126,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-relaunched");
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
@@ -34401,8 +39213,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
             let dir = tempfile::tempdir().unwrap();
@@ -34420,7 +39231,7 @@ exit 1
                 from_session_id: "sess-old".to_string(),
                 to_session_id: "sess-new".to_string(),
                 reason: "crash recovery of the implementing window".to_string(),
-                transferred_at: Utc::now(),
+                transferred_at: UtcTimestamp::now(),
             };
             record.transfers.push(transfer.clone());
             record.primary_session_id = "sess-new".to_string();
@@ -34470,8 +39281,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
 
             for (index, failure_point) in [
@@ -34557,8 +39367,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
 
             for (index, authority_file) in ["execution-control.json", GENERATION_POINTER_FILE]
@@ -34627,8 +39436,7 @@ exit 1
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = tempfile::tempdir().unwrap();
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -34691,7 +39499,7 @@ exit 1
                         surfaces: Vec::new(),
                         generated_outputs: Vec::new(),
                         quarantines: Vec::new(),
-                        created_at: Utc::now(),
+                        created_at: UtcTimestamp::now(),
                         content_hash: String::new(),
                     },
                 ),
@@ -34712,7 +39520,7 @@ exit 1
             let _env_lock = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+            let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let dir = tempfile::tempdir().unwrap();
             let err = run_cmd(dir.path(), ExecutionCommand::Complete)
                 .expect_err("missing GWT_SESSION_ID must fail");
@@ -34760,8 +39568,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -34820,8 +39627,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -34851,8 +39657,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -34874,8 +39679,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -34909,8 +39713,7 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
         let origin_worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(origin_worktree.path());

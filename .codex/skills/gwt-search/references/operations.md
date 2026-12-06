@@ -14,6 +14,14 @@ layout plus SPEC-2805 Memory):
 | Discussions | Git-managed discussion notes | Repo-local discussion notes + auto-build on first search |
 | Reports | Durable PM digest and Q&A reports, including their question, answer, and Issue references | Report-ledger mtime+size refresh + auto-build on first search |
 
+SPECs and plain Issues share the repo-scoped `issues` generation store. SPECs
+appear once as heading chunks; they are excluded from plain Issue records.
+The existing `specs` and `issues` scopes filter that same collection by kind.
+Omitting scopes includes both kinds (and the other scopes); use
+`["specs","issues"]` to search only Work Items. Result fields stay compatible.
+The first rebuild of either scope upgrades the old Issue layout from the cache.
+Old separate SPEC stores are no longer read; no manual deletion is required.
+
 All vector data is stored under `~/.gwt/index/<repo-hash>/...`. Issues,
 SPECs, Memory, and Reports are repo-scoped and shared across worktrees; Files
 (code + docs) is worktree-scoped under `worktrees/<worktree-hash>/`. The legacy
@@ -42,6 +50,12 @@ first `cargo build -p gwt --bin gwtd` is a lease-free bootstrap step, never a
 heavy verification command. The order is build → `verify.plan` → `verify.run`:
 build the checkout binary without holding or waiting for any lease, and only
 then run canonical verification through it.
+
+Identity comes first: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`.
+The Workspace identity gate refuses every other command, the bootstrap build
+included, until `workspace.ensure` succeeds, so run that first `pane.name` and
+`workspace.ensure` through the resolved installed gwtd. The checkout-binary
+rule below applies from the build onward.
 
 Decide first whether the checkout binary is needed. Only operations that
 execute checkout code need it: `execution.*`, `workspace.*`, `build.*`,
@@ -75,7 +89,7 @@ JSON
 |----------------|-------|
 | omit `params.scopes` | All scopes merged (same default as the GUI search window) |
 | `"scopes":["specs"]` | SPEC Issues only |
-| `"scopes":["issues"]` | GitHub Issues only |
+| `"scopes":["issues"]` | Plain GitHub Issues only (excludes `gwt-spec`) |
 | `"scopes":["files"]` | Implementation files only |
 | `"scopes":["files_docs"]` | Project docs only |
 | `"scopes":["memory"]` | Post-mortem memory only |

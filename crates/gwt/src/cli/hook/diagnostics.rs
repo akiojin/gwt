@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use chrono::{SecondsFormat, Utc};
 use serde_json::json;
 
 const GWT_HOOK_PROFILE_PATH_ENV: &str = "GWT_HOOK_PROFILE_PATH";
@@ -91,7 +90,9 @@ pub fn record_handler_duration(event: &str, handler: &str, duration: Duration, s
         "handler": normalized_handler(handler),
         "status": normalized_status(status),
         "duration_ms": duration.as_secs_f64() * 1000.0,
-        "occurred_at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        "remaining_budget_ms": gwt_core::operation_deadline::current()
+            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0),
+        "occurred_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
     });
     if EVENT_IN_FLIGHT.with(Cell::get) {
         PENDING_RECORDS.with(|records| records.borrow_mut().push(record));
@@ -122,7 +123,7 @@ pub fn record_event_total(
         "provider_read_count": metrics.provider_read_count,
         "history_materialization_count": metrics.history_materialization_count,
         "projection_load_count": metrics.projection_load_count,
-        "occurred_at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        "occurred_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
     }));
     write_records(&path, &records);
 }
@@ -153,6 +154,9 @@ fn normalized_status(value: &str) -> &'static str {
 
 fn normalized_handler(value: &str) -> &'static str {
     match value {
+        "begin-hook-event" => "begin-hook-event",
+        "pm-session-check" => "pm-session-check",
+        "pm-reporting-prompt" => "pm-reporting-prompt",
         "runtime-state" => "runtime-state",
         // Issue #3777: `runtime-state` substages. Each name is a fixed literal
         // so the profile stays content-free while showing which read or
@@ -161,7 +165,17 @@ fn normalized_handler(value: &str) -> &'static str {
         "runtime-state/session-metadata" => "runtime-state/session-metadata",
         "runtime-state/pending-resume" => "runtime-state/pending-resume",
         "runtime-state/state-write" => "runtime-state/state-write",
+        "runtime-state/completion-publish" => "runtime-state/completion-publish",
         "runtime-state/live-emit" => "runtime-state/live-emit",
+        "hook-live/budget-entry" => "hook-live/budget-entry",
+        "hook-live/event-build" => "hook-live/event-build",
+        "hook-live/target-validation" => "hook-live/target-validation",
+        "hook-live/attempt-entry" => "hook-live/attempt-entry",
+        "hook-live/journal-prepare" => "hook-live/journal-prepare",
+        "hook-live/journal-lock" => "hook-live/journal-lock",
+        "hook-live/journal-read" => "hook-live/journal-read",
+        "hook-live/journal-pending-save" => "hook-live/journal-pending-save",
+        "hook-live/journal-health-save" => "hook-live/journal-health-save",
         "hook-live/client-init" => "hook-live/client-init",
         "hook-live/resolve" => "hook-live/resolve",
         "hook-live/connect" => "hook-live/connect",
@@ -200,7 +214,7 @@ fn normalized_handler(value: &str) -> &'static str {
 }
 
 fn profile_path() -> Option<PathBuf> {
-    std::env::var_os(GWT_HOOK_PROFILE_PATH_ENV).map(PathBuf::from)
+    gwt_core::env::var_os(GWT_HOOK_PROFILE_PATH_ENV).map(PathBuf::from)
 }
 
 fn write_records(path: &Path, records: &[serde_json::Value]) {
@@ -240,7 +254,7 @@ pub fn record_stop_gate_decision(worktree: &Path, fields: serde_json::Value) {
         return;
     }
     let record = json!({
-        "timestamp": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        "timestamp": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
         "level": "WARN",
         "target": "gwt::hook::stop_gate",
         "fields": fields,

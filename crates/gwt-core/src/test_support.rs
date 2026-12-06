@@ -32,6 +32,49 @@ use std::{
     sync::{LockResult, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
+/// Construct a Git fixture subprocess with global and system config disabled.
+pub fn fixture_git_command(repo: &Path) -> std::process::Command {
+    let mut command = crate::process::hidden_command("git");
+    command
+        .current_dir(repo)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+/// A short root for socket fixtures, independent of verification's nested TMPDIR.
+/// Windows fixtures retain the normal temporary directory for named pipes.
+pub fn socket_tempdir() -> std::io::Result<tempfile::TempDir> {
+    #[cfg(unix)]
+    {
+        tempfile::tempdir_in("/tmp")
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::tempdir()
+    }
+}
+
+/// Validate fixture paths before either std or Tokio binds a Unix socket.
+///
+/// Use the macOS/BSD limit even on Linux so a regression fails on both hosts.
+/// Named pipes do not have this limit. Tests probing the kernel's actual path
+/// boundary bind directly with a reasoned hygiene exception.
+#[track_caller]
+pub fn checked_socket_path(path: &Path) -> &Path {
+    #[cfg(unix)]
+    assert!(
+        path.as_os_str().len() <= 103,
+        "socket fixture path exceeds 103 bytes ({}): {}; use test_support::socket_tempdir()",
+        path.as_os_str().len(),
+        path.display()
+    );
+    path
+}
+
 /// Receive a fixture event, with the shared hang guard for stuck producers.
 ///
 /// The event determines success. Production deadline pins and load-mode zero
@@ -150,6 +193,9 @@ impl Drop for EnvLockGuard {
 
 // One lower-layer override must drive both core paths and global settings.
 pub use gwt_config::home::{gwt_home_override, ScopedGwtHome};
+// SPEC #4072 FR-001: pin any variable for the current thread only. Production
+// code reads it through `gwt_core::env::var` / `var_os`.
+pub use gwt_config::env::ScopedEnvOverride;
 
 /// RAII guard that sets or removes one environment variable and restores the
 /// previous value on drop. Hold the [`env_lock`] mutex for the guard's whole
@@ -162,6 +208,7 @@ pub struct ScopedEnvVar {
 impl ScopedEnvVar {
     /// Sets `key` to `value`, remembering the previous value for restore.
     pub fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        // home-seam: allow this guard saves and restores the process env itself
         let previous = std::env::var_os(key);
         std::env::set_var(key, value);
         Self { key, previous }
@@ -169,6 +216,7 @@ impl ScopedEnvVar {
 
     /// Removes `key`, remembering the previous value for restore.
     pub fn unset(key: &'static str) -> Self {
+        // home-seam: allow this guard saves and restores the process env itself
         let previous = std::env::var_os(key);
         std::env::remove_var(key);
         Self { key, previous }
@@ -656,6 +704,12 @@ impl WindowsRealGwtFixture {
         self.child.as_ref().expect("running gwt child").id()
     }
 
+    /// Borrow the fixture-owned process handle for exact Windows birth and lineage proof.
+    pub fn process_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        use std::os::windows::io::AsHandle;
+        self.child.as_ref().expect("running gwt child").as_handle()
+    }
+
     pub fn stderr(&self) -> String {
         std::fs::read_to_string(&self.stderr_path)
             .unwrap_or_else(|error| format!("<unreadable: {error}>"))
@@ -839,6 +893,8 @@ const childProcess = require('child_process');\n\
 const version = {version:?};\n\
 const packageName = {package:?};\n\
 if (process.argv.includes('--version')) {{ console.log(version); process.exit(0); }}\n\
+// Configuration probes do not start a Session or run its hooks.\n\
+if (packageName === '@openai/codex' && process.argv.at(-2) === 'features' && process.argv.at(-1) === 'list') {{ process.exit(0); }}\n\
 const capture = process.env.GWT_PHASE75_CAPTURE;\n\
 if (!capture) {{ console.error('GWT_PHASE75_CAPTURE is required'); process.exit(2); }}\n\
 const hookPath = packageName === '@openai/codex'\n\
@@ -1124,6 +1180,48 @@ pub fn summarize_pty_output_for_diagnostics(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_tempdir_ignores_long_tmpdir_and_binds() {
+        const CHILD: &str = "GWT_TEST_LONG_SOCKET_TMPDIR";
+        if std::env::var_os(CHILD).is_some() {
+            let ambient = std::env::temp_dir();
+            assert!(ambient.as_os_str().len() > 103);
+            let root = socket_tempdir().unwrap();
+            assert!(!root.path().starts_with(ambient));
+            let path = root.path().join("daemon.sock");
+            let _listener =
+                std::os::unix::net::UnixListener::bind(checked_socket_path(&path)).unwrap();
+            return;
+        }
+
+        let ambient = tempfile::tempdir().unwrap();
+        let nested = ambient.path().join("gwt-verify-".repeat(12));
+        std::fs::create_dir_all(&nested).unwrap();
+        let output = crate::process::hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_support::tests::socket_tempdir_ignores_long_tmpdir_and_binds",
+            ])
+            .env("TMPDIR", &nested)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated socket fixture test failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "socket fixture path exceeds 103 bytes")]
+    fn socket_path_rejects_overlong_utf8_bytes_before_bind() {
+        checked_socket_path(Path::new(&format!("/tmp/{}", "é".repeat(50))));
+    }
 
     #[test]
     fn recv_event_observes_producer_completion() {

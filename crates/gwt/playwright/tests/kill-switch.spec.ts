@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes, APP_PROJECT_KEY } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
+import { openWorks } from "./_helpers/works-entry";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -12,10 +13,10 @@ const errors = new WeakMap<Page, string[]>();
 //
 // Drives the embedded frontend against a WebSocket stub that captures every
 // event the frontend sends. Asserts the FR-040..044 controls:
-//   - FR-041: window-chrome STOP sends stop_window (window stays on canvas)
-//   - FR-044: a stopped window swaps STOP for RESTART -> restart_window
-//   - FR-042: STOP ALL rail item confirms then sends stop_all_windows
-//   - FR-043: the palette send-input entry routes pane_send_input by session_id
+//   - FR-041/3885: STOP is in the Issue menu; window chrome has no STOP
+//   - FR-044: a stopped window exposes RESTART -> restart_window
+//   - FR-042 STOP ALL and the FR-043 send-input entry are retired
+//     (#7879 / #7882, SPEC #7007 item 179)
 //   - FR-040: a needs_input transition pops an in-app attention toast that
 //     frames the window on click
 test.describe("Anshin Phase 1 kill-switch + attention", () => {
@@ -62,6 +63,50 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     }
   });
 
+  test("AS-01: stopped and interrupted retain runtime meaning without completion or dimming", async ({ page }, info) => {
+    if (!liveBase) await installEmbeddedRoutes(page);
+    await installKillSwitchBackend(page);
+    await page.goto(appUrl);
+    const win = page.locator('.workspace-window[data-id="agent-1"]');
+    await expect(win).toBeAttached();
+    await openWorks(page);
+    await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
+    await expect(page.locator('.works-terminal[data-window-id="agent-1"]')).toBeVisible();
+    for (const [wire, state, label] of [
+      ["stopped", "stopped", "Stopped"],
+      ["exited", "stopped", "Stopped"],
+      ["interrupted", "interrupted", "Interrupted"],
+    ]) {
+      await page.evaluate(state => window.__emit({ kind: "terminal_status", id: "agent-1", status: state }), wire);
+      await expect(win.locator(".status-label")).toHaveText(label);
+      await expect(page.locator(".works-full-meta")).toContainText(` · ${label} · `);
+      const row = page.locator('.work-row[data-window-id="agent-1"]');
+      await expect(row.locator(".work-state")).toHaveText(label);
+      const colors = await row.locator(".work-state").evaluate((node, token) => {
+        const probe = document.createElement("span");
+        probe.style.color = `var(${token})`;
+        document.body.append(probe);
+        const expected = getComputedStyle(probe).color;
+        probe.remove();
+        return { expected, actual: getComputedStyle(node).color };
+      }, state === "stopped" ? "--color-state-idle" : "--color-state-blocked");
+      expect(colors.actual).toBe(colors.expected);
+      await expect(win).toHaveAttribute("data-agent-state", state);
+      await expect(win).toHaveCSS("opacity", "1");
+      await expect(win).toHaveCSS("pointer-events", "auto");
+      await expect(page.locator('.toast-alerts__item[data-level="done"]')).toHaveCount(0);
+      await expect(page.locator(".toast-alerts__item").filter({ hasText: /Agent (stopped|finished)/ })).toHaveCount(0);
+    }
+    await info.attach("runtime-without-completion", {
+      body: await page.screenshot({ path: info.outputPath("runtime-without-completion.png") }), contentType: "image/png",
+    });
+    await page.locator('.works-full [data-action="back"]').click();
+    await expect(page.locator('.work-row[data-window-id="agent-1"] .work-state')).toBeVisible();
+    await info.attach("runtime-list", {
+      body: await page.screenshot({ path: info.outputPath("runtime-list.png") }), contentType: "image/png",
+    });
+  });
+
   // SPEC #3885 FR-015 (user ruling 2026-09-03) supersedes FR-041's titlebar
   // STOP: stopping an agent is offered only from the Issue row's ⋯ menu
   // (issue-preview.spec.ts). The chrome keeps close and, once stopped, RESTART.
@@ -74,10 +119,10 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await expect(win).toBeAttached({ timeout: 10_000 });
 
     await expect(win.locator('.titlebar [data-action="stop"]')).toHaveCount(0);
-    await expect(win.locator('.titlebar [data-action="close"]')).toBeAttached();
+    await expect(win.locator('.titlebar [data-action="close"]')).toHaveCount(0);
     await expect(win.locator('.titlebar [data-action="restart"]')).toHaveJSProperty("hidden", true);
     // A session with no Issue behind it (FR-013) shows neither Issue control.
-    await expect(win.locator('.titlebar [data-action="minimize-to-issue"]')).toBeHidden();
+    await expect(win.locator('.titlebar [data-action="minimize-to-issue"]')).toHaveCount(0);
     await expect(win.locator('.titlebar [data-action="open-issue"]')).toBeHidden();
     const sent = await page.evaluate(() => window.__sentKinds);
     expect(sent).not.toContain("stop_window");
@@ -106,59 +151,41 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     expect(sent.find((e) => e.kind === "restart_window").id).toBe("agent-1");
   });
 
-  test("STOP ALL confirms then sends stop_all_windows", async ({ page }) => {
+  test("#7882: UI trace stays a developer diagnostic and retired commands send nothing", async ({ page }) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installKillSwitchBackend(page);
+    const alerts: string[] = [];
+    page.on("dialog", async (dialog) => {
+      alerts.push(dialog.message());
+      await dialog.accept();
+    });
     await page.goto(appUrl);
-
     await expect(page.locator('.workspace-window[data-id="agent-1"]')).toBeAttached({
       timeout: 10_000,
     });
 
-    const stopAll = page.locator('.op-rail__item[data-cmd="stop-all-windows"]');
-    await expect(stopAll).toBeVisible();
-    page.once("dialog", (dialog) => dialog.accept());
-    await stopAll.click();
-
-    await expect
-      .poll(() => page.evaluate(() => window.__sentKinds))
-      .toContain("stop_all_windows");
-  });
-
-  test("the palette send-input entry routes pane_send_input by session_id", async ({ page }) => {
-    if (!liveBase) await installEmbeddedRoutes(page);
-    await installKillSwitchBackend(page);
-    await page.goto(appUrl);
-
-    const win = page.locator('.workspace-window[data-id="agent-1"]');
-    await expect(win).toBeAttached({ timeout: 10_000 });
-    // Select the agent tab so the focused-pane helper has a target.
-    await page.getByRole("tab", { name: "Aster", exact: true }).click();
-    await page.locator('.agent-tile[data-agent-id="agent-1"]').click();
+    await page.evaluate(() => {
+      for (const id of ["stop-all-windows", "open-recovery-center"]) {
+        document.dispatchEvent(new CustomEvent("op:command", { detail: { id } }));
+      }
+    });
+    await expect(page.locator("#recovery-center-modal")).toHaveCount(0);
 
     await page.evaluate(() => {
-      window.prompt = () => "hello agent";
+      window.__operatorShell.uiTrace.start();
+      window.__operatorShell.uiTrace.stop();
     });
-    await page.keyboard.press("Meta+K");
-    const paletteInput = page.locator("#op-palette-input");
-    await expect(paletteInput).toBeVisible();
-    await paletteInput.fill("Send Input");
-    const sendInputRow = page
-      .locator("#op-palette-list .op-palette__row", { hasText: "Send Input" })
-      .first();
-    await expect(sendInputRow).toBeVisible();
-    await page.keyboard.press("Enter");
-
-    await expect
-      .poll(() => page.evaluate(() => window.__sentKinds))
-      .toContain("pane_send_input");
-    const sent = await page.evaluate(() => window.__sent);
-    const inj = sent.find((e) => e.kind === "pane_send_input");
-    expect(inj.session_id).toBe("session-agent-1");
-    expect(inj.text).toBe("hello agent");
+    await expect.poll(() => page.evaluate(() => window.__sentKinds)).toContain("save_ui_trace");
+    await page.evaluate(() => window.__emit({
+      kind: "ui_trace_saved", path: "/fixture/ui-trace.jsonl", entries: 3,
+    }));
+    await expect.poll(() => alerts.slice()).toEqual(["UI trace saved\n/fixture/ui-trace.jsonl\nentries: 3"]);
+    const kinds = await page.evaluate(() => window.__sentKinds);
+    expect(kinds).not.toContain("stop_all_windows");
+    expect(kinds).not.toContain("load_recovery_center");
   });
 
-  test("manual and Monitor-linked panes dedupe waiting projection and rearm after running", async ({ page }) => {
+  test("manual and Issues-linked panes dedupe waiting projection and rearm after running", async ({ page }) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installKillSwitchBackend(page);
     await page.goto(appUrl);
@@ -172,7 +199,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
       const win = page.locator(`.workspace-window[data-id="${id}"]`);
       return {
         win,
-        tile: page.locator(`.agent-tile[data-agent-id="${id}"]`),
+        tile: page.locator(`.works-terminal[data-window-id="${id}"]`),
         statusChip: win.locator(".status-chip"),
         toast: page.locator(
           `.toast-alerts__item[data-toast-id="attention-${id}"]`,
@@ -181,6 +208,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     };
     const manual = uiFor("agent-2");
     const monitor = uiFor("agent-3");
+    await openWorks(page);
+    await page.locator('.work-row[data-window-id="agent-2"] .work-open').click();
     await expect(manual.tile).toBeVisible({ timeout: 10_000 });
     await expect(monitor.tile).toBeHidden();
 
@@ -257,7 +286,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await expect(waitingCell).toHaveClass(/op-status-strip__cell--alert/);
 
     await manual.toast.click();
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "works");
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(manual.toast).toHaveCount(0);
 
@@ -286,14 +315,12 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await expect(waitingCount).toHaveText("0");
     await expect(waitingCell).not.toHaveClass(/op-status-strip__cell--alert/);
 
-    // `agent-3` models a pane launched by Issue Monitor. WindowState has no
+    // `agent-3` models a pane launched by Issues. WindowState has no
     // launch-source field by design, so the fixture deliberately uses the same
     // Agent window schema and exact event projection as the manual pane. Switch
-    // to it through the Windows list before exercising its cues.
-    await page.locator("#window-list-button").click();
-    await page.locator(".window-list-row")
-      .filter({ has: page.locator(".window-list-title", { hasText: "Cedar — Monitor-linked Agent" }) })
-      .click();
+    // to it through Works before exercising its cues.
+    await page.locator('.works-full [data-action="back"]').click();
+    await page.locator('.work-row[data-window-id="agent-3"] .work-open').click();
     await expect(monitor.tile).toBeVisible();
     await expect(manual.tile).toBeHidden();
     // Issue #4887: start the next state in the same browser task after the
@@ -374,13 +401,13 @@ async function installKillSwitchBackend(page) {
         tab_group_id: "approval-agent-tabs",
         tab_group_active: true,
       }),
-      // Issue Monitor launches an ordinary Agent window; its issue linkage is
+      // Issues launches an ordinary Agent window; its issue linkage is
       // session metadata and is intentionally not copied into the frontend
       // window schema. This second pane therefore exercises source parity
       // without inventing a frontend-only `source` discriminator.
       agentWindow("agent-3", 1600, 1200, 2, {
-        title: "Monitor-linked Agent",
-        purpose_title: "Monitor-linked Agent",
+        title: "Issues-linked Agent",
+        purpose_title: "Issues-linked Agent",
         agent_color: "violet",
         tab_group_id: "approval-agent-tabs",
       }),
@@ -411,6 +438,17 @@ async function installKillSwitchBackend(page) {
     }
 
     let socketRef = null;
+    // SPEC #5016 AC-HS1: like the backend, publish the RUN / BLOCK / IDLE /
+    // ERROR aggregate the status strip renders after each status change.
+    let aggregateRevision = 0;
+    const aggregateMsg = () => {
+      const statuses = windows.filter(data => data.preset === "agent").map(data => data.status);
+      const count = (...states) => statuses.filter(status => states.includes(status)).length;
+      return { kind: "project_agent_aggregate", aggregate: {
+        running_count: count("running", "starting"), block_count: count("waiting", "stopped", "interrupted", "error"),
+        idle_count: count("idle"), error_count: count("error"), unread: false, revision: ++aggregateRevision,
+      } };
+    };
 
     class FixtureWebSocket extends EventTarget {
       static CONNECTING = 0;
@@ -427,6 +465,14 @@ async function installKillSwitchBackend(page) {
           this.readyState = FixtureWebSocket.OPEN;
           this.dispatchEvent(new Event("open"));
           this.emit(stateMsg());
+          this.emit(aggregateMsg());
+          this.emit({ kind: "active_work_projection", projection: { id: "attention-local-live", active_works: [], local_agent_activity: {
+            project_key: location.pathname.split("/").filter(Boolean).at(-1), host_id: "attention-fixture", observed_at: new Date().toISOString(), agents: [
+              { window_id: "agent-1", session_id: "session-agent-1", runtime_incarnation: 1, is_pm: false, issue_number: null },
+              { window_id: "agent-2", session_id: "session-agent-2", runtime_incarnation: 1, is_pm: false, issue_number: null },
+              { window_id: "agent-3", session_id: "session-agent-3", runtime_incarnation: 1, is_pm: false, issue_number: null },
+            ],
+          } } });
         }, 0);
       }
 
@@ -477,6 +523,9 @@ async function installKillSwitchBackend(page) {
             this.dispatchEvent(
               new MessageEvent("message", { data: JSON.stringify(payload) }),
             );
+            if (payload.kind === "terminal_status") {
+              this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(aggregateMsg()) }));
+            }
             queueMicrotask(resolve);
           }, 0);
         });

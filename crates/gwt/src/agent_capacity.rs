@@ -40,6 +40,7 @@ pub struct AgentCapacity {
     pub own_pm_agents: usize,
     pub own_implementation_agents: usize,
     pub own_review_agents: usize,
+    pub own_untracked_workers: usize,
     pub other_live_agents: usize,
     pub other_pm_agents: usize,
     pub other_implementation_agents: usize,
@@ -96,23 +97,27 @@ impl CapacityUpdate {
         let capacity = read_capacity(project_root);
         let fresh = capacity.is_fresh();
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-        let monitor = match crate::load_issue_monitor_prefs(&prefs_path) {
-            Ok(prefs) => Some(crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs,
-            )),
+        let monitor = match crate::load_issue_monitor_prefs(&prefs_path).and_then(|prefs| {
+            let roster_owned = prefs.agent_roster.is_some();
+            let policy = crate::machine_agent_settings::ensure_migrated()?;
+            let mut monitor =
+                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            monitor.apply_machine_policy(&policy);
+            Ok((monitor, roster_owned))
+        }) {
+            Ok(monitor) => Some(monitor),
             Err(error) => {
                 tracing::warn!(%error, "capacity display could not read Monitor prefs; retaining last valid mode");
                 previous.and_then(|value| value.limits).map(|(_, manual)| {
                     let mut monitor =
                         crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
                     monitor.set_max_active_agents_override(manual);
-                    monitor
+                    (monitor, false)
                 })
             }
         };
-        let limits = monitor.map(|mut monitor| {
-            if monitor.max_active_agents_override().is_none() {
+        let limits = monitor.map(|(mut monitor, roster_owned)| {
+            if !roster_owned && monitor.max_active_agents_policy().0.is_none() {
                 if let Some((limit, _)) = previous.and_then(|value| value.limits) {
                     monitor.config.max_active = limit;
                 }
@@ -120,7 +125,7 @@ impl CapacityUpdate {
             monitor.set_agent_capacity_for_project(project_root, capacity.clone());
             (
                 monitor.effective_max_active_agents(),
-                monitor.max_active_agents_override(),
+                monitor.max_active_agents_policy().0,
             )
         });
         Self {
@@ -171,6 +176,70 @@ mod notification_tests {
         assert!(renewed.changed_from(Some(&previous)));
         assert!(renewed.changed_from(None));
     }
+
+    #[test]
+    fn roster_capacity_overlay_follows_machine_auto_and_retains_mode_on_read_failure() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let prefs = crate::IssueMonitorPrefs {
+            agent_roster: Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": 1, "revision": 1,
+                    "members": [{
+                        "agent_member_id": "00000000-0000-4000-8000-000000006732",
+                        "name": "Ada", "enabled": true, "agent_id": "codex",
+                        "created_at": "2026-11-04T00:00:00Z"
+                    }, {
+                        "agent_member_id": "00000000-0000-4000-8000-000000006733",
+                        "name": "Bob", "enabled": true, "agent_id": "codex",
+                        "created_at": "2026-11-04T00:00:00Z"
+                    }]
+                }))
+                .unwrap(),
+            ),
+            max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            max_active_agents: 2,
+            ..Default::default()
+        };
+        crate::save_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(&root),
+            &prefs,
+        )
+        .unwrap();
+        let sample = AgentCapacity {
+            measurement_complete: true,
+            recommended_worker_limit: 2,
+            ..Default::default()
+        };
+        let source = crate::issue_monitor::IssueMonitorMaxActiveChangeSource::Gui;
+        crate::machine_agent_settings::set(Some(1), source, "2026-11-04T00:00:00Z").unwrap();
+        let manual = CapacityUpdate::read_with(&root, None, |_| sample.clone());
+        assert_eq!(manual.limits, Some((1, Some(1))));
+        crate::machine_agent_settings::set(None, source, "2026-11-04T00:00:01Z").unwrap();
+        let auto = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
+        assert_eq!(
+            auto.limits,
+            Some((2, None)),
+            "roster Manual prefs cannot undo machine Auto"
+        );
+
+        std::fs::write(crate::machine_agent_settings::path(), b"corrupt").unwrap();
+        let retained = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
+        assert_eq!(
+            retained.limits, manual.limits,
+            "an unreadable policy retains the accepted mode"
+        );
+        let unknown = CapacityUpdate::read_with(&root, None, |_| sample);
+        assert_eq!(
+            unknown.limits, None,
+            "an unreadable policy is not confirmed Auto"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -208,6 +277,18 @@ struct ProjectConsumption {
 struct TargetMeasurement {
     bytes: u64,
     observed_at: u64,
+    /// Short lease renewed while a refresh walk of the same path advances.
+    #[serde(default)]
+    refreshed_until: u64,
+}
+
+impl TargetMeasurement {
+    /// TTL from completion, extended only by a live refresh lease.
+    fn valid_until(&self) -> u64 {
+        self.observed_at
+            .saturating_add(TARGET_TTL_SECS)
+            .max(self.refreshed_until)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,14 +356,14 @@ fn calculate(input: &Inputs) -> AgentCapacity {
             .live
             .saturating_add(usize::try_from(bytes / input.ram_per_agent).unwrap_or(usize::MAX))
     });
-    let disk = input
-        .disk
-        .zip(input.target.filter(|bytes| *bytes > 0))
-        .map(|(free, target)| {
-            input
-                .live
-                .saturating_add(usize::try_from(free / target).unwrap_or(usize::MAX))
-        });
+    let disk = input.disk.zip(input.target).map(|(free, target)| {
+        if target == 0 {
+            return usize::MAX;
+        }
+        input
+            .live
+            .saturating_add(usize::try_from(free / target).unwrap_or(usize::MAX))
+    });
     let complete = input.inventory_complete && cpu.is_some() && ram.is_some() && disk.is_some();
     let budget = complete.then(|| cpu.unwrap().min(ram.unwrap()).min(disk.unwrap()));
     let constraints = [
@@ -315,10 +396,15 @@ fn calculate(input: &Inputs) -> AgentCapacity {
             "disk",
             disk,
             format!(
-                "free disk {}; measured target {}; live {}",
+                "free disk {}; measured target {}; live {}{}",
                 format_bytes(input.disk),
                 format_bytes(input.target),
-                input.live
+                input.live,
+                if input.target == Some(0) {
+                    "; no additional target storage required"
+                } else {
+                    ""
+                }
             ),
         ),
     ]
@@ -373,6 +459,7 @@ fn calculate(input: &Inputs) -> AgentCapacity {
         own_live_agents: input.live.saturating_sub(input.other),
         own_pm_agents: input.pm,
         other_live_agents: input.other,
+        own_untracked_workers: input.untracked,
         gui_cpu_millicores: input.gui.unwrap_or(0),
         constraints,
         limiting_constraint,
@@ -408,6 +495,30 @@ fn capacity_directory() -> PathBuf {
 
 fn read_snapshot(path: &Path) -> io::Result<MachineCapacitySnapshot> {
     serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
+}
+
+/// Reuse the sampler's exact identities while the registry serializes new slots.
+/// This performs no process scan and takes no machine-policy writer lock.
+pub(crate) fn registry_assignment_census(
+) -> io::Result<Option<(Option<usize>, MachineSessionInventory)>> {
+    let snapshot = match read_snapshot(&snapshot_path()) {
+        Ok(snapshot) => snapshot,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let now = epoch_seconds();
+    if !fresh(snapshot.observed_at, snapshot.expires_at, now)
+        || now.saturating_sub(snapshot.observed_at) >= SNAPSHOT_TTL_SECS
+    {
+        return Ok(None);
+    }
+    if !snapshot.inventory.uncertainties.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Machine Agent census is uncertain; wait for its next observation",
+        ));
+    }
+    Ok(Some((snapshot.machine_budget, snapshot.inventory)))
 }
 
 fn fresh(observed_at: u64, expires_at: u64, now: u64) -> bool {
@@ -490,28 +601,17 @@ fn project_capacity_at(
         .iter()
         .filter(|(path, measurement)| {
             own_targets.contains(*path)
-                && measurement.bytes > 0
-                && fresh(
-                    measurement.observed_at,
-                    measurement.observed_at.saturating_add(TARGET_TTL_SECS),
-                    now,
-                )
+                && fresh(measurement.observed_at, measurement.valid_until(), now)
         })
         .map(|(_, measurement)| measurement.bytes)
         .max();
     // The largest completed fresh target is conservative across the machine;
-    // a requested project still needs its own measured representative first.
+    // a requested project still needs its own measured representative, including zero.
     let target = target.map(|own| {
         snapshot
             .targets
             .values()
-            .filter(|measurement| {
-                fresh(
-                    measurement.observed_at,
-                    measurement.observed_at.saturating_add(TARGET_TTL_SECS),
-                    now,
-                )
-            })
+            .filter(|measurement| fresh(measurement.observed_at, measurement.valid_until(), now))
             .map(|measurement| measurement.bytes)
             .max()
             .unwrap_or(own)
@@ -602,7 +702,7 @@ fn capacity_reason_summary(mut reason: String, diagnostics: &[String]) -> String
 }
 
 /// GUI-independent refresh. CPU baselines and target walks survive ticks;
-/// only complete positive target measurements enter the shared atomic file.
+/// only complete target measurements enter the shared atomic file.
 pub fn refresh_machine_capacity(project_root: &Path) -> io::Result<()> {
     refresh_machine_capacity_for_projects(&[project_root.to_path_buf()])
 }
@@ -623,7 +723,7 @@ pub fn refresh_machine_capacity_for_projects(project_roots: &[PathBuf]) -> io::R
 #[derive(Default)]
 struct RuntimeProbe {
     runtime_dir: PathBuf,
-    system: sysinfo::System,
+    system: Option<sysinfo::System>,
     last_cpu_sample: Option<Instant>,
     walks: BTreeMap<PathBuf, TargetWalk>,
     gui_identities: BTreeSet<(u32, u64)>,
@@ -638,6 +738,14 @@ impl RuntimeProbe {
     }
 
     fn refresh_projects(&mut self, project_roots: &[PathBuf]) -> io::Result<()> {
+        self.refresh_projects_with_scan(project_roots, TargetWalk::advance)
+    }
+
+    fn refresh_projects_with_scan(
+        &mut self,
+        project_roots: &[PathBuf],
+        mut advance: impl FnMut(&mut TargetWalk, &mut usize, Instant) -> io::Result<Option<u64>>,
+    ) -> io::Result<()> {
         use fs2::FileExt;
         let directory = capacity_directory();
         if self.runtime_dir != directory {
@@ -681,7 +789,7 @@ impl RuntimeProbe {
             self.machine_sample_completed_at = Instant::now().checked_sub(completed_age);
             previous.clone()
         } else {
-            self.sample_machine(&previous, now)
+            self.sample_machine(&previous, now)?
         };
         self.machine_sample = Some(machine.clone());
         let inventory = machine.inventory;
@@ -703,7 +811,7 @@ impl RuntimeProbe {
                     Ok(bytes) => Some(bytes),
                     Err(error) => {
                         disk_errors.push(format!(
-                            "disk_measurement_unavailable: {}: {error}; check volume/path access or use Manual",
+                            "disk_measurement_unavailable: {}: {error}; excluded from disk estimate; check volume/path access",
                             root.display()
                         ));
                         None
@@ -713,24 +821,14 @@ impl RuntimeProbe {
             })
             .collect::<BTreeMap<_, _>>();
         let disk_observations = merge_disk_observations(previous.disk_observations, updates, now);
-        let free_disk_bytes = if disk_errors.is_empty() {
-            disk_observations
-                .values()
-                .map(|sample| sample.available_bytes)
-                .min()
-        } else {
-            None
-        };
+        let free_disk_bytes = disk_observations
+            .values()
+            .map(|sample| sample.available_bytes)
+            .min();
         let mut diagnostics = machine.diagnostics;
         diagnostics.extend(disk_errors);
         let mut targets = previous.targets;
-        targets.retain(|_, value| {
-            fresh(
-                value.observed_at,
-                value.observed_at.saturating_add(TARGET_TTL_SECS),
-                now,
-            )
-        });
+        targets.retain(|_, value| fresh(value.observed_at, value.valid_until(), now));
         let paths = roots
             .into_iter()
             .map(|root| root.join("target"))
@@ -742,45 +840,60 @@ impl RuntimeProbe {
         let deadline = Instant::now() + SCAN_TIME_PER_REFRESH;
         let mut remaining = SCAN_ENTRIES_PER_REFRESH;
         for path in paths {
-            if targets
-                .get(&path)
-                .is_some_and(|sample| now < sample.observed_at.saturating_add(TARGET_TTL_SECS / 2))
-            {
+            if targets.get(&path).is_some_and(|sample| {
+                sample.bytes > 0 && now < sample.observed_at.saturating_add(TARGET_TTL_SECS / 2)
+            }) {
                 continue;
             }
             let walk = self
                 .walks
                 .entry(path.clone())
-                .or_insert_with(|| TargetWalk::new(path.clone()));
+                .or_insert_with(|| TargetWalk {
+                    started_at: now,
+                    ..TargetWalk::new(path.clone())
+                });
             walk.last_requested_at = now;
-            match walk.advance(&mut remaining, deadline) {
+            let started_at = walk.started_at;
+            let budget_before = remaining;
+            let measurement = match advance(walk, &mut remaining, deadline) {
+                // Missing build output is known zero consumption, not a failed sensor.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(0)),
+                result => result,
+            };
+            match measurement {
                 Ok(Some(bytes)) => {
                     self.walks.remove(&path);
-                    if bytes > 0 {
-                        targets.insert(
-                            path,
-                            TargetMeasurement {
-                                bytes,
-                                observed_at: now,
-                            },
-                        );
-                    } else {
-                        targets.remove(&path);
-                        diagnostics.push(format!(
-                            "target_measurement_empty: {}; build the project or use Manual",
-                            path.display()
-                        ));
-                    }
+                    targets.insert(
+                        path,
+                        TargetMeasurement {
+                            bytes,
+                            observed_at: now,
+                            refreshed_until: 0,
+                        },
+                    );
                 }
-                Ok(None) => diagnostics.push(format!(
-                    "target_measurement_in_progress: {}; wait for the scan or use Manual",
-                    path.display()
-                )),
+                Ok(None) => {
+                    // A refresh walk can outlast TARGET_TTL_SECS under the
+                    // per-tick budget. While one that began inside the
+                    // completed sample's TTL keeps advancing, keep that sample
+                    // published on a short lease; a stalled, failed or
+                    // post-expiry walk lets it lapse.
+                    if let Some(sample) = targets.get_mut(&path).filter(|sample| {
+                        remaining < budget_before
+                            && started_at < sample.observed_at.saturating_add(TARGET_TTL_SECS)
+                    }) {
+                        sample.refreshed_until = now.saturating_add(SNAPSHOT_TTL_SECS);
+                    }
+                    diagnostics.push(format!(
+                        "target_measurement_in_progress: {}; wait for the scan or use Manual",
+                        path.display()
+                    ))
+                }
                 Err(error) => {
                     self.walks.remove(&path);
                     targets.remove(&path);
                     diagnostics.push(format!(
-                        "target_measurement_unavailable: {}: {error}; check path access, build the project or use Manual",
+                        "target_measurement_unavailable: {}: {error}; excluded from disk estimate; check path access or use Manual",
                         path.display()
                     ));
                 }
@@ -850,19 +963,38 @@ impl RuntimeProbe {
         &mut self,
         previous: &MachineCapacitySnapshot,
         now: u64,
-    ) -> MachineCapacitySnapshot {
-        self.system.refresh_memory();
+    ) -> io::Result<MachineCapacitySnapshot> {
+        let system = match &mut self.system {
+            Some(system) => system,
+            slot @ None => slot.insert(sysinfo::System::new().map_err(io::Error::other)?),
+        };
+        system.refresh_memory();
         let inventory = crate::session_inventory::observe_machine_sessions_with_system(
             &gwt_core::paths::gwt_sessions_dir(),
-            &mut self.system,
+            system,
         );
-        let gui = self
-            .system
+        let gui_pids = system
             .processes()
             .values()
             .filter(|process| {
                 is_gui_process(process.exe().unwrap_or_else(|| Path::new(process.name())))
             })
+            .map(sysinfo::Process::pid)
+            .collect::<Vec<_>>();
+        #[cfg(windows)]
+        {
+            // Session liveness needs fresh identities for every process; CPU
+            // counters are consumed only for GUI roots. On Windows, sampling
+            // every unrelated process repeats GetSystemTimes for each one.
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&gui_pids),
+                true,
+                sysinfo::ProcessRefreshKind::nothing().with_cpu(),
+            );
+        }
+        let gui = gui_pids
+            .iter()
+            .filter_map(|pid| system.process(*pid))
             .collect::<Vec<_>>();
         let current_gui = gui
             .iter()
@@ -880,6 +1012,8 @@ impl RuntimeProbe {
             .last_cpu_sample
             .is_some_and(|sample| sample.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let sampled = cpu_baseline_ready(&self.gui_identities, &current_gui, elapsed);
+        let same_gui_fresh = previous.gui_identities == current_gui
+            && fresh(previous.observed_at, previous.expires_at, now);
         let cpu = if gui.is_empty() {
             Some(0)
         } else if sampled {
@@ -887,12 +1021,13 @@ impl RuntimeProbe {
                 .iter()
                 .map(|process| f64::from(process.cpu_usage()) * 10.0)
                 .sum::<f64>();
-            millicores
-                .is_finite()
-                .then(|| millicores.max(0.0).ceil() as u64)
-        } else if previous.gui_identities == current_gui
-            && fresh(previous.observed_at, previous.expires_at, now)
-        {
+            millicores.is_finite().then(|| {
+                smoothed_gui_cpu(
+                    previous.gui_cpu_millicores.filter(|_| same_gui_fresh),
+                    millicores.max(0.0).ceil() as u64,
+                )
+            })
+        } else if same_gui_fresh {
             previous.gui_cpu_millicores
         } else {
             None
@@ -922,20 +1057,19 @@ impl RuntimeProbe {
                 .push("per_agent_ram: 0.5 GiB lower-bound estimate (no live PTY RSS)".to_string());
         }
         self.machine_sample_completed_at = Some(Instant::now());
-        MachineCapacitySnapshot {
+        Ok(MachineCapacitySnapshot {
             observed_at: now,
             expires_at: now.saturating_add(SNAPSHOT_TTL_SECS),
             sample_completed_at: epoch_seconds(),
             performance_cores: performance_cores(),
             gui_cpu_millicores: cpu,
             gui_identities: current_gui,
-            available_ram_bytes: (self.system.total_memory() > 0)
-                .then(|| self.system.available_memory()),
+            available_ram_bytes: (system.total_memory() > 0).then(|| system.available_memory()),
             per_agent_ram_bytes,
             inventory,
             diagnostics,
             ..MachineCapacitySnapshot::default()
-        }
+        })
     }
 }
 
@@ -943,6 +1077,22 @@ fn is_gui_process(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem.eq_ignore_ascii_case("gwt"))
+}
+
+/// Share of a GUI CPU rise applied per machine refresh (Issue #7922).
+const GUI_CPU_RISE_DIVISOR: u64 = 6;
+
+/// Issue #7922: the CPU budget is P cores minus GUI CPU, so a momentary GUI
+/// spike used to swing admission between 4 and 0 within minutes. A rise is
+/// absorbed over several refreshes (sustained load still converges in about
+/// two minutes); a fall applies at once so relief is never delayed.
+fn smoothed_gui_cpu(previous: Option<u64>, sample: u64) -> u64 {
+    match previous {
+        Some(previous) if sample > previous => {
+            previous + (sample - previous).div_ceil(GUI_CPU_RISE_DIVISOR)
+        }
+        _ => sample,
+    }
 }
 
 fn cpu_baseline_ready(
@@ -1002,6 +1152,7 @@ struct TargetWalk {
     current: Option<std::fs::ReadDir>,
     bytes: u64,
     last_requested_at: u64,
+    started_at: u64,
 }
 
 impl TargetWalk {
@@ -1012,12 +1163,21 @@ impl TargetWalk {
             current: None,
             bytes: 0,
             last_requested_at: 0,
+            started_at: 0,
         }
     }
 
     fn advance(&mut self, remaining: &mut usize, deadline: Instant) -> io::Result<Option<u64>> {
+        self.advance_with(remaining, || Instant::now() >= deadline)
+    }
+
+    fn advance_with(
+        &mut self,
+        remaining: &mut usize,
+        mut should_yield: impl FnMut() -> bool,
+    ) -> io::Result<Option<u64>> {
         loop {
-            if *remaining == 0 || Instant::now() >= deadline {
+            if *remaining == 0 || should_yield() {
                 return Ok(None);
             }
             if self.current.is_none() {
@@ -1148,13 +1308,15 @@ mod tests {
         assert_eq!(zero.machine_budget, Some(0));
         assert!(zero.measurement_complete);
         assert_eq!(zero.recommended_worker_limit, 0);
+        let empty_target = calculate(&Inputs {
+            target: Some(0),
+            ..measured()
+        });
+        assert!(empty_target.measurement_complete);
+        assert_eq!(empty_target.machine_budget, Some(8));
         for missing in [
             Inputs {
                 target: None,
-                ..measured()
-            },
-            Inputs {
-                target: Some(0),
                 ..measured()
             },
             Inputs {
@@ -1310,6 +1472,7 @@ mod tests {
                 TargetMeasurement {
                     bytes: 5,
                     observed_at: 100,
+                    refreshed_until: 0,
                 },
             )]),
             ..MachineCapacitySnapshot::default()
@@ -1366,6 +1529,7 @@ mod tests {
                 child_started_at: 3,
                 started_at: "epoch".to_string(),
                 launch_origin: gwt_agent::SessionLaunchOrigin::Unknown,
+                launch_entrypoint: None,
                 restore_source_session_id: None,
             },
         }
@@ -1741,6 +1905,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn machine_sampling_does_not_initialize_non_gui_cpu_counters() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let mut probe = RuntimeProbe::default();
+        probe
+            .sample_machine(&MachineCapacitySnapshot::default(), epoch_seconds())
+            .unwrap();
+        let current = probe
+            .system
+            .as_ref()
+            .unwrap()
+            .process(sysinfo::Pid::from_u32(std::process::id()))
+            .expect("fresh census includes the test process");
+        assert!(!is_gui_process(current.exe().unwrap()));
+        assert_eq!(
+            current.accumulated_cpu_time(),
+            0,
+            "capacity consumes GUI CPU only; other processes need identity, not CPU sampling"
+        );
+    }
+
+    #[test]
     fn alternating_open_projects_keep_unfinished_target_walks() {
         let _lock = crate::env_test_lock()
             .lock()
@@ -1805,6 +1995,34 @@ mod tests {
         ));
         assert!(!cpu_baseline_ready(&prior, &prior, false));
         assert!(!cpu_baseline_ready(&BTreeSet::new(), &prior, true));
+    }
+
+    /// Issue #7922: one heavy GUI sample (5.26 cores on 6 P cores) used to
+    /// drop the CPU budget straight to 0 and back within minutes.
+    #[test]
+    fn gui_cpu_spike_is_damped_but_relief_applies_at_once() {
+        let budget = |gui| {
+            calculate(&Inputs {
+                cores: Some(6),
+                gui: Some(gui),
+                ..Inputs::default()
+            })
+            .constraints[0]
+                .capacity
+        };
+        let spiked = smoothed_gui_cpu(Some(1_000), 5_260);
+        assert!(spiked < 2_000, "a single spike must be damped: {spiked}");
+        assert!(budget(spiked) >= Some(4));
+        let mut sustained = Some(1_000);
+        for _ in 0..30 {
+            sustained = Some(smoothed_gui_cpu(sustained, 5_260));
+        }
+        assert!(
+            sustained.unwrap() >= 5_000,
+            "sustained load still converges"
+        );
+        assert_eq!(smoothed_gui_cpu(Some(5_000), 800), 800);
+        assert_eq!(smoothed_gui_cpu(None, 5_260), 5_260);
     }
 
     #[test]
@@ -1875,9 +2093,10 @@ mod tests {
             std::fs::write(root.join("target/artifact"), [0_u8; 1]).unwrap();
         }
         let mut probe = RuntimeProbe::default();
-        probe
-            .refresh_projects(&[first.clone(), second.clone()])
-            .unwrap();
+        let roots = [normalized(&first), normalized(&second)];
+        for root in &roots {
+            refresh_target_measurement(root, || probe.refresh_projects(&roots));
+        }
         let path = snapshot_path();
         assert_eq!(path, snapshot_path());
         let snapshot = read_snapshot(&path).unwrap();
@@ -1891,6 +2110,70 @@ mod tests {
         assert!(snapshot
             .disk_observations
             .contains_key(&normalized(&second)));
+    }
+
+    #[test]
+    fn missing_foreign_targets_and_failed_disks_do_not_block_auto_capacity() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let own = temp.path().join("own");
+        let foreign = gwt_core::paths::gwt_projects_dir().join("foreign/pm/worktree");
+        for root in [&own, &foreign] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        std::fs::create_dir(own.join("target")).unwrap();
+        let own = normalized(&own);
+        let foreign = normalized(&foreign);
+        // Windows resolves missing directories to their volume; an invalid drive
+        // makes the disk probe fail without depending on host drive assignments.
+        #[cfg(windows)]
+        let unavailable = PathBuf::from(r"?:\unavailable");
+        #[cfg(not(windows))]
+        let unavailable = temp.path().join("unavailable");
+        let now = epoch_seconds();
+        let mut machine = snapshot(&own);
+        machine.observed_at = now;
+        machine.expires_at = now + SNAPSHOT_TTL_SECS;
+        machine.inventory.sessions =
+            vec![row(&foreign, "foreign-pm", MachineSessionRole::Pm, false)];
+        let mut probe = RuntimeProbe {
+            runtime_dir: capacity_directory(),
+            machine_sample: Some(machine),
+            machine_sample_completed_at: Some(Instant::now()),
+            ..RuntimeProbe::default()
+        };
+        let sample = refresh_target_measurement(&own, || {
+            probe.refresh_projects(&[own.clone(), foreign.clone(), unavailable.clone()])
+        });
+        assert_eq!(sample.targets[&foreign.join("target")].bytes, 0);
+        assert_eq!(sample.targets[&own.join("target")].bytes, 0);
+        let view = project_capacity(&own, &BTreeSet::new(), 0);
+        assert!(view.measurement_complete, "{}", view.reason);
+        assert_eq!(view.machine_budget, Some(8));
+        assert_eq!(view.recommended_total_count, 7);
+        let mut monitor = crate::IssueMonitorState::with_prefs(
+            crate::IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs::default(),
+        );
+        monitor.set_agent_capacity(view.clone());
+        assert_eq!(monitor.effective_max_active_agents(), 6);
+        assert!(view.reason.contains("excluded"), "{}", view.reason);
+        assert!(view.reason.contains(&unavailable.display().to_string()));
+
+        let foreign_target = foreign.join("target");
+        std::fs::write(&foreign_target, b"not a directory").unwrap();
+        std::fs::write(own.join("target/artifact"), [0_u8; 7]).unwrap();
+        let sample = refresh_target_measurement(&own, || probe.refresh(&own));
+        assert_eq!(sample.targets[&own.join("target")].bytes, 7);
+        assert!(!sample.targets.contains_key(&foreign_target));
+        let view = project_capacity(&own, &BTreeSet::new(), 0);
+        assert!(view.measurement_complete, "{}", view.reason);
+        assert_eq!(view.recommended_total_count, 7);
+        assert!(view.reason.contains(&foreign_target.display().to_string()));
+        assert!(view.reason.contains("excluded from disk estimate"));
     }
 
     #[cfg(unix)]
@@ -1944,22 +2227,165 @@ mod tests {
         let root = normalized(&root);
         let target = root.join("target");
         let mut probe = RuntimeProbe::default();
-        let mut snapshot = refresh_target_measurement(&root, || probe.refresh(&root));
+        // Exercise the real filesystem and entry budget without racing the
+        // scheduler against the production scan deadline or retrying a refresh.
+        let mut refresh = || {
+            probe
+                .refresh_projects_with_scan(std::slice::from_ref(&root), |walk, remaining, _| {
+                    walk.advance_with(remaining, || false)
+                })
+                .unwrap();
+            read_snapshot(&snapshot_path()).unwrap()
+        };
+        let mut snapshot = refresh();
+        assert_eq!(snapshot.targets[&target].bytes, 8);
         snapshot.targets.get_mut(&target).unwrap().observed_at =
             epoch_seconds() - TARGET_TTL_SECS / 2 - 1;
         gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
             .unwrap();
         std::fs::remove_dir_all(&target).unwrap();
-        let failed = refresh_target_measurement(&root, || probe.refresh(&root));
+        std::fs::write(&target, b"not a directory").unwrap();
+        let failed = refresh();
         assert!(
             !failed.targets.contains_key(&target),
             "I/O failure invalidates a required measured target"
         );
         let view = project_capacity(&root, &BTreeSet::new(), 0);
         assert_eq!(view.recommended_worker_limit, 0);
+        std::fs::remove_file(&target).unwrap();
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("artifact"), [0_u8; 7]).unwrap();
-        let recovered = refresh_target_measurement(&root, || probe.refresh(&root));
+        let recovered = refresh();
         assert_eq!(recovered.targets[&target].bytes, 7);
+    }
+
+    /// SPEC #3200 (PM 2026-11-12): a target whose refresh walk outlasts
+    /// TARGET_TTL_SECS must stay published while that walk keeps advancing,
+    /// without changing the scan budget or TTL, and must lapse when it stalls.
+    fn refresh_with(
+        probe: &mut RuntimeProbe,
+        root: &Path,
+        mut advance: impl FnMut(&mut usize) -> Option<u64>,
+    ) -> MachineCapacitySnapshot {
+        probe
+            .refresh_projects_with_scan(
+                std::slice::from_ref(&root.to_path_buf()),
+                |_, remaining, _| Ok(advance(remaining)),
+            )
+            .unwrap();
+        read_snapshot(&snapshot_path()).unwrap()
+    }
+
+    /// Simulate `seconds` passing for the published sample and the probe walk.
+    /// `renewed` models the intervening ticks having renewed the lease.
+    fn age_target(probe: &mut RuntimeProbe, target: &Path, seconds: u64, renewed: bool) {
+        let mut snapshot = read_snapshot(&snapshot_path()).unwrap();
+        let sample = snapshot.targets.get_mut(target).unwrap();
+        sample.observed_at -= seconds;
+        if !renewed {
+            sample.refreshed_until = sample.refreshed_until.saturating_sub(seconds);
+        }
+        if let Some(walk) = probe.walks.get_mut(target) {
+            walk.started_at = walk.started_at.saturating_sub(seconds);
+        }
+        gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+    }
+
+    fn progressing(remaining: &mut usize) -> Option<u64> {
+        *remaining -= 1;
+        None
+    }
+
+    /// SPEC #3200 (PM 2026-11-12): a target whose refresh walk outlasts
+    /// TARGET_TTL_SECS must stay published while that walk keeps advancing,
+    /// without changing the scan budget or TTL, and must lapse when it stalls.
+    #[test]
+    fn progressing_target_refresh_keeps_the_completed_measurement_published_past_its_ttl() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        let root = normalized(&root);
+        let target = root.join("target");
+        let mut probe = RuntimeProbe::default();
+        assert_eq!(
+            refresh_with(&mut probe, &root, |_| Some(8)).targets[&target].bytes,
+            8
+        );
+        // The refresh walk starts while the measurement is still valid.
+        age_target(&mut probe, &target, TARGET_TTL_SECS / 2 + 1, false);
+        let started = refresh_with(&mut probe, &root, progressing);
+        assert_eq!(started.targets[&target].bytes, 8);
+        // The walk outlasts the TTL but keeps advancing every tick.
+        age_target(&mut probe, &target, TARGET_TTL_SECS / 2, true);
+        let renewed = refresh_with(&mut probe, &root, progressing);
+        assert_eq!(
+            renewed.targets.get(&target).map(|sample| sample.bytes),
+            Some(8),
+            "an advancing refresh walk keeps the completed measurement published"
+        );
+        let disk = project_capacity(&root, &BTreeSet::new(), 0)
+            .constraints
+            .into_iter()
+            .find(|row| row.resource == "disk")
+            .unwrap();
+        assert!(
+            !disk.reason.contains("measured target unavailable"),
+            "readers honour the refresh lease: {}",
+            disk.reason
+        );
+        // A walk that receives no budget does not renew the lease.
+        age_target(&mut probe, &target, SNAPSHOT_TTL_SECS, false);
+        let lapsed = refresh_with(&mut probe, &root, |_| None);
+        assert!(
+            !lapsed.targets.contains_key(&target),
+            "a stalled refresh walk lets the expired measurement lapse"
+        );
+    }
+
+    #[test]
+    fn refresh_walk_started_after_expiry_does_not_revive_the_measurement() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        let root = normalized(&root);
+        let target = root.join("target");
+        let now = epoch_seconds();
+        let mut snapshot = MachineCapacitySnapshot::default();
+        snapshot.targets.insert(
+            target.clone(),
+            TargetMeasurement {
+                bytes: 8,
+                observed_at: now - TARGET_TTL_SECS - 1,
+                // Issue #6071: a lease that outlives a slow test run. With
+                // `now + 1` a second-boundary crossing let the entry lapse.
+                refreshed_until: now + 10 * SNAPSHOT_TTL_SECS,
+            },
+        );
+        std::fs::create_dir_all(capacity_directory()).unwrap();
+        gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        // A restarted probe has no walk that began inside the validity window.
+        let mut probe = RuntimeProbe::default();
+        probe
+            .refresh_projects_with_scan(std::slice::from_ref(&root), |_, remaining, _| {
+                *remaining -= 1;
+                Ok(None)
+            })
+            .unwrap();
+        let next = read_snapshot(&snapshot_path()).unwrap();
+        assert_eq!(
+            next.targets[&target].refreshed_until,
+            now + 10 * SNAPSHOT_TTL_SECS,
+            "a walk started after expiry must not extend the lease"
+        );
     }
 }

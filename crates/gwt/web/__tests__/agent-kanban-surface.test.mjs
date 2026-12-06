@@ -12,7 +12,7 @@ import {
   findAgentKanbanDropTargetAtPoint,
   isAgentKanbanEligible,
   isAgentKanbanPlacement,
-  isOffCanvasPlacement,
+  isContainedPlacement,
   moveAgentKanbanCardMessage,
   placeAgentWindowMessage,
   setAgentKanbanCardCollapsedMessage,
@@ -41,7 +41,8 @@ test("Agent Kanban groups contained agent windows by stable lane order", () => {
       tab_group_id: "tabs-1",
       tab_group_active: true,
     }),
-    false,
+    true,
+    "legacy saved groups do not restrict the fixed Agents projection",
   );
 
   assert.deepEqual(
@@ -50,23 +51,23 @@ test("Agent Kanban groups contained agent windows by stable lane order", () => {
   );
 });
 
-// SPEC-3671 P1 / T-001: `isOffCanvasPlacement()` is the single seam that decides
+// SPEC-3671 P1 / T-001: `isContainedPlacement()` is the single seam that decides
 // whether a window is drawn on the canvas. At this phase it must stay behaviourally
 // identical to `isAgentKanbanPlacement()` so the P1 refactor is provably inert.
-test("off-canvas placement predicate matches Agent Kanban containment", () => {
+test("terminal containment predicate matches Agent Kanban membership", () => {
   const windows = sampleWindows();
 
   for (const windowData of [...windows, undefined, null, {}, { placement: {} }]) {
     assert.equal(
-      isOffCanvasPlacement(windowData),
+      isContainedPlacement(windowData),
       isAgentKanbanPlacement(windowData),
       `off-canvas predicate must agree with agent_kanban containment for ${JSON.stringify(windowData)}`,
     );
   }
 
-  assert.equal(isOffCanvasPlacement({ placement: { kind: "agent_kanban" } }), true);
-  assert.equal(isOffCanvasPlacement({ placement: { kind: "canvas" } }), false);
-  assert.equal(isOffCanvasPlacement({ preset: "agent" }), false);
+  assert.equal(isContainedPlacement({ placement: { kind: "agent_kanban" } }), true);
+  assert.equal(isContainedPlacement({ placement: { kind: "canvas" } }), false);
+  assert.equal(isContainedPlacement({ preset: "agent" }), false);
 });
 
 test("Agent Kanban surface renders lanes, card terminals, and card controls", () => {
@@ -131,7 +132,42 @@ test("Agent Kanban surface renders lanes, card terminals, and card controls", ()
   assert.equal(launchRequests[0].laneId, "active");
 });
 
-test("Agent Kanban card messages preserve board, lane, order, and geometry", () => {
+test("Issue #4804 Agent Kanban focuses an existing Issue window until it closes", () => {
+  const fixture = createFixture();
+  const workspace = { windows: sampleWindows() };
+  workspace.windows[1].linked_issue_number = 4804;
+  workspace.windows[2].linked_issue_number = 4805;
+  workspace.windows[4].linked_issue_number = 4804;
+  const sent = [];
+  const focused = [];
+  const surface = createAgentKanbanSurface({
+    activeWorkspace: () => workspace,
+    send: message => sent.push(message),
+    onUndockAgent: id => focused.push(id),
+  });
+  const action = id => fixture.body.querySelector(`[data-window-id="${id}"] [data-action="undock"]`);
+  surface.mount(fixture.body, workspace.windows[0]);
+  assert.equal(action("agent-1").textContent, "◎");
+  assert.equal(action("agent-1").title, "Focus existing Issue window");
+  assert.equal(action("agent-1").getAttribute("aria-label"), "Focus existing Issue window");
+  action("agent-1").click();
+  action("agent-1").click();
+  assert.deepEqual(focused, ["agent-free", "agent-free"]);
+  assert.deepEqual(sent, []);
+
+  assert.equal(action("agent-2").title, "Undock", "another Issue can still undock");
+  action("agent-2").click();
+  assert.deepEqual(sent.map(message => message.id), ["agent-2"]);
+  workspace.windows = workspace.windows.filter(window => window.id !== "agent-free");
+  action("agent-1").click();
+  surface.mount(fixture.body, workspace.windows[0]);
+  assert.equal(action("agent-1").title, "Undock");
+  assert.equal(action("agent-1").getAttribute("aria-label"), "Undock agent window");
+  action("agent-1").click();
+  assert.deepEqual(sent.map(message => message.id), ["agent-2", "agent-1", "agent-1"]);
+});
+
+test("Agent Kanban card messages preserve board, lane, and order without saved canvas geometry", () => {
   assert.deepEqual(placeAgentWindowMessage("agent-1", "kanban-1", "blocked", 2), {
     kind: "place_agent_window_in_kanban",
     id: "agent-1",
@@ -151,7 +187,6 @@ test("Agent Kanban card messages preserve board, lane, order, and geometry", () 
   assert.deepEqual(undockAgentWindowMessage("agent-1", { x: 20, y: 30, width: 720, height: 420 }), {
     kind: "undock_agent_window",
     id: "agent-1",
-    geometry: { x: 20, y: 30, width: 720, height: 420 },
   });
 });
 
@@ -230,7 +265,7 @@ test("Agent Kanban pending placement consumes only newly launched eligible agent
   assert.equal(controller.consumePlacementMessage([{ id: "agent-later", preset: "agent" }]), null);
 });
 
-test("Agent Kanban app wiring maps preset, hides contained windows, reparents terminals, and sends grid updates", () => {
+test("Agent Kanban app wiring maps preset, reparents terminals, and sends grid updates", () => {
   assert.match(
     appSource,
     /from\s+"\/agent-kanban-surface\.js"/,
@@ -240,11 +275,6 @@ test("Agent Kanban app wiring maps preset, hides contained windows, reparents te
     extractFunctionBody(appSource, "presetSurface"),
     /preset\s*===\s*"agent_kanban"[\s\S]*return\s+"agent-kanban"/,
     "agent_kanban preset must mount as the Agent Kanban surface",
-  );
-  assert.match(
-    extractFunctionBody(appSource, "visibleWindowData"),
-    /isOffCanvasPlacement\(windowData\)[\s\S]*return\s+false/,
-    "contained Agent Kanban cards must not remain visible as top-level windows",
   );
   assert.match(
     extractFunctionBody(appSource, "createTerminalRuntime"),
@@ -260,23 +290,13 @@ test("Agent Kanban app wiring maps preset, hides contained windows, reparents te
 });
 
 // SPEC-3671 P1 / T-002 + T-003: every "is this window drawn on the canvas?" check in
-// app.js must route through `isOffCanvasPlacement()`. Lane-membership checks, which
+// app.js must route through `isContainedPlacement()`. Lane-membership checks, which
 // read `placement.board_id` / `placement.lane_id`, deliberately keep using
 // `isAgentKanbanPlacement()` because they ask a different question.
-test("canvas-visibility checks route through the off-canvas seam", () => {
-  for (const name of ["visibleWindowData", "canRefreshTerminalViewport"]) {
-    const body = extractFunctionBody(appSource, name);
-    assert.match(
-      body,
-      /isOffCanvasPlacement\(/,
-      `${name} decides canvas rendering and must use isOffCanvasPlacement()`,
-    );
-    assert.doesNotMatch(
-      body,
-      /isAgentKanbanPlacement\(/,
-      `${name} must not re-introduce a direct agent_kanban canvas check`,
-    );
-  }
+test("terminal containment and visible DOM have separate owners", () => {
+  const refresh = extractFunctionBody(appSource, "canRefreshTerminalViewport");
+  assert.match(refresh, /elementHasLayoutBox\(terminalHost\)/);
+  assert.doesNotMatch(refresh, /isContainedPlacement|placement|geometry/);
 
   // Lane membership keeps the Kanban-specific predicate: it is scoped by board_id.
   const renderKeyBody = extractFunctionBody(appSource, "agentKanbanBodyRenderKey");

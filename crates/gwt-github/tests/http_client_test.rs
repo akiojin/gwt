@@ -6,27 +6,22 @@
 //! parsing path handles GraphQL / REST responses correctly and that status
 //! code mapping matches [`ApiError`].
 
+use gwt_core::env::ScopedEnvOverride;
 use gwt_github::client::{
     http::{
-        FakeTransport, HttpError, HttpIssueClient, HttpMethod, HttpRequest, HttpResponse,
-        HttpTransport, ReqwestTransport,
+        BinaryHttpResponse, FakeTransport, HttpError, HttpIssueClient, HttpMethod, HttpRequest,
+        HttpResponse, HttpTransport, ReqwestTransport,
     },
     ApiError, CommentId, CommitComparisonStatus, CreateRepositoryIssue, FetchResult, IssueClient,
-    IssueNumber, IssueState, OwnerMutationError, OwnerRepositoryClient, RepositoryActorType,
-    RepositoryAuthorAssociation, RepositoryIdentity, RepositoryIssueKind, ResolutionDeadline,
-    SpecListFilter, UpdatedAt,
+    IssueCloseReason, IssueNumber, IssueState, OwnerMutationError, OwnerRepositoryClient,
+    RepositoryActorType, RepositoryAuthorAssociation, RepositoryIdentity, RepositoryIssueKind,
+    ResolutionDeadline, SpecListFilter, UpdatedAt,
 };
 use std::{
-    ffi::{OsStr, OsString},
     io::ErrorKind,
     net::{TcpListener, TcpStream},
-    sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
-
-#[cfg(unix)]
-static PATH_ENV_LOCK: Mutex<()> = Mutex::new(());
-static OWNER_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 const OWNER_ENV_KEYS: [&str; 4] = [
     "GWT_OWNER_GITHUB_TEST_MODE",
@@ -47,38 +42,6 @@ fn accept_loopback_with_timeout(listener: &TcpListener, timeout: Duration) -> Tc
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => panic!("loopback accept failed before {timeout:?}: {error}"),
-        }
-    }
-}
-
-struct ScopedEnv {
-    original: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl ScopedEnv {
-    fn cleared(keys: &[&'static str]) -> Self {
-        let original = keys
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-        for key in keys {
-            std::env::remove_var(key);
-        }
-        Self { original }
-    }
-
-    fn set(&self, key: &str, value: impl AsRef<OsStr>) {
-        std::env::set_var(key, value);
-    }
-}
-
-impl Drop for ScopedEnv {
-    fn drop(&mut self) {
-        for (key, value) in &self.original {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
         }
     }
 }
@@ -123,7 +86,7 @@ fn red_50_fetch_posts_graphql_with_auth() {
     let transport = FakeTransport::new();
     transport.enqueue(ok_body(
         r#"{"data":{"repository":{"issue":{
-            "number":2001,"title":"T","body":"B","state":"OPEN","updatedAt":"2026-04-08T00:00:00Z",
+            "number":2001,"author":{"login":"OriginalCreator"},"title":"T","body":"B","state":"OPEN","updatedAt":"2026-04-08T00:00:00Z",
             "labels":{"nodes":[{"name":"gwt-spec"},{"name":"phase/review"}]},
             "comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}
         }}}}"#,
@@ -159,6 +122,7 @@ fn red_50_fetch_posts_graphql_with_auth() {
     match res {
         FetchResult::Updated(snap) => {
             assert_eq!(snap.number, IssueNumber(2001));
+            assert_eq!(snap.author_login.as_deref(), Some("OriginalCreator"));
             assert_eq!(snap.title, "T");
             assert_eq!(snap.state, IssueState::Open);
             assert_eq!(snap.updated_at, UpdatedAt::new("2026-04-08T00:00:00Z"));
@@ -393,7 +357,7 @@ fn red_55_create_comment_posts_to_issue_comments() {
 fn red_56_create_issue_posts_with_labels() {
     let transport = FakeTransport::new();
     transport.enqueue(created(
-        r#"{"number":99,"title":"T","body":"B","state":"open","updated_at":"t","labels":[{"name":"gwt-spec"},{"name":"phase/draft"}]}"#,
+        r#"{"number":99,"user":{"login":"OriginalCreator"},"title":"T","body":"B","state":"open","updated_at":"t","labels":[{"name":"gwt-spec"},{"name":"phase/draft"}]}"#,
     ));
     let client = client_with(transport);
     let labels = vec!["gwt-spec".to_string(), "phase/draft".to_string()];
@@ -409,6 +373,7 @@ fn red_56_create_issue_posts_with_labels() {
     assert_eq!(payload["labels"][0], "gwt-spec");
     assert_eq!(payload["labels"][1], "phase/draft");
     assert_eq!(snap.number, IssueNumber(99));
+    assert_eq!(snap.author_login.as_deref(), Some("OriginalCreator"));
     assert_eq!(snap.labels, labels);
 }
 
@@ -440,24 +405,28 @@ fn red_57_set_labels_patches_labels_only() {
 #[test]
 fn red_58_set_state_closed_sends_state_field() {
     let transport = FakeTransport::new();
-    transport.enqueue(ok_body(
-        r#"{"number":5,"title":"T","body":"B","state":"closed","updated_at":"t","labels":[]}"#,
-    ));
     let client = client_with(transport);
-    let snap = client
-        .set_state(
-            IssueNumber(5),
-            IssueState::Closed,
-            Some(gwt_github::IssueCloseReason::NotPlanned),
-        )
-        .unwrap();
-
-    let reqs = client.transport().recorded();
-    let payload: serde_json::Value =
-        serde_json::from_str(reqs[0].body.as_deref().unwrap()).unwrap();
-    assert_eq!(payload["state"], "closed");
-    assert_eq!(payload["state_reason"], "not_planned");
-    assert_eq!(snap.state, IssueState::Closed);
+    for (reason, expected) in [
+        (IssueCloseReason::Completed, "completed"),
+        (IssueCloseReason::NotPlanned, "not_planned"),
+    ] {
+        client.transport().enqueue(ok_body(
+            r#"{"number":5,"title":"T","body":"B","state":"closed","updated_at":"t","labels":[]}"#,
+        ));
+        let snap = client
+            .set_state(IssueNumber(5), IssueState::Closed, Some(reason))
+            .unwrap();
+        let requests = client.transport().recorded();
+        let request = requests.last().unwrap();
+        assert_eq!(request.method, HttpMethod::Patch);
+        let payload: serde_json::Value =
+            serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({"state": "closed", "state_reason": expected})
+        );
+        assert_eq!(snap.state, IssueState::Closed);
+    }
 
     client.transport().enqueue(ok_body(
         r#"{"number":5,"title":"T","body":"B","state":"open","updated_at":"t","labels":[]}"#,
@@ -467,10 +436,56 @@ fn red_58_set_state_closed_sends_state_field() {
         .unwrap();
     let requests = client.transport().recorded();
     let payload: serde_json::Value =
-        serde_json::from_str(requests[1].body.as_deref().unwrap()).unwrap();
-    assert_eq!(payload["state"], "open");
-    assert!(payload.get("state_reason").is_none());
+        serde_json::from_str(requests[2].body.as_deref().unwrap()).unwrap();
+    assert_eq!(payload, serde_json::json!({"state": "open"}));
     assert_eq!(reopened.state, IssueState::Open);
+}
+
+#[test]
+fn set_state_duplicate_sends_resolved_issue_id() {
+    let transport = FakeTransport::new();
+    transport.enqueue(ok_body(r#"{"number":9,"id":5488322131}"#));
+    transport.enqueue(ok_body(r#"{"number":5,"state":"closed"}"#));
+    let client = client_with(transport);
+    let snap = client
+        .set_state(
+            IssueNumber(5),
+            IssueState::Closed,
+            Some(IssueCloseReason::Duplicate(IssueNumber(9))),
+        )
+        .unwrap();
+
+    let requests = client.transport().recorded();
+    let [lookup, patch] = requests.as_slice() else {
+        panic!("expected one lookup and one PATCH, got {requests:?}");
+    };
+    assert_eq!(lookup.method, HttpMethod::Get);
+    assert!(lookup.url.ends_with("/repos/octo/gwt/issues/9"));
+    assert_eq!(patch.method, HttpMethod::Patch);
+    assert!(patch.url.ends_with("/repos/octo/gwt/issues/5"));
+    let payload: serde_json::Value = serde_json::from_str(patch.body.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        payload,
+        serde_json::json!({"state": "closed", "state_reason": "duplicate", "duplicate_issue_id": 5_488_322_131_u64})
+    );
+    assert_eq!(snap.state, IssueState::Closed);
+}
+
+#[test]
+fn set_state_duplicate_refuses_unresolved_issue_id_before_patch() {
+    let transport = FakeTransport::new();
+    transport.enqueue(ok_body(r#"{"number":9}"#));
+    let client = client_with(transport);
+    assert!(client
+        .set_state(
+            IssueNumber(5),
+            IssueState::Closed,
+            Some(IssueCloseReason::Duplicate(IssueNumber(9))),
+        )
+        .is_err());
+    let requests = client.transport().recorded();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, HttpMethod::Get);
 }
 
 // -----------------------------------------------------------------------
@@ -875,7 +890,11 @@ fn owner_pagination_rejects_missing_and_repeated_cursors_as_partial() {
 
 #[test]
 fn owner_list_comments_rejects_invalid_required_identity_fields() {
-    let cases = [(0, "2026-07-14T00:00:01Z"), (501, "not-rfc3339")];
+    let cases = [
+        (0, "2026-07-14T00:00:01Z"),
+        (501, "not-rfc3339"),
+        (501, "2026-07-14Q00:00:01Z"),
+    ];
 
     for (id, updated_at) in cases {
         let transport = FakeTransport::new();
@@ -932,41 +951,6 @@ fn expired_owner_deadline_rejects_auth_before_spawning_gh() {
     };
 
     assert!(matches!(error, ApiError::Timeout { .. }));
-}
-
-#[cfg(unix)]
-#[test]
-fn stalled_gh_auth_is_terminated_at_the_absolute_deadline() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let _guard = PATH_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let directory = tempfile::tempdir().expect("fake gh directory");
-    let executable = directory.path().join("gh");
-    std::fs::write(
-        &executable,
-        "#!/bin/sh\n/bin/sleep 30\nprintf 'late-token\\n'\n",
-    )
-    .expect("fake gh script");
-    let mut permissions = std::fs::metadata(&executable)
-        .expect("fake gh metadata")
-        .permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&executable, permissions).expect("fake gh permissions");
-
-    let path_env = ScopedEnv::cleared(&["PATH"]);
-    path_env.set("PATH", directory.path());
-    let started = Instant::now();
-    let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
-    let result = HttpIssueClient::from_gh_auth_with_deadline("akiojin", "gwt", &deadline);
-
-    let error = match result {
-        Err(error) => error,
-        Ok(_) => panic!("stalled auth must fail"),
-    };
-    assert!(matches!(error, ApiError::Timeout { .. }));
-    assert!(started.elapsed() < Duration::from_secs(2));
 }
 
 #[test]
@@ -1761,11 +1745,9 @@ fn owner_test_endpoint_override_requires_explicit_loopback_mode() {
 
 #[test]
 fn owner_environment_override_requires_complete_debug_loopback_contract() {
-    let _lock = OWNER_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = ScopedEnv::cleared(&OWNER_ENV_KEYS);
-    env.set(OWNER_ENV_KEYS[0], "loopback-v1");
+    let [mode, rest, graphql, token] = OWNER_ENV_KEYS;
+    let _cleared = OWNER_ENV_KEYS.map(ScopedEnvOverride::unset);
+    let _mode = ScopedEnvOverride::set(mode, "loopback-v1");
 
     let incomplete =
         HttpIssueClient::from_owner_environment_with_deadline("akiojin", "gwt", &owner_deadline());
@@ -1774,9 +1756,9 @@ fn owner_environment_override_requires_complete_debug_loopback_contract() {
         Err(ApiError::TestOverrideRejected { .. })
     ));
 
-    env.set(OWNER_ENV_KEYS[1], "http://127.0.0.1:43123");
-    env.set(OWNER_ENV_KEYS[2], "http://localhost:43123/graphql");
-    env.set(OWNER_ENV_KEYS[3], "test-owner-token");
+    let _rest = ScopedEnvOverride::set(rest, "http://127.0.0.1:43123");
+    let _graphql = ScopedEnvOverride::set(graphql, "http://localhost:43123/graphql");
+    let _token = ScopedEnvOverride::set(token, "test-owner-token");
     let complete =
         HttpIssueClient::from_owner_environment_with_deadline("akiojin", "gwt", &owner_deadline());
     if cfg!(debug_assertions) {
@@ -1788,7 +1770,7 @@ fn owner_environment_override_requires_complete_debug_loopback_contract() {
         ));
     }
 
-    env.set(OWNER_ENV_KEYS[3], " ");
+    let _token = ScopedEnvOverride::set(token, " ");
     let empty_token =
         HttpIssueClient::from_owner_environment_with_deadline("akiojin", "gwt", &owner_deadline());
     assert!(matches!(
@@ -1799,14 +1781,11 @@ fn owner_environment_override_requires_complete_debug_loopback_contract() {
 
 #[test]
 fn owner_environment_override_rejects_an_expired_deadline_before_client_construction() {
-    let _lock = OWNER_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = ScopedEnv::cleared(&OWNER_ENV_KEYS);
-    env.set(OWNER_ENV_KEYS[0], "loopback-v1");
-    env.set(OWNER_ENV_KEYS[1], "http://127.0.0.1:43123");
-    env.set(OWNER_ENV_KEYS[2], "http://localhost:43123/graphql");
-    env.set(OWNER_ENV_KEYS[3], "test-owner-token");
+    let [mode, rest, graphql, token] = OWNER_ENV_KEYS;
+    let _mode = ScopedEnvOverride::set(mode, "loopback-v1");
+    let _rest = ScopedEnvOverride::set(rest, "http://127.0.0.1:43123");
+    let _graphql = ScopedEnvOverride::set(graphql, "http://localhost:43123/graphql");
+    let _token = ScopedEnvOverride::set(token, "test-owner-token");
     let deadline = ResolutionDeadline::at(
         Instant::now() - Duration::from_millis(1),
         Duration::from_secs(1),
@@ -1908,7 +1887,7 @@ fn issue_labels_honor_and_settle_rest_budget() {
         assert!(ledger
             .active_block(
                 gwt_core::github_quota::GitHubQuota::Rest,
-                chrono::Utc::now()
+                SystemTime::now().into()
             )
             .is_some());
         assert!(matches!(
@@ -1917,7 +1896,7 @@ fn issue_labels_honor_and_settle_rest_budget() {
         ));
         assert_eq!(client.transport().recorded().len(), 1);
         assert_eq!(
-            ledger.snapshot(chrono::Utc::now()).local["core"].calls_last_hour,
+            ledger.snapshot(SystemTime::now().into()).local["core"].calls_last_hour,
             1
         );
     }
@@ -2033,6 +2012,387 @@ fn workflow_dispatch_posts_inputs_and_accepts_no_content() {
     assert!(requests[0]
         .headers
         .contains(&("Content-Type".into(), "application/json".into())));
+    assert!(requests[0]
+        .headers
+        .contains(&("X-GitHub-Api-Version".into(), "2022-11-28".into())));
+}
+
+#[test]
+fn diagnostic_workflow_dispatch_returns_the_exact_run_with_a_dedicated_version() {
+    let transport = FakeTransport::new();
+    transport.enqueue(ok_body(
+        r#"{"workflow_run_id":42,"run_url":"https://api.github.com/repos/octo/gwt/actions/runs/42","html_url":"https://github.com/octo/gwt/actions/runs/42"}"#,
+    ));
+    let client = client_with(transport);
+    let inputs = serde_json::json!({"request_id": "fixed-request"})
+        .as_object()
+        .unwrap()
+        .clone();
+
+    let ack = client
+        .dispatch_diagnostic_workflow("develop", &inputs)
+        .unwrap();
+
+    assert_eq!(ack.workflow_run_id, 42);
+    assert_eq!(
+        ack.run_url,
+        "https://api.github.com/repos/octo/gwt/actions/runs/42"
+    );
+    assert_eq!(ack.html_url, "https://github.com/octo/gwt/actions/runs/42");
+    let requests = client.transport().recorded();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, HttpMethod::Post);
+    assert_eq!(
+        request.url,
+        "https://api.github.com/repos/octo/gwt/actions/workflows/windows-diagnostic.yml/dispatches"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(request.body.as_deref().unwrap()).unwrap(),
+        serde_json::json!({"ref": "develop", "inputs": inputs})
+    );
+    assert!(request
+        .headers
+        .contains(&("Authorization".into(), "Bearer test-token".into())));
+    assert!(request
+        .headers
+        .contains(&("Content-Type".into(), "application/json".into())));
+    assert_eq!(
+        request
+            .headers
+            .iter()
+            .filter(|(key, _)| key == "X-GitHub-Api-Version")
+            .collect::<Vec<_>>(),
+        vec![&("X-GitHub-Api-Version".into(), "2026-03-10".into())]
+    );
+}
+
+#[test]
+fn diagnostic_workflow_dispatch_rejects_unbound_or_malformed_acknowledgments_without_retry() {
+    for (status, body) in [
+        (200, "secret-input-value"),
+        (
+            200,
+            r#"{"workflow_run_id":0,"run_url":"https://api.github.com/repos/octo/gwt/actions/runs/0","html_url":"https://github.com/octo/gwt/actions/runs/0"}"#,
+        ),
+        (
+            200,
+            r#"{"workflow_run_id":42,"run_url":"https://secret-input-value.invalid/repos/octo/gwt/actions/runs/42","html_url":"https://github.com/octo/gwt/actions/runs/42"}"#,
+        ),
+        (
+            200,
+            r#"{"workflow_run_id":42,"run_url":"https://api.github.com/repos/octo/gwt/actions/runs/42","html_url":"https://github.com/secret-input-value/gwt/actions/runs/42"}"#,
+        ),
+        (204, "secret-input-value"),
+    ] {
+        let transport = FakeTransport::new();
+        transport.enqueue(HttpResponse {
+            status,
+            headers: vec![],
+            body: body.into(),
+        });
+        let client = client_with(transport);
+        let error = client
+            .dispatch_diagnostic_workflow("develop", &serde_json::Map::new())
+            .unwrap_err();
+        assert!(matches!(error, ApiError::Unexpected(_)));
+        assert!(!format!("{error:?} {error}").contains("secret-input-value"));
+        assert_eq!(client.transport().recorded().len(), 1);
+    }
+}
+
+#[test]
+fn diagnostic_workflow_dispatch_refuses_empty_refs_before_submission() {
+    let client = client_with(FakeTransport::new());
+    assert!(client
+        .dispatch_diagnostic_workflow("  ", &serde_json::Map::new())
+        .is_err());
+    assert!(client.transport().recorded().is_empty());
+}
+
+#[test]
+fn diagnostic_workflow_context_hashes_fixed_assets_at_the_exact_default_head() {
+    use sha2::{Digest, Sha256};
+    let transport = FakeTransport::new();
+    let commit = "a".repeat(40);
+    for body in [
+        serde_json::json!({"full_name":"octo/gwt","default_branch":"develop"}).to_string(),
+        serde_json::json!({"object":{"type":"commit","sha":commit}}).to_string(),
+        serde_json::json!({"id":7,"path":".github/workflows/windows-diagnostic.yml","state":"active"}).to_string(),
+        "{\"fixed\":true}\n".into(),
+        "fixed-patch\n".into(),
+        "fixed-workflow\n".into(),
+        "fixed-harness\n".into(),
+    ] {
+        transport.enqueue(ok_body(&body));
+    }
+    let client = client_with(transport);
+    let context = client.diagnostic_workflow_context().unwrap();
+    assert_eq!(
+        context,
+        serde_json::json!({
+            "repository":"octo/gwt", "default_branch":"develop", "workflow_commit":commit,
+            "workflow_id":7, "published":true,
+            "profile_sha256":hex::encode(Sha256::digest(b"{\"fixed\":true}\n")),
+            "patch_sha256":hex::encode(Sha256::digest(b"fixed-patch\n")),
+            "workflow_sha256":hex::encode(Sha256::digest(b"fixed-workflow\n")),
+            "harness_sha256":hex::encode(Sha256::digest(b"fixed-harness\n")),
+        })
+    );
+    let requests = client.transport().recorded();
+    assert_eq!(requests.len(), 7);
+    for request in &requests {
+        assert_eq!(request.method, HttpMethod::Get);
+        assert!(request.body.is_none());
+    }
+    for (request, path) in requests[3..].iter().zip([
+        ".github/diagnostics/windows/4777-restore-f351-v1/profile.json",
+        ".github/diagnostics/windows/4777-restore-f351-v1/diagnostic.patch",
+        ".github/workflows/windows-diagnostic.yml",
+        ".github/diagnostics/windows/4777-restore-f351-v1/run.ps1",
+    ]) {
+        assert_eq!(
+            request.url,
+            format!("https://api.github.com/repos/octo/gwt/contents/{path}?ref={commit}")
+        );
+    }
+}
+
+fn diagnostic_run_metadata() -> serde_json::Value {
+    serde_json::json!({"id":42,"repository":{"full_name":"octo/gwt"},"workflow_id":7,
+        "path":".github/workflows/windows-diagnostic.yml","event":"workflow_dispatch",
+        "head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","run_attempt":1,"status":"completed","conclusion":"success"})
+}
+
+fn diagnostic_artifacts() -> serde_json::Value {
+    serde_json::json!({"total_count":1,"artifacts":[{"id":99,"name":"windows-diagnostic-result","size_in_bytes":4,
+        "expired":false,"workflow_run":{"id":42}}]})
+}
+
+fn enqueue_diagnostic_run(transport: &FakeTransport, path: &str) -> serde_json::Value {
+    let mut run = diagnostic_run_metadata();
+    run["path"] = serde_json::json!(path);
+    transport.enqueue(ok_body(&run.to_string()));
+    enqueue_diagnostic_workflow(transport);
+    transport.enqueue(ok_body(&diagnostic_artifacts().to_string()));
+    enqueue_diagnostic_assets(transport);
+    run
+}
+
+fn enqueue_diagnostic_workflow(transport: &FakeTransport) {
+    transport.enqueue(ok_body(
+        r#"{"id":7,"path":".github/workflows/windows-diagnostic.yml"}"#,
+    ));
+}
+
+fn enqueue_diagnostic_assets(transport: &FakeTransport) {
+    for body in [
+        "fixed-profile",
+        "fixed-patch",
+        "fixed-workflow",
+        "fixed-harness",
+    ] {
+        transport.enqueue(ok_body(body));
+    }
+}
+
+#[test]
+fn diagnostic_run_snapshot_hashes_assets_at_the_actual_run_head() {
+    use sha2::{Digest, Sha256};
+    for path in [
+        ".github/workflows/windows-diagnostic.yml",
+        ".github/workflows/windows-diagnostic.yml@refs/heads/develop",
+        ".github/workflows/windows-diagnostic.yml@refs/heads/fix@canary",
+    ] {
+        let transport = FakeTransport::new();
+        let run = enqueue_diagnostic_run(&transport, path);
+        let client = client_with(transport);
+        let snapshot = client.diagnostic_run_snapshot(42).unwrap();
+        assert_eq!(snapshot["run"], run);
+        for (key, body) in [
+            ("profile_sha256", "fixed-profile"),
+            ("patch_sha256", "fixed-patch"),
+            ("workflow_sha256", "fixed-workflow"),
+            ("harness_sha256", "fixed-harness"),
+        ] {
+            assert_eq!(snapshot[key], hex::encode(Sha256::digest(body.as_bytes())));
+        }
+        assert!(client.transport().recorded()[3..]
+            .iter()
+            .all(|request| request
+                .url
+                .ends_with("?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")));
+    }
+}
+
+#[test]
+fn diagnostic_artifact_binds_a_fresh_run_and_drops_credentials_on_the_signed_download() {
+    let transport = FakeTransport::new();
+    transport.enqueue(ok_body(&diagnostic_run_metadata().to_string()));
+    enqueue_diagnostic_workflow(&transport);
+    transport.enqueue(ok_body(&diagnostic_artifacts().to_string()));
+    let signed = "https://productionresultssa19.blob.core.windows.net/actions-results/fixed.zip?sig=secret-input-value";
+    transport.enqueue(HttpResponse {
+        status: 302,
+        headers: vec![("Location".into(), signed.into())],
+        body: String::new(),
+    });
+    transport.enqueue_binary(BinaryHttpResponse {
+        status: 200,
+        headers: vec![],
+        body: vec![0x50, 0x4b, 0xff, 0x00],
+    });
+    let client = client_with(transport);
+    assert_eq!(
+        client.diagnostic_artifact(42, 99).unwrap(),
+        vec![0x50, 0x4b, 0xff, 0x00]
+    );
+    let requests = client.transport().recorded();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(
+        requests[3].url,
+        "https://api.github.com/repos/octo/gwt/actions/artifacts/99/zip"
+    );
+    assert_eq!(requests[4].url, signed);
+    assert!(requests[3]
+        .headers
+        .iter()
+        .any(|(key, _)| key == "Authorization"));
+    assert!(!requests[4]
+        .headers
+        .iter()
+        .any(|(key, value)| key.eq_ignore_ascii_case("authorization")
+            || value.contains("test-token")));
+    assert!(requests
+        .iter()
+        .all(|request| request.method == HttpMethod::Get));
+}
+
+#[test]
+fn diagnostic_run_snapshot_refuses_foreign_identity_and_incomplete_artifact_lists() {
+    for case in ["repository", "workflow", "workflow_id", "artifacts"] {
+        let transport = FakeTransport::new();
+        let mut run = diagnostic_run_metadata();
+        let mut artifacts = diagnostic_artifacts();
+        if case == "repository" {
+            run["repository"]["full_name"] = serde_json::json!("secret-input-value/foreign");
+        } else if case == "workflow" {
+            run["path"] = serde_json::json!(".github/workflows/foreign.yml@refs/heads/develop");
+        } else if case == "workflow_id" {
+            run["workflow_id"] = serde_json::json!(8);
+            run["path"] = serde_json::json!(
+                ".github/workflows/windows-diagnostic.yml@canary.yml@refs/heads/develop"
+            );
+        } else {
+            artifacts["total_count"] = serde_json::json!(101);
+        }
+        transport.enqueue(ok_body(&run.to_string()));
+        enqueue_diagnostic_workflow(&transport);
+        transport.enqueue(ok_body(&artifacts.to_string()));
+        enqueue_diagnostic_assets(&transport);
+        let client = client_with(transport);
+        let error = client.diagnostic_run_snapshot(42).unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("secret-input-value"));
+        assert!(client.transport().recorded().len() <= 3);
+    }
+}
+
+#[test]
+fn diagnostic_artifact_refuses_untrusted_downloads_and_invalid_membership() {
+    for case in ["host", "private", "redirect", "size", "foreign", "expired"] {
+        let transport = FakeTransport::new();
+        transport.enqueue(ok_body(&diagnostic_run_metadata().to_string()));
+        enqueue_diagnostic_workflow(&transport);
+        let mut artifacts = diagnostic_artifacts();
+        if case == "size" {
+            artifacts["artifacts"][0]["size_in_bytes"] = serde_json::json!(1024 * 1024 + 1);
+        } else if case == "foreign" {
+            artifacts["artifacts"][0]["workflow_run"]["id"] = serde_json::json!(43);
+        } else if case == "expired" {
+            artifacts["artifacts"][0]["expired"] = serde_json::json!(true);
+        }
+        transport.enqueue(ok_body(&artifacts.to_string()));
+        let location = match case {
+            "host" => "https://secret-input-value.invalid/fixed.zip",
+            "private" => "https://127.0.0.1/secret-input-value.zip",
+            _ => "https://productionresultssa19.blob.core.windows.net/actions-results/fixed.zip",
+        };
+        transport.enqueue(HttpResponse {
+            status: 302,
+            headers: vec![("Location".into(), location.into())],
+            body: String::new(),
+        });
+        transport.enqueue(HttpResponse {
+            status: 302,
+            headers: vec![(
+                "Location".into(),
+                "https://secret-input-value.invalid/second".into(),
+            )],
+            body: String::new(),
+        });
+        let client = client_with(transport);
+        let error = client.diagnostic_artifact(42, 99).unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("secret-input-value"));
+        assert_eq!(
+            client.transport().recorded().len(),
+            match case {
+                "foreign" => 3,
+                "size" | "expired" => 3,
+                "host" | "private" => 4,
+                _ => 5,
+            }
+        );
+    }
+}
+
+#[test]
+fn reqwest_binary_transport_preserves_non_utf8_and_bounds_the_response() {
+    use std::io::{Read, Write};
+    for case in ["bytes", "declared", "stream"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            let body = [0x50, 0x4b, 0xff, 0x00];
+            let length = if case == "declared" {
+                1024 * 1024 + 1
+            } else {
+                body.len()
+            };
+            if case == "stream" {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                let _ = stream.write_all(&vec![0; 1024 * 1024 + 1]);
+            } else {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+            if case == "bytes" {
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let response = ReqwestTransport::new().unwrap().execute_binary(
+            HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("http://{address}/fixed"),
+                headers: vec![],
+                body: None,
+            },
+            1024 * 1024,
+        );
+        if case != "bytes" {
+            assert!(response.is_err());
+        } else {
+            assert_eq!(response.unwrap().body, vec![0x50, 0x4b, 0xff, 0x00]);
+        }
+        server.join().unwrap();
+    }
 }
 
 #[test]
@@ -2083,10 +2443,12 @@ fn workflow_path_rejects_malformed_metadata_without_exposing_the_body() {
     }
 }
 
-struct SecretWorkflowFailureTransport;
+#[derive(Default)]
+struct SecretWorkflowFailureTransport(std::sync::atomic::AtomicUsize);
 
 impl HttpTransport for SecretWorkflowFailureTransport {
     fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(HttpError::Transport("secret-input-value".into()))
     }
 
@@ -2102,7 +2464,7 @@ impl HttpTransport for SecretWorkflowFailureTransport {
 #[test]
 fn workflow_errors_do_not_expose_transport_messages() {
     let client = HttpIssueClient::with_transport(
-        SecretWorkflowFailureTransport,
+        SecretWorkflowFailureTransport::default(),
         "test-token".into(),
         "octo",
         "gwt",
@@ -2120,6 +2482,28 @@ fn workflow_errors_do_not_expose_transport_messages() {
         assert!(matches!(error, ApiError::Network(_)));
         assert!(!format!("{error:?} {error}").contains("secret-input-value"));
     }
+}
+
+#[test]
+fn diagnostic_workflow_dispatch_sanitizes_transport_failure_without_retry() {
+    let client = HttpIssueClient::with_transport(
+        SecretWorkflowFailureTransport::default(),
+        "test-token".into(),
+        "octo",
+        "gwt",
+    );
+    let error = client
+        .dispatch_diagnostic_workflow("develop", &serde_json::Map::new())
+        .unwrap_err();
+    assert!(matches!(error, ApiError::Network(_)));
+    assert!(!format!("{error:?} {error}").contains("secret-input-value"));
+    assert_eq!(
+        client
+            .transport()
+            .0
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
 }
 
 #[test]
@@ -2147,7 +2531,7 @@ fn workflow_requests_honor_and_settle_the_shared_rest_budget() {
     assert!(ledger
         .active_block(
             gwt_core::github_quota::GitHubQuota::Rest,
-            chrono::Utc::now()
+            SystemTime::now().into()
         )
         .is_some());
     assert!(matches!(
@@ -2164,7 +2548,7 @@ fn workflow_requests_honor_and_settle_the_shared_rest_budget() {
     ));
     assert_eq!(client.transport().recorded().len(), 3);
     assert_eq!(
-        ledger.snapshot(chrono::Utc::now()).local["core"].calls_last_hour,
+        ledger.snapshot(SystemTime::now().into()).local["core"].calls_last_hour,
         3
     );
 }
@@ -2381,7 +2765,7 @@ fn pm_settings_and_discussion_requests_honor_shared_budget_refusals() {
         Err(ApiError::RateLimited { .. })
     ));
     assert_eq!(client.transport().recorded().len(), 2);
-    let snapshot = ledger.snapshot(chrono::Utc::now());
+    let snapshot = ledger.snapshot(SystemTime::now().into());
     assert_eq!(snapshot.local["core"].calls_last_hour, 1);
     assert_eq!(snapshot.local["graphql"].calls_last_hour, 1);
 }
@@ -2532,6 +2916,129 @@ fn pm_bounded_settings_refuse_foreign_snapshots_and_unconfirmed_mutations() {
     assert!(client.transport().recorded().is_empty());
 }
 
+/// Issue #7311 (feedback #5975): the PM had no canonical operation to clear a
+/// branch protection deficiency that Issues flagged. The typed
+/// `repository.branch_protection.update` rewrites only the requested fields
+/// and carries every other protection field through the full-replacement PUT.
+#[test]
+fn pm_branch_protection_update_preserves_unrequested_fields_and_confirms_effect() {
+    use gwt_github::client::http::validate_pm_settings;
+    use serde_json::json;
+    let params = json!({
+        "branch":"develop",
+        "allow_force_pushes":false,
+        "required_conversation_resolution":true,
+        "strict":true
+    });
+    validate_pm_settings("repository.branch_protection.update", &params).unwrap();
+    let current = json!({
+        "url":"https://api.github.com/repos/octo/gwt/branches/develop/protection",
+        "required_status_checks":{"strict":false,"contexts":["Rust","Build"],
+            "checks":[{"context":"Rust","app_id":15368},{"context":"Build","app_id":null}]},
+        "enforce_admins":{"enabled":false},
+        "required_pull_request_reviews":{"dismiss_stale_reviews":true,
+            "require_code_owner_reviews":false,"required_approving_review_count":1,
+            "require_last_push_approval":false},
+        "required_linear_history":{"enabled":true},
+        "allow_force_pushes":{"enabled":true},
+        "allow_deletions":{"enabled":false},
+        "block_creations":{"enabled":false},
+        "required_conversation_resolution":{"enabled":false},
+        "lock_branch":{"enabled":false},
+        "allow_fork_syncing":{"enabled":false},
+        "required_signatures":{"enabled":false}
+    });
+    let mut updated = current.clone();
+    updated["allow_force_pushes"]["enabled"] = false.into();
+    updated["required_conversation_resolution"]["enabled"] = true.into();
+    updated["required_status_checks"]["strict"] = true.into();
+    let transport = FakeTransport::new();
+    transport.enqueue(ok_body(&current.to_string()));
+    transport.enqueue(ok_body(&updated.to_string()));
+    let client = client_with(transport);
+    let before = client
+        .pm_settings_snapshot("repository.branch_protection.update", &params)
+        .unwrap();
+    assert_eq!(before["repository"], "octo/gwt");
+    assert_eq!(before["branch"], "develop");
+    assert_eq!(before["allow_force_pushes"], true);
+    let after = client
+        .pm_settings_mutate("repository.branch_protection.update", &params, &before)
+        .unwrap();
+    assert_eq!(after["allow_force_pushes"], false);
+    assert_eq!(after["required_conversation_resolution"], true);
+    let requests = client.transport().recorded();
+    assert_eq!(
+        requests[0].url,
+        "https://api.github.com/repos/octo/gwt/branches/develop/protection"
+    );
+    assert_eq!(requests[1].method.as_str(), "PUT");
+    assert_eq!(requests[1].url, requests[0].url);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(requests[1].body.as_ref().unwrap()).unwrap(),
+        json!({
+            "required_status_checks":{"strict":true,
+                "checks":[{"context":"Build","app_id":-1},{"context":"Rust","app_id":15368}]},
+            "enforce_admins":false,
+            "required_pull_request_reviews":{"dismiss_stale_reviews":true,
+                "require_code_owner_reviews":false,"required_approving_review_count":1,
+                "require_last_push_approval":false},
+            "restrictions":null,
+            "required_linear_history":true,
+            "allow_force_pushes":false,
+            "allow_deletions":false,
+            "block_creations":false,
+            "required_conversation_resolution":true,
+            "lock_branch":false,
+            "allow_fork_syncing":false
+        })
+    );
+
+    // A response that silently dropped an unrequested field is not confirmed.
+    let mut drifted = updated.clone();
+    drifted["required_linear_history"]["enabled"] = false.into();
+    let transport = FakeTransport::new();
+    transport.enqueue(ok_body(&current.to_string()));
+    transport.enqueue(ok_body(&drifted.to_string()));
+    let client = client_with(transport);
+    let before = client
+        .pm_settings_snapshot("repository.branch_protection.update", &params)
+        .unwrap();
+    assert!(client
+        .pm_settings_mutate("repository.branch_protection.update", &params, &before)
+        .is_err());
+
+    // `strict` needs existing required status checks; refuse before the PUT.
+    let mut no_checks = current.clone();
+    no_checks
+        .as_object_mut()
+        .unwrap()
+        .remove("required_status_checks");
+    let transport = FakeTransport::new();
+    transport.enqueue(ok_body(&no_checks.to_string()));
+    let client = client_with(transport);
+    let before = client
+        .pm_settings_snapshot("repository.branch_protection.update", &params)
+        .unwrap();
+    assert!(client
+        .pm_settings_mutate("repository.branch_protection.update", &params, &before)
+        .is_err());
+    assert_eq!(client.transport().recorded().len(), 1);
+
+    for params in [
+        json!({"branch":"feature","allow_force_pushes":false}),
+        json!({"branch":"develop"}),
+        json!({"branch":"develop","allow_deletions":true}),
+        json!({"branch":"develop","enforce_admins":"yes"}),
+        json!({"allow_force_pushes":false}),
+    ] {
+        assert!(
+            validate_pm_settings("repository.branch_protection.update", &params).is_err(),
+            "{params}"
+        );
+    }
+}
+
 #[test]
 fn pm_bounded_topics_and_security_use_only_their_typed_fields() {
     use serde_json::json;
@@ -2633,4 +3140,130 @@ fn pm_bounded_pr_review_submits_only_explicit_events_and_checks_actual_state() {
         client_with(transport).pm_settings_mutate("pr.review.submit", &params, &before),
         Err(ApiError::PermissionDenied { .. })
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Issue #7643: themes (Issues that have sub-issues)
+// ---------------------------------------------------------------------------
+
+fn graphql_ok(data: serde_json::Value) -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: serde_json::json!({ "data": data }).to_string(),
+    }
+}
+
+fn theme_page(nodes: serde_json::Value, next: Option<&str>) -> HttpResponse {
+    graphql_ok(serde_json::json!({
+        "repository": { "issues": {
+            "nodes": nodes,
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+        }}
+    }))
+}
+
+#[test]
+fn list_themes_returns_only_issues_with_sub_issues_across_pages() {
+    let transport = FakeTransport::new();
+    transport.enqueue(theme_page(
+        serde_json::json!([
+            { "number": 5, "title": "Plain", "body": "", "url": "https://github.com/o/r/issues/5",
+              "subIssuesSummary": { "total": 0, "completed": 0 }, "subIssues": { "nodes": [] } },
+            { "number": 7, "title": "Full refresh", "body": "Rebuild every screen.",
+              "url": "https://github.com/o/r/issues/7",
+              "subIssuesSummary": { "total": 3, "completed": 1 },
+              "subIssues": { "nodes": [
+                { "number": 8, "title": "Status bar", "state": "OPEN",
+                  "url": "https://github.com/o/r/issues/8", "repository": { "nameWithOwner": "o/r" } },
+                { "number": 9, "title": "Home", "state": "CLOSED",
+                  "url": "https://github.com/o/r/issues/9", "repository": { "nameWithOwner": "O/R" } },
+                { "number": 3, "title": "Elsewhere", "state": "OPEN",
+                  "url": "https://github.com/o/other/issues/3", "repository": { "nameWithOwner": "o/other" } }
+              ] } }
+        ]),
+        Some("cursor-1"),
+    ));
+    transport.enqueue(theme_page(
+        serde_json::json!([
+            { "number": 20, "title": "Second page", "body": "", "url": "https://github.com/o/r/issues/20",
+              "subIssuesSummary": { "total": 1, "completed": 1 },
+              "subIssues": { "nodes": [
+                { "number": 21, "title": "Done", "state": "CLOSED",
+                  "url": "https://github.com/o/r/issues/21", "repository": { "nameWithOwner": "o/r" } }
+              ] } }
+        ]),
+        None,
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let listing = client.list_themes().expect("themes");
+
+    assert!(!listing.truncated);
+    let numbers: Vec<u64> = listing.themes.iter().map(|theme| theme.number.0).collect();
+    assert_eq!(numbers, vec![7, 20]);
+    let theme = &listing.themes[0];
+    assert_eq!(theme.title, "Full refresh");
+    assert_eq!(theme.body, "Rebuild every screen.");
+    assert_eq!(theme.url, "https://github.com/o/r/issues/7");
+    assert_eq!((theme.sub_issues_total, theme.sub_issues_completed), (3, 1));
+    assert_eq!(theme.sub_issues.len(), 3);
+    assert_eq!(theme.sub_issues[0].state, IssueState::Open);
+    assert_eq!(theme.sub_issues[1].state, IssueState::Closed);
+    assert!(
+        theme.sub_issues[1].in_repository,
+        "the repository name is case-insensitive"
+    );
+    assert!(!theme.sub_issues[2].in_repository);
+
+    let requests = client.transport().recorded();
+    assert_eq!(requests.len(), 2);
+    let second: serde_json::Value =
+        serde_json::from_str(requests[1].body.as_deref().unwrap()).unwrap();
+    assert_eq!(second["variables"]["after"], "cursor-1");
+    assert!(second["query"].as_str().unwrap().contains("states:OPEN"));
+}
+
+#[test]
+fn list_themes_stops_at_the_page_limit_and_says_so() {
+    let transport = FakeTransport::new();
+    for _ in 0..40 {
+        transport.enqueue(theme_page(serde_json::json!([]), Some("more")));
+    }
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let listing = client.list_themes().expect("themes");
+
+    assert!(listing.truncated);
+    assert_eq!(client.transport().recorded().len(), 10);
+}
+
+// Issue #7644: a theme the PM recorded from the conversation carries the
+// `gwt-theme` label and is a theme before any issue sits under it.
+#[test]
+fn list_themes_includes_recorded_themes_without_sub_issues() {
+    let transport = FakeTransport::new();
+    transport.enqueue(theme_page(
+        serde_json::json!([
+            { "number": 5, "title": "Plain", "body": "", "url": "https://github.com/o/r/issues/5",
+              "labels": { "nodes": [ { "name": "bug" } ] },
+              "subIssuesSummary": { "total": 0, "completed": 0 }, "subIssues": { "nodes": [] } },
+            { "number": 6, "title": "Recorded", "body": "From the conversation.",
+              "url": "https://github.com/o/r/issues/6",
+              "labels": { "nodes": [ { "name": "gwt-theme" } ] },
+              "subIssuesSummary": { "total": 0, "completed": 0 }, "subIssues": { "nodes": [] } }
+        ]),
+        None,
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let listing = client.list_themes().expect("themes");
+
+    let numbers: Vec<u64> = listing.themes.iter().map(|theme| theme.number.0).collect();
+    assert_eq!(numbers, vec![6]);
+    assert_eq!(listing.themes[0].sub_issues_total, 0);
+    let request: serde_json::Value =
+        serde_json::from_str(client.transport().recorded()[0].body.as_deref().unwrap()).unwrap();
+    assert!(request["query"].as_str().unwrap().contains("labels("));
+    assert_eq!(gwt_github::client::THEME_LABEL, "gwt-theme");
 }

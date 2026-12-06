@@ -1,13 +1,835 @@
 use super::*;
 
+fn completed_pm_request_task_fixture(repo: &Path) -> gwt_core::pm_request_tasks::TaskStore {
+    use gwt_core::pm_request_tasks::{
+        Action, Actor, ActorKind, IntakeSource, Request, TaskDraft, TaskStore,
+    };
+
+    let store = TaskStore::for_repo(repo);
+    let project = gwt_core::pm_peer::project_dir(repo);
+    let original = "Synthetic browser-adapter fixture request";
+    let source = IntakeSource {
+        id: "synthetic-source".into(),
+        project_key: project.file_name().unwrap().to_str().unwrap().into(),
+        original: original.into(),
+        authority: gwt_core::user_instruction::InstructionAuthority {
+            session_id: "synthetic-intake-fixture".into(),
+            turn_id: "synthetic-human-turn".into(),
+            prompt_sha256: gwt_core::pm_authorization::digest(original.as_bytes()),
+        },
+    };
+    for (revision, operation_id, kind, action) in [
+        (
+            0,
+            "fixture-capture",
+            ActorKind::Intake,
+            Action::Capture { source },
+        ),
+        (
+            1,
+            "fixture-decompose",
+            ActorKind::Pm,
+            Action::Decompose {
+                source_id: "synthetic-source".into(),
+                root: TaskDraft {
+                    id: "synthetic-task".into(),
+                    title: "Fixture task".into(),
+                    purpose: "Exercise only the browser adapter".into(),
+                    completion_conditions: vec!["Synthetic fixture outcome".into()],
+                    issue_numbers: vec![],
+                    goal_ids: vec![],
+                    assignee: None,
+                },
+                children: vec![],
+            },
+        ),
+        (
+            2,
+            "fixture-complete",
+            ActorKind::Pm,
+            Action::Complete {
+                task_id: "synthetic-task".into(),
+                condition_revision: 1,
+                review_generation: 1,
+                evidence: vec!["synthetic:fixture-outcome".into()],
+            },
+        ),
+    ] {
+        store
+            .apply(
+                &Actor {
+                    kind,
+                    id: "synthetic-fixture-actor".into(),
+                },
+                &Request {
+                    operation_id: operation_id.into(),
+                    expected_revision: revision,
+                    reason: "Seed the browser adapter fixture".into(),
+                    action,
+                },
+            )
+            .expect("seed completed request task");
+    }
+    store
+}
+
+fn pm_request_task_browser_reply(
+    runtime: &mut AppRuntime,
+    context: &super::super::ProjectContext,
+    tasks: &BlockingTestTaskQueue,
+    recorded: &Arc<Mutex<Vec<UserEvent>>>,
+    client: &str,
+    wire: serde_json::Value,
+) -> serde_json::Value {
+    let request_id = wire["request_id"].clone();
+    let id = wire["id"].clone();
+    let event = serde_json::from_value(wire).expect("browser request task wire request");
+    let mut replies = runtime.handle_frontend_event_for_project(context, client.into(), event);
+    drain_queued_blocking_tasks(tasks);
+    for completion in std::mem::take(&mut *recorded.lock().unwrap()) {
+        if matches!(
+            recorded_project_payload(&completion),
+            UserEvent::Dispatch(_)
+        ) {
+            let Some(UserEvent::Dispatch(events)) = runtime.accept_project_completion(completion)
+            else {
+                panic!("current project must accept its request task completion");
+            };
+            replies.extend(events);
+        }
+    }
+    assert_eq!(replies.len(), 1, "one correlated request task reply");
+    assert!(matches!(&replies[0].target, DispatchTarget::Client(target) if target == client));
+    let reply = serde_json::to_value(&replies[0].event).expect("request task reply");
+    assert_eq!(reply["kind"], "pm_request_task");
+    assert_eq!(reply["id"], id);
+    assert_eq!(reply["request_id"], request_id);
+    reply["result"].clone()
+}
+
+#[test]
+fn pm_request_task_browser_detail_uses_opaque_key_and_preserves_legacy_reads() {
+    use sha2::{Digest, Sha256};
+
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let state_path =
+        gwt_core::pm_peer::project_dir(&repo).join("project-state/request-tasks/state.json");
+    let before = fs::read(&state_path).unwrap();
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let invoke = |runtime: &mut AppRuntime, wire| {
+        pm_request_task_browser_reply(runtime, &context, &tasks, &recorded, "browser-a", wire)
+    };
+    let key = format!("{:x}", Sha256::digest(b"synthetic-task"));
+    let read = serde_json::json!({"kind":"load_pm_request_task", "id":"tab-1::agent-1",
+        "request_id":1, "task_key":key, "task_id":""});
+    let detail = invoke(&mut runtime, read.clone());
+    assert_eq!(detail["state"], "detail");
+    assert_eq!(detail["revision"], 3);
+    assert_eq!(detail["key"], key);
+    let mut key_only = read.clone();
+    key_only.as_object_mut().unwrap().remove("task_id");
+    assert_eq!(invoke(&mut runtime, key_only), detail);
+    assert_eq!(
+        detail["detail"]["original"],
+        serde_json::json!({
+            "text":"Synthetic browser-adapter fixture request", "total_chars":41
+        })
+    );
+    assert_eq!(
+        detail["detail"]["evidence"][0]["text"],
+        "synthetic:fixture-outcome"
+    );
+    assert_eq!(detail["detail"]["history_total"], 2);
+    assert_eq!(detail["detail"]["history"][0]["revision"], 3);
+    assert_eq!(detail["detail"]["history"][1]["revision"], 2);
+    let serialized = detail.to_string();
+    for excluded in [
+        "authority",
+        "request_digest",
+        "fixture-capture",
+        "fixture-complete",
+        "synthetic-intake-fixture",
+        "synthetic-source",
+        "synthetic-task",
+    ] {
+        assert!(
+            !serialized.contains(excluded),
+            "private metadata: {excluded}"
+        );
+    }
+    for selector in ["task_id", "receipt_operation_id"] {
+        let mut mixed = read.clone();
+        mixed[selector] = serde_json::json!("synthetic-task");
+        assert_eq!(invoke(&mut runtime, mixed)["code"], "invalid_request");
+    }
+    let mut unknown = read.clone();
+    unknown["task_key"] = serde_json::json!("0".repeat(64));
+    assert_eq!(invoke(&mut runtime, unknown)["code"], "missing_task");
+    let legacy = invoke(
+        &mut runtime,
+        serde_json::json!({"kind":"load_pm_request_task",
+        "id":"tab-1::agent-1", "request_id":2, "task_id":"synthetic-task"}),
+    );
+    assert_eq!(legacy["state"], "ready");
+    assert_eq!(
+        legacy["task"],
+        serde_json::to_value(&store.read().unwrap().unwrap().tasks["synthetic-task"]).unwrap()
+    );
+    assert!(legacy["receipt"].is_null());
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+
+    fs::write(
+        &state_path,
+        br#"{"schema_version":"PRIVATE-DECODE-SENTINEL"}"#,
+    )
+    .unwrap();
+    let error = invoke(&mut runtime, read);
+    assert_eq!(error["code"], "unreadable_store");
+    assert!(!error.to_string().contains("PRIVATE-DECODE-SENTINEL"));
+}
+
+#[test]
+fn pm_request_task_browser_reopen_resolves_user_and_reconciles_receipts() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let state_path =
+        gwt_core::pm_peer::project_dir(&repo).join("project-state/request-tasks/state.json");
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    assert!(
+        runtime
+            .project_state(&context)
+            .unwrap()
+            .pm_sessions
+            .is_empty(),
+        "stored tasks remain available without a running PM"
+    );
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let invoke = |runtime: &mut AppRuntime, client: &str, wire| {
+        pm_request_task_browser_reply(runtime, &context, &tasks, &recorded, client, wire)
+    };
+    let read = serde_json::json!({"kind":"load_pm_request_task", "id":"tab-1::agent-1", "request_id":1, "task_id":"synthetic-task"});
+    let selected = invoke(&mut runtime, "browser-a", read.clone());
+    assert_eq!(selected["state"], "ready");
+    assert_eq!(selected["revision"], 3);
+    assert_eq!(selected["task"]["status"], "completed");
+    assert!(selected["receipt"].is_null());
+
+    let mut reopen = serde_json::json!({"kind":"reopen_pm_request_task", "id":"tab-1::agent-1", "request_id":2,
+        "request":{"operation_id":"user-reopen", "expected_revision":2, "reason":"The original outcome is still missing", "task_id":"synthetic-task"}});
+    let before = fs::read(&state_path).unwrap();
+    let stale = invoke(&mut runtime, "browser-a", reopen.clone());
+    assert_eq!(stale["state"], "error");
+    assert_eq!(stale["code"], "conflict");
+    assert_eq!(stale["current_revision"], 3);
+    assert_eq!(stale["recovery_operation"], "load_pm_request_task");
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+
+    reopen["request"]["expected_revision"] = serde_json::json!(3);
+    let applied = invoke(&mut runtime, "browser-a", reopen.clone());
+    assert_eq!(applied["state"], "ready");
+    assert_eq!(applied["revision"], 4);
+    assert_eq!(applied["task"]["status"], "pending");
+    assert_eq!(applied["task"]["review_required"], true);
+    assert_eq!(
+        applied["receipt"]["actor"],
+        serde_json::json!({"kind":"user","id":"browser:browser-a"})
+    );
+    assert_eq!(applied["receipt"]["reason"], reopen["request"]["reason"]);
+    let committed = fs::read(&state_path).unwrap();
+    assert_eq!(invoke(&mut runtime, "browser-a", reopen.clone()), applied);
+    assert_eq!(fs::read(&state_path).unwrap(), committed);
+
+    let foreign_actor = invoke(&mut runtime, "browser-b", reopen);
+    assert_eq!(foreign_actor["state"], "error");
+    assert_eq!(foreign_actor["code"], "operation_conflict");
+    assert_eq!(fs::read(&state_path).unwrap(), committed);
+    let mut receipt_read = read;
+    receipt_read["request_id"] = serde_json::json!(3);
+    receipt_read["receipt_operation_id"] = serde_json::json!("user-reopen");
+    let recovered = invoke(&mut runtime, "browser-b", receipt_read);
+    assert_eq!(
+        recovered, applied,
+        "a new browser reads the original actor's receipt without replaying as that actor"
+    );
+    assert_eq!(store.read().unwrap().unwrap().revision, 4);
+
+    let mut complete = serde_json::json!({"kind":"complete_pm_request_task", "id":"tab-1::agent-1", "request_id":5,
+        "request":{"operation_id":"user-complete", "expected_revision":4,
+            "reason":"Verified the original outcome", "task_id":"synthetic-task",
+            "condition_revision":1,"review_generation":1,"evidence":["synthetic:verified-outcome"]}});
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", complete.clone())["code"],
+        "stale_review"
+    );
+    complete["request"]["review_generation"] = serde_json::json!(2);
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", complete.clone())["code"],
+        "reassessment_required"
+    );
+    assert_eq!(fs::read(&state_path).unwrap(), committed);
+
+    store
+        .apply(
+            &gwt_core::pm_request_tasks::Actor {
+                kind: gwt_core::pm_request_tasks::ActorKind::Pm,
+                id: "synthetic-reassessment-fixture".into(),
+            },
+            &gwt_core::pm_request_tasks::Request {
+                operation_id: "fixture-fresh-reassessment".into(),
+                expected_revision: 4,
+                reason: "Fresh assessment after the browser reopened the task".into(),
+                action: gwt_core::pm_request_tasks::Action::Reassess {
+                    task_id: "synthetic-task".into(),
+                    condition_revision: 1,
+                    review_generation: 2,
+                    next_action: "Verify the remaining original outcome".into(),
+                },
+            },
+        )
+        .unwrap();
+    let current = invoke(
+        &mut runtime,
+        "browser-b",
+        serde_json::json!({"kind":"load_pm_request_task", "id":"tab-1::agent-1", "request_id":4,
+            "task_id":"synthetic-task", "receipt_operation_id":"user-reopen"}),
+    );
+    assert_eq!(current["revision"], 5);
+    assert_eq!(current["task"]["review_required"], false);
+    assert_eq!(
+        current["task"]["next_action"],
+        "Verify the remaining original outcome"
+    );
+    assert_eq!(current["receipt"], applied["receipt"]);
+    assert_eq!(current["receipt"]["revision"], 4);
+    assert_eq!(current["receipt"]["actor"]["id"], "browser:browser-a");
+    assert_eq!(current["receipt"]["tasks"][0]["review_required"], true);
+
+    complete["request"]["expected_revision"] = serde_json::json!(5);
+    let mut empty_evidence = complete.clone();
+    empty_evidence["request"]["evidence"] = serde_json::json!([]);
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", empty_evidence)["code"],
+        "invalid_request"
+    );
+    let completed = invoke(&mut runtime, "browser-a", complete.clone());
+    assert_eq!(completed["state"], "ready");
+    assert_eq!(completed["revision"], 6);
+    assert_eq!(completed["task"]["status"], "completed");
+    assert_eq!(
+        completed["task"]["completion"]["evidence"],
+        complete["request"]["evidence"]
+    );
+    assert_eq!(
+        completed["receipt"]["actor"],
+        serde_json::json!({"kind":"user","id":"browser:browser-a"})
+    );
+    assert_eq!(
+        completed["receipt"]["reason"],
+        complete["request"]["reason"]
+    );
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", complete.clone()),
+        completed
+    );
+    let mut noop = complete.clone();
+    noop["request"]["operation_id"] = serde_json::json!("user-complete-noop");
+    noop["request"]["expected_revision"] = serde_json::json!(6);
+    let noop_result = invoke(&mut runtime, "browser-a", noop);
+    assert_eq!(noop_result["state"], "ready");
+    assert_eq!(noop_result["revision"], 7);
+    assert_eq!(noop_result["receipt"]["tasks"], serde_json::json!([]));
+    let mut reopened = serde_json::json!({"kind":"reopen_pm_request_task", "id":"tab-1::agent-1", "request_id":6,
+        "request":{"operation_id":"user-reopen-again", "expected_revision":7, "reason":"Recheck original outcome", "task_id":"synthetic-task"}});
+    let pending = invoke(&mut runtime, "browser-a", reopened.clone());
+    let saved = fs::read(&state_path).unwrap();
+    let replay = invoke(&mut runtime, "browser-a", complete.clone());
+    assert_eq!(replay["revision"], 8);
+    assert_eq!(replay["task"], pending["task"]);
+    assert_eq!(replay["receipt"], completed["receipt"]);
+    assert_eq!(
+        invoke(&mut runtime, "browser-b", complete.clone())["code"],
+        "operation_conflict"
+    );
+    complete["request"]["reason"] = serde_json::json!("Changed payload");
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", complete.clone())["code"],
+        "operation_conflict"
+    );
+    complete["request"]["operation_id"] = serde_json::json!("stale-complete");
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", complete)["code"],
+        "conflict"
+    );
+    reopened["kind"] = serde_json::json!("load_pm_request_task");
+    reopened.as_object_mut().unwrap().remove("request");
+    reopened["task_id"] = serde_json::json!("synthetic-task");
+    reopened["receipt_operation_id"] = serde_json::json!("user-complete");
+    assert_eq!(invoke(&mut runtime, "browser-b", reopened), replay);
+    assert_eq!(fs::read(&state_path).unwrap(), saved);
+}
+
+#[test]
+fn pm_request_task_browser_cancel_preserves_audit_and_reconciles_receipts() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let before = store.read().unwrap().unwrap();
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let invoke = |runtime: &mut AppRuntime, client: &str, wire| {
+        pm_request_task_browser_reply(runtime, &context, &tasks, &recorded, client, wire)
+    };
+    let cancel = serde_json::json!({"kind":"cancel_pm_request_task", "id":"tab-1::agent-1", "request_id":1,
+        "request":{"operation_id":"user-cancel", "expected_revision":3, "reason":"Withdraw the request", "task_id":"synthetic-task"}});
+    let applied = invoke(&mut runtime, "browser-a", cancel.clone());
+    assert_eq!(applied["state"], "ready");
+    assert_eq!(applied["revision"], 4);
+    assert_eq!(applied["task"]["status"], "cancelled");
+    assert!(applied["task"]["completion"].is_null());
+    assert_eq!(applied["task"]["review_generation"], 2);
+    assert_eq!(applied["receipt"]["action"], "cancel");
+    assert_eq!(
+        applied["receipt"]["actor"],
+        serde_json::json!({"kind":"user","id":"browser:browser-a"})
+    );
+    assert_eq!(applied["receipt"]["reason"], cancel["request"]["reason"]);
+    assert_eq!(invoke(&mut runtime, "browser-a", cancel.clone()), applied);
+    let mut stale = cancel.clone();
+    stale["request"]["operation_id"] = serde_json::json!("stale-cancel");
+    assert_eq!(invoke(&mut runtime, "browser-a", stale)["code"], "conflict");
+    assert_eq!(
+        invoke(&mut runtime, "browser-b", cancel)["code"],
+        "operation_conflict"
+    );
+    let recovered = invoke(
+        &mut runtime,
+        "browser-b",
+        serde_json::json!({
+        "kind":"load_pm_request_task", "id":"tab-1::agent-1", "request_id":2,
+        "task_id":"synthetic-task", "receipt_operation_id":"user-cancel"}),
+    );
+    assert_eq!(recovered, applied);
+    let after = store.read().unwrap().unwrap();
+    assert_eq!(after.revision, 4);
+    assert_eq!(after.sources, before.sources);
+    assert_eq!(&after.receipts[..3], &before.receipts);
+    assert_eq!(after.receipts.len(), 4);
+}
+
+#[test]
+fn pm_request_task_browser_keyed_mutations_reject_ambiguous_selectors_and_preserve_receipts() {
+    use sha2::Digest;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (kind, status) in [
+        ("cancel_pm_request_task", "cancelled"),
+        ("reopen_pm_request_task", "pending"),
+        ("complete_pm_request_task", "completed"),
+    ] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let store = completed_pm_request_task_fixture(&repo);
+        let state_path =
+            gwt_core::pm_peer::project_dir(&repo).join("project-state/request-tasks/state.json");
+        let initial_bytes = fs::read(&state_path).unwrap();
+        let tab = sample_project_tab_with_window_at(
+            "tab-1",
+            "agent-1",
+            repo,
+            WindowPreset::Agent,
+            WindowProcessStatus::Stopped,
+        );
+        let (mut runtime, recorded) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let context = runtime.test_context();
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        let invoke = |runtime: &mut AppRuntime, wire| {
+            pm_request_task_browser_reply(runtime, &context, &tasks, &recorded, "browser-a", wire)
+        };
+        let key = format!("{:x}", sha2::Sha256::digest(b"synthetic-task"));
+        let mut cancel = serde_json::json!({"kind":kind, "id":"tab-1::agent-1", "request_id":1,
+        "task_key":key, "request":{"operation_id":"key-cancel", "expected_revision":3,
+        "reason":"Withdraw the saved request", "task_id":""}});
+        if kind == "complete_pm_request_task" {
+            cancel["request"]["condition_revision"] = serde_json::json!(1);
+            cancel["request"]["review_generation"] = serde_json::json!(1);
+            cancel["request"]["evidence"] = serde_json::json!(["synthetic:keyed-completion"]);
+        }
+        for (key, task_id, code) in [
+            ("", "", "invalid_request"),
+            (key.as_str(), "synthetic-task", "invalid_request"),
+            ("unknown", "", "missing_task"),
+        ] {
+            let mut invalid = cancel.clone();
+            invalid["task_key"] = serde_json::json!(key);
+            invalid["request"]["task_id"] = serde_json::json!(task_id);
+            assert_eq!(invoke(&mut runtime, invalid)["code"], code);
+            assert_eq!(store.read().unwrap().unwrap().revision, 3);
+        }
+        let mut foreign: serde_json::Value = serde_json::from_slice(&initial_bytes).unwrap();
+        foreign["project_key"] = serde_json::json!("foreign-project");
+        fs::write(&state_path, serde_json::to_vec(&foreign).unwrap()).unwrap();
+        assert_eq!(
+            invoke(&mut runtime, cancel.clone())["code"],
+            "foreign_project"
+        );
+        fs::write(
+            &state_path,
+            br#"{"schema_version":"PRIVATE-KEYED-SENTINEL"}"#,
+        )
+        .unwrap();
+        let unreadable = invoke(&mut runtime, cancel.clone());
+        assert_eq!(unreadable["code"], "unreadable_store");
+        assert!(!unreadable.to_string().contains("PRIVATE-KEYED-SENTINEL"));
+        fs::write(&state_path, initial_bytes).unwrap();
+        let applied = invoke(&mut runtime, cancel.clone());
+        assert_eq!(applied["state"], "ready");
+        assert_eq!(applied["task"]["status"], status);
+        assert_eq!(applied["receipt"]["actor"]["id"], "browser:browser-a");
+        if kind == "complete_pm_request_task" {
+            assert_eq!(applied["receipt"]["action"], "complete");
+            assert_eq!(
+                applied["task"]["completion"]["evidence"],
+                cancel["request"]["evidence"]
+            );
+        }
+        assert_eq!(invoke(&mut runtime, cancel.clone()), applied);
+        assert_eq!(store.read().unwrap().unwrap().revision, 4);
+        store
+            .apply(
+                &gwt_core::pm_request_tasks::Actor {
+                    kind: gwt_core::pm_request_tasks::ActorKind::User,
+                    id: "browser:browser-a".into(),
+                },
+                &gwt_core::pm_request_tasks::Request {
+                    operation_id: "later-cancel".into(),
+                    expected_revision: 4,
+                    reason: "Later tracking change".into(),
+                    action: gwt_core::pm_request_tasks::Action::Cancel {
+                        task_id: "synthetic-task".into(),
+                    },
+                },
+            )
+            .unwrap();
+        let before_retry = fs::read(&state_path).unwrap();
+        let retry = invoke(&mut runtime, cancel);
+        assert_eq!(retry["revision"], 5);
+        assert_eq!(
+            retry["task"],
+            serde_json::to_value(&store.read().unwrap().unwrap().tasks["synthetic-task"]).unwrap()
+        );
+        assert_eq!(
+            retry["receipt"], applied["receipt"],
+            "the original receipt is immutable even when current state advances"
+        );
+        assert_eq!(fs::read(&state_path).unwrap(), before_retry);
+    }
+}
+
+#[test]
+fn pm_request_task_browser_update_keeps_current_state_separate_from_its_receipt() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let before = store.read().unwrap().unwrap();
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let invoke = |runtime: &mut AppRuntime, client: &str, wire| {
+        pm_request_task_browser_reply(runtime, &context, &tasks, &recorded, client, wire)
+    };
+    let unchanged = serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":1,
+        "request":{"operation_id":"user-noop", "expected_revision":3, "reason":"Confirm these conditions",
+            "task":before.tasks["synthetic-task"].draft}});
+    let applied = invoke(&mut runtime, "browser-a", unchanged.clone());
+    assert_eq!(applied["state"], "ready");
+    assert_eq!(applied["revision"], 4);
+    assert_eq!(applied["task"]["status"], "completed");
+    assert_eq!(applied["receipt"]["tasks"], serde_json::json!([]));
+    assert_eq!(
+        applied["receipt"]["actor"],
+        serde_json::json!({"kind":"user","id":"browser:browser-a"})
+    );
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", unchanged.clone()),
+        applied
+    );
+    assert_eq!(store.read().unwrap().unwrap().revision, 4);
+
+    let mut correction = unchanged.clone();
+    correction["request"]["operation_id"] = serde_json::json!("user-correction");
+    correction["request"]["expected_revision"] = serde_json::json!(4);
+    correction["request"]["reason"] = serde_json::json!("Restore the original outcome");
+    correction["request"]["task"]["purpose"] =
+        serde_json::json!("Verify the full original outcome");
+    let corrected = invoke(&mut runtime, "browser-a", correction.clone());
+    assert_eq!(corrected["state"], "ready");
+    assert_eq!(corrected["revision"], 5);
+    assert_eq!(corrected["task"]["status"], "pending");
+    assert_eq!(corrected["task"]["condition_revision"], 2);
+    assert_eq!(corrected["task"]["review_generation"], 2);
+    assert_eq!(corrected["task"]["review_required"], true);
+    assert!(corrected["task"]["completion"].is_null());
+    assert_eq!(corrected["receipt"]["action"], "update");
+    assert_eq!(
+        corrected["receipt"]["reason"],
+        correction["request"]["reason"]
+    );
+    let saved = store.read().unwrap().unwrap();
+    assert_eq!(saved.sources, before.sources);
+    assert_eq!(&saved.receipts[..3], &before.receipts);
+    assert_eq!(saved.receipts.len(), 5);
+
+    let replay = invoke(&mut runtime, "browser-a", unchanged.clone());
+    assert_eq!(replay["revision"], 5);
+    assert_eq!(replay["task"], corrected["task"]);
+    assert_eq!(replay["receipt"], applied["receipt"]);
+    assert_eq!(replay["receipt"]["revision"], 4);
+    correction["request"]["reason"] = serde_json::json!("Different content for the same operation");
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", correction.clone())["code"],
+        "operation_conflict"
+    );
+    correction["request"]["operation_id"] = serde_json::json!("stale-update");
+    assert_eq!(
+        invoke(&mut runtime, "browser-a", correction)["code"],
+        "conflict"
+    );
+    assert_eq!(
+        invoke(&mut runtime, "browser-b", unchanged)["code"],
+        "operation_conflict"
+    );
+    let recovered = invoke(
+        &mut runtime,
+        "browser-b",
+        serde_json::json!({
+        "kind":"load_pm_request_task", "id":"tab-1::agent-1", "request_id":2,
+        "task_id":"synthetic-task", "receipt_operation_id":"user-noop"}),
+    );
+    assert_eq!(recovered, replay);
+    assert_eq!(store.read().unwrap().unwrap(), saved);
+}
+
+#[test]
+fn pm_request_task_browser_refuses_foreign_windows_before_private_store_access() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    let foreign = temp.path().join("foreign");
+    for path in [&repo, &foreign] {
+        fs::create_dir_all(path).unwrap();
+        init_repo(path);
+    }
+    completed_pm_request_task_fixture(&repo);
+    let state_path =
+        gwt_core::pm_peer::project_dir(&repo).join("project-state/request-tasks/state.json");
+    let tabs = vec![
+        sample_project_tab_with_window_at(
+            "tab-1",
+            "agent-1",
+            repo,
+            WindowPreset::Agent,
+            WindowProcessStatus::Stopped,
+        ),
+        sample_project_tab_with_window_at(
+            "tab-foreign",
+            "agent-1",
+            foreign.clone(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Stopped,
+        ),
+    ];
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), tabs, Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let invoke = |runtime: &mut AppRuntime, client: &str, wire| {
+        pm_request_task_browser_reply(runtime, &context, &tasks, &recorded, client, wire)
+    };
+    let read = serde_json::json!({"kind":"load_pm_request_task", "id":"tab-1::agent-1", "request_id":1, "task_id":"missing-task"});
+    let missing = invoke(&mut runtime, "browser-a", read.clone());
+    assert_eq!(missing["state"], "error");
+    assert_eq!(missing["code"], "missing_task");
+    assert_eq!(missing["current_revision"], 3);
+
+    let foreign_context = runtime.project_context("tab-foreign").unwrap();
+    let mut absent_read = read.clone();
+    absent_read["id"] = serde_json::json!("tab-foreign::agent-1");
+    let absent = pm_request_task_browser_reply(
+        &mut runtime,
+        &foreign_context,
+        &tasks,
+        &recorded,
+        "browser-b",
+        absent_read,
+    );
+    assert_eq!(absent["state"], "error");
+    assert_eq!(absent["code"], "missing_task");
+
+    fs::write(&state_path, b"corrupt task fixture").unwrap();
+    for (id, code) in [
+        ("tab-foreign::agent-1", "foreign_project"),
+        ("unknown-window", "unauthorized"),
+    ] {
+        for mut wire in [
+            read.clone(),
+            serde_json::json!({"kind":"load_pm_request_task", "id":"tab-1::agent-1",
+                "request_id":8, "task_key":"0".repeat(64)}),
+            serde_json::json!({"kind":"reopen_pm_request_task", "id":"tab-1::agent-1", "request_id":2,
+            "request":{"operation_id":"foreign-reopen", "expected_revision":3, "reason":"Synthetic foreign request", "task_id":"synthetic-task"}}),
+            serde_json::json!({"kind":"cancel_pm_request_task", "id":"tab-1::agent-1", "request_id":3,
+            "request":{"operation_id":"foreign-cancel", "expected_revision":3, "reason":"Synthetic foreign request", "task_id":"synthetic-task"}}),
+            serde_json::json!({"kind":"complete_pm_request_task", "id":"tab-1::agent-1", "request_id":5,
+            "request":{"operation_id":"foreign-complete", "expected_revision":3, "reason":"Synthetic foreign request", "task_id":"synthetic-task",
+                "condition_revision":1,"review_generation":1,"evidence":["synthetic:outcome"]}}),
+            serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":4,
+            "request":{"operation_id":"foreign-update", "expected_revision":3, "reason":"Synthetic foreign request",
+                "task":{"id":"synthetic-task","title":"Changed","purpose":"Changed","completion_conditions":["Outcome"],
+                    "issue_numbers":[],"goal_ids":[],"assignee":null}}}),
+        ] {
+            wire["id"] = serde_json::json!(id);
+            let rejected = invoke(&mut runtime, "browser-a", wire);
+            assert_eq!(rejected["state"], "error");
+            assert_eq!(rejected["code"], code);
+            assert!(rejected["current_revision"].is_null());
+            assert_eq!(rejected["recovery_operation"], "load_pm_request_task");
+        }
+    }
+    let unreadable = invoke(&mut runtime, "browser-a", read);
+    assert_eq!(unreadable["state"], "error");
+    assert_eq!(unreadable["code"], "unreadable_store");
+    assert!(unreadable["current_revision"].is_null());
+    assert_eq!(unreadable["recovery_operation"], "load_pm_request_task");
+    assert_eq!(fs::read(&state_path).unwrap(), b"corrupt task fixture");
+    assert!(!gwt_core::pm_peer::project_dir(&foreign)
+        .join("project-state/request-tasks")
+        .exists());
+
+    let scope = gwt::project_transport::ClientScope::Project(context.project_key.clone());
+    runtime.tabs.retain(|tab| tab.id != "tab-1");
+    for wire in [
+        serde_json::json!({"kind":"load_pm_request_task", "id":"tab-1::agent-1", "request_id":3, "task_id":"synthetic-task"}),
+        serde_json::json!({"kind":"load_pm_request_task", "id":"tab-1::agent-1",
+            "request_id":8, "task_key":"0".repeat(64)}),
+        serde_json::json!({"kind":"reopen_pm_request_task", "id":"tab-1::agent-1", "request_id":4,
+            "request":{"operation_id":"closed-project-reopen", "expected_revision":3, "reason":"Synthetic closed project request", "task_id":"synthetic-task"}}),
+        serde_json::json!({"kind":"cancel_pm_request_task", "id":"tab-1::agent-1", "request_id":5,
+            "request":{"operation_id":"closed-project-cancel", "expected_revision":3, "reason":"Synthetic closed project request", "task_id":"synthetic-task"}}),
+        serde_json::json!({"kind":"complete_pm_request_task", "id":"tab-1::agent-1", "request_id":7,
+            "request":{"operation_id":"closed-project-complete", "expected_revision":3, "reason":"Synthetic closed project request", "task_id":"synthetic-task",
+                "condition_revision":1,"review_generation":1,"evidence":["synthetic:outcome"]}}),
+        serde_json::json!({"kind":"update_pm_request_task", "id":"tab-1::agent-1", "request_id":6,
+            "request":{"operation_id":"closed-project-update", "expected_revision":3, "reason":"Synthetic closed project request",
+                "task":{"id":"synthetic-task","title":"Changed","purpose":"Changed","completion_conditions":["Outcome"],
+                    "issue_numbers":[],"goal_ids":[],"assignee":null}}}),
+    ] {
+        let request_id = wire["request_id"].clone();
+        let id = wire["id"].clone();
+        let replies = runtime.handle_frontend_event_in_scope(
+            "browser-a".into(),
+            serde_json::from_value(wire).expect("closed project task request"),
+            &scope,
+        );
+        assert_eq!(
+            replies.len(),
+            1,
+            "a closed project still receives a correlated refusal"
+        );
+        assert!(
+            matches!(&replies[0].target, DispatchTarget::Client(client) if client == "browser-a")
+        );
+        let reply = serde_json::to_value(&replies[0].event).unwrap();
+        assert_eq!(reply["kind"], "pm_request_task");
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["request_id"], request_id);
+        assert_eq!(reply["result"]["state"], "error");
+        assert_eq!(reply["result"]["code"], "foreign_project");
+        assert!(reply["result"]["current_revision"].is_null());
+        assert_eq!(
+            reply["result"]["recovery_operation"],
+            "load_pm_request_task"
+        );
+        assert_eq!(fs::read(&state_path).unwrap(), b"corrupt task fixture");
+    }
+}
+
 #[test]
 fn pm_process_refresh_replaces_prior_fresh_when_git_root_inspection_fails() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("not-a-git-repository");
     fs::create_dir_all(&repo).expect("non-Git project directory");
@@ -210,8 +1032,7 @@ fn explicit_pm_actions_start_the_pm_even_when_auto_start_is_opted_out() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -233,10 +1054,7 @@ fn explicit_pm_actions_start_the_pm_even_when_auto_start_is_opted_out() {
     );
 
     // The launcher click does not.
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::OpenPmAgent { bounds: None },
-    );
+    runtime.handle_frontend_event("client-1".to_string(), FrontendEvent::OpenPmAgent {});
 
     drain_pm_worktree_preparation(&mut runtime, &recorded_events);
 
@@ -307,8 +1125,19 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
     fs::create_dir_all(worktree.join(".codex")).unwrap();
     fs::write(worktree.join(".codex/config.toml"), "project_marker = true").unwrap();
     let runtime_dir = worktree.parent().unwrap().join("runtime");
-    let sessions = temp.path().join("sessions");
+    let sessions = gwt_core::paths::gwt_sessions_dir();
     fs::create_dir_all(&sessions).unwrap();
+    let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::pm_registry::PmPrefs::default();
+    prefs.settings.launch_profile = Some(gwt::pm_registry::PmLaunchProfile {
+        agent_id: "codex".into(),
+        model: None,
+        reasoning: None,
+        version: None,
+        codex_speed: None,
+        fast_mode: None,
+    });
+    gwt::pm_registry::save_pm_prefs(&prefs_path, &prefs).unwrap();
     let mut previous = None;
     for resumed in [false, true] {
         let mut config = if let Some(session) = previous.as_ref() {
@@ -317,6 +1146,8 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
             AppRuntime::pm_launch_config(
                 &worktree,
                 &gwt::pm_registry::PmLaunchProfile {
+                    codex_speed: None,
+                    fast_mode: None,
                     agent_id: "codex".into(),
                     model: None,
                     reasoning: None,
@@ -331,25 +1162,23 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
         config
             .env_vars
             .insert("CODEX_HOME".into(), codex_home.display().to_string());
-        let (proxy, events) = AppEventProxy::stub();
-        AppRuntime::spawn_agent_window_async(
-            proxy,
-            sessions.clone(),
-            repo.display().to_string(),
-            "tab-1::pm-isolation".into(),
-            config,
-            temp.path().join("missing-config.toml"),
-            None,
-        );
-        let recorded = events.lock().unwrap();
-        let result = recorded
-            .iter()
-            .find_map(|event| match event {
-                UserEvent::LaunchComplete { result, .. } => Some(result.as_ref()),
-                _ => None,
-            })
-            .expect("LaunchComplete");
-        let completion = result.as_ref().expect("successful PM process preparation");
+        let prepared = gwt::project_runtime::test_support::PreparedPmLaunchFixture::prepare(
+            gwt::project_runtime::launch::AgentLaunchInput {
+                sessions_dir: sessions.clone(),
+                project_root: repo.display().to_string(),
+                window_id: "tab-1::pm-isolation".into(),
+                config,
+                profile_config_path: temp.path().join("missing-config.toml"),
+                agent_capability_issuer: None,
+                prepared_manual_launch_claim: None,
+                issue_monitor_trust_candidate: None,
+                issue_monitor_launch: false,
+                pm_restore_prior: None,
+            },
+            previous.as_ref(),
+        )
+        .expect("successful PM process preparation");
+        let completion = &prepared.completion;
         assert_eq!(
             completion.0.cwd.as_deref(),
             Some(runtime_dir.as_path()),
@@ -385,6 +1214,22 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
         );
         session.agent_session_id = Some("pm-isolation-resume".into());
         session.save(&sessions).unwrap();
+        let session = prepared
+            .retire_unspawned(&repo, &sessions, &session)
+            .expect("exact prepared-only PM cleanup before Resume");
+        gwt::pm_registry::try_register_pm(
+            &prefs_path,
+            gwt::pm_registry::PmRegistration {
+                session_id: session.id.clone(),
+                agent_id: "codex".into(),
+                worktree_path: worktree.to_string_lossy().into_owned(),
+                created_at: Some(session.created_at.to_rfc3339()),
+                consecutive_crashes: 0,
+                next_not_before: None,
+            },
+            |_| false,
+        )
+        .expect("registered original PM conversation");
         previous = Some(session);
     }
 }
@@ -443,6 +1288,8 @@ fn pm_launch_config_reads_a_stored_version_selector_as_installed() {
         let config = AppRuntime::pm_launch_config(
             worktree,
             &gwt::pm_registry::PmLaunchProfile {
+                codex_speed: None,
+                fast_mode: None,
                 agent_id: agent_id.to_string(),
                 model: None,
                 reasoning: None,
@@ -480,6 +1327,8 @@ fn pm_launch_config_resolves_the_configured_agent_and_defaults_on_a_fresh_projec
     let configured = AppRuntime::pm_launch_config(
         worktree,
         &gwt::pm_registry::PmLaunchProfile {
+            codex_speed: None,
+            fast_mode: None,
             agent_id: "codex".to_string(),
             model: Some("gpt-5.1-codex-max".to_string()),
             reasoning: Some("high".to_string()),
@@ -494,6 +1343,8 @@ fn pm_launch_config_resolves_the_configured_agent_and_defaults_on_a_fresh_projec
     let grok = AppRuntime::pm_launch_config(
         worktree,
         &gwt::pm_registry::PmLaunchProfile {
+            codex_speed: None,
+            fast_mode: None,
             agent_id: "grok".to_string(),
             model: Some("DefaultXL".to_string()),
             reasoning: Some("xhigh".to_string()),
@@ -531,22 +1382,47 @@ fn set_pm_launch_profile_accepts_grok_and_persists_model_and_reasoning() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(&worktree).unwrap();
+    let selected_member = gwt::agent_registry::reserve_new_pm_member(
+        &repo,
+        &runtime.sessions_dir,
+        &worktree,
+        "profile-test-reservation",
+    )
+    .unwrap()
+    .member
+    .agent_member_id;
 
-    runtime.handle_frontend_event(
+    let events = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetPmLaunchProfile {
+            project_key: Some(gwt_core::paths::project_scope_hash(&repo).to_string()),
+            member_id: Some(selected_member.clone()),
+            request_id: Some("profile-fixture".into()),
+            expected_profile_revision: Some(gwt::pm_registry::pm_profile_revision(
+                &gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(
+                    &repo,
+                ))
+                .unwrap(),
+            )),
+            codex_speed: None,
+            fast_mode: None,
             agent_id: "grok".to_string(),
             model: Some("  grok-4.20-beta  ".to_string()),
             reasoning: Some("  xhigh  ".to_string()),
         },
     );
 
+    assert!(events.iter().any(|event| matches!(&event.event, BackendEvent::PmLaunchProfileResult {
+        project_key, member_id: Some(member), request_id: Some(request), success: true,
+        profile_revision: Some(_), profile: Some(_), ..
+    } if project_key == gwt_core::paths::project_scope_hash(&repo).as_str() && member == &selected_member && request == "profile-fixture")));
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
     let profile = gwt::pm_registry::load_pm_prefs(&prefs_path)
         .expect("load PM prefs")
@@ -568,8 +1444,7 @@ fn pm_status_projects_configured_and_running_agent_model_and_reasoning() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -598,6 +1473,8 @@ fn pm_status_projects_configured_and_running_agent_model_and_reasoning() {
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
     gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
         prefs.settings.launch_profile = Some(gwt::pm_registry::PmLaunchProfile {
+            codex_speed: None,
+            fast_mode: None,
             agent_id: "codex".to_string(),
             model: Some("gpt-5.6".to_string()),
             reasoning: Some("xhigh".to_string()),
@@ -621,6 +1498,22 @@ fn pm_status_projects_configured_and_running_agent_model_and_reasoning() {
     assert_eq!(status["running_model"], "claude-opus-4-1");
     assert_eq!(status["running_reasoning"], "high");
     assert_eq!(status["is_running"], true);
+    let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
+    let mut stale_registration = prefs.registration.clone().unwrap();
+    stale_registration.session_id = "replaced-pm-session".into();
+    let stale = serde_json::to_value(
+        gwt::project_runtime::pm_delivery::pm_status_from_launch_prefs(
+            &runtime.sessions_dir,
+            &repo,
+            &prefs,
+            Some(&stale_registration),
+        ),
+    )
+    .unwrap();
+    assert!(stale["running_session_id"].is_null());
+    assert!(stale["running_member_id"].is_null());
+    assert!(stale["running_agent_id"].is_null());
+    assert_eq!(stale["configured_agent_id"], "codex");
 }
 
 #[test]
@@ -645,6 +1538,8 @@ fn pm_launch_config_exports_project_state_scratch_dir() {
         let config = AppRuntime::pm_launch_config(
             &worktree,
             &gwt::pm_registry::PmLaunchProfile {
+                codex_speed: None,
+                fast_mode: None,
                 agent_id: agent_id.to_string(),
                 model: None,
                 reasoning: None,
@@ -663,7 +1558,7 @@ fn pm_launch_config_exports_project_state_scratch_dir() {
 /// — it subscribes, reconciles, registers Issues, and instructs launches with
 /// no user present. A permission prompt in that loop is a deadlock nobody is
 /// watching, so the PM always launches with permissions skipped. This mirrors
-/// `force_skip_permissions_for_autonomous` on the Issue Monitor's own
+/// `force_skip_permissions_for_autonomous` on Issues' own
 /// unattended launches; it is not a per-project choice, because a PM that can
 /// be configured into a hang is a PM that will eventually hang.
 #[test]
@@ -676,6 +1571,8 @@ fn pm_launch_config_always_skips_permissions() {
         ("codex", "--yolo"),
     ] {
         let profile = gwt::pm_registry::PmLaunchProfile {
+            codex_speed: None,
+            fast_mode: None,
             agent_id: agent_id.to_string(),
             model: None,
             reasoning: None,
@@ -703,8 +1600,7 @@ fn pm_ensure_resumes_stale_registration_conversation() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -824,8 +1720,7 @@ fn pm_bootstrap_ensures_pm_for_open_git_tabs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -845,7 +1740,7 @@ fn pm_bootstrap_ensures_pm_for_open_git_tabs() {
         .is_empty());
     assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
 
-    runtime.startup_auto_resume_ready_events(canvas_bounds());
+    runtime.startup_auto_resume_ready_events();
 
     let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
 
@@ -878,8 +1773,7 @@ fn pm_bootstrap_respects_opt_out() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -888,7 +1782,7 @@ fn pm_bootstrap_respects_opt_out() {
     disable_pm_auto_start(&repo);
 
     runtime.bootstrap();
-    runtime.startup_auto_resume_ready_events(canvas_bounds());
+    runtime.startup_auto_resume_ready_events();
 
     assert!(runtime
         .tab("tab-1")
@@ -914,8 +1808,7 @@ fn pm_open_project_skips_migration_pending_repo() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
     fs::create_dir_all(&project).expect("project dir");
     init_repo(&project);
@@ -951,41 +1844,58 @@ fn pm_close_window_deregisters_pm() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("create repo");
-    init_repo(&repo);
-    let tab = sample_project_tab_with_window_at(
-        "tab-1",
-        "agent-1",
-        repo.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
+    // Replace the wake-only fixture's known registration with an actual owner
+    // launch; its placeholder has no durable PM Session to resume or import.
+    gwt::pm_registry::deregister_pm(
+        &gwt::pm_registry::pm_prefs_path_for_repo_path(&repo),
+        "pm-session-live",
+    )
+    .expect("retire the known wake-only placeholder registration");
+    let _pane = attach_live_pm_pane(&mut runtime, &window_id);
     let (spawner, finalizers) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let window_id = "tab-1::agent-1".to_string();
-    let mut session = sample_active_agent_session("tab-1", &window_id);
-    session.session_id = "pm-session-live".to_string();
-    runtime
-        .active_agent_sessions
-        .insert(window_id.clone(), session);
-    insert_test_pane_runtime(&mut runtime, &window_id);
-    let pty = runtime
-        .runtimes
-        .get(&window_id)
-        .expect("PM runtime")
-        .pty
-        .clone();
+    let pty = owner_runtime_probe(&runtime, &window_id).pty.clone();
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    gwt::pm_registry::try_register_pm(
-        &prefs_path,
-        pm_registration_fixture("pm-session-live", &repo),
-        |_| false,
-    )
-    .expect("seed registration");
+
+    let owner = project_owner_fixture(&mut runtime, &window_id);
+    let probe = owner_runtime_probe(&runtime, &window_id);
+    let mut candidate = AppRuntime::pm_launch_config(
+        &probe.session.as_ref().unwrap().worktree_path,
+        &gwt::pm_registry::PmLaunchProfile::default_profile(),
+    );
+    candidate.command = "must-not-spawn-during-pm-close".into();
+    let captured_owner = owner.clone();
+    let captured_pty = pty.clone();
+    let captured_prefs = prefs_path.clone();
+    let candidate_id = owner.pane_id("overlapping-pm");
+    let (observed_tx, observed_rx) = std::sync::mpsc::channel();
+    let _hook = gwt::project_runtime::agent_frontend::set_owner_agent_dispatch_test_hook(
+        probe.grant.as_ref().expect("actual PM grant"),
+        gwt::project_runtime::agent_frontend::OwnerAgentDispatchTestStage::BeforeRegistryCleanup,
+        move || {
+            let child_reaped = captured_pty.try_wait().unwrap().is_some();
+            let registration_retained = gwt::pm_registry::load_pm_prefs(&captured_prefs)
+                .unwrap()
+                .registration
+                .is_some();
+            let admission = owner_fixture_block_on(captured_owner.command(
+                gwt::project_runtime::events::OwnerCommand::LaunchAgent {
+                    id: candidate_id.clone(),
+                    operation_id: "pm-close-overlap".into(),
+                    tab_id: candidate_id.split_once("::").unwrap().0.into(),
+                    config: Box::new(candidate),
+                    metadata: Box::default(),
+                    cols: 80,
+                    rows: 24,
+                },
+            ));
+            observed_tx
+                .send((child_reaped, registration_retained, admission))
+                .unwrap();
+        },
+    );
 
     runtime.close_window_events(&window_id);
 
@@ -1004,6 +1914,21 @@ fn pm_close_window_deregisters_pm() {
         .pop()
         .expect("queued PM close finalizer");
     finalizer();
+
+    let (child_reaped, registration_retained, admission) = gwt_core::test_support::recv_event(
+        &observed_rx,
+        "actual owner PM cleanup reached the registry boundary",
+    );
+    assert!(
+        child_reaped && registration_retained,
+        "physical exit precedes registration and worktree mutation"
+    );
+    assert!(
+        admission
+            .unwrap_err()
+            .contains("canonical PM worktree is still closing"),
+        "the same owner protects the PM worktree from an overlapping new child"
+    );
 
     let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).expect("load finalized prefs");
     assert_eq!(
@@ -1034,6 +1959,13 @@ fn pm_close_completion_stays_with_owner_and_is_dropped_after_owner_closes() {
     ];
     let mut runtime = sample_runtime(temp.path(), tabs, Some("tab-b"));
     let stale_status = BackendEvent::PmStatus {
+        project_key: String::new(),
+        configured_member_id: None,
+        configured_member_name: None,
+        running_member_id: None,
+        running_session_id: None,
+        roster_revision_decimal: None,
+        profile_revision: None,
         available: true,
         auto_start: false,
         paused: false,
@@ -1042,6 +1974,8 @@ fn pm_close_completion_stays_with_owner_and_is_dropped_after_owner_closes() {
         configured_agent_id: "codex".to_string(),
         configured_model: None,
         configured_reasoning: None,
+        configured_codex_speed: None,
+        configured_fast_mode: None,
         running_agent_id: None,
         running_model: None,
         running_reasoning: None,
@@ -1104,6 +2038,7 @@ fn concurrent_pm_close_completions_keep_counted_fence_and_successor_cache() {
         .pm_sessions
         .insert(repo.clone(), "pm-successor".to_string());
     let stale_status = BackendEvent::IssueMonitorToast {
+        host_notice: false,
         notification_transition: None,
         notification_transition_id: None,
         level: "error".to_string(),
@@ -1166,8 +2101,7 @@ fn non_pm_pane_close_does_not_count_the_pm_close_fence() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1232,8 +2166,7 @@ fn pm_pane_close_counts_the_pm_close_fence() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1314,10 +2247,10 @@ fn pm_crash_records_backoff_and_respawns() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
+    let repo = repo.canonicalize().unwrap();
     let tab = sample_project_tab_with_window_at(
         "tab-1",
         "agent-1",
@@ -1325,30 +2258,106 @@ fn pm_crash_records_backoff_and_respawns() {
         WindowPreset::Agent,
         WindowProcessStatus::Running,
     );
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let window_id = "tab-1::agent-1".to_string();
-
-    let mut session = gwt_agent::Session::new(repo.clone(), "work", gwt_agent::AgentId::ClaudeCode);
-    session.restore_window_on_startup = true;
-    session.save(&runtime.sessions_dir).expect("save session");
-    let mut active = sample_active_agent_session("tab-1", &window_id);
-    active.session_id = session.id.clone();
-    runtime
-        .active_agent_sessions
-        .insert(window_id.clone(), active);
+    let _pane = attach_live_pm_pane(&mut runtime, &window_id);
+    let probe = owner_runtime_probe(&runtime, &window_id);
+    let session_id = probe.session.as_ref().unwrap().id.clone();
+    let source_restore =
+        gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{session_id}.toml")))
+            .unwrap()
+            .restore_window_on_startup;
+    let owner = project_owner_fixture(&mut runtime, &window_id);
+    let mut source = owner.subscribe();
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    gwt::pm_registry::try_register_pm(
-        &prefs_path,
-        pm_registration_fixture(&session.id, &repo),
-        |_| false,
-    )
-    .expect("seed registration");
-
-    runtime.handle_runtime_status_with_exit_confirmation(
-        window_id.clone(),
-        WindowProcessStatus::Error,
-        Some("agent crashed".to_string()),
-        true,
+    let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
+    runtime.sync_pm_session_cache(&repo, prefs.registration.as_ref());
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    probe
+        .pty
+        .kill()
+        .expect("terminate the actual PM child unexpectedly");
+    let lifecycle_events = owner_fixture_block_on(async {
+        let mut events = Vec::new();
+        // test-hygiene: allow-wall-clock-deadline actual child exit and owner lifecycle response hang guard
+        let completed = tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            loop {
+                let event = source.recv().await.expect("actual owner lifecycle");
+                let done = matches!(&event, gwt::project_runtime::events::OwnerEvent::PmLifecycle { outcome, .. } if outcome.session_id == session_id);
+                events.push(event);
+                if done { break; }
+            }
+        }).await;
+        if completed.is_err() {
+            let statuses: Vec<_> = events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        gwt::project_runtime::events::OwnerEvent::Status { .. }
+                            | gwt::project_runtime::events::OwnerEvent::Closed { .. }
+                            | gwt::project_runtime::events::OwnerEvent::PmLifecycle { .. }
+                    )
+                })
+                .collect();
+            let current = owner.probe(&probe.id, probe.incarnation).await;
+            let current = current.as_ref().map(|probe| {
+                (
+                    probe.status,
+                    &probe.detail,
+                    probe.policy.recoverable_error,
+                    probe.policy.quota_hold.is_some(),
+                    probe.pty.try_wait(),
+                )
+            });
+            panic!("owner PM crash did not settle: events={statuses:?}; current={current:?}; prefs={:?}",
+                gwt::pm_registry::load_pm_prefs(&prefs_path));
+        }
+        events
+    });
+    assert!(
+        probe.pty.try_wait().unwrap().is_some(),
+        "crash mutation follows actual reap"
+    );
+    let context = runtime.test_context();
+    let identity = owner.client().identity().unwrap().clone();
+    for event in lifecycle_events {
+        runtime.handle_project_owner_event(&context, 1, &identity, event);
+    }
+    assert!(
+        !runtime.active_agent_sessions.contains_key(&window_id),
+        "successful physical PM cleanup releases its reservation before Closed arrives"
+    );
+    assert!(
+        runtime
+            .project_state(&context)
+            .unwrap()
+            .pending_pm_worktree_preparations
+            .contains(&repo),
+        "the canonical crash result requests the existing resume preparation"
+    );
+    drain_queued_blocking_tasks(&tasks);
+    assert_eq!(
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(
+                recorded_project_payload(event),
+                UserEvent::PmWorktreePrepared { .. }
+            ))
+            .count(),
+        1,
+        "the exact PM crash requests one preparation alongside census work"
+    );
+    drain_pm_worktree_preparation(&mut runtime, &recorded);
+    assert_eq!(
+        gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{session_id}.toml")))
+            .unwrap()
+            .restore_window_on_startup,
+        source_restore,
+        "a PM crash preserves the saved automatic resume decision"
     );
 
     let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).expect("load prefs");
@@ -1360,14 +2369,140 @@ fn pm_crash_records_backoff_and_respawns() {
         "crash is recorded on the backoff ladder"
     );
     assert_eq!(
+        runtime.pending_launch_completions.len(),
+        1,
+        "immediate respawn resumes the PM conversation"
+    );
+    assert_eq!(
+        runtime.pending_auto_resume_sources.get(&window_id),
+        Some(&session_id),
+        "the single owner restore intent resumes the original PM Session"
+    );
+    assert_eq!(
         runtime
             .project_state(&runtime.test_context())
             .unwrap()
             .pending_pm_launches
             .len(),
         1,
-        "immediate respawn resumes the PM conversation"
+        "the resumed PM is tracked even when its saved alias is reused"
     );
+}
+
+#[test]
+fn pm_crash_with_unreadable_registration_preserves_durable_state() {
+    use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
+
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let repo = repo.canonicalize().unwrap();
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = "tab-1::agent-1";
+    let pane = attach_live_pm_pane(&mut runtime, window_id);
+    let probe = owner_runtime_probe(&runtime, window_id);
+    let session_id = probe.session.as_ref().unwrap().id.clone();
+    let owner = project_owner_fixture(&mut runtime, window_id);
+    let mut source = owner.subscribe();
+    let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let original = fs::read(&prefs_path).expect("actual PM registration bytes");
+    let unreadable = b"{unreadable PM registration\n";
+    fs::write(&prefs_path, unreadable).expect("make only the PM registration unreadable");
+    let registration_unreadable = gwt::pm_registry::load_pm_prefs(&prefs_path).is_err();
+    let killed = probe.pty.kill();
+    let (exited, health, retained, events) = owner_fixture_block_on(async {
+        let mut events = Vec::new();
+        // test-hygiene: allow-wall-clock-deadline actual child exit and exact owner status hang guard; no elapsed-time assertion establishes ownership
+        let exited = tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            loop {
+                let event = source.recv().await.map_err(|error| error.to_string())?;
+                let done = matches!(&event, OwnerEvent::Status {
+                    id, incarnation, status: WindowProcessStatus::Error, exit_confirmed: true, ..
+                } if id == &probe.id && *incarnation == probe.incarnation);
+                events.push(event);
+                if done {
+                    return Ok::<(), String>(());
+                }
+            }
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        let health = owner.command(OwnerCommand::Health).await;
+        while let Ok(event) = source.try_recv() {
+            events.push(event);
+        }
+        let retained = owner.probe(&probe.id, probe.incarnation).await;
+        (exited, health, retained, events)
+    });
+    let unknown_after = fs::read(&prefs_path);
+    let lifecycle_seen = events
+        .iter()
+        .any(|event| matches!(event, OwnerEvent::PmLifecycle { .. }));
+    let same_identity = retained.as_ref().is_ok_and(|retained| {
+        retained.id == probe.id
+            && retained.incarnation == probe.incarnation
+            && Arc::ptr_eq(&retained.pty, &probe.pty)
+            && retained.pty.process_id() == probe.pty.process_id()
+            && retained.session.as_ref().map(|session| &session.id) == Some(&session_id)
+    });
+    let retained_error = retained
+        .as_ref()
+        .is_ok_and(|retained| retained.status == WindowProcessStatus::Error);
+    let exited_child = probe.pty.try_wait();
+
+    // Restore the fault before the exact close, even on a RED run. Session
+    // exit receipts may legitimately advance; only the unreadable PM state
+    // and its lifecycle mutation were refused.
+    fs::write(&prefs_path, original).expect("restore the actual PM registration before cleanup");
+    let closed = owner_fixture_block_on(owner.command(OwnerCommand::Close {
+        id: probe.id.clone(),
+        incarnation: probe.incarnation,
+    }));
+    let reaped = probe.pty.tree_exit_confirmed();
+    drop(pane);
+    runtime.test_project_owners.remove(&repo);
+    owner_fixture_block_on(
+        Arc::try_unwrap(owner)
+            .ok()
+            .expect("fixture's sole owner")
+            .shutdown(),
+    );
+
+    assert!(registration_unreadable);
+    assert!(killed.is_ok(), "actual child termination: {killed:?}");
+    assert!(
+        exited.is_ok(),
+        "actual exact-incarnation error status: {exited:?}"
+    );
+    assert!(health.is_ok(), "the owner mailbox remains available");
+    assert!(exited_child.is_ok_and(|exit| exit.is_some()));
+    assert!(
+        !lifecycle_seen,
+        "unknown registration cannot count a PM crash or request respawn"
+    );
+    assert_eq!(unknown_after.unwrap(), unreadable);
+    assert!(
+        same_identity && retained_error,
+        "the exact physical diagnostic remains owned until explicit cleanup"
+    );
+    assert!(
+        closed.is_ok(),
+        "exact cleanup after registration restoration: {closed:?}"
+    );
+    assert!(reaped);
 }
 
 #[test]
@@ -1379,8 +2514,6 @@ fn pm_close_reaps_clean_and_migrated_legacy_scratch_but_keeps_unknown_files() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1459,8 +2592,6 @@ fn pm_close_records_scratch_migration_failure_and_preserves_files() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1521,8 +2652,6 @@ fn pm_close_reaps_worktree_with_only_generated_hook_config() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1554,8 +2683,6 @@ fn pm_close_keeps_generated_hook_config_with_user_content() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
@@ -1607,8 +2734,7 @@ fn workspace_view_marks_only_the_registered_pm_window() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1626,7 +2752,7 @@ fn workspace_view_marks_only_the_registered_pm_window() {
         title: "Repo".to_string(),
         project_root: repo.clone(),
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
@@ -1808,8 +2934,7 @@ fn workspace_view_carries_the_runtime_start_time_for_live_agent_windows() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1824,7 +2949,7 @@ fn workspace_view_carries_the_runtime_start_time_for_live_agent_windows() {
         title: "Repo".to_string(),
         project_root: repo.clone(),
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
@@ -1900,20 +3025,14 @@ fn open_pm_agent_event_routes_to_the_active_tab_ensure() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
 
-    runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::OpenPmAgent {
-            bounds: Some(canvas_bounds()),
-        },
-    );
+    runtime.handle_frontend_event("client-1".to_string(), FrontendEvent::OpenPmAgent {});
 
     let events = drain_pm_worktree_preparation(&mut runtime, &recorded_events);
 
@@ -1948,8 +3067,7 @@ fn set_pm_auto_start_and_pause_resume_preserve_live_pm_and_monitor() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -2078,8 +3196,7 @@ fn set_pm_loop_interval_rejects_below_floor_without_mutation_or_status() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -2135,8 +3252,7 @@ fn set_pm_loop_interval_accepts_minimum_and_preserves_live_pm() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -2163,6 +3279,8 @@ fn set_pm_loop_interval_accepts_minimum_and_preserves_live_pm() {
     gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
         prefs.settings.auto_start = false;
         prefs.settings.launch_profile = Some(gwt::pm_registry::PmLaunchProfile {
+            codex_speed: None,
+            fast_mode: None,
             agent_id: "codex".to_string(),
             model: Some("gpt-5.1-codex-max".to_string()),
             reasoning: Some("high".to_string()),
@@ -2251,10 +3369,12 @@ fn set_pm_loop_interval_accepts_minimum_and_preserves_live_pm() {
                 .into_owned()
         })
         .collect::<Vec<_>>();
+    // The open Project fixture also persists its observation and advisory lock.
     assert!(
-        state_files
-            .iter()
-            .all(|name| name == "pm.json" || name == "pm.lock"),
+        state_files.iter().all(|name| matches!(
+            name.as_str(),
+            "pm.json" | "pm.lock" | "project-window-runtime.json" | "project-window-runtime.lock"
+        )),
         "the shared durable prefs writer must clean up scratch files: {state_files:?}"
     );
 }
@@ -2270,8 +3390,7 @@ fn set_pm_launch_profile_rejects_an_unsupported_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
     let tab = sample_project_tab_with_window_at(
@@ -2282,6 +3401,18 @@ fn set_pm_launch_profile_rejects_an_unsupported_agent() {
         WindowProcessStatus::Running,
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(&worktree).unwrap();
+    let selected_member = gwt::agent_registry::reserve_new_pm_member(
+        &repo,
+        &runtime.sessions_dir,
+        &worktree,
+        "profile-test-reservation",
+    )
+    .unwrap()
+    .member
+    .agent_member_id;
+
     let window_id = "tab-1::agent-1".to_string();
     let mut session = sample_active_agent_session("tab-1", &window_id);
     session.session_id = "pm-session-live".to_string();
@@ -2299,6 +3430,17 @@ fn set_pm_launch_profile_rejects_an_unsupported_agent() {
     runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetPmLaunchProfile {
+            project_key: Some(gwt_core::paths::project_scope_hash(&repo).to_string()),
+            member_id: Some(selected_member.clone()),
+            request_id: Some("profile-fixture".into()),
+            expected_profile_revision: Some(gwt::pm_registry::pm_profile_revision(
+                &gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(
+                    &repo,
+                ))
+                .unwrap(),
+            )),
+            codex_speed: None,
+            fast_mode: None,
             agent_id: "gemini".to_string(),
             model: Some("gemini-3-pro".to_string()),
             reasoning: None,
@@ -2314,6 +3456,17 @@ fn set_pm_launch_profile_rejects_an_unsupported_agent() {
     runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetPmLaunchProfile {
+            project_key: Some(gwt_core::paths::project_scope_hash(&repo).to_string()),
+            member_id: Some(selected_member.clone()),
+            request_id: Some("profile-fixture".into()),
+            expected_profile_revision: Some(gwt::pm_registry::pm_profile_revision(
+                &gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(
+                    &repo,
+                ))
+                .unwrap(),
+            )),
+            codex_speed: None,
+            fast_mode: None,
             agent_id: "codex".to_string(),
             model: Some("gpt-5.1-codex-max".to_string()),
             reasoning: Some("high".to_string()),
@@ -2339,6 +3492,145 @@ fn set_pm_launch_profile_rejects_an_unsupported_agent() {
 /// SPEC-3431 FR-026: a restart swaps the agent, so it must end the old pane and
 /// bring a new one up — but the PM worktree holds the PM's own notes, and an
 /// intentional close reaps a clean one. The restart path must keep it.
+/// Issue #7542: a failed PM launch is reported as "the PM is not running"
+/// with a recovery the operator can run, not only as an Agent launch error.
+#[test]
+fn a_failed_pm_launch_is_reported_as_a_restartable_pm_start_block() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", "the launch was refused"));
+
+    let BackendEvent::PmStatus {
+        is_running,
+        start_block,
+        ..
+    } = runtime.pm_status_event(&context)
+    else {
+        panic!("expected a pm_status event");
+    };
+    assert!(!is_running);
+    let block = start_block.expect("the failed launch is surfaced as a start block");
+    assert_eq!(block.kind, gwt::pm_registry::PmStartBlockKind::LaunchFailed);
+    assert!(block.restart_clears_it);
+    assert_eq!(block.reason, "the launch was refused");
+    assert!(block.required_operation.contains("Restart Project Manager"));
+}
+
+/// Issue #7664: right after an update the machine Agent capacity observation
+/// is briefly unavailable. A PM launch refused for that reason must be retried
+/// on the scheduled tick instead of leaving the project without a PM; a
+/// non-transient refusal keeps waiting for the operator.
+#[test]
+fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", "the launch was refused"));
+    runtime.retry_transient_pm_launch_failures();
+    assert!(
+        runtime.pending_startup_pm_tabs.is_empty(),
+        "a non-transient refusal is not retried automatically"
+    );
+
+    for detail in [
+        "Machine Agent capacity observation is unavailable; wait for the next fresh measurement",
+        "Machine Agent census is uncertain; wait for its next observation",
+    ] {
+        runtime.pending_startup_pm_tabs.clear();
+        assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", detail));
+        assert!(
+            runtime.pending_startup_pm_tabs.is_empty(),
+            "the retry waits for the scheduled tick"
+        );
+        runtime.retry_transient_pm_launch_failures();
+        assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
+    }
+
+    // A closed tab is not retried.
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.record_pm_launch_failure(
+        &context,
+        "tab-1::pm",
+        "Machine Agent census is uncertain; wait for its next observation",
+    ));
+    runtime.tabs.clear();
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+}
+
+/// Issue #7696 AC-2/AC-4: after the 9.175.1 update restart the PM restore was
+/// refused for a transient capacity reason, but the failed pane stayed as an
+/// Error window and kept its `pending_pm_launches` entry. The retry read that
+/// entry as a launch still in flight and deferred itself on every tick, so the
+/// project stayed without a PM until a human touched it (27 minutes).
+#[test]
+fn issue_7696_failed_pm_launch_does_not_block_its_transient_retry() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    // Production only reports a PM launch failure for a tracked PM launch.
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pending_pm_launches
+        .insert("tab-1::pm".into(), context.project_root.clone());
+
+    assert!(runtime.record_pm_launch_failure(
+        &context,
+        "tab-1::pm",
+        "Machine Agent capacity observation is unavailable; wait for the next fresh measurement",
+    ));
+    runtime.retry_transient_pm_launch_failures();
+
+    assert_eq!(
+        runtime.pending_startup_pm_tabs,
+        vec!["tab-1".to_string()],
+        "the failed launch is no longer in flight; the scheduled tick must retry the PM"
+    );
+}
+
 #[test]
 fn restart_pm_agent_keeps_the_worktree_and_respawns() {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
@@ -2346,8 +3638,7 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_origin(&repo);
 
@@ -2436,5 +3727,685 @@ fn restart_pm_agent_keeps_the_worktree_and_respawns() {
             .iter()
             .any(|outbound| matches!(outbound.event, BackendEvent::PmStatus { .. })),
         "the restart must broadcast pm_status"
+    );
+}
+
+#[test]
+fn unqualified_pm_profile_write_returns_visible_refusal_without_creating_prefs() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let event = serde_json::from_value(serde_json::json!({"kind":"set_pm_launch_profile", "agent_id":"codex", "model":"legitimate-custom", "reasoning":"high"})).unwrap();
+    let events = runtime.handle_frontend_event("client-1".into(), event);
+    assert!(!gwt::pm_registry::pm_prefs_path_for_repo_path(&repo).exists());
+    assert!(events
+        .iter()
+        .any(|event| serde_json::to_value(&event.event).unwrap()["kind"]
+            == "pm_launch_profile_result"));
+}
+
+#[test]
+fn unreadable_pm_status_never_fabricates_a_default_profile_or_token() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+    fs::write(&prefs, b"unreadable pm settings").unwrap();
+    let event = runtime.pm_status_event(&runtime.project_contexts()[0]);
+    assert!(
+        matches!(event, BackendEvent::PmStatus { available: false, profile_revision: None, configured_model: None, configured_agent_id, project_key, .. }
+        if configured_agent_id.is_empty() && project_key == gwt_core::paths::project_scope_hash(&repo).as_str())
+    );
+    assert_eq!(fs::read(&prefs).unwrap(), b"unreadable pm settings");
+    assert!(!gwt::issue_monitor_prefs_path_for_repo_path(&repo).exists());
+}
+
+#[test]
+fn shared_roster_watcher_broadcasts_without_mutation_and_rejects_retired_context() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (tasks, queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = tasks;
+    let roster = gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir).unwrap();
+    let before = fs::read(gwt::agent_registry::path()).unwrap();
+    let context = runtime.project_contexts()[0].clone();
+    runtime.refresh_agent_roster_for_project(&context);
+    drain_queued_blocking_tasks(&queued);
+    let latest_refresh = || {
+        recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|event| match recorded_project_payload(event) {
+                UserEvent::AgentRosterRefreshed {
+                    context,
+                    foreground,
+                    event,
+                } => Some((context.clone(), foreground.clone(), event.clone())),
+                _ => None,
+            })
+            .expect("watcher worker returns its captured project and snapshot")
+    };
+    let (captured, foreground, event) = latest_refresh();
+    assert_eq!(captured, context);
+    let events = runtime.agent_roster_refreshed_events(&captured, &foreground, *event.clone());
+    assert!(matches!(events.as_slice(), [OutboundEvent {
+        target: DispatchTarget::Project(key),
+        event: BackendEvent::AgentRoster { roster: view, request_id: None }, ..
+    }] if key.as_str() == context.project_key.as_str() && view.members.len() == roster.members.len()));
+    let mut retired = captured.clone();
+    retired.generation += 1;
+    assert!(runtime
+        .agent_roster_refreshed_events(&retired, &foreground, *event.clone())
+        .is_empty());
+    assert_eq!(fs::read(gwt::agent_registry::path()).unwrap(), before);
+    let rejected = runtime.agent_roster_events(
+        &context,
+        &"read-client".into(),
+        gwt::agent_names::AgentRosterAction::Add {
+            model: None,
+            reasoning: None,
+            agent_id: Some("codex".into()),
+            name: None,
+            pm_eligible: false,
+        },
+        None,
+        Some("rejected-change".into()),
+    );
+    assert!(matches!(
+        rejected[0].event,
+        BackendEvent::AgentRosterError { .. }
+    ));
+    assert!(
+        runtime
+            .agent_roster_refreshed_events(&captured, &foreground, *event)
+            .is_empty(),
+        "a newer direct response invalidates an older background result"
+    );
+
+    assert!(runtime
+        .agent_roster_events(
+            &context,
+            &"read-client".into(),
+            gwt::agent_names::AgentRosterAction::Read,
+            None,
+            Some("fresh-read".into()),
+        )
+        .is_empty());
+    // This background read starts after the direct request began. Its completion
+    // must still be fenced when the direct receipt is delivered first.
+    runtime.refresh_agent_roster_for_project(&context);
+    drain_queued_blocking_tasks(&queued);
+    let (_, during_foreground, during_event) = latest_refresh();
+    let (pm_status_epoch, direct) = recorded_events
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|event| match recorded_project_payload(event) {
+            UserEvent::AgentRosterDispatchPrepared {
+                pm_status_epoch,
+                events,
+                ..
+            } => Some((pm_status_epoch.clone(), events.clone())),
+            _ => None,
+        })
+        .expect("direct read returns its client receipt");
+    assert!(direct.iter().all(
+        |event| matches!(&event.target, DispatchTarget::Client(client) if client == "read-client")
+    ));
+    let direct_revision = direct
+        .iter()
+        .find_map(|event| match &event.event {
+            BackendEvent::AgentRoster { roster, request_id }
+                if request_id.as_deref() == Some("fresh-read") =>
+            {
+                Some(roster.revision)
+            }
+            _ => None,
+        })
+        .expect("direct receipt retains its request id");
+    assert!(
+        matches!(during_event.as_ref(), BackendEvent::AgentRoster { roster, .. }
+        if roster.revision == direct_revision)
+    );
+    let direct = runtime.agent_roster_dispatch_prepared_events(&context, pm_status_epoch, direct);
+    assert!(!runtime.agent_roster_refresh_is_current(&context, &during_foreground));
+    for event in [
+        *during_event,
+        BackendEvent::AgentRosterError {
+            project_key: context.project_key.to_string(),
+            message: "old read failed".into(),
+            request_id: None,
+        },
+    ] {
+        assert!(runtime
+            .agent_roster_refreshed_events(&context, &during_foreground, event)
+            .is_empty());
+    }
+    // The existing queue reruns a mismatched completion so other clients also
+    // receive the latest project-wide view after the direct client-only reply.
+    runtime.refresh_agent_roster_for_project(&context);
+    drain_queued_blocking_tasks(&queued);
+    let (_, latest_foreground, latest_event) = latest_refresh();
+    let mut foreign = context.clone();
+    foreign.project_key = gwt_core::paths::project_scope_hash(&temp.path().join("foreign"));
+    runtime.note_agent_roster_response(&foreign, &direct);
+    runtime.invalidate_agent_roster_refreshes(&retired);
+    assert!(
+        runtime.agent_roster_refresh_is_current(&context, &latest_foreground),
+        "foreign or retired scope must not rotate the current project's token"
+    );
+    let broadcast =
+        runtime.agent_roster_refreshed_events(&context, &latest_foreground, *latest_event);
+    assert!(matches!(broadcast.as_slice(), [OutboundEvent {
+        target: DispatchTarget::Project(key), event: BackendEvent::AgentRoster { request_id: None, .. }, ..
+    }] if key.as_str() == context.project_key.as_str()));
+}
+
+#[test]
+fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = blocking_tasks;
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(&worktree).unwrap();
+    let member = gwt::agent_registry::reserve_new_pm_member(
+        &repo,
+        &runtime.sessions_dir,
+        &worktree,
+        "read-profile-test",
+    )
+    .unwrap()
+    .member;
+    let roster = gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir).unwrap();
+    let added = gwt::agent_names::mutate_project_roster(
+        &repo,
+        &runtime.sessions_dir,
+        gwt::agent_names::AgentRosterAction::Add {
+            model: None,
+            reasoning: None,
+            agent_id: Some("codex".into()),
+            name: Some("Selected PM".into()),
+            pm_eligible: true,
+        },
+        Some(roster.revision),
+    )
+    .unwrap();
+    let selected = added.members.last().unwrap();
+    assert_ne!(selected.agent_member_id, member.agent_member_id);
+    let context = runtime.project_contexts()[0].clone();
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    fs::write(&path, b"unreadable PM profile").unwrap();
+    for (id, available, action) in [
+        (
+            "unknown-read",
+            false,
+            gwt::agent_names::AgentRosterAction::Read,
+        ),
+        (
+            "repaired-read",
+            true,
+            gwt::agent_names::AgentRosterAction::Read,
+        ),
+        (
+            "selected-profile",
+            true,
+            gwt::agent_names::AgentRosterAction::SelectPm {
+                member_id: selected.agent_member_id.clone(),
+            },
+        ),
+        (
+            "stale-selection",
+            true,
+            gwt::agent_names::AgentRosterAction::SelectPm {
+                member_id: member.agent_member_id.clone(),
+            },
+        ),
+    ] {
+        if id == "repaired-read" {
+            gwt::pm_registry::save_pm_prefs(&path, &gwt::pm_registry::PmPrefs::default()).unwrap();
+        }
+        let expected_revision =
+            matches!(action, gwt::agent_names::AgentRosterAction::SelectPm { .. })
+                .then_some(added.revision);
+        let registry_before = fs::read(gwt::agent_registry::path()).unwrap();
+        assert!(runtime
+            .handle_frontend_event(
+                "read-client".into(),
+                FrontendEvent::AgentRoster {
+                    action,
+                    expected_revision,
+                    project_key: Some(context.project_key.to_string()),
+                    request_id: Some(id.into()),
+                }
+            )
+            .is_empty());
+        let matches_request = |event: &UserEvent| {
+            matches!(event, UserEvent::AgentRosterDispatchPrepared { events, .. } if events.iter().any(|event| matches!(&event.event,
+            BackendEvent::AgentRoster { request_id: Some(request), .. } | BackendEvent::AgentRosterError { request_id: Some(request), .. } if request == id)))
+        };
+        drain_queued_blocking_tasks(&queued_tasks);
+        let completion = recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|event| matches_request(event))
+            .unwrap()
+            .clone();
+        let UserEvent::AgentRosterDispatchPrepared {
+            context: captured,
+            pm_status_epoch,
+            events,
+        } = completion
+        else {
+            unreachable!()
+        };
+        assert_eq!(captured, context);
+        let events =
+            runtime.agent_roster_dispatch_prepared_events(&captured, pm_status_epoch, events);
+        assert!(events.iter().all(
+            |event| matches!(&event.target, DispatchTarget::Client(client) if client == "read-client")
+        ));
+        let roster = events.iter().find_map(|event| match &event.event {
+            BackendEvent::AgentRoster { roster, .. } => Some(roster),
+            _ => None,
+        });
+        if id == "stale-selection" {
+            assert!(roster
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("changed"));
+            assert!(events
+                .iter()
+                .all(|event| !matches!(event.event, BackendEvent::PmStatus { .. })));
+            assert_eq!(
+                fs::read(gwt::agent_registry::path()).unwrap(),
+                registry_before
+            );
+            continue;
+        }
+        if id == "selected-profile" {
+            assert!(roster.unwrap().error.is_none());
+        }
+        let status = events
+            .iter()
+            .find_map(|event| match &event.event {
+                BackendEvent::PmStatus { .. } => Some(&event.event),
+                _ => None,
+            })
+            .expect("Read and successful PM selection must refresh the PM editor");
+        match status {
+            BackendEvent::PmStatus {
+                project_key,
+                available: actual,
+                configured_member_id,
+                profile_revision,
+                running_member_id,
+                ..
+            } => {
+                assert_eq!(project_key, context.project_key.as_str());
+                assert_eq!(*actual, available);
+                assert!(running_member_id.is_none());
+                if available {
+                    assert_eq!(
+                        configured_member_id.as_deref(),
+                        Some(if id == "selected-profile" {
+                            selected.agent_member_id.as_str()
+                        } else {
+                            member.agent_member_id.as_str()
+                        })
+                    );
+                    assert!(profile_revision.is_some());
+                } else {
+                    assert!(profile_revision.is_none());
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    let capture_read =
+        |runtime: &mut AppRuntime, read_context: &super::super::ProjectContext, id: &str| {
+            assert!(runtime
+                .agent_roster_events(
+                    read_context,
+                    &"read-client".into(),
+                    gwt::agent_names::AgentRosterAction::Read,
+                    None,
+                    Some(id.into()),
+                )
+                .is_empty());
+            drain_queued_blocking_tasks(&queued_tasks);
+            recorded_events
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|event| {
+                    matches!(event, UserEvent::AgentRosterDispatchPrepared { events, .. }
+                if events.iter().any(|event| matches!(&event.event,
+                    BackendEvent::AgentRoster { request_id: Some(request), .. }
+                    if request == id)))
+                })
+                .unwrap()
+                .clone()
+        };
+    let dispatch_read = |runtime: &mut AppRuntime, completion: UserEvent| {
+        let UserEvent::AgentRosterDispatchPrepared {
+            context,
+            pm_status_epoch,
+            events,
+        } = completion
+        else {
+            panic!("expected prepared roster completion")
+        };
+        runtime.agent_roster_dispatch_prepared_events(&context, pm_status_epoch, events)
+    };
+    let save_profile = |runtime: &mut AppRuntime,
+                        write_context: &super::super::ProjectContext,
+                        request: &str,
+                        expected: String,
+                        profile| {
+        let saved = runtime.set_pm_launch_profile_events(
+            write_context,
+            &"read-client".into(),
+            super::super::pm::PmProfileEdit {
+                project_key: Some(write_context.project_key.to_string()),
+                member_id: Some(selected.agent_member_id.clone()),
+                request_id: Some(request.into()),
+                expected_profile_revision: Some(expected),
+                profile,
+            },
+        );
+        saved
+            .iter()
+            .find_map(|event| match (&event.target, &event.event) {
+                (
+                    DispatchTarget::Client(client),
+                    BackendEvent::PmLaunchProfileResult {
+                        success: true,
+                        request_id: Some(id),
+                        profile_revision: Some(revision),
+                        ..
+                    },
+                ) if client == "read-client" && id == request => Some(revision.clone()),
+                _ => None,
+            })
+            .expect("qualified real writer must acknowledge the saved profile")
+    };
+    // Materialize A through the writer so the later A -> B -> A has the exact
+    // original content identity, including the optional persisted profile.
+    let initial = gwt::pm_registry::load_pm_prefs(&path).unwrap();
+    let revision_a = save_profile(
+        &mut runtime,
+        &context,
+        "save-profile-a",
+        gwt::pm_registry::pm_profile_revision(&initial),
+        initial.settings.launch_profile_or_default(),
+    );
+    let profile_a = gwt::pm_registry::load_pm_prefs(&path).unwrap();
+    let read_a = capture_read(&mut runtime, &context, "before-profile-save");
+    assert!(
+        matches!(&read_a, UserEvent::AgentRosterDispatchPrepared { events, .. }
+        if events.iter().any(|event| matches!(&event.event,
+            BackendEvent::PmStatus { profile_revision: Some(revision), .. }
+            if revision == &revision_a)))
+    );
+    let mut profile_b = profile_a.settings.launch_profile_or_default();
+    profile_b.agent_id = if profile_b.agent_id == "claude" {
+        "codex"
+    } else {
+        "claude"
+    }
+    .into();
+    profile_b.model = None;
+    profile_b.reasoning = None;
+    assert_ne!(profile_b, profile_a.settings.launch_profile_or_default());
+    let revision_b = save_profile(
+        &mut runtime,
+        &context,
+        "save-profile-b",
+        revision_a.clone(),
+        profile_b,
+    );
+    assert_ne!(revision_b, revision_a);
+    let UserEvent::AgentRosterDispatchPrepared {
+        events: captured_events,
+        ..
+    } = &read_a
+    else {
+        unreachable!()
+    };
+    let receipt_a = serde_json::to_value(&captured_events[0].event).unwrap();
+    let delivered = dispatch_read(&mut runtime, read_a);
+    assert!(
+        delivered
+            .iter()
+            .all(|event| !matches!(event.event, BackendEvent::PmStatus { .. })),
+        "an in-flight Read must not replace the newer successfully saved PM profile"
+    );
+    assert!(matches!(delivered.as_slice(), [OutboundEvent {
+        target: DispatchTarget::Client(client),
+        event: BackendEvent::AgentRoster { request_id: Some(request), roster }, ..
+    }] if client == "read-client" && request == "before-profile-save"
+        && roster.project_key == context.project_key.as_str()));
+    assert_eq!(
+        serde_json::to_value(&delivered[0].event).unwrap(),
+        receipt_a
+    );
+
+    // Roster request/receipt rotations do not invalidate another unchanged PM read.
+    let first = capture_read(&mut runtime, &context, "unchanged-first");
+    let second = capture_read(&mut runtime, &context, "unchanged-second");
+    for (completion, id) in [(first, "unchanged-first"), (second, "unchanged-second")] {
+        let delivered = dispatch_read(&mut runtime, completion);
+        assert!(delivered.iter().any(|event| matches!(&event.event,
+            BackendEvent::PmStatus { profile_revision: Some(revision), .. }
+            if revision == &revision_b)));
+        assert!(delivered.iter().any(|event| matches!((&event.target, &event.event),
+            (DispatchTarget::Client(client), BackendEvent::AgentRoster { request_id: Some(request), .. })
+            if client == "read-client" && request == id)));
+    }
+    assert_eq!(
+        save_profile(
+            &mut runtime,
+            &context,
+            "restore-profile-a",
+            revision_b,
+            profile_a.settings.launch_profile_or_default()
+        ),
+        revision_a
+    );
+    let restored = capture_read(&mut runtime, &context, "restored-profile-a");
+    let delivered = dispatch_read(&mut runtime, restored.clone());
+    assert!(
+        delivered.iter().any(|event| matches!(&event.event,
+        BackendEvent::PmStatus { profile_revision: Some(revision), .. }
+        if revision == &revision_a)),
+        "a fresh Read accepts an actual A -> B -> A profile write"
+    );
+    // An unproven epoch must withhold only the auxiliary PM status.
+    let mut unproven = restored.clone();
+    let UserEvent::AgentRosterDispatchPrepared {
+        pm_status_epoch, ..
+    } = &mut unproven
+    else {
+        unreachable!()
+    };
+    *pm_status_epoch = None;
+    let unproven = dispatch_read(&mut runtime, unproven);
+    let missing_epoch_rejected = unproven
+        .iter()
+        .all(|event| !matches!(event.event, BackendEvent::PmStatus { .. }));
+    assert!(matches!(unproven.first(), Some(OutboundEvent {
+        target: DispatchTarget::Client(client),
+        event: BackendEvent::AgentRoster { request_id: Some(request), .. }, ..
+    }) if client == "read-client" && request == "restored-profile-a"));
+    assert_eq!(
+        serde_json::to_value(&unproven[0].event).unwrap(),
+        serde_json::to_value(&delivered[0].event).unwrap()
+    );
+
+    // A legacy tab alias is logically current and shares the canonical PM owner.
+    let alias_id = "tab-alias";
+    runtime.tabs.push(sample_project_tab(
+        alias_id,
+        "Alias",
+        repo.clone(),
+        ProjectKind::Git,
+        &[],
+    ));
+    runtime.project_tab_incarnations.insert(
+        alias_id.into(),
+        runtime.project_tab_incarnations[&context.tab_id].clone(),
+    );
+    let alias = runtime.project_context(alias_id).unwrap();
+    assert!(runtime.project_context_is_current(&alias));
+    assert!(runtime.project_state(&alias).is_none());
+    assert_eq!(
+        runtime.project_state_for_tab(alias_id).unwrap().context,
+        context
+    );
+    let alias_read = capture_read(&mut runtime, &alias, "valid-alias-read");
+    let alias_delivered = dispatch_read(&mut runtime, alias_read);
+    assert!(alias_delivered.iter().any(|event| matches!(&event.event,
+        BackendEvent::PmStatus { profile_revision: Some(revision), .. } if revision == &revision_a)),
+        "a current alias must retain its PM reload");
+    let owner_read = capture_read(&mut runtime, &context, "owner-before-alias-save");
+    let mut alias_profile_b = profile_a.settings.launch_profile_or_default();
+    alias_profile_b.agent_id = if alias_profile_b.agent_id == "claude" {
+        "codex"
+    } else {
+        "claude"
+    }
+    .into();
+    let alias_revision_b = save_profile(
+        &mut runtime,
+        &alias,
+        "alias-save-b",
+        revision_a.clone(),
+        alias_profile_b,
+    );
+    assert_ne!(alias_revision_b, revision_a);
+    let owner_delivered = dispatch_read(&mut runtime, owner_read);
+    let alias_save_invalidated = owner_delivered
+        .iter()
+        .all(|event| !matches!(event.event, BackendEvent::PmStatus { .. }));
+    assert!(matches!(owner_delivered.first(), Some(OutboundEvent {
+        target: DispatchTarget::Client(client),
+        event: BackendEvent::AgentRoster { request_id: Some(request), .. }, ..
+    }) if client == "read-client" && request == "owner-before-alias-save"));
+    let recovered = capture_read(&mut runtime, &alias, "alias-after-save");
+    assert!(dispatch_read(&mut runtime, recovered).iter().any(|event| matches!(&event.event,
+        BackendEvent::PmStatus { profile_revision: Some(revision), .. } if revision == &alias_revision_b)));
+
+    // Recreating the owner resets its numeric epoch; an unchanged logical
+    // alias must not mistake a predecessor owner's epoch zero for its successor.
+    runtime.project_states = super::super::initial_project_states(&HashMap::from([(
+        context.tab_id.clone(),
+        runtime.project_tab_incarnations[&context.tab_id].clone(),
+    )]));
+    let previous_owner_read = capture_read(&mut runtime, &alias, "before-owner-recreated");
+    assert_eq!(
+        runtime
+            .project_state_for_tab(alias_id)
+            .unwrap()
+            .pm_status_epoch
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    runtime
+        .project_tab_incarnations
+        .get_mut(&context.tab_id)
+        .unwrap()
+        .generation += 1;
+    runtime.project_states = super::super::initial_project_states(&HashMap::from([(
+        context.tab_id.clone(),
+        runtime.project_tab_incarnations[&context.tab_id].clone(),
+    )]));
+    assert_eq!(
+        runtime
+            .project_state_for_tab(alias_id)
+            .unwrap()
+            .pm_status_epoch
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(runtime.project_context_is_current(&alias));
+    let recreated_delivered = dispatch_read(&mut runtime, previous_owner_read);
+    let owner_recreated_rejected = recreated_delivered
+        .iter()
+        .all(|event| !matches!(event.event, BackendEvent::PmStatus { .. }));
+    assert!(matches!(recreated_delivered.first(), Some(OutboundEvent {
+        target: DispatchTarget::Client(client),
+        event: BackendEvent::AgentRoster { request_id: Some(request), .. }, ..
+    }) if client == "read-client" && request == "before-owner-recreated"));
+    let fresh_alias = capture_read(&mut runtime, &alias, "alias-new-owner");
+    assert!(
+        dispatch_read(&mut runtime, fresh_alias)
+            .iter()
+            .any(|event| matches!(&event.event, BackendEvent::PmStatus { .. })),
+        "a fresh alias Read recovers against the recreated owner"
+    );
+    assert!(missing_epoch_rejected && alias_save_invalidated && owner_recreated_rejected,
+        "PM status requires proven owner freshness: missing epoch rejected={missing_epoch_rejected}, alias save invalidated old owner Read={alias_save_invalidated}, recreated owner rejected predecessor Read={owner_recreated_rejected}");
+    let context = runtime.project_context(&context.tab_id).unwrap();
+    let restored = capture_read(&mut runtime, &context, "current-owner-scope-fence");
+    let UserEvent::AgentRosterDispatchPrepared {
+        pm_status_epoch,
+        events,
+        ..
+    } = restored
+    else {
+        unreachable!()
+    };
+
+    assert!(!gwt::issue_monitor_prefs_path_for_repo_path(&repo).exists());
+    let mut foreign = context.clone();
+    foreign.project_key = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+    assert!(!runtime.project_context_is_current(&foreign));
+    assert!(runtime
+        .agent_roster_dispatch_prepared_events(&foreign, pm_status_epoch.clone(), events.clone())
+        .is_empty());
+    runtime.project_tab_incarnations.remove(&context.tab_id);
+    assert!(runtime
+        .agent_roster_dispatch_prepared_events(&context, pm_status_epoch, events)
+        .is_empty());
+    assert!(
+        !runtime.project_context_is_current(&context),
+        "the prepared roster dispatch guard drops this completion after project retirement"
     );
 }

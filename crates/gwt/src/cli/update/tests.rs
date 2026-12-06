@@ -6,15 +6,12 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
 use super::ops::UpdateCliOps;
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
 use gwt_core::update::{InstallerKind, PreparedPayload, UpdateState};
-
-// Mutex to serialize tests that mutate the process-global CI environment variable.
-static CI_ENV_MUTEX: Mutex<()> = Mutex::new(());
 
 struct FakeUpdateCliOps {
     is_ci: bool,
@@ -46,7 +43,7 @@ impl FakeUpdateCliOps {
                 latest: "1.1.0".to_string(),
                 release_url: "https://example.test/release".to_string(),
                 asset_url: asset_url.map(str::to_string),
-                checked_at: chrono::Utc::now(),
+                checked_at: gwt_core::timestamp::UtcTimestamp::now(),
             },
             current_exe: Ok(PathBuf::from("C:/gwt/gwt.exe")),
             current_args: vec!["update".to_string(), "--check".to_string()],
@@ -148,7 +145,8 @@ impl UpdateCliOps for FakeUpdateCliOps {
         current_exe: &Path,
         payload: &Path,
         args_file: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<u32, String> {
+        assert!(update::load_update_resume_marker().is_some());
         self.apply_calls.push((
             helper_exe.to_path_buf(),
             old_pid,
@@ -156,7 +154,7 @@ impl UpdateCliOps for FakeUpdateCliOps {
             payload.to_path_buf(),
             args_file.to_path_buf(),
         ));
-        self.spawn_apply_result.clone()
+        self.spawn_apply_result.clone().map(|()| std::process::id())
     }
 
     fn spawn_internal_run_installer(
@@ -167,7 +165,8 @@ impl UpdateCliOps for FakeUpdateCliOps {
         installer: &Path,
         kind: InstallerKind,
         args_file: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<u32, String> {
+        assert!(update::load_update_resume_marker().is_some());
         self.installer_calls.push((
             helper_exe.to_path_buf(),
             old_pid,
@@ -176,7 +175,9 @@ impl UpdateCliOps for FakeUpdateCliOps {
             kind,
             args_file.to_path_buf(),
         ));
-        self.spawn_installer_result.clone()
+        self.spawn_installer_result
+            .clone()
+            .map(|()| std::process::id())
     }
 }
 
@@ -224,7 +225,7 @@ fn running_gui_dispatch_stages_the_requested_payload_and_authenticates() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
     let _home = ScopedGwtHome::set(home.path());
-    let _force = gwt_core::test_support::ScopedEnvVar::unset("GWT_FORCE_NEW_INSTANCE");
+    let _force = ScopedEnvOverride::unset("GWT_FORCE_NEW_INSTANCE");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut holder = crate::cli::tray::lock::acquire(&gwt_core::paths::gwt_home()).unwrap();
     holder
@@ -306,23 +307,15 @@ fn parse_flag_u32_parses_number() {
 
 #[test]
 fn run_check_only_returns_zero_in_ci() {
-    let _guard = CI_ENV_MUTEX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::env::set_var("CI", "true");
+    let _ci = ScopedEnvOverride::set("CI", "true");
     let code = run(UpdateRunMode::CheckOnly);
-    std::env::remove_var("CI");
     assert_eq!(code, 0);
 }
 
 #[test]
 fn run_apply_returns_zero_in_ci() {
-    let _guard = CI_ENV_MUTEX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::env::set_var("CI", "true");
+    let _ci = ScopedEnvOverride::set("CI", "true");
     let code = run(UpdateRunMode::Apply);
-    std::env::remove_var("CI");
     assert_eq!(code, 0);
 }
 
@@ -378,7 +371,7 @@ fn run_with_covers_ci_and_non_available_states() {
 
     let mut up_to_date = FakeUpdateCliOps::available(Some("https://example.test/gwt.zip"));
     up_to_date.state = UpdateState::UpToDate {
-        checked_at: Some(chrono::Utc::now()),
+        checked_at: Some(gwt_core::timestamp::UtcTimestamp::now()),
     };
     assert!(matches!(
         run_with(&mut up_to_date, UpdateRunMode::Apply),
@@ -389,7 +382,8 @@ fn run_with_covers_ci_and_non_available_states() {
     let mut failed = FakeUpdateCliOps::available(Some("https://example.test/gwt.zip"));
     failed.state = UpdateState::Failed {
         message: "network down".to_string(),
-        failed_at: chrono::Utc::now(),
+        failed_at: gwt_core::timestamp::UtcTimestamp::now(),
+        retry_at: None,
     };
     assert!(matches!(
         run_with(&mut failed, UpdateRunMode::Apply),
@@ -464,6 +458,8 @@ fn run_with_covers_prepare_current_exe_and_restart_arg_failures() {
 
 #[test]
 fn run_with_covers_helper_copy_and_spawn_paths() {
+    let home = tempfile::tempdir().unwrap();
+    let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let mut apply = FakeUpdateCliOps::available(Some("https://example.test/gwt.zip"));
     assert!(matches!(
         run_with(&mut apply, UpdateRunMode::Apply),
@@ -476,6 +472,17 @@ fn run_with_covers_helper_copy_and_spawn_paths() {
     }
     assert_eq!(apply.apply_calls.len(), 1);
     assert!(apply.stdout.contains("restarting"));
+    let mut marker = update::load_update_resume_marker().expect("portable apply marker");
+    assert_eq!(marker.to_version, "1.1.0");
+    assert_eq!(marker.helper_pid, Some(std::process::id()));
+    assert!(update::settle_cli_update_resume_marker("1.0.0", UtcTimestamp::now()).is_none());
+    assert_eq!(update::load_update_resume_marker(), Some(marker.clone()));
+    assert!(update::load_update_apply_result().is_none());
+    marker.helper_pid = None;
+    update::persist_update_resume_marker(&marker).unwrap();
+    let settled = update::settle_cli_update_resume_marker("1.1.0", UtcTimestamp::now()).unwrap();
+    assert_eq!(settled.result.outcome, UpdateApplyOutcome::Success);
+    assert_eq!(update::load_update_apply_result(), Some(settled.result));
 
     let mut apply_error = FakeUpdateCliOps::available(Some("https://example.test/gwt.zip"));
     apply_error.spawn_apply_result = Err("spawn failed".to_string());
@@ -484,6 +491,7 @@ fn run_with_covers_helper_copy_and_spawn_paths() {
         RunOutcome::Code(1)
     ));
     assert!(apply_error.stderr.contains("Failed to apply update"));
+    assert!(gwt_core::update::load_update_resume_marker().is_none());
 
     let mut helper_error = FakeUpdateCliOps::available(Some("https://example.test/gwt.zip"));
     helper_error.make_helper_copy_result = Err("copy failed".to_string());
@@ -501,6 +509,7 @@ fn run_with_covers_helper_copy_and_spawn_paths() {
             RunOutcome::ExitSuccess
         ));
         assert!(helper_error.helper_copy_calls.is_empty());
+        gwt_core::update::clear_update_resume_marker().unwrap();
     }
 
     let mut installer = FakeUpdateCliOps::available(Some("https://example.test/gwt.msi"));
@@ -513,6 +522,14 @@ fn run_with_covers_helper_copy_and_spawn_paths() {
         RunOutcome::ExitSuccess
     ));
     assert_eq!(installer.installer_calls.len(), 1);
+    let mut marker = update::load_update_resume_marker().expect("installer apply marker");
+    assert_eq!(marker.to_version, "1.1.0");
+    assert_eq!(marker.helper_pid, Some(std::process::id()));
+    marker.helper_pid = None;
+    update::persist_update_resume_marker(&marker).unwrap();
+    let settled = update::settle_cli_update_resume_marker("1.0.0", UtcTimestamp::now()).unwrap();
+    assert_eq!(settled.result.outcome, UpdateApplyOutcome::Failure);
+    assert_eq!(update::load_update_apply_result(), Some(settled.result));
 
     let mut installer_error = FakeUpdateCliOps::available(Some("https://example.test/gwt.msi"));
     installer_error.prepare_update_result = Ok(PreparedPayload::Installer {
@@ -525,4 +542,5 @@ fn run_with_covers_helper_copy_and_spawn_paths() {
         RunOutcome::Code(1)
     ));
     assert!(installer_error.stderr.contains("Failed to apply update"));
+    assert!(gwt_core::update::load_update_resume_marker().is_none());
 }

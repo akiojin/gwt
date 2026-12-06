@@ -25,6 +25,69 @@ fn parse(agent: AgentId, records: &[Value]) -> PmConversationSnapshot {
 }
 
 #[test]
+fn native_record_excerpts_project_only_visible_conversation_text() {
+    for (agent, fixture, user_id, assistant_id, user_text) in [
+        (
+            AgentId::ClaudeCode,
+            include_bytes!("fixtures/claude-chat.jsonl").as_slice(),
+            "claude-human",
+            "claude-answer",
+            "Human question",
+        ),
+        (
+            AgentId::Codex,
+            include_bytes!("fixtures/codex-chat.jsonl").as_slice(),
+            "codex-human",
+            "codex-answer",
+            "Human question\nAdditional context",
+        ),
+    ] {
+        let result = parse_native(&agent, fixture, "conversation", Path::new("/work/project"));
+        let identity = serde_json::to_vec(&(agent.command(), "conversation", user_id)).unwrap();
+        let source_id = format!("native:{}", gwt_core::pm_authorization::digest(&identity));
+        let source_key = gwt_core::pm_authorization::digest(source_id.as_bytes());
+        assert_eq!(result.availability, PmConversationAvailability::Ready);
+        assert_eq!(result.conversation_id.as_deref(), Some("conversation"));
+        assert_eq!(
+            result.messages,
+            vec![
+                PmConversationMessage {
+                    id: user_id.into(),
+                    role: PmConversationRole::User,
+                    text: user_text.into(),
+                    timestamp: None,
+                    source_key: Some(source_key.clone()),
+                },
+                PmConversationMessage {
+                    id: assistant_id.into(),
+                    role: PmConversationRole::Assistant,
+                    text: "Assistant reply".into(),
+                    timestamp: None,
+                    source_key: None,
+                },
+            ],
+            "{agent:?} must exclude internal records while preserving text block order"
+        );
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            value["messages"][0]["source_key"], source_key,
+            "{agent:?} human messages must match captured native sources"
+        );
+        assert!(value["messages"][1].get("source_key").is_none());
+        assert!(!value.to_string().contains(&source_id));
+        let mut legacy = value;
+        legacy["messages"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_key");
+        let legacy: PmConversationSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(serde_json::to_value(legacy).unwrap()["messages"][0]
+            .get("source_key")
+            .is_none());
+    }
+}
+
+#[test]
 fn claude_keeps_text_and_ignores_tools_meta_and_silent_cycles() {
     let mut meta = claude_message("meta", "user", json!("hidden reminder"));
     meta["isMeta"] = json!(true);
@@ -101,6 +164,71 @@ fn codex_uses_response_items_only_and_deduplicates_item_ids() {
 }
 
 #[test]
+fn codex_excludes_explicit_nonhuman_origins() {
+    let row = json!({"type":"response_item","payload":{"type":"message","id":"human",
+        "role":"user","origin":{"kind":"human"},"content":[{"type":"input_text","text":"A real question"}]}});
+    let mut outer = row.clone();
+    outer["payload"]["id"] = json!("outer-automation");
+    outer["origin"] = json!({"kind":"task-notification"});
+    let mut inner = row.clone();
+    inner["payload"]["id"] = json!("inner-automation");
+    inner["payload"]["origin"] = json!({"kind":"task-notification"});
+    let result = parse(AgentId::Codex, &[codex_meta(), row, outer, inner]);
+    assert_eq!(
+        result
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["human"]
+    );
+}
+
+#[test]
+fn reports_only_turns_are_hidden_in_both_native_conversations() {
+    const REPORTS_ONLY: &str = "[gwt] Reports only";
+    let codex_message = |id: &str, role: &str, text: &str| {
+        let block = if role == "user" {
+            "input_text"
+        } else {
+            "output_text"
+        };
+        json!({"type":"response_item","payload":{"type":"message","id":id,
+            "role":role,"content":[{"type":block,"text":text}]}})
+    };
+    for result in [
+        parse(
+            AgentId::ClaudeCode,
+            &[
+                claude_message("question", "user", json!(REPORTS_ONLY)),
+                claude_message("reply", "assistant", json!("Here is my answer.")),
+                claude_message("routine", "assistant", json!(REPORTS_ONLY)),
+                claude_message("completed", "assistant", json!("The work is complete.")),
+            ],
+        ),
+        parse(
+            AgentId::Codex,
+            &[
+                codex_meta(),
+                codex_message("question", "user", REPORTS_ONLY),
+                codex_message("reply", "assistant", "Here is my answer."),
+                codex_message("routine", "assistant", REPORTS_ONLY),
+                codex_message("completed", "assistant", "The work is complete."),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            result
+                .messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["question", "reply", "completed"]
+        );
+    }
+}
+
+#[test]
 fn metadata_identity_is_required_before_text_is_disclosed() {
     let mut wrong = codex_meta();
     wrong["payload"]["id"] = json!("foreign");
@@ -141,6 +269,11 @@ fn missing_conversation_and_unsupported_provider_have_explicit_states() {
 #[test]
 fn known_internal_prompts_are_hidden_without_erasing_human_mentions() {
     let wake = format!("[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close). {} {} {}", crate::pm_registry::PM_STEERING_WAKE_CLAUSE, crate::pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE, crate::pm_registry::PM_CYCLE_REPORTING_CLAUSE);
+    let portable_wake = format!("[gwt] Scheduled supervision tick: reconcile now: read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close). {} {} {}", crate::pm_registry::PM_STEERING_WAKE_CLAUSE, crate::pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE, crate::pm_registry::PM_CYCLE_REPORTING_CLAUSE);
+    let quoted_wake = format!("Explain this notification: {portable_wake}");
+    let mixed_wake = format!("{portable_wake}\nこれは何を意味しますか？");
+    let combined_wake = format!("{portable_wake}\n$gwt-pm");
+    let mixed_combined_wake = format!("{portable_wake}\n説明してください\n$gwt-pm");
     let delivery = crate::pm_registry::protected_pm_delivery_prompt(
         "00000000-0000-4000-8000-000000000001",
         "injected",
@@ -151,8 +284,13 @@ fn known_internal_prompts_are_hidden_without_erasing_human_mentions() {
         &[
             claude_message("bootstrap", "user", json!("$gwt-pm")),
             claude_message("wake", "user", json!(wake)),
+            claude_message("portable-wake", "user", json!(portable_wake)),
             claude_message("delivery", "user", json!(delivery)),
             claude_message("human", "user", json!("[gwt] please explain this prefix")),
+            claude_message("quoted-wake", "user", json!(quoted_wake)),
+            claude_message("mixed-wake", "user", json!(mixed_wake)),
+            claude_message("combined-wake", "user", json!(combined_wake)),
+            claude_message("mixed-combined-wake", "user", json!(mixed_combined_wake)),
         ],
     );
     assert_eq!(
@@ -161,7 +299,12 @@ fn known_internal_prompts_are_hidden_without_erasing_human_mentions() {
             .iter()
             .map(|m| m.text.as_str())
             .collect::<Vec<_>>(),
-        ["[gwt] please explain this prefix"]
+        [
+            "[gwt] please explain this prefix",
+            quoted_wake.as_str(),
+            mixed_wake.as_str(),
+            mixed_combined_wake.as_str(),
+        ]
     );
 }
 
@@ -497,4 +640,124 @@ fn reader_does_not_reuse_another_identity_home_or_source() {
         reader.read_for_session(&session).messages[0].text,
         "Other provider"
     );
+}
+
+#[test]
+fn home_reads_older_pages_by_message_id_without_reparsing_the_transcript() {
+    let _env = gwt_core::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", home.path());
+    let dir = home.path().join("projects/project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let records: Vec<_> = (0..251)
+        .map(|index| claude_message(&index.to_string(), "user", json!("Message")))
+        .collect();
+    std::fs::write(dir.join("conversation.jsonl"), lines(&records)).unwrap();
+    let mut session = Session::new(Path::new("/work/project"), "pm", AgentId::ClaudeCode);
+    session.agent_session_id = Some("conversation".to_owned());
+    let mut reader = PmConversationReader::default();
+
+    let latest = reader.read_home_page(&session, None);
+    assert_eq!(latest.latest.messages.len(), 50);
+    assert_eq!(latest.latest.messages[0].id, "201");
+    assert!(latest.has_older);
+    let processed = reader.processed_bytes;
+
+    let older = reader.read_home_page(&session, Some("201"));
+    assert_eq!(older.latest, latest.latest);
+    assert_eq!(older.older_messages.len(), 50);
+    assert_eq!(older.older_messages[0].id, "151");
+    assert_eq!(older.older_messages[49].id, "200");
+    assert!(older.has_older);
+
+    let first = reader.read_home_page(&session, Some("1"));
+    assert_eq!(first.older_messages.len(), 1);
+    assert_eq!(first.older_messages[0].id, "0");
+    assert!(!first.has_older);
+    assert_eq!(reader.processed_bytes, processed);
+    assert_eq!(
+        reader.read_for_session(&session).messages.len(),
+        MAX_MESSAGES
+    );
+}
+
+/// Issue #8086: Claude records a message submitted while the PM is mid-turn
+/// as a `queued_command` attachment instead of a `user` record. It is the
+/// owner's turn, so every reader of the native history shows it; generated
+/// queued commands stay hidden.
+#[test]
+fn claude_shows_owner_messages_absorbed_mid_turn() {
+    fn queued(id: &str, prompt: &str, origin: Value, human_turn: Option<bool>) -> Value {
+        let mut attachment = json!({"type":"queued_command","prompt":prompt,"commandMode":"prompt",
+            "source_uuid":format!("{id}-source"),"origin":origin,"timestamp":"2026-11-28T06:00:00.000Z"});
+        if let Some(human_turn) = human_turn {
+            attachment["humanTurn"] = json!(human_turn);
+        }
+        json!({"uuid":id,"sessionId":"conversation","cwd":"/work/project","type":"attachment",
+            "isSidechain":false,"timestamp":"2026-11-28T06:00:00.100Z","attachment":attachment})
+    }
+    let hook = json!({"uuid":"hook","sessionId":"conversation","cwd":"/work/project","type":"attachment",
+        "attachment":{"type":"hook_additional_context","content":["hidden hook context"]}});
+    let result = parse(
+        AgentId::ClaudeCode,
+        &[
+            claude_message("first", "user", json!("First request")),
+            claude_message("working", "assistant", json!([{"type":"text","text":"Working"}])),
+            queued("owner", "Owner follow-up", json!({"kind":"human"}), Some(true)),
+            queued(
+                "notification",
+                "<task-notification>\n<task-id>t</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>",
+                json!({"kind":"task-notification"}),
+                None,
+            ),
+            queued("unmarked", "Not a human turn", json!({"kind":"human"}), None),
+            queued("wake", "$gwt-pm", json!({"kind":"human"}), Some(true)),
+            hook,
+            claude_message("reply", "assistant", json!([{"type":"text","text":"Reply"}])),
+        ],
+    );
+    assert_eq!(result.availability, PmConversationAvailability::Ready);
+    let visible: Vec<_> = result
+        .messages
+        .iter()
+        .map(|message| {
+            (
+                message.id.as_str(),
+                message.role.clone(),
+                message.text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        visible,
+        [
+            ("first", PmConversationRole::User, "First request"),
+            ("working", PmConversationRole::Assistant, "Working"),
+            ("owner", PmConversationRole::User, "Owner follow-up"),
+            ("reply", PmConversationRole::Assistant, "Reply"),
+        ]
+    );
+    let owner = &result.messages[2];
+    assert_eq!(owner.timestamp.as_deref(), Some("2026-11-28T06:00:00.000Z"));
+    assert!(
+        owner.source_key.is_some(),
+        "an owner turn is a native request source"
+    );
+}
+
+#[test]
+fn claude_queued_owner_message_requires_this_conversation_identity() {
+    let foreign = json!({"uuid":"owner","sessionId":"other","cwd":"/work/project","type":"attachment",
+        "attachment":{"type":"queued_command","prompt":"Owner follow-up","commandMode":"prompt",
+            "origin":{"kind":"human"},"humanTurn":true}});
+    let result = parse(
+        AgentId::ClaudeCode,
+        &[
+            claude_message("first", "user", json!("First request")),
+            foreign,
+        ],
+    );
+    assert_eq!(result.availability, PmConversationAvailability::Unavailable);
 }

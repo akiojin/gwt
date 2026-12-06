@@ -50,10 +50,10 @@ test.describe("Project Manager Settings", () => {
       const intervalError = panel.locator(
         '[data-role="pm-loop-interval-error"]',
       );
-      const pauseToggle = panel.locator('[data-role="pm-pause-toggle"]');
+      // Issue #7728 AC-2: the patrol has no Pause/Resume of its own.
       const autonomyStatus = panel.locator('[data-role="pm-autonomy-status"]');
-      const sharedPause = page.locator(
-        '#pm-settings-shared-test-mount [data-role="pm-pause-toggle"]',
+      const sharedStatus = page.locator(
+        '#pm-settings-shared-test-mount [data-role="pm-autonomy-status"]',
       );
       const launcher = page.locator("#op-pm-entry");
 
@@ -65,19 +65,65 @@ test.describe("Project Manager Settings", () => {
       await expect(interval).toHaveValue("60");
       await expect(sharedMount).toHaveValue("60");
       const originalInterval = await interval.inputValue();
-      await expect(pauseToggle).toHaveAttribute("aria-pressed", "false");
+      await expect(panel.locator('[data-role="pm-pause-toggle"]')).toHaveCount(0);
+      await expect(autonomyStatus).toHaveText("Autonomous loop active");
       const originalPmState = await launcher.getAttribute("data-pm-state");
       const originalPmCount = await page.locator('.workspace-window[data-pm="true"]').count();
       const originalMonitorEnabled = await monitorEnabled(page);
 
       try {
+        await interval.focus();
+        const burst = await page.evaluate(async () => {
+          const panels = [
+            document.querySelector('.workspace-window[data-preset="settings"] [data-settings-panel="project-manager"]')!,
+            document.getElementById("pm-settings-shared-test-mount")!,
+          ];
+          const lines = panels.map(root => root.querySelector('[data-role="pm-running-as"]')!);
+          const before = lines.map(line => line.textContent);
+          const active = document.activeElement;
+          const status = (window as any).__gwtPlaywrightMessages.findLast((entry: any) =>
+            entry.payload?.kind === "pm_status").payload;
+          const renders = [0, 0];
+          const observers = lines.map((line, index) => {
+            const observer = new MutationObserver(records => { renders[index] += records.length; });
+            observer.observe(line, { childList: true });
+            return observer;
+          });
+          try {
+            // The bridge calls receive synchronously, after transport batching.
+            // This measures the actual app-owned Settings mounts.
+            for (let index = 1; index <= 50; index++) {
+              window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
+                detail: { ...status, is_running: true, running_agent_id: "codex",
+                  running_model: `frame-${index}`, running_reasoning: null,
+                  agent_options: [{ id: "codex", name: "Codex" }], loop_interval_secs: 60 + index,
+                  loop_interval_secs_decimal: String(60 + index) },
+              }));
+            }
+            const immediate = lines.map(line => line.textContent);
+            await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+            return { unchanged: immediate.every((text, index) => text === before[index]),
+              renders, latest: lines.map(line => line.textContent),
+              values: panels.map(root => (root.querySelector('[data-role="pm-loop-interval"]') as HTMLInputElement).value),
+              focusRetained: document.activeElement === active };
+          } finally {
+            observers.forEach(observer => observer.disconnect());
+            window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: status }));
+          }
+        });
+        expect(burst).toEqual({ unchanged: true, renders: [1, 1],
+          latest: ["Running as: Codex · Model: frame-50", "Running as: Codex · Model: frame-50"],
+          values: ["110", "110"], focusRetained: true });
+        await testInfo.attach("pm-settings-frame-burst", { body: JSON.stringify(burst), contentType: "application/json" });
+        await expect(interval).toHaveValue(originalInterval);
+
         await injectPmStatus(page, { available: false });
         await expect(interval).toHaveValue("60");
         await expect(interval).toBeDisabled();
         await expect(sharedMount).toHaveValue("60");
         await expect(sharedMount).toBeDisabled();
-        await expect(pauseToggle).toBeDisabled();
-        await expect(sharedPause).toBeDisabled();
+        await expect(autonomyStatus).toHaveText("Autonomous loop unavailable");
+        await expect(sharedStatus).toHaveText("Autonomous loop unavailable");
 
         const refreshCursor = await messageCursor(page);
         // Issue #4538: a Project tab re-hydrates through its own scope
@@ -88,8 +134,8 @@ test.describe("Project Manager Settings", () => {
         await expect(interval).toBeEnabled();
         await expect(sharedMount).toHaveValue(originalInterval);
         await expect(sharedMount).toBeEnabled();
-        await expect(pauseToggle).toBeEnabled();
-        await expect(sharedPause).toBeEnabled();
+        await expect(autonomyStatus).toHaveText("Autonomous loop active");
+        await expect(sharedStatus).toHaveText("Autonomous loop active");
 
         await interval.fill("9");
         await interval.press("Tab");
@@ -104,16 +150,17 @@ test.describe("Project Manager Settings", () => {
         await expect(intervalError).toBeHidden();
         await expect(interval).toHaveAttribute("aria-invalid", "false");
 
+        // Issue #7728: the one project stop pauses the patrol together with
+        // Issues assignment, and keeps the PM resident.
         const pauseCursor = await messageCursor(page);
-        await pauseToggle.click();
+        await sendLiveGwtEvent(page, { kind: "set_project_autonomy", running: false });
         await waitForPmPaused(page, pauseCursor, true);
-        await expect(pauseToggle).toHaveText("Resume");
-        await expect(sharedPause).toHaveText("Resume");
-        await expect(autonomyStatus).toHaveText("Autonomous loop paused");
+        await expect(autonomyStatus).toHaveText("Autonomous loop stopped with the project");
+        await expect(sharedStatus).toHaveText("Autonomous loop stopped with the project");
         await expect(launcher).toHaveAttribute("data-pm-paused", "true");
         await expect(launcher).toHaveAttribute("data-pm-state", originalPmState!);
         await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(originalPmCount);
-        expect(await monitorEnabled(page)).toBe(originalMonitorEnabled);
+        expect(await monitorEnabled(page)).toBe(false);
 
         await page.reload();
         await suppressStartupOverlays(page);
@@ -121,9 +168,7 @@ test.describe("Project Manager Settings", () => {
         await openProjectManagerSettings(page);
         const reloadedInterval = pmInterval(page);
         await expect(reloadedInterval).toHaveValue("10");
-        await expect(pauseToggle).toHaveText("Resume");
-        await expect(pauseToggle).toHaveAttribute("aria-pressed", "true");
-        await expect(autonomyStatus).toHaveText("Autonomous loop paused");
+        await expect(autonomyStatus).toHaveText("Autonomous loop stopped with the project");
         await expect(launcher).toHaveAttribute("data-pm-paused", "true");
 
         const expectedTheme = testInfo.project.name.endsWith("light")
@@ -145,10 +190,15 @@ test.describe("Project Manager Settings", () => {
           });
         }
 
+        // Restore the original state through the same operation.
         const resumeCursor = await messageCursor(page);
-        await pauseToggle.click();
-        await waitForPmPaused(page, resumeCursor, false);
-        await expect(pauseToggle).toHaveText("Pause");
+        await sendLiveGwtEvent(page, { kind: "set_project_autonomy", running: originalMonitorEnabled });
+        if (originalMonitorEnabled) await waitForPmPaused(page, resumeCursor, false);
+        else {
+          // A project that never assigned work restores only its PM patrol.
+          await sendLiveGwtEvent(page, { kind: "set_pm_paused", paused: false });
+          await waitForPmPaused(page, resumeCursor, false);
+        }
         await expect(autonomyStatus).toHaveText("Autonomous loop active");
         await expect(launcher).toHaveAttribute("data-pm-paused", "false");
         await expect(launcher).toHaveAttribute("data-pm-state", originalPmState!);
@@ -253,8 +303,7 @@ async function suppressStartupOverlays(page: any): Promise<void> {
     content: `
       #op-briefing,
       #project-picker,
-      #project-onboarding,
-      #preset-modal {
+      #project-onboarding {
         display: none !important;
         pointer-events: none !important;
       }

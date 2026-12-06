@@ -5,11 +5,14 @@ import type { Page, TestInfo } from "@playwright/test";
 
 type LiveGwtOptions = {
   enableTestBridge?: boolean;
-  /** Issue #4538: stay on the Hub (`/`) instead of a Project route. */
+  /**
+   * Issue #4538: stay on the page at `/` instead of a Project route.
+   * Issue #7639: that page opens on Home; this opens its Projects view, the
+   * picker these specs drive.
+   */
   hub?: boolean;
   /** Issue #4538: open this Project route (`/p/<key>`) explicitly. */
   projectKey?: string;
-  keepPresetModal?: boolean;
   suppressProjectSurfaces?: boolean;
   suppressUpdateApplyStart?: boolean;
 };
@@ -98,9 +101,8 @@ export async function withLiveGwtBackendLock<T>(
   }
 }
 
-export async function gotoLiveGwt(
-  page: Page,
-  base: string,
+export async function installLiveGwtInitScript(
+  page: Pick<Page, "addInitScript">,
   options: LiveGwtOptions = {},
 ): Promise<void> {
   await page.addInitScript(({ enableTestBridge, suppressUpdateApplyStart }) => {
@@ -128,6 +130,9 @@ export async function gotoLiveGwt(
                 payload: unknown;
               }>;
               messages.push({ sequence, payload });
+              // The buffer below is bounded, so a burst of terminal frames can
+              // evict the newest workspace snapshot; keep it addressable.
+              if (payload?.kind === "workspace_state") (window as any).__gwtPlaywrightWorkspaceState = payload;
               if (messages.length > 256) messages.splice(0, messages.length - 256);
             } catch {
               /* non-JSON backend frames are irrelevant to the test bridge */
@@ -156,7 +161,14 @@ export async function gotoLiveGwt(
     enableTestBridge: Boolean(options.enableTestBridge),
     suppressUpdateApplyStart: Boolean(options.suppressUpdateApplyStart),
   });
+}
 
+export async function gotoLiveGwt(
+  page: Page,
+  base: string,
+  options: LiveGwtOptions = {},
+): Promise<void> {
+  await installLiveGwtInitScript(page, options);
   liveGwtPageOptions.set(page, options);
   await page.goto(await liveGwtRouteUrl(page, base, options));
   await prepareLiveGwtPage(page, options);
@@ -170,9 +182,6 @@ async function prepareLiveGwtPage(page: Page, options: LiveGwtOptions): Promise<
   const hiddenStartupSelectors = ["#op-briefing"];
   if (options.suppressProjectSurfaces) {
     hiddenStartupSelectors.push("#project-picker", "#project-onboarding");
-  }
-  if (!options.keepPresetModal) {
-    hiddenStartupSelectors.push("#preset-modal");
   }
   await page.addStyleTag({
     content: `
@@ -203,8 +212,14 @@ async function prepareLiveGwtPage(page: Page, options: LiveGwtOptions): Promise<
   }
 }
 
+export type ProjectExecutionObservation = {
+  project_key: string; generation: number; revision: number; choice: "continue" | "stop" | null;
+  effective_state: string; start_reason: string; observed_at: string; degraded: boolean;
+  operation_outcome?: { operation_id: string; choice: string | null; effect_state: string } | null;
+};
+
 export type LiveHubCatalog = {
-  projects: Array<{ id: string; project_key: string; title: string }>;
+  projects: Array<{ id: string; project_key: string; title: string; execution?: ProjectExecutionObservation }>;
   recent_projects: Array<{ path: string; title: string; project_key: string | null }>;
 };
 
@@ -212,6 +227,13 @@ const PROJECT_ROUTE = /\/p\/[0-9a-f]{16}$/;
 
 export function liveGwtProjectUrl(base: string, projectKey: string): string {
   return new URL(`/p/${projectKey}`, base).toString();
+}
+
+/** Issue #7639: the Projects view (the picker) of the page at `/`. */
+export function liveGwtProjectsUrl(base: string): string {
+  const url = new URL(base);
+  if (!url.searchParams.has("action")) url.searchParams.set("view", "projects");
+  return url.toString();
 }
 
 /**
@@ -224,7 +246,8 @@ export async function liveGwtRouteUrl(
   base: string,
   options: LiveGwtOptions = {},
 ): Promise<string> {
-  if (options.hub || PROJECT_ROUTE.test(new URL(base).pathname)) return base;
+  if (PROJECT_ROUTE.test(new URL(base).pathname)) return base;
+  if (options.hub) return liveGwtProjectsUrl(base);
   if (options.projectKey) return liveGwtProjectUrl(base, options.projectKey);
   const catalog = await readLiveHubCatalog(page, base);
   const key = catalog.projects[0]?.project_key
@@ -272,7 +295,9 @@ export async function readLiveHubCatalog(
             reject(new Error("refusing to close a live test Project with running agents"));
             return;
           }
-          socket.send(JSON.stringify({ kind: "confirm_close_project", token: message.token }));
+          socket.send(JSON.stringify({ kind: "confirm_close_project", token: message.token, choice: message.choice_required ? "stop" : null,
+            operation_id: crypto.randomUUID(), expected_policy_revision: message.policy_revision,
+            expected_view_set_revision: message.view_set_revision }));
           return;
         }
         if (message.kind !== "hub_state") return;
@@ -306,113 +331,21 @@ export async function sendLiveGwtEvent(page: Page, payload: unknown): Promise<vo
   }, payload);
 }
 
-export type LiveLaunchWizardFixture = {
-  windowId: string;
-  createdWorkWindow: boolean;
-  cleanup: () => Promise<void>;
-};
-
-const LIVE_WORK_SURFACE_SELECTOR = [
-  '.workspace-window[data-preset="work"]',
-  '.workspace-window[data-preset="branches"]',
-].join(", ");
-
 /**
- * Open the normal branch Launch Wizard through the active project's
- * visible Work/legacy Branches singleton. An existing user window is reused
- * and never owned by this helper. If none is visible, the helper requests a
- * persisted Work window; the backend may create one or reveal an existing
- * singleton. Cleanup closes the returned window only when its id did not exist
- * before that request. Neither path creates a branch, worktree, or agent
- * process.
+ * Open the normal branch Launch Wizard for the active project. It uses the
+ * route that addresses no window, so it works whichever window is frontmost
+ * and against backends that still refuse `open_launch_wizard` from an Issues
+ * window (fixed in Issue #7768). No window, branch, worktree, or agent process
+ * is created, so there is nothing to clean up afterwards.
  */
 export async function openLiveLaunchWizardForBranch(
   page: Page,
   branchName = process.env.GWT_PLAYWRIGHT_BRANCH_NAME ?? "develop",
-): Promise<LiveLaunchWizardFixture> {
-  const preexistingWorkSurfaceIds = await liveWorkSurfaceIds(page);
-  let id = await topmostLiveWorkSurfaceId(page);
-  if (!id) {
-    await sendLiveGwtEvent(page, {
-      kind: "create_window",
-      preset: "work",
-      bounds: { x: 96, y: 96, width: 880, height: 520 },
-    });
-    id = await page
-      .waitForFunction((selector) => {
-        const nodes = Array.from(document.querySelectorAll(selector))
-          .filter((node) => !(node as HTMLElement).hidden);
-        const topmost = nodes.sort((left, right) => {
-          const leftZ =
-            Number.parseInt((left as HTMLElement).style.zIndex || "0", 10) || 0;
-          const rightZ =
-            Number.parseInt((right as HTMLElement).style.zIndex || "0", 10) || 0;
-          return rightZ - leftZ;
-        })[0] as HTMLElement | undefined;
-        return topmost?.dataset.id || "";
-      }, LIVE_WORK_SURFACE_SELECTOR)
-      .then((handle) => handle.jsonValue());
-  }
-  if (!id) throw new Error("Work window fixture did not materialize");
-  const createdWorkWindow = !preexistingWorkSurfaceIds.has(id);
-
+): Promise<void> {
   await sendLiveGwtEvent(page, {
-    kind: "open_launch_wizard",
-    id,
+    kind: "open_active_work_launch_wizard",
     branch_name: branchName,
-  });
-
-  let cleaned = false;
-  return {
-    windowId: id,
-    createdWorkWindow,
-    cleanup: async () => {
-      if (!createdWorkWindow || cleaned) return;
-      const stillExists = await page
-        .locator(LIVE_WORK_SURFACE_SELECTOR)
-        .evaluateAll(
-          (nodes, windowId) =>
-            nodes.some((node) => (node as HTMLElement).dataset.id === windowId),
-          id,
-        );
-      if (!stillExists) {
-        cleaned = true;
-        return;
-      }
-      await sendLiveGwtEvent(page, { kind: "close_window", id });
-      await page.waitForFunction(
-        ({ selector, windowId }) =>
-          !Array.from(document.querySelectorAll(selector))
-            .some((node) => (node as HTMLElement).dataset.id === windowId),
-        { selector: LIVE_WORK_SURFACE_SELECTOR, windowId: id },
-      );
-      cleaned = true;
-    },
-  };
-}
-
-async function liveWorkSurfaceIds(page: Page): Promise<Set<string>> {
-  const ids = await page.locator(LIVE_WORK_SURFACE_SELECTOR).evaluateAll((nodes) =>
-    nodes.flatMap((node) => {
-      const id = (node as HTMLElement).dataset.id;
-      return id ? [id] : [];
-    }),
-  );
-  return new Set(ids);
-}
-
-async function topmostLiveWorkSurfaceId(page: Page): Promise<string | null> {
-  return page.locator(LIVE_WORK_SURFACE_SELECTOR).evaluateAll((nodes) => {
-    const topmost = [...nodes]
-      .filter((node) => !(node as HTMLElement).hidden)
-      .sort((left, right) => {
-        const leftZ =
-          Number.parseInt((left as HTMLElement).style.zIndex || "0", 10) || 0;
-        const rightZ =
-          Number.parseInt((right as HTMLElement).style.zIndex || "0", 10) || 0;
-        return rightZ - leftZ;
-      })[0] as HTMLElement | undefined;
-    return topmost?.dataset.id || null;
+    linked_issue_number: null,
   });
 }
 
@@ -531,4 +464,19 @@ export async function openLiveGwtProject(
     await prepareLiveGwtPage(page, liveGwtPageOptions.get(page) ?? {});
   }
   await page.waitForSelector("#close-project-button", { state: "visible" });
+}
+
+
+/** Focus the exact persisted terminal through the production focus route. */
+export async function focusLiveWindow(page: Page, id: string): Promise<void> {
+  await page.bringToFront();
+  await sendLiveGwtEvent(page, { kind: "focus_window", id });
+  await page.waitForFunction(id => {
+    const state = (window as any).__gwtPlaywrightMessages?.findLast((entry: any) => entry.payload.kind === "workspace_state")?.payload.workspace;
+    const tab = state?.tabs.find((tab: any) => tab.workspace.windows.some((window: any) => window.id === id));
+    return tab?.workspace.windows.reduce((top: any, window: any) =>
+      !top || (window.z_index || 0) > (top.z_index || 0) ? window : top, null)?.id === id;
+  }, id, { timeout: 5_000 });
+  await page.reload();
+  await page.locator(`.split-pane .workspace-window[data-id="${id}"]`).waitFor({ state: "visible", timeout: 5_000 });
 }

@@ -5,19 +5,24 @@ import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
 
-function makeFixture({ entries = sampleEntries(), focusVersion = null } = {}) {
+function makeFixture({ entries = sampleEntries(), focusVersion = null,
+  scheduleFrame = callback => { callback(); return () => {}; },
+  sendReceipt,
+} = {}) {
   const { document } = parseHTML(
     '<!doctype html><html><body><button id="trigger">Version</button></body></html>',
   );
   const sent = [];
-  const send = (msg) => sent.push(msg);
+  const send = (msg) => { sent.push(msg); return sendReceipt; };
+  let requestSequence = 0;
   const downloadingCalls = [];
   const beginUpdateDownloading = (version) => downloadingCalls.push(version);
   const controller = createReleaseNotesWindow({
     document,
     send,
-    generateId: () => "rn-test-1",
+    generateId: () => `rn-test-${++requestSequence}`,
     beginUpdateDownloading,
+    scheduleFrame,
   });
   return {
     document,
@@ -75,19 +80,63 @@ function sampleEntries() {
   ];
 }
 
-test("open() sends open_release_notes with id and focus_version", () => {
-  const { controller, sent } = makeFixture();
+test("open() sends open_release_notes with id and focus_version", t => {
+  const { document, controller, sent, entries } = makeFixture();
+  Object.defineProperty(document, "activeElement", { configurable: true, writable: true,
+    value: document.getElementById("trigger") });
   controller.open("9.37.0");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].kind, "open_release_notes");
   assert.equal(sent[0].id, "rn-test-1");
   assert.equal(sent[0].focus_version, "9.37.0");
+  const focusReturn = controller._state.focusReturn;
+  document.activeElement = document.body;
+  controller.reconnect();
+  assert.deepEqual(sent[1], { kind: "open_release_notes", id: "rn-test-2", focus_version: "9.37.0" });
+  controller.handlePayload({ id: "rn-test-1", entries });
+  controller.handleError("old error", "rn-test-1");
+  assert.equal(controller.isOpen(), false, "old responses cannot settle the replacement read");
+  controller.handlePayload({ id: "rn-test-2", entries });
+  assert.equal(controller.selectedVersion(), "9.37.0");
+  assert.equal(controller._state.focusReturn, focusReturn);
+  controller.reconnect();
+  assert.equal(sent.length, 2, "completed reads never retry");
+  controller.openAbout("9.38.0");
+  controller.reconnect();
+  controller.handlePayload({ id: "rn-test-4", entries });
+  assert.equal(controller._state.root.getAttribute("aria-label"), "About GWT");
+  controller.open();
+  controller.close();
+  controller.reconnect();
+  controller.handlePayload({ id: "rn-test-5", entries });
+  controller.handleError("cancelled error", "rn-test-5");
+  assert.equal(sent.length, 5);
+  assert.equal(controller.isOpen(), false, "late responses cannot reopen a cancelled read");
+  t.mock.method(Date, "now", () => 42);
+  const defaultIds = [];
+  const defaults = createReleaseNotesWindow({ document, send: message => defaultIds.push(message.id),
+    scheduleFrame: callback => { callback(); return () => {}; } });
+  defaults.open();
+  defaults.reconnect();
+  assert.notEqual(defaultIds[0], defaultIds[1], "replacement IDs must differ within the same millisecond");
+  defaults.handlePayload({ id: defaultIds[0], entries });
+  assert.equal(defaults.isOpen(), false);
 });
 
 test("open() with null focus_version sends null, not undefined", () => {
-  const { controller, sent } = makeFixture();
+  const { controller, sent } = makeFixture({ sendReceipt: "queued" });
   controller.open(null);
   assert.equal(sent[0].focus_version, null);
+  controller.reconnect();
+  controller.reconnect("another-request");
+  assert.equal(sent.length, 1, "only a matching queue replay can promote this read");
+  controller.reconnect("rn-test-1");
+  assert.equal(sent.length, 1, "the existing queue sends an offline-first read once");
+  controller.reconnect();
+  assert.equal(sent.length, 2, "a later disconnect replaces the now-sent read");
+  controller.handleError("current error", "rn-test-2");
+  controller.reconnect();
+  assert.equal(sent.length, 2, "a received error completes the read");
 });
 
 test("openAbout() requests release notes and renders About GWT chrome", () => {
@@ -357,6 +406,56 @@ test("handlePayload with empty entries falls back to the empty state", () => {
   controller.handlePayload({ id: "rn-test-1", entries: [], focus_version: null });
   const empty = document.querySelector(".release-notes-empty");
   assert.ok(empty);
+});
+
+test("payload bursts keep synchronous lifecycle and render only the latest frame snapshot", () => {
+  const frames = [];
+  const { document, controller, entries, sent } = makeFixture({
+    scheduleFrame: callback => { frames.push(callback); return () => {}; },
+  });
+  controller.open();
+  assert.equal(sent[0].kind, "open_release_notes");
+  controller.handlePayload({ entries });
+  assert.equal(controller.isOpen(), true, "mount stays synchronous");
+  const content = document.querySelector(".release-notes-content");
+  assert.equal(content.childNodes.length, 0, "body waits for the frame");
+  let renders = 0;
+  const append = content.appendChild.bind(content);
+  content.appendChild = node => { renders++; return append(node); };
+  for (let index = 1; index <= 50; index++) {
+    controller.handlePayload({ entries: [{ version: `9.0.${index}`, sections: [] }] });
+  }
+  assert.equal(controller.selectedVersion(), "9.0.50", "model updates synchronously");
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(renders, 1);
+  assert.equal(content.querySelector("h2").textContent, "v9.0.50");
+  assert.equal(document.querySelector(".release-notes-sidebar-item.is-selected").dataset.version, "9.0.50");
+
+  controller.handleError("latest error");
+  assert.equal(renders, 1);
+  frames.shift()();
+  assert.match(content.textContent, /latest error/);
+  controller.handlePayload({ entries });
+  controller._select("9.37.0");
+  frames.shift()();
+  assert.equal(content.querySelector("h2").textContent, "v9.37.0");
+  assert.equal(content.querySelector(".release-notes-empty"), null);
+
+  controller.handleError("pending error");
+  controller.close();
+  assert.equal(controller.isOpen(), false);
+  assert.equal(controller._state.keydownHandler, null);
+  frames.shift()();
+  assert.equal(document.getElementById("release-notes-window"), null, "pending frame cannot reopen a closed window");
+  controller.handlePayload({ entries });
+  controller.close();
+  controller.handlePayload({ entries, focus_version: "9.36.0" });
+  assert.equal(controller.isOpen(), true);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(document.querySelector(".release-notes-content h2").textContent, "v9.36.0");
+  controller.close();
 });
 
 // SPEC #2780 v2 Amendment (FR-015): update action button states.

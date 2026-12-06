@@ -8,7 +8,8 @@ use crate::agent_capability::{
 };
 use crate::{
     AgentBuildAbortTerminalizationRequest, AgentWorkMaterializationProbeRequest,
-    AgentWorkTerminalizationRequest, AgentWorkspaceUpdateError, AgentWorkspaceUpdateErrorCode,
+    AgentWorkTerminalizationRequest, AgentWorkspaceCloseProofRepairRequest,
+    AgentWorkspaceReopenRequest, AgentWorkspaceUpdateError, AgentWorkspaceUpdateErrorCode,
     AgentWorkspaceUpdateRequest, BackendEvent, FrontendEvent, RuntimeHookEvent,
 };
 use axum::{
@@ -38,6 +39,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tracing::Instrument;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +51,6 @@ pub enum ClientScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchTarget {
     All,
-    // Explicit Hub recipients are part of the routing contract; producers migrate separately.
-    #[allow(dead_code)]
     Hub,
     Project(gwt_core::repo_hash::ProjectKey),
     Client(String),
@@ -128,8 +128,10 @@ impl OutboundEvent {
                     | BackendEvent::SupportedAgentList { .. }
                     | BackendEvent::SupportedAgentMaintenance { .. }
                     | BackendEvent::UpdateState(_)
+                    | BackendEvent::UpdateCheckResult { .. }
                     | BackendEvent::UpdateProgress { .. }
                     | BackendEvent::UpdateReady { .. }
+                    | BackendEvent::UpdateDownloadStatus { .. }
                     | BackendEvent::UpdateAutoApply { .. }
                     | BackendEvent::UpdateApplyPendingPersisted { .. }
                     | BackendEvent::UpdateApplyError { .. }
@@ -154,6 +156,7 @@ impl OutboundEvent {
         Self {
             target: DispatchTarget::All,
             event: BackendEvent::IssueMonitorToast {
+                host_notice: true,
                 notification_transition: None,
                 notification_transition_id: None,
                 level: level.into(),
@@ -263,8 +266,18 @@ impl TransportState {
     fn send(&self, event: TransportEvent) {
         (self.sink)(event);
     }
+
+    /// Host-only handoff from an authenticated encrypted mobile transport.
+    /// Queueing does not authorize, consume a sequence, or use browser fast paths.
+    pub fn send_mobile_input(&self, request: Arc<crate::mobile_connection::MobileInputRequest>) {
+        self.send(TransportEvent::MobileInput(request));
+    }
 }
 pub enum TransportEvent {
+    BrowserDisconnected {
+        client_id: String,
+    },
+    MobileInput(Arc<crate::mobile_connection::MobileInputRequest>),
     FreshExecutionReadyResend {
         grant: AgentCapabilityGrant,
         request: crate::AgentExecutionContinuationRequest,
@@ -276,6 +289,10 @@ pub enum TransportEvent {
         >,
     },
     RuntimeHook(RuntimeHookEvent),
+    AuthenticatedRuntimeHook {
+        grant: AgentCapabilityGrant,
+        event: RuntimeHookEvent,
+    },
     WorkspaceProjectionChanged {
         project_root: PathBuf,
     },
@@ -314,6 +331,12 @@ pub const AGENT_STALE_BINDING_CLOSE: ClientCloseFrame = ClientCloseFrame {
 pub const AGENT_AUTHORITY_UNAVAILABLE_CLOSE: ClientCloseFrame = ClientCloseFrame {
     code: 1011,
     reason: "execution authority is unavailable",
+};
+// Leave time for the close frame to reach pane.read before its 15 s deadline.
+const AGENT_PANE_SYNC_DEADLINE: Duration = Duration::from_secs(10);
+const AGENT_PANE_SYNC_TIMEOUT_CLOSE: ClientCloseFrame = ClientCloseFrame {
+    code: 1013,
+    reason: "pane_sync_timeout",
 };
 /// Upper bound on the in-memory access log ring buffer. The canonical sink
 /// for production is `tracing::info!(target: "gwt_access", ...)` which writes
@@ -493,19 +516,31 @@ const KNOWLEDGE_SEMANTIC_RETRY_INITIAL_DELAY_MS: u64 = 5_000;
 
 #[cfg(test)]
 thread_local! {
-    static ACTIVE_WORK_PATCH_SERIALIZATIONS: std::cell::Cell<usize> =
+    static DEFERRED_SERIALIZATIONS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
-    static ACTIVE_WORK_PATCH_SERIALIZATION_OBSERVER:
+    static DEFERRED_SERIALIZATION_OBSERVER:
         std::cell::RefCell<Option<Arc<dyn Fn() + Send + Sync>>> =
         const { std::cell::RefCell::new(None) };
 }
 
+/// Large events whose JSON encoding must not run on the GUI producer thread.
+/// The client sender materializes them once, outside every queue mutex.
+fn defers_serialization(event: &BackendEvent) -> bool {
+    matches!(
+        event,
+        BackendEvent::ActiveWorkProjectionPatch { .. }
+            | BackendEvent::BoardEntries { .. }
+            | BackendEvent::TerminalSnapshot { .. }
+            | BackendEvent::IssueMonitorInbox { .. }
+            | BackendEvent::IssueMonitorStatus { .. }
+    )
+}
+
 #[cfg(test)]
-fn observe_active_work_patch_serialization(event: &BackendEvent) {
-    if matches!(event, BackendEvent::ActiveWorkProjectionPatch { .. }) {
-        ACTIVE_WORK_PATCH_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
-        let observer =
-            ACTIVE_WORK_PATCH_SERIALIZATION_OBSERVER.with(|observer| observer.borrow().clone());
+fn observe_deferred_serialization(event: &BackendEvent) {
+    if defers_serialization(event) {
+        DEFERRED_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
+        let observer = DEFERRED_SERIALIZATION_OBSERVER.with(|observer| observer.borrow().clone());
         if let Some(observer) = observer {
             observer();
         }
@@ -514,11 +549,21 @@ fn observe_active_work_patch_serialization(event: &BackendEvent) {
 
 fn serialize_backend_event(event: &BackendEvent) -> Arc<str> {
     #[cfg(test)]
-    observe_active_work_patch_serialization(event);
+    observe_deferred_serialization(event);
     Arc::from(serde_json::to_string(event).expect("backend event json"))
 }
 
 fn prepare_outbound(event: &crate::BackendEvent) -> PreparedOutbound {
+    prepare_outbound_with_payload(
+        event,
+        SharedOutboundPayload::Serialized(serialize_backend_event(event)),
+    )
+}
+
+fn prepare_outbound_with_payload(
+    event: &crate::BackendEvent,
+    payload: SharedOutboundPayload,
+) -> PreparedOutbound {
     let kind = event.event_kind();
     let (coalesce_key, repair_pane_id, terminal_pane) = match event {
         crate::BackendEvent::TerminalOutput { id, .. } => {
@@ -531,10 +576,15 @@ fn prepare_outbound(event: &crate::BackendEvent) -> PreparedOutbound {
         crate::BackendEvent::AttachmentProgress { operation_id, .. } => {
             (Some(operation_id.clone()), None, None)
         }
+        // Issue #5561: an inbox replaces the previous one and carries every
+        // Issue body, so a client that is not draining keeps only the newest.
+        crate::BackendEvent::IssueMonitorInbox { .. } => {
+            (Some("issue_monitor_inbox".to_string()), None, None)
+        }
         _ => (None, None, None),
     };
     PreparedOutbound {
-        payload: SharedOutboundPayload::Serialized(serialize_backend_event(event)),
+        payload,
         kind,
         coalesce_key,
         repair_pane_id,
@@ -599,30 +649,23 @@ pub fn prepare_outbound_event(outbound: &OutboundEvent) -> PreparedOutbound {
 }
 
 fn prepare_owned_outbound(outbound: OutboundEvent) -> PreparedOutbound {
-    if !matches!(
-        outbound.event,
-        BackendEvent::ActiveWorkProjectionPatch { .. }
-    ) || outbound.knowledge_wire_metadata.is_some()
-    {
+    if !defers_serialization(&outbound.event) || outbound.knowledge_wire_metadata.is_some() {
         return prepare_outbound_event(&outbound);
     }
-    let kind = outbound.event.event_kind();
     let stream_seq = outbound.terminal_stream_seq;
     let event = outbound.event;
-    // Issue #4411: keep this exact patch at its existing FIFO position,
-    // but encode it once on the sender instead of the GUI producer. The
-    // consumed closure releases its structured snapshot after encoding.
-    PreparedOutbound {
-        payload: SharedOutboundPayload::Deferred(Arc::new(LazyLock::new(Box::new(move || {
+    // Issues #4411 / #5379: keep this exact event at its existing FIFO
+    // position and routing identity, but encode it once on the sender instead
+    // of the GUI producer. The consumed closure releases its structured
+    // payload after encoding.
+    let mut prepared =
+        prepare_outbound_with_payload(&event, SharedOutboundPayload::Serialized(Arc::from("")));
+    prepared.payload =
+        SharedOutboundPayload::Deferred(Arc::new(LazyLock::new(Box::new(move || {
             serialize_backend_event(&event)
-        })))),
-        kind,
-        coalesce_key: None,
-        repair_pane_id: None,
-        class: queue_class_for_kind(kind),
-        terminal_pane: None,
-        stream_seq,
-    }
+        }))));
+    prepared.stream_seq = stream_seq;
+    prepared
 }
 
 struct QueuedOutbound {
@@ -661,6 +704,7 @@ pub struct ClientCloseFrame {
 pub enum DrainStep {
     Message {
         payload: String,
+        kind: &'static str,
         /// Panes whose streamed output was dropped while the queue was
         /// saturated; the session loop must request snapshot re-sends for
         /// them (SPEC-2359 W-17 FR-396).
@@ -674,16 +718,34 @@ pub enum DrainStep {
 /// bounded mpsc channel whose overflow disconnected the client — under an
 /// agent-startup output flood that evicted the very client that initiated
 /// the launch and lost its lossless replies.
-#[derive(Default)]
 pub struct ClientQueue {
     state: Mutex<ClientQueueState>,
     notify: tokio::sync::Notify,
+    input_liveness: std::sync::RwLock<bool>,
+    input_close_requested: std::sync::atomic::AtomicBool,
+    native_input_permits:
+        Mutex<Vec<std::sync::Weak<crate::mobile_input_permit::NativeInputPermit>>>,
+}
+
+impl Default for ClientQueue {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            notify: tokio::sync::Notify::new(),
+            input_liveness: std::sync::RwLock::new(true),
+            input_close_requested: std::sync::atomic::AtomicBool::new(false),
+            native_input_permits: Mutex::default(),
+        }
+    }
 }
 
 impl ClientQueue {
     /// Enqueue one prepared event. Returns `true` when the client crossed
     /// the lossless hard cap and must be unregistered by the caller.
     pub fn enqueue(&self, message: &PreparedOutbound) -> bool {
+        if self.input_close_requested.load(Ordering::Acquire) {
+            return true;
+        }
         let mut state = self
             .state
             .lock()
@@ -727,9 +789,8 @@ impl ClientQueue {
                     entry.stream_seq = message.stream_seq;
                 } else {
                     if state.entries.len() >= LOSSLESS_HARD_CAP {
-                        state.dead = true;
                         drop(state);
-                        self.notify.notify_one();
+                        self.close();
                         return true;
                     }
                     state.entries.push_back(Self::queued(message));
@@ -751,9 +812,8 @@ impl ClientQueue {
             }
             QueueClass::Lossless => {
                 if state.entries.len() >= LOSSLESS_HARD_CAP {
-                    state.dead = true;
                     drop(state);
-                    self.notify.notify_one();
+                    self.close();
                     return true;
                 }
                 state.entries.push_back(Self::queued(message));
@@ -867,6 +927,7 @@ impl ClientQueue {
         drop(state);
         Some(DrainStep::Message {
             payload: entry.payload.to_string(),
+            kind: entry.kind,
             repair_panes,
         })
     }
@@ -889,13 +950,43 @@ impl ClientQueue {
     }
 
     fn close_with_frame(&self, close_frame: Option<ClientCloseFrame>) {
+        self.input_close_requested.store(true, Ordering::Release);
+        // Native effects do not hold the client lease across RPC. Closing the
+        // registration instead invalidates each input's shared final permit.
+        let mut permits = self
+            .native_input_permits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for permit in permits.drain(..).filter_map(|permit| permit.upgrade()) {
+            permit.revoke();
+        }
+        drop(permits);
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.dead = true;
         state.close_frame = close_frame;
         drop(state);
+        self.finish_input_close();
+    }
+
+    fn finish_input_close(&self) {
+        if !self.input_close_requested.load(Ordering::Acquire) {
+            return;
+        }
+        // The GUI's outbound dispatch must never wait for a native input ACK.
+        // Its existing queue publishes Closed after the last accepted lease
+        // ends; closing immediately refuses every new input lease.
+        let mut live = match self.input_liveness.try_write() {
+            Ok(live) => live,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        *live = false;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dead = true;
         self.notify.notify_one();
     }
 
@@ -976,6 +1067,71 @@ struct ClientRegistration {
     scope: ClientScope,
 }
 
+/// An immutable registration snapshot, sharing the existing queue lifetime.
+/// It cannot authorize mobile input; the Host authority still owns that check.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ClientProjectBinding {
+    queue: Arc<ClientQueue>,
+    scope: ClientScope,
+}
+
+impl ClientProjectBinding {
+    /// The callback may only perform short local authorization/permit arming;
+    /// never retain this lease through an RPC or physical write.
+    pub fn with_native_permit<T>(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        permit: &Arc<crate::mobile_input_permit::NativeInputPermit>,
+        effect: impl FnOnce() -> T,
+    ) -> Option<T> {
+        self.while_current(project, || {
+            let mut permits = self.queue.native_input_permits.lock().ok()?;
+            // Pair this check/registration with close's mutex. A concurrent
+            // close either precedes registration or revokes the registered gate.
+            if self.queue.input_close_requested.load(Ordering::Acquire) {
+                return None;
+            }
+            permits.retain(|permit| permit.strong_count() != 0);
+            let weak = Arc::downgrade(permit);
+            if !permits.iter().any(|existing| existing.ptr_eq(&weak)) {
+                permits.push(weak);
+            }
+            Some(effect())
+        })?
+    }
+
+    pub fn while_current<T>(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        effect: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let live = self.queue.input_liveness.read().ok()?;
+        let is_live = *live;
+        struct Lease<'a> {
+            queue: &'a ClientQueue,
+            live: Option<std::sync::RwLockReadGuard<'a, bool>>,
+        }
+        impl Drop for Lease<'_> {
+            fn drop(&mut self) {
+                self.live.take();
+                self.queue.finish_input_close();
+            }
+        }
+        let _lease = Lease {
+            queue: &self.queue,
+            live: Some(live),
+        };
+        if !is_live
+            || self.queue.input_close_requested.load(Ordering::Acquire)
+            || !matches!(&self.scope, ClientScope::Project(key) if key == project)
+        {
+            return None;
+        }
+        Some(effect())
+    }
+}
+
 fn target_selects(
     target: &DispatchTarget,
     client_id: &str,
@@ -994,6 +1150,15 @@ fn target_selects(
 }
 
 impl ClientHub {
+    #[doc(hidden)]
+    pub fn capture_project_binding(&self, client_id: &str) -> Option<ClientProjectBinding> {
+        let clients = self.clients.lock().ok()?;
+        let registration = clients.get(client_id)?;
+        Some(ClientProjectBinding {
+            queue: registration.queue.clone(),
+            scope: registration.scope.clone(),
+        })
+    }
     #[cfg(test)]
     fn set_before_dispatch_enqueue_hook(&self, hook: ClientHubDispatchHook) {
         *self
@@ -1058,7 +1223,8 @@ impl ClientHub {
         if receives_broadcasts {
             self.browser_generation.fetch_add(1, Ordering::Relaxed);
         }
-        self.clients
+        let previous = self
+            .clients
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(
@@ -1069,6 +1235,9 @@ impl ClientHub {
                     scope,
                 },
             );
+        if let Some(previous) = previous {
+            previous.queue.close();
+        }
         queue
     }
 
@@ -1239,14 +1408,18 @@ impl ClientHub {
                 dead_clients = ?dead_clients,
                 "disconnecting websocket clients stuck past the lossless hard cap; reconnect will replay latest state"
             );
-            let mut clients = self
-                .clients
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for client_id in dead_clients {
-                if let Some(registration) = clients.remove(&client_id) {
-                    registration.queue.close();
-                }
+            let removed: Vec<_> = {
+                let mut clients = self
+                    .clients
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                dead_clients
+                    .into_iter()
+                    .filter_map(|id| clients.remove(&id))
+                    .collect()
+            };
+            for registration in removed {
+                registration.queue.close();
             }
         }
     }
@@ -1291,14 +1464,18 @@ impl ClientHub {
             }
         }
         if !dead_clients.is_empty() {
-            let mut clients = self
-                .clients
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for client_id in dead_clients {
-                if let Some(registration) = clients.remove(&client_id) {
-                    registration.queue.close();
-                }
+            let removed: Vec<_> = {
+                let mut clients = self
+                    .clients
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                dead_clients
+                    .into_iter()
+                    .filter_map(|id| clients.remove(&id))
+                    .collect()
+            };
+            for registration in removed {
+                registration.queue.close();
             }
         }
     }
@@ -1322,6 +1499,11 @@ pub fn agent_router(state: TransportState, access_log: AccessLogSink) -> Router 
             post(execution_adoption_handler),
         )
         .route("/internal/workspace-update", post(workspace_update_handler))
+        .route("/internal/workspace-reopen", post(workspace_reopen_handler))
+        .route(
+            "/internal/workspace-close-proof-repair",
+            post(workspace_close_proof_repair_handler),
+        )
         .route(
             "/internal/work-materialization-probe",
             post(work_materialization_probe_handler),
@@ -1381,7 +1563,30 @@ pub async fn access_log_middleware(
     let user_agent = user_agent.flatten();
 
     let started = Instant::now();
-    let response = next.run(request).await;
+    let response = if path == "/internal/work-materialization-probe" {
+        // The access record below exists only after a reply. Keep entry and
+        // progress observable even when a probe never produces that reply.
+        let span = tracing::info_span!(
+            target: "gwt.work_materialization_probe",
+            "work_materialization_probe",
+            request_id = %Uuid::new_v4()
+        );
+        async {
+            tracing::info!(target: "gwt.work_materialization_probe", stage = "request");
+            let response = next.run(request).await;
+            tracing::info!(
+                target: "gwt.work_materialization_probe",
+                stage = "reply",
+                status = response.status().as_u16(),
+                elapsed_ms = started.elapsed().as_millis() as u64,
+            );
+            response
+        }
+        .instrument(span)
+        .await
+    } else {
+        next.run(request).await
+    };
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let status = response.status().as_u16();
 
@@ -1452,9 +1657,10 @@ async fn hook_live_handler(
     State(state): State<TransportState>,
     Json(mut event): Json<RuntimeHookEvent>,
 ) -> StatusCode {
-    let Some(principal) = agent_capability_principal(&headers, &state) else {
+    let Some(grant) = agent_capability_grant(&headers, &state) else {
         return StatusCode::UNAUTHORIZED;
     };
+    let principal = grant.principal();
     if event.gwt_session_id.as_deref() != Some(principal.session_id()) {
         tracing::warn!(
             target: "gwt_security",
@@ -1480,11 +1686,12 @@ async fn hook_live_handler(
         None => "none",
         _ => "other",
     };
-    let occurred_at = if chrono::DateTime::parse_from_rfc3339(&event.occurred_at).is_ok() {
-        event.occurred_at.as_str()
-    } else {
-        "invalid"
-    };
+    let occurred_at =
+        if gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&event.occurred_at).is_ok() {
+            event.occurred_at.as_str()
+        } else {
+            "invalid"
+        };
     tracing::info!(
         target: "gwt.hook.delivery",
         stage = "receipt",
@@ -1494,7 +1701,22 @@ async fn hook_live_handler(
         occurred_at,
         "runtime hook delivery"
     );
-    state.send(TransportEvent::RuntimeHook(event));
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    {
+        let captured = grant.clone();
+        if tokio::task::spawn_blocking(move || {
+            crate::project_runtime::agent_frontend::run_owner_agent_dispatch_test_hook(
+                &captured,
+                crate::project_runtime::agent_frontend::OwnerAgentDispatchTestStage::BeforeHookDispatch,
+            );
+        })
+        .await
+        .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+    }
+    state.send(TransportEvent::AuthenticatedRuntimeHook { grant, event });
     StatusCode::NO_CONTENT
 }
 
@@ -1541,13 +1763,21 @@ async fn workspace_update_handler(
     let session_id = principal.session_id().to_string();
     let mutation_project_root = project_root.clone();
     let result = tokio::task::spawn_blocking(move || {
-        crate::apply_bound_authenticated_workspace_update_with_operation_id(
+        // Issue #8111 AC-1: `gwtd:workspace.update` is measured in the gwtd
+        // process; the Host records how much of it was this mutation and how
+        // much of the mutation was Work projection I/O.
+        let started = std::time::Instant::now();
+        let projection_io = crate::perf::ProjectionIoPhases::for_host_operation("workspace.update");
+        let result = crate::apply_bound_authenticated_workspace_update_with_operation_id(
             &mutation_project_root,
             &session_id,
             &execution_binding,
             request,
             operation_id.as_deref(),
-        )
+        );
+        drop(projection_io);
+        crate::perf::record_operation_phase("workspace.update", "host_apply", started.elapsed());
+        result
     })
     .await;
 
@@ -1565,6 +1795,142 @@ async fn workspace_update_handler(
             AgentWorkspaceUpdateError::new(
                 AgentWorkspaceUpdateErrorCode::Internal,
                 "Host workspace mutation task failed before a response was produced".to_string(),
+            ),
+        ),
+    }
+}
+
+async fn workspace_reopen_handler(
+    headers: HeaderMap,
+    State(state): State<TransportState>,
+    Json(request): Json<AgentWorkspaceReopenRequest>,
+) -> Response {
+    let Some(principal) = agent_capability_principal(&headers, &state) else {
+        return workspace_update_error_response(
+            StatusCode::UNAUTHORIZED,
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::InvalidRequest,
+                "agent capability is missing or invalid",
+            ),
+        );
+    };
+    let Some(execution_binding) = principal.active_execution_binding().cloned() else {
+        return execution_binding_error_response(
+            "workspace_reopen_requires_active_execution_authority",
+        );
+    };
+    let project_root = principal.canonical_project_root().to_path_buf();
+    let session_id = principal.session_id().to_string();
+    let mutation_project_root = project_root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::cli::execution_state::with_current_active_execution_binding_lease(
+            &gwt_core::paths::gwt_sessions_dir(),
+            &execution_binding,
+            || {
+                crate::apply_bound_authenticated_workspace_reopen(
+                    &mutation_project_root,
+                    &session_id,
+                    &execution_binding,
+                    request,
+                )
+            },
+        )
+        .map_err(|_| {
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch,
+                "workspace reopen authority lease is unavailable",
+            )
+        })?
+        .ok_or_else(|| {
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch,
+                "workspace reopen authority changed before mutation",
+            )
+        })?
+    })
+    .await;
+    match result {
+        Ok(Ok(receipt)) => {
+            state.send(TransportEvent::WorkspaceProjectionChanged { project_root });
+            Json(receipt).into_response()
+        }
+        Ok(Err(error)) => {
+            let status = workspace_update_error_status(error.code);
+            workspace_update_error_response(status, error)
+        }
+        Err(_) => workspace_update_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::Internal,
+                "Host workspace reopen task failed before a response was produced",
+            ),
+        ),
+    }
+}
+
+async fn workspace_close_proof_repair_handler(
+    headers: HeaderMap,
+    State(state): State<TransportState>,
+    Json(request): Json<AgentWorkspaceCloseProofRepairRequest>,
+) -> Response {
+    let Some(principal) = agent_capability_principal(&headers, &state) else {
+        return workspace_update_error_response(
+            StatusCode::UNAUTHORIZED,
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::InvalidRequest,
+                "agent capability is missing or invalid",
+            ),
+        );
+    };
+    let Some(execution_binding) = principal.active_execution_binding().cloned() else {
+        return execution_binding_error_response(
+            "close_proof_repair_requires_active_execution_authority",
+        );
+    };
+    let project_root = principal.canonical_project_root().to_path_buf();
+    let session_id = principal.session_id().to_string();
+    let mutation_project_root = project_root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::cli::execution_state::with_current_active_execution_binding_lease(
+            &gwt_core::paths::gwt_sessions_dir(),
+            &execution_binding,
+            || {
+                crate::apply_bound_authenticated_workspace_close_proof_repair(
+                    &mutation_project_root,
+                    &session_id,
+                    &execution_binding,
+                    request,
+                )
+            },
+        )
+        .map_err(|_| {
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch,
+                "close proof repair authority lease is unavailable",
+            )
+        })?
+        .ok_or_else(|| {
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch,
+                "close proof repair authority changed before mutation",
+            )
+        })?
+    })
+    .await;
+    match result {
+        Ok(Ok(receipt)) => {
+            state.send(TransportEvent::WorkspaceProjectionChanged { project_root });
+            Json(receipt).into_response()
+        }
+        Ok(Err(error)) => {
+            let status = workspace_update_error_status(error.code);
+            workspace_update_error_response(status, error)
+        }
+        Err(_) => workspace_update_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            AgentWorkspaceUpdateError::new(
+                AgentWorkspaceUpdateErrorCode::Internal,
+                "Host close proof repair task failed before a response was produced",
             ),
         ),
     }
@@ -1679,6 +2045,7 @@ async fn work_materialization_probe_handler(
     State(state): State<TransportState>,
     Json(request): Json<AgentWorkMaterializationProbeRequest>,
 ) -> Response {
+    tracing::info!(target: "gwt.work_materialization_probe", stage = "authentication");
     let Some(principal) = agent_capability_principal(&headers, &state) else {
         return workspace_update_error_response(
             StatusCode::UNAUTHORIZED,
@@ -1694,15 +2061,35 @@ async fn work_materialization_probe_handler(
             "work_materialization_probe_requires_active_execution_authority",
         );
     };
+    tracing::info!(
+        target: "gwt.work_materialization_probe",
+        stage = "authenticated",
+        gwt_session_id = principal.session_id(),
+        owner_number = execution_binding.owner_number,
+    );
     let project_root = principal.canonical_project_root().to_path_buf();
     let session_id = principal.session_id().to_string();
+    let span = tracing::Span::current();
+    let dispatcher = tracing::dispatcher::get_default(Clone::clone);
+    tracing::info!(target: "gwt.work_materialization_probe", stage = "dispatch");
     let result = tokio::task::spawn_blocking(move || {
-        crate::probe_bound_authenticated_work_materialization(
-            &project_root,
-            &session_id,
-            &execution_binding,
-            request,
-        )
+        tracing::dispatcher::with_default(&dispatcher, || {
+            span.in_scope(|| {
+                tracing::info!(target: "gwt.work_materialization_probe", stage = "worker");
+                let result = crate::probe_bound_authenticated_work_materialization(
+                    &project_root,
+                    &session_id,
+                    &execution_binding,
+                    request,
+                );
+                tracing::info!(
+                    target: "gwt.work_materialization_probe",
+                    stage = "worker_complete",
+                    success = result.is_ok(),
+                );
+                result
+            })
+        })
     })
     .await;
 
@@ -1730,6 +2117,8 @@ fn workspace_update_error_status(code: AgentWorkspaceUpdateErrorCode) -> StatusC
         | AgentWorkspaceUpdateErrorCode::WorkspaceEnsureRequired
         | AgentWorkspaceUpdateErrorCode::ProvenanceMismatch
         | AgentWorkspaceUpdateErrorCode::IdentityConflict
+        | AgentWorkspaceUpdateErrorCode::PrimaryActorRequired
+        | AgentWorkspaceUpdateErrorCode::TerminalWork
         | AgentWorkspaceUpdateErrorCode::TransactionConflict => StatusCode::CONFLICT,
         AgentWorkspaceUpdateErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -1980,6 +2369,8 @@ struct AgentWorkspaceUpdateErrorResponse {
     reason: &'static str,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Box<gwt_core::workspace_projection::WorkTerminalDiagnosis>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic_reason: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mismatched_fields: Vec<String>,
@@ -2000,6 +2391,8 @@ fn workspace_update_error_response(
         AgentWorkspaceUpdateErrorCode::WorkspaceEnsureRequired => "workspace_ensure_required",
         AgentWorkspaceUpdateErrorCode::ProvenanceMismatch => "provenance_mismatch",
         AgentWorkspaceUpdateErrorCode::IdentityConflict => "identity_conflict",
+        AgentWorkspaceUpdateErrorCode::PrimaryActorRequired => "primary_actor_required",
+        AgentWorkspaceUpdateErrorCode::TerminalWork => "terminal_work",
         AgentWorkspaceUpdateErrorCode::TransactionConflict => "transaction_conflict",
         AgentWorkspaceUpdateErrorCode::Internal => "internal",
     };
@@ -2009,6 +2402,7 @@ fn workspace_update_error_response(
             code: error.code,
             reason,
             message: error.message,
+            details: error.details,
             diagnostic_reason: error.diagnostic_reason,
             mismatched_fields: error.mismatched_fields,
             recovery_operations: error.recovery_operations,
@@ -2034,6 +2428,7 @@ impl AgentPaneSessionScope {
         match event {
             FrontendEvent::FrontendReady => Some(AgentFrontendRequest::Ready),
             FrontendEvent::ListWindows => Some(AgentFrontendRequest::ListWindows),
+            FrontendEvent::ListFleetPanes => Some(AgentFrontendRequest::ListFleetPanes),
             FrontendEvent::CloseWork {
                 work_id,
                 close_kind,
@@ -2050,6 +2445,9 @@ impl AgentPaneSessionScope {
                     request_id,
                 })
             }
+            FrontendEvent::PaneName { request_id, .. } => {
+                Some(AgentFrontendRequest::ReadName { request_id })
+            }
             // Issue #3629 AC-9: closing a scoped peer pane is a window
             // lifecycle operation, not a producing Work mutation — the PM
             // holds only an observation grant and pane.close is its everyday
@@ -2065,11 +2463,29 @@ impl AgentPaneSessionScope {
                     responder: None,
                 })
             }
-            FrontendEvent::PaneSendInput { session_id, text }
-                if session_id == self.grant.principal().session_id()
-                    && self.grant.principal().authorizes_producing_mutation() =>
+            FrontendEvent::CloseFleetPane {
+                request_id,
+                id,
+                session_id,
+                child_pid,
+                child_started_at,
+            } if self.allowed_window_ids.contains(&id) => {
+                Some(AgentFrontendRequest::CloseFleetPane {
+                    request_id,
+                    id,
+                    session_id,
+                    child_pid,
+                    child_started_at,
+                })
+            }
+            FrontendEvent::PaneSendInput {
+                session_id,
+                text,
+                request_id,
+            } if session_id == self.grant.principal().session_id()
+                && self.grant.principal().authorizes_producing_mutation() =>
             {
-                Some(AgentFrontendRequest::SendInput { text })
+                Some(AgentFrontendRequest::SendInput { text, request_id })
             }
             FrontendEvent::RecoverRestoredWindow {
                 id,
@@ -2114,6 +2530,26 @@ impl AgentPaneSessionScope {
                 self.filter_workspace_state(&mut value)?;
                 serde_json::to_string(&value).ok()
             }
+            "fleet_pane_list" => {
+                // Fleet inventory is independently scoped and may be the
+                // first response on this socket, without workspace hydration.
+                let panes = value.get_mut("panes")?.as_array_mut()?;
+                panes.retain(|pane| {
+                    pane.get("window_id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some()
+                        && self.authorizes_tab(pane)
+                });
+                self.allowed_window_ids = panes
+                    .iter()
+                    .filter_map(|pane| {
+                        pane.get("window_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .collect();
+                serde_json::to_string(&value).ok()
+            }
             "terminal_snapshot" => value
                 .get("id")
                 .and_then(serde_json::Value::as_str)
@@ -2143,7 +2579,8 @@ impl AgentPaneSessionScope {
             // Issue #3629 AC-12: the close reply is already client-scoped by
             // its dispatch target; passing it through lets the requester hear
             // the outcome even after the window left the projection.
-            "pane_close_result" => Some(payload),
+            "pane_close_result" | "pane_husk_removed" => Some(payload),
+            "fleet_pane_close_result" => Some(payload),
             "work_close_result" => Some(payload),
             _ => None,
         }
@@ -2291,6 +2728,27 @@ impl ClientSessionScope {
     }
 }
 
+/// Malformed tuning can only be correlated on its own authenticated browser project.
+/// Payload identity is never routing authority, and parser diagnostics are not echoed.
+fn rejected_tuning_parse(scope: &ClientSessionScope, text: &str) -> Option<BackendEvent> {
+    let ClientSessionScope::Browser(ClientScope::Project(key)) = scope else {
+        return None;
+    };
+    let raw: serde_json::Value = serde_json::from_str(text).ok()?;
+    if raw.get("kind")?.as_str()? != "agent_roster"
+        || raw.get("action")?.get("kind")?.as_str()? != "set_tuning"
+        || raw.get("project_key")?.as_str()? != key.as_str()
+    {
+        return None;
+    }
+    let request_id = raw.get("request_id")?.as_str()?;
+    if request_id.trim().is_empty() || request_id.len() > 256 {
+        return None;
+    }
+    Some(BackendEvent::AgentRosterError { project_key: key.to_string(), request_id: Some(request_id.to_string()),
+        message: "Invalid tuning request. Reload registered members and retry with explicit model and reasoning fields.".into() })
+}
+
 fn decode_frontend_event(text: &str) -> Result<FrontendEvent, serde_json::Error> {
     let event = serde_json::from_str(text)?;
     if matches!(&event, FrontendEvent::PaneName { .. }) {
@@ -2361,7 +2819,7 @@ async fn send_agent_self_close_response<S>(
     match response {
         Ok(acceptance) => send_agent_self_close_acceptance(sender, acceptance, deadline).await,
         Err(refusal) => {
-            send_agent_pm_terminal_result(
+            send_agent_terminal_result(
                 sender,
                 BackendEvent::PaneCloseResult {
                     ok: false,
@@ -2375,7 +2833,7 @@ async fn send_agent_self_close_response<S>(
     }
 }
 
-async fn send_agent_pm_terminal_result<S>(
+async fn send_agent_terminal_result<S>(
     sender: &mut S,
     event: BackendEvent,
     deadline_after: Duration,
@@ -2389,7 +2847,7 @@ async fn send_agent_pm_terminal_result<S>(
                     .await;
         }
         Err(error) => {
-            tracing::error!(%error, "failed to serialize direct PM message result");
+            tracing::error!(%error, "failed to serialize direct agent result");
         }
     }
 }
@@ -2435,7 +2893,51 @@ fn opaque_agent_pm_target_refusal(operation_id: String, window_id: String) -> Ba
     }
 }
 
-async fn send_agent_fence_close<S>(sender: &mut S, close_frame: ClientCloseFrame)
+fn pane_name_correlation(payload: &str, kind: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    (value.get("kind")?.as_str()? == kind)
+        .then(|| value.get("request_id")?.as_str().map(str::to_owned))?
+}
+
+async fn refuse_pending_agent_names<S>(
+    sender: &mut S,
+    pending_names: &mut HashSet<String>,
+    error: &str,
+) where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    for request_id in pending_names.drain() {
+        send_agent_terminal_result(
+            sender,
+            BackendEvent::PaneNameResult {
+                request_id,
+                ok: false,
+                agent_name: None,
+                error: Some(error.to_string()),
+            },
+            Duration::from_secs(1),
+        )
+        .await;
+    }
+}
+
+async fn send_agent_fence_close<S>(
+    sender: &mut S,
+    close_frame: ClientCloseFrame,
+    pending_names: &mut HashSet<String>,
+) where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    refuse_pending_agent_names(
+        sender,
+        pending_names,
+        "Agent capability is missing, stale, or unavailable",
+    )
+    .await;
+    send_agent_close_frame(sender, close_frame).await;
+}
+
+async fn send_agent_close_frame<S>(sender: &mut S, close_frame: ClientCloseFrame)
 where
     S: futures_util::Sink<Message> + Unpin,
 {
@@ -2462,18 +2964,42 @@ async fn client_session_with_scope(
         ClientSessionScope::Agent(_) => state.clients.register_pane(client_id.clone()),
     };
     let (mut sender, mut receiver) = socket.split();
+    // A fence can fire on an unrelated outbound message before the name
+    // result reaches the front of the queue. Retain each accepted correlation
+    // until its reply is sent so revocation never becomes a silent timeout.
+    let mut pending_names = HashSet::new();
+    let mut pane_sync_started: Option<tokio::time::Instant> = None;
 
     let input_seq = Arc::new(AtomicU64::new(0));
 
     loop {
         tokio::select! {
+            Some(started) = async {
+                let started = pane_sync_started?;
+                tokio::time::sleep_until(started + AGENT_PANE_SYNC_DEADLINE).await;
+                Some(started)
+            } => {
+                if let ClientSessionScope::Agent(agent) = &scope {
+                    tracing::warn!(
+                        host_instance_id = %state.host_instance_id,
+                        project_root = %agent.grant.principal().canonical_project_root().display(),
+                        %client_id,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "pane sync timed out waiting for Owner completion"
+                    );
+                }
+                state.clients.unregister(&client_id);
+                send_agent_close_frame(&mut sender, AGENT_PANE_SYNC_TIMEOUT_CLOSE).await;
+                break;
+            }
             step = outbound.next() => {
                 match step {
-                    DrainStep::Message { payload, repair_panes } => {
+                    DrainStep::Message { payload, kind, repair_panes } => {
                         if !scope.refresh_agent_grant(&state.agent_capabilities) {
                             send_agent_fence_close(
                                 &mut sender,
                                 AGENT_STALE_BINDING_CLOSE,
+                                &mut pending_names,
                             )
                             .await;
                             break;
@@ -2481,8 +3007,17 @@ async fn client_session_with_scope(
                         let Some(payload) = scope.filter_outbound(payload) else {
                             continue;
                         };
+                        let name_result = if pending_names.is_empty() { None } else {
+                            pane_name_correlation(&payload, "pane_name_result")
+                        };
                         if sender.send(Message::Text(payload.into())).await.is_err() {
                             break;
+                        }
+                        if kind == "pane_sync_complete" {
+                            pane_sync_started = None;
+                        }
+                        if let Some(request_id) = name_result {
+                            pending_names.remove(&request_id);
                         }
                         let repair_panes = scope.filter_repair_panes(repair_panes);
                         if !repair_panes.is_empty() {
@@ -2498,12 +3033,10 @@ async fn client_session_with_scope(
                     }
                     DrainStep::Closed(close_frame) => {
                         if let Some(close_frame) = close_frame {
-                            let _ = sender
-                                .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                                    code: close_frame.code,
-                                    reason: close_frame.reason.into(),
-                                })))
-                                .await;
+                            send_agent_fence_close(&mut sender, close_frame, &mut pending_names).await;
+                        } else {
+                            refuse_pending_agent_names(&mut sender, &mut pending_names,
+                                "Agent connection closed before name lookup completed").await;
                         }
                         break;
                     }
@@ -2513,10 +3046,18 @@ async fn client_session_with_scope(
                 match maybe_message {
                     Some(Ok(Message::Text(text))) => {
                         let received_at = Instant::now();
+                        let name_request_id = match &scope {
+                            ClientSessionScope::Agent(_) => pane_name_correlation(text.as_ref(), "pane_name"),
+                            ClientSessionScope::Browser(_) => None,
+                        };
+                        if let Some(request_id) = &name_request_id {
+                            pending_names.insert(request_id.clone());
+                        }
                         if !scope.refresh_agent_grant(&state.agent_capabilities) {
                             send_agent_fence_close(
                                 &mut sender,
                                 AGENT_STALE_BINDING_CLOSE,
+                                &mut pending_names,
                             )
                             .await;
                             break;
@@ -2533,7 +3074,7 @@ async fn client_session_with_scope(
                                         operation_id,
                                         window_id,
                                     }) => {
-                                        send_agent_pm_terminal_result(
+                                        send_agent_terminal_result(
                                             &mut sender,
                                             opaque_agent_pm_target_refusal(operation_id, window_id),
                                             AGENT_PM_TERMINAL_SEND_DEADLINE,
@@ -2545,6 +3086,12 @@ async fn client_session_with_scope(
                                         grant,
                                         mut request,
                                     }) => {
+                                        if matches!(request, AgentFrontendRequest::Ready) {
+                                            if pane_sync_started.is_some() {
+                                                continue;
+                                            }
+                                            pane_sync_started = Some(tokio::time::Instant::now());
+                                        }
                                         if grant.principal().authorizes_producing_mutation()
                                             && request.mutates_host_state()
                                         {
@@ -2570,11 +3117,12 @@ async fn client_session_with_scope(
                                                     send_agent_fence_close(
                                                         &mut sender,
                                                         AGENT_STALE_BINDING_CLOSE,
+                                                        &mut pending_names,
                                                     )
                                                     .await;
                                                     break;
                                                 }
-                                                AgentDurableAuthority::Unavailable => {
+                                                AgentDurableAuthority::PendingActivation | AgentDurableAuthority::Unavailable => {
                                                     tracing::warn!(
                                                         target: "gwt_security",
                                                         "agent pane WebSocket execution authority is unavailable"
@@ -2582,6 +3130,7 @@ async fn client_session_with_scope(
                                                     send_agent_fence_close(
                                                         &mut sender,
                                                         AGENT_AUTHORITY_UNAVAILABLE_CLOSE,
+                                                        &mut pending_names,
                                                     )
                                                     .await;
                                                     break;
@@ -2590,6 +3139,7 @@ async fn client_session_with_scope(
                                                     send_agent_fence_close(
                                                         &mut sender,
                                                         AGENT_STALE_BINDING_CLOSE,
+                                                        &mut pending_names,
                                                     )
                                                     .await;
                                                     break;
@@ -2599,14 +3149,14 @@ async fn client_session_with_scope(
                                         let mut direct_pm_result = None;
                                         let direct_acceptance = match &mut request {
                                             AgentFrontendRequest::CloseWindow {
+                                                id,
                                                 request_id: Some(_),
                                                 responder,
-                                                ..
                                             } => {
                                                 let (direct_responder, acceptance) =
                                                     AgentSelfCloseResponder::channel();
                                                 *responder = Some(direct_responder);
-                                                Some(acceptance)
+                                                Some((acceptance, id.clone()))
                                             }
                                             AgentFrontendRequest::PmSendInput {
                                                 operation_id,
@@ -2651,7 +3201,7 @@ async fn client_session_with_scope(
                                             )) = direct_pm_result.take()
                                             {
                                                 let _ = cancellation.cancel();
-                                                send_agent_pm_terminal_result(
+                                                send_agent_terminal_result(
                                                     &mut sender,
                                                     BackendEvent::PmMessageSendResult {
                                                         operation_id,
@@ -2669,6 +3219,7 @@ async fn client_session_with_scope(
                                                 send_agent_fence_close(
                                                     &mut sender,
                                                     AGENT_STALE_BINDING_CLOSE,
+                                                    &mut pending_names,
                                                 )
                                                 .await;
                                             }
@@ -2739,7 +3290,7 @@ async fn client_session_with_scope(
                                                 }
                                             };
                                             if connected {
-                                                send_agent_pm_terminal_result(
+                                                send_agent_terminal_result(
                                                     &mut sender,
                                                     event,
                                                     AGENT_PM_TERMINAL_SEND_DEADLINE,
@@ -2748,7 +3299,7 @@ async fn client_session_with_scope(
                                             }
                                             break;
                                         }
-                                        if let Some(mut direct_acceptance) = direct_acceptance {
+                                        if let Some((mut direct_acceptance, window_id)) = direct_acceptance {
                                             // Correlated self-close is a two-phase exchange. The
                                             // runtime owner first atomically accepts or rejects the
                                             // current capability generation. Only an accepted
@@ -2770,7 +3321,23 @@ async fn client_session_with_scope(
                                                         }
                                                     }
                                                     _ = tokio::time::sleep_until(deadline) => {
-                                                        break None;
+                                                        // Keep a response that already won the send/close race.
+                                                        // Otherwise the Owner will see a closed receiver and
+                                                        // roll back any tentative self-close acceptance.
+                                                        direct_acceptance.close();
+                                                        let response = direct_acceptance.try_recv().unwrap_or_else(|_| {
+                                                            tracing::warn!(
+                                                                host_instance_id = %state.host_instance_id,
+                                                                %window_id,
+                                                                elapsed_ms = received_at.elapsed().as_millis(),
+                                                                "pane close timed out waiting for Owner acceptance"
+                                                            );
+                                                            Err(crate::agent_capability::AgentSelfCloseRefusal {
+                                                                window_id,
+                                                                reason: "pane_close_acceptance_timeout".into(),
+                                                            })
+                                                        });
+                                                        break Some(response);
                                                     }
                                                 }
                                             };
@@ -2790,11 +3357,29 @@ async fn client_session_with_scope(
                                 }
                             }
                             Err(error) => {
+                                if let Some(event) = rejected_tuning_parse(&scope, text.as_ref()) {
+                                    send_agent_terminal_result(&mut sender, event, Duration::from_secs(1)).await;
+                                }
+                                if let Some(request_id) = name_request_id {
+                                    pending_names.remove(&request_id);
+                                    send_agent_terminal_result(&mut sender, BackendEvent::PaneNameResult {
+                                        request_id, ok: false, agent_name: None,
+                                        error: Some(format!("Invalid pane.name request: {error}")),
+                                    }, Duration::from_secs(1)).await;
+                                }
                                 eprintln!("invalid frontend message: {error}");
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) => {
+                        // Issue #7346: the transport queues the Close reply on
+                        // receipt but only writes it on the next flush.
+                        // Dropping the socket here would reset the connection
+                        // and the client would observe abnormal 1006.
+                        let _ = tokio::time::timeout(Duration::from_secs(1), sender.close()).await;
+                        break;
+                    }
+                    None => break,
                     Some(Ok(_)) => {}
                     Some(Err(error)) => {
                         eprintln!("websocket error: {error}");
@@ -2806,6 +3391,9 @@ async fn client_session_with_scope(
     }
 
     state.clients.unregister(&client_id);
+    if matches!(scope, ClientSessionScope::Browser(_)) {
+        state.send(TransportEvent::BrowserDisconnected { client_id });
+    }
 }
 
 #[cfg(any(test, feature = "test-gh-guard"))]
@@ -2896,6 +3484,32 @@ pub async fn send_agent_self_close_acceptance_for_test<S>(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_client_revokes_its_native_input_permit_without_a_writer_wait() {
+        use super::{ClientHub, ClientScope};
+        use crate::mobile_input_permit::NativeInputPermit;
+        let project = gwt_core::paths::project_scope_hash(std::path::Path::new("/mobile-fixture"));
+        let clients = ClientHub::default();
+        clients.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let binding = clients.capture_project_binding("phone").unwrap();
+        let permit = NativeInputPermit::new().unwrap();
+        assert_eq!(binding.with_native_permit(&project, &permit, || 1), Some(1));
+        clients.unregister("phone");
+        assert!(permit.is_revoked());
+        assert_eq!(binding.with_native_permit(&project, &permit, || 2), None);
+        clients.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let fresh = NativeInputPermit::new().unwrap();
+        assert_eq!(
+            clients
+                .capture_project_binding("phone")
+                .unwrap()
+                .with_native_permit(&project, &fresh, || 3),
+            Some(3)
+        );
+        assert!(!fresh.is_revoked());
+    }
+
     #[test]
     fn issue_3713_direct_self_close_refusal_crosses_the_origin_socket_with_recovery() {
         use futures_util::{SinkExt, StreamExt};
@@ -3094,8 +3708,9 @@ mod tests {
         );
         let grant = issuer.issue(project.path(), "transport-session").unwrap();
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let clients = ClientHub::default();
         let state = TransportState::new(
-            ClientHub::default(),
+            clients.clone(),
             registry,
             "test-host".into(),
             std::sync::Arc::new(move |event| {
@@ -3131,10 +3746,11 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
         assert!(matches!(
+            // test-hygiene: allow-wall-clock-deadline Bound delivery of the actual authenticated HTTP request; channel receipt establishes progress.
             tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
                 .await
                 .unwrap(),
-            Some(TransportEvent::RuntimeHook(_))
+            Some(TransportEvent::AuthenticatedRuntimeHook { .. })
         ));
         let text = std::fs::read_to_string(hook_log.path()).unwrap();
         let records: Vec<serde_json::Value> = text
@@ -3167,7 +3783,9 @@ mod tests {
             "Authorization",
             format!("Bearer {}", grant.token).parse().unwrap(),
         );
-        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::connect_async(request.clone())
+            .await
+            .unwrap();
         socket
             .send(WireMessage::Text(r#"{"kind":"frontend_ready"}"#.into()))
             .await
@@ -3181,7 +3799,132 @@ mod tests {
                 ..
             })
         ));
-        socket.close(None).await.unwrap();
+        let fixture_deadline = std::time::Duration::from_secs(5);
+        let pane_id = "test-tab::own";
+        let workspace = serde_json::json!({
+            "kind": "workspace_state",
+            "workspace": {
+                "app_version": "test",
+                "active_tab_id": "test-tab",
+                "recent_projects": [],
+                "tabs": [{
+                    "id": "test-tab",
+                    "project_root": project.path(),
+                    "workspace": { "windows": [{ "id": pane_id }] }
+                }]
+            }
+        });
+        assert!(!clients
+            .first_agent_queue_for_test()
+            .unwrap()
+            .enqueue_workspace_for_test(workspace.to_string().into()));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while workspace receipt establishes progress.
+        let workspace_reply = tokio::time::timeout(fixture_deadline, socket.next())
+            .await
+            .expect("pane workspace reply deadline")
+            .expect("transport closed before pane workspace")
+            .unwrap();
+        let workspace_reply: serde_json::Value =
+            serde_json::from_str(workspace_reply.to_text().unwrap()).unwrap();
+        assert_eq!(workspace_reply["kind"], "workspace_state");
+        assert!(!clients
+            .first_agent_queue_for_test()
+            .unwrap()
+            .enqueue(&prepare_outbound(&BackendEvent::PaneSyncComplete {
+                empty_window_ids: vec![pane_id.into()],
+                busy_window_ids: vec![],
+                unavailable_window_ids: vec![],
+                failed_window_ids: vec![],
+            })));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while waiting for the completion frame.
+        let completion = tokio::time::timeout(fixture_deadline, socket.next())
+            .await
+            .expect("pane sync completion deadline")
+            .expect("transport closed before pane sync completion")
+            .unwrap();
+        let completion: serde_json::Value =
+            serde_json::from_str(completion.to_text().unwrap()).unwrap();
+        assert_eq!(completion["kind"], "pane_sync_complete");
+        assert_eq!(completion["empty_window_ids"], serde_json::json!([pane_id]));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+
+        socket
+            .send(WireMessage::Text(
+                serde_json::json!({
+                    "kind": "close_window",
+                    "id": pane_id,
+                    "request_id": "stalled-close"
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while the queued request establishes progress.
+        let close_event = tokio::time::timeout(fixture_deadline, received.recv())
+            .await
+            .expect("pane close dispatch deadline");
+        let Some(TransportEvent::AgentFrontend {
+            request:
+                crate::agent_capability::AgentFrontendRequest::CloseWindow {
+                    responder: Some(stalled_owner),
+                    ..
+                },
+            ..
+        }) = close_event
+        else {
+            panic!("the correlated pane close must reach the Owner queue");
+        };
+        // Hold the responder without accepting the close, as a stalled Owner would.
+        // The transport is responsible for ending the wait with a failure reply.
+        // test-hygiene: allow-wall-clock-deadline Exercise the production WebSocket acceptance timeout.
+        let reply = tokio::time::timeout(fixture_deadline, socket.next())
+            .await
+            .expect("pane close reply deadline")
+            .expect("transport closed without a pane close result")
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(reply["kind"], "pane_close_result");
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["window_id"], pane_id);
+        assert_eq!(reply["reason"], "pane_close_acceptance_timeout");
+        assert!(!stalled_owner.refuse(pane_id.into(), "late result".into()));
+
+        let (mut reader, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        reader
+            .send(WireMessage::Text(r#"{"kind":"frontend_ready"}"#.into()))
+            .await
+            .unwrap();
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O while dispatch establishes the timer start.
+        let read_event = tokio::time::timeout(fixture_deadline, received.recv())
+            .await
+            .expect("stalled pane sync dispatch deadline");
+        let Some(TransportEvent::AgentFrontend {
+            client_id: reader_id,
+            request: crate::agent_capability::AgentFrontendRequest::Ready,
+            ..
+        }) = read_event
+        else {
+            panic!("expected pane sync dispatch");
+        };
+        assert!(clients.scope(&reader_id).is_some());
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+        // test-hygiene: allow-wall-clock-deadline Bound fixture I/O after advancing the transport timer.
+        let reply = tokio::time::timeout(fixture_deadline, reader.next())
+            .await
+            .expect("stalled pane sync must receive a transport response")
+            .expect("transport must send a close frame")
+            .unwrap();
+        let WireMessage::Close(Some(frame)) = reply else {
+            panic!("expected a pane sync timeout close frame, got {reply:?}");
+        };
+        assert_eq!(u16::from(frame.code), 1013);
+        assert_eq!(frame.reason, "pane_sync_timeout");
+        assert!(clients.scope(&reader_id).is_none());
         server.abort();
     }
     #[test]
@@ -3201,7 +3944,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_name_requires_producing_agent_authority_and_refuses_browser_dispatch() {
+    fn pane_name_separates_metadata_read_from_producing_assignment_and_refuses_browser() {
         let project = tempfile::tempdir().expect("project");
         let request = || {
             serde_json::from_value::<FrontendEvent>(serde_json::json!({
@@ -3235,7 +3978,11 @@ mod tests {
                 "observation-capability".to_string(),
                 principal,
             ));
-            assert!(scope.filter_inbound(request()).is_none());
+            let read = scope
+                .filter_inbound(request())
+                .expect("own-name metadata read");
+            assert!(!read.mutates_host_state());
+            assert!(!read.requires_producing_authority());
         }
         let scope = AgentPaneSessionScope::new(AgentCapabilityGrant::new(
             "producing-capability".to_string(),
@@ -3286,6 +4033,7 @@ mod tests {
             .filter_inbound(FrontendEvent::PaneSendInput {
                 session_id: "session-connected-promotion".to_string(),
                 text: "before-promotion".to_string(),
+                request_id: None,
             })
             .is_none());
 
@@ -3300,9 +4048,10 @@ mod tests {
             scope.filter_inbound(FrontendEvent::PaneSendInput {
                 session_id: "session-connected-promotion".to_string(),
                 text: "after-promotion".to_string(),
+                request_id: None,
             }),
             Some(ScopedFrontendRequest::Agent {
-                request: AgentFrontendRequest::SendInput { text },
+                request: AgentFrontendRequest::SendInput { text, .. },
                 ..
             }) if text == "after-promotion"
         ));
@@ -3335,10 +4084,75 @@ mod tests {
         assert_eq!(bearer_token(&headers), Some("capability"));
     }
 
-    /// Issue #3629 AC-9/AC-12: an authenticated observation grant (the PM has
-    /// no Active execution binding) must be able to request close of a peer
-    /// pane inside its own project scope, and the close reply kind must pass
-    /// the outbound filter so the caller hears the outcome.
+    /// Fleet inventory is the first message on a lightweight socket. Its
+    /// authoritative project scope also seeds the following exact close.
+    #[test]
+    fn agent_pane_scope_limits_fleet_inventory_and_generation_close() {
+        let project = tempfile::tempdir().unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(project.path());
+        let principal = AgentSessionPrincipal::for_test(project.path(), "pm-session").unwrap();
+        let mut scope = AgentPaneSessionScope::new(AgentCapabilityGrant::new(
+            "test-capability".into(),
+            principal,
+        ));
+        assert!(
+            scope.allowed_window_ids.is_empty(),
+            "a fresh fleet socket has no workspace projection"
+        );
+        let list = serde_json::from_value(serde_json::json!({"kind":"list_fleet_panes"})).unwrap();
+        assert!(scope
+            .filter_inbound(list)
+            .is_some_and(|request| !request.mutates_host_state()));
+        let close = |id| {
+            serde_json::from_value(serde_json::json!({
+                "kind":"close_fleet_pane", "request_id":"84ef22cc-44ef-415d-b4c4-06a6d4cc7416",
+                "id":id, "session_id":"target-session", "child_pid":123, "child_started_at":456
+            }))
+            .unwrap()
+        };
+        let inventory = scope
+            .filter_outbound(
+                serde_json::json!({
+                    "kind":"fleet_pane_list", "project_root":project.path(), "panes":[
+                        {"window_id":"owned-window", "session_id":"owned-session", "project_root":project.path()},
+                        {"window_id":"foreign-window", "session_id":"foreign-session", "project_root":foreign.path()},
+                        {"window_id":"unscoped-window", "session_id":"unscoped-session"}
+                    ]
+                })
+                .to_string(),
+            )
+            .expect("fleet inventory reaches its client");
+        let inventory: serde_json::Value = serde_json::from_str(&inventory).unwrap();
+        assert_eq!(inventory["panes"].as_array().unwrap().len(), 1);
+        assert_eq!(inventory["panes"][0]["window_id"], "owned-window");
+        assert!(scope
+            .filter_inbound(close("owned-window"))
+            .is_some_and(
+                |request| request.mutates_host_state() && !request.requires_producing_authority()
+            ));
+        assert!(scope.filter_inbound(close("foreign-window")).is_none());
+        assert!(scope.filter_inbound(close("unscoped-window")).is_none());
+        scope
+            .filter_outbound(
+                serde_json::json!({
+                    "kind":"fleet_pane_list", "project_root":project.path(), "panes":[
+                        {"window_id":"new-owned-window", "project_root":project.path()}
+                    ]
+                })
+                .to_string(),
+            )
+            .expect("a fresh atomic inventory replaces stale membership");
+        assert!(scope.filter_inbound(close("new-owned-window")).is_some());
+        assert!(scope.filter_inbound(close("owned-window")).is_none());
+        let result = serde_json::json!({
+            "kind":"fleet_pane_close_result", "request_id":"84ef22cc-44ef-415d-b4c4-06a6d4cc7416",
+            "window_id":"owned-window", "ok":false, "reason":"runtime changed"
+        })
+        .to_string();
+        assert_eq!(scope.filter_outbound(result.clone()), Some(result));
+    }
+
     #[test]
     fn agent_pane_scope_limits_recovery_to_project_windows() {
         let project = tempfile::tempdir().expect("project");
@@ -3429,20 +4243,26 @@ mod tests {
                 .is_none(),
             "a foreign-project window stays out of reach"
         );
-        assert!(
-            scope
-                .filter_outbound(
-                    serde_json::json!({
-                        "kind": "pane_close_result",
-                        "ok": true,
-                        "window_id": "tab-owned::agent-1",
-                        "reason": null
-                    })
-                    .to_string()
-                )
-                .is_some(),
-            "the close reply must reach the requesting client (Issue #3629 AC-12)"
-        );
+        scope.allowed_window_ids.clear();
+        for reply in [
+            serde_json::json!({
+                "kind": "pane_close_result",
+                "ok": true,
+                "window_id": "tab-owned::agent-1",
+                "reason": null
+            }),
+            serde_json::json!({
+                "kind": "pane_husk_removed",
+                "window_id": "tab-owned::agent-1"
+            }),
+        ] {
+            let payload = reply.to_string();
+            assert_eq!(
+                scope.filter_outbound(payload.clone()),
+                Some(payload),
+                "both close outcomes must reach the client after window removal"
+            );
+        }
     }
 
     #[test]
@@ -3592,6 +4412,7 @@ mod tests {
                 .filter_inbound(FrontendEvent::PaneSendInput {
                     session_id: "session-1".to_string(),
                     text: "hello".to_string(),
+                    request_id: None,
                 })
                 .is_none(),
             "Inspection principal must not dispatch producing terminal input"
@@ -3600,6 +4421,7 @@ mod tests {
             .filter_inbound(FrontendEvent::PaneSendInput {
                 session_id: "foreign-claim".to_string(),
                 text: "hello".to_string(),
+                request_id: None,
             })
             .is_none());
         assert!(
@@ -3665,16 +4487,46 @@ mod tests {
             },
         )
         .expect("bound agent principal");
-        let bound_scope = super::AgentPaneSessionScope::new(super::AgentCapabilityGrant::new(
+        let mut bound_scope = super::AgentPaneSessionScope::new(super::AgentCapabilityGrant::new(
             "bound-capability".to_string(),
             bound_principal.clone(),
         ));
+        bound_scope.filter_outbound(workspace.to_string()).unwrap();
+        for agent in [&scope, &bound_scope] {
+            assert!(agent.allowed_window_ids.contains("tab-owned::agent-1"));
+            for wire in [
+                serde_json::json!({"kind":"load_pm_request_task","id":"tab-owned::agent-1",
+                    "request_id":1,"task_id":"task"}),
+                serde_json::json!({"kind":"reopen_pm_request_task","id":"tab-owned::agent-1",
+                    "request_id":2,"request":{"operation_id":"reopen","expected_revision":3,
+                        "reason":"needs another review","task_id":"task"}}),
+                serde_json::json!({"kind":"cancel_pm_request_task","id":"tab-owned::agent-1",
+                    "request_id":3,"request":{"operation_id":"cancel","expected_revision":3,
+                        "reason":"withdraw this request","task_id":"task"}}),
+                serde_json::json!({"kind":"complete_pm_request_task","id":"tab-owned::agent-1",
+                    "request_id":5,"request":{"operation_id":"complete","expected_revision":3,
+                        "reason":"verified outcome","task_id":"task","condition_revision":1,
+                        "review_generation":1,"evidence":["synthetic:outcome"]}}),
+                serde_json::json!({"kind":"update_pm_request_task","id":"tab-owned::agent-1",
+                    "request_id":4,"request":{"operation_id":"update","expected_revision":3,
+                        "reason":"correct this request","task":{"id":"task","title":"Changed","purpose":"Changed",
+                            "completion_conditions":["Outcome"],"issue_numbers":[],"goal_ids":[],"assignee":null}}}),
+            ] {
+                assert!(
+                    agent
+                        .filter_inbound(serde_json::from_value(wire).unwrap())
+                        .is_none(),
+                    "inspection and producing agents cannot claim the browser user task adapter"
+                );
+            }
+        }
         assert!(matches!(
             bound_scope.filter_inbound(FrontendEvent::PaneSendInput {
                 session_id: "session-1".to_string(),
                 text: "hello".to_string(),
+                request_id: Some(73),
             }),
-            Some(super::AgentFrontendRequest::SendInput { text }) if text == "hello"
+            Some(super::AgentFrontendRequest::SendInput { text, request_id: Some(73) }) if text == "hello"
         ));
         // Issue #3552 AC-4: unblocking peer *close* (Issue #3629 AC-9) must not
         // leak into peer *injection*. An ordinary agent — even a fully bound,
@@ -3686,6 +4538,7 @@ mod tests {
                 .filter_inbound(FrontendEvent::PaneSendInput {
                     session_id: "session-peer".to_string(),
                     text: "hello".to_string(),
+                    request_id: None,
                 })
                 .is_none(),
             "a producing ordinary agent still cannot inject into a peer Session's pane"
@@ -3711,6 +4564,7 @@ mod tests {
                 .filter_inbound(FrontendEvent::PaneSendInput {
                     session_id: "session-1".to_string(),
                     text: "must-not-dispatch".to_string(),
+                    request_id: None,
                 })
                 .is_none(),
             "Prepared principal must remain observation-only"
@@ -3861,6 +4715,7 @@ mod tests {
         BackendEvent::AttachmentProgress {
             id: pane.to_string(),
             operation_id: operation_id.to_string(),
+            expected_target: None,
             phase,
             file_index: Some(0),
             file_count: 1,
@@ -3879,6 +4734,7 @@ mod tests {
                 DrainStep::Message {
                     payload,
                     repair_panes,
+                    ..
                 } => {
                     payloads.push(payload);
                     repairs.extend(repair_panes);
@@ -3930,6 +4786,18 @@ mod tests {
                 window_id: "pane".into(),
                 state: crate::WindowProcessStatus::Stopped,
             },
+            BackendEvent::IssueMonitorInbox { items: Vec::new() },
+            BackendEvent::BoardEntries {
+                id: "board".into(),
+                entries: Vec::new(),
+                has_more_before: false,
+            },
+            BackendEvent::IssueMonitorStatus {
+                status: Box::new(
+                    crate::IssueMonitorState::new(crate::IssueMonitorConfig::default())
+                        .status_view(),
+                ),
+            },
             BackendEvent::TerminalStatus {
                 id: "pane".into(),
                 status: crate::WindowProcessStatus::Stopped,
@@ -3942,7 +4810,7 @@ mod tests {
             .iter()
             .map(|event| serde_json::to_string(event).expect("expected JSON"))
             .collect();
-        ACTIVE_WORK_PATCH_SERIALIZATIONS.with(|count| count.set(0));
+        DEFERRED_SERIALIZATIONS.with(|count| count.set(0));
         hub.dispatch(
             events
                 .into_iter()
@@ -3950,17 +4818,38 @@ mod tests {
                 .collect(),
         );
         assert_eq!(
-            ACTIVE_WORK_PATCH_SERIALIZATIONS.with(std::cell::Cell::get),
+            DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get),
             0,
             "GUI producer must enqueue the patch without encoding it"
         );
 
-        for (queue, encodings) in [(first, 1), (second, 0)] {
+        // The counter only observes events already allowed to defer. Inspect
+        // these new kinds directly so eager encoding cannot pass with zero.
+        for queue in [&first, &second] {
+            let state = queue.state.lock().unwrap();
+            for kind in [
+                "issue_monitor_inbox",
+                "issue_monitor_status",
+                "board_entries",
+            ] {
+                let queued = state
+                    .entries
+                    .iter()
+                    .find(|entry| entry.kind == kind)
+                    .unwrap();
+                assert!(
+                    matches!(&queued.payload, SharedOutboundPayload::Deferred(_)),
+                    "GUI producer must defer {kind} encoding"
+                );
+            }
+        }
+
+        for (queue, encodings) in [(first, 4), (second, 0)] {
             let expected = expected.clone();
             std::thread::spawn(move || {
-                ACTIVE_WORK_PATCH_SERIALIZATIONS.with(|count| count.set(0));
+                DEFERRED_SERIALIZATIONS.with(|count| count.set(0));
                 let observed_queue = queue.clone();
-                ACTIVE_WORK_PATCH_SERIALIZATION_OBSERVER.with(|observer| {
+                DEFERRED_SERIALIZATION_OBSERVER.with(|observer| {
                     *observer.borrow_mut() = Some(Arc::new(move || {
                         assert!(
                             observed_queue.state.try_lock().is_ok(),
@@ -3975,7 +4864,7 @@ mod tests {
                 );
                 assert!(repairs.is_empty());
                 assert_eq!(
-                    ACTIVE_WORK_PATCH_SERIALIZATIONS.with(std::cell::Cell::get),
+                    DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get),
                     encodings,
                     "both clients must share one consumer encoding"
                 );
@@ -3983,6 +4872,32 @@ mod tests {
             .join()
             .expect("consumer assertions");
         }
+    }
+
+    #[test]
+    fn client_hub_defers_terminal_snapshot_encoding_off_the_gui_producer() {
+        // Issue #5379: a full-scrollback snapshot is ~850KB of JSON; encoding
+        // it per target on the tao thread blocked the GUI loop past 100ms.
+        let hub = ClientHub::default();
+        let queue = hub.register_scoped("client".into(), ClientScope::Project(project_a()));
+        let event = BackendEvent::TerminalSnapshot {
+            id: "pane".into(),
+            data_base64: "QUJD".into(),
+        };
+        let expected = serde_json::to_string(&event).expect("expected JSON");
+        DEFERRED_SERIALIZATIONS.with(|count| count.set(0));
+        hub.dispatch(vec![
+            OutboundEvent::project(project_a(), event).with_terminal_stream_seq(Some(7))
+        ]);
+        assert_eq!(
+            DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get),
+            0,
+            "GUI producer must enqueue the snapshot without encoding it"
+        );
+        let (payloads, repairs) = drain_all(&queue);
+        assert_eq!(payloads, vec![expected]);
+        assert!(repairs.is_empty());
+        assert_eq!(DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get), 1);
     }
 
     #[test]
@@ -4225,6 +5140,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let event = BackendEvent::IssueMonitorToast {
+            host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
             level: "error".into(),
@@ -4349,6 +5265,22 @@ mod tests {
 
     // SPEC-2359 W-17 (FR-395): lossless events must survive any lossy flood.
     #[test]
+    fn client_queue_keeps_project_view_closed_under_saturation() {
+        let queue = ClientQueue::default();
+        for index in 0..LOSSY_HIGH_WATER {
+            queue.enqueue(&prepare_outbound(&lossless_error(&format!("fill-{index}"))));
+        }
+        queue.enqueue(&prepare_outbound(&BackendEvent::ProjectViewClosed {
+            project_key: "0123456789abcdef".into(),
+        }));
+        let (payloads, _) = drain_all(&queue);
+        assert!(payloads
+            .iter()
+            .any(|payload| payload.contains("project_view_closed")));
+        assert_eq!(queue.dropped_lossy(), 0);
+    }
+
+    #[test]
     fn client_queue_keeps_lossless_under_lossy_flood() {
         let queue = ClientQueue::default();
 
@@ -4404,6 +5336,41 @@ mod tests {
         assert!(
             payloads[0].contains("project_index_status"),
             "replacement keeps the original queue position"
+        );
+    }
+
+    // Issue #5561: every inbox broadcast carries every Issue body. A client
+    // that stops draining must hold only the newest inbox, not one per scan.
+    #[test]
+    fn client_queue_keeps_only_the_latest_issue_monitor_inbox() {
+        let queue = ClientQueue::default();
+        let mut latest = None;
+        for _ in 0..3 {
+            let prepared = prepare_owned_outbound(OutboundEvent::project(
+                project_a(),
+                BackendEvent::IssueMonitorInbox { items: Vec::new() },
+            ));
+            latest = Some(prepared.payload.clone());
+            queue.enqueue(&prepared);
+        }
+
+        let state = queue.state.lock().unwrap();
+        let inboxes: Vec<_> = state
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "issue_monitor_inbox")
+            .collect();
+        assert_eq!(inboxes.len(), 1, "queued inboxes must not accumulate");
+        let (
+            SharedOutboundPayload::Deferred(queued),
+            Some(SharedOutboundPayload::Deferred(latest)),
+        ) = (&inboxes[0].payload, latest.as_ref())
+        else {
+            panic!("inbox encoding must stay deferred");
+        };
+        assert!(
+            Arc::ptr_eq(queued, latest),
+            "the queued inbox is the newest one"
         );
     }
 
@@ -4794,6 +5761,32 @@ mod tests {
         assert_eq!(payloads.len(), 2, "distinct windows must both be delivered");
         assert!(payloads.iter().any(|payload| payload.contains("window-1")));
         assert!(payloads.iter().any(|payload| payload.contains("window-2")));
+        for request_id in [41, 42] {
+            queue.enqueue(&prepare_outbound(&BackendEvent::PmRequestTask {
+                id: "same-window".into(),
+                request_id,
+                result: crate::protocol::PmRequestTaskResult::Error {
+                    code: "conflict".into(),
+                    message: "reread task".into(),
+                    current_revision: Some(3),
+                    recovery_operation: "load_pm_request_task".into(),
+                },
+            }));
+        }
+        let (payloads, _) = drain_all(&queue);
+        let request_ids: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                serde_json::from_str::<serde_json::Value>(payload).unwrap()["request_id"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            request_ids,
+            [41, 42],
+            "correlated task replies must not coalesce"
+        );
     }
 
     /// Issue #3755 AC-2: pane hydration finishes with one lossless receipt.
@@ -5220,5 +6213,30 @@ mod tests {
         assert_eq!(hub.scope("a"), None);
         hub.register("a".into());
         assert_eq!(hub.scope("a"), Some(ClientScope::Hub));
+    }
+}
+
+#[cfg(test)]
+mod tuning_parse_tests {
+    use super::*;
+    #[test]
+    fn malformed_tuning_correlates_only_the_authenticated_browser_project() {
+        let key = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+        let scope = ClientSessionScope::Browser(ClientScope::Project(key.clone()));
+        let request = serde_json::json!({"kind":"agent_roster","project_key":key.as_str(),"request_id":"tune-1",
+            "action":{"kind":"set_tuning","member_id":"member","model":null,"expected_core_revision":"token","authority":"forged"}});
+        assert!(decode_frontend_event(&request.to_string()).is_err());
+        let event = rejected_tuning_parse(&scope, &request.to_string()).unwrap();
+        assert!(
+            matches!(event, BackendEvent::AgentRosterError { project_key, request_id: Some(id), .. } if project_key == key.as_str() && id == "tune-1")
+        );
+        assert!(rejected_tuning_parse(
+            &ClientSessionScope::Browser(ClientScope::Hub),
+            &request.to_string()
+        )
+        .is_none());
+        let mut foreign = request;
+        foreign["project_key"] = serde_json::json!("fedcba9876543210");
+        assert!(rejected_tuning_parse(&scope, &foreign.to_string()).is_none());
     }
 }

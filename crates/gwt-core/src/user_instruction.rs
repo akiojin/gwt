@@ -8,7 +8,7 @@ use std::{
     sync::OnceLock,
 };
 
-use chrono::{DateTime, Utc};
+use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ pub struct UserInstructionInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserInstruction {
     pub id: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     pub original: String,
     pub summary: String,
     pub answer: String,
@@ -155,6 +155,8 @@ fn record_inner(
         }) {
             if previous.authority.as_ref() != Some(authority)
                 || previous.kind != input.kind
+                || previous.summary != redact(&input.summary)
+                || previous.answer != redact(&input.answer)
                 || previous.authorizations.len() != authorizations.len()
                 || !previous
                     .authorizations
@@ -171,7 +173,7 @@ fn record_inner(
     }
     let saved = UserInstruction {
         id: uuid::Uuid::new_v4().to_string(),
-        created_at: Utc::now(),
+        created_at: UtcTimestamp::now(),
         original: redact(&input.original),
         summary: redact(&input.summary),
         answer: redact(&input.answer),
@@ -419,6 +421,8 @@ mod tests {
         let repo = home.path().join("repo");
         let mut input = request("Enable automatic updates.");
         input.kind = UserInstructionKind::OneOff;
+        input.summary = "Enable automatic updates; token=summary-fixture".into();
+        input.answer = "I will enable updates; token=answer-fixture".into();
         input.authorizations = vec![crate::pm_authorization::OperationIntent {
             operation: "update.settings.set".into(),
             params: serde_json::json!({"auto_apply_updates":true}),
@@ -430,6 +434,20 @@ mod tests {
             "one human turn cannot mint another one-off instruction"
         );
         assert_eq!(load(&repo).unwrap().len(), 1);
+        let before = fs::read(instructions_path(&repo)).unwrap();
+
+        let mut changed = input.clone();
+        changed.summary = format!("Changed {}", changed.summary);
+        assert!(
+            record_from_prompt(&repo, changed, "pm-session", "human-turn").is_err(),
+            "a replay cannot silently replace the question summary"
+        );
+        let mut changed = input.clone();
+        changed.answer = format!("Changed {}", changed.answer);
+        assert!(
+            record_from_prompt(&repo, changed, "pm-session", "human-turn").is_err(),
+            "a replay cannot silently replace the answer"
+        );
 
         let mut changed = input.clone();
         changed.authorizations[0].params["auto_apply_updates"] = false.into();
@@ -440,10 +458,11 @@ mod tests {
         input.original = "A different human prompt".into();
         assert!(record_from_prompt(&repo, input, "pm-session", "human-turn").is_err());
         assert_eq!(load(&repo).unwrap().len(), 1);
+        assert_eq!(fs::read(instructions_path(&repo)).unwrap(), before);
     }
 
     #[test]
-    fn native_approval_is_scoped_and_remembered_permission_can_be_revoked() {
+    fn legacy_approval_ids_stay_scoped_and_revocable() {
         use crate::pm_authorization::{self, Authorization, OperationIntent};
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
@@ -452,14 +471,6 @@ mod tests {
             operation: "discussion.create".into(),
             params: serde_json::json!({"title":"Board", "body":"Content", "category":"General", "sync_board":true}),
         };
-        assert!(pm_authorization::authorize(
-            &repo,
-            &intent,
-            &Authorization::default(),
-            None,
-            serde_json::Value::Null
-        )
-        .is_err());
         let one = pm_authorization::record_approval(
             &repo,
             &intent,
@@ -506,10 +517,14 @@ mod tests {
             true,
         )
         .unwrap();
+        let standing_id = Authorization {
+            instruction_id: None,
+            approval_id: Some(standing.id.clone()),
+        };
         assert!(pm_authorization::authorize(
             &repo,
             &other,
-            &Authorization::default(),
+            &standing_id,
             None,
             serde_json::Value::Null
         )
@@ -518,7 +533,7 @@ mod tests {
         assert!(pm_authorization::authorize(
             &repo,
             &other,
-            &Authorization::default(),
+            &standing_id,
             None,
             serde_json::Value::Null
         )

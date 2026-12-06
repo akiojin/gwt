@@ -1,12 +1,19 @@
 //! Durable PM-authored reports, separate from terminal and conversation history.
 
+mod structured;
+#[cfg(test)]
+mod structured_tests;
+pub use structured::*;
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Utc};
+use time::Duration;
+
+use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +35,9 @@ pub struct PmReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
     pub body: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured: Option<StructuredReport>,
 }
 
 impl From<&crate::user_instruction::UserInstruction> for PmReport {
@@ -39,6 +48,7 @@ impl From<&crate::user_instruction::UserInstruction> for PmReport {
             question: Some(record.summary.clone()),
             body: record.answer.clone(),
             created_at: record.created_at,
+            structured: None,
         }
     }
 }
@@ -95,7 +105,8 @@ pub fn post_report(
         kind,
         question: question.map(str::to_owned),
         body: body.to_owned(),
-        created_at: Utc::now(),
+        created_at: UtcTimestamp::now(),
+        structured: None,
     };
     append_report(&mut file, &path, &report, |file, encoded| {
         file.write_all(encoded)
@@ -109,17 +120,38 @@ fn append_report(
     report: &PmReport,
     append: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
 ) -> Result<()> {
+    append_record(file, path, report, append)
+}
+
+fn append_record<T: Serialize + serde::de::DeserializeOwned + PartialEq>(
+    file: &mut File,
+    path: &Path,
+    report: &T,
+    append: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+) -> Result<()> {
+    append_record_with_sync(file, path, report, append, |file, path| {
+        file.sync_all()?;
+        sync_report_parent(path)
+    })
+}
+
+fn append_record_with_sync<T: Serialize + serde::de::DeserializeOwned + PartialEq>(
+    file: &mut File,
+    path: &Path,
+    report: &T,
+    append: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    sync: impl FnOnce(&File, &Path) -> io::Result<()>,
+) -> Result<()> {
     let offset = file.seek(SeekFrom::End(0))?;
     let result = (|| -> Result<()> {
         let mut encoded = serde_json::to_vec(report).map_err(invalid_report_data)?;
         encoded.push(b'\n');
         append(file, &encoded)?;
-        file.sync_all()?;
-        sync_report_parent(path)?;
+        sync(file, path)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut persisted = String::new();
         file.read_to_string(&mut persisted)?;
-        let readback: PmReport = serde_json::from_str(&persisted).map_err(invalid_report_data)?;
+        let readback: T = serde_json::from_str(&persisted).map_err(invalid_report_data)?;
         if &readback != report {
             return Err(invalid_report_data(
                 "PM report readback did not match the submitted report",
@@ -159,16 +191,21 @@ pub fn load_reports(repo_path: &Path) -> Result<Vec<PmReport>> {
 /// Return the next peer timeout with the same read that projects its reports.
 pub fn load_reports_with_deadline(
     repo_path: &Path,
-) -> Result<(Vec<PmReport>, Option<DateTime<Utc>>)> {
-    let path = reports_path(repo_path);
-    let mut reports = match File::open(&path) {
-        Ok(mut file) => {
-            FileExt::lock_shared(&file)?;
-            read_reports(&mut file, &path)?
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error.into()),
-    };
+) -> Result<(Vec<PmReport>, Option<UtcTimestamp>)> {
+    project_reports(repo_path, load_report_journal(repo_path)?.reports)
+}
+
+/// Read native cards, decisions and revisions from one locked snapshot.
+pub fn load_reports_and_journal(repo_path: &Path) -> Result<(Vec<PmReport>, ReportJournal)> {
+    let journal = load_report_journal(repo_path)?;
+    let (reports, _) = project_reports(repo_path, journal.reports.clone())?;
+    Ok((reports, journal))
+}
+
+fn project_reports(
+    repo_path: &Path,
+    mut reports: Vec<PmReport>,
+) -> Result<(Vec<PmReport>, Option<UtcTimestamp>)> {
     // Captured Q&A and its instruction share one durable source. Legacy
     // reports remain readable without introducing a second write transaction.
     reports.extend(
@@ -178,7 +215,7 @@ pub fn load_reports_with_deadline(
     );
     let deadline = match crate::pm_peer::reports_with_deadline(
         &crate::pm_peer::project_dir(repo_path),
-        Utc::now(),
+        UtcTimestamp::now(),
     ) {
         Ok((peer, deadline)) => {
             reports.extend(peer);
@@ -189,7 +226,7 @@ pub fn load_reports_with_deadline(
                 error = %crate::error_ledger::sanitize_error_message(&error.to_string()),
                 "PM peer store unreadable; peer reports omitted"
             );
-            Some(Utc::now() + chrono::Duration::seconds(5))
+            Some(UtcTimestamp::now() + Duration::seconds(5))
         }
     };
     reports.sort_by_key(|report| report.created_at);
@@ -197,27 +234,7 @@ pub fn load_reports_with_deadline(
 }
 
 fn read_reports(file: &mut File, path: &Path) -> Result<Vec<PmReport>> {
-    let mut reports = Vec::new();
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut line_number = 0;
-    while reader.read_line(&mut line)? != 0 {
-        line_number += 1;
-        if !line.ends_with('\n') {
-            return Err(invalid_report_data(format!(
-                "{} line {line_number}: incomplete PM report record (missing newline)",
-                path.display()
-            ))
-            .into());
-        }
-        if !line.trim().is_empty() {
-            reports.push(serde_json::from_str(&line).map_err(|error| {
-                invalid_report_data(format!("{} line {line_number}: {error}", path.display()))
-            })?);
-        }
-        line.clear();
-    }
-    Ok(reports)
+    Ok(structured::read_journal(file, path)?.reports)
 }
 
 fn invalid_report_data(message: impl std::fmt::Display) -> io::Error {
@@ -261,9 +278,7 @@ mod tests {
             project: "project-b".into(),
             project_dir: crate::paths::gwt_project_dir_for_repo_path(&home.path().join("b")),
         };
-        let now = DateTime::parse_from_rfc3339("2026-10-15T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:00Z").unwrap();
         let request = pm_peer::send(
             PeerSend {
                 from: a.clone(),
@@ -279,7 +294,7 @@ mod tests {
         .unwrap();
         let (before_timeout, deadline) =
             pm_peer::reports_with_deadline(&a.project_dir, now).unwrap();
-        assert_eq!(deadline, Some(now + chrono::Duration::seconds(900)));
+        assert_eq!(deadline, Some(now + Duration::seconds(900)));
         assert!(!before_timeout[0]
             .body
             .contains("Waiting for the peer PM to respond"));
@@ -296,8 +311,7 @@ mod tests {
             "context reads must not acknowledge messages"
         );
         assert!(pm_peer::pending(&a.project_dir).unwrap().is_empty());
-        let reports =
-            pm_peer::reports(&a.project_dir, now + chrono::Duration::minutes(16)).unwrap();
+        let reports = pm_peer::reports(&a.project_dir, now + Duration::minutes(16)).unwrap();
         assert_eq!(reports.len(), 1);
         assert!(reports[0]
             .body
@@ -381,7 +395,7 @@ mod tests {
                 timeout_seconds: 900,
                 unavailable: None,
             },
-            Utc::now(),
+            UtcTimestamp::now(),
         );
         assert!(
             message.is_err(),
@@ -415,7 +429,7 @@ mod tests {
                 timeout_seconds: 900,
                 unavailable: None,
             },
-            Utc::now(),
+            UtcTimestamp::now(),
         )
         .unwrap();
         for path in [

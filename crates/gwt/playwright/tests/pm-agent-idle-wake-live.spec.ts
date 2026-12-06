@@ -75,7 +75,7 @@ test.describe("Agent idle PM wake (isolated checkout)", () => {
   test.skip(process.env.GWT_PLAYWRIGHT_AGENT_IDLE_WAKE !== "1",
     "GWT_PLAYWRIGHT_AGENT_IDLE_WAKE=1 is not set; checkout idle-wake E2E skipped");
   test.skip(process.platform === "win32", "the fake provider fixture requires POSIX executables");
-  test.setTimeout(240_000); // The first scheduled Monitor tick is 300 seconds.
+  test.setTimeout(240_000); // The first scheduled Issues tick is 300 seconds.
   test.use({ viewport: { width: 1440, height: 1000 } });
 
   test("running to idle reaches the PM before a tick and dedupes the pane", async ({ page }, testInfo) => {
@@ -84,6 +84,16 @@ test.describe("Agent idle PM wake (isolated checkout)", () => {
     let hookLog = "";
     const theme = testInfo.project.name.endsWith("light") ? "light" : "dark";
     const fixture = await startExactRelaunchFixture(testInfo, {
+      page,
+      // Both launches hold an implementation seat on the Agent roster, which
+      // the fixture sizes to one by default; the second is refused without this.
+      // Issues must be on from the start: the first launch enrolls the project
+      // in the Agent registry, whose committed copy then outranks later edits
+      // to issue-monitor.json. Nothing is launched automatically (launch_auto
+      // stays off and the fixture's gh lists no Issues).
+      monitorPreferences: {
+        enabled: true, max_active_agents: 2, max_active_agents_mode: "manual", max_active_agents_override: 2,
+      },
       async prepare({ home, bin, project }) {
         inputLog = join(home, "provider-input.jsonl");
         hookLog = join(home, "provider-hooks.jsonl");
@@ -168,8 +178,6 @@ ${marker}
         registration: { session_id: pm, agent_id: "codex", worktree_path: fixture.project },
         settings: { auto_start: false, loop_interval_secs: 10 },
       }));
-      const monitor = JSON.parse(await readFile(join(preferences, "issue-monitor.json"), "utf8"));
-      await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ ...monitor, enabled: true }));
       await writeFile(join(preferences, "pm-loop.json"), "{}");
       expect(await wakeReceipts(pm), "initial SessionStart is not an idle edge").toHaveLength(0);
 
@@ -179,7 +187,7 @@ ${marker}
       await hook(agent, "SessionStart");
       await waitForSessionState(page, agent, "idle");
       await expect.poll(async () => (await wakeReceipts(pm)).length,
-        { timeout: 30_000, message: "idle edge reaches the actual PM PTY without a Monitor tick" }).toBe(1);
+        { timeout: 30_000, message: "idle edge reaches the actual PM PTY without a Issues tick" }).toBe(1);
       expect(Date.now() - edgeAt).toBeLessThan(30_000);
 
       await hook(agent, "SessionStart");

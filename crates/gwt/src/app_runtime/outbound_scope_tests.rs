@@ -24,6 +24,7 @@ fn global_broadcast_allows_host_settings_payloads() {
             codex_trust_managed_hooks: None,
             board_provider: None,
             agent_resource: None,
+            works_preview_lines: None,
         },
         BackendEvent::SystemSettingsUpdated {
             language: "ja".into(),
@@ -31,6 +32,7 @@ fn global_broadcast_allows_host_settings_payloads() {
             codex_trust_managed_hooks: None,
             board_provider: None,
             agent_resource: None,
+            works_preview_lines: None,
         },
         BackendEvent::SystemSettingsError {
             message: "settings".into(),
@@ -58,11 +60,25 @@ fn global_broadcast_host_update_notice_is_an_ownerless_exception() {
     assert!(matches!(notice.event, BackendEvent::IssueMonitorToast {
         notification_transition: None,
         notification_transition_id: None,
-        issue_number: None, ref level, ref message,
+        issue_number: None, host_notice: true, ref level, ref message,
     } if level == "info" && message == "Host update ready"));
+    // Issue #3922: the wire marks host notices so a project page never labels them with its project.
+    let wire = serde_json::to_value(&notice.event).expect("serialize host notice");
+    assert_eq!(wire["host_notice"], true);
+    let project_toast = serde_json::to_value(BackendEvent::IssueMonitorToast {
+        notification_transition: None,
+        notification_transition_id: None,
+        issue_number: Some(42),
+        level: "info".into(),
+        message: "Issue queued".into(),
+        host_notice: false,
+    })
+    .expect("serialize project toast");
+    assert!(project_toast.get("host_notice").is_none(), "project toasts omit the host marker");
     assert!(
         std::panic::catch_unwind(
             || OutboundEvent::broadcast(BackendEvent::IssueMonitorToast {
+                host_notice: false,
                 notification_transition: None,
                 notification_transition_id: None,
                 issue_number: None,
@@ -88,11 +104,18 @@ fn global_broadcast_settings_requests_remain_client_replies() {
             None,
             None,
             None,
+            Some(7),
         ),
     ] {
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0].target, DispatchTarget::Client(id) if id == "settings-client"));
     }
+    assert_eq!(
+        gwt_config::Settings::load_from_path(&temp.path().join(".gwt/config.toml"))
+            .unwrap()
+            .works_preview_lines,
+        Some(7)
+    );
 }
 
 #[test]

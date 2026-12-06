@@ -32,9 +32,6 @@ pub struct AgentSessionPrincipal {
 #[derive(Clone, PartialEq, Eq)]
 enum AgentExecutionAuthority {
     Inspection,
-    // Prepared issuance is consumed by the continuation coordinator in the
-    // next W-24 slice; this slice establishes its observation-only boundary.
-    #[allow(dead_code)]
     Prepared(Box<gwt_agent::SessionExecutionBinding>),
     Active(Box<gwt_agent::SessionExecutionBinding>),
 }
@@ -59,6 +56,7 @@ pub struct AgentCapabilityGrant {
 pub enum AgentDurableAuthority {
     ObservationOnly,
     Current,
+    PendingActivation,
     Stale,
     Unavailable,
 }
@@ -91,6 +89,7 @@ impl std::fmt::Debug for AgentCapabilityGrant {
 pub enum AgentFrontendRequest {
     Ready,
     ListWindows,
+    ListFleetPanes,
     CloseWork {
         work_id: String,
         close_kind: String,
@@ -99,10 +98,21 @@ pub enum AgentFrontendRequest {
         candidate: String,
         request_id: String,
     },
+    /// Read an already assigned identity without allocating or repairing it.
+    ReadName {
+        request_id: String,
+    },
     CloseWindow {
         id: String,
         request_id: Option<String>,
         responder: Option<AgentSelfCloseResponder>,
+    },
+    CloseFleetPane {
+        request_id: String,
+        id: String,
+        session_id: String,
+        child_pid: Option<u32>,
+        child_started_at: Option<u64>,
     },
     RecoverRestoredWindow {
         id: String,
@@ -112,6 +122,7 @@ pub enum AgentFrontendRequest {
     },
     SendInput {
         text: String,
+        request_id: Option<u64>,
     },
     PmSendInput {
         operation_id: String,
@@ -129,12 +140,19 @@ impl std::fmt::Debug for AgentFrontendRequest {
         match self {
             Self::Ready => formatter.write_str("AgentFrontendRequest::Ready"),
             Self::ListWindows => formatter.write_str("AgentFrontendRequest::ListWindows"),
+            Self::ListFleetPanes => formatter.write_str("AgentFrontendRequest::ListFleetPanes"),
             Self::CloseWork { .. } => {
                 formatter.write_str("AgentFrontendRequest::CloseWork(<redacted>)")
             }
             Self::Name { .. } => formatter.write_str("AgentFrontendRequest::Name(<redacted>)"),
+            Self::ReadName { .. } => {
+                formatter.write_str("AgentFrontendRequest::ReadName(<redacted>)")
+            }
             Self::CloseWindow { .. } => {
                 formatter.write_str("AgentFrontendRequest::CloseWindow(<redacted>)")
+            }
+            Self::CloseFleetPane { .. } => {
+                formatter.write_str("AgentFrontendRequest::CloseFleetPane(<redacted>)")
             }
             Self::RecoverRestoredWindow { .. } => {
                 formatter.write_str("AgentFrontendRequest::RecoverRestoredWindow(<redacted>)")
@@ -159,6 +177,7 @@ impl AgentFrontendRequest {
             Self::Name { .. }
                 | Self::CloseWork { .. }
                 | Self::CloseWindow { .. }
+                | Self::CloseFleetPane { .. }
                 | Self::RecoverRestoredWindow { .. }
                 | Self::SendInput { .. }
                 | Self::PmSendInput { .. }
@@ -302,9 +321,7 @@ impl AgentSessionPrincipal {
         }
     }
 
-    /// Kept as the narrow project-observation check for the forthcoming
-    /// workspace-update route; hook-live only needs the canonical root value.
-    #[allow(dead_code)]
+    /// Whether this principal belongs to the supplied canonical project root.
     pub fn authorizes_project_root(&self, project_root: &Path) -> bool {
         dunce::canonicalize(project_root)
             .map(|path| gwt_core::paths::normalize_windows_child_process_path(&path))
@@ -379,17 +396,64 @@ fn durable_agent_execution_authority(principal: &AgentSessionPrincipal) -> Agent
         kind: owner_kind,
         number: binding.owner_number,
     };
-    match crate::cli::execution_state::current_active_execution_binding_matches(
+    // Fresh launch promotion precedes the durable activation transaction.
+    // Probe Prepared first so activation between the two reads cannot look stale.
+    match crate::cli::execution_state::prepared_execution_binding_matches(
         &session.worktree_path,
         owner,
         principal.session_id(),
         &binding.identity,
     ) {
-        Ok(true) => {}
-        Ok(false) => return AgentDurableAuthority::Stale,
+        Ok(true) => return AgentDurableAuthority::PendingActivation,
+        Ok(false) => {}
         Err(_) => return AgentDurableAuthority::Unavailable,
     }
-    AgentDurableAuthority::Current
+    let current = crate::cli::execution_state::current_active_execution_binding_matches(
+        &session.worktree_path,
+        owner,
+        principal.session_id(),
+        &binding.identity,
+    );
+    // Activation publishes the ledger before the worktree projection/pointer.
+    // Only the unchanged, exact Active activation may wait for those mirrors.
+    if !matches!(current, Ok(true))
+        && crate::cli::execution_state::activated_continuation_binding_for_session(
+            &session.worktree_path,
+            owner,
+            principal.session_id(),
+        )
+        .is_ok_and(|activated| activated.as_ref() == Some(&binding.identity))
+    {
+        return AgentDurableAuthority::PendingActivation;
+    }
+    match current {
+        Ok(true) => AgentDurableAuthority::Current,
+        Ok(false) => AgentDurableAuthority::Stale,
+        Err(_) => AgentDurableAuthority::Unavailable,
+    }
+}
+
+const ACTIVATION_AUTHORITY_BUDGET: Duration = Duration::from_secs(10);
+
+async fn poll_durable_authority_until(
+    principal: AgentSessionPrincipal,
+    deadline: tokio::time::Instant,
+) -> AgentDurableAuthority {
+    tokio::time::timeout_at(deadline, async move {
+        loop {
+            let current = principal.clone();
+            let authority =
+                tokio::task::spawn_blocking(move || durable_agent_execution_authority(&current))
+                    .await
+                    .unwrap_or(AgentDurableAuthority::Unavailable);
+            if authority != AgentDurableAuthority::PendingActivation {
+                return authority;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or(AgentDurableAuthority::Unavailable)
 }
 
 pub async fn durable_agent_execution_authority_async(
@@ -398,9 +462,12 @@ pub async fn durable_agent_execution_authority_async(
     if !principal.authorizes_producing_mutation() {
         return AgentDurableAuthority::ObservationOnly;
     }
-    tokio::task::spawn_blocking(move || durable_agent_execution_authority(&principal))
-        .await
-        .unwrap_or(AgentDurableAuthority::Unavailable)
+    // Bound activation waiting independently of the subsequent mutation lease.
+    poll_durable_authority_until(
+        principal,
+        tokio::time::Instant::now() + ACTIVATION_AUTHORITY_BUDGET,
+    )
+    .await
 }
 
 pub async fn durable_agent_execution_authority_with_lease_async(
@@ -409,14 +476,24 @@ pub async fn durable_agent_execution_authority_with_lease_async(
     let Some(binding) = principal.active_execution_binding().cloned() else {
         return AgentDurableAuthority::ObservationOnly;
     };
+    // One budget covers both the PendingActivation poll and the owner lease.
+    // Activation publishes Current while it still holds the owner lease, and
+    // the default 2s write-lease cap expires under coverage before that
+    // transaction releases (Issue #7704).
+    let deadline = tokio::time::Instant::now() + ACTIVATION_AUTHORITY_BUDGET;
+    let authority = poll_durable_authority_until(principal, deadline).await;
+    if authority != AgentDurableAuthority::Current {
+        return authority;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return AgentDurableAuthority::Unavailable;
+    }
     tokio::task::spawn_blocking(move || {
-        let authority = durable_agent_execution_authority(&principal);
-        if authority != AgentDurableAuthority::Current {
-            return authority;
-        }
-        match crate::cli::execution_state::with_current_active_execution_binding_lease(
+        match crate::cli::execution_state::with_current_active_execution_binding_activation_lease(
             &gwt_core::paths::gwt_sessions_dir(),
             &binding,
+            remaining,
             || (),
         ) {
             Ok(Some(())) => AgentDurableAuthority::Current,
@@ -1516,6 +1593,20 @@ impl AgentCapabilityRegistry {
         Self::grant_is_current_in_state(&state, grant)
     }
 
+    /// Observational hooks may cross readiness promotion of the same binding.
+    /// This never grants producing authority or follows a different generation.
+    pub fn hook_grant_is_current(&self, grant: &AgentCapabilityGrant) -> bool {
+        let Some(current) = self.refresh_grant(grant) else {
+            return false;
+        };
+        current.principal == grant.principal
+            || matches!(
+                (&grant.principal.execution_authority, &current.principal.execution_authority),
+                (AgentExecutionAuthority::Prepared(before), AgentExecutionAuthority::Active(after))
+                    if before == after
+            )
+    }
+
     /// Accept an operation from the exact current grant and return its
     /// authenticated principal without carrying the registry lock into the
     /// operation itself.
@@ -1762,6 +1853,20 @@ impl AgentCapabilityIssuer {
         self.registry.active_execution_binding_for_token(token)
     }
 
+    pub(crate) fn with_current_active_token<T>(
+        &self,
+        token: &str,
+        expected: &gwt_agent::SessionExecutionBinding,
+        dispatch: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let principal = self.registry.authenticate(token)?;
+        if principal.active_execution_binding() != Some(expected) {
+            return None;
+        }
+        let grant = AgentCapabilityGrant::new(token.to_owned(), principal);
+        self.registry.with_current_grant(&grant, dispatch)
+    }
+
     pub fn self_close_active_execution_binding(
         &self,
         ticket: &AgentSelfCloseCapabilityTicket,
@@ -1805,6 +1910,10 @@ impl AgentCapabilityIssuer {
 
     pub fn grant_is_current(&self, grant: &AgentCapabilityGrant) -> bool {
         self.registry.grant_is_current(grant)
+    }
+
+    pub fn hook_grant_is_current(&self, grant: &AgentCapabilityGrant) -> bool {
+        self.registry.hook_grant_is_current(grant)
     }
 
     pub fn accept_current_grant(
@@ -2077,6 +2186,7 @@ mod tests {
             super::AgentExecutionAuthorityKind::Prepared
         );
 
+        assert!(registry.hook_grant_is_current(&prepared_grant));
         registry
             .promote_prepared(&token, &binding)
             .expect("promote exact Prepared authority");
@@ -2097,6 +2207,8 @@ mod tests {
             "a queued pre-promotion snapshot must not dispatch as Active"
         );
         assert!(registry.grant_is_current(&refreshed));
+        assert!(registry.hook_grant_is_current(&prepared_grant));
+        assert!(registry.hook_grant_is_current(&refreshed));
 
         let mut mismatched = binding;
         mismatched.identity.ledger_head_hash.push_str("-mismatch");
@@ -2356,6 +2468,7 @@ mod tests {
             super::AgentExecutionAuthorityKind::Active
         );
         assert!(!registry.grant_is_current(&inspection));
+        assert!(!registry.hook_grant_is_current(&inspection));
         assert!(registry.grant_is_current(&refreshed));
 
         let mut mismatched = binding;
@@ -2388,6 +2501,7 @@ mod tests {
             token.clone(),
             registry.authenticate(&token).expect("authenticate bearer"),
         );
+        assert!(registry.hook_grant_is_current(&stale));
         let mut successor = predecessor;
         successor.identity.generation_id = "generation-successor".to_string();
         successor.identity.binding_id = "binding-successor".to_string();
@@ -2401,6 +2515,7 @@ mod tests {
         registry
             .promote_continuation(&stale, &successor)
             .expect("validated continuation may replace Active authority");
+        assert!(!registry.hook_grant_is_current(&stale));
         let current = registry
             .refresh_grant(&stale)
             .expect("same current bearer refreshes after continuation");
@@ -2409,10 +2524,17 @@ mod tests {
             Some(&successor)
         );
 
+        assert!(registry.hook_grant_is_current(&current));
         let rotated = registry
             .issue_bound(project.path(), "session-continuation", successor.clone())
             .expect("rotate bearer");
         assert_ne!(rotated, token);
+        assert!(!registry.hook_grant_is_current(&current));
+        let latest =
+            AgentCapabilityGrant::new(rotated.clone(), registry.authenticate(&rotated).unwrap());
+        assert!(registry.hook_grant_is_current(&latest));
+        assert!(registry.revoke_token(&rotated));
+        assert!(!registry.hook_grant_is_current(&latest));
         assert!(registry.promote_continuation(&stale, &successor).is_err());
     }
 

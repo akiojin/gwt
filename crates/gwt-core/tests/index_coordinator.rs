@@ -973,11 +973,64 @@ fn verification_pool_reserves_disk_before_grant_and_restores_it_on_release() {
 }
 
 #[test]
-fn verification_pool_checks_every_volume_before_granting_any_reservation() {
+fn verification_pool_status_explains_disk_floor_with_all_slots_free() {
+    use gwt_core::index_coordinator::VerificationDiskBudget;
+
+    let arena = TestArena::new();
+    let coordinator = IndexCoordinator::open_verification(&arena.coord_root, 2).unwrap();
+    let total = fs2::total_space(&arena.root).unwrap();
+    let budget = VerificationDiskBudget {
+        volume: "arena-volume".into(),
+        path: arena.root.clone(),
+        bytes: 1,
+        floor_bytes: total - 1,
+    };
+    let second = verification_owner(&coordinator, "disk-waiter");
+    let waiting_budget = budget.clone();
+    let waiter = std::thread::spawn(move || {
+        second.acquire_heavy_with_disk_budget(
+            Duration::from_secs(10),
+            Duration::from_secs(60),
+            &waiting_budget,
+        )
+    });
+    // test-hygiene: allow-wall-clock-deadline Bound the wait for a live OS registration.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pool = loop {
+        let pool = coordinator.heavy_pool_status().unwrap();
+        if pool.queue.iter().any(|entry| entry.resident) {
+            break pool;
+        }
+        // test-hygiene: allow-wall-clock-deadline Report a broken live registration promptly.
+        assert!(Instant::now() < deadline, "waiter did not become resident");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(pool.used, 0, "no slot is held");
+    assert_eq!(pool.available, 2, "all physical slots remain free");
+    let waiting = pool.queue.iter().find(|entry| entry.resident).unwrap();
+    let disk = &waiting.disk_admission.as_ref().unwrap()[0];
+    assert_eq!(disk.volume, budget.volume);
+    assert_eq!(disk.path, budget.path);
+    assert_eq!(disk.reserved_bytes, 0);
+    assert_eq!(disk.reserve_bytes, budget.bytes);
+    assert_eq!(disk.floor_bytes, budget.floor_bytes);
+    assert_eq!(disk.required_bytes, u128::from(total));
+    assert_eq!(disk.shortfall_bytes, u128::from(total - disk.free_bytes));
+    assert!(disk.blocked);
+    assert!(disk.shortfall_bytes > 0);
+    assert!(matches!(
+        waiter.join().unwrap(),
+        Err(gwt_core::index_coordinator::CoordinatorError::Timeout { .. })
+    ));
+}
+
+#[test]
+fn verification_pool_refuses_impossible_volume_before_waiting() {
     use gwt_core::index_coordinator::{CoordinatorError, VerificationDiskBudget};
     let arena = TestArena::new();
     let coordinator = IndexCoordinator::open_verification(&arena.coord_root, 2).unwrap();
     let guard = verification_owner(&coordinator, "multiple-volumes");
+    let total = fs2::total_space(&arena.root).unwrap();
     let mut budgets = [
         VerificationDiskBudget {
             volume: "target-volume".into(),
@@ -988,19 +1041,36 @@ fn verification_pool_checks_every_volume_before_granting_any_reservation() {
         VerificationDiskBudget {
             volume: "temp-volume".into(),
             path: arena.root.clone(),
-            bytes: 0,
-            floor_bytes: u64::MAX,
+            bytes: 1,
+            floor_bytes: total,
         },
     ];
-    assert!(matches!(
-        guard.acquire_heavy_with_disk_budgets(Duration::ZERO, Duration::from_secs(60), &budgets),
-        Err(CoordinatorError::Timeout { .. })
-    ));
+    let refusal = guard
+        .acquire_heavy_with_disk_budgets(Duration::ZERO, Duration::from_secs(60), &budgets)
+        .err()
+        .expect("the volume can never fit the floor and one reserved byte");
+    assert!(
+        matches!(refusal, CoordinatorError::Unavailable(_)),
+        "{refusal}"
+    );
+    let diagnostic = refusal.to_string();
+    assert!(diagnostic.contains("volume=temp-volume"), "{diagnostic}");
+    assert!(
+        diagnostic.contains(&format!("path={}", arena.root.display())),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("reserve=1"), "{diagnostic}");
+    assert!(
+        diagnostic.contains(&format!("floor={total}")),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("free="), "{diagnostic}");
     assert_eq!(
         coordinator.heavy_pool_status().unwrap().used,
         0,
         "a refused volume must publish no partial grant"
     );
+    budgets[1].bytes = 0;
     budgets[1].floor_bytes = 0;
     guard
         .acquire_heavy_with_disk_budgets(Duration::ZERO, Duration::from_secs(60), &budgets)
@@ -2780,11 +2850,16 @@ fn refresh_broker_resets_quiet_deadline_from_the_last_dirty_event() {
         "the first event's deadline must no longer admit work"
     );
     clock.advance(Duration::from_secs(29));
-    let claim = broker
-        .claim_next()
-        .expect("claim at reset deadline")
-        .expect("target becomes ready thirty seconds after the last event");
+    // Keep the manual deadline fixed while observing nonblocking admission.
+    let mut claim = None;
+    poll_until(Duration::from_secs(10), || {
+        claim = broker.claim_next().expect("claim at reset deadline");
+        claim.is_some()
+    });
+    let claim = claim.expect("target becomes ready thirty seconds after the last event");
+    assert_eq!(claim.intent().target, target);
     assert_eq!(claim.intent().desired_epoch, 2);
+    assert_eq!(claim.intent().desired_snapshot, "snapshot-2");
     claim.complete().expect("complete reset refresh");
 }
 
@@ -3114,6 +3189,11 @@ fn refresh_broker_background_claim_rest_matches_elapsed_time_across_repositories
             .expect("submit repo");
     }
     let first = broker.claim_next().expect("claim").expect("first repo");
+    let first_target = first.intent().target.clone();
+    let submitted_targets = [base_refresh_target("repo-a"), base_refresh_target("repo-b")];
+    assert!(submitted_targets.contains(&first_target));
+    assert_eq!(first.intent().desired_epoch, 1);
+    assert_eq!(first.intent().desired_snapshot, "snapshot-1");
     clock.advance(Duration::from_secs(46));
     first.complete().expect("complete first repo");
     let reopened =
@@ -3122,10 +3202,17 @@ fn refresh_broker_background_claim_rest_matches_elapsed_time_across_repositories
     clock.advance(Duration::from_secs(45));
     assert!(reopened.claim_next().expect("claim before rest").is_none());
     clock.advance(Duration::from_secs(1));
-    reopened
-        .claim_next()
-        .expect("claim after rest")
-        .expect("second repo");
+    // Keep the manual rest boundary fixed while observing nonblocking admission.
+    let mut claim = None;
+    poll_until(Duration::from_secs(10), || {
+        claim = reopened.claim_next().expect("claim after rest");
+        claim.is_some()
+    });
+    let second = claim.expect("second repo");
+    assert!(submitted_targets.contains(&second.intent().target));
+    assert_ne!(second.intent().target, first_target);
+    assert_eq!(second.intent().desired_epoch, 1);
+    assert_eq!(second.intent().desired_snapshot, "snapshot-1");
 }
 
 #[test]

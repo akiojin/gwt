@@ -10,11 +10,14 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    body::{Comment as BodyComment, SectionLocation, SectionsIndex, SpecMeta},
+    body::{
+        legacy_artifact, legacy_spec_id, Comment as BodyComment, SectionLocation, SectionsIndex,
+        SpecMeta,
+    },
     cache::{Cache, CacheError},
     client::{
         ApiError, CommentId, CommentSnapshot, FetchResult, IssueClient, IssueNumber, IssueSnapshot,
-        IssueState, UpdatedAt,
+        UpdatedAt,
     },
     routing::{decide_routing, split_section_into_parts},
     sections::SectionName,
@@ -23,6 +26,13 @@ use crate::{
 /// Errors surfaced by [`SpecOps`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum SpecOpsError {
+    /// A local operation failure, without implying a network or API cause.
+    #[error("{0}")]
+    Operation(String),
+    /// Preserve the local I/O kind for structured callers. Retain the legacy
+    /// display prefix used before these failures were separated from Network.
+    #[error("network error: {0}")]
+    LocalIo(#[source] std::io::Error),
     #[error(transparent)]
     Api(#[from] ApiError),
     #[error(transparent)]
@@ -37,6 +47,9 @@ pub enum SpecOpsError {
     IndexIntegrity(String),
     #[error("issue body changed during section write; refusing to overwrite a newer index")]
     ConcurrentWrite,
+    /// A targeted cache read could not validate a stable generation after retries.
+    #[error("issue {0} cache conflict: concurrent writers prevented a stable validated read; retry the operation")]
+    CacheConflict(IssueNumber),
     /// Pre-write content validation refused the operation (Issue #3873). No
     /// remote mutation happened; the caller must fix the body and retry.
     #[error("validation failed: {0}")]
@@ -53,8 +66,9 @@ pub enum SpecOpsError {
 
 /// Receipt for a committed [`SpecOps::write_section`] call (SPEC-3248 P7C /
 /// #3284): canonical content size, comment part count (`0` when the section
-/// is body-resident), and the SHA-256 of the canonical content that the
-/// post-write readback verified against the remote copy.
+/// is body-resident), and the SHA-256 of the canonical content. A failure
+/// after the commit point is reported in `verification_error`, not as a
+/// failed write that a caller might blindly retry (Issue #4838).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteReceipt {
     pub bytes: usize,
@@ -68,6 +82,9 @@ pub struct WriteReceipt {
     pub comment_ids: Vec<u64>,
     /// Largest single part payload in bytes (== `bytes` when unsplit).
     pub largest_part_bytes: usize,
+    /// Cleanup or final readback failed after the write committed. The
+    /// content hash describes the intended write, not a final confirmation.
+    pub verification_error: Option<String>,
 }
 
 /// High-level SPEC operations backed by an [`IssueClient`] and a [`Cache`].
@@ -110,10 +127,22 @@ impl<C: IssueClient> SpecOps<C> {
     ) -> Result<String, SpecOpsError> {
         self.refresh_cache(number)?;
         self.check_cached_index(number)?;
-        match self.cache.read_section(number, name)? {
-            Some(s) => Ok(s),
-            None => Err(SpecOpsError::SectionNotFound(name.0.clone())),
+        if let Some(content) = self.cache.read_section(number, name)? {
+            return Ok(content);
         }
+        if self.cache.load_entry(number).is_some_and(|entry| {
+            legacy_spec_id(&entry.snapshot.body).is_some()
+                && entry.spec_body.sections.contains_key(name)
+        }) {
+            // A cache written before legacy support has the comments but
+            // lacks section files even when the conditional fetch is current.
+            self.force_refresh_cache(number)?;
+            self.check_cached_index(number)?;
+            if let Some(content) = self.cache.read_section(number, name)? {
+                return Ok(content);
+            }
+        }
+        Err(SpecOpsError::SectionNotFound(name.0.clone()))
     }
 
     /// Replace the content of a section.
@@ -138,6 +167,15 @@ impl<C: IssueClient> SpecOps<C> {
         name: &SectionName,
         content: &str,
     ) -> Result<WriteReceipt, SpecOpsError> {
+        // The operation adds the wrappers. Reject both complete and broken
+        // markers before any mutation, including an in-place comment PATCH.
+        if !matches!(crate::sections::extract_sections(content), Ok(sections) if sections.is_empty())
+        {
+            return Err(SpecOpsError::Validation(
+                "artifact markers are added by the operation; do not include them in section content"
+                    .into(),
+            ));
+        }
         let _writer_lock = self.cache.lock_spec_write(number)?;
         // updatedAt has second granularity: never use a conditional read here.
         self.force_refresh_cache(number)?;
@@ -155,6 +193,19 @@ impl<C: IssueClient> SpecOps<C> {
                 number.0
             )));
         }
+        // Issue #7825: a hand-written body has no header and no sections
+        // index, so a write could never be indexed and the readback would
+        // fail after creating comments. Refuse up front and name the fix.
+        if is_unstructured_body(&entry.snapshot.body) {
+            return Err(SpecOpsError::Validation(format!(
+                "issue #{n} has no gwt-spec header or sections index, so sections cannot be \
+                 written; run issue.spec.repair with {{\"number\":{n},\"wrap_body\":true}} to wrap \
+                 the existing body unchanged as the spec section, then retry. Leftover section \
+                 comments from an earlier failed write can be found with issue.spec.lint and \
+                 retired with issue.spec.repair archive_comments:[<comment ids>]",
+                n = number.0
+            )));
+        }
         let canonical = crate::sections::trim_surrounding_newlines(content).to_string();
         let mut spec_body = entry.spec_body.clone();
         spec_body.splice(name.clone(), canonical.clone());
@@ -164,7 +215,19 @@ impl<C: IssueClient> SpecOps<C> {
 
         // Read the previous location (if any) so we can decide between
         // create_comment / patch_comment / patch_body.
-        let prev_location = spec_body.sections_index.0.get(name).cloned();
+        let prev_location = spec_body
+            .sections_index
+            .0
+            .get(name)
+            .cloned()
+            .filter(|location| {
+                // Legacy comments remain intact as history. Existing indexed
+                // canonical comments still use the normal update protocol.
+                !matches!(location, SectionLocation::Comments(ids) if
+                legacy_spec_id(&entry.snapshot.body).is_some()
+                    && entry.snapshot.comments.iter().any(|comment|
+                        ids.contains(&comment.id.0) && legacy_artifact(&comment.body).is_some()))
+            });
 
         let new_location = new_routing
             .0
@@ -177,6 +240,17 @@ impl<C: IssueClient> SpecOps<C> {
         let original_body = entry.snapshot.body.clone();
         let mut issue_body = entry.snapshot.body;
         let mut new_sections_index = spec_body.sections_index.clone();
+        if legacy_spec_id(&issue_body).is_some()
+            && matches!(
+                crate::body::parse_index_map(&issue_body),
+                Err(crate::body::ParseError::MissingIndex)
+            )
+        {
+            issue_body.push_str(&format!(
+                "\n\n<!-- {} -->\n<!-- sections:\n-->\n",
+                spec_body.meta
+            ));
+        }
 
         let prev_ids: Vec<u64> = match &prev_location {
             Some(SectionLocation::Comments(ids)) => ids.clone(),
@@ -270,12 +344,17 @@ impl<C: IssueClient> SpecOps<C> {
             // A later verification failure must never restore their old index.
             rollback_body = false;
             // Recheck the live index before cleanup; never delete a referenced part.
-            self.delete_unreferenced(number, &stale_ids)?;
-            if !self.readback_section(number, name, &canonical)? {
-                return Err(SpecOpsError::ReadbackMismatch {
-                    section: name.0.clone(),
-                });
-            }
+            let verification_error = (|| -> Result<(), SpecOpsError> {
+                self.delete_unreferenced(number, &stale_ids)?;
+                if !self.readback_section(number, name, &canonical)? {
+                    return Err(SpecOpsError::ReadbackMismatch {
+                        section: name.0.clone(),
+                    });
+                }
+                Ok(())
+            })()
+            .err()
+            .map(|error| error.to_string());
 
             let (location, comment_ids) = match new_sections_index.0.get(name) {
                 Some(SectionLocation::Comments(ids)) => ("comments".to_string(), ids.clone()),
@@ -288,6 +367,7 @@ impl<C: IssueClient> SpecOps<C> {
                 location,
                 comment_ids,
                 largest_part_bytes,
+                verification_error,
             })
         })();
         if result.is_err() {
@@ -428,12 +508,19 @@ impl<C: IssueClient> SpecOps<C> {
             return Ok(());
         }
         let fresh = self.fetch_fresh(number)?;
-        let index = crate::body::parse_index_map(&fresh.body)?;
+        let index = match crate::body::parse_index_map(&fresh.body) {
+            Err(crate::body::ParseError::MissingIndex) if legacy_spec_id(&fresh.body).is_some() => {
+                // A failed first write may have left the original legacy
+                // body in place. Staged canonical comments are unreferenced.
+                SectionsIndex::default()
+            }
+            result => result?,
+        };
         for id in ids {
             if !index.0.values().any(
                 |location| matches!(location, SectionLocation::Comments(refs) if refs.contains(id)),
             ) {
-                let _ = self.client.delete_comment(CommentId(*id));
+                self.client.delete_comment(CommentId(*id))?;
             }
         }
         Ok(())
@@ -446,6 +533,103 @@ impl<C: IssueClient> SpecOps<C> {
             }
         }
         Ok(())
+    }
+
+    /// Wrap a hand-written gwt-spec body (no header, no sections index) as
+    /// the `spec` section without changing its content (Issue #7825).
+    ///
+    /// The header and index are added in one guarded body PATCH; content
+    /// too large for the body is first staged as part comments. The readback
+    /// must return the original content, otherwise the body is restored and
+    /// the staged comments are removed.
+    pub fn wrap_unstructured_body(
+        &self,
+        number: IssueNumber,
+    ) -> Result<WriteReceipt, SpecOpsError> {
+        let _writer_lock = self.cache.lock_spec_write(number)?;
+        let original = self.fetch_fresh(number)?.body;
+        if !is_unstructured_body(&original) {
+            return Err(SpecOpsError::Validation(format!(
+                "issue #{} already has a gwt-spec header or sections index; wrap_body only \
+                 structures a body that has neither",
+                number.0
+            )));
+        }
+        if !matches!(crate::sections::extract_sections(&original), Ok(sections) if sections.is_empty())
+        {
+            return Err(SpecOpsError::Validation(format!(
+                "issue #{} body contains artifact markers; remove them with issue.edit before \
+                 wrapping the body",
+                number.0
+            )));
+        }
+        let canonical = crate::sections::trim_surrounding_newlines(&original).to_string();
+        if canonical.trim().is_empty() {
+            return Err(SpecOpsError::Validation(format!(
+                "issue #{} body is empty; there is nothing to wrap",
+                number.0
+            )));
+        }
+        let spec = SectionName("spec".to_string());
+        let sections = BTreeMap::from([(spec.clone(), canonical.clone())]);
+        let routing = decide_routing(&sections);
+        let mut created_ids: Vec<u64> = Vec::new();
+        let mut written_body: Option<String> = None;
+        let mut largest_part_bytes = canonical.len();
+
+        let result = (|| -> Result<WriteReceipt, SpecOpsError> {
+            let mut comment_ids: BTreeMap<SectionName, Vec<u64>> = BTreeMap::new();
+            let mut parts_written = 0;
+            if matches!(routing.0.get(&spec), Some(SectionLocation::Comments(_))) {
+                let parts = split_section_into_parts(&canonical)?;
+                let total = parts.len();
+                largest_part_bytes = parts.iter().map(String::len).max().unwrap_or(0);
+                for (i, part) in parts.iter().enumerate() {
+                    let comment_body = wrap_comment_part_body(&spec, part, i + 1, total);
+                    created_ids.push(self.client.create_comment(number, &comment_body)?.id.0);
+                }
+                comment_ids.insert(spec.clone(), created_ids.clone());
+                parts_written = total;
+            }
+            let body = render_body(
+                &SpecMeta {
+                    id: number.0.to_string(),
+                    version: 1,
+                },
+                &routing,
+                &sections,
+                &comment_ids,
+            );
+            self.patch_body_if_unchanged(number, &original, &body)?;
+            written_body = Some(body);
+            if !self.readback_section(number, &spec, &canonical)? {
+                return Err(SpecOpsError::ReadbackMismatch {
+                    section: spec.0.clone(),
+                });
+            }
+            let (location, ids) = if created_ids.is_empty() {
+                ("body".to_string(), Vec::new())
+            } else {
+                ("comments".to_string(), created_ids.clone())
+            };
+            Ok(WriteReceipt {
+                bytes: canonical.len(),
+                parts: parts_written,
+                sha256: format!("{:x}", Sha256::digest(canonical.as_bytes())),
+                location,
+                comment_ids: ids,
+                largest_part_bytes,
+                verification_error: None,
+            })
+        })();
+        if result.is_err() {
+            if let Some(body) = &written_body {
+                let _ = self.patch_body_if_unchanged(number, body, &original);
+            }
+            let _ = self.delete_unreferenced(number, &created_ids);
+            let _ = self.force_refresh_cache(number);
+        }
+        result
     }
 
     /// Repair section artifacts whose markers were doubled by a failed write.
@@ -473,6 +657,143 @@ impl<C: IssueClient> SpecOps<C> {
         // Re-read unconditionally so the cache drops the stale parse error.
         self.force_refresh_cache(number)?;
         Ok(repaired)
+    }
+
+    /// Retire explicitly selected orphan artifacts without deleting their payload.
+    /// Referenced comments and active section content must remain unchanged.
+    pub fn archive_orphan_comments(
+        &self,
+        number: IssueNumber,
+        comment_ids: &[u64],
+    ) -> Result<Vec<String>, SpecOpsError> {
+        if comment_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _writer_lock = self.cache.lock_spec_write(number)?;
+        let parse = |snapshot: &IssueSnapshot| {
+            let comments = snapshot
+                .comments
+                .iter()
+                .map(|comment| BodyComment {
+                    id: comment.id.0,
+                    body: comment.body.clone(),
+                })
+                .collect::<Vec<_>>();
+            crate::body::SpecBody::parse(&snapshot.body, &comments)
+        };
+        let snapshot = self.fetch_fresh(number)?;
+        let original = parse(&snapshot)?;
+        let mut archives: Vec<(CommentId, String, String)> = Vec::new();
+        // Validate the entire selection before the first mutation.
+        for id in comment_ids {
+            if original.sections_index.0.values().any(
+                |location| matches!(location, SectionLocation::Comments(ids) if ids.contains(id)),
+            ) {
+                return Err(SpecOpsError::Validation(format!(
+                    "comment:{id} is referenced by the active SPEC index; cannot archive it"
+                )));
+            }
+            let comment = snapshot
+                .comments
+                .iter()
+                .find(|comment| comment.id.0 == *id)
+                .ok_or_else(|| SpecOpsError::Validation(format!("comment:{id} not found")))?;
+            // Normalize only the two outer archive markers for validation, so
+            // retrying a partially completed selection does not rewrite it.
+            let mut body = comment.body.clone();
+            if body.trim_start().starts_with("<!-- archived-artifact:") {
+                body = body.replacen("<!-- archived-artifact:", "<!-- artifact:", 1);
+                let end = body.rfind("<!-- archived-artifact:").ok_or_else(|| {
+                    SpecOpsError::Validation(format!(
+                        "comment:{id} has incomplete archived artifact markers"
+                    ))
+                })?;
+                body.replace_range(end..end + "<!-- archived-artifact:".len(), "<!-- artifact:");
+            }
+            let sections = crate::sections::extract_sections(&body).map_err(|error| {
+                SpecOpsError::Validation(format!(
+                    "comment:{id} has malformed artifact markers: {error}"
+                ))
+            })?;
+            let [section] = sections.as_slice() else {
+                return Err(SpecOpsError::Validation(format!(
+                    "comment:{id} must contain one orphan artifact"
+                )));
+            };
+            let part = match &section.part {
+                Some(part) if part.index > 0 && part.index <= part.total => {
+                    format!(" part={}/{}", part.index, part.total)
+                }
+                Some(_) => {
+                    return Err(SpecOpsError::Validation(format!(
+                        "comment:{id} has invalid artifact part numbering"
+                    )));
+                }
+                None => String::new(),
+            };
+            let begin = format!("<!-- artifact:{} BEGIN{part} -->", section.name);
+            let end = format!("<!-- artifact:{} END{part} -->", section.name);
+            if !original.sections.contains_key(&section.name)
+                || !body.trim().starts_with(&begin)
+                || !body.trim().ends_with(&end)
+            {
+                return Err(SpecOpsError::Validation(format!(
+                    "comment:{id} must be a canonical artifact for an active section"
+                )));
+            }
+            let archived = body
+                .replacen(
+                    &begin,
+                    &format!("<!-- archived-artifact:{} BEGIN{part} -->", section.name),
+                    1,
+                )
+                .replacen(
+                    &end,
+                    &format!("<!-- archived-artifact:{} END{part} -->", section.name),
+                    1,
+                );
+            if !archives.iter().any(|(existing, _, _)| existing.0 == *id) {
+                archives.push((comment.id, comment.body.clone(), archived));
+            }
+        }
+        for (id, expected, archived) in &archives {
+            let fresh = self.fetch_fresh(number)?;
+            if fresh.body != snapshot.body
+                || fresh
+                    .comments
+                    .iter()
+                    .find(|comment| comment.id == *id)
+                    .map(|comment| comment.body.as_str())
+                    != Some(expected.as_str())
+                || parse(&fresh)? != original
+            {
+                return Err(SpecOpsError::ConcurrentWrite);
+            }
+            if expected != archived {
+                self.client.patch_comment(*id, archived)?;
+            }
+        }
+        let fresh = self.fetch_fresh(number)?;
+        self.cache.write_snapshot(&fresh)?;
+        if fresh.body != snapshot.body
+            || parse(&fresh)? != original
+            || archives.iter().any(|(id, _, archived)| {
+                fresh
+                    .comments
+                    .iter()
+                    .find(|comment| comment.id == *id)
+                    .map(|comment| &comment.body)
+                    != Some(archived)
+            })
+        {
+            return Err(SpecOpsError::Operation(
+                "orphan artifact archive readback did not preserve the expected comments and active sections".into(),
+            ));
+        }
+        Ok(archives
+            .iter()
+            .map(|(id, _, _)| format!("comment:{}", id.0))
+            .collect())
     }
 
     /// Conditionally refetch the Issue so the cache reflects the latest labels
@@ -516,6 +837,20 @@ impl<C: IssueClient> SpecOps<C> {
 // ---------------------------------------------------------------------------
 // Body text manipulation helpers
 // ---------------------------------------------------------------------------
+
+/// A body with neither a gwt-spec header (current or legacy) nor a sections
+/// index: a hand-written SPEC that section operations cannot address yet.
+fn is_unstructured_body(body: &str) -> bool {
+    legacy_spec_id(body).is_none()
+        && matches!(
+            crate::body::parse_header(body),
+            Err(crate::body::ParseError::MissingHeader)
+        )
+        && matches!(
+            crate::body::parse_index_map(body),
+            Err(crate::body::ParseError::MissingIndex)
+        )
+}
 
 fn rewrite_body_section(body: &str, name: &SectionName, new_content: &str) -> String {
     let begin = format!("<!-- artifact:{} BEGIN -->", name.0);
@@ -663,8 +998,3 @@ fn render_body(
 
     out
 }
-
-// Keep these types used so clippy does not complain about unused imports in
-// configurations where only some of them are touched.
-#[allow(dead_code)]
-fn _keep_types_used(_c: BodyComment, _s: IssueState) {}

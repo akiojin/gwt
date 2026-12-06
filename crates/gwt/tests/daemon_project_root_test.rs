@@ -47,7 +47,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         // Nested verification TMPDIRs can exceed the Unix socket path limit.
-        let root = TempDir::new_in("/tmp").expect("short fixture tempdir");
+        let root = gwt_core::test_support::socket_tempdir().expect("short fixture tempdir");
         let home = root.path().join("home");
         let gwt_home = home.join(".gwt");
         let caller = root.path().join("caller");
@@ -67,7 +67,14 @@ impl Fixture {
     }
 
     fn gwtd(&self) -> Command {
-        let mut command = hidden_command(env!("CARGO_BIN_EXE_gwtd"));
+        // Integration tests use Cargo's binary. The explicit socket example uses
+        // only the real front door selected from this build's artifact manifest.
+        let executable = option_env!("CARGO_BIN_EXE_gwtd")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("GWT_TEST_GWTD_EXE").map(PathBuf::from))
+            .expect("the current build's real gwtd artifact");
+        assert!(executable.is_absolute(), "gwtd artifact must be absolute");
+        let mut command = hidden_command(executable);
         // The surrounding managed session must not redirect the child to the
         // developer checkout's real runtime or coordination state.
         for key in [
@@ -151,8 +158,9 @@ impl FakeDaemon {
             .unwrap_or_else(|error| panic!("resolve {label} scope: {error}"));
         let socket_path = project_root.join(format!("{label}.sock"));
         let _ = fs::remove_file(&socket_path);
-        let listener = UnixListener::bind(&socket_path)
-            .unwrap_or_else(|error| panic!("bind {label} socket: {error}"));
+        let listener =
+            UnixListener::bind(gwt_core::test_support::checked_socket_path(&socket_path))
+                .unwrap_or_else(|error| panic!("bind {label} socket: {error}"));
         listener
             .set_nonblocking(true)
             .expect("set fake daemon listener nonblocking");
@@ -342,7 +350,7 @@ fn handle_connection(
         return Ok(());
     };
     match frame {
-        ClientFrame::Subscribe { channels } if channels == ["issue_monitor"] => {
+        ClientFrame::Subscribe { channels, .. } if channels == ["issue_monitor"] => {
             subscriptions.fetch_add(1, Ordering::AcqRel);
             write_json_line(&mut stream, &DaemonFrame::Ack)?;
             write_json_line(

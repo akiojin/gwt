@@ -17,8 +17,8 @@
   gwt リポジトリの CI・レビュー・リリース慣習に限定される運用は AGENTS.md、仕様は該当 SPEC、利用者向け説明は「ドキュメント管理」に従い README.md / README.ja.md に記載する（運用ルールは README に入れない）。
 - **Plan Mode Default:** 非自明な作業、3ステップ以上のタスク、設計判断を含む変更では、実装前に Plan を作成する。途中で前提が崩れた場合は、作業を止めて Plan を更新してから再開する。
 - **Self-Improvement Loop:** ユーザー修正、レビュー指摘、失敗から得た再発防止策や再利用可能な判断は `gwtd` JSON operation `memory.add` でマシンローカルの work-notes memory（`~/.gwt/projects/<repo-hash>/work-notes/memory.md`、SPEC-3214）に記録し、同種の作業を始める前に確認する。repo-local `.gwt/work/memory.md` / `tasks/memory.md` / `tasks/lessons.md` は読み取り fallback / legacy alias として扱う。
-- **Report gwt Friction to the PM:** gwt 自体の摩擦・機能ギャップは Board で PM に報告し、PM が `gwt-register-issue` で起票する。agent は自分で upstream に Issue を作らない（詳細な投稿手順は generated `gwt-coordination` SKILL.md が配信する）。
-- **PM 面の修正も実装エージェントが担当する:** PM guidance / PM skill、PM が呼ぶ `issue.monitor.*` / `pm.*` operation、PM が裁定に使う Board・escalation 面、PM が作業を観測・順序付け・決着できなくなる欠陥の修正も、他の Issue と同じく Issue Monitor が起動する実装エージェントが担当する（ユーザー指示 2026-10-06）。実装エージェントは、修正対象が PM 面であることを理由に blocked を宣言しない。PM はこれらを PM worktree で実装しない。その修正なしでは艦隊を steer できない場合、PM はその Issue をキューの先頭に置き、それでも進まなければユーザーへエスカレーションする。
+- **Report gwt Friction to the PM:** gwt 自体の摩擦・機能ギャップは PM・実装 agent 共通の [`gwt-feedback`](.codex/skills/gwt-feedback/SKILL.md) で報告する。観測内容と受付結果の PM への共有は、generated `gwt-coordination` SKILL.md の Board 手順に従う。
+- **PM 面の修正も実装エージェントが担当する:** PM guidance / PM skill、PM が呼ぶ `issue.monitor.*` / `pm.*` operation、PM が裁定に使う Board・escalation 面、PM が作業を観測・順序付け・決着できなくなる欠陥の修正も、他の Issue と同じく Issues が起動する実装エージェントが担当する（ユーザー指示 2026-10-06）。実装エージェントは、修正対象が PM 面であることを理由に blocked を宣言しない。PM はこれらを PM worktree で実装しない。その修正なしでは艦隊を steer できない場合、PM はその Issue をキューの先頭に置き、それでも進まなければユーザーへエスカレーションする。
 - **Skill-First Workflow:** 作業開始時に利用可能なスキルを確認し、要求に適合するスキルがある場合は積極的に使用する。検索、調査、Issue/SPEC 運用、設計議論、実装、PR 管理では手動運用より先にスキル適用を検討する。
 - **Skill Authoring Language:** スキルを新規作成・更新する場合、`SKILL.md`、テンプレート、説明文などスキル本体の内容は英語で記述する。通常の対話や補足説明は日本語でよいが、スキル定義の正本は英語とする。
 - **Verification Before Done:** 完了を宣言する前に、変更対象に応じたテスト、lint、型チェック、ログ確認、差分確認を実施し、スタッフエンジニアが承認できる状態かを基準にセルフレビューする。
@@ -32,7 +32,7 @@
   - migration / 互換性パスの条件分岐が新形式を網羅していない
   - 変更の下流影響（何が壊れるか）、上流前提（何が先に必要か）、同時変更境界（何を一緒に変えないと中間状態で壊れるか）を分析していない
 
-  調査手順: コードを読む → 依存関係を洗い出す → 実行して試す → 結果をユーザーに提示 → 判断を仰ぐ。「進めて」と言われるまでは議論を続ける。明示的に議論モードに入りたい場合は `gwt-discussion` を使用する。
+  調査手順: コードを読む → 依存関係を洗い出す → 実行して試す → 結果をユーザーに提示 → 判断を仰ぐ。対話セッションでは「進めて」と言われるまでは議論を続ける。自律起動の実装エージェントの調査後の継続・裁定基準は、generated `gwt-coordination` の `references/board.md`（Autonomous investigation authority）に従う。明示的に議論モードに入りたい場合は `gwt-discussion` を使用する。
 
 ## 最小十分アプローチ（Execution Discipline）
 
@@ -85,11 +85,18 @@
 2. **process 全体の状態は施錠して触る。** テスト関数内の `env::set_var` /
    `env::remove_var` / `env::set_current_dir` は、同じ関数内で
    `gwt_core::test_support::env_lock()` / `env_test_lock()` を取得するか、
-   `ScopedEnvVar` / `ScopedGwtHome` で包む。
+   `ScopedEnvVar` / `ScopedGwtHome` で包む（env 変数の書き込み自体は 4 により新規禁止）。
 3. **正当な例外は理由付きで宣言する。** 違反行またはその直前行に
    `// test-hygiene: allow-short-duration <理由>` もしくは
    `// test-hygiene: allow-unlocked-env <理由>` を置く。理由本文が空なら通らない。
-4. **`test_hygiene_baseline.txt` に行を足さない。** これは SPEC #4551 導入時点の
+4. **テストで process env を書かない（SPEC #4072）。** `env::set_var` /
+   `remove_var` / `ScopedEnvVar::set|unset` は lock 下でも不可。値は
+   `gwt_core::test_support::ScopedEnvOverride`（HOME は `ScopedGwtHome`）で
+   thread-local に固定し、production は `gwt_core::env::var` / `var_os` で読む。
+   子プロセスへは `Command::env` で渡す。既存箇所は
+   `crates/gwt-core/tests/process_env_baseline.txt`（縮む一方の台帳）に据え置き、
+   正当な例外は `// test-hygiene: allow-process-env #<Issue> <理由>` で宣言する。
+5. **`test_hygiene_baseline.txt` に行を足さない。** これは SPEC #4551 導入時点の
    既存違反を据え置いた一覧で、縮む一方の台帳である。違反を直したら該当行を削除する
    （残っているとゲートが落ちる）。一括整理の後は
    `cargo test -p gwt-core --test test_hygiene_test -- --ignored regenerate_the_baseline`
@@ -135,6 +142,10 @@
 - develop ブランチへの直接コミット / push は許可する。ただし共有ブランチなので、`origin/develop` を取り込んだ上で fast-forward を維持し、履歴を壊さないこと
 - SPEC 策定・ブレインストーミングは develop 上のエージェントで行える。必要に応じて feature ブランチを使ってもよいが、develop でのコミット / push も禁止しない
 
+### Hook ペイロード契約
+
+- 新しいプロバイダーを launch candidate pool に追加するときは、対応する各 Hook イベントについて実セッションから採取した JSON を `crates/gwt/tests/fixtures/hook_payloads/<provider>/<version>/` に追加し、パーサー入口の契約テストで検証する。セッション ID・絶対パス・トークンなどの秘匿値は採取時に置換する。
+
 ### 📝 設計ガイドライン
 
 - 設計に関するドキュメントには、ソースコードを書かないこと
@@ -147,7 +158,8 @@
 - 変更対象に応じた検証（テスト / lint / 型チェック）を実行し、成功を確認してから完了とする。
 - 実行不能な検証がある場合は、未実施理由・代替確認・残リスクを明示する。未検証のまま「完了」と報告しない。
 - カバレッジの判定・測定義務・報告は、下記「カバレッジの判定と報告」に従う。
-- **GUI / フロントエンドに影響する変更では、必ず Headed ブラウザ（実 Chromium）による E2E テストを実施すること。** headless・linkedom・unit テストのみの検証で完了としない。`browser-check` skill の隔離起動（checkout の `target/debug/gwt` + fresh HOME）を用い、dark / light 両テーマの表示確認と console / page error が無いことまで確認してから完了とする。
+- 体感経路の所要時間や外部 API 消費量を減らす改善は、[`docs/perf/README.md`](docs/perf/README.md) の完了条件（改善前後の実測値・バジェット達成・回帰テスト）を満たすまで完了としない。性能計測を追加する変更は、同書の自己劣化検証を行い、結果を PR に記録する。
+- **GUI / フロントエンドに影響する変更では、必ず Headed ブラウザ（実 Chromium）による E2E テストを実施すること。** 同じ PR の必須 WebView CI が生成した証跡、または `browser-check` の隔離起動（checkout の `target/debug/gwt` + fresh HOME）で、dark / light 両テーマ、変更した挙動、console / page error ゼロを確認する。
 - **完了報告前のセルフチェックリスト（必須）:**
   - [ ] 対象の SPEC (GitHub Issue `gwt-spec` label) が最新状態に更新されているか
   - [ ] 全テスト通過・lint / 型チェック成功
@@ -172,18 +184,18 @@
 > 🚨 **Draft PR は廃止する（ユーザー裁定 2026-09-16）。PR は常に Ready で作成し、auto-merge を有効にする。**
 
 - **Draft PR を作成しない。** `pr.create` は常に非 draft で行い、既存の Draft を見つけたら `pr.ready` で Ready 化する。「まだ途中だから Draft」という運用は行わない。
-- **すべての PR に `auto-merge` を有効にする。** CI が緑になった時点で着地させる。配信の可否は CI の必須チェック（一覧は下の「Merge queue」節）が判定する。
+- **すべての PR を auto-merge で着地させる。担当 agent は auto-merge を自分で有効にしない（Issue #7697）。** 有効化はリポジトリの merge automation が行う。独立レビュー対象の PR（`auto-merge` ラベル付き Issue の `work/issue-N`）は、head の PASS verdict が記録された後に gwt Issues が有効にする。配信の可否は CI の必須チェック（一覧は下の「Merge queue」節）が判定する。
 - この裁定により、**配信可否の唯一のゲートは CI になる。** 「未完了だから Draft に留める」という緩衝は無くなるので、**PR のスコープを最初から単独で配信可能な大きさに切ること**が以前より重要になる。大きすぎる変更は 1 本の PR に詰めず分割する。
 - 単独で配信可能とは、既存機能を壊さず、ユーザーに見える中途半端な挙動を出さず、rollback / follow-up 境界を PR 本文で説明できる状態を指す。残件がある場合は PR 本文に後続タスクとして明記し、**Draft に倒すのではなく follow-up Issue を立てる。**
-- PR 作成前に `gwt-verify --mode pre-pr` の `Overall: PASS`、`User Verification Result` の確定、PR 本文 checklist 完了を確認する。**これは Ready 化の条件ではなく PR 作成の条件になった。**
+- PR 作成前に `gwt-verify --mode pre-pr` の `Overall: PASS` と PR 本文 checklist 完了を確認する。`User Verification Result` は任意の記録欄で、オーナーが明示的に確認を求めた場合のみ必須とする。**これは Ready 化の条件ではなく PR 作成の条件になった。**
 - **検証が通らない変更は PR を作らない。** Draft という逃げ道が無くなったため、「とりあえず Draft で出して CI を見る」ことはできない。ローカルで検証してから PR を作る。
-- **起動経路は実行記録から判定する（Issue #4217 FR-002）。** `execution.status` の `launch_route` が `autonomous` なら自動実行、`manual` または不明なら手動起動として扱う。`GWT_AUTONOMOUS_EXECUTION` は legacy シグナルであり、**設定されていることは autonomous の証拠になるが、設定されていないことは manual の証拠にならない**。この env は「プロジェクトが unattended mode を opt-in したか」でのみ書かれるため、Issue Monitor 起動でも未設定になり、実際に 2 窓が「手動起動」と誤判定して視覚検証待ちで停止した（#3777 / #3697）。
+- **起動経路は実行記録から判定する（Issue #4217 FR-002）。** `execution.status` の `launch_route` が `autonomous` なら自動実行、`manual` または不明なら手動起動として扱う。`GWT_AUTONOMOUS_EXECUTION` は legacy シグナルであり、**設定されていることは autonomous の証拠になるが、設定されていないことは manual の証拠にならない**。この env は「プロジェクトが unattended mode を opt-in したか」でのみ書かれるため、Issues 起動でも未設定になり、実際に 2 窓が「手動起動」と誤判定して視覚検証待ちで停止した（#3777 / #3697）。
 - **自動実行（`launch_route: autonomous`）では、実装・自動検証・Ready PR Gate を満たしたら Ready PR を作成し、既存の CI 自動マージまで完結させる（Issue #4326）。** ユーザーへ視覚確認を依頼せず、UI surface の有無にかかわらず `User Verification Result: n/a (autonomous)` を記録する。agent 自身の確認を人間の `confirmed` と偽ってはならない。
 - **旧 `deferred (autonomous execution)` は移行互換として扱う。** 既存の自動実行 PR は本文を書き換えず、fresh な検証証跡と他の Ready Gate 条件を満たせば `pr.ready` / 非 draft の `pr.create` を実行できる。`pr.list` の `deferred_user_verification` は新旧の自動実行値では `false`、manual / 一般の deferred では `true` とする。本文を hydrate していない場合はフィールドを省略する。
 - **自動実行では、人間の視覚確認の不在を理由に `execution.blocked` を打ってはならない。** 自動テスト・実 headed E2E・CI の失敗、既知 blocker、他の Ready Gate 未達は解消してから進む。`execution.blocked` は一時停止ではなく terminal であるため、一時的な検証待ちにも使用しない。
-- GUI / フロントエンド変更では、`browser-check` による checkout + fresh HOME の隔離起動を使い、実 Chromium の headed E2E で dark / light 両テーマ、console / page error ゼロ、変更した機能の挙動を検証する。`verify.run` の `params.headed_e2e_commands` に `params.commands` 内の Playwright コマンドを完全一致で指定する。gwtd が `--headed` と組込 reporter を付加し、両テーマの実測 PASS 件数を記録する。script 経由の場合は追加の Playwright 引数を転送できること。
-- 自動実行の UI Ready Gate は、同じ fresh 検証記録にある実測 headed PASS 証跡も必須とする。`Agent Visual Check: pass | fail(<reason>) | n/a (no UI surface)` は **`User Verification Result` とは別の行に**記録し、自己申告の pass のみを証跡としない。console / page error と機能 assertion は E2E 自体で確認する。
-- Gate を満たさない場合は Draft のまま維持するか、Ready 化せず No Action として報告する。
+- 保護された develop を対象にする新規 PR は、ローカルで headless の `verify.run` を実行し、[必須 WebView CI の証跡](.codex/skills/gwt-verify/references/agent-visual.md)を利用できる。WebView チェックは同じ PR head と実行 attempt の両テーマが PASS し、エージェントが画像を確認するまでマージを止める。
+- ローカル headed を選ぶ場合は `browser-check` の隔離起動を使う。`verify.run` の `params.headed_e2e_commands` に `params.commands` 内の Playwright コマンドを完全一致で指定すると、gwtd が `--headed` と組込 reporter を付加する。`Agent Visual Check` は **`User Verification Result` とは別の行に**記録し、E2E で console / page error と機能 assertion を確認する。
+- Gate を満たさない場合は PR を作成せず、原因を解消して再検証する。Draft への退避は禁止する。既存 Draft は PM が `pr.ready` で Ready 化でき、別 session 所有という理由だけで検証記録を拒否しない。対象 head の CI・レビュー・UI の実測証跡は維持する。
 
 ### Merge queue と post-merge CI（develop の着地経路、Issue #5169）
 
@@ -225,13 +237,13 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 ##### Step 3: 既存 SPEC が見つからない場合のみ → 新規 SPEC を作成する
 
 - `gwt-discussion` を使って investigation-first で議論し、必要なら DDD ベースで SPEC 設計まで進める（調査 → ドメイン分析 → SPEC 登録/更新 → 仕様明確化）
-- SPEC 登録は **`gwt-register-issue` の design-required 登録モード**で行う。gwt-discussion の Action Bundle で `Register Spec` を選択し、title + body file を渡せば、validation → JSON operation `issue.spec.create` → `issue.spec.edit` → roundtrip 検証を安全に実行する。`gwt-register-spec` は 1 release cycle の alias として残す。legacy create-body transport を直接使うと section マーカー漏れで空 SPEC が作成される（SPEC #2780 で発生、work-notes memory 参照）
+- SPEC 登録は **`gwt-register-issue` の design-required 登録モード**で行う。gwt-discussion の Action Bundle で `Register Spec` を選択し、title + body file を渡せば、validation → JSON operation `issue.spec.create` → `issue.spec.edit` → roundtrip 検証を安全に実行する。`gwt-register-spec` は `gwt-register-issue` へ転送する alias として残す。legacy create-body transport を直接使うと section マーカー漏れで空 SPEC が作成される（SPEC #2780 で発生、work-notes memory 参照）
 - GitHub Issue (`gwt-spec` label) として作成する `spec` section には最低限以下を含める（design-required 登録 validation が強制する 8 セクション）:
   - 背景 / ユビキタス言語
   - ユーザーシナリオと受け入れシナリオ
   - 機能要件（FR-\*）
-  - 成功基準（検証コマンドと期待結果。Issue Monitor は読まない）
-  - 受け入れ基準（`- [ ] AC-N:` 形式のチェックリスト。Issue Monitor の autonomous gate が読む唯一の場所。`auto-merge` ラベル付きで欠けていると `issue.create` / `issue.spec.create` / `issue.spec.edit` が拒否する）
+  - 成功基準（検証コマンドと期待結果。Issues は読まない）
+  - 受け入れ基準（`- [ ] AC-N:` 形式のチェックリスト。Issues の autonomous gate が読む唯一の場所。`auto-merge` ラベル付きで欠けていると `issue.create` / `issue.spec.create` / `issue.spec.edit` が拒否する）
   - Out of Scope / Related Artifacts
 - `gwt-plan-spec` で `plan` / `tasks` section も策定してから実装に入る
 - 新規 SPEC を作成した場合でも、エージェントは自分で新規ブランチや Worktree を作成しない。実装に進む場合は、承認済み SPEC と `gwt-plan-spec` の成果物に基づき、現在起動されている branch/worktree で作業する。
@@ -271,7 +283,7 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 - 中規模以上の作業では `tasks/todo.md` をローカル作業ログとして使用する。存在しない場合は作成し、Plan と進捗チェックボックスを管理する。
 - `tasks/todo.md` には「背景」「実装ステップ」「検証結果」を残し、作業に合わせて更新する。ただし `tasks/todo.md` は version 管理しない。恒久的に残すべき内容は GitHub Issue / PR / README 等へ転記する。
 - 再発防止に値する失敗、レビュー指摘、設計判断、agent workflow correction は JSON operation `memory.add` でマシンローカルの work-notes memory に `Type` / `Context` / `Learning` / `Future Action` の形式で記録する。legacy lessons alias も同じ work-notes memory に追記される。
-- 同種の作業を始める前に work-notes memory を確認し、既知の失敗を繰り返さない。発見導線として `gwt-search` の JSON payload `scopes:["memory"]` または `/gwt:gwt-memory-search "<query>"` を使い、関連 memory が見つかった場合はその再発防止策を再利用する（SPEC #2805）。
+- 同種の作業を始める前に work-notes memory を確認し、既知の失敗を繰り返さない。発見導線として `gwt-search` の JSON payload `scopes:["memory"]` を使い、関連 memory が見つかった場合はその再発防止策を再利用する（SPEC #2805）。
 
 ### サブエージェント活用（並列化）
 
@@ -293,15 +305,13 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 
 ### PR 作成ルール（必須）
 
-> 🚨 **手動起動（ユーザーが自分で始めた作業）では、エージェントは、ユーザーの視覚検証結果が `confirmed` になる前に PR を `create` / `update` してはならない。自動実行（autonomous launch）では、以下の「自動実行時の扱い」に従い視覚検証を要求しない。**
+**人間の UI 確認は既定の配信ゲートにしない（Issue #4326、2026-10-23 オーナー裁定）。** 手動起動でも `User Verification Result` は任意の記録欄とし、オーナーが明示的に確認を求めた場合のみ、その確認を完了してから PR を作成・更新する。
 
-- 手動起動では `gwt-verify --mode pre-pr` の **`User Verification Result`** が `confirmed` または `n/a`（UI 影響が無い変更で視覚検証不要な場合に限る）のいずれかになるまで PR 作成・更新を行わない。`pending` / 未確認のまま JSON operations `pr.create` / `pr.edit` を呼ばない。
-- **自動実行時の扱い（ユーザー裁定 2026-09-14、Issue #4326）:** `execution.status` の `launch_route` が `autonomous` なら、ユーザーへ視覚確認を依頼せず、URL も出さない。`User Verification Result: n/a (autonomous)` と独立した `Agent Visual Check` を記録し、上記 Ready PR Gate の fresh 自動検証と UI 時の実測 headed 証跡が PASS したら、Ready PR 作成から CI 自動マージまで進める。旧 deferred 本文も同じ証跡で Ready にできる。自動実行で質問ツールを呼ぶと owner Issue が needs_human で park されるため、視覚確認待ちで実行を止めない。この扱いは起動経路による事実であり、`skipped(<reason>)` や `confirmed` へ書き換えない。
-- （手動起動時）ユーザーが視覚検証できない状態（例: Open Project picker のクリックがブロックされている、splash から進めない、サーバーが起動しない 等）に遭遇した場合、エージェントの独断で `skipped(<reason>)` に倒さない。**まずブロッカーの根本原因を特定して解消し、ユーザーが実際に視覚確認できる状態を再現してから verification を依頼する**。
-- `skipped(<reason>)` を許容するのは、ユーザーが `AskUserQuestion` 等で明示的に "Skip — proceed to PR" を選択した場合のみ。エージェントが「自動テスト全 PASS だから skip 妥当」と判断して skip するのは禁止。
-- 「進めて」「OK」等の承認指示は、**既に verification 結果を持つ作業**を完了まで進める指示であり、verification 自体の skip 承認ではない。verification 動線がブロックされている時に「進めて」と言われた場合は、ブロッカー解消の作業を進める指示として解釈する。
-- 万が一誤って PR を作成してしまった場合、即座に PR タイトルへ `[DO NOT MERGE — user verification pending]` を付与し、ブロック comment を投稿してマージを物理的に阻止する。verification が `confirmed` になってからタイトルを戻す。
-- 視覚検証の動線がブロックされている場合、ブロッカーそのものが作業対象になる。`skipped` に倒して PR を作るのは、ブロッカーを解消しないまま完了を主張することと同じ。
+- 配信ゲートは fresh な自動検証と必須 CI、UI 変更時の実 headed E2E とする。`Agent Visual Check: pass` と dark / light 両テーマの実測 PASS、console / page error ゼロ、変更した機能の assertion を確認する。人間の未確認を理由に Draft を作成・維持しない。
+- **自動実行時の扱い:** `execution.status` の `launch_route` が `autonomous` なら、ユーザーへ視覚確認を依頼せず、URL も出さない。`User Verification Result: n/a (autonomous)` と独立した `Agent Visual Check` を記録し、自動検証と他の Ready PR Gate 条件を満たしたら Ready PR 作成から CI 自動マージまで進める。agent 自身の確認を人間の `confirmed` と偽らない。
+- 旧 `pending` / `deferred` の記載だけではオーナーによる確認要求と判定しない。既存の `deferred (autonomous execution)` 本文は書き換えずに扱える。別 session の既存 Draft は PM が対象 head の検証・CI を確認して `pr.ready` で復旧する。
+- オーナーが明示的に視覚確認を求めた場合は、その要求に対応する結果を記録する。確認用の起動や画面操作が壊れていれば原因を解消し、ユーザーが確認できる状態を作る。明示要求を agent の独断で `skipped(<reason>)` に倒さない。
+- ユーザーから実際の不具合や拒否理由が示された場合は内容を保存して修正し、再検証する。結果欄が任意であることを、既知の不具合や失敗テストを放置する理由にしない。
 
 ### コミットメッセージポリシー
 
@@ -321,6 +331,7 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 - このリポジトリのローカル検証・実行は Cargo を使用する
 - checkout のコードを実行する `gwtd` JSON operation（`execution.*` / `workspace.*` / `build.*` / `verify.*` / checkout で追加した operation）は、タスクまたはセッションの初回実行前に checkout root で `cargo build -p gwt --bin gwtd` を実行し、以後は `<checkout-root>/target/debug/gwtd` を明示的に使用する。`GWT_BIN_PATH` や `PATH` 上のバイナリは、version が一致する場合や checkout より新しい場合も checkout source と同じ実装であることを保証しないため、これらの operation には使用しない
 - 読み取りの `issue.*` / `pr.*` / `board.*` / `search` は installed gwtd（`GWT_BIN_PATH` / PATH）で実行してよい。Issue / PR / Board の状態を知るためだけに build や lease を待たない
+- identity 設定が build より先: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`。Workspace identity gate は `workspace.ensure` 成功まで bootstrap build も拒否するため、最初の `pane.name` / `workspace.ensure` は installed gwtd で実行する（Issue #7335）
 - 初回の `cargo build -p gwt --bin gwtd` は lease 不要の bootstrap step であり heavy な検証コマンドではない。順序は build → `verify.plan` → `verify.run` とし、lease を保持・待機したまま build しない（正本は `coordination_guidance.rs` の「gwtd bootstrap order」、生成 gwt-coordination / gwt-verify / gwt-search SKILL.md と同一文面）
 - ビルド: `cargo build -p gwt --bin gwt --bin gwtd`
 - 開発: `cargo run -p gwt --bin gwt`

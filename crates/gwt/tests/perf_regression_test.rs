@@ -22,16 +22,38 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{TimeZone as _, Utc};
 use gwt::perf::{
     budget::PerfBudgets,
     global::PerfRuntime,
+    route::startup_route_wait,
     smoothing::ViolationSmoother,
     summary::{percentile, read_records_from_dir, summarize, PerfFilter, PerfLogRecord},
     PerfRoute,
 };
 use gwt_config::PerfConfig;
 use gwt_core::{paths::gwt_logs_dir, test_support::ScopedGwtHome};
+
+#[test]
+fn capability_pane_send_uses_the_instrumented_owner_writer() {
+    let dispatch = include_str!("../src/project_runtime/agent_dispatch.rs");
+    let send_arm = dispatch
+        .split_once("AgentFrontendRequest::SendInput { text, request_id } => {")
+        .expect("production capability pane.send")
+        .1
+        .split_once("AgentFrontendRequest::CloseWork {")
+        .expect("end of pane.send arm")
+        .0;
+    assert!(send_arm.contains("write_current_pane_input("));
+    // The live Shell regression drives this same writer and requires its sample.
+    let writer = dispatch
+        .split_once("pub fn write_current_pane_input(")
+        .expect("owner's typed prompt writer")
+        .1
+        .split_once("\n}\n")
+        .expect("end of typed prompt writer")
+        .0;
+    assert!(writer.contains("RouteTimer::start(crate::perf::PerfRoute::PromptSend)"));
+}
 
 struct CensusCountingAllocator;
 
@@ -145,9 +167,7 @@ fn sample_record(target: &str, value: f64) -> PerfLogRecord {
     PerfLogRecord {
         schema_version: 1,
         record_type: "sample".to_string(),
-        timestamp: Utc
-            .with_ymd_and_hms(2026, 9, 8, 10, 0, 0)
-            .single()
+        timestamp: gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 9, 8, 10, 0, 0)
             .expect("valid timestamp"),
         stream: "ui".to_string(),
         target: target.to_string(),
@@ -171,9 +191,7 @@ fn a_sustained_budget_overage_still_fails_the_budget_check() {
     let over_budget = budget * 4.0;
 
     let mut smoother = ViolationSmoother::new();
-    let base = Utc
-        .with_ymd_and_hms(2026, 9, 8, 10, 0, 0)
-        .single()
+    let base = gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 9, 8, 10, 0, 0)
         .expect("valid timestamp");
     let violation = (0..3)
         .filter_map(|step| {
@@ -181,7 +199,7 @@ fn a_sustained_budget_overage_still_fails_the_budget_check() {
                 &PerfRoute::PaneClose.target(),
                 over_budget,
                 budget,
-                base + chrono::Duration::milliseconds(step * 10),
+                base + time::Duration::milliseconds(step * 10),
             )
         })
         .next()
@@ -218,6 +236,72 @@ fn an_in_budget_series_is_not_flagged() {
     let summary = summarize(&records, &budgets, None);
     assert!(!summary.targets[0].over_budget);
     assert_eq!(summary.violation_count, 0);
+}
+
+/// Issue #8105 AC-3: gwt never opens a browser itself, so the wall time from
+/// process entry to the first surfaces-ready report includes however long the
+/// person left the tray alone. The startup route must record only the time
+/// they waited on gwt: until it could be opened, plus from their navigation
+/// to ready. Recording the raw wall time again puts every late open over the
+/// budget, which is the 119-140 s series this Issue was filed for.
+#[test]
+fn startup_route_excludes_the_time_gwt_waited_for_a_page_to_be_opened() {
+    let budgets = PerfBudgets::default();
+    let openable = Duration::from_millis(150);
+    let navigation_to_ready = Duration::from_millis(900);
+
+    let records: Vec<PerfLogRecord> = [0, 120, 140, 380]
+        .into_iter()
+        .map(|left_alone_secs| {
+            let elapsed = openable + Duration::from_secs(left_alone_secs) + navigation_to_ready;
+            let wait = startup_route_wait(elapsed, Some(openable), Some(900.0));
+            let wait_ms = wait.as_secs_f64() * 1_000.0;
+            assert!(
+                (wait_ms - 1_050.0).abs() < 1.0,
+                "left alone for {left_alone_secs}s: the route must stay at 1050ms, got {wait_ms}ms"
+            );
+            sample_record(&PerfRoute::Startup.target(), wait_ms)
+        })
+        .collect();
+
+    let summary = summarize(&records, &budgets, None);
+    assert!(
+        !summary.targets[0].over_budget,
+        "p95 {} must stay inside the startup budget",
+        summary.targets[0].p95
+    );
+}
+
+/// Issue #8105: the exclusion must not hide a startup that really is slow, and
+/// time it cannot attribute to the person stays in the sample.
+#[test]
+fn startup_route_keeps_slow_and_unattributable_time() {
+    let budgets = PerfBudgets::default();
+    let budget = PerfRoute::Startup.budget_ms(&budgets);
+    let openable = Duration::from_millis(150);
+    let elapsed = Duration::from_secs(140);
+    let wait_ms = |navigation_ms| {
+        startup_route_wait(elapsed, Some(openable), navigation_ms).as_secs_f64() * 1_000.0
+    };
+
+    // The page itself took five seconds after the person opened it.
+    let slow = wait_ms(Some(5_000.0));
+    assert!((slow - 5_150.0).abs() < 1.0, "got {slow}ms");
+    assert!(slow > budget);
+
+    // A frontend that reports no navigation time, or a broken one.
+    for navigation_ms in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
+        assert_eq!(wait_ms(navigation_ms), 140_000.0, "{navigation_ms:?}");
+    }
+    // A tab that was already open when the process started waited throughout.
+    assert_eq!(wait_ms(Some(3_600_000.0)), 140_000.0);
+    // A page navigated before gwt was openable waited throughout as well.
+    assert_eq!(wait_ms(Some(139_900.0)), 140_000.0);
+    // Without the openable instant nothing can be attributed to the person.
+    assert_eq!(
+        startup_route_wait(elapsed, None, Some(900.0)),
+        Duration::from_secs(140)
+    );
 }
 
 /// Issue #4292: each CLI process sees only one measurement per target, so

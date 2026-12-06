@@ -1,10 +1,12 @@
-# #5381: owned Windows checkout, fresh HOME, eight deterministic real Agent PTYs.
+# #5381/#5561: owned Windows checkout, fresh HOME, deterministic Agent PTYs.
 # Build first: cargo build -p gwt --bin gwt --bin gwtd
 # Set GWT_PLAYWRIGHT_MEMORY_SECONDS=600 for the GUI regression budget observation.
+# GWT_PLAYWRIGHT_MEMORY_PANES defaults to 8 and accepts up to 12.
 # The actual agent fleet one-hour observation belongs to #5385.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$PlaywrightArgs)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PlaywrightArgs = @($PlaywrightArgs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 if (-not $IsWindows) { throw 'This fixture requires Windows and PowerShell 7.' }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $checkoutGwt = Join-Path $repoRoot 'target/debug/gwt.exe'
@@ -13,12 +15,17 @@ foreach ($binary in @($checkoutGwt, $checkoutGwtd)) {
   if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Build this checkout gwt/gwtd first.' }
 }
 $node = (Get-Command node -CommandType Application).Source
+$paneCount = if ($env:GWT_PLAYWRIGHT_MEMORY_PANES) { [int]$env:GWT_PLAYWRIGHT_MEMORY_PANES } else { 8 }
+if ($paneCount -lt 1 -or $paneCount -gt 12) { throw 'Memory workload requires 1 through 12 panes.' }
 # verify.run gives each command a disposable TEMP. Keep owned evidence and
 # the pinned shared dependency cache outside that disposable command folder.
 $artifactRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
 $checkHome = Join-Path $artifactRoot ('gwt-runtime-memory-' + [guid]::NewGuid())
 foreach ($relative in @('.gwt', '.codex', 'workload', 'tmp')) {
   [void](New-Item -ItemType Directory -Path (Join-Path $checkHome $relative) -Force)
+}
+if ($env:GWT_PLAYWRIGHT_MEMORY_RECEIPT) {
+  [IO.File]::WriteAllText($env:GWT_PLAYWRIGHT_MEMORY_RECEIPT, $checkHome)
 }
 [IO.File]::WriteAllText("$checkHome/.codex/config.toml", '')
 $realRuntime = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.gwt/runtime'
@@ -53,6 +60,7 @@ agentType = "command"
 command = "$nodeToml"
 defaultArgs = ["$producerToml"]
 "@)
+$sourceEnvironment = [Environment]::GetEnvironmentVariables()
 $environment = @{}
 foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
   if ($entry.Key -notmatch '^(GWT_|CODEX_|CLAUDE_|GH_TOKEN$|GITHUB_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$)') {
@@ -78,8 +86,14 @@ function New-IsolatedProcess([string]$FileName) {
   foreach ($key in $environment.Keys) { $start.Environment[$key] = $environment[$key] }
   return $start
 }
-function Invoke-IsolatedGwtd([string]$Operation, [hashtable]$Parameters, [string]$WorkingDirectory = $repoRoot) {
+function Invoke-IsolatedGwtd([string]$Operation, [hashtable]$Parameters, [string]$WorkingDirectory = $repoRoot, [switch]$SourceContext) {
   $start = New-IsolatedProcess $checkoutGwtd
+  if ($SourceContext) {
+    # Hook authority belongs to the real caller, never the disposable GUI HOME.
+    $start.Environment.Clear()
+    foreach ($key in $sourceEnvironment.Keys) { $start.Environment[$key] = $sourceEnvironment[$key] }
+    [void]$start.Environment.Remove('GWT_BIN_PATH')
+  }
   $start.WorkingDirectory = $WorkingDirectory
   $start.Environment['GWT_PROJECT_ROOT'] = $WorkingDirectory
   $start.RedirectStandardInput = $true
@@ -99,21 +113,35 @@ function Invoke-IsolatedGwtd([string]$Operation, [hashtable]$Parameters, [string
     return $envelope
   } finally { $process.Dispose() }
 }
-function Assert-HookHealth($Health) {
-  $blocking = @($Health.issues | Where-Object { $_ -notmatch '^managed hook failure: .* state=fail-open( |$)' })
-  if ($Health.status -eq 'inactive' -or $blocking.Count) { throw "Hook convergence failed: $($blocking -join '; ')" }
+function Assert-ManagedBrowserPreflight($Doctor) {
+  $preflight = $Doctor.preflight
+  if (!$preflight -or $preflight.schema_version -isnot [ValueType] -or
+      $preflight.schema_version -is [bool] -or $preflight.schema_version -ne 1 -or
+      $preflight.result -cne 'proceed' -or $preflight.context -cne 'current' -or
+      $preflight.normal_completion -cne 'normal' -or $preflight.convergence -cne 'converged' -or
+      $preflight.reasons -isnot [Array] -or $preflight.reasons.Count -ne 0 -or
+      $preflight.diagnostics -isnot [Array]) {
+    throw "Managed-browser preflight refused: $($preflight | ConvertTo-Json -Depth 5 -Compress)"
+  }
+  foreach ($diagnostic in $preflight.diagnostics) {
+    if ($diagnostic.id -isnot [string] -or [string]::IsNullOrWhiteSpace($diagnostic.id) -or
+        $diagnostic.classification -cnotin @('recovered', 'fail_open', 'foreign')) {
+      throw 'Managed-browser preflight contains an invalid retained diagnostic.'
+    }
+  }
 }
-$resolver = Invoke-IsolatedGwtd 'hook.doctor' @{}
+$resolver = Invoke-IsolatedGwtd 'hook.doctor' @{} -SourceContext
 $hookBin = ($resolver.output | ConvertFrom-Json).managed_hook_bin
 if (-not $hookBin -or $hookBin -match '(?i)[/\\]target[/\\].*[/\\]gwtd(\.exe)?$') { throw 'Stable/public hook fallback unavailable.' }
 $environment.GWT_HOOK_BIN = $hookBin
-$hookParams = @{expected_hook_bin=$hookBin;runtime_state_path="$checkHome/.gwt/browser-check-missing-runtime-state.json"}
-$doctor = Invoke-IsolatedGwtd 'hook.doctor' ($hookParams + @{repair=$true})
+$hookParams = @{purpose='managed_browser';expected_hook_bin=$hookBin}
+$doctor = Invoke-IsolatedGwtd 'hook.doctor' ($hookParams + @{repair=$true}) -SourceContext
+Assert-ManagedBrowserPreflight ($doctor.output | ConvertFrom-Json)
 [void](Invoke-IsolatedGwtd 'hook.register_codex_managed_hook_trust' @{
   codex_config="$checkHome/.codex/config.toml";codex_hook_discovery='both';project_root=$repoRoot
-})
-$preflightHealth = Invoke-IsolatedGwtd 'hook.health' $hookParams
-Assert-HookHealth ($preflightHealth.output | ConvertFrom-Json)
+} -SourceContext)
+$preflightHealth = Invoke-IsolatedGwtd 'hook.doctor' $hookParams -SourceContext
+Assert-ManagedBrowserPreflight ($preflightHealth.output | ConvertFrom-Json)
 $status = Invoke-IsolatedGwtd 'issue.monitor.status' @{}
 $repoHash = $status.project_store.hash
 if ($repoHash -notmatch '^[a-zA-Z0-9_-]+$') { throw 'Canonical project_store.hash unavailable.' }
@@ -123,13 +151,16 @@ $state = "$checkHome/.gwt/projects/$repoHash/project-state"
 [IO.File]::WriteAllText("$state/issue-monitor.json", '{"enabled":false,"max_active_agents":1,"priority_order":[]}')
 $tabs = @(@{id='memory-source';title='Checkout source history';project_root=$repoRoot;kind='git'})
 $workloadProjects = @()
-for ($index = 0; $index -lt 8; $index++) {
+for ($index = 0; $index -lt $paneCount; $index++) {
   $folder = Join-Path $checkHome "workload/project-$index"
   [void](New-Item -ItemType Directory -Path $folder -Force)
-  # Managed Agent assets require Git's local exclude file even for folder
-  # Projects. Initialize metadata only: no commit, ref or worktree is created.
+  # The Add Agent route requires Git. These disposable fixture repositories
+  # are separate from the source checkout and never change its refs.
   & git -C $folder init --quiet
   if ($LASTEXITCODE -ne 0) { throw 'Isolated workload Git metadata initialization failed.' }
+  & git -C $folder -c user.name=MemoryFixture -c user.email=memory@example.invalid -c commit.gpgsign=false -c core.hooksPath=NUL commit --quiet --allow-empty -m 'test: initialize memory fixture'
+  if ($LASTEXITCODE -ne 0) { throw 'Isolated workload initial commit failed.' }
+  $fixtureBranch = (& git -C $folder branch --show-current).Trim()
   $folderStatus = Invoke-IsolatedGwtd 'issue.monitor.status' @{} $folder
   $folderKey = $folderStatus.project_store.hash
   if ($folderKey -notmatch '^[a-zA-Z0-9_-]+$') { throw 'Workload folder ProjectKey unavailable.' }
@@ -137,10 +168,10 @@ for ($index = 0; $index -lt 8; $index++) {
   [void](New-Item -ItemType Directory -Path $folderState -Force)
   [IO.File]::WriteAllText("$folderState/pm.json", '{"settings":{"auto_start":false}}')
   [IO.File]::WriteAllText("$folderState/issue-monitor.json", '{"enabled":false,"max_active_agents":1,"priority_order":[]}')
-  $tabs += @{id="memory-workload-$index";title="Memory workload $index";project_root=$folder;kind='non_repo'}
-  $workloadProjects += @{path=$folder;project_key=$folderKey}
+  $tabs += @{id="memory-workload-$index";title="Memory workload $index";project_root=$folder;kind='git'}
+  $workloadProjects += @{path=$folder;project_key=$folderKey;branch=$fixtureBranch}
 }
-[IO.File]::WriteAllText("$checkHome/workload-projects.json", ($workloadProjects | ConvertTo-Json -Depth 5))
+[IO.File]::WriteAllText("$checkHome/workload-projects.json", (ConvertTo-Json -InputObject $workloadProjects -Depth 5))
 [IO.File]::WriteAllText("$checkHome/.gwt/session.json", (@{active_tab_id='memory-source';tabs=$tabs;recent_projects=@()} | ConvertTo-Json -Depth 8))
 $gui = $null
 $anchor = $null
@@ -177,8 +208,8 @@ try {
   $anchorUrl.Scheme = 'ws'
   $anchorUrl.Path = '/ws'
   $anchor.ConnectAsync($anchorUrl.Uri, [Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
-  $health = Invoke-IsolatedGwtd 'hook.health' $hookParams
-  Assert-HookHealth ($health.output | ConvertFrom-Json)
+  $health = Invoke-IsolatedGwtd 'hook.doctor' $hookParams -SourceContext
+  Assert-ManagedBrowserPreflight ($health.output | ConvertFrom-Json)
   [IO.File]::WriteAllText("$checkHome/hook-health.json", $health.output)
   $version = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/playwright-version.txt')).Trim()
   $deps = if ($env:GWT_PLAYWRIGHT_DEPS_DIR) { $env:GWT_PLAYWRIGHT_DEPS_DIR } else { Join-Path $artifactRoot "gwt-playwright-$version" }

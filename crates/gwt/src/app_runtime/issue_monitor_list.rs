@@ -113,18 +113,22 @@ impl AppRuntime {
             -> Result<Option<serde_json::Value>, IssueMonitorControlPublishError>,
     ) -> Result<Option<ListSnapshot>, IssueMonitorControlPublishError> {
         let normalized_root = knowledge::normalized_snapshot_project_root(project_root);
+        let verification_capacity = gwt::cli::verification_lease::capacity_snapshot();
         if let Some(value) = read_status(project_root)? {
             let status =
                 serde_json::from_value::<gwt::IssueMonitorAgentStatus>(value).map_err(|error| {
                     IssueMonitorControlPublishError::OutcomeUnknown(format!(
-                        "invalid daemon Issue Monitor status: {error}"
+                        "invalid daemon Issues status: {error}"
                     ))
                 })?;
             // Older live daemons supply their projection through subscriber frames.
-            return Ok(status.gui_status.map(|status| ListSnapshot {
-                normalized_root,
-                status: Box::new(status),
-                inbox: None,
+            return Ok(status.gui_status.map(|mut status| {
+                status.verification_capacity = verification_capacity;
+                ListSnapshot {
+                    normalized_root,
+                    status: Box::new(status),
+                    inbox: None,
+                }
             }));
         }
         let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
@@ -133,7 +137,13 @@ impl AppRuntime {
         let mut monitor =
             gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
         monitor.refresh_agent_capacity(project_root);
-        let (issues, error, now) = Self::load_local_issue_monitor_fallback_projection(project_root);
+        let (issues, error, now, source_repository) =
+            Self::load_local_issue_monitor_fallback_projection(project_root);
+        monitor.set_source_repository(
+            source_repository
+                .as_ref()
+                .map(|(owner, repo)| (owner.as_str(), repo.as_str())),
+        );
         // A List is a read model, like the quick cache view. Scheduled scans own
         // durable admission, launch expiry and PM wake transitions.
         gwt::scan_issue_monitor_candidates(&mut monitor, &issues, &now);
@@ -144,6 +154,7 @@ impl AppRuntime {
             monitor.record_scan_error(&now, error);
         }
         let mut status = monitor.status_view();
+        status.verification_capacity = verification_capacity;
         Self::apply_issue_monitor_launch_profile_status_from_cache(
             &mut status,
             Some(project_root),
@@ -213,6 +224,7 @@ impl AppRuntime {
                     inbox = state.issue_monitor_inbox_cache.borrow().clone();
                 }
                 self.retain_missing_issue_monitor_capacity(&context.project_root, &mut status);
+                self.apply_issue_monitor_tier_status(&mut status, Some(&context.project_root));
                 if let Some(drain) = status.update_drain.as_mut() {
                     self.enrich_update_drain_blockers(drain);
                 }

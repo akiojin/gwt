@@ -14,17 +14,16 @@
 //! phases land the struct can move here too.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     thread,
 };
 
-use chrono::Utc;
 use gwt::{
     knowledge_launch_target_branch_name, KnowledgeKind, LaunchWizardCompletion,
     LaunchWizardContext, LaunchWizardHydration, LaunchWizardLaunchPath, LaunchWizardLaunchRequest,
-    LaunchWizardState, LaunchWizardView, LinkedIssueKind, WindowGeometry,
+    LaunchWizardState, LaunchWizardView, LinkedIssueKind,
 };
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// CLI updates are maintenance commands, never launch/profile-save requests.
@@ -89,11 +88,11 @@ fn run_wizard_agent_update(
         .ok_or_else(|| format!("Unknown updated agent: {agent_id}"))
 }
 
-use super::continuation::{
+use crate::{ShellLaunchConfig, UserEvent};
+use gwt::project_runtime::continuation::{
     provider_conversation_availability, provider_conversation_availability_with_grok_home,
     session_matches_project_state, ProviderConversationAvailability,
 };
-use crate::{ShellLaunchConfig, UserEvent};
 
 fn linked_issue_kind_from_knowledge(kind: KnowledgeKind) -> LinkedIssueKind {
     match kind {
@@ -174,11 +173,6 @@ fn manual_generation_operation_id(
     operation_id
 }
 
-fn manual_successor_stable_component(prefix: &str, operation_id: &str) -> String {
-    let digest = Sha256::digest(operation_id.as_bytes());
-    format!("{prefix}-{}", hex::encode(digest))
-}
-
 fn manual_holder_operation_id(
     fingerprint: &str,
     predecessor_kind: gwt_agent::ManualLaunchSuccessorPredecessor,
@@ -191,22 +185,13 @@ fn manual_holder_operation_id(
     format!("manual-launch-successor:{kind}:{fingerprint}")
 }
 
-fn issue_monitor_auto_launch_geometry(index: usize) -> WindowGeometry {
-    let offset = ((index % 8) as f64) * 24.0;
-    WindowGeometry {
-        x: 96.0 + offset,
-        y: 96.0 + offset,
-        width: 860.0,
-        height: 520.0,
-    }
-}
-
 /// SPEC #3914 FR-007: the profile chosen for one silent launch, plus the
 /// candidates ranked ahead of it that were passed over (empty for the head).
 #[derive(Debug, Clone)]
 struct IssueMonitorLaunchProfileChoice {
     profiles: gwt::LaunchWizardPreviousProfiles,
     selected_agent_id: Option<String>,
+    selected_agent_member_id: Option<String>,
     skipped: Vec<gwt::LaunchProfileSkip>,
     tier: Option<u8>,
 }
@@ -233,11 +218,12 @@ fn issue_monitor_non_head_selection_toast(
         issue = issue_number,
         agent = %selected_agent_id,
         reasons = %reasons,
-        "Issue Monitor selected a non-head launch candidate"
+        "Issues selected a non-head launch candidate"
     );
     Some(OutboundEvent::project(
         context.project_key.clone(),
         BackendEvent::IssueMonitorToast {
+            host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
             level: "info".to_string(),
@@ -245,6 +231,332 @@ fn issue_monitor_non_head_selection_toast(
             issue_number: Some(issue_number),
         },
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_knowledge_launch_wizard_session_from_inputs(
+    context: &super::ProjectContext,
+    project_root: &Path,
+    base_branch_name: &str,
+    issue_number: u64,
+    linked_issue_kind: LinkedIssueKind,
+    previous_profiles: gwt::LaunchWizardPreviousProfiles,
+    cache: &LaunchWizardMemoryCache,
+    live_sessions: Vec<gwt::LiveSessionEntry>,
+) -> LaunchWizardSession {
+    let tab_id = context.tab_id.as_str();
+    // #3426: the unified Issue surface preset collapses SPEC entries to
+    // LinkedIssueKind::Issue, so re-canonicalize the kind from the cached
+    // label evidence before it seeds the Work owner label. Absent evidence
+    // keeps the caller-declared kind. This stays scoped to the owner label:
+    // `linked_issue_kind` also drives `show_linked_issue` and the manual
+    // branch suffix, and flipping those from a cache label would hide the
+    // wizard's Linked issue section and seed `spec-N` instead of the
+    // unified `issue-N` branch convention.
+    let canonical_owner_kind =
+        match gwt::cli::execution_state::detect_owner_kind_evidence(project_root, issue_number) {
+            Some(gwt::cli::execution_state::ExecutionOwnerKind::Spec) => LinkedIssueKind::Spec,
+            Some(gwt::cli::execution_state::ExecutionOwnerKind::Issue) => LinkedIssueKind::Issue,
+            None => linked_issue_kind,
+        };
+    let base_branch_name = normalize_branch_name(base_branch_name);
+    let target_branch_name = knowledge_launch_target_branch_name(linked_issue_kind, issue_number);
+    let quick_start_root = project_root.to_path_buf();
+    let quick_start_entries = Vec::new();
+    let agent_options = cache.agent_options();
+    let docker_context = None;
+    let docker_service_status = gwt_docker::ComposeServiceStatus::NotFound;
+    let wizard_id = Uuid::new_v4().to_string();
+    // SPEC #3431 FR-070: this must be the spelling the durable execution
+    // binding produces, not a display label. `workspace.ensure` compares
+    // the two verbatim, so `SPEC #<n>` here wedges the Work forever.
+    let owner_label = gwt::cli::execution_state::ExecutionOwnerKey {
+        kind: match canonical_owner_kind {
+            LinkedIssueKind::Issue => gwt::cli::execution_state::ExecutionOwnerKind::Issue,
+            LinkedIssueKind::Spec => gwt::cli::execution_state::ExecutionOwnerKind::Spec,
+        },
+        number: issue_number,
+    }
+    .canonical_work_owner_label();
+    let workspace_resume_context = Some(linked_issue_workspace_context(
+        project_root,
+        issue_number,
+        owner_label,
+    ));
+    let mut wizard = LaunchWizardState::open_knowledge_launch_with_previous_profiles(
+        LaunchWizardContext {
+            selected_branch: synthetic_branch_entry(&base_branch_name),
+            normalized_branch_name: target_branch_name,
+            worktree_path: None,
+            quick_start_root,
+            live_sessions,
+            docker_context,
+            docker_service_status,
+            linked_issue_number: Some(issue_number),
+            linked_issue_kind: Some(linked_issue_kind),
+            ultracode_supported: cache.claude_ultracode_supported(),
+            claude_workflows_enabled: cache.claude_workflows_enabled(),
+        },
+        base_branch_name,
+        agent_options,
+        quick_start_entries,
+        previous_profiles,
+    );
+    AppRuntime::apply_agent_configuration_state(&mut wizard);
+    wizard.mark_runtime_context_unresolved();
+    LaunchWizardSession {
+        project_context: context.clone(),
+        tab_id: tab_id.to_string(),
+        wizard_id,
+        wizard,
+        workspace_resume_context,
+        agent_kanban_target: None,
+        auto_submit_after_runtime_resolution: false,
+        issue_monitor_profile_save: None,
+        issue_monitor_launch_issue_number: None,
+        origin: super::LaunchWizardOrigin::Knowledge,
+        manual_holder_intent: None,
+    }
+}
+
+fn resolve_silent_issue_monitor_launch_request_with_cache(
+    cache: &LaunchWizardMemoryCache,
+    session: &mut LaunchWizardSession,
+    project_root: &Path,
+    previous_profiles: gwt::LaunchWizardPreviousProfiles,
+    prepared_hydration: Option<LaunchWizardHydration>,
+) -> Result<LaunchWizardLaunchRequest, String> {
+    let completion = session.wizard.completion.take().ok_or_else(|| {
+        session
+            .wizard
+            .error
+            .clone()
+            .unwrap_or_else(|| "Issues launch settings are incomplete".to_string())
+    })?;
+    let completion = match completion {
+        LaunchWizardCompletion::ResolveRuntime(_config) => {
+            let branch_name = session.wizard.branch_name.clone();
+            let preferred_agent_id = previous_profiles.preferred_agent_id().map(str::to_string);
+            let mut hydration = match prepared_hydration {
+                Some(hydration) => hydration,
+                None => resolve_launch_wizard_runtime_context_hydration(
+                    project_root,
+                    branch_name,
+                    cache.clone(),
+                )?,
+            };
+            // A silent fresh fallback must use the current saved Monitor
+            // profile, not a target-branch Quick Start Session. Leaving
+            // these entries populated lets the predecessor conversation
+            // overwrite the selected provider/model during hydration.
+            hydration.quick_start_entries.clear();
+            hydration.previous_profiles = Some(previous_profiles);
+            session.wizard.apply_runtime_context(hydration);
+            if let Some(agent_id) = preferred_agent_id {
+                session
+                    .wizard
+                    .apply(gwt::LaunchWizardAction::SetAgent { agent_id });
+            }
+            session
+                .wizard
+                .apply(gwt::LaunchWizardAction::UseStartMethod {
+                    method: gwt::LaunchWizardStartMethodKind::StartWithLastSettings,
+                });
+            session.wizard.completion.take().ok_or_else(|| {
+                session
+                    .wizard
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Issues launch settings are incomplete".to_string())
+            })?
+        }
+        completion => completion,
+    };
+    match completion {
+        LaunchWizardCompletion::Launch(config) => Ok(*config),
+        LaunchWizardCompletion::UpdateAgent { .. } => {
+            Err("A CLI update is not an Issues launch".to_string())
+        }
+        LaunchWizardCompletion::FocusWindow { window_id } => Err(format!(
+            "Issues launch resolved to existing window {window_id}"
+        )),
+        LaunchWizardCompletion::Cancelled => Err("Issues launch was cancelled".to_string()),
+        LaunchWizardCompletion::ResolveRuntime(_) => {
+            Err("Issues launch runtime context is unresolved".to_string())
+        }
+    }
+}
+
+/// Issue #6096: re-evaluate a prepared launch against the current prefs,
+/// provider usage and capacity. Launch facts survive when the prefs-derived
+/// inputs and the admission decision are unchanged; otherwise the delivery is
+/// marked stale so the GUI prepares it again from scratch.
+fn pending_answered_handoff(prefs_path: &Path, issue_number: u64) -> std::io::Result<bool> {
+    gwt::load_issue_monitor_prefs(prefs_path).map(|prefs| {
+        prefs.autonomous_handoffs.iter().any(|handoff| {
+            handoff.issue_number == issue_number
+                && handoff.state == gwt::autonomous_handoff::AutonomousHandoffState::Resumed
+                && handoff.delivered_at.is_none()
+        })
+    })
+}
+
+fn revalidate_issue_monitor_launch_prepared(
+    prepared: &mut IssueMonitorLaunchPrepared,
+    input: &super::launch::IssueMonitorSpawnAdmissionInput,
+    previous: &super::launch::PreparedIssueMonitorSpawnAdmission,
+    cache: &LaunchWizardMemoryCache,
+    provider_usage: &[gwt_core::usage::ProviderUsage],
+    profile_config_path: &Result<PathBuf, String>,
+    auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
+) {
+    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&prepared.request.project_root);
+    // Answered handoffs carry no source facts: they keep their original prefs
+    // stamp and only refresh the admission, as before Issue #6096.
+    if let Some(expected) = prepared.source_facts.as_ref() {
+        // Stamp before reading, so a rewrite during the reads is seen as newer.
+        prepared.prefs_stamp = super::issue_monitor_prefs_stamp(&prefs_path);
+        if let Some(rejection) = expected.answer_profile_expectation.as_ref() {
+            let prefs = match gwt::load_issue_monitor_prefs(&prefs_path) {
+                Ok(prefs) => prefs,
+                Err(error) => {
+                    prepared.delivery.result = Err(error.to_string());
+                    prepared.delivery.admission = None;
+                    return;
+                }
+            };
+            if monitor_answer_profile_changed(rejection, &prefs) {
+                prepared.rejection = Some(rejection.clone());
+                prepared.delivery.admission = None;
+                return;
+            }
+        }
+        let current = IssueMonitorLaunchSourceFacts::read(
+            cache,
+            provider_usage,
+            &prepared.request,
+            profile_config_path,
+            expected.codex_preflight.clone(),
+            auth_probe,
+        );
+        if current != *expected || !expected.base_branch_is_current(&prepared.request.project_root)
+        {
+            prepared.delivery.result =
+                Err(super::launch::ISSUE_MONITOR_SPAWN_ADMISSION_STALE.to_string());
+            prepared.delivery.admission = None;
+            return;
+        }
+        if let Ok(prefs) = gwt::load_issue_monitor_prefs(&prefs_path) {
+            prepared.delivery.autonomous_mode = prefs.autonomous_mode;
+        }
+    }
+    prepared.delivery.admission = Some(input.refresh(previous));
+}
+
+fn issue_monitor_prepared_prefs_path(context: &super::ProjectContext) -> PathBuf {
+    gwt_core::paths::gwt_project_dir(&context.project_key).join("project-state/issue-monitor.json")
+}
+
+struct IssueMonitorGuiPhase {
+    phase: &'static str,
+    issue_number: u64,
+    delivery_id: Option<String>,
+    elapsed_ms: f64,
+    prefs_stamp_elapsed_ms: Option<f64>,
+    captured_at: gwt_core::timestamp::UtcTimestamp,
+}
+
+impl IssueMonitorGuiPhase {
+    fn emit(&self) {
+        tracing::info!(target: "gwt.launch.timing", phase = self.phase,
+            issue_number = self.issue_number, delivery_id = self.delivery_id.as_deref().unwrap_or("none"),
+            elapsed_ms = self.elapsed_ms, prefs_stamp_elapsed_ms = self.prefs_stamp_elapsed_ms,
+            captured_at = %self.captured_at.to_rfc3339(), thread = "gui", emitter = "worker",
+            "Issues launch phase");
+    }
+}
+
+/// Measure on the GUI; format optional diagnostics on the existing worker.
+pub(super) struct IssueMonitorGuiPhases {
+    started: std::time::Instant,
+    spawner: super::BlockingTaskSpawner,
+    span: tracing::Span,
+    phases: Vec<IssueMonitorGuiPhase>,
+}
+
+impl IssueMonitorGuiPhases {
+    pub(super) fn new(spawner: super::BlockingTaskSpawner) -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            spawner,
+            span: tracing::Span::current(),
+            phases: Vec::new(),
+        }
+    }
+
+    pub(super) fn record(
+        &mut self,
+        phase: &'static str,
+        issue_number: u64,
+        delivery_id: Option<&str>,
+        prefs_stamp_elapsed_ms: Option<f64>,
+    ) {
+        let now = std::time::Instant::now();
+        let row = IssueMonitorGuiPhase {
+            phase,
+            issue_number,
+            delivery_id: delivery_id.map(str::to_owned),
+            elapsed_ms: now.duration_since(self.started).as_secs_f64() * 1000.0,
+            prefs_stamp_elapsed_ms,
+            captured_at: gwt_core::timestamp::UtcTimestamp::now(),
+        };
+        self.phases.push(row);
+        self.started = now;
+    }
+}
+
+impl Drop for IssueMonitorGuiPhases {
+    fn drop(&mut self) {
+        if self.phases.is_empty() {
+            return;
+        }
+        let phases = std::mem::take(&mut self.phases);
+        let span = self.span.clone();
+        // Diagnostics are best effort; never panic or format synchronously
+        // when a worker cannot be scheduled during shutdown/failure handling.
+        let _ = self.spawner.try_spawn(move || {
+            span.in_scope(|| {
+                for phase in phases {
+                    phase.emit();
+                }
+            });
+        });
+    }
+}
+
+fn record_issue_monitor_gui_phase(
+    phase: &'static str,
+    started: &mut IssueMonitorGuiPhases,
+    issue_number: u64,
+    delivery_id: Option<&str>,
+) {
+    record_issue_monitor_gui_phase_with_prefs(phase, started, issue_number, delivery_id, None);
+}
+
+fn record_issue_monitor_gui_phase_with_prefs(
+    phase: &'static str,
+    started: &mut IssueMonitorGuiPhases,
+    issue_number: u64,
+    delivery_id: Option<&str>,
+    prefs_stamp_elapsed_ms: Option<f64>,
+) {
+    started.record(phase, issue_number, delivery_id, prefs_stamp_elapsed_ms);
+}
+
+fn record_issue_monitor_worker_phase(phase: &'static str, started: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    tracing::info!(target: "gwt.launch.timing", phase, elapsed_ms = now.duration_since(*started).as_millis() as u64, thread = "worker", "Issues launch phase");
+    *started = now;
 }
 
 struct SilentIssueMonitorLaunchRequest {
@@ -262,18 +574,34 @@ type IssueMonitorResumeHandoff = Result<Option<gwt::AutonomousHandoffResumption>
 #[derive(Debug, Clone)]
 struct PreparedIssueMonitorResume {
     session: gwt_agent::Session,
+    saved_switch: bool,
     autonomous_handoff: Option<gwt::AutonomousHandoffResumption>,
     session_record: Result<Vec<u8>, std::io::ErrorKind>,
     config: gwt_agent::LaunchConfig,
     workspace_resume_context: super::WorkspaceResumeContext,
+    execution_blocked: bool,
+    worktree_exists: bool,
+    autonomous_mode: bool,
+    handoff_delivery: Option<(
+        String,
+        Result<Option<gwt::AutonomousHandoffDeliveryPreparation>, String>,
+    )>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PreparedIssueMonitorResumeAttempt {
+    resume: Option<PreparedIssueMonitorResume>,
+    // Preserve the preflight reason across the worker-to-GUI handoff.
+    // No stored session and deliberately fresh launches stay silent.
+    fresh_reason: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
 struct IssueMonitorLaunchFacts {
     base_branch: String,
     choice: IssueMonitorLaunchProfileChoice,
-    hydration: Option<LaunchWizardHydration>,
-    resume: Result<Option<PreparedIssueMonitorResume>, String>,
+    fresh: Option<Result<(LaunchWizardSession, LaunchWizardLaunchRequest), String>>,
+    resume: Result<PreparedIssueMonitorResumeAttempt, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -282,19 +610,212 @@ enum IssueMonitorLaunchPreparation {
     Answer(Box<PreparedIssueMonitorResume>),
 }
 
-type IssueMonitorSelectionSnapshot =
-    Result<Option<(gwt::LaunchWizardPreviousProfiles, Option<u8>)>, String>;
+#[derive(Debug, Clone)]
+struct PreparedIssueMonitorDelivery {
+    result: Result<IssueMonitorLaunchPreparation, String>,
+    claim: Option<(
+        String,
+        Result<bool, gwt::runtime_daemon_events::IssueMonitorControlPublishError>,
+    )>,
+    admission: Option<Result<super::launch::PreparedIssueMonitorSpawnAdmission, String>>,
+    existing_window: Option<(String, bool, bool)>,
+    answered_handoff_pending: bool,
+    autonomous_mode: bool,
+}
+
+impl PreparedIssueMonitorDelivery {
+    fn reusable_fresh_launch(
+        &self,
+        strategy: gwt::IssueMonitorLaunchSessionStrategy,
+    ) -> Option<IssueMonitorLaunchPreparation> {
+        if strategy != gwt::IssueMonitorLaunchSessionStrategy::FreshRequired {
+            return None;
+        }
+        match self.result.as_ref().ok()? {
+            IssueMonitorLaunchPreparation::Launch(facts)
+                if facts.fresh.as_ref().is_some_and(Result::is_ok)
+                    && facts
+                        .resume
+                        .as_ref()
+                        .is_ok_and(|attempt| attempt.resume.is_none()) =>
+            {
+                Some(IssueMonitorLaunchPreparation::Launch(facts.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    fn unsubmitted_handoff_attempt(&self) -> Option<gwt::AutonomousHandoffDeliveryAttempt> {
+        let resume = match self.result.as_ref().ok()? {
+            IssueMonitorLaunchPreparation::Answer(resume) => resume.as_ref(),
+            IssueMonitorLaunchPreparation::Launch(facts) => {
+                facts.resume.as_ref().ok()?.resume.as_ref()?
+            }
+        };
+        match &resume.handoff_delivery.as_ref()?.1 {
+            Ok(Some(gwt::AutonomousHandoffDeliveryPreparation::Ready(attempt))) => {
+                Some(attempt.clone())
+            }
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct IssueMonitorLaunchPrepared {
     context: super::ProjectContext,
     request: super::DeferredIssueMonitorLaunch,
-    handoff: IssueMonitorResumeHandoff,
-    selection: IssueMonitorSelectionSnapshot,
-    result: Result<IssueMonitorLaunchPreparation, String>,
+    prefs_stamp: Option<super::IssueMonitorPrefsStamp>,
+    provider_usage: Vec<gwt_core::usage::ProviderUsage>,
+    delivery: PreparedIssueMonitorDelivery,
+    /// Prefs-derived launch inputs, kept for a worker re-evaluation.
+    source_facts: Option<IssueMonitorLaunchSourceFacts>,
+    /// Issue #6096: a worker already re-evaluated these facts and admission
+    /// against newer prefs, provider usage and capacity and found them equal.
+    revalidated: bool,
+    pub(super) rejection: Option<Box<gwt::project_runtime::events::OwnerMonitorLaunchRejection>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct IssueMonitorPreflightRejected {
+    pub(super) context: super::ProjectContext,
+    pub(super) operation_id: String,
+    pub(super) delivery_id: Option<String>,
+    pub(super) issue_number: u64,
+    pub(super) result: Result<serde_json::Value, String>,
+}
+
+fn capture_monitor_preflight_rejection(
+    request: &super::DeferredIssueMonitorLaunch,
+    prefs: &gwt::IssueMonitorPrefs,
+    sessions_dir: &Path,
+    error: &str,
+) -> Option<Box<gwt::project_runtime::events::OwnerMonitorLaunchRejection>> {
+    let delivery_id = request.delivery_id.as_deref()?;
+    let delivery = prefs.pending_launch_deliveries.iter().find(|delivery| {
+        delivery.issue_number == request.issue_number && delivery.delivery_id == delivery_id
+    })?;
+    let handoff = prefs
+        .autonomous_handoffs
+        .iter()
+        .find(|handoff| {
+            handoff.issue_number == request.issue_number
+                && handoff.state == gwt::autonomous_handoff::AutonomousHandoffState::Resumed
+                && handoff.delivered_at.is_none()
+        })
+        .cloned();
+    let preparation_exhausted =
+        error == gwt::project_runtime::events::MONITOR_PREPARATION_EXHAUSTED;
+    if !(preparation_exhausted && handoff.is_none())
+        && !error.contains("provider_unauthenticated")
+        && !(handoff.is_some()
+            && error == "answered autonomous handoff native conversation is unavailable or foreign")
+    {
+        return None;
+    }
+    let source = match &handoff {
+        Some(handoff) => Some(Box::new(
+            gwt_agent::Session::load(&sessions_dir.join(format!("{}.toml", handoff.session_id)))
+                .ok()?,
+        )),
+        None => None,
+    };
+    Some(Box::new(
+        gwt::project_runtime::events::OwnerMonitorLaunchRejection {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            preparation_exhausted,
+            expected_delivery: Some(Box::new(delivery.clone())),
+            expected_profile: prefs
+                .effective_launch_tiers()
+                .first()
+                .and_then(|tier| tier.first())
+                .cloned(),
+            expected_profile_readset: None,
+            expected_handoff: handoff.map(Box::new),
+            expected_session: source,
+        },
+    ))
+}
+
+fn capture_monitor_answer_profile_expectation(
+    request: &super::DeferredIssueMonitorLaunch,
+    prefs: &gwt::IssueMonitorPrefs,
+    preparation: &Result<IssueMonitorLaunchPreparation, String>,
+) -> Option<Box<gwt::project_runtime::events::OwnerMonitorLaunchRejection>> {
+    if request.delivery_id.is_some() {
+        return None;
+    }
+    let resume = match preparation.as_ref().ok()? {
+        IssueMonitorLaunchPreparation::Answer(resume) => resume.as_ref(),
+        IssueMonitorLaunchPreparation::Launch(facts) => {
+            facts.resume.as_ref().ok()?.resume.as_ref()?
+        }
+    };
+    let resumption = resume.autonomous_handoff.as_ref()?;
+    let handoff = prefs.autonomous_handoffs.iter().find(|handoff| {
+        handoff.handoff_id == resumption.handoff_id
+            && handoff.issue_number == request.issue_number
+            && handoff.session_id == resume.session.id
+            && handoff.state == gwt::autonomous_handoff::AutonomousHandoffState::Resumed
+            && handoff.delivered_at.is_none()
+            && matches!(
+                handoff.delivery,
+                gwt::autonomous_handoff::AutonomousHandoffDeliveryState::Pending
+            )
+            && gwt::issue_monitor::autonomous_handoff_answer_prompt(handoff) == resumption.prompt
+    })?;
+    Some(Box::new(
+        gwt::project_runtime::events::OwnerMonitorLaunchRejection {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            preparation_exhausted: false,
+            expected_delivery: None,
+            expected_profile: prefs
+                .effective_launch_tiers()
+                .first()
+                .and_then(|tier| tier.first())
+                .cloned(),
+            expected_profile_readset: Some((
+                prefs.launch_profile.clone(),
+                prefs.launch_profiles.clone(),
+            )),
+            expected_handoff: Some(Box::new(handoff.clone())),
+            expected_session: Some(Box::new(resume.session.clone())),
+        },
+    ))
+}
+
+fn monitor_answer_profile_changed(
+    expected: &gwt::project_runtime::events::OwnerMonitorLaunchRejection,
+    prefs: &gwt::IssueMonitorPrefs,
+) -> bool {
+    expected
+        .expected_profile_readset
+        .as_ref()
+        .is_some_and(|(head, pool)| prefs.launch_profile != *head || prefs.launch_profiles != *pool)
 }
 
 pub(crate) type IssueMonitorLaunchPreparationKey = (String, u64, u64, Option<String>, bool);
+
+#[derive(Debug, Clone)]
+pub(crate) struct IssueMonitorLaunchFactsPrefetched {
+    context: super::ProjectContext,
+    request: super::DeferredIssueMonitorLaunch,
+    token: Uuid,
+    reusable: Option<IssueMonitorLaunchPreparation>,
+}
+
+enum IssueMonitorFactsPrefetch {
+    NotStarted,
+    Pending(Uuid),
+    Finished,
+}
+
+pub(crate) struct PendingIssueMonitorLaunch {
+    context: super::ProjectContext,
+    request: super::DeferredIssueMonitorLaunch,
+    reusable: Option<IssueMonitorLaunchPreparation>,
+    prefetch: IssueMonitorFactsPrefetch,
+}
 
 fn issue_monitor_launch_preparation_key(
     context: &super::ProjectContext,
@@ -320,32 +841,207 @@ fn issue_monitor_resume_handoff(
     .map_err(|error| format!("failed to read the autonomous handoff answer: {error}"))
 }
 
+type IssueMonitorLaunchSelection = (
+    gwt::LaunchWizardPreviousProfiles,
+    Option<u8>,
+    Option<String>,
+);
+
+/// Issue #6096: the prefs-derived inputs a prepared launch consumed (profile,
+/// member selection/tier and autonomous handoff). Rechecking these, instead of the
+/// whole prefs file, lets a busy project's unrelated rewrites keep the launch.
+#[derive(Debug, Clone)]
+struct IssueMonitorLaunchSourceFacts {
+    selection: Result<Option<IssueMonitorLaunchSelection>, String>,
+    handoff: IssueMonitorResumeHandoff,
+    /// Successful launch facts validate their Git base separately from prefs.
+    /// Answers and rejected preparations do not need another Git lookup.
+    base_branch: Option<String>,
+    /// Issue #6299: the host Codex preflight this delivery already ran. It is
+    /// not a prefs-derived input, so it is reused, never compared.
+    codex_preflight: IssueMonitorCodexPreflightMemo,
+    /// Captured once before any immutable launch command, never refreshed.
+    answer_profile_expectation:
+        Option<Box<gwt::project_runtime::events::OwnerMonitorLaunchRejection>>,
+}
+
+impl PartialEq for IssueMonitorLaunchSourceFacts {
+    fn eq(&self, other: &Self) -> bool {
+        self.selection == other.selection && self.handoff == other.handoff
+    }
+}
+
+/// Issue #6299: one Codex configuration preflight per profile per delivery.
+/// Re-checking prefs-derived facts must not re-run a slow host probe, which
+/// on a loaded host spends the launch's window-creation budget.
+#[derive(Debug, Clone, Default)]
+struct IssueMonitorCodexPreflightMemo(Option<(gwt::LaunchWizardPreviousProfile, Option<String>)>);
+
+impl IssueMonitorCodexPreflightMemo {
+    fn check(
+        &mut self,
+        profile: Option<&gwt::LaunchWizardPreviousProfile>,
+        probe: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<Option<String>, String> {
+        if let (Some(profile), Some((checked, outcome))) = (profile, self.0.as_ref()) {
+            if checked == profile {
+                return Ok(outcome.clone());
+            }
+        }
+        let outcome = probe()?;
+        if let Some(profile) = profile {
+            self.0 = Some((profile.clone(), outcome.clone()));
+        }
+        Ok(outcome)
+    }
+}
+
+impl IssueMonitorLaunchSourceFacts {
+    fn base_branch_is_current(&self, project_root: &Path) -> bool {
+        self.base_branch.as_ref().is_none_or(|expected| {
+            gwt::issue_monitor::issue_monitor_implementation_base_branch(project_root)
+                .is_ok_and(|current| current == *expected)
+        })
+    }
+
+    fn read(
+        cache: &LaunchWizardMemoryCache,
+        provider_usage_accounts: &[gwt_core::usage::ProviderUsage],
+        request: &super::DeferredIssueMonitorLaunch,
+        profile_config_path: &Result<PathBuf, String>,
+        mut codex_preflight: IssueMonitorCodexPreflightMemo,
+        auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
+    ) -> Self {
+        let issue_number = request.issue_number;
+        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&request.project_root);
+        let selection = gwt::load_issue_monitor_prefs(&prefs_path)
+            .map_err(|error| error.to_string())
+            .and_then(|prefs| {
+                if prefs.launch_auto
+                    && prefs.autonomous_handoffs.iter().any(|handoff| {
+                        handoff.issue_number == issue_number
+                            && handoff.state
+                                == gwt::autonomous_handoff::AutonomousHandoffState::Resumed
+                            && handoff.delivered_at.is_none()
+                    })
+                {
+                    Ok(None)
+                } else {
+                    issue_monitor_preparation_choice(
+                        cache,
+                        provider_usage_accounts,
+                        request,
+                        profile_config_path,
+                        &mut codex_preflight,
+                        auth_probe,
+                    )
+                    .map(|choice| {
+                        choice.map(|choice| {
+                            (
+                                choice.profiles,
+                                choice.tier,
+                                choice.selected_agent_member_id,
+                            )
+                        })
+                    })
+                }
+            });
+        Self {
+            selection,
+            handoff: issue_monitor_resume_handoff(&request.project_root, issue_number),
+            base_branch: None,
+            codex_preflight,
+            answer_profile_expectation: None,
+        }
+    }
+}
+
 // None means an automatic answer must return to its asking Session, before
 // considering the current tier pool or its provider eligibility.
 fn issue_monitor_preparation_choice(
     cache: &LaunchWizardMemoryCache,
     provider_usage_accounts: &[gwt_core::usage::ProviderUsage],
     request: &super::DeferredIssueMonitorLaunch,
+    profile_config_path: &Result<PathBuf, String>,
+    codex_preflight: &mut IssueMonitorCodexPreflightMemo,
+    auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
 ) -> Result<Option<IssueMonitorLaunchProfileChoice>, String> {
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&request.project_root);
     let prefs = gwt::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
     if prefs.launch_auto
-        && gwt::preserve_answered_handoff_resume_strategy_from_prefs(
-            &prefs_path,
-            request.issue_number,
-        )
-        .map_err(|error| error.to_string())?
+        && pending_answered_handoff(&prefs_path, request.issue_number)
+            .map_err(|error| error.to_string())?
     {
         return Ok(None);
     }
+    let choice = issue_monitor_owner_launch_profile_choice(
+        cache,
+        provider_usage_accounts,
+        &request.project_root,
+        request.issue_number,
+        request.linked_issue_kind,
+        None,
+        auth_probe,
+    )?;
+    let preferred_profile = choice.profiles.preferred_profile();
+    let config_error = codex_preflight.check(preferred_profile, || {
+        issue_monitor_codex_config_error(preferred_profile, request, profile_config_path)
+    })?;
+    let Some(config_error) = config_error else {
+        return Ok(Some(choice));
+    };
     issue_monitor_owner_launch_profile_choice(
         cache,
         provider_usage_accounts,
         &request.project_root,
         request.issue_number,
         request.linked_issue_kind,
+        Some(&config_error),
+        auth_probe,
     )
     .map(Some)
+}
+
+/// Worker-only probe; preview selectors never execute provider commands.
+fn issue_monitor_codex_config_error(
+    profile: Option<&gwt::LaunchWizardPreviousProfile>,
+    request: &super::DeferredIssueMonitorLaunch,
+    profile_config_path: &Result<PathBuf, String>,
+) -> Result<Option<String>, String> {
+    let Some(profile) = profile.filter(|profile| {
+        profile.agent_id.eq_ignore_ascii_case("codex")
+            && profile.runtime_target == gwt_agent::LaunchRuntimeTarget::Host
+    }) else {
+        return Ok(None);
+    };
+    let branch =
+        knowledge_launch_target_branch_name(request.linked_issue_kind, request.issue_number);
+    let cwd = launch_runtime_worktrees(&request.project_root)
+        .and_then(|worktrees| crate::usable_worktree_path_for_branch(&worktrees, &branch))
+        .unwrap_or_else(|| request.project_root.clone());
+    let mut builder = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(&cwd)
+        .fast_mode(profile.fast_mode)
+        .codex_speed(profile.codex_speed);
+    if let Some(model) = &profile.model {
+        builder = builder.model(model);
+    }
+    if let Some(reasoning) = &profile.reasoning {
+        builder = builder.reasoning_level(reasoning);
+    }
+    let mut config = builder.build();
+    gwt_agent::LaunchEnvironment::for_project(
+        profile_config_path.as_ref().map_err(Clone::clone)?,
+        &request.project_root,
+        gwt_agent::LaunchRuntimeTarget::Host,
+    )?
+    .with_project_root(&cwd)
+    .apply_to_config(&mut config);
+    match gwt_agent::check_codex_config(&config) {
+        Ok(()) => Ok(None),
+        Err(error) if gwt_agent::is_codex_config_preflight_failure(&error) => Ok(Some(error)),
+        Err(error) => Err(error),
+    }
 }
 
 fn prepare_issue_monitor_answer(
@@ -385,12 +1081,106 @@ fn prepare_issue_monitor_answer(
         sessions_dir,
         cache,
         profile_config_path,
+        None,
         Ok(Some(handoff)),
     )?
+    .resume
     .ok_or_else(|| "answered autonomous handoff requires its exact Session".to_string())
 }
 
+/// Carry context from the exact completed slice; launch authority still comes
+/// from the normal fresh successor transaction, never from Work metadata.
+fn append_issue_monitor_completed_slice_handoff(
+    prompt: String,
+    project_root: &Path,
+    branch: &str,
+    issue_number: u64,
+    strategy: gwt::IssueMonitorLaunchSessionStrategy,
+) -> String {
+    use gwt::cli::execution_state as execution;
+    use gwt_core::workspace_projection as work;
+
+    if strategy != gwt::IssueMonitorLaunchSessionStrategy::FreshRequired {
+        return prompt;
+    }
+    let context = (|| {
+        let (_, worktree) = launch_runtime_context_paths(project_root, branch);
+        let worktree = worktree?;
+        let owner = execution::current_generation_owner(&worktree).ok()??;
+        if owner.number != issue_number {
+            return None;
+        }
+        let ledger = execution::load_generation_ledger(&worktree, owner).ok()??;
+        if ledger.current_effective_status() != Some(execution::ExecutionControlStatus::Completed) {
+            return None;
+        }
+        let record = execution::load(&worktree).ok()??;
+        if !execution::integrity_ok(&record)
+            || record.owner_kind != owner.kind
+            || record.owner_number != owner.number
+            || record.status != execution::ExecutionControlStatus::Completed
+        {
+            return None;
+        }
+        let works = work::load_workspace_work_items(project_root).ok()??;
+        let work_id = work::current_work_id_for_launch(
+            &works,
+            project_root,
+            Some(branch),
+            Some(&worktree),
+            None,
+        )
+        .ok()??;
+        let item = works.work_items.iter().find(|item| item.id == work_id)?;
+        if item.status_category != work::WorkspaceStatusCategory::Done
+            || item.discarded
+            || item.owner.as_deref()
+                != Some(super::workspace::workspace_owner_label(owner).as_str())
+            || !item
+                .agents
+                .iter()
+                .any(|agent| agent.session_id == record.primary_session_id)
+        {
+            return None;
+        }
+        let summary = item
+            .summary
+            .as_deref()
+            .or(item.progress_summary.as_deref())
+            .and_then(gwt::project_runtime::continuation::sanitize_handoff_value);
+        let next_action = item
+            .latest_next_action()
+            .and_then(gwt::project_runtime::continuation::sanitize_handoff_value);
+        if summary.is_none() && next_action.is_none() {
+            return None;
+        }
+        let predecessor = execution::current_execution_binding(&worktree, owner).ok()??;
+        let mut lines = vec![
+            "Completed slice handoff (context only)".to_string(),
+            format!("Predecessor Work: {work_id}"),
+            format!("Predecessor generation: {}", predecessor.generation_id),
+            "Start the next slice with fresh authority. Re-read the current SPEC, plan and tasks before choosing the next incomplete acceptance criterion and minimal Plan; the predecessor notes below may be stale.".to_string(),
+        ];
+        for (label, value) in [
+            ("Summary", summary),
+            ("Next AC / minimal Plan", next_action),
+        ] {
+            if let Some(value) = value {
+                lines.push(format!("{label}: {value}"));
+            }
+        }
+        Some(lines.join("\n"))
+    })();
+    match context {
+        Some(context) => format!("{prompt}\n\n{context}"),
+        None => prompt,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_issue_monitor_launch(
+    context: &super::ProjectContext,
+    live_sessions: Vec<gwt::LiveSessionEntry>,
     request: &super::DeferredIssueMonitorLaunch,
     cache: &LaunchWizardMemoryCache,
     sessions_dir: &Path,
@@ -399,17 +1189,19 @@ fn prepare_issue_monitor_launch(
     auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
     handoff: IssueMonitorResumeHandoff,
 ) -> Result<IssueMonitorLaunchFacts, String> {
+    let mut phase_started = std::time::Instant::now();
     let project_root = &request.project_root;
-    let base_branch = gwt::start_work::resolve_launch_agent_base_branch(project_root)?;
+    let base_branch = gwt::issue_monitor::issue_monitor_implementation_base_branch(project_root)?;
+    record_issue_monitor_worker_phase("monitor_base_branch", &mut phase_started);
     let Some(profile) = choice.profiles.preferred_profile() else {
         return Ok(IssueMonitorLaunchFacts {
             base_branch,
             choice,
-            hydration: None,
-            resume: Ok(None),
+            fresh: None,
+            resume: Ok(PreparedIssueMonitorResumeAttempt::default()),
         });
     };
-    if auth_probe(&profile.agent_id) == gwt::issue_monitor::ProviderAuthState::Unauthenticated {
+    if issue_monitor_launch_provider_signed_out(profile, auth_probe) {
         return Err(gwt::issue_monitor::provider_unauthenticated_message(
             &profile.agent_id,
         ));
@@ -429,17 +1221,75 @@ fn prepare_issue_monitor_launch(
             sessions_dir,
             cache,
             profile_config_path,
+            request.delivery_id.as_deref(),
             handoff,
         )
     } else {
-        Ok(None)
+        Ok(PreparedIssueMonitorResumeAttempt::default())
     };
+    record_issue_monitor_worker_phase("monitor_resume_facts", &mut phase_started);
     let hydration =
         resolve_launch_wizard_runtime_context_hydration(project_root, branch, cache.clone())?;
+    record_issue_monitor_worker_phase("monitor_runtime_hydration", &mut phase_started);
+    let mut session = build_knowledge_launch_wizard_session_from_inputs(
+        context,
+        project_root,
+        &base_branch,
+        request.issue_number,
+        request.linked_issue_kind,
+        choice.profiles.clone(),
+        cache,
+        live_sessions,
+    );
+    record_issue_monitor_worker_phase("monitor_wizard_configuration", &mut phase_started);
+    session.wizard.use_profile_launch_preferences();
+    let delivery = gwt::issue_monitor_owner_branch_delivery(
+        project_root,
+        &base_branch,
+        &session.wizard.branch_name,
+    );
+    let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
+        &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
+        request.issue_number,
+        request.delivery_id.as_deref(),
+    );
+    session
+        .wizard
+        .apply(gwt::LaunchWizardAction::SetInitialPrompt {
+            value: append_issue_monitor_completed_slice_handoff(
+                gwt::append_issue_monitor_requeue_reason(
+                    gwt::issue_monitor_launch_prompt_for_base(
+                        request.linked_issue_kind,
+                        request.issue_number,
+                        &base_branch,
+                        delivery,
+                    ),
+                    requeue_reason.as_deref(),
+                ),
+                project_root,
+                &session.wizard.branch_name,
+                request.issue_number,
+                request.launch_session_strategy,
+            ),
+        });
+    record_issue_monitor_worker_phase("monitor_prompt", &mut phase_started);
+    session
+        .wizard
+        .apply(gwt::LaunchWizardAction::UseStartMethod {
+            method: gwt::LaunchWizardStartMethodKind::StartWithLastSettings,
+        });
+    let launch_request = resolve_silent_issue_monitor_launch_request_with_cache(
+        cache,
+        &mut session,
+        project_root,
+        choice.profiles.clone(),
+        Some(hydration),
+    );
+    record_issue_monitor_worker_phase("monitor_launch_config", &mut phase_started);
     Ok(IssueMonitorLaunchFacts {
         base_branch,
         choice,
-        hydration: Some(hydration),
+        fresh: Some(launch_request.map(|request| (session, request))),
         resume,
     })
 }
@@ -447,101 +1297,86 @@ fn prepare_issue_monitor_launch(
 /// SPEC #3200 Option A: build the independent-review agent's prompt from a
 /// dispatch — the adversarial review prompt (criteria + diff as untrusted data,
 /// bound to the reviewed SHA) plus the instruction to report the verdict back to
-/// the Issue Monitor daemon via the `ReviewVerdict` control for this exact SHA.
+/// Issues daemon via the `ReviewVerdict` control for this exact SHA.
 fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> String {
-    let base = gwt::issue_monitor_review::build_review_prompt(
+    let mut base = gwt::issue_monitor_review::build_review_prompt(
         &dispatch.required_criteria,
         &dispatch.reviewed_sha,
         &dispatch.diff,
     );
-    format!(
-        "{base}\n\nAfter producing the verdict JSON, report it to the Issue Monitor \
+    if let Some(scope) = &dispatch.slice {
+        base = format!(
+            "{base}\n\n{}",
+            gwt::issue_monitor_review::build_slice_review_prompt(dispatch.issue_number, scope)
+        );
+    }
+    let prompt = format!(
+        "{base}\n\nReview completion order for PR #{pr}: inspect the diff now, but before \
+         finalizing or publishing a verdict, wait for all required CI checks to finish \
+         using `gh pr checks {pr} --required --watch`. Pending, missing, or unreadable \
+         CI evidence is a wait, never by itself a FAIL verdict. A completed CI failure \
+         is evidence to evaluate; do not ignore it or turn it into PASS. Keep this \
+         review pane active while waiting. After the wait, re-read PR #{pr}'s head SHA \
+         and CI evidence, and re-evaluate every \
+         acceptance criterion against the completed evidence. A merged PR with the \
+         same head still needs its acceptance review. If the head changed or the PR \
+         closed without merging, do not wait for the old head to return: report your \
+         verdict for the originally reviewed SHA {sha} so the daemon's existing \
+         head/closure gate can route recovery. Never review or approve the new head \
+         under the old SHA.\n\n\
+         After producing the refreshed verdict JSON, report it to Issues \
          daemon by running the gwtd JSON operation `issue.monitor.review_verdict` \
          with params {{\"issue_number\": {issue}, \"reviewed_sha\": \"{sha}\", \
          \"verdict_raw\": <the verdict JSON as a string>}}. The daemon re-judges the \
          verdict against the launch-time criteria; a verdict for any other SHA is \
-         rejected.",
+         rejected. If the operation returns status `deferred`, no verdict was published: \
+         keep this same pane active, wait for the stated condition, re-read head/CI, \
+         re-evaluate the criteria, and retry with a refreshed verdict. Do not end the \
+         review or escalate merely because CI is still pending. Status `obsolete` \
+         means the review binding was superseded: stop this old review without \
+         retrying or changing the current review.",
         issue = dispatch.issue_number,
+        pr = dispatch.pr_number,
         sha = dispatch.reviewed_sha,
+    );
+    let Some(evidence) = &dispatch.merged_evidence else {
+        return prompt;
+    };
+    format!(
+        "{prompt}\n\nThis is a fresh review of already-merged source. Re-evaluate every acceptance criterion using the updated external evidence at {:?} (PM authorization comment {}). Preserve the previous FAIL, identified by {:?}. Add \"evidence_review_token\": {:?} to the verdict operation params.",
+        evidence.review.evidence_revision,
+        evidence.review.authorization_comment_id,
+        evidence.review.previous_fail_id,
+        evidence.verdict_token,
     )
 }
 
 use super::{
-    build_shell_process_launch, combined_window_id, detect_wizard_docker_context_and_status,
-    knowledge_error_event, knowledge_kind_for_preset, linked_issue_workspace_context,
+    combined_window_id, detect_wizard_docker_context_and_status, knowledge_error_event,
+    knowledge_kind_for_preset, linked_issue_workspace_context,
     list_branch_entries_with_active_sessions, normalize_branch_name, preferred_issue_launch_branch,
-    resolve_launch_worktree, resolve_shell_launch_worktree, save_shell_work_projection,
     session_exact_resume_materializable, synthetic_branch_entry,
     workspace_projection_for_current_resume, workspace_resume_branch_exists,
     workspace_resume_branch_from_journal_project_root, workspace_resume_context_for_work_item,
     workspace_resume_context_from_journal, workspace_resume_context_from_projection,
-    workspace_resume_owner_issue_number, AgentKanbanLaunchTarget, AppEventProxy, AppRuntime,
-    BackendEvent, DispatchTarget, IssueLaunchWizardPrepared, IssueMonitorAgentSettingsSets,
+    workspace_resume_owner_issue_number, AgentKanbanLaunchTarget, AppRuntime, BackendEvent,
+    DispatchTarget, IssueLaunchWizardPrepared, IssueMonitorAgentSettingsSets,
     IssueMonitorProfileSaveContext, LaunchFeedbackContext, LaunchWizardMemoryCache,
     LaunchWizardSession, OutboundEvent, WindowPreset, WindowProcessStatus, WorkspaceResumeContext,
     WORKSPACE_OVERVIEW_JOURNAL_LIMIT,
 };
 use crate::usable_worktree_path_for_branch;
 
-/// Issue #4079 AC-2: describe what an Agent Settings save does to the saved
-/// candidate pool.
-///
-/// The save always writes index 0 (the PM ruling: the form is a switch), so the
-/// operator has to see which candidate is being replaced before committing.
-/// The resulting summary is produced by applying the save to a copy of the
-/// pool, so it is the same string `issue.monitor.profiles` reports afterwards.
-fn issue_monitor_pool_impact_view(
-    pool: &[gwt::IssueMonitorLaunchProfile],
-    profile: gwt::IssueMonitorLaunchProfile,
-) -> gwt::LaunchWizardIssueMonitorPoolImpactView {
-    let agent_id = profile.agent_id.clone();
-    let replaced_agent_id = pool
-        .first()
-        .map(|head| head.agent_id.clone())
-        .filter(|head| !head.eq_ignore_ascii_case(&agent_id));
-    let mut prefs = gwt::IssueMonitorPrefs::default();
-    prefs.set_launch_profile_pool(pool.to_vec());
-    prefs.set_head_launch_profile(profile);
-    let resulting_pool = prefs.launch_profile_pool();
-    let resulting_summary = gwt::issue_monitor_launch_profile_pool_summary(&resulting_pool);
-    let title = match (&replaced_agent_id, pool.is_empty()) {
-        (_, true) => "Saves the first launch candidate".to_string(),
-        (Some(replaced), false) => format!("Replaces candidate 1 ({replaced})"),
-        (None, false) => format!("Updates candidate 1 ({agent_id})"),
-    };
-    let detail = if pool.len() > 1 {
-        format!(
-            "Agent Settings always writes candidate 1, the agent Issue Monitor launches first. \
-             The remaining {} candidate(s) are left as they are; add or reorder candidates with \
-             issue.monitor.profiles.set. After saving: {resulting_summary}",
-            resulting_pool.len().saturating_sub(1)
-        )
-    } else {
-        format!(
-            "Agent Settings always writes candidate 1, the agent Issue Monitor launches first. \
-             After saving: {resulting_summary}"
-        )
-    };
-    gwt::LaunchWizardIssueMonitorPoolImpactView {
-        action: "replace_head".to_string(),
-        agent_id,
-        replaced_agent_id,
-        title,
-        detail,
-        resulting_summary,
-    }
-}
-
 /// Issue #4911 AC-6: shown next to `−` and returned when the last set is
 /// removed anyway.
 const AGENT_SETTINGS_LAST_SET_REASON: &str =
-    "At least one Agent Settings set is required: Issue Monitor needs an agent to launch.";
+    "At least one Agent Settings set is required: Issues needs an agent to launch.";
 const AGENT_SETTINGS_ALL_AGENTS_USED_REASON: &str =
     "Every available agent already has an Agent Settings set.";
 /// Issue #4911 AC-8: the form writes the whole pool, so it refuses to write
 /// over a pool it did not open.
 const AGENT_SETTINGS_CHANGED_ELSEWHERE_REASON: &str =
-    "Issue Monitor settings changed in another window or through issue.monitor.profiles.set \
+    "Issues settings changed in another window or through issue.monitor.profiles.set \
      while this form was open. Nothing was saved. Cancel and reopen the settings to edit the \
      current Agent Settings sets.";
 
@@ -556,10 +1391,19 @@ fn agent_settings_provider_key(agent_id: &str) -> String {
 /// silently drops a later duplicate, so the form refuses one instead.
 fn agent_settings_duplicate_error(profiles: &[gwt::IssueMonitorLaunchProfile]) -> Option<String> {
     profiles.iter().enumerate().find_map(|(index, profile)| {
-        let key = agent_settings_provider_key(&profile.agent_id);
+        let key = profile
+            .agent_member_id
+            .clone()
+            .unwrap_or_else(|| agent_settings_provider_key(&profile.agent_id));
         profiles[..index]
             .iter()
-            .position(|earlier| agent_settings_provider_key(&earlier.agent_id) == key)
+            .position(|earlier| {
+                earlier
+                    .agent_member_id
+                    .clone()
+                    .unwrap_or_else(|| agent_settings_provider_key(&earlier.agent_id))
+                    == key
+            })
             .map(|earlier| {
                 format!(
                     "Agent Settings {} and {} both use {}. An agent can appear in one set only; \
@@ -670,6 +1514,9 @@ impl IssueMonitorAgentSettingsSets {
         if edited(|a, b| a.fast_mode == b.fast_mode) {
             slot.fast_mode = open.fast_mode;
         }
+        if edited(|a, b| a.codex_speed == b.codex_speed) {
+            slot.codex_speed = open.codex_speed;
+        }
         if runtime_chosen {
             slot.runtime_target = open.runtime_target;
             slot.docker_service = open.docker_service.clone();
@@ -721,7 +1568,44 @@ impl AppRuntime {
     fn launch_wizard_view_for_session(&self, session: &LaunchWizardSession) -> LaunchWizardView {
         let mut view = session.wizard.view();
         if let Some(save_context) = session.issue_monitor_profile_save.as_ref() {
-            view.title = "Configure Issue Monitor".to_string();
+            let roster =
+                gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+                    &session.wizard.context.quick_start_root,
+                ))
+                .ok()
+                .and_then(|prefs| prefs.agent_roster);
+            view.agent_member_options = roster
+                .iter()
+                .flat_map(|roster| &roster.members)
+                .map(|member| gwt::LaunchWizardOptionView {
+                    value: member.agent_member_id.clone(),
+                    label: format!(
+                        "{} ({})",
+                        member.name,
+                        member.agent_id.as_deref().unwrap_or("unavailable")
+                    ),
+                    description: Some(format!(
+                        "{} · {}",
+                        member.agent_id.as_deref().unwrap_or("Tool unavailable"),
+                        if !member.implementation_eligible() {
+                            "Configured or reserved as PM; unavailable for implementation"
+                        } else if member.assignment.is_some() {
+                            "Busy; launches wait"
+                        } else {
+                            "Available"
+                        }
+                    )),
+                    color: None,
+                })
+                .collect();
+            view.selected_agent_member_id = save_context
+                .sets
+                .as_ref()
+                .and_then(|sets| sets.profiles.get(sets.active))
+                .or_else(|| save_context.pool.first())
+                .and_then(|profile| profile.agent_member_id.clone());
+            view.agent_options.clear();
+            view.title = "Configure Issues".to_string();
             if view.primary_action_label == "Create and launch"
                 || view.primary_action_label == "Launch"
             {
@@ -733,11 +1617,51 @@ impl AppRuntime {
                         Some(self.agent_settings_sets_view(sets, &session.wizard));
                 }
                 None => {
-                    view.issue_monitor_pool_impact = session
-                        .wizard
-                        .preview_launch_profile()
-                        .map(|profile| issue_monitor_pool_impact_view(&save_context.pool, profile));
+                    let sets = IssueMonitorAgentSettingsSets {
+                        profiles: save_context.pool.clone(),
+                        active: 0,
+                        opened_as: session.wizard.preview_launch_profile(),
+                    };
+                    view.issue_monitor_pool =
+                        Some(self.agent_settings_sets_view(&sets, &session.wizard));
                 }
+            }
+        } else if view.selected_launch_target == "agent" {
+            // Issue #7652: a launch that starts an agent names the execution
+            // environment it runs on. Definitions or settings that cannot be
+            // read leave the row out, so they never stop a launch.
+            let root = &session.project_context.project_root;
+            let prefs =
+                gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(root));
+            if let (Ok(store), Ok(prefs)) = (gwt::execution_environments::load(), prefs) {
+                let installed = self.installed_tools();
+                view.execution_environment =
+                    super::execution_environments::launch_wizard_environment_view(
+                        &store,
+                        &prefs,
+                        &view.selected_agent_id,
+                        &|tool| {
+                            gwt_agent::resolve_agent_id(tool).is_some_and(|agent| {
+                                installed.iter().any(|id| {
+                                    gwt_agent::resolve_agent_id(id).as_ref() == Some(&agent)
+                                })
+                            })
+                        },
+                    );
+            }
+            if let Some(environment) = view.execution_environment.as_ref() {
+                let after_agent = view
+                    .launch_summary
+                    .iter()
+                    .position(|item| item.label == "Agent")
+                    .map_or(view.launch_summary.len(), |index| index + 1);
+                view.launch_summary.insert(
+                    after_agent,
+                    gwt::LaunchWizardSummaryView {
+                        label: "Execution environment".to_string(),
+                        value: format!("{} · {}", environment.name, environment.note),
+                    },
+                );
             }
         }
         view
@@ -759,17 +1683,41 @@ impl AppRuntime {
                 .enumerate()
                 .map(
                     |(index, profile)| gwt::LaunchWizardIssueMonitorPoolSetView {
+                        agent_member_id: profile.agent_member_id.clone(),
                         agent_id: profile.agent_id.clone(),
                         summary: if index == sets.active {
                             Vec::new()
                         } else {
-                            agent_settings_set_summary(profile, &wizard.detected_agents)
+                            let mut summary =
+                                agent_settings_set_summary(profile, &wizard.detected_agents);
+                            if let Some(member) = gwt::load_issue_monitor_prefs(
+                                &gwt::issue_monitor_prefs_path_for_repo_path(
+                                    &wizard.context.quick_start_root,
+                                ),
+                            )
+                            .ok()
+                            .and_then(|prefs| prefs.agent_roster)
+                            .and_then(|roster| {
+                                roster.members.into_iter().find(|member| {
+                                    Some(&member.agent_member_id)
+                                        == profile.agent_member_id.as_ref()
+                                })
+                            }) {
+                                summary.insert(
+                                    0,
+                                    gwt::LaunchWizardSummaryView {
+                                        label: "Member".into(),
+                                        value: member.name,
+                                    },
+                                );
+                            }
+                            summary
                         },
                     },
                 )
                 .collect(),
             add_disabled_reason: self
-                .unused_agent_settings_agent(&profiles)
+                .unused_agent_settings_member(&wizard.context.quick_start_root, &profiles)
                 .is_none()
                 .then(|| AGENT_SETTINGS_ALL_AGENTS_USED_REASON.to_string()),
             remove_disabled_reason: (profiles.len() <= 1)
@@ -780,28 +1728,23 @@ impl AppRuntime {
 
     /// The agent a new set starts on: the first built-in no set uses yet,
     /// installed ones first. The form's own agent picker then offers the rest.
-    fn unused_agent_settings_agent(
+    fn unused_agent_settings_member(
         &self,
+        root: &Path,
         profiles: &[gwt::IssueMonitorLaunchProfile],
-    ) -> Option<String> {
-        let used = profiles
-            .iter()
-            .map(|profile| agent_settings_provider_key(&profile.agent_id))
-            .collect::<std::collections::BTreeSet<_>>();
-        let unused = self
-            .launch_wizard_cache
-            .agent_options()
+    ) -> Option<gwt::agent_names::AgentMember> {
+        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(root))
+            .ok()?
+            .agent_roster?
+            .members
             .into_iter()
-            .filter(|agent| {
-                agent.custom_agent.is_none()
-                    && !used.contains(&agent_settings_provider_key(&agent.id))
+            .find(|member| {
+                member.implementation_eligible()
+                    && member.agent_id.is_some()
+                    && !profiles.iter().any(|profile| {
+                        profile.agent_member_id.as_ref() == Some(&member.agent_member_id)
+                    })
             })
-            .collect::<Vec<_>>();
-        unused
-            .iter()
-            .find(|agent| agent.available)
-            .or(unused.first())
-            .map(|agent| agent.id.clone())
     }
 
     /// Issue #4911: apply one edit to the Agent Settings sets. `None` when
@@ -812,23 +1755,102 @@ impl AppRuntime {
         session: &mut LaunchWizardSession,
         action: &gwt::LaunchWizardAction,
     ) -> Option<Result<(), String>> {
-        let mut sets = session.issue_monitor_profile_save.as_ref()?.sets.clone()?;
+        let context = session.issue_monitor_profile_save.as_ref()?;
+        let mut sets = context
+            .sets
+            .clone()
+            .unwrap_or_else(|| IssueMonitorAgentSettingsSets {
+                profiles: context.pool.clone(),
+                active: 0,
+                opened_as: session.wizard.preview_launch_profile(),
+            });
         let open_other_set = match action {
+            gwt::LaunchWizardAction::SetAgentMember { agent_member_id } => {
+                let Some(prefs) =
+                    gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+                        &session.wizard.context.quick_start_root,
+                    ))
+                    .ok()
+                else {
+                    return Some(Err("Registered Agent is unavailable; reload Agents".into()));
+                };
+                let Some(member) = prefs.agent_roster.as_ref().and_then(|roster| {
+                    roster
+                        .members
+                        .iter()
+                        .find(|member| member.agent_member_id == *agent_member_id)
+                }) else {
+                    return Some(Err("Registered Agent is unavailable; reload Agents".into()));
+                };
+                if !member.implementation_eligible() {
+                    return Some(Err("This Agent is configured or reserved as PM; choose an implementation member".into()));
+                }
+                if let Some(taken) =
+                    sets.profiles
+                        .iter()
+                        .enumerate()
+                        .position(|(index, profile)| {
+                            index != sets.active
+                                && profile.agent_member_id.as_ref() == Some(agent_member_id)
+                        })
+                {
+                    return Some(Err(format!(
+                        "This registered Agent is already Agent Settings {}",
+                        taken + 1
+                    )));
+                }
+                let Some(tool) = member.agent_id.as_deref() else {
+                    return Some(Err("Registered Agent tool is unavailable".into()));
+                };
+                let Some(saved) = gwt::agent_registry::member_profile(&prefs, agent_member_id)
+                    .or_else(|| new_agent_settings_profile(&[], tool))
+                else {
+                    return Some(Err("Registered Agent tool is unavailable".into()));
+                };
+                let open = match open_agent_settings_profile(&sets, &session.wizard) {
+                    Ok(open) => open,
+                    Err(error) => return Some(Err(error)),
+                };
+                sets.profiles = sets.resolved(Some(open), session.wizard.runtime_context_resolved);
+                let Some(slot) = sets.profiles.get_mut(sets.active) else {
+                    return Some(Err("Agent Settings is unavailable".into()));
+                };
+                slot.agent_id = tool.into();
+                slot.agent_member_id = Some(agent_member_id.clone());
+                slot.model = saved.model;
+                slot.reasoning = saved.reasoning;
+                slot.version = saved.version;
+                slot.fast_mode = saved.fast_mode;
+                slot.runtime_target = saved.runtime_target;
+                slot.skip_permissions = saved.skip_permissions;
+                true
+            }
             gwt::LaunchWizardAction::SetAgent { agent_id } => {
-                let key = agent_settings_provider_key(agent_id);
-                let taken = sets
-                    .profiles
-                    .iter()
-                    .enumerate()
-                    .position(|(index, profile)| {
-                        index != sets.active
-                            && agent_settings_provider_key(&profile.agent_id) == key
-                    })?;
-                return Some(Err(format!(
-                    "{agent_id} is already Agent Settings {}. An agent can appear in one set \
-                     only; move that set up to launch it first.",
-                    taken + 1
-                )));
+                let member = gwt::load_issue_monitor_prefs(
+                    &gwt::issue_monitor_prefs_path_for_repo_path(
+                        &session.wizard.context.quick_start_root,
+                    ),
+                )
+                .ok()?
+                .agent_roster?
+                .members
+                .into_iter()
+                .find(|member| {
+                    member.agent_id.as_deref().is_some_and(|tool| {
+                        agent_settings_provider_key(tool) == agent_settings_provider_key(agent_id)
+                    })
+                });
+                return Some(match member {
+                    Some(member) => self
+                        .apply_agent_settings_set_action(
+                            session,
+                            &gwt::LaunchWizardAction::SetAgentMember {
+                                agent_member_id: member.agent_member_id,
+                            },
+                        )
+                        .unwrap_or(Ok(())),
+                    None => Err("Choose a registered Agent from Agents".into()),
+                });
             }
             gwt::LaunchWizardAction::AddAgentSettingsSet
             | gwt::LaunchWizardAction::RemoveAgentSettingsSet { .. }
@@ -849,12 +1871,43 @@ impl AppRuntime {
                 if let Some(error) = agent_settings_duplicate_error(&profiles) {
                     return Some(Err(error));
                 }
-                let Some(added) = self
-                    .unused_agent_settings_agent(&profiles)
-                    .and_then(|agent_id| new_agent_settings_profile(&profiles, &agent_id))
-                else {
+                let Some(member) = self.unused_agent_settings_member(
+                    &session.wizard.context.quick_start_root,
+                    &profiles,
+                ) else {
                     return Some(Err(AGENT_SETTINGS_ALL_AGENTS_USED_REASON.to_string()));
                 };
+                let Some(mut added) =
+                    new_agent_settings_profile(&profiles, member.agent_id.as_deref().unwrap_or(""))
+                else {
+                    return Some(Err("Registered Agent tool is unavailable".into()));
+                };
+                let prefs = match gwt::load_issue_monitor_prefs(
+                    &gwt::issue_monitor_prefs_path_for_repo_path(
+                        &session.wizard.context.quick_start_root,
+                    ),
+                ) {
+                    Ok(prefs) => prefs,
+                    Err(_) => {
+                        return Some(Err("Registered Agent is unavailable; reload Agents".into()))
+                    }
+                };
+                let Some(saved) = gwt::agent_registry::member_profile(
+                    &prefs,
+                    &member.agent_member_id,
+                )
+                .or_else(|| {
+                    new_agent_settings_profile(&[], member.agent_id.as_deref().unwrap_or(""))
+                }) else {
+                    return Some(Err("Registered Agent tool is unavailable".into()));
+                };
+                added.model = saved.model;
+                added.reasoning = saved.reasoning;
+                added.version = saved.version;
+                added.fast_mode = saved.fast_mode;
+                added.runtime_target = saved.runtime_target;
+                added.skip_permissions = saved.skip_permissions;
+                added.agent_member_id = Some(member.agent_member_id);
                 profiles.push(added);
                 sets.active = profiles.len() - 1;
                 sets.profiles = profiles;
@@ -1021,7 +2074,9 @@ impl AppRuntime {
             return launch_agent_open_error(client_id, "Window not found");
         };
 
-        if window.preset != WindowPreset::Branches && window.preset != WindowPreset::Work {
+        // Work and Branches canonicalize to Issues on create and on load, so the
+        // Issues window is what hosts the Workspace launch buttons (Issue #7768).
+        if window.preset.canonical_surface_preset() != WindowPreset::Issue {
             tracing::warn!(
                 preset = ?window.preset,
                 window_id = id,
@@ -1029,7 +2084,10 @@ impl AppRuntime {
             );
             return launch_agent_open_error(
                 client_id,
-                format!("Window preset {:?} is not a Work surface", window.preset),
+                format!(
+                    "{} is not a Work surface. Open Works to use this action.",
+                    window.preset.title()
+                ),
             );
         }
         // SPEC-1934 US-7 / FR-034
@@ -1101,7 +2159,10 @@ impl AppRuntime {
         if workspace_resume_context.is_none() {
             quick_start_entries.retain(|entry| entry.resume_session_id.is_some());
         }
-        let previous_profiles = self.launch_wizard_cache.agent_preferences();
+        let previous_profiles = agent_settings_launch_defaults(
+            project_root,
+            self.launch_wizard_cache.agent_preferences(),
+        );
         let agent_options = self.launch_wizard_cache.agent_options();
         let docker_context = None;
         let docker_service_status = gwt_docker::ComposeServiceStatus::NotFound;
@@ -1126,6 +2187,12 @@ impl AppRuntime {
         );
         Self::apply_agent_configuration_state(&mut wizard);
         wizard.mark_runtime_context_unresolved();
+        if linked_issue_number.is_some() && workspace_resume_context.is_none() {
+            wizard.enable_issue_plan(issue_plan_assignee_candidates(
+                project_root,
+                &self.installed_tools(),
+            ));
+        }
         let origin = if workspace_resume_context.is_some() {
             super::LaunchWizardOrigin::WorkspaceResume
         } else {
@@ -1138,7 +2205,7 @@ impl AppRuntime {
             wizard,
             workspace_resume_context,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: None,
+            auto_submit_after_runtime_resolution: false,
             issue_monitor_profile_save: None,
             issue_monitor_launch_issue_number: None,
             origin,
@@ -1156,7 +2223,10 @@ impl AppRuntime {
         issue_number: u64,
         linked_issue_kind: LinkedIssueKind,
     ) -> Result<(), String> {
-        let previous_profiles = self.launch_wizard_cache.agent_preferences();
+        let previous_profiles = agent_settings_launch_defaults(
+            project_root,
+            self.launch_wizard_cache.agent_preferences(),
+        );
         self.open_knowledge_launch_wizard_for_base_branch_with_previous_profiles(
             tab_id,
             project_root,
@@ -1199,81 +2269,21 @@ impl AppRuntime {
         linked_issue_kind: LinkedIssueKind,
         previous_profiles: gwt::LaunchWizardPreviousProfiles,
     ) -> LaunchWizardSession {
-        // #3426: the unified Issue surface preset collapses SPEC entries to
-        // LinkedIssueKind::Issue, so re-canonicalize the kind from the cached
-        // label evidence before it seeds the Work owner label. Absent evidence
-        // keeps the caller-declared kind. This stays scoped to the owner label:
-        // `linked_issue_kind` also drives `show_linked_issue` and the manual
-        // branch suffix, and flipping those from a cache label would hide the
-        // wizard's Linked issue section and seed `spec-N` instead of the
-        // unified `issue-N` branch convention.
-        let canonical_owner_kind =
-            match gwt::cli::execution_state::detect_owner_kind_evidence(project_root, issue_number)
-            {
-                Some(gwt::cli::execution_state::ExecutionOwnerKind::Spec) => LinkedIssueKind::Spec,
-                Some(gwt::cli::execution_state::ExecutionOwnerKind::Issue) => {
-                    LinkedIssueKind::Issue
-                }
-                None => linked_issue_kind,
-            };
-        let base_branch_name = normalize_branch_name(base_branch_name);
-        let target_branch_name =
-            knowledge_launch_target_branch_name(linked_issue_kind, issue_number);
-        let live_sessions = self.live_sessions_for_branch(tab_id, &target_branch_name);
-        let quick_start_root = project_root.to_path_buf();
-        let quick_start_entries = Vec::new();
-        let agent_options = self.launch_wizard_cache.agent_options();
-        let docker_context = None;
-        let docker_service_status = gwt_docker::ComposeServiceStatus::NotFound;
-        let wizard_id = Uuid::new_v4().to_string();
-        // SPEC #3431 FR-070: this must be the spelling the durable execution
-        // binding produces, not a display label. `workspace.ensure` compares
-        // the two verbatim, so `SPEC #<n>` here wedges the Work forever.
-        let owner_label = match canonical_owner_kind {
-            LinkedIssueKind::Issue => format!("Issue #{issue_number}"),
-            LinkedIssueKind::Spec => format!("SPEC-{issue_number}"),
-        };
-        let workspace_resume_context = Some(linked_issue_workspace_context(
-            project_root,
-            issue_number,
-            owner_label,
-        ));
-        let mut wizard = LaunchWizardState::open_knowledge_launch_with_previous_profiles(
-            LaunchWizardContext {
-                selected_branch: synthetic_branch_entry(&base_branch_name),
-                normalized_branch_name: target_branch_name,
-                worktree_path: None,
-                quick_start_root,
-                live_sessions,
-                docker_context,
-                docker_service_status,
-                linked_issue_number: Some(issue_number),
-                linked_issue_kind: Some(linked_issue_kind),
-                ultracode_supported: self.launch_wizard_cache.claude_ultracode_supported(),
-                claude_workflows_enabled: self.launch_wizard_cache.claude_workflows_enabled(),
-            },
-            base_branch_name,
-            agent_options,
-            quick_start_entries,
-            previous_profiles,
-        );
-        Self::apply_agent_configuration_state(&mut wizard);
-        wizard.mark_runtime_context_unresolved();
-        LaunchWizardSession {
-            project_context: self
+        build_knowledge_launch_wizard_session_from_inputs(
+            &self
                 .project_context(tab_id)
                 .expect("wizard project is open"),
-            tab_id: tab_id.to_string(),
-            wizard_id,
-            wizard,
-            workspace_resume_context,
-            agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: None,
-            issue_monitor_profile_save: None,
-            issue_monitor_launch_issue_number: None,
-            origin: super::LaunchWizardOrigin::Knowledge,
-            manual_holder_intent: None,
-        }
+            project_root,
+            base_branch_name,
+            issue_number,
+            linked_issue_kind,
+            previous_profiles,
+            &self.launch_wizard_cache,
+            self.live_sessions_for_branch(
+                tab_id,
+                &knowledge_launch_target_branch_name(linked_issue_kind, issue_number),
+            ),
+        )
     }
 
     pub(crate) fn open_active_work_launch_wizard(
@@ -1303,7 +2313,7 @@ impl AppRuntime {
 
         let project_root = tab.project_root.clone();
         if let Some(window_id) = self.live_agent_window_for_work(&tab_id, Some(branch_name), None) {
-            return self.focus_existing_live_work_agent_events(&window_id, None);
+            return self.focus_existing_live_work_agent_events(&window_id);
         }
         match self.open_launch_wizard_for_branch(
             &tab_id,
@@ -1350,8 +2360,8 @@ impl AppRuntime {
             return start_work_open_error(
                 client_id,
                 format!(
-                    "Window preset {:?} is not an Agent Kanban surface",
-                    board_window.preset
+                    "{} is not an Agent Kanban surface. Open Agents to launch work.",
+                    board_window.preset.title()
                 ),
             );
         }
@@ -1403,8 +2413,8 @@ impl AppRuntime {
             return launch_agent_open_error(
                 client_id,
                 format!(
-                    "Window preset {:?} is not an Agent Kanban surface",
-                    board_window.preset
+                    "{} is not an Agent Kanban surface. Open Agents to launch work.",
+                    board_window.preset.title()
                 ),
             );
         }
@@ -1488,7 +2498,7 @@ impl AppRuntime {
                                 projection,
                                 &current_sessions,
                                 &tab_title,
-                                Utc::now(),
+                                gwt_core::timestamp::UtcTimestamp::now(),
                             )
                         });
                 let branch = projection
@@ -1540,7 +2550,7 @@ impl AppRuntime {
                 if let Some(window_id) =
                     self.live_agent_window_for_work(&tab_id, Some(&branch_name), None)
                 {
-                    return self.focus_existing_live_work_agent_events(&window_id, None);
+                    return self.focus_existing_live_work_agent_events(&window_id);
                 }
                 let linked_issue_number =
                     workspace_resume_owner_issue_number(resume_context.owner.as_deref());
@@ -1600,7 +2610,6 @@ impl AppRuntime {
         operation_id: String,
         session_id: String,
         agent_session_id: Option<String>,
-        bounds: WindowGeometry,
     ) -> Vec<OutboundEvent> {
         if !self.project_context_is_current(context) {
             return Vec::new();
@@ -1646,11 +2655,10 @@ impl AppRuntime {
         // the resumed pane is either rebound to the current generation or
         // launched with one Prepared successor. Legacy unlinked Sessions keep
         // the observation-only resume path below.
-        let linked_session = gwt_agent::Session::load_and_migrate(
-            &self.sessions_dir.join(format!("{session_id}.toml")),
-        )
-        .ok()
-        .filter(|session| session.linked_issue_number.is_some());
+        let linked_session =
+            gwt_agent::Session::load(&self.sessions_dir.join(format!("{session_id}.toml")))
+                .ok()
+                .filter(|session| session.linked_issue_number.is_some());
         if let Some(linked_session) = linked_session {
             if agent_session_id
                 .as_deref()
@@ -1685,13 +2693,8 @@ impl AppRuntime {
                     .unwrap_or_else(|| format!("work-session-{}", linked_session.id));
             let branch =
                 (!linked_session.branch.trim().is_empty()).then(|| linked_session.branch.clone());
-            let mut events = self.continue_work_events(
-                context,
-                client_id,
-                operation_id.clone(),
-                work_id,
-                bounds,
-            );
+            let mut events =
+                self.continue_work_events(context, client_id, operation_id.clone(), work_id);
             let failure = events.iter().find_map(|outbound| match &outbound.event {
                 BackendEvent::ContinueWorkOutcome {
                     outcome: gwt::ContinueWorkOutcomeKind::Failed,
@@ -1738,7 +2741,7 @@ impl AppRuntime {
                     "This Work is currently running a different conversation; stop it before resuming an older Session.".to_string(),
                 );
             }
-            let mut events = self.focus_existing_live_work_agent_events(&window_id, Some(bounds));
+            let mut events = self.focus_existing_live_work_agent_events(&window_id);
             events.push(started_ack(&session_id, None));
             return events;
         }
@@ -1746,7 +2749,7 @@ impl AppRuntime {
         let project_root = tab.project_root.clone();
         let sessions_dir = self.sessions_dir.clone();
         let session_path = sessions_dir.join(format!("{session_id}.toml"));
-        let session = match gwt_agent::Session::load_and_migrate(&session_path) {
+        let session = match gwt_agent::Session::load(&session_path) {
             Ok(session) => session,
             Err(_) => {
                 return reply_error(
@@ -1777,7 +2780,7 @@ impl AppRuntime {
                 );
                 }
             }
-            let mut events = self.focus_existing_live_work_agent_events(&window_id, Some(bounds));
+            let mut events = self.focus_existing_live_work_agent_events(&window_id);
             events.push(started_ack(
                 &session_id,
                 (!session.branch.trim().is_empty()).then(|| session.branch.clone()),
@@ -1809,6 +2812,7 @@ impl AppRuntime {
         if let Some(level) = session.reasoning_level.clone() {
             builder = builder.reasoning_level(level);
         }
+        builder = builder.codex_speed(session.codex_speed());
         if session.fast_mode_enabled() {
             builder = builder.fast_mode(true);
         }
@@ -1864,7 +2868,7 @@ impl AppRuntime {
             &session.worktree_path,
         ));
 
-        match self.spawn_agent_window(&tab_id, config, bounds, workspace_resume_context) {
+        match self.spawn_agent_window(&tab_id, config, workspace_resume_context) {
             Ok(mut events) => {
                 events.push(started_ack(
                     &session_id,
@@ -1894,7 +2898,7 @@ impl AppRuntime {
             let path = self
                 .sessions_dir
                 .join(format!("{live_gwt_session_id}.toml"));
-            gwt_agent::Session::load_and_migrate(&path)
+            gwt_agent::Session::load(&path)
                 .ok()
                 .and_then(|session| session.agent_session_id)
         };
@@ -1906,7 +2910,6 @@ impl AppRuntime {
         client_id: &str,
         id: &str,
         branch_name: &str,
-        bounds: WindowGeometry,
     ) -> Vec<OutboundEvent> {
         let branch_error = |message: String| {
             vec![OutboundEvent::reply(
@@ -1934,8 +2937,8 @@ impl AppRuntime {
                 "resume_branch_latest_agent rejected: wrong preset"
             );
             return branch_error(format!(
-                "Window preset {:?} is not a Work surface",
-                window.preset
+                "{} is not a Work surface. Open Works to use this action.",
+                window.preset.title()
             ));
         }
         if tab.kind != gwt::ProjectKind::Git {
@@ -1973,8 +2976,7 @@ impl AppRuntime {
                 .get(&window_id)
                 .map(|session| session.session_id.clone())
                 .unwrap_or_default();
-            let mut events =
-                self.focus_existing_live_work_agent_events(&window_id, Some(bounds.clone()));
+            let mut events = self.focus_existing_live_work_agent_events(&window_id);
             events.push(started_ack(live_session_id, normalized_branch_name.clone()));
             return events;
         }
@@ -1995,7 +2997,7 @@ impl AppRuntime {
             if !self.window_lookup.contains_key(&window_id) {
                 return branch_error(format!("Agent window not found for session {}", session.id));
             }
-            let mut events = self.focus_window_events(&window_id, Some(bounds));
+            let mut events = self.focus_window_events(&window_id);
             if events.is_empty() {
                 events.push(self.workspace_state_broadcast(&context));
             }
@@ -2029,7 +3031,7 @@ impl AppRuntime {
             &session.worktree_path,
         ));
 
-        match self.spawn_agent_window(&tab_id, config, bounds, workspace_resume_context) {
+        match self.spawn_agent_window(&tab_id, config, workspace_resume_context) {
             Ok(mut events) => {
                 events.push(started_ack(
                     session.id.clone(),
@@ -2134,7 +3136,7 @@ impl AppRuntime {
                     )
                 } else {
                     let session_path = sessions_dir.join(format!("{}.toml", agent.session_id));
-                    match gwt_agent::Session::load_and_migrate(&session_path) {
+                    match gwt_agent::Session::load(&session_path) {
                         Ok(session) => {
                             if !session_exact_resume_materializable(&project_root, &session) {
                                 return None;
@@ -2198,11 +3200,7 @@ impl AppRuntime {
                     display_name: session.display_name.clone(),
                     branch: (!session.branch.trim().is_empty()).then(|| session.branch.clone()),
                     worktree_path: Some(session.worktree_path.display().to_string()),
-                    last_activity_at: Some(
-                        session
-                            .last_activity_at
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    ),
+                    last_activity_at: Some(session.last_activity_at.to_rfc3339_seconds()),
                     resume_kind: resume_kind_for_session(session),
                     lifecycle_status: lifecycle_status_for_session(session),
                 });
@@ -2231,12 +3229,17 @@ impl AppRuntime {
             .project_context(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
         let base_branch = gwt::start_work::START_WORK_BASE_BRANCH_CANDIDATES[0].to_string();
-        let work_branch =
-            gwt::start_work::reserve_start_work_branch_name_for_project(project_root, Utc::now())
-                .map_err(|error| error.to_string())?;
+        let work_branch = gwt::start_work::reserve_start_work_branch_name_for_project(
+            project_root,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+        .map_err(|error| error.to_string())?;
         let quick_start_root = project_root.to_path_buf();
         let quick_start_entries = Vec::new();
-        let previous_profiles = self.launch_wizard_cache.agent_preferences();
+        let previous_profiles = agent_settings_launch_defaults(
+            project_root,
+            self.launch_wizard_cache.agent_preferences(),
+        );
         let agent_options = self.launch_wizard_cache.agent_options();
         let docker_context = None;
         let docker_service_status = gwt_docker::ComposeServiceStatus::NotFound;
@@ -2271,7 +3274,7 @@ impl AppRuntime {
             wizard,
             workspace_resume_context,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: None,
+            auto_submit_after_runtime_resolution: false,
             issue_monitor_profile_save: None,
             issue_monitor_launch_issue_number: None,
             origin: super::LaunchWizardOrigin::StartWork,
@@ -2428,6 +3431,7 @@ impl AppRuntime {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
@@ -2447,10 +3451,11 @@ impl AppRuntime {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
-                    message: "Issue Monitor launch requires a Git project".to_string(),
+                    message: "Issues launch requires a Git project".to_string(),
                     issue_number: Some(issue_number),
                 },
             )
@@ -2460,6 +3465,7 @@ impl AppRuntime {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
@@ -2473,12 +3479,13 @@ impl AppRuntime {
 
         let project_root = tab.project_root.clone();
         let base_branch_name =
-            match gwt::start_work::resolve_launch_agent_base_branch(&project_root) {
+            match gwt::issue_monitor::issue_monitor_implementation_base_branch(&project_root) {
                 Ok(branch) => branch,
                 Err(error) => {
                     return vec![OutboundEvent::reply(
                         client_id,
                         BackendEvent::IssueMonitorToast {
+                            host_notice: false,
                             notification_transition: None,
                             notification_transition_id: None,
                             level: "error".to_string(),
@@ -2524,10 +3531,11 @@ impl AppRuntime {
                     OutboundEvent::reply(
                         client_id,
                         BackendEvent::IssueMonitorToast {
+                            host_notice: false,
                             notification_transition: None,
                             notification_transition_id: None,
                             level: "info".to_string(),
-                            message: "Issue Monitor launch prepared".to_string(),
+                            message: "Issues launch prepared".to_string(),
                             issue_number: Some(issue_number),
                         },
                     ),
@@ -2537,6 +3545,7 @@ impl AppRuntime {
             Err(error) => vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
@@ -2565,6 +3574,19 @@ impl AppRuntime {
             issue_number,
             linked_issue_kind,
         )
+    }
+
+    fn initialize_issue_monitor_settings_roster(
+        &self,
+        project_root: &Path,
+    ) -> Result<gwt::agent_names::AgentRoster, String> {
+        gwt::mutate_issue_monitor_prefs_recovering(
+            &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
+            &gwt::IssueMonitorPrefs::recovery_default(),
+            |_| (),
+        )
+        .map_err(|error| error.to_string())?;
+        gwt::agent_names::read_project_roster(project_root, &self.sessions_dir)
     }
 
     fn open_issue_monitor_configure_wizard_events_for_project(
@@ -2596,27 +3618,94 @@ impl AppRuntime {
         ) {
             return events;
         }
+        let roster = match self.initialize_issue_monitor_settings_roster(project_root) {
+            Ok(roster) => roster,
+            Err(message) => {
+                return vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::IssueMonitorToast {
+                        host_notice: false,
+                        notification_transition: None,
+                        notification_transition_id: None,
+                        level: "error".into(),
+                        message,
+                        issue_number: Some(issue_number),
+                    },
+                )
+                .with_error_project_root(project_root)];
+            }
+        };
         let pool = self.issue_monitor_saved_pool(project_root);
+        let previous_profiles = self.issue_monitor_saved_head_profiles(project_root);
+        let saved_agent_id = previous_profiles.preferred_agent_id().map(str::to_string);
+        let opened = self
+            .launch_wizard_for(&context)
+            .expect("opened settings wizard");
+        let mut wizard = LaunchWizardState::open_knowledge_launch_with_previous_profiles(
+            opened.wizard.context.clone(),
+            opened
+                .wizard
+                .base_branch_name
+                .clone()
+                .expect("Issues base branch"),
+            self.launch_wizard_cache.agent_options(),
+            Vec::new(),
+            previous_profiles,
+        );
+        wizard.initial_prompt = opened.wizard.initial_prompt.clone();
+        wizard.use_profile_launch_preferences();
+        Self::apply_agent_configuration_state(&mut wizard);
+        wizard.mark_runtime_context_unresolved();
+        wizard.apply(gwt::LaunchWizardAction::UseStartMethod {
+            method: gwt::LaunchWizardStartMethodKind::ConfigureAndStart,
+        });
+        // Match global Agent Settings: an unavailable saved tool must not
+        // silently become the manual launch chooser's first detected tool.
+        if let Some(saved_agent_id) = saved_agent_id {
+            wizard.agent_id = saved_agent_id;
+        }
+        let mut profiles = pool.clone();
+        if profiles.is_empty() {
+            if let Some(member) = roster
+                .members
+                .iter()
+                .find(|member| member.implementation_eligible())
+            {
+                if let Some(tool) = member.agent_id.as_ref() {
+                    wizard.apply(gwt::LaunchWizardAction::SetAgent {
+                        agent_id: tool.clone(),
+                    });
+                    wizard.agent_id = tool.clone();
+                    if let Some(mut profile) = wizard
+                        .preview_launch_profile()
+                        .or_else(|| new_agent_settings_profile(&[], tool))
+                    {
+                        profile.agent_member_id = Some(member.agent_member_id.clone());
+                        profiles.push(profile);
+                    }
+                }
+            }
+        }
+        let sets = (!profiles.is_empty()).then(|| IssueMonitorAgentSettingsSets {
+            profiles,
+            active: 0,
+            opened_as: wizard.preview_launch_profile(),
+        });
         if let Some(session) = self.launch_wizard_for_mut(&context) {
-            session.wizard.use_profile_launch_preferences();
+            session.wizard = wizard;
             session.issue_monitor_profile_save = Some(IssueMonitorProfileSaveContext {
                 client_id: client_id.to_string(),
                 issue_number: Some(issue_number),
                 pool,
-                sets: None,
+                sets,
             });
-            session
-                .wizard
-                .apply(gwt::LaunchWizardAction::UseStartMethod {
-                    method: gwt::LaunchWizardStartMethodKind::ConfigureAndStart,
-                });
         }
         events
             .into_iter()
             .map(|mut event| {
                 if let BackendEvent::IssueMonitorToast { message, .. } = &mut event.event {
-                    if message == "Issue Monitor launch prepared" {
-                        *message = "Issue Monitor settings opened".to_string();
+                    if message == "Issues launch prepared" {
+                        *message = "Issues settings opened".to_string();
                     }
                 }
                 if matches!(event.event, BackendEvent::LaunchWizardState { .. }) {
@@ -2640,6 +3729,7 @@ impl AppRuntime {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
@@ -2653,10 +3743,11 @@ impl AppRuntime {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
-                    message: "Issue Monitor settings require a Git project".to_string(),
+                    message: "Issues settings require a Git project".to_string(),
                     issue_number: None,
                 },
             )
@@ -2666,12 +3757,12 @@ impl AppRuntime {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "error".to_string(),
-                    message:
-                        "Complete the project migration before configuring Issue Monitor settings"
-                            .to_string(),
+                    message: "Complete the project migration before configuring Issues settings"
+                        .to_string(),
                     issue_number: None,
                 },
             )
@@ -2683,14 +3774,29 @@ impl AppRuntime {
         // The launch choice skips held providers, and pre-filling from it made
         // a hold look like the saved agent had changed — and saving the form
         // unchanged wrote the fallback over the head.
+        if let Err(message) = self.initialize_issue_monitor_settings_roster(&project_root) {
+            return vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::IssueMonitorToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "error".into(),
+                    message,
+                    issue_number: None,
+                },
+            )
+            .with_error_project_root(&project_root)];
+        }
         let previous_profiles = self.issue_monitor_saved_head_profiles(&project_root);
         let pool = self.issue_monitor_saved_pool(&project_root);
         let wizard_id = Uuid::new_v4().to_string();
-        let wizard = self.issue_monitor_settings_wizard(project_root, previous_profiles);
+        let mut wizard =
+            self.issue_monitor_settings_wizard(project_root.clone(), previous_profiles);
         // Issue #4911: every saved candidate is one Agent Settings set and the
         // form opens on the first. A pool that was never configured starts as
         // the one set the form shows.
-        let profiles = if pool.is_empty() {
+        let mut profiles = if pool.is_empty() {
             wizard
                 .preview_launch_profile()
                 .or_else(|| new_agent_settings_profile(&[], &wizard.agent_id))
@@ -2699,6 +3805,27 @@ impl AppRuntime {
         } else {
             pool.clone()
         };
+        if pool.is_empty() {
+            if let Some(member) = gwt::load_issue_monitor_prefs(
+                &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
+            )
+            .ok()
+            .and_then(|prefs| prefs.agent_roster)
+            .and_then(|roster| {
+                roster
+                    .members
+                    .into_iter()
+                    .find(|member| member.implementation_eligible())
+            }) {
+                if let Some(tool) = member.agent_id {
+                    wizard.apply(gwt::LaunchWizardAction::SetAgent { agent_id: tool });
+                    if let Some(mut profile) = wizard.preview_launch_profile() {
+                        profile.agent_member_id = Some(member.agent_member_id);
+                        profiles = vec![profile];
+                    }
+                }
+            }
+        }
         let sets = (!profiles.is_empty()).then(|| IssueMonitorAgentSettingsSets {
             profiles,
             active: 0,
@@ -2711,7 +3838,7 @@ impl AppRuntime {
             wizard,
             workspace_resume_context: None,
             agent_kanban_target: None,
-            auto_submit_after_runtime_resolution: None,
+            auto_submit_after_runtime_resolution: false,
             issue_monitor_profile_save: Some(IssueMonitorProfileSaveContext {
                 client_id: client_id.to_string(),
                 issue_number: None,
@@ -2727,10 +3854,11 @@ impl AppRuntime {
             OutboundEvent::reply(
                 client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Issue Monitor settings opened".to_string(),
+                    message: "Issues settings opened".to_string(),
                     issue_number: None,
                 },
             ),
@@ -2738,7 +3866,52 @@ impl AppRuntime {
         ]
     }
 
-    /// The Issue Monitor settings form, pre-filled from one saved profile. It
+    /// Agent/model assistance without Monitor enrollment or Docker probing.
+    pub(super) fn member_tuning_choices(
+        &self,
+        project_root: &Path,
+    ) -> Vec<gwt::launch_wizard::IssueMonitorAgentChoices> {
+        let mut wizard = self.issue_monitor_settings_wizard(
+            project_root.to_path_buf(),
+            gwt::LaunchWizardPreviousProfiles::default(),
+        );
+        for agent in gwt::build_builtin_agent_options(Vec::new()) {
+            if !wizard
+                .detected_agents
+                .iter()
+                .any(|known| known.id == agent.id)
+            {
+                wizard.detected_agents.push(agent);
+            }
+        }
+        wizard.issue_monitor_agent_choices(&[])
+    }
+
+    pub(super) fn issue_monitor_profile_choices(
+        &self,
+        project_root: &Path,
+        profiles: &[gwt::IssueMonitorLaunchProfile],
+    ) -> gwt::launch_wizard::IssueMonitorProfileChoices {
+        let mut wizard = self.issue_monitor_settings_wizard(
+            project_root.to_path_buf(),
+            gwt::LaunchWizardPreviousProfiles::default(),
+        );
+        // Settings can configure a known agent before it is installed. Keep
+        // cached detection/version data and fill only missing built-in rows.
+        for agent in gwt::build_builtin_agent_options(Vec::new()) {
+            if !wizard
+                .detected_agents
+                .iter()
+                .any(|known| known.id == agent.id)
+            {
+                wizard.detected_agents.push(agent);
+            }
+        }
+        wizard.context.docker_context = detect_wizard_docker_context_and_status(project_root).0;
+        wizard.issue_monitor_profile_choices(profiles)
+    }
+
+    /// Issues settings form, pre-filled from one saved profile. It
     /// configures a launch profile rather than a launch, so it has no branch,
     /// session or Docker context of its own.
     fn issue_monitor_settings_wizard(
@@ -2840,12 +4013,15 @@ impl AppRuntime {
         issue_number: u64,
         linked_issue_kind: gwt::LinkedIssueKind,
     ) -> Result<IssueMonitorLaunchProfileChoice, String> {
+        gwt::agent_names::read_project_roster(project_root, &self.sessions_dir)?;
         issue_monitor_owner_launch_profile_choice(
             &self.launch_wizard_cache,
             &self.provider_usage_accounts,
             project_root,
             issue_number,
             linked_issue_kind,
+            None,
+            self.issue_monitor_provider_auth_probe,
         )
     }
 
@@ -2897,7 +4073,406 @@ impl AppRuntime {
         delivery_id: Option<String>,
         launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
     ) -> Vec<OutboundEvent> {
+        let context = self.project_context_for_root(project_root);
+        if let Err(reason) = context
+            .as_ref()
+            .ok_or_else(|| "Project context is unavailable".to_string())
+            .and_then(|context| {
+                self.project_execution_admission(context, &[format!("issue:{issue_number}")])
+            })
+        {
+            tracing::warn!(issue_number, %reason, "Monitor materialization withheld by Project execution policy");
+            // Issue #7665: keep the delivery; a registered view resumes it.
+            if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
+                let withheld = super::DeferredIssueMonitorLaunch {
+                    project_root: project_root.to_path_buf(),
+                    issue_number,
+                    linked_issue_kind,
+                    delivery_id,
+                    launch_session_strategy,
+                };
+                let launches = &mut state.project_views.withheld_monitor_launches;
+                launches.retain(|launch| {
+                    (launch.issue_number, launch.linked_issue_kind)
+                        != (withheld.issue_number, withheld.linked_issue_kind)
+                });
+                launches.push(withheld);
+            }
+            return Vec::new();
+        }
+        self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
+            project_root,
+            issue_number,
+            linked_issue_kind,
+            delivery_id,
+            launch_session_strategy,
+            None,
+            false,
+        )
+    }
+
+    fn issue_monitor_launch_lane_busy(&self, context: &super::ProjectContext) -> bool {
+        self.issue_monitor_launch_preparations.iter().any(|key| {
+            self.project_context(&key.0).is_some_and(|current| {
+                current.generation == key.1 && current.project_key == context.project_key
+            })
+        })
+    }
+
+    fn issue_monitor_preparation_held(
+        &self,
+        context: &super::ProjectContext,
+        issue_number: u64,
+        now: std::time::Instant,
+    ) -> bool {
+        self.issue_monitor_stale_retry_at
+            .get(&(context.project_key.clone(), issue_number))
+            .is_some_and(|until| now < *until)
+            || self.issue_monitor_cleanup_retries.values().any(|retry| {
+                retry.issue_number == issue_number
+                    && retry.completion.context.project_key == context.project_key
+            })
+    }
+
+    fn queue_issue_monitor_launch(
+        &mut self,
+        context: super::ProjectContext,
+        request: super::DeferredIssueMonitorLaunch,
+        reusable: Option<IssueMonitorLaunchPreparation>,
+        queue_head: bool,
+    ) {
+        let key = issue_monitor_launch_preparation_key(&context, &request);
+        if !self.issue_monitor_launch_queue.iter().any(|pending| {
+            issue_monitor_launch_preparation_key(&pending.context, &pending.request) == key
+        }) {
+            let index = if queue_head {
+                self.issue_monitor_launch_queue
+                    .iter()
+                    .position(|pending| pending.context.project_key == context.project_key)
+                    .unwrap_or(self.issue_monitor_launch_queue.len())
+            } else {
+                self.issue_monitor_launch_queue.len()
+            };
+            self.issue_monitor_launch_queue.insert(
+                index,
+                PendingIssueMonitorLaunch {
+                    context,
+                    request,
+                    reusable,
+                    prefetch: IssueMonitorFactsPrefetch::NotStarted,
+                },
+            );
+        }
+        self.prefetch_issue_monitor_launch_facts();
+    }
+
+    fn issue_monitor_issue_launch_pending(
+        &mut self,
+        context: &super::ProjectContext,
+        issue_number: u64,
+        linked_issue_kind: gwt::LinkedIssueKind,
+    ) -> bool {
+        self.issue_agent_windows_matching(
+            &context.tab_id,
+            issue_number,
+            &knowledge_launch_target_branch_name(linked_issue_kind, issue_number),
+            |window_id| self.issue_monitor_window_launch_pending(window_id),
+        )
+        .into_iter()
+        .any(|window_id| self.has_pending_agent_launch_worker(&window_id))
+    }
+
+    /// Speculate only on the current FIFO prefix. Pending completions keep their
+    /// slot until the GUI consumes them, even after the worker has returned.
+    fn prefetch_issue_monitor_launch_facts(&mut self) {
+        let now = std::time::Instant::now();
+        let mut positions = HashMap::new();
+        for index in 0..self.issue_monitor_launch_queue.len() {
+            let pending = &self.issue_monitor_launch_queue[index];
+            if !self.project_context_is_current(&pending.context)
+                || self.issue_monitor_preparation_held(
+                    &pending.context,
+                    pending.request.issue_number,
+                    now,
+                )
+            {
+                continue;
+            }
+            let limit = if self.issue_monitor_launch_lane_busy(&pending.context) {
+                1
+            } else {
+                2
+            };
+            let position = positions
+                .entry(pending.context.project_key.clone())
+                .or_insert(0);
+            *position += 1;
+            if *position > limit
+                || !matches!(pending.prefetch, IssueMonitorFactsPrefetch::NotStarted)
+                || pending.reusable.is_some()
+                || pending.request.delivery_id.is_none()
+                || pending.request.launch_session_strategy
+                    != gwt::IssueMonitorLaunchSessionStrategy::FreshRequired
+            {
+                continue;
+            }
+            // Leave TTL/recovery decisions to the normal head path. Existing
+            // panes and settled deliveries do not need speculative facts.
+            match pending
+                .request
+                .delivery_id
+                .as_deref()
+                .and_then(|id| self.issue_monitor_launch_deliveries.get(id))
+            {
+                Some(super::IssueMonitorLaunchDeliveryState::Materializing {
+                    window_id, ..
+                }) if self.tracked_window_exists(window_id) => continue,
+                Some(
+                    super::IssueMonitorLaunchDeliveryState::Rejecting { .. }
+                    | super::IssueMonitorLaunchDeliveryState::LaunchedPendingAck { .. }
+                    | super::IssueMonitorLaunchDeliveryState::Launched { .. }
+                    | super::IssueMonitorLaunchDeliveryState::LaunchFailed { .. },
+                ) => continue,
+                _ => {}
+            }
+            let context = pending.context.clone();
+            let request = pending.request.clone();
+            let token = Uuid::new_v4();
+            let cache = self.launch_wizard_cache.clone();
+            let sessions_dir = self.sessions_dir.clone();
+            let profile_config_path = self.profile_config_path();
+            let provider_usage = self.provider_usage_accounts.clone();
+            let auth_probe = self.issue_monitor_provider_auth_probe;
+            let branch = knowledge_launch_target_branch_name(
+                request.linked_issue_kind,
+                request.issue_number,
+            );
+            let live_sessions = self.live_sessions_for_branch(&context.tab_id, &branch);
+            let proxy = self.proxy.clone();
+            self.issue_monitor_launch_queue[index].prefetch =
+                IssueMonitorFactsPrefetch::Pending(token);
+            if self.blocking_tasks.try_spawn(move || {
+                let _span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_facts_prefetch", issue_number = request.issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none")).entered();
+                let mut phase_started = std::time::Instant::now();
+                // This worker performs reads only. The normal head worker owns
+                // claim, tier writes, admission and all Answer side effects.
+                let reusable = (|| {
+                    let choice = issue_monitor_preparation_choice(&cache, &provider_usage, &request, &profile_config_path, &mut IssueMonitorCodexPreflightMemo::default(), auth_probe).ok()??;
+                    let handoff = issue_monitor_resume_handoff(&request.project_root, request.issue_number);
+                    if !handoff.as_ref().is_ok_and(Option::is_none) {
+                        return None;
+                    }
+                    let facts = prepare_issue_monitor_launch(&context, live_sessions, &request, &cache, &sessions_dir, &profile_config_path, choice, auth_probe, handoff).ok()?;
+                    (facts.fresh.as_ref().is_some_and(Result::is_ok)
+                        && facts.resume.as_ref().is_ok_and(|attempt| attempt.resume.is_none()))
+                        .then(|| IssueMonitorLaunchPreparation::Launch(Box::new(facts)))
+                })();
+                record_issue_monitor_worker_phase("monitor_facts_prefetch", &mut phase_started);
+                proxy.send(UserEvent::IssueMonitorLaunchFactsPrefetched(Box::new(IssueMonitorLaunchFactsPrefetched { context, request, token, reusable })));
+            }).is_err() {
+                self.issue_monitor_launch_queue[index].prefetch = IssueMonitorFactsPrefetch::Finished;
+            }
+        }
+    }
+
+    pub(crate) fn handle_issue_monitor_launch_facts_prefetched(
+        &mut self,
+        prefetched: IssueMonitorLaunchFactsPrefetched,
+    ) -> Vec<OutboundEvent> {
+        if self.project_context_is_current(&prefetched.context) {
+            let Some(pending) = self.issue_monitor_launch_queue.iter_mut().find(|pending| {
+                pending.context == prefetched.context
+                    && pending.request == prefetched.request
+                    && matches!(pending.prefetch, IssueMonitorFactsPrefetch::Pending(token) if token == prefetched.token)
+            }) else {
+                return Vec::new();
+            };
+            pending.prefetch = IssueMonitorFactsPrefetch::Finished;
+            pending.reusable = prefetched.reusable;
+        }
+        self.advance_issue_monitor_launch_queue_events()
+    }
+
+    /// Capture the next sibling after pane registration advances the preview.
+    /// Independent branches can materialize concurrently; shared Git config
+    /// writers and same-branch freshness are protected at their own boundaries.
+    pub(super) fn advance_issue_monitor_launch_queue_events(&mut self) -> Vec<OutboundEvent> {
+        self.advance_issue_monitor_launch_queue_events_at(std::time::Instant::now())
+    }
+
+    pub(super) fn advance_issue_monitor_launch_queue_events_at(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Vec<OutboundEvent> {
+        self.retry_issue_monitor_launch_cleanups(now);
+        self.issue_monitor_stale_retry_at
+            .retain(|_, until| now < *until);
+        let mut events = Vec::new();
+        let mut waiting = HashSet::new();
+        for pending in std::mem::take(&mut self.issue_monitor_launch_queue) {
+            if self.project_context_is_current(&pending.context) {
+                if self.issue_monitor_preparation_held(
+                    &pending.context,
+                    pending.request.issue_number,
+                    now,
+                ) {
+                    self.issue_monitor_launch_queue.push(pending);
+                    continue;
+                }
+                let duplicate_inflight_delivery =
+                    pending
+                        .request
+                        .delivery_id
+                        .as_ref()
+                        .is_some_and(|delivery_id| {
+                            let Some(super::IssueMonitorLaunchDeliveryState::Materializing {
+                                window_id,
+                                ..
+                            }) = self.issue_monitor_launch_deliveries.get(delivery_id)
+                            else {
+                                return false;
+                            };
+                            let Some(launch) = self.pending_launch_completions.get(window_id)
+                            else {
+                                return false;
+                            };
+                            launch.current.load(std::sync::atomic::Ordering::Acquire)
+                                && launch.context.as_ref() == Some(&pending.context)
+                                && self
+                                    .window_lifecycle_generations
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .get(window_id)
+                                    .copied()
+                                    == Some(launch.generation)
+                                && self
+                                    .window_lookup
+                                    .get(window_id)
+                                    .is_some_and(|address| address.tab_id == pending.context.tab_id)
+                                && self
+                                    .pending_launch_feedback_contexts
+                                    .get(window_id)
+                                    .is_some_and(|feedback| {
+                                        feedback.issue_monitor_launch_binding_issue_number()
+                                            == Some(pending.request.issue_number)
+                                            && feedback.issue_monitor_delivery_id.as_ref()
+                                                == Some(delivery_id)
+                                            && feedback.issue_monitor_project_root.as_ref()
+                                                == Some(&pending.context.project_root)
+                                    })
+                        });
+                if duplicate_inflight_delivery {
+                    // The current immutable owner request already represents
+                    // this delivery. Its duplicate must not block later Issues.
+                    continue;
+                }
+                if self.issue_monitor_launch_lane_busy(&pending.context)
+                    || self.issue_monitor_issue_launch_pending(
+                        &pending.context,
+                        pending.request.issue_number,
+                        pending.request.linked_issue_kind,
+                    )
+                    || waiting.contains(&pending.context.project_key)
+                    || matches!(pending.prefetch, IssueMonitorFactsPrefetch::Pending(_))
+                {
+                    waiting.insert(pending.context.project_key.clone());
+                    self.issue_monitor_launch_queue.push(pending);
+                    continue;
+                }
+                let request = pending.request;
+                events.extend(
+                    self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
+                        &request.project_root,
+                        request.issue_number,
+                        request.linked_issue_kind,
+                        request.delivery_id,
+                        request.launch_session_strategy,
+                        pending.reusable,
+                        true,
+                    ),
+                );
+            }
+        }
+        self.prefetch_issue_monitor_launch_facts();
+        events
+    }
+
+    fn observe_accepted_issue_monitor_materialization(
+        &mut self,
+        context: &super::ProjectContext,
+        request: &super::DeferredIssueMonitorLaunch,
+        window_id: &str,
+        started_at: std::time::Instant,
+        accepted_owner: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+    ) -> Vec<OutboundEvent> {
+        let delivery_id = request.delivery_id.as_deref().expect("accepted delivery");
+        if self
+            .runtimes
+            .get(window_id)
+            .is_some_and(|runtime| &runtime.owner_identity == accepted_owner)
+        {
+            // The owner may already have committed readiness while the GUI
+            // retained its placeholder. Ask that exact owner, without adopting
+            // a different pane or creating a second launch.
+            return self.issue_monitor_launch_completed_delivery_events(
+                &request.project_root,
+                request.issue_number,
+                window_id,
+                Some(delivery_id),
+            );
+        }
+        if self.has_pending_agent_launch_worker(window_id) {
+            return Vec::new();
+        }
+        let elapsed = started_at.elapsed();
+        if elapsed < super::ISSUE_MONITOR_MATERIALIZING_TTL {
+            tracing::debug!(target: "gwt.launch.timing", issue_number = request.issue_number,
+                %delivery_id, %window_id, elapsed_ms = elapsed.as_millis(),
+                reason = "accepted owner projection pending", "Issues observation deferred");
+            return Vec::new();
+        }
+        let Some(super::IssueMonitorLaunchDeliveryState::Materializing {
+            observation_error_reported,
+            ..
+        }) = self.issue_monitor_launch_deliveries.get_mut(delivery_id)
+        else {
+            return Vec::new();
+        };
+        if std::mem::replace(observation_error_reported, true) {
+            return Vec::new();
+        }
+        tracing::error!(target: "gwt.launch.timing", issue_number = request.issue_number,
+            %delivery_id, %window_id, elapsed_ms = elapsed.as_millis(),
+            ?accepted_owner, current_owner = ?self.project_state(context)
+                .and_then(|state| state.project_owner_identity.as_ref()),
+            window_exists = self.tracked_window_exists(window_id),
+            reason = "accepted owner projection unavailable within materialization budget",
+            "Issues owner observation failed; accepted launch retained");
+        self.issue_monitor_control_error_events(
+            Some(&request.project_root), None,
+            gwt::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(format!(
+                "Issue #{}: accepted owner projection is unavailable after the {}s materialization budget; observation failed, the owner launch is retained",
+                request.issue_number, super::ISSUE_MONITOR_MATERIALIZING_TTL.as_secs(),
+            )),
+            "owner-materialization-observation", Some(request.issue_number),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
+        &mut self,
+        project_root: &Path,
+        issue_number: u64,
+        linked_issue_kind: gwt::LinkedIssueKind,
+        delivery_id: Option<String>,
+        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+        reusable: Option<IssueMonitorLaunchPreparation>,
+        queue_head: bool,
+    ) -> Vec<OutboundEvent> {
         let Some(context) = self.project_context_for_root(project_root) else {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                reason = "project context unavailable", "Issues preparation deferred");
             return Vec::new();
         };
         let request = super::DeferredIssueMonitorLaunch {
@@ -2908,33 +4483,210 @@ impl AppRuntime {
             launch_session_strategy,
         };
         if let Some(deferred) = self.deferred_issue_monitor_launches.as_mut() {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                reason = "startup generation reaper pending", "Issues preparation deferred");
             deferred.push(request);
             return Vec::new();
         }
-        let key = issue_monitor_launch_preparation_key(&context, &request);
-        if !self.issue_monitor_launch_preparations.insert(key.clone()) {
+        if self.issue_monitor_preparation_held(&context, issue_number, std::time::Instant::now()) {
+            self.queue_issue_monitor_launch(context, request, reusable, queue_head);
             return Vec::new();
         }
+        // A reserved writer has not started its replacement Pane yet. Keep
+        // this delivery pending instead of acknowledging the prior runtime.
+        if self.issue_monitor_issue_launch_pending(&context, issue_number, linked_issue_kind) {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                reason = "another launch worker owns this Issue", "Issues preparation deferred");
+            self.queue_issue_monitor_launch(context, request, reusable, queue_head);
+            return Vec::new();
+        }
+        if let Some(delivery_id) = request.delivery_id.as_deref() {
+            match self
+                .issue_monitor_launch_deliveries
+                .get(delivery_id)
+                .cloned()
+            {
+                Some(super::IssueMonitorLaunchDeliveryState::Materializing {
+                    window_id,
+                    started_at,
+                    accepted_owner,
+                    ..
+                }) => {
+                    // A missing GUI row does not retire the owner's immutable operation.
+                    // Unknown health is not evidence of a replacement owner either.
+                    if accepted_owner.as_ref().is_some_and(|accepted| {
+                        self.project_state(&context)
+                            .and_then(|state| state.project_owner_identity.as_ref())
+                            .is_none_or(|current| current == accepted)
+                    }) {
+                        return self.observe_accepted_issue_monitor_materialization(
+                            &context,
+                            &request,
+                            &window_id,
+                            started_at,
+                            accepted_owner.as_ref().expect("accepted owner"),
+                        );
+                    }
+                    let live_runtime = self.runtimes.contains_key(&window_id)
+                        && self.window_status(&window_id).is_some_and(|status| {
+                            !matches!(
+                                status,
+                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
+                            )
+                        });
+                    if self.tracked_window_exists(&window_id)
+                        && (live_runtime
+                            || started_at.elapsed() < super::ISSUE_MONITOR_MATERIALIZING_TTL)
+                    {
+                        tracing::warn!(target: "gwt.launch.timing", issue_number, %delivery_id, %window_id,
+                            reason = "existing materialization still active", "Issues preparation deferred");
+                        return Vec::new();
+                    }
+                }
+                Some(super::IssueMonitorLaunchDeliveryState::LaunchedPendingAck { window_id }) => {
+                    return self.issue_monitor_launch_completed_delivery_events(
+                        project_root,
+                        issue_number,
+                        &window_id,
+                        Some(delivery_id),
+                    )
+                }
+                Some(super::IssueMonitorLaunchDeliveryState::Launched { window_id }) => {
+                    return self.issue_monitor_launch_succeeded_delivery_events(
+                        project_root,
+                        issue_number,
+                        &window_id,
+                        Some(delivery_id),
+                    )
+                }
+                Some(super::IssueMonitorLaunchDeliveryState::LaunchFailed { message, .. }) => {
+                    return self
+                        .schedule_issue_monitor_launch_failure(context, request, message, None);
+                }
+                Some(super::IssueMonitorLaunchDeliveryState::Rejecting { .. }) => {
+                    tracing::warn!(target: "gwt.launch.timing", issue_number, %delivery_id,
+                        reason = "owner preflight rejection pending", "Issues preparation deferred");
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
+        let key = issue_monitor_launch_preparation_key(&context, &request);
+        if self.issue_monitor_launch_preparations.contains(&key) {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                reason = "same delivery preparation already registered", "Issues preparation deferred");
+            return Vec::new();
+        }
+        if self.issue_monitor_launch_lane_busy(&context)
+            || (!queue_head
+                && self.issue_monitor_launch_queue.iter().any(|pending| {
+                    pending.context.project_key == context.project_key
+                        && self.project_context_is_current(&pending.context)
+                }))
+        {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                reason = "project preparation lane or earlier queued delivery pending", "Issues preparation deferred");
+            self.queue_issue_monitor_launch(context, request, reusable, queue_head);
+            return Vec::new();
+        }
+        // A replay must converge even if GUI application never reaches the owner.
+        // A new durable delivery (the normal requeue operation) gets a new budget.
+        let preparation_exhausted = if request.delivery_id.is_some() {
+            let attempts = self
+                .issue_monitor_launch_attempts
+                .entry(key.clone())
+                .or_default();
+            let exhausted = *attempts >= 3;
+            *attempts = attempts.saturating_add(1);
+            exhausted
+        } else {
+            false
+        };
+        self.issue_monitor_launch_preparations.insert(key.clone());
         let cache = self.launch_wizard_cache.clone();
         let sessions_dir = self.sessions_dir.clone();
         let profile_config_path = self.profile_config_path();
         let provider_usage = self.provider_usage_accounts.clone();
         let auth_probe = self.issue_monitor_provider_auth_probe;
         let proxy = self.proxy.clone();
+        let branch = knowledge_launch_target_branch_name(linked_issue_kind, issue_number);
+        let live_sessions = self.live_sessions_for_branch(&context.tab_id, &branch);
+        let known_owner_windows: std::collections::HashSet<String> = self
+            .runtimes
+            .values()
+            .map(|runtime| runtime.owner_pane_id.clone())
+            .collect();
+        let admission_input =
+            self.capture_issue_monitor_spawn_admission(project_root, issue_number, &branch);
         let failure_delivery_id = request.delivery_id.clone();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let _phase_span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_launch", issue_number = request.issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none")).entered();
+            let mut phase_started = std::time::Instant::now();
+            let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&request.project_root);
+            let prefs = gwt::load_issue_monitor_prefs(&prefs_path).ok();
+            if preparation_exhausted {
+                let error = gwt::project_runtime::events::MONITOR_PREPARATION_EXHAUSTED;
+                tracing::error!(target: "gwt.launch.timing", issue_number,
+                    delivery_id = request.delivery_id.as_deref().unwrap_or("none"), reason = error,
+                    "Issues full preparation budget exhausted");
+                let rejection = prefs.as_ref().and_then(|prefs|
+                    capture_monitor_preflight_rejection(&request, prefs, &sessions_dir, error));
+                proxy.send(UserEvent::IssueMonitorLaunchPrepared(Box::new(IssueMonitorLaunchPrepared {
+                    context, request, prefs_stamp: None, provider_usage,
+                    delivery: PreparedIssueMonitorDelivery { result: Err(error.into()), claim: None,
+                        admission: None, existing_window: None, answered_handoff_pending: false, autonomous_mode: false },
+                    source_facts: None, revalidated: false, rejection,
+                })));
+                return;
+            }
+            let existing_window = prefs.as_ref().and_then(|prefs| {
+                let delivery = prefs.pending_launch_deliveries.iter().find(|delivery| {
+                    delivery.issue_number == issue_number && Some(&delivery.delivery_id) == request.delivery_id.as_ref()
+                })?;
+                let window_id = delivery.materializer_window_id.as_ref()?;
+                if !known_owner_windows.contains(window_id) { return None; }
+                Some((window_id.clone(), delivery.materialized_window_id.as_ref() == Some(window_id), delivery.workspace_durable_window_id.as_ref() == Some(window_id)))
+            });
+            let claim = None;
             let handoff = issue_monitor_resume_handoff(&request.project_root, issue_number);
-            let choice = issue_monitor_preparation_choice(&cache, &provider_usage, &request);
-            let selection = choice
-                .as_ref()
-                .map(|choice| {
-                    choice
-                        .as_ref()
-                        .map(|choice| (choice.profiles.clone(), choice.tier))
-                })
-                .map_err(Clone::clone);
-            let result = choice.and_then(|choice| match choice {
-                Some(choice) => prepare_issue_monitor_launch(
+            let mut codex_preflight = IssueMonitorCodexPreflightMemo::default();
+            // A durable answer returns to its exact Session. It does not
+            // register a new person or allocate a name before that routing.
+            let roster_ready = if handoff.as_ref().is_ok_and(Option::is_some) {
+                Ok(())
+            } else {
+                gwt::agent_names::read_project_roster(&request.project_root, &sessions_dir).map(|_| ())
+            };
+            let choice = roster_ready.and_then(|_| issue_monitor_preparation_choice(&cache, &provider_usage, &request, &profile_config_path, &mut codex_preflight, auth_probe));
+            let selection = choice.as_ref().map(|choice| choice.as_ref().map(|choice| (choice.profiles.clone(), choice.tier, choice.selected_agent_member_id.clone()))).map_err(Clone::clone);
+            let reusable_facts = match reusable {
+                Some(IssueMonitorLaunchPreparation::Launch(facts))
+                    if request.launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::FreshRequired
+                        && handoff.as_ref().is_ok_and(Option::is_none)
+                        && facts.fresh.as_ref().is_some_and(Result::is_ok)
+                        && facts.resume.as_ref().is_ok_and(|attempt| attempt.resume.is_none())
+                        && choice.as_ref().is_ok_and(|choice| choice.as_ref().is_some_and(|choice| choice.profiles == facts.choice.profiles && choice.tier == facts.choice.tier)) => Some(facts),
+                _ => None,
+            };
+            let mut result = choice.and_then(|choice| match choice {
+                Some(choice) => {
+                    if let Some(mut facts) = reusable_facts {
+                        if let Some(profile) = choice.profiles.preferred_profile() {
+                            if issue_monitor_launch_provider_signed_out(profile, auth_probe) {
+                                return Err(gwt::issue_monitor::provider_unauthenticated_message(&profile.agent_id));
+                            }
+                        }
+                        facts.choice = choice;
+                        tracing::info!(target: "gwt.launch.timing", issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none"), phase = "monitor_facts_reused", thread = "worker", "Issues launch phase");
+                        return Ok(IssueMonitorLaunchPreparation::Launch(facts));
+                    }
+                    prepare_issue_monitor_launch(
+                    &context,
+                    live_sessions,
                     &request,
                     &cache,
                     &sessions_dir,
@@ -2943,7 +4695,8 @@ impl AppRuntime {
                     auth_probe,
                     handoff.clone(),
                 )
-                .map(|facts| IssueMonitorLaunchPreparation::Launch(Box::new(facts))),
+                .map(|facts| IssueMonitorLaunchPreparation::Launch(Box::new(facts)))
+                },
                 None => prepare_issue_monitor_answer(
                     &request,
                     &cache,
@@ -2954,15 +4707,46 @@ impl AppRuntime {
                 )
                 .map(|resume| IssueMonitorLaunchPreparation::Answer(Box::new(resume))),
             });
-            proxy.send(UserEvent::IssueMonitorLaunchPrepared(Box::new(
-                IssueMonitorLaunchPrepared {
-                    context,
-                    request,
-                    handoff,
-                    selection,
-                    result,
-                },
-            )));
+            record_issue_monitor_worker_phase("monitor_launch_facts", &mut phase_started);
+            // Revalidate selection on the worker after all expensive preparation and our own writes.
+            // Keep the stamp from before that read, so an edit during either read or admission fails closed.
+            // Issue #6096: a prefs rewrite during these reads is not itself stale. The GUI
+            // compares this stamp and lets a worker re-evaluate the same source facts.
+            let source_prefs_stamp = super::issue_monitor_prefs_stamp(&prefs_path);
+            let answer_profile_expectation = prefs.as_ref().and_then(|prefs|
+                capture_monitor_answer_profile_expectation(&request, prefs, &result));
+            let base_branch = match result.as_ref() {
+                Ok(IssueMonitorLaunchPreparation::Launch(facts)) => Some(facts.base_branch.clone()),
+                _ => None,
+            };
+            let source_facts = IssueMonitorLaunchSourceFacts { selection, handoff, base_branch, codex_preflight, answer_profile_expectation };
+            if source_facts != IssueMonitorLaunchSourceFacts::read(&cache, &provider_usage, &request, &profile_config_path, source_facts.codex_preflight.clone(), auth_probe)
+                || !source_facts.base_branch_is_current(&request.project_root)
+            {
+                result = Err(super::launch::ISSUE_MONITOR_SPAWN_ADMISSION_STALE.to_string());
+            }
+            record_issue_monitor_worker_phase("monitor_source_revalidation", &mut phase_started);
+            let admission = result.as_ref().ok().map(|_| admission_input.prepare());
+            record_issue_monitor_worker_phase("monitor_admission", &mut phase_started);
+            let prefs = gwt::load_issue_monitor_prefs(&prefs_path).ok();
+            let answered_handoff_pending = prefs.as_ref().is_some_and(|prefs| prefs.autonomous_handoffs.iter().any(|handoff| handoff.issue_number == issue_number && handoff.state == gwt::autonomous_handoff::AutonomousHandoffState::Resumed && handoff.delivered_at.is_none()));
+            let autonomous_mode = prefs.as_ref().is_some_and(|prefs| prefs.autonomous_mode);
+            let prefs_stamp = source_prefs_stamp;
+            let rejection_error = match &result {
+                Err(error) => Some(error),
+                Ok(IssueMonitorLaunchPreparation::Launch(facts)) => facts.resume.as_ref().err(),
+                Ok(IssueMonitorLaunchPreparation::Answer(_)) => None,
+            };
+            let rejection = rejection_error.and_then(|error| prefs.as_ref().and_then(|prefs|
+                capture_monitor_preflight_rejection(&request, prefs, &sessions_dir, error)))
+                .or_else(|| source_facts.answer_profile_expectation.as_ref()
+                    .filter(|expected| prefs.as_ref().is_some_and(|prefs| monitor_answer_profile_changed(expected, prefs)))
+                    .cloned());
+            proxy.send(UserEvent::IssueMonitorLaunchPrepared(Box::new(IssueMonitorLaunchPrepared {
+                context, request, prefs_stamp, provider_usage,
+                delivery: PreparedIssueMonitorDelivery { result, claim, admission, existing_window, answered_handoff_pending, autonomous_mode },
+                source_facts: Some(source_facts), revalidated: false, rejection,
+            })));
         }) {
             self.issue_monitor_launch_preparations.remove(&key);
             return self.apply_issue_monitor_launch_delivery(
@@ -2971,35 +4755,440 @@ impl AppRuntime {
                 linked_issue_kind,
                 failure_delivery_id,
                 launch_session_strategy,
-                Some(Err(error)),
+                Some(PreparedIssueMonitorDelivery { result: Err(error), claim: None, admission: None, existing_window: None, answered_handoff_pending: false, autonomous_mode: false }),
             );
         }
         Vec::new()
+    }
+
+    fn cleanup_committed_issue_monitor_fresh_failure(
+        &mut self,
+        _issue_number: u64,
+        _delivery_id: &str,
+        _message: &str,
+        fresh_execution: Option<(String, Box<gwt_agent::SessionExecutionIdentity>, u64)>,
+    ) -> Vec<OutboundEvent> {
+        let Some((window_id, identity, generation)) = fresh_execution else {
+            return Vec::new();
+        };
+        let exact = self
+            .window_lifecycle_generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&window_id)
+            .copied()
+            == Some(generation)
+            && self
+                .active_agent_sessions
+                .get(&window_id)
+                .is_none_or(|active| active.session_id == identity.session_id)
+            && self.pending_launch_completions.contains_key(&window_id);
+        if exact {
+            self.close_window_after_issue_monitor_finalize_events(&window_id)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn queue_monitor_preflight_rejection(
+        &mut self,
+        context: super::ProjectContext,
+        rejection: Box<gwt::project_runtime::events::OwnerMonitorLaunchRejection>,
+    ) -> Vec<OutboundEvent> {
+        let operation_id = rejection.operation_id.clone();
+        let delivery_id = rejection
+            .expected_delivery
+            .as_deref()
+            .map(|delivery| delivery.delivery_id.clone());
+        let Some(issue_number) = rejection
+            .expected_delivery
+            .as_deref()
+            .map(|delivery| delivery.issue_number)
+            .or_else(|| {
+                rejection
+                    .expected_handoff
+                    .as_deref()
+                    .map(|handoff| handoff.issue_number)
+            })
+        else {
+            return Vec::new();
+        };
+        if let Some(delivery_id) = delivery_id.as_ref() {
+            self.issue_monitor_launch_deliveries.insert(
+                delivery_id.clone(),
+                super::IssueMonitorLaunchDeliveryState::Rejecting {
+                    operation_id: operation_id.clone(),
+                },
+            );
+        }
+        let proxy = self.proxy.for_project(context.clone());
+        let supervisor = self.daemon_supervisor.clone();
+        let failure_context = context.clone();
+        let failure_operation = operation_id.clone();
+        let failure_delivery = delivery_id.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        let (client, _gui_presence) =
+                            gwt::project_runtime::client::ProjectRuntimeClient::connect_for_gui(
+                                context.project_root.clone(),
+                                supervisor,
+                            )
+                            .await?;
+                        let identity = client
+                            .identity()
+                            .cloned()
+                            .ok_or("authenticated rejection owner is unavailable")?;
+                        let expected_claim = rejection
+                            .expected_delivery
+                            .as_deref()
+                            .map(|delivery| delivery.claim_id.clone());
+                        let expected_source = rejection.expected_session.clone();
+                        let handoff_retry = rejection.expected_handoff.is_some();
+                        let value = client
+                            .command(
+                                gwt::project_runtime::events::OwnerCommand::RejectMonitorLaunch {
+                                    rejection,
+                                },
+                            )
+                            .await?;
+                        let claimed = &value["claimed_delivery"];
+                        if value["operation_id"].as_str() != Some(operation_id.as_str())
+                            || value["settled"] != true
+                            || value["no_pty"] != true
+                            || value["no_submit"] != true
+                            || value["handoff_retry"] != handoff_retry
+                        {
+                            return Err("Monitor preflight rejection receipt changed".into());
+                        }
+                        let window_id =
+                            format!("{}::preflight-reject-{operation_id}", context.project_key);
+                        if let Some(delivery_id) = delivery_id.as_deref() {
+                            if claimed["delivery_id"].as_str() != Some(delivery_id)
+                                || claimed["claim_id"].as_str() != expected_claim.as_deref()
+                                || claimed["issue_number"].as_u64() != Some(issue_number)
+                                || claimed["materializer_pid"].as_u64()
+                                    != Some(u64::from(identity.pid))
+                                || claimed["materializer_id"].as_str()
+                                    != Some(identity.host_instance_id.as_str())
+                                || claimed["materializer_window_id"].as_str()
+                                    != Some(window_id.as_str())
+                            {
+                                return Err(
+                                    "Monitor preflight rejection claim receipt changed".into()
+                                );
+                            }
+                        } else {
+                            let source = expected_source
+                                .as_deref()
+                                .ok_or("answer rejection receipt has no source")?;
+                            let target: gwt::autonomous_handoff::AutonomousHandoffDeliveryTarget =
+                                serde_json::from_value(value["answer_target"].clone())
+                                    .map_err(|error| error.to_string())?;
+                            let source_root =
+                                gwt::validated_project_state_root_for_session_recovery(source)
+                                    .map_err(|error| error.to_string())?;
+                            if !claimed.is_null()
+                                || target.delivery_id.is_some()
+                                || target.gwt_session_id != source.id
+                                || Some(target.native_session_id.as_str())
+                                    != source.exact_resume_session_id()
+                                || target.provider != source.agent_id.to_string()
+                                || target.issue_number != issue_number
+                                || Some(target.repo_hash.as_str()) != source.repo_hash.as_deref()
+                                || !gwt::launch_runtime::same_worktree_path(
+                                    Path::new(&target.project_state_root),
+                                    &source_root,
+                                )
+                                || target.window_id != window_id
+                                || target.materializer_pid != identity.pid
+                                || target.materializer_id != identity.host_instance_id
+                                || target.materializer_started_at != identity.host_started_at
+                            {
+                                return Err(
+                                    "Monitor preflight rejection answer receipt changed".into()
+                                );
+                            }
+                        }
+                        Ok(value)
+                    })
+                });
+            proxy.send(UserEvent::IssueMonitorPreflightRejected(Box::new(
+                IssueMonitorPreflightRejected {
+                    context,
+                    operation_id,
+                    delivery_id,
+                    issue_number,
+                    result,
+                },
+            )));
+        }) {
+            if let Some(delivery_id) = failure_delivery.as_ref().filter(|delivery_id| {
+                matches!(self.issue_monitor_launch_deliveries.get(*delivery_id),
+                Some(super::IssueMonitorLaunchDeliveryState::Rejecting { operation_id })
+                    if operation_id == &failure_operation)
+            }) {
+                self.issue_monitor_launch_deliveries.remove(delivery_id);
+            }
+            return vec![OutboundEvent::project(
+                failure_context.project_key,
+                BackendEvent::IssueMonitorToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "error".into(),
+                    message: error.to_string(),
+                    issue_number: Some(issue_number),
+                },
+            )];
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn handle_monitor_preflight_rejected(
+        &mut self,
+        completion: IssueMonitorPreflightRejected,
+    ) -> Vec<OutboundEvent> {
+        if !self.project_context_is_current(&completion.context)
+            || completion.delivery_id.as_ref().is_some_and(|delivery_id| {
+                !matches!(self.issue_monitor_launch_deliveries.get(delivery_id),
+                Some(super::IssueMonitorLaunchDeliveryState::Rejecting { operation_id })
+                    if operation_id == &completion.operation_id)
+            })
+        {
+            return Vec::new();
+        }
+        let receipt = match completion.result {
+            Ok(receipt)
+                if receipt["operation_id"].as_str() == Some(completion.operation_id.as_str()) =>
+            {
+                receipt
+            }
+            Err(error) => {
+                tracing::error!(target: "gwt.launch.timing", issue_number = completion.issue_number,
+                    delivery_id = completion.delivery_id.as_deref().unwrap_or("none"), reason = %error,
+                    "Issues owner could not settle preflight rejection");
+                if let Some(delivery_id) = completion.delivery_id.as_ref() {
+                    self.issue_monitor_launch_deliveries.remove(delivery_id);
+                }
+                return vec![OutboundEvent::project(
+                    completion.context.project_key,
+                    BackendEvent::IssueMonitorToast {
+                        host_notice: false,
+                        notification_transition: None,
+                        notification_transition_id: None,
+                        level: "error".into(),
+                        message: error,
+                        issue_number: Some(completion.issue_number),
+                    },
+                )];
+            }
+            _ => {
+                tracing::error!(target: "gwt.launch.timing", issue_number = completion.issue_number,
+                    reason = "preflight receipt operation changed", "Issues rejection receipt discarded");
+                return Vec::new();
+            }
+        };
+        if let Some(delivery_id) = completion.delivery_id.as_ref() {
+            self.issue_monitor_launch_deliveries.remove(delivery_id);
+        }
+        let message = receipt["message"]
+            .as_str()
+            .unwrap_or("Monitor preflight rejected")
+            .to_string();
+        vec![
+            OutboundEvent::project(
+                completion.context.project_key.clone(),
+                BackendEvent::IssueMonitorLaunchFailed {
+                    issue_number: completion.issue_number,
+                    message: message.clone(),
+                },
+            ),
+            OutboundEvent::project(
+                completion.context.project_key,
+                BackendEvent::IssueMonitorToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "error".into(),
+                    message,
+                    issue_number: Some(completion.issue_number),
+                },
+            ),
+        ]
+    }
+
+    /// Remember a failed launch and tell the operator; never report it to the
+    /// Monitor from here.
+    ///
+    /// The owner that ran the launch holds the delivery and its cleanup, so it
+    /// alone settles the failure. A report from the GUI for a redelivered
+    /// delivery would release the row while that cleanup is still open.
+    /// When the owner's own record fails (Issue #7670), the Monitor's
+    /// windowless timeout is the safety net: `expire_stale_unbound_launches`
+    /// releases a delivery that has no window after 120 seconds, and since
+    /// Issue #7679 an unproven process hold no longer stops it.
+    pub(super) fn schedule_issue_monitor_launch_failure(
+        &mut self,
+        context: super::ProjectContext,
+        request: super::DeferredIssueMonitorLaunch,
+        error: String,
+        _failed_attempt: Option<gwt::AutonomousHandoffDeliveryAttempt>,
+    ) -> Vec<OutboundEvent> {
+        let previous = self
+            .issue_monitor_launch_failure_causes
+            .insert(context.project_root.clone(), error.clone());
+        let finalizer_timeout =
+            gwt::project_runtime::workspace::workspace_finalizer_timeout_operation_id(&error);
+        let repeated = previous.as_deref() == Some(error.as_str())
+            || finalizer_timeout.is_some_and(|operation_id| {
+                previous.as_deref().and_then(
+                    gwt::project_runtime::workspace::workspace_finalizer_timeout_operation_id,
+                ) == Some(operation_id)
+            });
+        if !repeated {
+            tracing::error!(target: "gwt.launch.timing", issue_number = request.issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"), reason = %error,
+                "Issues launch did not reach an owner pane");
+        }
+        self.issue_monitor_launch_preparations
+            .remove(&issue_monitor_launch_preparation_key(&context, &request));
+        if let Some(delivery_id) = request.delivery_id {
+            if let Some(super::IssueMonitorLaunchDeliveryState::LaunchFailed { message, .. }) =
+                self.issue_monitor_launch_deliveries.get_mut(&delivery_id)
+            {
+                *message = error.clone();
+            } else {
+                self.issue_monitor_launch_deliveries.insert(
+                    delivery_id,
+                    super::IssueMonitorLaunchDeliveryState::LaunchFailed {
+                        message: error.clone(),
+                        session_mode: gwt_agent::SessionMode::Normal,
+                        retryable: true,
+                        fresh_execution: None,
+                    },
+                );
+            }
+        }
+        if repeated && finalizer_timeout.is_some() {
+            return Vec::new();
+        }
+        vec![OutboundEvent::project(
+            context.project_key,
+            BackendEvent::IssueMonitorToast {
+                host_notice: false,
+                notification_transition: None,
+                notification_transition_id: None,
+                level: "error".into(),
+                message: error,
+                issue_number: Some(request.issue_number),
+            },
+        )
+        .with_error_project_root(&context.project_root)]
     }
 
     pub(crate) fn handle_issue_monitor_launch_prepared(
         &mut self,
         prepared: IssueMonitorLaunchPrepared,
     ) -> Vec<OutboundEvent> {
+        let mut events = self.apply_issue_monitor_launch_prepared(prepared);
+        events.extend(self.advance_issue_monitor_launch_queue_events());
+        events
+    }
+
+    fn apply_issue_monitor_launch_prepared(
+        &mut self,
+        prepared: IssueMonitorLaunchPrepared,
+    ) -> Vec<OutboundEvent> {
         let IssueMonitorLaunchPrepared {
             context,
             request,
-            handoff,
-            selection,
-            result,
+            prefs_stamp,
+            provider_usage,
+            delivery,
+            source_facts,
+            revalidated,
+            rejection,
         } = prepared;
+        let mut phase_started = IssueMonitorGuiPhases::new(self.blocking_tasks.clone());
+        let correlation_delivery_id = request.delivery_id.clone();
+        let correlation_issue_number = request.issue_number;
         let key = issue_monitor_launch_preparation_key(&context, &request);
-        if !self.issue_monitor_launch_preparations.remove(&key)
-            || !self.project_context_is_current(&context)
-        {
+        let registered = self.issue_monitor_launch_preparations.remove(&key);
+        if !self.project_context_is_current(&context) {
+            tracing::warn!(target: "gwt.launch.timing", issue_number = correlation_issue_number,
+                delivery_id = correlation_delivery_id.as_deref().unwrap_or("none"),
+                reason = "project context changed", "Issues prepared launch discarded");
+            if let Some(attempt) = delivery.unsubmitted_handoff_attempt() {
+                return self.schedule_issue_monitor_launch_failure(
+                    context,
+                    request,
+                    "autonomous answer project changed before submit".to_string(),
+                    Some(attempt),
+                );
+            }
             return Vec::new();
         }
+        if !registered {
+            tracing::warn!(target: "gwt.launch.timing", issue_number = correlation_issue_number,
+                delivery_id = correlation_delivery_id.as_deref().unwrap_or("none"),
+                reason = "preparation registration missing", "Issues prepared launch discarded");
+            return Vec::new();
+        }
+        if let Some(rejection) = rejection {
+            return self.queue_monitor_preflight_rejection(context, rejection);
+        }
+        // Issue #7726: an exhausted budget is terminal even when no durable
+        // delivery is left to reject (the Issue was closed or stopped). Its
+        // result carries no prefs stamp, so the freshness check below would
+        // read it as changed prefs and prepare the same delivery forever.
+        if delivery.result.as_ref().is_err_and(|error| {
+            error == gwt::project_runtime::events::MONITOR_PREPARATION_EXHAUSTED
+        }) {
+            return self.schedule_issue_monitor_launch_failure(
+                context,
+                request,
+                gwt::project_runtime::events::MONITOR_PREPARATION_EXHAUSTED.to_string(),
+                None,
+            );
+        }
+        record_issue_monitor_gui_phase(
+            "monitor_gui_context",
+            &mut phase_started,
+            correlation_issue_number,
+            correlation_delivery_id.as_deref(),
+        );
+        let roots = self
+            .project_contexts()
+            .into_iter()
+            .map(|context| context.project_root)
+            .collect::<Vec<_>>();
+        let admission_stale =
+            delivery
+                .admission
+                .as_ref()
+                .is_some_and(|admission| match admission {
+                    Ok(admission) => !admission.is_current(&roots),
+                    Err(error) => error == super::launch::ISSUE_MONITOR_SPAWN_ADMISSION_STALE,
+                });
+        record_issue_monitor_gui_phase(
+            "monitor_gui_admission",
+            &mut phase_started,
+            correlation_issue_number,
+            correlation_delivery_id.as_deref(),
+        );
         let mut session_changed = false;
-        if let Ok(preparation) = &result {
+        if let Ok(preparation) = &delivery.result {
             let resume = match preparation {
-                IssueMonitorLaunchPreparation::Launch(facts) => {
-                    facts.resume.as_ref().ok().and_then(Option::as_ref)
-                }
+                IssueMonitorLaunchPreparation::Launch(facts) => facts
+                    .resume
+                    .as_ref()
+                    .ok()
+                    .and_then(|attempt| attempt.resume.as_ref()),
                 IssueMonitorLaunchPreparation::Answer(resume) => Some(resume.as_ref()),
             };
             if let Some(resume) = resume {
@@ -3016,33 +5205,184 @@ impl AppRuntime {
                 }
             }
         }
-        // Profile edits, Session changes and newly answered questions supersede worker facts.
-        if session_changed
-            || selection
-                != issue_monitor_preparation_choice(
-                    &self.launch_wizard_cache,
-                    &self.provider_usage_accounts,
-                    &request,
-                )
-                .map(|choice| choice.map(|choice| (choice.profiles, choice.tier)))
-            || handoff != issue_monitor_resume_handoff(&request.project_root, request.issue_number)
+        record_issue_monitor_gui_phase(
+            "monitor_gui_session",
+            &mut phase_started,
+            correlation_issue_number,
+            correlation_delivery_id.as_deref(),
+        );
+        // Metadata has the same freshness contract as the Monitor prefs cache.
+        // Never reacquire the prefs writer lock from the GUI to validate worker facts.
+        let prefs_stamp_started = std::time::Instant::now();
+        let prefs_changed = !super::issue_monitor_prefs_stamp_is_current(
+            &issue_monitor_prepared_prefs_path(&context),
+            &prefs_stamp,
+        );
+        let prefs_stamp_elapsed_ms = prefs_stamp_started.elapsed().as_secs_f64() * 1000.0;
+        let provider_changed = provider_usage != self.provider_usage_accounts;
+        let source_changed = delivery
+            .result
+            .as_ref()
+            .is_err_and(|error| error == super::launch::ISSUE_MONITOR_SPAWN_ADMISSION_STALE);
+        record_issue_monitor_gui_phase_with_prefs(
+            "monitor_gui_freshness",
+            &mut phase_started,
+            correlation_issue_number,
+            correlation_delivery_id.as_deref(),
+            Some(prefs_stamp_elapsed_ms),
+        );
+        // Issue #6096: a worker re-evaluation already accepted newer prefs and
+        // provider usage. Only strict admission fences and session/source
+        // changes can still refuse it, so a host slower than the prefs and
+        // capacity rewrite cadence converges instead of re-preparing forever.
+        let facts_revalidated = revalidated && source_facts.is_some();
+        let prefs_changed = prefs_changed && !facts_revalidated;
+        let provider_changed = provider_changed && !facts_revalidated;
+        // A five-second host sample renewal or an unrelated prefs/provider
+        // rewrite must not restart Git/base/prompt preparation. Re-evaluate the
+        // admission decision and the prefs-derived launch inputs on a worker;
+        // the claim and session keep their original fences.
+        if (admission_stale || prefs_changed || provider_changed)
+            && !revalidated
+            && !session_changed
+            && !source_changed
+            && (source_facts.is_some() || (!prefs_changed && !provider_changed))
+            && delivery.unsubmitted_handoff_attempt().is_none()
+            && delivery.claim.as_ref().is_none_or(|(window_id, _)| {
+                self.tab(&context.tab_id).is_some_and(|tab| {
+                    *window_id
+                        == combined_window_id(
+                            &context.tab_id,
+                            &tab.workspace.next_window_id_preview(WindowPreset::Agent),
+                        )
+                })
+            })
         {
-            return self.auto_launch_issue_monitor_delivery_events_for_project(
+            if let Some(previous) = delivery
+                .admission
+                .as_ref()
+                .and_then(|admission| admission.as_ref().ok())
+                .filter(|admission| admission.can_revalidate(&roots))
+            {
+                let previous = previous.clone();
+                let branch = knowledge_launch_target_branch_name(
+                    request.linked_issue_kind,
+                    request.issue_number,
+                );
+                let input = self.capture_issue_monitor_spawn_admission(
+                    &request.project_root,
+                    request.issue_number,
+                    &branch,
+                );
+                let cache = self.launch_wizard_cache.clone();
+                let profile_config_path = self.profile_config_path();
+                let current_provider_usage = self.provider_usage_accounts.clone();
+                let auth_probe = self.issue_monitor_provider_auth_probe;
+                let mut refreshed = IssueMonitorLaunchPrepared {
+                    context: context.clone(),
+                    request: request.clone(),
+                    prefs_stamp,
+                    provider_usage: current_provider_usage.clone(),
+                    delivery: delivery.clone(),
+                    source_facts: source_facts.clone(),
+                    revalidated: true,
+                    rejection: None,
+                };
+                let proxy = self.proxy.clone();
+                let span = tracing::Span::current();
+                let prefs_path = issue_monitor_prepared_prefs_path(&context);
+                self.issue_monitor_launch_preparations.insert(key.clone());
+                let scheduled = self.blocking_tasks.try_spawn(move || {
+                    let _span = span.enter();
+                    let changed_prefs_keys = if prefs_changed {
+                        super::IssueMonitorPrefsStamp::changed_keys(
+                            refreshed.prefs_stamp.as_ref(),
+                            &prefs_path,
+                        )
+                        .join(",")
+                    } else {
+                        String::new()
+                    };
+                    tracing::warn!(target: "gwt.launch.timing", phase = "monitor_gui_revalidate", issue_number = correlation_issue_number, delivery_id = correlation_delivery_id.as_deref().unwrap_or("none"), admission_stale, prefs_changed, provider_changed, changed_prefs_keys = %changed_prefs_keys, thread = "worker", "Issues launch facts re-evaluated against newer inputs");
+                    let mut started = std::time::Instant::now();
+                    revalidate_issue_monitor_launch_prepared(
+                        &mut refreshed,
+                        &input,
+                        &previous,
+                        &cache,
+                        &current_provider_usage,
+                        &profile_config_path,
+                        auth_probe,
+                    );
+                    record_issue_monitor_worker_phase("monitor_admission_refresh", &mut started);
+                    proxy.send(UserEvent::IssueMonitorLaunchPrepared(Box::new(refreshed)));
+                });
+                if let Err(error) = scheduled {
+                    self.issue_monitor_launch_preparations.remove(&key);
+                    return self
+                        .schedule_issue_monitor_launch_failure(context, request, error, None);
+                }
+                return Vec::new();
+            }
+        }
+        if session_changed || source_changed || admission_stale || prefs_changed || provider_changed
+        {
+            if let Some(attempt) = delivery.unsubmitted_handoff_attempt() {
+                return self.schedule_issue_monitor_launch_failure(
+                    context,
+                    request,
+                    "autonomous answer launch facts changed before submit".to_string(),
+                    Some(attempt),
+                );
+            }
+            let captured_at = gwt_core::timestamp::UtcTimestamp::now();
+            let span = tracing::Span::current();
+            let prefs_path = issue_monitor_prepared_prefs_path(&context);
+            let _ = self.blocking_tasks.try_spawn(move || {
+                span.in_scope(|| {
+                    let changed_prefs_keys = if prefs_changed {
+                        super::IssueMonitorPrefsStamp::changed_keys(prefs_stamp.as_ref(), &prefs_path)
+                            .join(",")
+                    } else {
+                        String::new()
+                    };
+                    tracing::warn!(target: "gwt.launch.timing", phase = "monitor_gui_reprepare", issue_number = correlation_issue_number, delivery_id = correlation_delivery_id.as_deref().unwrap_or("none"), session_changed, source_changed, admission_stale, prefs_changed, provider_changed, revalidated, changed_prefs_keys = %changed_prefs_keys, captured_at = %captured_at.to_rfc3339(), thread = "gui", emitter = "worker", "Issues launch facts require revalidation");
+                });
+            });
+            let reusable = (!session_changed && provider_usage == self.provider_usage_accounts)
+                .then(|| delivery.reusable_fresh_launch(request.launch_session_strategy))
+                .flatten();
+            if admission_stale || source_changed {
+                self.issue_monitor_stale_retry_at.insert(
+                    (context.project_key.clone(), request.issue_number),
+                    std::time::Instant::now() + super::monitor_stale_retry_delay(),
+                );
+            }
+            return self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
                 &request.project_root,
                 request.issue_number,
                 request.linked_issue_kind,
                 request.delivery_id,
                 request.launch_session_strategy,
+                reusable,
+                true,
             );
         }
-        self.apply_issue_monitor_launch_delivery(
+        let events = self.apply_issue_monitor_launch_delivery(
             &request.project_root,
             request.issue_number,
             request.linked_issue_kind,
             request.delivery_id,
             request.launch_session_strategy,
-            Some(result),
-        )
+            Some(delivery),
+        );
+        record_issue_monitor_gui_phase(
+            "monitor_gui_apply",
+            &mut phase_started,
+            correlation_issue_number,
+            correlation_delivery_id.as_deref(),
+        );
+        events
     }
 
     fn apply_issue_monitor_launch_delivery(
@@ -3052,17 +5392,23 @@ impl AppRuntime {
         linked_issue_kind: gwt::LinkedIssueKind,
         delivery_id: Option<String>,
         launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
-        prepared: Option<Result<IssueMonitorLaunchPreparation, String>>,
+        prepared: Option<PreparedIssueMonitorDelivery>,
     ) -> Vec<OutboundEvent> {
         let Some(context) = self
             .issue_monitor_tab_id_for_project_root(project_root)
             .and_then(|id| self.project_context(&id))
         else {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                reason = "project tab unavailable", "Issues launch deferred before spawn");
             return Vec::new();
         };
         // Issue #4378 AC-2: hold deliveries until the startup generation
         // reaper reports back, so a launch never races a stale generation.
         if let Some(deferred) = self.deferred_issue_monitor_launches.as_mut() {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                reason = "startup generation reaper pending", "Issues launch deferred before spawn");
             deferred.push(super::DeferredIssueMonitorLaunch {
                 project_root: project_root.to_path_buf(),
                 issue_number,
@@ -3070,6 +5416,35 @@ impl AppRuntime {
                 delivery_id,
                 launch_session_strategy,
             });
+            return Vec::new();
+        }
+        // A launch may have begun while the delivery's worker was preparing.
+        // Recheck before replay/adoption can ACK it. Ready answer attempts keep
+        // their existing exact delivery and failure-settlement paths.
+        if self.issue_monitor_issue_launch_pending(&context, issue_number, linked_issue_kind)
+            && prepared.as_ref().is_none_or(|delivery| {
+                !delivery.answered_handoff_pending
+                    && delivery.unsubmitted_handoff_attempt().is_none()
+            })
+        {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                reason = "another launch worker owns this Issue", "Issues launch deferred before spawn");
+            let reusable = prepared
+                .as_ref()
+                .and_then(|delivery| delivery.reusable_fresh_launch(launch_session_strategy));
+            self.queue_issue_monitor_launch(
+                context,
+                super::DeferredIssueMonitorLaunch {
+                    project_root: project_root.to_path_buf(),
+                    issue_number,
+                    linked_issue_kind,
+                    delivery_id,
+                    launch_session_strategy,
+                },
+                reusable,
+                true,
+            );
             return Vec::new();
         }
         let mut recovery_events = Vec::new();
@@ -3082,11 +5457,32 @@ impl AppRuntime {
                 Some(super::IssueMonitorLaunchDeliveryState::Materializing {
                     window_id,
                     started_at,
+                    accepted_owner,
+                    ..
                 }) => {
+                    if accepted_owner.as_ref().is_some_and(|accepted| {
+                        self.project_state(&context)
+                            .and_then(|state| state.project_owner_identity.as_ref())
+                            .is_none_or(|current| current == accepted)
+                    }) {
+                        return self.observe_accepted_issue_monitor_materialization(
+                            &context,
+                            &super::DeferredIssueMonitorLaunch {
+                                project_root: project_root.to_path_buf(),
+                                issue_number,
+                                linked_issue_kind,
+                                delivery_id: Some(delivery_id.to_string()),
+                                launch_session_strategy,
+                            },
+                            &window_id,
+                            started_at,
+                            accepted_owner.as_ref().expect("accepted owner"),
+                        );
+                    }
                     let window_exists = self.tracked_window_exists(&window_id);
-                    // Issue #3851: the TTL bounds pre-PTY materialization only.
-                    // Once a runtime exists, SessionStart may legitimately wait
-                    // for terminal input; runtime status owns exit recovery.
+                    // A live preparation or its queued completion still owns
+                    // this window. The TTL only recovers abandoned placeholders.
+                    // Once a runtime exists, runtime status owns exit recovery.
                     let live_runtime = self.runtimes.contains_key(&window_id)
                         && self.window_status(&window_id).is_some_and(|status| {
                             !matches!(
@@ -3095,9 +5491,12 @@ impl AppRuntime {
                             )
                         });
                     if window_exists
-                        && (live_runtime
+                        && (self.has_pending_agent_launch_worker(&window_id)
+                            || live_runtime
                             || started_at.elapsed() < super::ISSUE_MONITOR_MATERIALIZING_TTL)
                     {
+                        tracing::warn!(target: "gwt.launch.timing", issue_number, %delivery_id, %window_id,
+                            reason = "existing materialization still active", "Issues launch deferred before spawn");
                         return Vec::new();
                     }
                     self.issue_monitor_launch_deliveries.remove(delivery_id);
@@ -3132,6 +5531,20 @@ impl AppRuntime {
                     retryable,
                     fresh_execution,
                 }) => {
+                    if prepared.is_some() {
+                        return self.schedule_issue_monitor_launch_failure(
+                            context.clone(),
+                            super::DeferredIssueMonitorLaunch {
+                                project_root: project_root.to_path_buf(),
+                                issue_number,
+                                linked_issue_kind,
+                                delivery_id: Some(delivery_id.to_string()),
+                                launch_session_strategy,
+                            },
+                            message,
+                            None,
+                        );
+                    }
                     let (mut events, committed) = self
                         .issue_monitor_launch_failed_delivery_committed_events_with_retryability(
                             Some(project_root),
@@ -3142,77 +5555,34 @@ impl AppRuntime {
                             retryable,
                         );
                     if committed {
-                        if let Some((window_id, identity, generation)) = fresh_execution {
-                            let exact_window = self
-                                .window_lifecycle_generations
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .get(&window_id)
-                                .copied()
-                                == Some(generation);
-                            let exact_pending = self.pending_fresh_execution_launches.get(&window_id).is_some_and(|pending| {
-                                pending.session_identity == *identity
-                                    && super::continuation::pending_fresh_execution_activation_status(pending) == Some(false)
-                                    && pending.launch_feedback_context.as_ref().is_some_and(|feedback| {
-                                        feedback.issue_monitor_launch_binding_issue_number() == Some(issue_number)
-                                            && feedback.issue_monitor_delivery_id.as_deref() == Some(delivery_id)
-                                    })
-                            });
-                            let exact_session =
-                                self.active_agent_sessions.get(&window_id).map_or_else(
-                                    || !self.runtimes.contains_key(&window_id),
-                                    |active| {
-                                        active.session_id == identity.session_id
-                                            && active.worktree_path == identity.worktree_path
-                                            && active.branch_name == identity.branch
-                                    },
-                                );
-                            if exact_window && exact_pending && exact_session {
-                                events.extend(self.fresh_execution_launch_failed_events_with_pane(
-                                    &window_id,
-                                    &message,
-                                    super::launch::LaunchPaneDisposition::Retain,
-                                ));
-                                if !self
-                                    .pending_fresh_execution_launches
-                                    .contains_key(&window_id)
-                                {
-                                    self.active_agent_sessions.remove(&window_id);
-                                    events.extend(
-                                        self.close_window_after_issue_monitor_finalize_events(
-                                            &window_id,
-                                        ),
-                                    );
-                                }
-                            }
-                        }
+                        events.extend(self.cleanup_committed_issue_monitor_fresh_failure(
+                            issue_number,
+                            delivery_id,
+                            &message,
+                            fresh_execution,
+                        ));
                     }
                     return events;
                 }
+                Some(super::IssueMonitorLaunchDeliveryState::Rejecting { .. }) => {
+                    tracing::warn!(target: "gwt.launch.timing", issue_number, %delivery_id,
+                        reason = "owner preflight rejection pending", "Issues launch deferred before spawn");
+                    return Vec::new();
+                }
                 None => {}
             }
-            if let Some((window_id, was_materialized, _)) =
-                self.existing_issue_monitor_delivery_window(project_root, issue_number, delivery_id)
-            {
-                match self.claim_issue_monitor_launch_delivery(
+            let existing = match prepared.as_ref() {
+                Some(prepared) => prepared
+                    .existing_window
+                    .clone()
+                    .filter(|(window_id, _, _)| self.tracked_window_exists(window_id)),
+                None => self.existing_issue_monitor_delivery_window(
                     project_root,
                     issue_number,
                     delivery_id,
-                    &window_id,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => return recovery_events,
-                    Err(error) => {
-                        recovery_events.extend(self.issue_monitor_control_error_events(
-                            Some(project_root),
-                            None,
-                            error,
-                            "reclaim-launch-delivery-window",
-                            Some(issue_number),
-                        ));
-                        return recovery_events;
-                    }
-                }
+                ),
+            };
+            if let Some((window_id, was_materialized, workspace_durable)) = existing {
                 if !was_materialized {
                     let exact_live_holder = self.active_agent_sessions.contains_key(&window_id)
                         && self.runtimes.contains_key(&window_id)
@@ -3228,16 +5598,7 @@ impl AppRuntime {
                         );
                     }
                 } else {
-                    let Some((window_id, materialized, workspace_durable)) = self
-                        .existing_issue_monitor_delivery_window(
-                            project_root,
-                            issue_number,
-                            delivery_id,
-                        )
-                    else {
-                        return recovery_events;
-                    };
-                    return if materialized && workspace_durable {
+                    return if workspace_durable {
                         self.issue_monitor_launch_succeeded_delivery_events(
                             project_root,
                             issue_number,
@@ -3255,6 +5616,13 @@ impl AppRuntime {
                 }
             }
         }
+        let was_prepared = prepared.is_some();
+        let failed_attempt = prepared
+            .as_ref()
+            .and_then(PreparedIssueMonitorDelivery::unsubmitted_handoff_attempt);
+        let reusable = prepared
+            .as_ref()
+            .and_then(|prepared| prepared.reusable_fresh_launch(launch_session_strategy));
         match self.silent_issue_monitor_launch_events_for_project(
             project_root,
             SilentIssueMonitorLaunchRequest {
@@ -3273,14 +5641,18 @@ impl AppRuntime {
                 recovery_events
             }
             Ok(None) => {
+                tracing::warn!(target: "gwt.launch.timing", issue_number,
+                    delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                    reason = "launch profile unavailable; configuration required", "Issues did not spawn");
                 if self.launch_wizard_for(&context).is_some() {
                     recovery_events.push(OutboundEvent::project(
                         context.project_key.clone(),
                         BackendEvent::IssueMonitorToast {
+                            host_notice: false,
                             notification_transition: None,
                             notification_transition_id: None,
                             level: "info".to_string(),
-                            message: "Issue Monitor settings are already open".to_string(),
+                            message: "Issues settings are already open".to_string(),
                             issue_number: Some(issue_number),
                         },
                     ));
@@ -3304,6 +5676,41 @@ impl AppRuntime {
                 );
                 recovery_events
             }
+            Err(error) if was_prepared => {
+                if error == super::launch::ISSUE_MONITOR_SPAWN_ADMISSION_STALE
+                    && failed_attempt.is_none()
+                {
+                    self.issue_monitor_stale_retry_at.insert(
+                        (context.project_key.clone(), issue_number),
+                        std::time::Instant::now() + super::monitor_stale_retry_delay(),
+                    );
+                    recovery_events.extend(
+                        self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
+                            project_root,
+                            issue_number,
+                            linked_issue_kind,
+                            delivery_id,
+                            launch_session_strategy,
+                            reusable,
+                            true,
+                        ),
+                    );
+                } else {
+                    recovery_events.extend(self.schedule_issue_monitor_launch_failure(
+                        context,
+                        super::DeferredIssueMonitorLaunch {
+                            project_root: project_root.to_path_buf(),
+                            issue_number,
+                            linked_issue_kind,
+                            delivery_id,
+                            launch_session_strategy,
+                        },
+                        error,
+                        failed_attempt,
+                    ));
+                }
+                recovery_events
+            }
             Err(error) => {
                 let answered_handoff_pending = gwt::load_issue_monitor_prefs(
                     &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
@@ -3320,48 +5727,15 @@ impl AppRuntime {
                     if let Some(delivery_id) = delivery_id.as_deref() {
                         self.issue_monitor_launch_deliveries.remove(delivery_id);
                     }
-                    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-                    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    let settlement = gwt::prepare_autonomous_handoff_delivery_from_prefs(
-                        &prefs_path,
-                        issue_number,
-                        &now,
-                    )
-                    .and_then(|prepared| match prepared {
-                        Some(gwt::AutonomousHandoffDeliveryPreparation::Ready(prepared)) => {
-                            gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                                &prefs_path,
-                                &prepared.handoff_id,
-                                &prepared.session_id,
-                                prepared.attempt,
-                                &error,
-                                &now,
-                            )
-                            .map(Some)
-                        }
-                        _ => Ok(None),
-                    });
-                    let disposition = match settlement {
-                        Ok(Some(gwt::AutonomousHandoffDeliveryFailureOutcome::Retry {
-                            retry_not_before,
-                            ..
-                        })) => format!(" exact-session retry after {retry_not_before}"),
-                        Ok(Some(gwt::AutonomousHandoffDeliveryFailureOutcome::Escalated {
-                            ..
-                        })) => " parked for human review after bounded retries".to_string(),
-                        Ok(Some(gwt::AutonomousHandoffDeliveryFailureOutcome::Rejected))
-                        | Ok(None) => " kept in its existing durable delivery state".to_string(),
-                        Err(settlement_error) => {
-                            format!(" could not persist its delivery failure: {settlement_error}")
-                        }
-                    };
+                    let disposition = " kept pending for the project owner";
                     recovery_events.push(OutboundEvent::project(context.project_key.clone(),
                         BackendEvent::IssueMonitorToast {
+                            host_notice: false,
                             notification_transition: None,
                             notification_transition_id: None,
                             level: "error".to_string(),
                             message: format!(
-                                "Issue Monitor could not continue the exact answered session;{disposition}: {error}"
+                                "Issues could not continue the exact answered session;{disposition}: {error}"
                             ),
                             issue_number: Some(issue_number),
                         },
@@ -3389,7 +5763,31 @@ impl AppRuntime {
         issue_number: u64,
         target_branch: &str,
     ) -> Option<String> {
-        let tab = self.tab(tab_id)?;
+        self.issue_agent_windows_matching(tab_id, issue_number, target_branch, |window_id| {
+            // Persisted layout/hook state cannot acknowledge a delivery. Only an
+            // installed owner projection can supply the fenced adoption RPC.
+            if !self.runtimes.contains_key(window_id) {
+                tracing::warn!(target: "gwt.launch.timing", issue_number, %window_id,
+                    reason = "persisted pane has no owner runtime for adoption",
+                    "Issues ignores unconnected pane metadata");
+                return false;
+            }
+            self.issue_monitor_window_is_live(window_id)
+        })
+        .into_iter()
+        .next()
+    }
+
+    fn issue_agent_windows_matching(
+        &self,
+        tab_id: &str,
+        issue_number: u64,
+        target_branch: &str,
+        window_matches: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let Some(tab) = self.tab(tab_id) else {
+            return Vec::new();
+        };
         let target_branch = normalize_branch_name(target_branch);
         tab.workspace
             .persisted()
@@ -3397,7 +5795,7 @@ impl AppRuntime {
             .iter()
             .filter(|window| window.preset == WindowPreset::Agent)
             .map(|window| (combined_window_id(tab_id, &window.id), window))
-            .find(|(window_id, window)| {
+            .filter(|(window_id, window)| {
                 let pending =
                     self.issue_monitor_pending_feedback_for_window(window_id, &tab.project_root);
                 let linked_issue = pending
@@ -3420,14 +5818,10 @@ impl AppRuntime {
                     && !self
                         .issue_monitor_review_dispatch_windows
                         .contains(window_id)
-                    && self.window_status(window_id).is_some_and(|status| {
-                        !matches!(
-                            status,
-                            WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                        )
-                    })
+                    && window_matches(window_id)
             })
             .map(|(window_id, _)| window_id)
+            .collect()
     }
 
     /// Issue #4802 AC-2: acknowledge a launch onto the pane that is already
@@ -3441,51 +5835,30 @@ impl AppRuntime {
         issue_number: u64,
         live_window_id: &str,
         delivery_id: Option<&str>,
+        _already_claimed: bool,
     ) -> Vec<OutboundEvent> {
         tracing::warn!(
             issue_number,
             window_id = %live_window_id,
-            "Issue Monitor launch refused: the Issue's worktree already has a live agent pane"
+            "Issues launch refused: the Issue's worktree already has a live agent pane"
         );
-        let mut events = match delivery_id {
-            Some(delivery_id) => match self.claim_issue_monitor_launch_delivery(
-                project_root,
-                issue_number,
-                delivery_id,
-                live_window_id,
-            ) {
-                Ok(true) => self.issue_monitor_launch_completed_delivery_events(
-                    project_root,
-                    issue_number,
-                    live_window_id,
-                    Some(delivery_id),
-                ),
-                Ok(false) => return Vec::new(),
-                Err(error) => {
-                    return self.issue_monitor_control_error_events(
-                        Some(project_root),
-                        None,
-                        error,
-                        "adopt-live-issue-window",
-                        Some(issue_number),
-                    )
-                }
-            },
-            None => self.issue_monitor_launch_succeeded_delivery_events(
-                project_root,
-                issue_number,
-                live_window_id,
-                None,
-            ),
-        };
+        let mut events = self.queue_issue_monitor_launch_delivery_ack(
+            project_root,
+            issue_number,
+            live_window_id,
+            delivery_id,
+            false,
+            None,
+        );
         events.push(OutboundEvent::project(
             context.project_key.clone(),
             BackendEvent::IssueMonitorToast {
+                host_notice: false,
                 notification_transition: None,
                 notification_transition_id: None,
                 level: "warn".to_string(),
                 message: format!(
-                    "Issue Monitor did not open a second pane for #{issue_number}: window {live_window_id} is already working it"
+                    "Issues did not open a second pane for #{issue_number}: window {live_window_id} is already working it"
                 ),
                 issue_number: Some(issue_number),
             },
@@ -3509,15 +5882,34 @@ impl AppRuntime {
             delivery.issue_number == issue_number && delivery.delivery_id == delivery_id
         })?;
         let bound_window_id = delivery.materializer_window_id.as_deref()?;
-        let window_id = tab
+        let window = tab
             .workspace
             .persisted()
             .windows
             .iter()
-            .map(|window| combined_window_id(&tab_id, &window.id))
-            .find(|window_id| window_id == bound_window_id)?;
+            .find(|window| combined_window_id(&tab_id, &window.id) == bound_window_id)?;
+        // Window IDs can be reused after close. The old reservation alone
+        // cannot authorize adopting or closing its current occupant.
+        let owners = [
+            window.linked_issue_number,
+            self.issue_monitor_pending_feedback_for_window(bound_window_id, &tab.project_root)
+                .and_then(|feedback| feedback.issue_monitor_issue_number),
+            window.session_id.as_deref().and_then(|session_id| {
+                self.launch_wizard_cache
+                    .session_by_id(session_id)
+                    .and_then(|session| session.linked_issue_number)
+            }),
+        ];
+        if !owners.contains(&Some(issue_number))
+            || owners
+                .into_iter()
+                .flatten()
+                .any(|owner| owner != issue_number)
+        {
+            return None;
+        }
         Some((
-            window_id,
+            bound_window_id.to_string(),
             delivery.materialized_window_id.as_deref() == Some(bound_window_id),
             delivery.workspace_durable_window_id.as_deref() == Some(bound_window_id),
         ))
@@ -3580,6 +5972,7 @@ impl AppRuntime {
             Ok(None) => vec![OutboundEvent::project(
                 context.project_key.clone(),
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "warn".to_string(),
@@ -3627,7 +6020,7 @@ impl AppRuntime {
         &mut self,
         requested_project_root: &Path,
         request: SilentIssueMonitorLaunchRequest,
-        prepared: Option<Result<IssueMonitorLaunchPreparation, String>>,
+        prepared: Option<PreparedIssueMonitorDelivery>,
     ) -> Result<Option<Vec<OutboundEvent>>, String> {
         let context = self
             .project_context_for_root(requested_project_root)
@@ -3641,59 +6034,36 @@ impl AppRuntime {
             delivery_id,
             launch_session_strategy,
         } = request;
+        let mut phase_started = IssueMonitorGuiPhases::new(self.blocking_tasks.clone());
+        let correlation_delivery_id = delivery_id.clone();
         let Some(tab_id) = self.issue_monitor_tab_id_for_project_root(requested_project_root)
         else {
             return Err("Project tab not found".to_string());
         };
-        let (project_kind, migration_pending, project_root, proposed_window_id) = {
+        let (project_kind, migration_pending, project_root) = {
             let Some(tab) = self.tab(&tab_id) else {
                 return Err("Project tab not found".to_string());
             };
-            (
-                tab.kind,
-                tab.migration_pending,
-                tab.project_root.clone(),
-                combined_window_id(
-                    &tab_id,
-                    &tab.workspace.next_window_id_preview(WindowPreset::Agent),
-                ),
-            )
+            (tab.kind, tab.migration_pending, tab.project_root.clone())
         };
-        if let Some(delivery_id) = delivery_id.as_deref() {
-            // Claim the existing pane when adopting it: a proposed new ID
-            // would incorrectly ask for another slot at a saturated cap.
-            let claim_window_id = review_prompt
-                .is_none()
-                .then(|| {
-                    self.live_issue_agent_window(
-                        &tab_id,
-                        issue_number,
-                        &knowledge_launch_target_branch_name(linked_issue_kind, issue_number),
-                    )
-                })
-                .flatten()
-                .unwrap_or_else(|| proposed_window_id.clone());
-            match self.claim_issue_monitor_launch_delivery(
-                &project_root,
-                issue_number,
-                delivery_id,
-                &claim_window_id,
-            ) {
-                Ok(true) => {}
-                Ok(false) => return Ok(Some(Vec::new())),
-                Err(error) => {
-                    return Ok(Some(self.issue_monitor_control_error_events(
-                        Some(&project_root),
-                        None,
-                        error,
-                        "claim-launch-delivery",
-                        Some(issue_number),
-                    )));
-                }
-            }
-        }
+        record_issue_monitor_gui_phase(
+            "monitor_gui_capture",
+            &mut phase_started,
+            issue_number,
+            correlation_delivery_id.as_deref(),
+        );
+        let prepared_claim = prepared
+            .as_ref()
+            .and_then(|prepared| prepared.claim.clone());
+        let prepared_autonomous_mode = prepared.as_ref().map(|prepared| prepared.autonomous_mode);
+        let prepared_answered_handoff_pending = prepared
+            .as_ref()
+            .map(|prepared| prepared.answered_handoff_pending);
+        let mut prepared_admission = prepared
+            .as_ref()
+            .and_then(|prepared| prepared.admission.clone());
         if project_kind != gwt::ProjectKind::Git {
-            return Err("Issue Monitor launch requires a Git project".to_string());
+            return Err("Issues launch requires a Git project".to_string());
         }
         if migration_pending {
             return Err(
@@ -3702,7 +6072,7 @@ impl AppRuntime {
         }
 
         // Preparation failures still belong to the exact claimed delivery.
-        let mut prepared = match prepared.transpose()? {
+        let mut prepared = match prepared.map(|prepared| prepared.result).transpose()? {
             Some(IssueMonitorLaunchPreparation::Answer(resume)) => {
                 let agent_id = resume.session.agent_id.command().to_string();
                 let target_branch =
@@ -3715,7 +6085,11 @@ impl AppRuntime {
                     linked_issue_kind,
                     delivery_id,
                     &agent_id,
-                    Some(Ok(Some(*resume))),
+                    Some(Ok(PreparedIssueMonitorResumeAttempt {
+                        resume: Some(*resume),
+                        fresh_reason: None,
+                    })),
+                    prepared_admission.take(),
                 )?;
                 return events.map(Some).ok_or_else(|| {
                     "answered autonomous handoff requires its exact Session".to_string()
@@ -3728,13 +6102,13 @@ impl AppRuntime {
         // An answer belongs to its asking Session. Auto settings may have
         // changed provider, model, or tier while the question was pending;
         // defer that selection until the next producing launch.
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project_root);
+        let prefs_path = issue_monitor_prepared_prefs_path(&context);
         let auto_answer_pending = prepared.is_none()
             && review_prompt.is_none()
             && gwt::load_issue_monitor_prefs(&prefs_path)
                 .map_err(|error| error.to_string())?
                 .launch_auto
-            && gwt::preserve_answered_handoff_resume_strategy_from_prefs(&prefs_path, issue_number)
+            && pending_answered_handoff(&prefs_path, issue_number)
                 .map_err(|error| error.to_string())?;
         if auto_answer_pending {
             let handoff =
@@ -3770,6 +6144,7 @@ impl AppRuntime {
                 delivery_id,
                 agent_id,
                 None,
+                None,
             )?;
             return events.map(Some).ok_or_else(|| {
                 "answered autonomous handoff requires its exact Session".to_string()
@@ -3778,11 +6153,12 @@ impl AppRuntime {
 
         let base_branch_name = match prepared.as_ref() {
             Some(facts) => facts.base_branch.clone(),
-            None => gwt::start_work::resolve_launch_agent_base_branch(&project_root)?,
+            None => gwt::issue_monitor::issue_monitor_implementation_base_branch(&project_root)?,
         };
         let IssueMonitorLaunchProfileChoice {
             profiles: previous_profiles,
             selected_agent_id,
+            selected_agent_member_id,
             skipped: skipped_candidates,
             tier,
         } = prepared
@@ -3813,8 +6189,14 @@ impl AppRuntime {
         // funnels through the normal launch-failed path, so the active slot
         // is released instead of burning on a provider login screen.
         if prepared.is_none()
-            && (self.issue_monitor_provider_auth_probe)(&profile_agent_id)
-                == gwt::issue_monitor::ProviderAuthState::Unauthenticated
+            && previous_profiles
+                .preferred_profile()
+                .is_some_and(|profile| {
+                    issue_monitor_launch_provider_signed_out(
+                        profile,
+                        self.issue_monitor_provider_auth_probe,
+                    )
+                })
         {
             return Err(gwt::issue_monitor::provider_unauthenticated_message(
                 &profile_agent_id,
@@ -3832,45 +6214,21 @@ impl AppRuntime {
         );
         let launch_profiles = previous_profiles.clone();
         let answered_handoff_pending = review_prompt.is_none()
-            && gwt::preserve_answered_handoff_resume_strategy_from_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
-                issue_number,
-            )
-            .ok()
-            .unwrap_or(false);
+            && prepared_answered_handoff_pending.unwrap_or_else(|| {
+                pending_answered_handoff(
+                    &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
+                    issue_number,
+                )
+                .ok()
+                .unwrap_or(false)
+            });
 
-        let materializer_id = self.issue_monitor_materializer_id.clone();
-        let record_launch_tier = || -> Result<(), String> {
-            if review_prompt.is_none() {
-                if let Some(tier) = tier {
-                    gwt::try_mutate_issue_monitor_prefs(
-                        &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
-                        |prefs| {
-                            if let Some(delivery_id) = delivery_id.as_deref() {
-                                if !prefs.record_launch_delivery_tier(
-                                    issue_number,
-                                    delivery_id,
-                                    &materializer_id,
-                                    &proposed_window_id,
-                                    tier,
-                                ) {
-                                    return Err(std::io::Error::other(
-                                        "launch tier no longer matches the claimed delivery window",
-                                    ));
-                                }
-                            }
-                            prefs.record_tier_launch(issue_number, tier);
-                            Ok(())
-                        },
-                    )
-                    .map_err(|error| {
-                        format!("Could not record Issue Monitor launch tier: {error}")
-                    })?;
-                }
-            }
-            Ok(())
-        };
-
+        record_issue_monitor_gui_phase(
+            "monitor_gui_profile",
+            &mut phase_started,
+            issue_number,
+            correlation_delivery_id.as_deref(),
+        );
         // FR-022: an Issue whose agent window was previously closed without a
         // merge keeps a resumable session. Re-engage by resuming that session
         // (continuing the conversation) instead of launching a fresh agent.
@@ -3894,17 +6252,20 @@ impl AppRuntime {
                     issue_number,
                     &live_window_id,
                     delivery_id.as_deref(),
+                    prepared_claim.as_ref().is_some_and(|(window_id, result)| {
+                        window_id == &live_window_id && matches!(result, Ok(true))
+                    }),
                 )));
             }
         }
         // Auto uses a fresh launch even at the same tier index: an override
         // may have changed that tier's model or effort since the last launch.
-        let resume_holder_window_id = if review_prompt.is_none()
+        let resume_fresh_reason = if review_prompt.is_none()
             && tier.is_none()
             && (launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe
                 || answered_handoff_pending)
         {
-            let (events, holder_window_id) = self.silent_issue_monitor_resume_events(
+            let (events, fresh_reason) = self.silent_issue_monitor_resume_events(
                 &tab_id,
                 &project_root,
                 &target_branch,
@@ -3912,75 +6273,97 @@ impl AppRuntime {
                 linked_issue_kind,
                 delivery_id.clone(),
                 &profile_agent_id,
-                prepared
-                    .as_mut()
-                    .map(|facts| std::mem::replace(&mut facts.resume, Ok(None))),
+                prepared.as_mut().map(|facts| {
+                    std::mem::replace(
+                        &mut facts.resume,
+                        Ok(PreparedIssueMonitorResumeAttempt::default()),
+                    )
+                }),
+                prepared_admission.clone(),
             )?;
             if let Some(mut events) = events {
                 // SPEC #3914 FR-007: a resumed launch reports its skipped
                 // candidates like a fresh one. An empty vector means the
                 // delivery stays pending, so nothing launched to report on.
                 if !events.is_empty() {
-                    record_launch_tier()?;
                     events.extend(non_head_selection_toast);
                 }
                 return Ok(Some(events));
             }
-            holder_window_id
+            fresh_reason
         } else {
             None
         };
 
-        let mut session = self.build_knowledge_launch_wizard_session(
-            &tab_id,
-            &project_root,
-            &base_branch_name,
+        record_issue_monitor_gui_phase(
+            "monitor_gui_resume",
+            &mut phase_started,
             issue_number,
-            linked_issue_kind,
-            previous_profiles,
+            correlation_delivery_id.as_deref(),
         );
-        session.wizard.use_profile_launch_preferences();
-        let initial_prompt = review_prompt.clone().unwrap_or_else(|| {
-            // Issue #4630: a launch that consumed an operator requeue carries
-            // the operator's reason, read from the exact durable delivery.
-            let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
-                issue_number,
-                delivery_id.as_deref(),
-            );
-            // Issue #5043: a relaunch whose owner branch still holds
-            // undelivered source is told to deliver it, not to close over it.
-            let delivery = gwt::issue_monitor_owner_branch_delivery(
-                &project_root,
-                &base_branch_name,
-                &target_branch,
-            );
-            gwt::append_issue_monitor_requeue_reason(
-                gwt::issue_monitor_launch_prompt_for_base(
-                    linked_issue_kind,
-                    issue_number,
+        let prepared_fresh = prepared.as_mut().and_then(|facts| facts.fresh.take());
+        let (mut session, mut launch_request) = match prepared_fresh {
+            Some(fresh) => fresh?,
+            None => {
+                let mut session = self.build_knowledge_launch_wizard_session(
+                    &tab_id,
+                    &project_root,
                     &base_branch_name,
-                    delivery,
-                ),
-                requeue_reason.as_deref(),
-            )
-        });
-        session
-            .wizard
-            .apply(gwt::LaunchWizardAction::SetInitialPrompt {
-                value: initial_prompt,
-            });
-        session
-            .wizard
-            .apply(gwt::LaunchWizardAction::UseStartMethod {
-                method: gwt::LaunchWizardStartMethodKind::StartWithLastSettings,
-            });
-        let mut launch_request = self.resolve_silent_issue_monitor_launch_request(
-            &mut session,
-            &project_root,
-            launch_profiles,
-            prepared.and_then(|facts| facts.hydration),
-        )?;
+                    issue_number,
+                    linked_issue_kind,
+                    previous_profiles,
+                );
+                session.wizard.use_profile_launch_preferences();
+                let initial_prompt = review_prompt.clone().unwrap_or_else(|| {
+                    // Issue #4630: a launch that consumed an operator requeue carries
+                    // the operator's reason, read from the exact durable delivery.
+                    let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
+                        &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
+                        issue_number,
+                        delivery_id.as_deref(),
+                    );
+                    // Issue #5043: a relaunch whose owner branch still holds
+                    // undelivered source is told to deliver it, not to close over it.
+                    let delivery = gwt::issue_monitor_owner_branch_delivery(
+                        &project_root,
+                        &base_branch_name,
+                        &target_branch,
+                    );
+                    append_issue_monitor_completed_slice_handoff(
+                        gwt::append_issue_monitor_requeue_reason(
+                            gwt::issue_monitor_launch_prompt_for_base(
+                                linked_issue_kind,
+                                issue_number,
+                                &base_branch_name,
+                                delivery,
+                            ),
+                            requeue_reason.as_deref(),
+                        ),
+                        &project_root,
+                        &target_branch,
+                        issue_number,
+                        launch_session_strategy,
+                    )
+                });
+                session
+                    .wizard
+                    .apply(gwt::LaunchWizardAction::SetInitialPrompt {
+                        value: initial_prompt,
+                    });
+                session
+                    .wizard
+                    .apply(gwt::LaunchWizardAction::UseStartMethod {
+                        method: gwt::LaunchWizardStartMethodKind::StartWithLastSettings,
+                    });
+                let launch_request = self.resolve_silent_issue_monitor_launch_request(
+                    &mut session,
+                    &project_root,
+                    launch_profiles,
+                    None,
+                )?;
+                (session, launch_request)
+            }
+        };
         // Any path that reaches this point is a raw fresh launch: either the
         // durable policy requires it, the exact-resume preflight failed closed,
         // no candidate exists, or this is an independent review. Preserve the
@@ -3990,17 +6373,19 @@ impl AppRuntime {
             config.resume_session_id = None;
         }
         // Issue #4217 (AC-2): every launch that reaches this path was started
-        // by the Issue Monitor, so the route is recorded before — and
+        // by Issues, so the route is recorded before — and
         // independently of — the `autonomous_mode` preference read below.
         launch_request.set_issue_monitor_launch_route();
         // SPEC #3200 T-040/FR-006: in unattended autonomous mode the
         // monitor-launched implementation agent must not stall on a permission
         // prompt. Default OFF leaves the SPEC #3165 human-gated launch untouched.
-        let autonomous_mode = gwt::load_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
-        )
-        .map(|prefs| prefs.autonomous_mode)
-        .unwrap_or(false);
+        let autonomous_mode = prepared_autonomous_mode.unwrap_or_else(|| {
+            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+                &project_root,
+            ))
+            .map(|prefs| prefs.autonomous_mode)
+            .unwrap_or(false)
+        });
         launch_request.force_skip_permissions_for_autonomous(autonomous_mode);
         // Issue #4543 AC-6: nothing else names this launch surface, and both
         // steps above changed what the already-built config means. Re-decide
@@ -4052,26 +6437,20 @@ impl AppRuntime {
             launch_request.set_review_dispatch_context(reviewed_sha);
             session.workspace_resume_context = None;
         }
-        let launch_index = self
-            .tab(&session.tab_id)
-            .map(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .filter(|window| window.preset == WindowPreset::Agent)
-                    .count()
-            })
-            .unwrap_or(0);
-        let geometry = issue_monitor_auto_launch_geometry(launch_index);
+        record_issue_monitor_gui_phase(
+            "monitor_gui_config",
+            &mut phase_started,
+            issue_number,
+            correlation_delivery_id.as_deref(),
+        );
+
         let issue_monitor_session_mode = match &launch_request {
             LaunchWizardLaunchRequest::Agent(config) => Some(config.session_mode),
             LaunchWizardLaunchRequest::Shell(_) => None,
         };
-        record_launch_tier()?;
         let feedback = LaunchFeedbackContext {
             client_id: "__issue_monitor__".to_string(),
-            title: "Issue Monitor".to_string(),
+            title: "Issues".to_string(),
             issue_monitor_issue_number: Some(issue_number),
             issue_monitor_delivery_id: delivery_id,
             issue_monitor_project_root: Some(project_root.clone()),
@@ -4084,37 +6463,53 @@ impl AppRuntime {
         };
         let mut events = match launch_request {
             LaunchWizardLaunchRequest::Agent(config) => self
-                .spawn_agent_window_with_feedback_at_geometry(
+                .spawn_agent_window_with_monitor_intent(
                     &session.tab_id,
                     *config,
-                    geometry,
                     session.workspace_resume_context.clone(),
                     feedback,
+                    prepared_admission.take().transpose()?,
+                    tier,
+                    false,
+                    if review_prompt.is_some() {
+                        None
+                    } else {
+                        selected_agent_member_id
+                    },
                 )?,
             LaunchWizardLaunchRequest::Shell(_) => {
-                return Err("Issue Monitor automatic launch requires an agent target".to_string());
+                return Err("Issues automatic launch requires an agent target".to_string());
             }
         };
-        if let Some(holder_window_id) = resume_holder_window_id {
-            events.push(OutboundEvent::project(context.project_key.clone(), BackendEvent::IssueMonitorToast {
-                notification_transition: None,
-                notification_transition_id: None,
-                level: "warn".to_string(),
-                message: format!(
-                    "Issue Monitor started a fresh session because native conversation is already held by window {holder_window_id}"
-                ),
-                issue_number: Some(issue_number),
-            }));
+        record_issue_monitor_gui_phase(
+            "monitor_gui_spawn",
+            &mut phase_started,
+            issue_number,
+            correlation_delivery_id.as_deref(),
+        );
+        if let Some(reason) = resume_fresh_reason {
+            events.push(OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::IssueMonitorToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "warn".to_string(),
+                    message: format!("Issues started a fresh session because {reason}"),
+                    issue_number: Some(issue_number),
+                },
+            ));
         }
         events.extend(non_head_selection_toast);
         let message = if review_prompt.is_some() {
-            "Issue Monitor independent review launched".to_string()
+            "Issues independent review launched".to_string()
         } else {
-            "Issue Monitor launch requested".to_string()
+            "Issues launch requested".to_string()
         };
         events.push(OutboundEvent::project(
             context.project_key.clone(),
             BackendEvent::IssueMonitorToast {
+                host_notice: false,
                 notification_transition: None,
                 notification_transition_id: None,
                 level: "info".to_string(),
@@ -4126,8 +6521,8 @@ impl AppRuntime {
     }
 
     /// FR-022: resume an existing agent session for `target_branch` when one is
-    /// available, instead of launching a fresh agent. Returns `Ok(None)` when no
-    /// resumable session exists so the caller falls back to a fresh launch.
+    /// available, instead of launching a fresh agent. When no resume is scheduled,
+    /// return its fallback reason so a successful fresh launch can report it.
     #[allow(clippy::too_many_arguments)]
     fn silent_issue_monitor_resume_events(
         &mut self,
@@ -4138,12 +6533,14 @@ impl AppRuntime {
         linked_issue_kind: gwt::LinkedIssueKind,
         delivery_id: Option<String>,
         profile_agent_id: &str,
-        prepared: Option<Result<Option<PreparedIssueMonitorResume>, String>>,
+        prepared: Option<Result<PreparedIssueMonitorResumeAttempt, String>>,
+        prepared_admission: Option<
+            Result<super::launch::PreparedIssueMonitorSpawnAdmission, String>,
+        >,
     ) -> Result<(Option<Vec<OutboundEvent>>, Option<String>), String> {
         let context = self
             .project_context(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
         let prepared = match prepared {
             Some(prepared) => prepared?,
             None => prepare_issue_monitor_resume(
@@ -4155,177 +6552,121 @@ impl AppRuntime {
                 &self.sessions_dir,
                 &self.launch_wizard_cache,
                 &self.profile_config_path(),
+                delivery_id.as_deref(),
                 issue_monitor_resume_handoff(project_root, issue_number),
             )?,
         };
         let Some(PreparedIssueMonitorResume {
             session,
+            saved_switch,
             autonomous_handoff,
             mut config,
             workspace_resume_context,
+            execution_blocked,
+            worktree_exists,
+            autonomous_mode,
+            handoff_delivery,
             ..
-        }) = prepared
+        }) = prepared.resume
         else {
-            return Ok((None, None));
+            return Ok((None, prepared.fresh_reason.map(str::to_string)));
         };
         if let Some(holder_window_id) = self.issue_monitor_native_conversation_holder(&session) {
             let Some(handoff) = autonomous_handoff.as_ref() else {
-                return Ok((None, Some(holder_window_id)));
+                if saved_switch {
+                    return Err("Saved Work still has a live conversation holder".into());
+                }
+                return Ok((
+                    None,
+                    Some(format!(
+                        "native conversation is already held by window {holder_window_id}"
+                    )),
+                ));
             };
             if !self.active_agent_sessions.contains_key(&holder_window_id) {
+                if handoff_delivery.is_some() {
+                    return Err("autonomous answer holder stopped before submit".to_string());
+                }
                 // A materializing window reserves the native writer identity
                 // but is not yet a conversation that can accept an answer.
+                tracing::warn!(target: "gwt.launch.timing", issue_number, %holder_window_id,
+                    reason = "answer holder has not published its Session", "Issues answer delivery deferred");
                 return Ok((Some(Vec::new()), None));
             }
-            let Some(pane) = self
-                .runtimes
-                .get(&holder_window_id)
-                .map(|runtime| runtime.pane.clone())
-            else {
-                // The exact conversation is known to be owned or currently
-                // materializing, but there is no writable live pane yet. Keep
-                // the durable delivery pending instead of launching a second
-                // writer or consuming the answer.
+            let Some(runtime) = self.runtimes.get(&holder_window_id) else {
+                tracing::warn!(target: "gwt.launch.timing", issue_number, %holder_window_id,
+                    reason = "answer holder has no connected owner runtime", "Issues answer delivery deferred");
                 return Ok((Some(Vec::new()), None));
             };
+            let client = runtime.client.clone();
+            let owner_pane_id = runtime.owner_pane_id.clone();
+            let runtime_incarnation = runtime.incarnation;
+            let owner_identity = runtime.owner_identity.clone();
             let local_delivery_key = delivery_id
                 .clone()
                 .unwrap_or_else(|| format!("handoff:{}", handoff.handoff_id));
-            if matches!(
-                self.issue_monitor_launch_deliveries.get(&local_delivery_key),
-                Some(super::IssueMonitorLaunchDeliveryState::Materializing { window_id, .. })
-                    if window_id == &holder_window_id
-            ) {
-                return Ok((Some(Vec::new()), None));
-            }
-            if let Some(delivery_id) = delivery_id.as_deref() {
-                match self.claim_issue_monitor_launch_delivery(
-                    project_root,
-                    issue_number,
-                    delivery_id,
-                    &holder_window_id,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => return Ok((Some(Vec::new()), None)),
-                    Err(error) => {
-                        return Err(format!(
-                            "failed to bind the autonomous answer delivery to live window \
-                             {holder_window_id}: {error}"
-                        ));
-                    }
-                }
-            }
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
-                &prefs_path,
-                issue_number,
-                &now,
-            )
-            .map_err(|error| format!("failed to prepare the autonomous answer: {error}"))?
+            if matches!(self.issue_monitor_launch_deliveries.get(&local_delivery_key),
+                Some(super::IssueMonitorLaunchDeliveryState::Materializing { window_id, .. }) if window_id == &holder_window_id)
             {
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ready(prepared)) => prepared,
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Backoff {
-                    retry_not_before,
-                    ..
-                }) => {
-                    return Err(format!(
-                        "answered autonomous handoff delivery is in backoff until {retry_not_before}"
-                    ));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::InFlight { .. }) => {
-                    return Ok((Some(Vec::new()), None));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ambiguous { reason, .. }) => {
-                    return Err(reason);
-                }
-                None => return Ok((Some(Vec::new()), None)),
-            };
-            let record_pre_submit_failure =
-                |message: &str| match gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                    &prefs_path,
-                    &prepared.handoff_id,
-                    &prepared.session_id,
-                    prepared.attempt,
-                    message,
-                    &now,
-                ) {
-                    Ok(_) => message.to_string(),
-                    Err(error) => {
-                        format!("{message}; failed to record bounded retry: {error}")
-                    }
-                };
-            let target = match super::autonomous_handoff_delivery_target_for_session(
-                &session,
-                issue_number,
-                &holder_window_id,
-                delivery_id.as_deref(),
-                &self.issue_monitor_materializer_id,
-            ) {
-                Ok(target) => target,
-                Err(error) => return Err(record_pre_submit_failure(&error)),
-            };
-            let bound = match gwt::bind_autonomous_handoff_delivery_target_from_prefs(
-                &prefs_path,
-                &prepared.handoff_id,
-                &prepared.session_id,
-                prepared.attempt,
-                &target,
-            ) {
-                Ok(bound) => bound,
-                Err(error) => {
-                    let error = format!("failed to bind the autonomous answer target: {error}");
-                    return Err(record_pre_submit_failure(&error));
-                }
-            };
-            if !bound {
-                let error = "autonomous answer target no longer matches its durable attempt";
-                return Err(record_pre_submit_failure(error));
+                tracing::warn!(target: "gwt.launch.timing", issue_number, %holder_window_id,
+                    reason = "exact answer delivery already materializing", "Issues answer delivery deferred");
+                return Ok((Some(Vec::new()), None));
             }
             self.issue_monitor_launch_deliveries.insert(
                 local_delivery_key.clone(),
                 super::IssueMonitorLaunchDeliveryState::Materializing {
                     window_id: holder_window_id.clone(),
                     started_at: std::time::Instant::now(),
+                    accepted_owner: None,
+                    observation_error_reported: false,
                 },
             );
             let proxy = self.proxy.clone();
             let project_root = project_root.to_path_buf();
-            let worker_holder_window_id = holder_window_id.clone();
-            let worker_delivery_id = delivery_id.clone();
-            let worker_local_delivery_key = local_delivery_key.clone();
-            let handoff_id = prepared.handoff_id.clone();
-            let handoff_session_id = prepared.session_id.clone();
-            let attempt = prepared.attempt;
-            let prompt = format!("{}\r", prepared.prompt);
+            let failed_key = local_delivery_key.clone();
             if let Err(error) = self.blocking_tasks.try_spawn(move || {
-                let result = super::pty_io::write_pane_input_and_submit_blocking(&pane, &prompt);
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())
+                    .and_then(|runtime| {
+                        runtime.block_on(client.command(
+                            gwt::project_runtime::events::OwnerCommand::DeliverAutonomousAnswer {
+                                id: owner_pane_id.clone(),
+                                incarnation: runtime_incarnation,
+                                issue_number,
+                                delivery_id: delivery_id.clone(),
+                            },
+                        ))
+                    });
+                let mut submitted = false;
+                let result = result.and_then(|receipt| {
+                    if receipt["id"].as_str() != Some(owner_pane_id.as_str())
+                        || receipt["incarnation"].as_u64() != Some(runtime_incarnation)
+                    {
+                        return Err("autonomous answer owner receipt identity changed".into());
+                    }
+                    submitted = receipt["submitted"] == true;
+                    Ok(())
+                });
                 proxy.send(UserEvent::IssueMonitorAnswerDeliveryComplete(
                     super::IssueMonitorAnswerDelivery {
                         project_root,
                         issue_number,
-                        holder_window_id: worker_holder_window_id,
-                        delivery_id: worker_delivery_id,
-                        local_delivery_key: worker_local_delivery_key,
-                        handoff_id,
-                        session_id: handoff_session_id,
-                        attempt,
+                        holder_window_id,
+                        delivery_id,
+                        local_delivery_key,
+                        owner_pane_id,
+                        runtime_incarnation,
+                        owner_identity,
+                        submitted,
                         result,
                     },
                 ));
             }) {
-                self.issue_monitor_launch_deliveries
-                    .remove(&local_delivery_key);
-                let _ = gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                    &prefs_path,
-                    &prepared.handoff_id,
-                    &prepared.session_id,
-                    prepared.attempt,
-                    &error,
-                    &now,
-                );
+                self.issue_monitor_launch_deliveries.remove(&failed_key);
                 return Err(format!(
-                    "failed to schedule the autonomous answer delivery to live window \
-                     {holder_window_id}: {error}"
+                    "failed to schedule the autonomous answer owner request: {error}"
                 ));
             }
             return Ok((Some(Vec::new()), None));
@@ -4333,22 +6674,17 @@ impl AppRuntime {
         // A Blocked owner cannot regain producing authority through Resume:
         // execution.continue requires execution.reopen first. Preserve native
         // writer/answer handling above, then use the normal fresh-launch path.
-        if session.linked_issue_number == Some(issue_number)
-            && gwt::cli::execution_state::load(&session.worktree_path)
-                .map_err(|error| format!("failed to inspect Monitor resume authority: {error}"))?
-                .is_some_and(|record| {
-                    record.owner_number == issue_number
-                        && record.status
-                            == gwt::cli::execution_state::ExecutionControlStatus::Blocked
-                })
-        {
+        if execution_blocked {
+            if saved_switch {
+                return Err("Saved Work execution is blocked".into());
+            }
             if autonomous_handoff.is_some() {
                 return Err(
                     "answered autonomous handoff requires execution.reopen before Resume"
                         .to_string(),
                 );
             }
-            return Ok((None, None));
+            return Ok((None, Some("the previous execution is blocked".to_string())));
         }
         // Issue #5696: terminal Work cannot rebound in the same Session,
         // including a Completed owner that has been reopened. The Resume
@@ -4358,28 +6694,32 @@ impl AppRuntime {
             && gwt::continuation_requires_new_session(project_root, &session)
                 .map_err(|error| format!("failed to inspect Monitor resume Work: {error}"))?
         {
+            if saved_switch {
+                return Err("Saved Work became terminal before continuing".into());
+            }
             if autonomous_handoff.is_some() {
                 return Err(
                     "answered autonomous handoff requires a fresh Session because its Work is terminal"
                         .to_string(),
                 );
             }
-            return Ok((None, None));
+            return Ok((
+                None,
+                Some("the previous Work requires a new Session".to_string()),
+            ));
         }
-        if !session.worktree_path.as_path().exists() {
+        if !worktree_exists {
             config.working_dir = None;
         }
-        if config.session_mode != gwt_agent::SessionMode::Resume {
-            return Ok((None, None));
+        if config.session_mode != gwt_agent::SessionMode::Resume && !saved_switch {
+            return Ok((
+                None,
+                Some("the stored Session has no exact resume handle".to_string()),
+            ));
         }
         // Issue #4217 (AC-2): a resumed monitor launch is still a monitor
         // launch. The route is stamped whatever the preference below says.
         config.launch_route = gwt_agent::LaunchRoute::Autonomous;
-        let autonomous_mode = gwt::load_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
-        )
-        .map(|prefs| prefs.autonomous_mode)
-        .unwrap_or(false);
         if autonomous_mode {
             config.env_vars.insert(
                 gwt::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV.to_string(),
@@ -4390,96 +6730,43 @@ impl AppRuntime {
                 issue_number.to_string(),
             );
         }
-        // Write-ahead before the exact Resume is scheduled. The protected
-        // prompt is consumed only by this launch; UserPromptSubmit supplies
-        // the semantic receipt that marks it delivered.
-        let autonomous_delivery_attempt = if autonomous_handoff.is_some() {
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            match gwt::prepare_autonomous_handoff_delivery_from_prefs(
-                &prefs_path,
-                issue_number,
-                &now,
-            )
-            .map_err(|error| format!("failed to prepare the autonomous answer: {error}"))?
-            {
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ready(prepared)) => {
-                    config.args.push(prepared.prompt.clone());
-                    Some(prepared)
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Backoff {
-                    retry_not_before,
-                    ..
-                }) => {
-                    return Err(format!(
-                        "answered autonomous handoff delivery is in backoff until {retry_not_before}"
-                    ));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::InFlight { .. }) => {
-                    return Ok((Some(Vec::new()), None));
-                }
-                Some(gwt::AutonomousHandoffDeliveryPreparation::Ambiguous { reason, .. }) => {
-                    return Err(reason);
-                }
-                None => return Ok((Some(Vec::new()), None)),
-            }
-        } else {
-            None
-        };
+        let deliver_pending_answer = autonomous_handoff.is_some();
         let workspace_resume_context = Some(workspace_resume_context);
-        let launch_index = self
-            .tab(tab_id)
-            .map(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .filter(|window| window.preset == WindowPreset::Agent)
-                    .count()
-            })
-            .unwrap_or(0);
-        let geometry = issue_monitor_auto_launch_geometry(launch_index);
+
         let feedback = LaunchFeedbackContext {
             client_id: "__issue_monitor__".to_string(),
-            title: "Issue Monitor".to_string(),
+            title: "Issues".to_string(),
             issue_monitor_issue_number: Some(issue_number),
-            issue_monitor_delivery_id: delivery_id,
+            issue_monitor_delivery_id: delivery_id.clone(),
             issue_monitor_project_root: Some(project_root.to_path_buf()),
             issue_monitor_session_mode: Some(config.session_mode),
-            issue_monitor_autonomous_handoff: autonomous_delivery_attempt.clone(),
+            issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
         };
-        let launch = self.spawn_agent_window_with_feedback_at_geometry(
+        let mut events = self.spawn_agent_window_with_monitor_intent(
             tab_id,
             config,
-            geometry,
             workspace_resume_context,
             feedback,
-        );
-        let mut events = match launch {
-            Ok(events) => events,
-            Err(error) => {
-                if let Some(prepared) = autonomous_delivery_attempt {
-                    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    let _ = gwt::record_autonomous_handoff_delivery_failure_from_prefs(
-                        &prefs_path,
-                        &prepared.handoff_id,
-                        &prepared.session_id,
-                        prepared.attempt,
-                        &error,
-                        &now,
-                    );
-                }
-                return Err(error);
-            }
-        };
+            prepared_admission.transpose()?,
+            None,
+            deliver_pending_answer,
+            None,
+        )?;
         events.push(OutboundEvent::project(
             context.project_key.clone(),
             BackendEvent::IssueMonitorToast {
+                host_notice: false,
                 notification_transition: None,
                 notification_transition_id: None,
                 level: "info".to_string(),
-                message: "Issue Monitor resumed existing session".to_string(),
+                message: if saved_switch {
+                    "Issues continued saved work"
+                } else {
+                    "Issues resumed existing session"
+                }
+                .to_string(),
                 issue_number: Some(issue_number),
             },
         ));
@@ -4491,6 +6778,34 @@ impl AppRuntime {
         candidate: &gwt_agent::Session,
     ) -> Option<String> {
         self.issue_monitor_native_conversation_holder_excluding(candidate, None)
+    }
+
+    fn issue_monitor_window_launch_pending(&self, window_id: &str) -> bool {
+        self.initial_launch_workers.contains_key(window_id)
+            || self.pending_launch_completions.contains_key(window_id)
+    }
+
+    pub(super) fn issue_monitor_window_is_live(&self, window_id: &str) -> bool {
+        // In-place restart retains the prior runtime until the new Pane is
+        // installed. Its exit receipt cannot release the current launch's writer.
+        if self.issue_monitor_window_launch_pending(window_id) {
+            return true;
+        }
+        // Display overlays can keep an exited quota/recovery pane Waiting or
+        // Running. Preserve that pane, but not its native writer reservation.
+        // Error alone may be a reader failure: only a local exit receipt proves
+        // that child is gone. A busy pane with no readable proof stays reserved.
+        self.window_pty_statuses.get(window_id) != Some(&WindowProcessStatus::Stopped)
+            && !self
+                .runtimes
+                .get(window_id)
+                .is_some_and(|runtime| runtime.exit_confirmed)
+            && self.window_status(window_id).is_some_and(|status| {
+                !matches!(
+                    status,
+                    WindowProcessStatus::Stopped | WindowProcessStatus::Error
+                )
+            })
     }
 
     pub(super) fn issue_monitor_native_conversation_holder_excluding(
@@ -4511,14 +6826,7 @@ impl AppRuntime {
             .find_map(|(window_id, active)| {
                 (excluded_window_id != Some(window_id.as_str())
                     && self.window_lookup.contains_key(window_id.as_str())
-                    && self
-                        .window_status(window_id.as_str())
-                        .is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        })
+                    && self.issue_monitor_window_is_live(window_id)
                     && matches_candidate(&active.session_id))
                 .then(|| window_id.clone())
             })
@@ -4554,65 +6862,13 @@ impl AppRuntime {
         previous_profiles: gwt::LaunchWizardPreviousProfiles,
         prepared_hydration: Option<LaunchWizardHydration>,
     ) -> Result<LaunchWizardLaunchRequest, String> {
-        let completion = session.wizard.completion.take().ok_or_else(|| {
-            session
-                .wizard
-                .error
-                .clone()
-                .unwrap_or_else(|| "Issue Monitor launch settings are incomplete".to_string())
-        })?;
-        let completion = match completion {
-            LaunchWizardCompletion::ResolveRuntime(_config) => {
-                let branch_name = session.wizard.branch_name.clone();
-                let preferred_agent_id = previous_profiles.preferred_agent_id().map(str::to_string);
-                let mut hydration = match prepared_hydration {
-                    Some(hydration) => hydration,
-                    None => resolve_launch_wizard_runtime_context_hydration(
-                        project_root,
-                        branch_name,
-                        self.launch_wizard_cache.clone(),
-                    )?,
-                };
-                // A silent fresh fallback must use the current saved Monitor
-                // profile, not a target-branch Quick Start Session. Leaving
-                // these entries populated lets the predecessor conversation
-                // overwrite the selected provider/model during hydration.
-                hydration.quick_start_entries.clear();
-                hydration.previous_profiles = Some(previous_profiles);
-                session.wizard.apply_runtime_context(hydration);
-                if let Some(agent_id) = preferred_agent_id {
-                    session
-                        .wizard
-                        .apply(gwt::LaunchWizardAction::SetAgent { agent_id });
-                }
-                session
-                    .wizard
-                    .apply(gwt::LaunchWizardAction::UseStartMethod {
-                        method: gwt::LaunchWizardStartMethodKind::StartWithLastSettings,
-                    });
-                session.wizard.completion.take().ok_or_else(|| {
-                    session.wizard.error.clone().unwrap_or_else(|| {
-                        "Issue Monitor launch settings are incomplete".to_string()
-                    })
-                })?
-            }
-            completion => completion,
-        };
-        match completion {
-            LaunchWizardCompletion::Launch(config) => Ok(*config),
-            LaunchWizardCompletion::UpdateAgent { .. } => {
-                Err("A CLI update is not an Issue Monitor launch".to_string())
-            }
-            LaunchWizardCompletion::FocusWindow { window_id } => Err(format!(
-                "Issue Monitor launch resolved to existing window {window_id}"
-            )),
-            LaunchWizardCompletion::Cancelled => {
-                Err("Issue Monitor launch was cancelled".to_string())
-            }
-            LaunchWizardCompletion::ResolveRuntime(_) => {
-                Err("Issue Monitor launch runtime context is unresolved".to_string())
-            }
-        }
+        resolve_silent_issue_monitor_launch_request_with_cache(
+            &self.launch_wizard_cache,
+            session,
+            project_root,
+            previous_profiles,
+            prepared_hydration,
+        )
     }
 
     pub(crate) fn handle_issue_launch_wizard_prepared(
@@ -4649,7 +6905,14 @@ impl AppRuntime {
                     issue_number,
                     linked_issue_kind,
                 ) {
-                    Ok(()) => vec![self.launch_wizard_state_outbound(&context)],
+                    Ok(()) => {
+                        let candidates =
+                            issue_plan_assignee_candidates(&project_root, &self.installed_tools());
+                        if let Some(session) = self.launch_wizard_for_mut(&context) {
+                            session.wizard.enable_issue_plan(candidates);
+                        }
+                        vec![self.launch_wizard_state_outbound(&context)]
+                    }
                     Err(error) => vec![OutboundEvent::reply(
                         &client_id,
                         knowledge_error_event(id, knowledge_kind, error, None, None),
@@ -4668,9 +6931,8 @@ impl AppRuntime {
         &mut self,
         context: &super::ProjectContext,
         action: gwt::LaunchWizardAction,
-        bounds: Option<WindowGeometry>,
     ) -> Vec<OutboundEvent> {
-        self.handle_launch_wizard_action_for_client(context, None, action, bounds)
+        self.handle_launch_wizard_action_for_client(context, None, action)
     }
 
     fn manual_launch_generation_disposition(
@@ -4798,7 +7060,7 @@ impl AppRuntime {
                         gwt_agent::SessionExecutionIdentity::from_session(&candidate)
                             .map_err(|error| error.to_string())?;
                     let recovery_identity =
-                        super::continuation::durable_launch_recovery_session_identity(
+                        gwt::session_launch::recovery::durable_launch_recovery_session_identity(
                             &self.sessions_dir,
                             candidate_session_id,
                         )?;
@@ -4935,16 +7197,17 @@ impl AppRuntime {
             | gwt::cli::execution_state::ExactSessionRuntimeDisposition::Defunct(proof) => {
                 Some(gwt_agent::ManualLaunchRuntimeEvidence::Proof(proof))
             }
-            gwt::cli::execution_state::ExactSessionRuntimeDisposition::Live => {
-                local_runtime_incarnation.map(|runtime_incarnation| {
+            gwt::cli::execution_state::ExactSessionRuntimeDisposition::Live => local_window_id
+                .as_deref()
+                .and_then(|id| self.runtimes.get(id))
+                .map(|runtime| {
                     gwt_agent::ManualLaunchRuntimeEvidence::Proof(
                         gwt_agent::ManualLaunchRuntimeProof {
-                            host_pid: std::process::id(),
-                            runtime_incarnation,
+                            host_pid: runtime.owner_identity.pid,
+                            runtime_incarnation: runtime.incarnation,
                         },
                     )
-                })
-            }
+                }),
             // Issue #3457: absence is exact evidence, not a missing proof.
             gwt::cli::execution_state::ExactSessionRuntimeDisposition::Absent => {
                 Some(gwt_agent::ManualLaunchRuntimeEvidence::Absent)
@@ -5008,7 +7271,7 @@ impl AppRuntime {
             }
             gwt::cli::execution_state::ExactSessionRuntimeDisposition::ChildExited => {
                 Ok(super::ManualLaunchGenerationDisposition::Unknown(
-                    "The holder's PTY process has exited. The next Issue Monitor scan releases its generation; retry after that scan."
+                    "The holder's PTY process has exited. The next Issues scan releases its generation; retry after that scan."
                         .to_string(),
                 ))
             }
@@ -5041,7 +7304,6 @@ impl AppRuntime {
         context: &super::ProjectContext,
         client_id: Option<&str>,
         action: gwt::LaunchWizardAction,
-        bounds: Option<WindowGeometry>,
     ) -> Vec<OutboundEvent> {
         if !self.project_context_is_current(context) {
             return Vec::new();
@@ -5141,7 +7403,7 @@ impl AppRuntime {
                     self.store_launch_wizard(session);
                     return vec![self.launch_wizard_state_outbound(context)];
                 }
-                let mut events = self.focus_existing_live_work_agent_events(window_id, bounds);
+                let mut events = self.focus_existing_live_work_agent_events(window_id);
                 events.push(self.launch_wizard_state_broadcast(context, None));
                 return events;
             }
@@ -5149,20 +7411,6 @@ impl AppRuntime {
                 fingerprint,
                 window_id,
             } => {
-                if bounds.is_none() {
-                    let error = "Viewport bounds are required before stopping the current holder"
-                        .to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                }
                 let mut fixed_wizard = session.wizard.clone();
                 fixed_wizard.holder_decision = None;
                 fixed_wizard.error = None;
@@ -5234,78 +7482,8 @@ impl AppRuntime {
                     self.store_launch_wizard(session);
                     return vec![self.launch_wizard_state_outbound(context)];
                 };
-                let Some(runtime_incarnation) = intent.local_runtime_incarnation else {
-                    let error =
-                        "The exact holder runtime incarnation is unavailable; no successor was started."
-                            .to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                };
-                if let Err(error) = self.stop_exact_manual_holder_runtime(
-                    window_id,
-                    runtime_incarnation,
-                    &intent.predecessor,
-                    true,
-                ) {
-                    let error = format!(
-                        "The holder could not be proven stopped; no successor was started: {error}"
-                    );
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                }
-                let stopped = gwt_agent::Session::load(
-                    &self
-                        .sessions_dir
-                        .join(format!("{}.toml", intent.predecessor.session_id)),
-                )
-                .ok()
-                .and_then(|session| {
-                    gwt_agent::SessionExecutionIdentity::from_session(&session).ok()
-                })
-                .flatten()
-                .is_some_and(|identity| {
-                    identity == intent.predecessor
-                        && matches!(
-                            gwt_agent::Session::load(
-                                &self
-                                    .sessions_dir
-                                    .join(format!("{}.toml", identity.session_id))
-                            )
-                            .map(|session| session.status),
-                            Ok(gwt_agent::AgentStatus::Stopped
-                                | gwt_agent::AgentStatus::Interrupted)
-                        )
-                });
-                if !stopped {
-                    let error = "The holder could not be proven stopped; no successor was started."
-                        .to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        action_stage,
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                }
+                // The expected identity describes the user's choice. The
+                // project owner performs the exact stop, handoff and preflight.
                 fixed_config.execution_intent = gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
                     operation_id: intent.operation_id,
                     expected_binding: intent.predecessor.execution_binding.identity.clone(),
@@ -5321,6 +7499,49 @@ impl AppRuntime {
                 apply_action = false;
             }
             _ => {}
+        }
+        if apply_action
+            && !session.wizard.launch_materialization_pending
+            && matches!(action, gwt::LaunchWizardAction::Submit)
+        {
+            let retained = self
+                .pending_launch_completions
+                .values()
+                .find_map(|pending| {
+                    let original = pending.manual_wizard.as_ref()?;
+                    (original.wizard_id == session.wizard_id
+                        && original.project_context == *context
+                        && pending.current.load(std::sync::atomic::Ordering::Acquire))
+                    .then(|| pending.manual_request.clone())
+                    .flatten()
+                });
+            if let Some(super::RemoteOwnerLaunchRequest::Agent { config, .. }) = retained {
+                let mut draft = session.wizard.clone();
+                draft.apply(gwt::LaunchWizardAction::Submit);
+                let unchanged = match draft.completion.take() {
+                    Some(LaunchWizardCompletion::Launch(request)) => match *request {
+                        LaunchWizardLaunchRequest::Agent(mut current) => {
+                            // A fresh form decision timestamp is not a settings edit.
+                            current.permission_decision.decided_at =
+                                config.permission_decision.decided_at;
+                            current.execution_intent = config.execution_intent.clone();
+                            matches!((serde_json::to_value(current), serde_json::to_value(&config)),
+                                (Ok(current), Ok(original)) if current == original)
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !unchanged {
+                    session.wizard.error = Some("The retained successor has different launch settings. Restore its original settings before retrying, or cancel this launch.".into());
+                    self.store_launch_wizard(session);
+                    return vec![self.launch_wizard_state_outbound(context)];
+                }
+                session.wizard.completion = Some(LaunchWizardCompletion::Launch(Box::new(
+                    LaunchWizardLaunchRequest::Agent(config),
+                )));
+                apply_action = false;
+            }
         }
         if apply_action {
             session.wizard.apply(action);
@@ -5418,6 +7639,34 @@ impl AppRuntime {
                 vec![self.launch_wizard_state_outbound(context)]
             }
             Some(LaunchWizardCompletion::Cancelled) => {
+                let retained =
+                    self.pending_launch_completions
+                        .iter()
+                        .find_map(|(window_id, pending)| {
+                            pending
+                                .manual_wizard
+                                .as_ref()
+                                .filter(|original| original.wizard_id == session.wizard_id)
+                                .map(|_| window_id.clone())
+                        });
+                if let Some(window_id) = retained {
+                    if let Some(pending) = self.pending_launch_completions.remove(&window_id) {
+                        pending
+                            .current
+                            .store(false, std::sync::atomic::Ordering::Release);
+                        let owner_id = pending.owner_pane_id.clone();
+                        let operation_id = pending.operation_id.clone();
+                        let client = pending.client_cell.clone();
+                        let ack = pending.cancel_ack.clone();
+                        let _ = self.blocking_tasks.try_spawn(move || {
+                            if let Ok(executor) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                                if let Err(error) = executor.block_on(super::cancel_remote_owner_launch(&owner_id, &operation_id, &client, &ack)) {
+                                    tracing::warn!(%error, "cancelled manual successor requires exact reconciliation");
+                                }
+                            }
+                        });
+                    }
+                }
                 vec![self.launch_wizard_state_broadcast(context, None)]
             }
             Some(LaunchWizardCompletion::FocusWindow { window_id }) => {
@@ -5447,7 +7696,7 @@ impl AppRuntime {
                     self.store_launch_wizard(session);
                     return vec![self.launch_wizard_state_outbound(context)];
                 };
-                if !tab.workspace.focus_window(&address.raw_id, None) {
+                if !tab.workspace.focus_window(&address.raw_id) {
                     let error = "The selected session window is no longer available".to_string();
                     Self::log_launch_wizard_error(
                         &session,
@@ -5511,19 +7760,6 @@ impl AppRuntime {
                         *config,
                     );
                 }
-                let Some(bounds) = bounds else {
-                    let error = "Viewport bounds are required to launch a window".to_string();
-                    Self::log_launch_wizard_error(
-                        &session,
-                        "launch_bounds",
-                        action_label,
-                        requested_agent_id.as_deref(),
-                        &error,
-                    );
-                    session.wizard.error = Some(error);
-                    self.store_launch_wizard(session);
-                    return vec![self.launch_wizard_state_outbound(context)];
-                };
                 session
                     .wizard
                     .mark_launch_materialization_pending("Preparing worktree...");
@@ -5536,7 +7772,6 @@ impl AppRuntime {
                         wizard_id: session.wizard_id.clone(),
                         client_id: client_id.map(str::to_string),
                         config,
-                        bounds,
                     });
                 self.store_launch_wizard(session);
                 vec![self.launch_wizard_state_outbound(context)]
@@ -5553,7 +7788,6 @@ impl AppRuntime {
         wizard_id: String,
         client_id: Option<String>,
         config: LaunchWizardLaunchRequest,
-        bounds: WindowGeometry,
     ) -> Vec<OutboundEvent> {
         let Some(pending_session) = self.project_states.values_mut().find_map(|state| {
             state
@@ -5580,6 +7814,68 @@ impl AppRuntime {
             .and_then(|_| self.tab(&session.tab_id))
             .map(|tab| tab.project_root.clone());
 
+        let retry_window = self.pending_launch_completions.iter().find_map(|(window, pending)| {
+            if !pending.current.load(std::sync::atomic::Ordering::Acquire)
+                || pending.context.as_ref() != Some(&context)
+                || self.window_lifecycle_generations.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner).get(window).copied() != Some(pending.generation) {
+                return None;
+            }
+            pending.manual_wizard.as_ref().filter(|original| {
+                original.wizard_id == wizard_id && original.project_context == context
+            }).and(pending.manual_request.as_ref()).and_then(|request| match (request, &config) {
+                (super::RemoteOwnerLaunchRequest::Agent { config: original, .. }, LaunchWizardLaunchRequest::Agent(current))
+                    if matches!((serde_json::to_value(original), serde_json::to_value(current)),
+                        (Ok(original), Ok(current)) if original == current) => Some(window.clone()),
+                _ => None,
+            })
+        });
+        if let Some(window_id) = retry_window {
+            let mut pending = self.pending_launch_completions.remove(&window_id).unwrap();
+            let request = pending.manual_request.clone().unwrap();
+            let requested_agent = match &request {
+                super::RemoteOwnerLaunchRequest::Agent { config, .. } => {
+                    config.agent_id.command().to_string()
+                }
+                _ => unreachable!(),
+            };
+            let result = self.queue_project_owner_launch_request(
+                &context,
+                window_id.clone(),
+                Some(pending.generation),
+                pending.operation_id.clone(),
+                request,
+            );
+            match result {
+                Ok(mut events) => {
+                    self.pending_launch_completions
+                        .get_mut(&window_id)
+                        .unwrap()
+                        .manual_wizard = Some(session.clone());
+                    if owns_visible_slot {
+                        self.store_launch_wizard(session);
+                        events.push(self.launch_wizard_state_outbound(&context));
+                    }
+                    events.extend(self.status_events(
+                        window_id,
+                        WindowProcessStatus::Starting,
+                        Some("Launching...".into()),
+                    ));
+                    return events;
+                }
+                Err(error) => {
+                    pending.manual_wizard = Some(session.clone());
+                    self.pending_launch_completions.insert(window_id, pending);
+                    return self.finish_launch_wizard_agent_spawn(
+                        session,
+                        owns_visible_slot,
+                        &requested_agent,
+                        Err(error),
+                    );
+                }
+            }
+        }
+
         match config {
             LaunchWizardLaunchRequest::Agent(config) => self.materialize_launch_wizard_agent_with(
                 session,
@@ -5604,11 +7900,20 @@ impl AppRuntime {
                             issue_monitor_autonomous_submit_started: false,
                             issue_monitor_review_dispatch: false,
                         });
-                    if let Some(target) = session.agent_kanban_target.clone() {
+                    if let Some(agent_member_id) =
+                        session.wizard.issue_plan_assignee_id().map(str::to_string)
+                    {
+                        runtime.spawn_agent_window_as_member(
+                            &session.tab_id,
+                            *config,
+                            workspace_resume_context,
+                            launch_feedback_context,
+                            agent_member_id,
+                        )
+                    } else if let Some(target) = session.agent_kanban_target.clone() {
                         runtime.spawn_agent_window_in_agent_kanban(
                             &session.tab_id,
                             *config,
-                            bounds,
                             workspace_resume_context,
                             launch_feedback_context,
                             target,
@@ -5617,7 +7922,6 @@ impl AppRuntime {
                         runtime.spawn_agent_window_with_feedback(
                             &session.tab_id,
                             *config,
-                            bounds,
                             workspace_resume_context,
                             launch_feedback_context,
                         )
@@ -5625,14 +7929,13 @@ impl AppRuntime {
                         runtime.spawn_agent_window(
                             &session.tab_id,
                             *config,
-                            bounds,
                             workspace_resume_context,
                         )
                     }
                 },
             ),
             LaunchWizardLaunchRequest::Shell(config) => {
-                match self.spawn_wizard_shell_window(&session.tab_id, *config, bounds) {
+                match self.spawn_wizard_shell_window(&session.tab_id, *config) {
                     Ok(mut events) => {
                         if owns_visible_slot {
                             events.insert(0, self.launch_wizard_state_broadcast(&context, None));
@@ -5663,9 +7966,9 @@ impl AppRuntime {
 
     pub(super) fn materialize_launch_wizard_agent_with<F>(
         &mut self,
-        mut session: LaunchWizardSession,
+        session: LaunchWizardSession,
         owns_visible_slot: bool,
-        mut config: Box<gwt_agent::LaunchConfig>,
+        config: Box<gwt_agent::LaunchConfig>,
         spawn: F,
     ) -> Vec<OutboundEvent>
     where
@@ -5679,31 +7982,37 @@ impl AppRuntime {
         if !self.project_context_is_current(&context) {
             return Vec::new();
         }
-        let manual_project_root = self
-            .tab(&session.tab_id)
-            .map(|tab| tab.project_root.clone())
-            .ok_or_else(|| "Project tab not found".to_string());
-        if let Err(error) = manual_project_root.and_then(|project_root| {
-            self.prepare_manual_successor_before_pane(&project_root, &mut config)
-        }) {
-            Self::log_launch_wizard_error(
-                &session,
-                "manual_successor_preflight",
-                "submit",
-                Some(config.agent_id.command()),
-                &error,
-            );
-            session.wizard.clear_launch_materialization_pending();
-            session.wizard.error = Some(error);
-            return if owns_visible_slot {
-                self.store_launch_wizard(session);
-                vec![self.launch_wizard_state_outbound(&context)]
-            } else {
-                Vec::new()
-            };
-        }
         let requested_agent_id = config.agent_id.command().to_string();
-        let spawn_result = spawn(self, &session, config);
+        let manual_operation = match &config.execution_intent {
+            gwt_agent::ExecutionLaunchIntent::ManualSuccessor { operation_id, .. }
+                if session.origin == super::LaunchWizardOrigin::ManualLaunchAgent =>
+            {
+                Some(operation_id.clone())
+            }
+            _ => None,
+        };
+        let spawn_result = match spawn(self, &session, config) {
+            Ok(mut events) => {
+                if let Some(pending) = manual_operation.as_deref().and_then(|operation| {
+                    self.pending_launch_completions
+                        .values_mut()
+                        .find(|pending| {
+                            pending.operation_id == operation
+                                && pending.context.as_ref() == Some(&context)
+                                && pending.manual_request.is_some()
+                        })
+                }) {
+                    pending.manual_wizard = Some(session.clone());
+                    if owns_visible_slot {
+                        self.store_launch_wizard(session);
+                        events.push(self.launch_wizard_state_outbound(&context));
+                    }
+                    return events;
+                }
+                Ok(events)
+            }
+            Err(error) => Err(error),
+        };
         self.finish_launch_wizard_agent_spawn(
             session,
             owns_visible_slot,
@@ -5750,192 +8059,19 @@ impl AppRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_manual_successor_before_pane(
         &self,
         project_root: &Path,
         config: &mut Box<gwt_agent::LaunchConfig>,
     ) -> Result<(), String> {
-        let gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
-            operation_id,
-            expected_binding,
-            expected_predecessor,
-            expected_runtime,
-            predecessor_kind,
-        } = config.execution_intent.clone()
-        else {
-            return Ok(());
-        };
-        resolve_launch_worktree(project_root, config.as_mut())?;
-        let worktree = config
-            .working_dir
-            .clone()
-            .ok_or_else(|| "Manual successor preflight did not resolve a worktree".to_string())?;
-        let owner_number = config
-            .linked_issue_number
-            .ok_or_else(|| "Manual successor preflight requires a linked owner".to_string())?;
-        let owner = gwt::cli::execution_state::ExecutionOwnerKey {
-            kind: gwt::cli::execution_state::detect_owner_kind(&worktree, owner_number),
-            number: owner_number,
-        };
-        if expected_predecessor.as_deref().is_some_and(|identity| {
-            identity.execution_binding.owner_kind != owner.kind.as_str()
-                || identity.execution_binding.owner_number != owner.number
-                || identity.execution_binding.identity != expected_binding
-        }) {
-            return Err("Manual successor predecessor changed before preflight".to_string());
-        }
-        let issuer = self.agent_capability_issuer.as_ref().ok_or_else(|| {
-            "Manual successor preflight is missing its Host capability issuer".to_string()
-        })?;
-        let reservation = if predecessor_kind
-            == gwt_agent::ManualLaunchSuccessorPredecessor::ExactTerminalActive
-        {
-            let predecessor = expected_predecessor.as_deref().ok_or_else(|| {
-                "Active manual successor requires an exact predecessor Session".to_string()
-            })?;
-            Some(issuer.reserve_manual_execution_handoff(&predecessor.execution_binding)?)
-        } else {
-            None
-        };
-        let result = (|| {
-            let candidate_session_id =
-                manual_successor_stable_component("manual-successor", &operation_id);
-            let source = match predecessor_kind {
-                gwt_agent::ManualLaunchSuccessorPredecessor::Completed => {
-                    gwt::cli::execution_state::MANUAL_COMPLETED_OWNER_LAUNCH_SOURCE
-                }
-                gwt_agent::ManualLaunchSuccessorPredecessor::Blocked
-                | gwt_agent::ManualLaunchSuccessorPredecessor::ExactTerminalActive => {
-                    gwt::cli::execution_state::FRESH_LINKED_OWNER_LAUNCH_SOURCE
-                }
-            };
-            let predecessor_status = match predecessor_kind {
-                gwt_agent::ManualLaunchSuccessorPredecessor::Completed => {
-                    gwt::cli::execution_state::SuccessorPredecessorStatus::Completed
-                }
-                gwt_agent::ManualLaunchSuccessorPredecessor::Blocked => {
-                    gwt::cli::execution_state::SuccessorPredecessorStatus::Blocked
-                }
-                gwt_agent::ManualLaunchSuccessorPredecessor::ExactTerminalActive => {
-                    gwt::cli::execution_state::SuccessorPredecessorStatus::Active
-                }
-            };
-            let existing = gwt::cli::execution_state::continuation_attempt_for_operation(
-                &worktree,
-                owner,
-                &operation_id,
-            )
-            .map_err(|error| error.to_string())?;
-            let requested_at = gwt::cli::execution_state::load_generation_ledger(&worktree, owner)
-                .map_err(|error| error.to_string())?
-                .and_then(|ledger| {
-                    ledger
-                        .current_generation()
-                        .map(|generation| generation.identity.activated_at)
-                })
-                .ok_or_else(|| {
-                    "Manual successor predecessor generation is unavailable".to_string()
-                })?;
-            let request = existing.map(|attempt| attempt.request).unwrap_or_else(|| {
-                gwt::cli::execution_state::SuccessorRequest {
-                    operation_id: operation_id.clone(),
-                    principal_id: "gwt-host-manual-launch".to_string(),
-                    work_id: None,
-                    source: source.to_string(),
-                    session_binding_id: manual_successor_stable_component(
-                        "manual-binding",
-                        &operation_id,
-                    ),
-                    initial_session_id: candidate_session_id.clone(),
-                    entrypoint: gwt::cli::execution_state::entrypoint_from_launch(
-                        config.entrypoint_args(),
-                        false,
-                    ),
-                    requested_at,
-                }
-            });
-            super::continuation::persist_durable_launch_recovery(
-                &self.sessions_dir,
-                super::continuation::DurableLaunchRecoveryKind::FreshSuccessor {
-                    operation_id: operation_id.clone(),
-                },
-                &request.initial_session_id,
-                project_root,
-                &worktree,
-                owner,
-                None,
-                None,
-            )?;
-            let attempt = gwt::cli::execution_state::prepare_exact_manual_launch_successor(
-                &worktree,
-                owner,
-                &request,
-                gwt::cli::execution_state::ExactManualLaunchPredecessor {
-                    sessions_dir: &self.sessions_dir,
-                    session: expected_predecessor.as_deref(),
-                    runtime: expected_runtime,
-                    binding: &expected_binding,
-                    status: predecessor_status,
-                    terminal_reason:
-                        "exact producing runtime terminated before manual Launch Agent",
-                },
-            );
-            let attempt = match attempt {
-                Ok(attempt) => attempt,
-                Err(error) => {
-                    if gwt::cli::execution_state::continuation_attempt_for_operation(
-                        &worktree,
-                        owner,
-                        &operation_id,
-                    )
-                    .is_ok_and(|attempt| attempt.is_none())
-                    {
-                        let _ = super::continuation::clear_durable_launch_recovery(
-                            &self.sessions_dir,
-                            &request.initial_session_id,
-                        );
-                    }
-                    return Err(error.to_string());
-                }
-            };
-            if attempt.status != gwt::cli::execution_state::ContinuationAttemptStatus::Prepared {
-                return Err(format!(
-                    "Manual successor operation is {:?}; reconcile before retrying",
-                    attempt.status
-                ));
-            }
-            let identity = gwt::cli::execution_state::prepared_successor_execution_binding(
-                &worktree,
-                owner,
-                &attempt.request,
-            )
-            .map_err(|error| error.to_string())?;
-            let repo_hash = gwt_core::repo_hash::detect_repo_hash(&worktree)
-                .ok_or_else(|| "Manual successor repository hash is unavailable".to_string())?;
-            config.execution_intent = gwt_agent::ExecutionLaunchIntent::PreparedManualSuccessor(
-                gwt_agent::SessionExecutionBinding {
-                    schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
-                    session_id: attempt.request.initial_session_id,
-                    repo_hash: repo_hash.as_str().to_string(),
-                    owner_kind: owner.kind.as_str().to_string(),
-                    owner_number: owner.number,
-                    identity,
-                    capability_generation: 1,
-                },
-            );
-            Ok(())
-        })();
-        if let Some(reservation) = reservation.as_ref() {
-            let finalized = if result.is_ok() {
-                issuer.commit_manual_execution_handoff(reservation)
-            } else {
-                issuer.rollback_manual_execution_handoff(reservation)
-            };
-            if !finalized && result.is_ok() {
-                return Err("Manual successor handoff reservation was lost".to_string());
-            }
-        }
-        result
+        gwt::project_runtime::continuation::prepare_manual_successor_before_pane(
+            project_root,
+            &self.sessions_dir,
+            self.agent_capability_issuer.as_ref(),
+            config.as_mut(),
+            false,
+        )
     }
 
     pub(super) fn save_issue_monitor_profile_from_launch_request(
@@ -5956,7 +8092,7 @@ impl AppRuntime {
         } = save_context;
         let LaunchWizardLaunchRequest::Agent(config) = config else {
             session.wizard.error =
-                Some("Issue Monitor settings require an agent launch target".to_string());
+                Some("Issues settings require an agent launch target".to_string());
             self.store_launch_wizard(session);
             return vec![self.launch_wizard_state_outbound(&context)];
         };
@@ -5992,9 +8128,11 @@ impl AppRuntime {
                 }
                 if prefs.advance_effect_authority_epoch().is_none() {
                     return Err(
-                        "Failed to save Issue Monitor settings: authority epoch overflow"
-                            .to_string(),
+                        "Failed to save Issues settings: authority epoch overflow".to_string()
                     );
+                }
+                if let Some(profiles) = sets.as_ref() {
+                    gwt::agent_names::validate_registered_profiles(prefs, profiles)?;
                 }
                 match sets {
                     Some(sets) => prefs.set_launch_profile_pool(sets),
@@ -6005,6 +8143,16 @@ impl AppRuntime {
                     // and therefore the effective agent — untouched whenever
                     // the chosen provider already sat further down the pool.
                     None => prefs.set_head_launch_profile(launch_profile),
+                }
+                // Auto uses its unchanged tiers, not the manual pool this form
+                // saves. Compensate only when the effective pool changed.
+                if !prefs.launch_auto {
+                    let mut monitor = gwt::IssueMonitorState::with_prefs(
+                        gwt::IssueMonitorConfig::default(),
+                        prefs.clone(),
+                    );
+                    monitor.set_launch_profile_pool(prefs.launch_profile_pool());
+                    *prefs = monitor.prefs();
                 }
                 Ok(())
             },
@@ -6017,8 +8165,7 @@ impl AppRuntime {
                 return vec![self.launch_wizard_state_outbound(&context)];
             }
             Err(error) => {
-                session.wizard.error =
-                    Some(format!("Failed to save Issue Monitor settings: {error}"));
+                session.wizard.error = Some(format!("Failed to save Issues settings: {error}"));
                 self.store_launch_wizard(session);
                 return vec![self.launch_wizard_state_outbound(&context)];
             }
@@ -6028,10 +8175,11 @@ impl AppRuntime {
             OutboundEvent::reply(
                 &client_id,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Issue Monitor settings saved".to_string(),
+                    message: "Issues settings saved".to_string(),
                     issue_number,
                 },
             ),
@@ -6098,14 +8246,13 @@ impl AppRuntime {
                         .map(|profiles| profiles.with_repo_local(Some(open_set.clone().into())));
                 }
                 session.wizard.apply_runtime_context(hydration);
-                let auto_submit_bounds = session.auto_submit_after_runtime_resolution.take();
+                let auto_submit = std::mem::take(&mut session.auto_submit_after_runtime_resolution);
                 self.store_launch_wizard(session);
-                if let Some(bounds) = auto_submit_bounds {
+                if auto_submit {
                     return self.handle_launch_wizard_action_for_client(
                         &context,
                         None,
                         gwt::LaunchWizardAction::Submit,
-                        Some(bounds),
                     );
                 }
                 vec![self.launch_wizard_state_outbound(&context)]
@@ -6126,6 +8273,88 @@ impl AppRuntime {
     }
 }
 
+/// Issue #7771: the registered agents a launch on an Issue can be assigned
+/// to, in roster order, each as its sessions start here: its traits on the
+/// project's execution environment (Issue #7647). An agent that cannot take
+/// the launch stays on the list with the reason. A roster or settings that
+/// cannot be read offers nobody, which leaves the launch on the settings
+/// form.
+fn issue_plan_assignee_candidates(
+    project_root: &Path,
+    installed: &[String],
+) -> Vec<gwt::LaunchWizardAssigneeCandidate> {
+    let Ok(prefs) =
+        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(project_root))
+    else {
+        return Vec::new();
+    };
+    let Some(roster) = prefs.agent_roster.as_ref() else {
+        return Vec::new();
+    };
+    let is_installed = |tool: &str| {
+        gwt_agent::resolve_agent_id(tool).is_some_and(|agent| {
+            installed
+                .iter()
+                .any(|id| gwt_agent::resolve_agent_id(id).as_ref() == Some(&agent))
+        })
+    };
+    roster
+        .members
+        .iter()
+        .map(|member| {
+            let profile = prefs
+                .member_launch_candidate_with_tool_filter(&member.agent_member_id, is_installed)
+                .map(|candidate| {
+                    gwt::execution_environments::candidate_as_started(&prefs, candidate, false)
+                });
+            let unavailable_reason = if !member.implementation_eligible() {
+                Some("Reserved as Project Manager.".to_string())
+            } else if let Some(assignment) = member.assignment.as_ref() {
+                Some(match assignment.issue_number {
+                    Some(number) => format!(
+                        "Working on #{number} now. It can be chosen once that work ends."
+                    ),
+                    None => "Working on another launch now. It can be chosen once that work ends."
+                        .to_string(),
+                })
+            } else {
+                match profile.as_ref() {
+                    None => Some(
+                        "Not one of this project's launch candidates. Add it under Configure Issues."
+                            .to_string(),
+                    ),
+                    Some(profile) if !is_installed(&profile.agent_id) => Some(format!(
+                        "{} is not installed on this machine.",
+                        gwt_agent::resolve_agent_id(&profile.agent_id).map_or_else(
+                            || profile.agent_id.clone(),
+                            |agent| agent.display_name().to_string(),
+                        )
+                    )),
+                    Some(_) => None,
+                }
+            };
+            gwt::LaunchWizardAssigneeCandidate {
+                agent_member_id: member.agent_member_id.clone(),
+                name: member.name.clone(),
+                traits: member.traits.clone(),
+                unavailable_reason,
+                profile: profile.map(Into::into),
+            }
+        })
+        .collect()
+}
+
+fn agent_settings_launch_defaults(
+    project_root: &Path,
+    previous: gwt::LaunchWizardPreviousProfiles,
+) -> gwt::LaunchWizardPreviousProfiles {
+    let pool =
+        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(project_root))
+            .map(|prefs| prefs.launch_profile_pool())
+            .unwrap_or_default();
+    previous.with_agent_defaults(pool.into_iter().map(Into::into))
+}
+
 fn resolve_launch_wizard_runtime_context_hydration(
     project_root: &Path,
     branch_name: String,
@@ -6134,7 +8363,8 @@ fn resolve_launch_wizard_runtime_context_hydration(
     let (context_path, resolved_worktree_path) =
         launch_runtime_context_paths(project_root, &branch_name);
     let quick_start_entries = cache.quick_start_entries(&context_path, &branch_name);
-    let previous_profiles = cache.previous_profiles(&context_path);
+    let previous_profiles =
+        agent_settings_launch_defaults(project_root, cache.previous_profiles(&context_path));
     let agent_options = cache.agent_options();
     let (docker_context, docker_service_status) =
         detect_wizard_docker_context_and_status(&context_path);
@@ -6202,135 +8432,45 @@ impl AppRuntime {
         &mut self,
         tab_id: &str,
         config: ShellLaunchConfig,
-        bounds: WindowGeometry,
     ) -> Result<Vec<OutboundEvent>, String> {
         let context = self
             .project_context(tab_id)
-            .ok_or_else(|| "Project tab not found".to_string())?;
-        let tab = self
-            .tab_mut(tab_id)
-            .ok_or_else(|| "Project tab not found".to_string())?;
-        let project_root = tab.project_root.display().to_string();
-        let project_root_path = tab.project_root.clone();
+            .ok_or("Project tab not found")?;
+        let tab = self.tab_mut(tab_id).ok_or("Project tab not found")?;
         let title = format!(
             "{} · {}",
             config.display_name,
-            config.branch.as_ref().unwrap_or(&"work".to_string())
+            config.branch.as_deref().unwrap_or("work")
         );
         let window = tab
             .workspace
-            .add_window_with_title(WindowPreset::Shell, title, false, bounds);
+            .add_window_with_title(WindowPreset::Shell, title, false);
         tab.workspace
             .set_surface_owner(&window.id, Some(gwt::WindowSurfaceOwner::Agents));
         self.register_window(tab_id, &window.id);
         let window_id = combined_window_id(tab_id, &window.id);
-
+        let generation = self
+            .window_lifecycle_generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&window_id)
+            .copied();
         self.window_pty_statuses
-            .insert(window_id.clone(), WindowProcessStatus::Running);
+            .insert(window_id.clone(), WindowProcessStatus::Starting);
         self.window_hook_states.remove(&window_id);
-
-        // SPEC-2359 US-80 (FR-427): register the Start-Work Shell as a
-        // first-class Work so it appears in the Active Work / Workspace
-        // projection like an agent. `config.branch` is set even for new
-        // branches, so the branch-derived Work id is stable before the worktree
-        // exists; `config.working_dir` is `None` until the async launch creates
-        // a new-branch worktree.
-        let live_session_ids: std::collections::HashSet<String> = self
-            .active_agent_sessions
-            .values()
-            .map(|session| session.session_id.clone())
-            .collect();
-        let shell_work_registered = match save_shell_work_projection(
-            &project_root_path,
-            &window_id,
-            config.working_dir.clone(),
-            config.branch.clone(),
-            &live_session_ids,
-        ) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    project_root = %project_root_path.display(),
-                    window_id = %window_id,
-                    error = %error,
-                    "shell Work projection registration skipped"
-                );
-                false
-            }
-        };
-
         let mut events = vec![self.workspace_state_broadcast(&context)];
-        if shell_work_registered {
-            if let Some(tab) = self.tab(tab_id) {
-                if let Some(projection) = self.active_work_projection_for_tab(tab_id, tab) {
-                    events.push(OutboundEvent::project(
-                        context.project_key.clone(),
-                        BackendEvent::ActiveWorkProjection {
-                            projection: Box::new(projection),
-                        },
-                    ));
-                }
-            }
-        }
         events.extend(self.status_events(
             window_id.clone(),
-            WindowProcessStatus::Running,
-            Some("Launching...".to_string()),
+            WindowProcessStatus::Starting,
+            Some("Launching...".into()),
         ));
-
-        let proxy = self.proxy.for_project(context);
-        let profile_config_path = self.profile_config_path()?;
-        thread::spawn(move || {
-            Self::spawn_wizard_shell_window_async(
-                proxy,
-                project_root,
-                window_id,
-                config,
-                profile_config_path,
-            );
-        });
-
-        Ok(events)
-    }
-
-    pub(crate) fn spawn_wizard_shell_window_async(
-        proxy: AppEventProxy,
-        project_root: String,
-        window_id: String,
-        mut config: ShellLaunchConfig,
-        profile_config_path: PathBuf,
-    ) {
-        let result = (|| {
-            proxy.send(UserEvent::LaunchProgress {
-                window_id: window_id.clone(),
-                message: "Preparing worktree...".to_string(),
-            });
-            resolve_shell_launch_worktree(Path::new(&project_root), &mut config)?;
-            let worktree_path = config
-                .working_dir
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&project_root));
-            gwt_agent::LaunchEnvironment::from_active_profile(
-                &profile_config_path,
-                config.runtime_target,
-            )?
-            .with_project_root(&worktree_path)
-            .apply_to_parts(&mut config.env_vars, &mut config.remove_env);
-
-            if config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker {
-                proxy.send(UserEvent::LaunchProgress {
-                    window_id: window_id.clone(),
-                    message: "Starting Docker service...".to_string(),
-                });
-            }
-
-            build_shell_process_launch(Path::new(&project_root), &mut config)
-        })();
-
-        proxy.send(UserEvent::ShellLaunchComplete {
+        events.extend(self.queue_project_owner_shell(
+            &context,
             window_id,
-            result: Box::new(result),
-        });
+            generation,
+            Box::new(config),
+        )?);
+        Ok(events)
     }
 
     pub(super) fn refresh_open_launch_wizard_from_cache(
@@ -6378,7 +8518,9 @@ mod review_dispatch_tests {
             reviewed_sha: "abc123".to_string(),
             required_criteria: vec!["AC-1".to_string()],
             diff: "diff --git a/x b/x".to_string(),
+            merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
+            slice: None,
         };
         let prompt = build_review_dispatch_prompt(&dispatch);
         assert!(
@@ -6393,6 +8535,19 @@ mod review_dispatch_tests {
             "instructs verdict report-back via the gwtd op"
         );
         assert!(prompt.contains("42"), "names the issue");
+        assert!(prompt.contains("PR #99"), "names the reviewed PR");
+        assert!(
+            prompt.contains("--required --watch"),
+            "waits for required CI"
+        );
+        assert!(
+            prompt.contains("deferred"),
+            "handles nonterminal publication"
+        );
+        assert!(
+            prompt.contains("re-evaluate"),
+            "refreshes the verdict after CI"
+        );
     }
 }
 
@@ -6441,6 +8596,37 @@ mod launch_agent_branch_resolution_tests {
 
     const NO_BRANCHES_ERROR: &str =
         "No branches exist in this repository; create an initial commit first";
+
+    #[test]
+    fn issue_7536_prefetched_launch_base_must_still_match_integration_ref() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        init_committed_repo(&repo, "main");
+        let facts = super::IssueMonitorLaunchSourceFacts {
+            selection: Ok(None),
+            handoff: Ok(None),
+            base_branch: Some("main".into()),
+            codex_preflight: Default::default(),
+            answer_profile_expectation: None,
+        };
+        assert!(facts.base_branch_is_current(&repo));
+        run_git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        assert!(!facts.base_branch_is_current(&repo));
+        let develop = super::IssueMonitorLaunchSourceFacts {
+            base_branch: Some("develop".into()),
+            ..facts
+        };
+        assert!(develop.base_branch_is_current(&repo));
+        run_git(&repo, &["update-ref", "-d", "refs/remotes/origin/develop"]);
+        assert!(!develop.base_branch_is_current(&repo));
+    }
 
     fn run_git(cwd: &Path, args: &[&str]) {
         let output = gwt_core::process::hidden_command("git")
@@ -6762,75 +8948,584 @@ mod launch_agent_branch_resolution_tests {
     }
 }
 
+#[cfg(test)]
+fn select_issue_monitor_profiles_with_codex_config(
+    pool: &[gwt::IssueMonitorLaunchProfile],
+    config_error: Option<&str>,
+    select: impl FnOnce(&[gwt::IssueMonitorLaunchProfile]) -> gwt::LaunchProfileSelection,
+) -> gwt::LaunchProfileSelection {
+    select_issue_monitor_profiles_excluding(
+        pool,
+        |profile, _| codex_config_exclusion(profile, config_error),
+        select,
+    )
+}
+
+fn codex_config_exclusion(
+    profile: &gwt::IssueMonitorLaunchProfile,
+    config_error: Option<&str>,
+) -> Option<String> {
+    (profile.agent_id.eq_ignore_ascii_case("codex")
+        && profile.runtime_target == gwt_agent::LaunchRuntimeTarget::Host)
+        .then_some(config_error?.to_string())
+}
+
+/// Issue #7741: why a candidate cannot start a session right now. A
+/// candidate whose tool is signed out is passed over for the next execution
+/// environment instead of failing the launch.
+///
+/// Sign-in is read only when the pool offers another candidate to move on
+/// to. A lone candidate is checked once, where the launch is prepared, as it
+/// always was.
+fn issue_monitor_candidate_exclusion(
+    profile: &gwt::IssueMonitorLaunchProfile,
+    pool_size: usize,
+    codex_config_error: Option<&str>,
+    auth_probe: impl Fn(&str) -> gwt::issue_monitor::ProviderAuthState,
+) -> Option<String> {
+    codex_config_exclusion(profile, codex_config_error).or_else(|| {
+        (pool_size > 1
+            && auth_probe(&profile.agent_id)
+                == gwt::issue_monitor::ProviderAuthState::Unauthenticated)
+            .then(|| gwt::issue_monitor::provider_unauthenticated_message(&profile.agent_id))
+    })
+}
+
+fn issue_monitor_launch_provider_signed_out(
+    profile: &gwt::LaunchWizardPreviousProfile,
+    auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
+) -> bool {
+    auth_probe(&profile.agent_id) == gwt::issue_monitor::ProviderAuthState::Unauthenticated
+        && (profile.runtime_target != gwt_agent::LaunchRuntimeTarget::Host
+            || !gwt::execution_environments::load()
+                .is_ok_and(|store| store.has_signed_in_managed_account(&profile.agent_id)))
+}
+
+/// The reason no candidate was eligible: the refusal that names what to fix,
+/// when one of the skipped candidates carries it.
+fn issue_monitor_no_candidate_error(
+    codex_config_error: Option<&str>,
+    skipped: &[gwt::LaunchProfileSkip],
+    fallback: &str,
+) -> String {
+    codex_config_error
+        .or_else(|| {
+            skipped
+                .iter()
+                .map(|skip| skip.reason.as_str())
+                .find(|reason| reason.starts_with("provider_unauthenticated"))
+        })
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+/// Run `select` over the candidates `exclusion` leaves, reporting the
+/// excluded ones as skipped with their reason and the pool's own indexes.
+fn select_issue_monitor_profiles_excluding(
+    pool: &[gwt::IssueMonitorLaunchProfile],
+    exclusion: impl Fn(&gwt::IssueMonitorLaunchProfile, usize) -> Option<String>,
+    select: impl FnOnce(&[gwt::IssueMonitorLaunchProfile]) -> gwt::LaunchProfileSelection,
+) -> gwt::LaunchProfileSelection {
+    let reasons: Vec<_> = pool
+        .iter()
+        .map(|profile| exclusion(profile, pool.len()))
+        .collect();
+    if reasons.iter().all(Option::is_none) {
+        return select(pool);
+    }
+    let eligible: Vec<_> = pool
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| reasons[*index].is_none())
+        .collect();
+    let profiles: Vec<_> = eligible
+        .iter()
+        .map(|(_, profile)| (*profile).clone())
+        .collect();
+    let mut selection = select(&profiles);
+    selection.selected = selection.selected.map(|index| eligible[index].0);
+    for skipped in &mut selection.skipped {
+        skipped.index = eligible[skipped.index].0;
+    }
+    for (index, reason) in reasons.into_iter().enumerate() {
+        if let Some(reason) = reason {
+            selection.skipped.push(gwt::LaunchProfileSkip {
+                index,
+                agent_id: pool[index].agent_id.clone(),
+                reason,
+            });
+        }
+    }
+    selection.skipped.sort_by_key(|skipped| skipped.index);
+    selection
+}
+
+#[cfg(test)]
+mod codex_config_candidate_tests {
+    use super::*;
+
+    const CONFIG_ERROR: &str = "codex_config_preflight: invalid config; gwt retries this launch automatically without spending an attempt";
+
+    fn profile(agent: &str) -> gwt::IssueMonitorLaunchProfile {
+        serde_json::from_value(serde_json::json!({"agent_id": agent})).expect("profile")
+    }
+
+    fn select(pool: &[gwt::IssueMonitorLaunchProfile]) -> gwt::LaunchProfileSelection {
+        gwt::select_launch_profile(pool, &Default::default(), &[], None, "2026-10-23T00:00:00Z")
+    }
+
+    #[test]
+    fn invalid_host_codex_config_falls_back_with_original_pool_indexes() {
+        let pool = vec![profile("codex"), profile("claude")];
+        let selected =
+            select_issue_monitor_profiles_with_codex_config(&pool, Some(CONFIG_ERROR), select);
+        assert_eq!(selected.selected, Some(1));
+        assert_eq!(selected.skipped.len(), 1);
+        assert_eq!(selected.skipped[0].index, 0);
+        assert_eq!(selected.skipped[0].reason, CONFIG_ERROR);
+    }
+
+    #[test]
+    fn invalid_host_codex_config_preserves_docker_codex_in_automatic_tiers() {
+        let host = profile("codex");
+        let mut docker = host.clone();
+        docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+        let prefs = gwt::IssueMonitorPrefs {
+            launch_auto: true,
+            launch_tiers: vec![vec![host], vec![docker]],
+            ..Default::default()
+        };
+        let selected = prefs
+            .select_auto_launch_profile(4153, false, None, |pool| {
+                select_issue_monitor_profiles_with_codex_config(pool, Some(CONFIG_ERROR), select)
+            })
+            .expect("Docker candidate remains eligible");
+        assert_eq!(selected.tier, 1);
+        assert_eq!(
+            selected.profile.runtime_target,
+            gwt_agent::LaunchRuntimeTarget::Docker
+        );
+        assert_eq!(selected.skipped[0].reason, CONFIG_ERROR);
+
+        let all_invalid = select_issue_monitor_profiles_with_codex_config(
+            &[profile("codex")],
+            Some(CONFIG_ERROR),
+            select,
+        );
+        assert_eq!(all_invalid.selected, None);
+        assert_eq!(all_invalid.skipped[0].reason, CONFIG_ERROR);
+    }
+}
+
+/// Issue #7741: what an Issues launch chooses for a project, read through the
+/// same selector the launch worker uses.
+#[cfg(test)]
+mod execution_environment_choice_tests {
+    use super::*;
+    use gwt::execution_environments::{self as environments, RuntimeOptions};
+    use gwt::issue_monitor::ProviderAuthState;
+
+    struct Project {
+        _lock: gwt_core::test_support::EnvLockGuard,
+        _home: gwt_core::test_support::ScopedGwtHome,
+        temp: tempfile::TempDir,
+        cache: LaunchWizardMemoryCache,
+    }
+
+    impl Project {
+        /// A project whose Issues settings are exactly `prefs`, as a file an
+        /// earlier gwt could have written.
+        fn with_saved_settings(prefs: serde_json::Value) -> Self {
+            let lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let temp = tempfile::tempdir().expect("tempdir");
+            let home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+            let project = Self {
+                _lock: lock,
+                _home: home,
+                cache: LaunchWizardMemoryCache::load_with_agent_options(temp.path(), Vec::new()),
+                temp,
+            };
+            let mut saved = serde_json::to_value(gwt::IssueMonitorPrefs::default()).unwrap();
+            for (key, value) in prefs.as_object().expect("settings object") {
+                saved[key] = value.clone();
+            }
+            let prefs: gwt::IssueMonitorPrefs = serde_json::from_value(saved).expect("prefs");
+            gwt::save_issue_monitor_prefs(&project.prefs_path(), &prefs).expect("save prefs");
+            project
+        }
+
+        fn root(&self) -> PathBuf {
+            self.temp.path().join("repo")
+        }
+
+        fn prefs_path(&self) -> PathBuf {
+            gwt::issue_monitor_prefs_path_for_repo_path(&self.root())
+        }
+
+        fn list(&self, entries: &[(&str, &str)]) {
+            gwt::mutate_issue_monitor_prefs(&self.prefs_path(), |prefs| {
+                prefs.execution_environments = entries
+                    .iter()
+                    .map(|(environment_id, tool)| gwt::ProjectExecutionEnvironment {
+                        environment_id: environment_id.to_string(),
+                        tool: tool.to_string(),
+                    })
+                    .collect();
+            })
+            .expect("save list");
+        }
+
+        fn choose(
+            &self,
+            auth_probe: fn(&str) -> ProviderAuthState,
+        ) -> Result<IssueMonitorLaunchProfileChoice, String> {
+            issue_monitor_owner_launch_profile_choice(
+                &self.cache,
+                &[],
+                &self.root(),
+                42,
+                gwt::LinkedIssueKind::Issue,
+                None,
+                auth_probe,
+            )
+        }
+    }
+
+    fn signed_in(_: &str) -> ProviderAuthState {
+        ProviderAuthState::Unknown
+    }
+
+    fn claude_signed_out(agent_id: &str) -> ProviderAuthState {
+        if agent_id == "claude" {
+            ProviderAuthState::Unauthenticated
+        } else {
+            ProviderAuthState::Unknown
+        }
+    }
+
+    fn all_signed_out(_: &str) -> ProviderAuthState {
+        ProviderAuthState::Unauthenticated
+    }
+
+    fn two_candidates() -> serde_json::Value {
+        serde_json::json!({
+            "launch_profiles": [
+                {"agent_id": "codex", "model": "gpt-6-sol"},
+                {"agent_id": "claude", "model": "opus"},
+            ],
+        })
+    }
+
+    #[test]
+    fn an_existing_project_launches_the_same_before_and_after_the_carry_over() {
+        let project = Project::with_saved_settings(two_candidates());
+        let saved = std::fs::read(project.prefs_path()).unwrap();
+        let before = project.choose(signed_in).expect("launches before");
+        assert_eq!(before.selected_agent_id.as_deref(), Some("codex"));
+
+        // The first read of the screens creates the accounts and environments
+        // from what the project already launches.
+        let prefs = gwt::load_issue_monitor_prefs(&project.prefs_path()).unwrap();
+        let store = environments::ensure_accounts(&prefs.current_launch_tools()).unwrap();
+        let (list_saved, list) = environments::project_list(&store, &prefs);
+        let ids: Vec<_> = list
+            .iter()
+            .map(|entry| entry.environment_id.as_str())
+            .collect();
+        assert_eq!((list_saved, ids), (false, vec!["codex", "claude"]));
+
+        let after = project.choose(signed_in).expect("launches after");
+        assert_eq!(after.selected_agent_id, before.selected_agent_id);
+        assert_eq!(
+            after.profiles, before.profiles,
+            "model and options are kept"
+        );
+        assert_eq!(
+            std::fs::read(project.prefs_path()).unwrap(),
+            saved,
+            "the project's saved settings are not rewritten"
+        );
+    }
+
+    #[test]
+    fn a_signed_out_environment_is_skipped_for_the_next_one_on_the_list() {
+        let project = Project::with_saved_settings(two_candidates());
+        project.list(&[("claude", "claude"), ("codex", "codex")]);
+        assert_eq!(
+            project
+                .choose(signed_in)
+                .unwrap()
+                .selected_agent_id
+                .as_deref(),
+            Some("claude"),
+            "the list order is the priority"
+        );
+
+        let choice = project
+            .choose(claude_signed_out)
+            .expect("uses the next one");
+        assert_eq!(choice.selected_agent_id.as_deref(), Some("codex"));
+        assert_eq!(choice.skipped.len(), 1);
+        assert_eq!(choice.skipped[0].agent_id, "claude");
+        assert!(choice.skipped[0]
+            .reason
+            .starts_with("provider_unauthenticated"));
+
+        let refused = project.choose(all_signed_out).unwrap_err();
+        assert!(refused.starts_with("provider_unauthenticated"), "{refused}");
+    }
+
+    #[test]
+    fn a_runtime_option_change_takes_effect_from_the_next_session() {
+        let project = Project::with_saved_settings(two_candidates());
+        project.list(&[("claude", "claude"), ("codex", "codex")]);
+        environments::ensure_accounts(&["claude".into(), "codex".into()]).unwrap();
+        let profile = |project: &Project| {
+            project
+                .choose(signed_in)
+                .unwrap()
+                .profiles
+                .preferred_profile()
+                .cloned()
+                .unwrap()
+        };
+        let first = profile(&project);
+        assert_eq!(first.model.as_deref(), Some("opus"));
+        assert!(!first.fast_mode);
+
+        environments::mutate(|store| {
+            let runtime = RuntimeOptions {
+                model: Some("sonnet".into()),
+                skip_permissions: false,
+                fast_mode: true,
+            };
+            store.update_environment("claude", None, Some(runtime))?;
+            Ok(())
+        })
+        .unwrap();
+
+        let next = profile(&project);
+        assert_eq!(next.agent_id, "claude");
+        assert_eq!(next.model.as_deref(), Some("sonnet"));
+        assert!(next.fast_mode);
+    }
+}
+
 fn issue_monitor_owner_launch_profile_choice(
     cache: &LaunchWizardMemoryCache,
     provider_usage_accounts: &[gwt_core::usage::ProviderUsage],
     project_root: &Path,
     issue_number: u64,
     linked_issue_kind: gwt::LinkedIssueKind,
+    codex_config_error: Option<&str>,
+    auth_probe: fn(&str) -> gwt::issue_monitor::ProviderAuthState,
 ) -> Result<IssueMonitorLaunchProfileChoice, String> {
+    use gwt::issue_monitor::ProviderAuthState;
+
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
     let prefs = gwt::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    let store = gwt::execution_environments::load().ok();
+    let auth_state = |tool: &str| {
+        let state = auth_probe(tool);
+        if state == ProviderAuthState::Unauthenticated
+            && store
+                .as_ref()
+                .is_some_and(|store| store.has_signed_in_managed_account(tool))
+        {
+            ProviderAuthState::Authenticated
+        } else {
+            state
+        }
+    };
+    let exclusion = |profile: &gwt::IssueMonitorLaunchProfile, pool_size: usize| {
+        issue_monitor_candidate_exclusion(profile, pool_size, codex_config_error, auth_state)
+    };
+    let options = cache.agent_options();
+    let usable = |tool: &str| {
+        gwt_agent::resolve_agent_id(tool)
+            .is_some_and(|agent| agent.supports_monitor_initial_prompt())
+            && options
+                .iter()
+                .find(|option| option.id == tool)
+                .is_none_or(|option| option.available)
+            && auth_state(tool) != ProviderAuthState::Unauthenticated
+    };
     if !prefs.launch_auto {
-        let pool = prefs.launch_profile_pool();
+        let pool = prefs.registered_launch_profiles_with_tool_filter(issue_number, usable);
+        if prefs
+            .launch_profile_pool()
+            .first()
+            .is_some_and(|profile| profile.agent_member_id.is_some())
+            && pool.is_empty()
+        {
+            return Err("Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable".into());
+        }
         if !pool.is_empty() {
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let selection = gwt::select_launch_profile(
-                &pool,
-                &prefs.launch_admission_provider_quota_holds(),
-                &[],
-                None,
-                &now,
-            );
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+            let selection = select_issue_monitor_profiles_excluding(&pool, exclusion, |pool| {
+                gwt::select_launch_profile(
+                    pool,
+                    &prefs.launch_admission_provider_quota_holds(),
+                    &[],
+                    None,
+                    &now,
+                )
+            });
             let index = selection.selected.ok_or_else(|| {
-                "No eligible Issue Monitor launch candidate: every provider is held".to_string()
+                issue_monitor_no_candidate_error(
+                    codex_config_error,
+                    &selection.skipped,
+                    "No eligible Issues launch candidate: every provider is held",
+                )
             })?;
-            let profile = pool[index].clone();
+            let profile = with_environment_runtime(
+                &prefs,
+                with_inherited_runtime(cache, project_root, pool[index].clone()),
+                false,
+            );
             return Ok(IssueMonitorLaunchProfileChoice {
                 profiles: gwt::LaunchWizardPreviousProfiles::from_profile(Some(
                     profile.clone().into(),
                 )),
+                selected_agent_member_id: profile.agent_member_id.clone(),
                 selected_agent_id: Some(profile.agent_id),
                 skipped: selection.skipped,
                 tier: None,
             });
         }
-        return Ok(issue_monitor_launch_profile_choice(
-            cache,
-            provider_usage_accounts,
-            project_root,
-            None,
-        ));
+        if !prefs.execution_environments.is_empty() {
+            return Err("No eligible execution environment is available for this project.".into());
+        }
+        let choice =
+            issue_monitor_launch_profile_choice(cache, provider_usage_accounts, project_root, None);
+        if let Some(error) = codex_config_error.filter(|_| {
+            choice.profiles.preferred_profile().is_some_and(|profile| {
+                profile.agent_id.eq_ignore_ascii_case("codex")
+                    && profile.runtime_target == gwt_agent::LaunchRuntimeTarget::Host
+            })
+        }) {
+            return Err(error.to_string());
+        }
+        return Ok(choice);
     }
-    let available = cache
-        .agent_options()
-        .into_iter()
+    let available = options
+        .iter()
         .filter(|option| option.available)
-        .map(|option| option.id)
+        .map(|option| option.id.clone())
         .collect::<Vec<_>>();
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+    let unauthenticated = std::cell::RefCell::new(Vec::new());
+    let selection = select_issue_monitor_automatic_profile_excluding(
+        &prefs,
+        &available,
+        issue_number,
+        linked_issue_kind == gwt::LinkedIssueKind::Spec,
+        usable,
+        |profile, pool_size| {
+            let reason = exclusion(profile, pool_size);
+            if let Some(reason) = &reason {
+                unauthenticated.borrow_mut().push(gwt::LaunchProfileSkip {
+                    index: 0,
+                    agent_id: profile.agent_id.clone(),
+                    reason: reason.clone(),
+                });
+            }
+            reason
+        },
+        &now,
+    )
+    .ok_or_else(|| {
+        issue_monitor_no_candidate_error(
+            codex_config_error,
+            &unauthenticated.borrow(),
+            "No eligible Issues automatic tier candidate",
+        )
+    })?;
+    let profile = with_environment_runtime(
+        &prefs,
+        with_inherited_runtime(cache, project_root, selection.profile),
+        true,
+    );
+    Ok(IssueMonitorLaunchProfileChoice {
+        profiles: gwt::LaunchWizardPreviousProfiles::from_profile(Some(profile.clone().into())),
+        selected_agent_member_id: profile.agent_member_id.clone(),
+        selected_agent_id: Some(profile.agent_id),
+        skipped: selection.skipped,
+        tier: Some(selection.tier),
+    })
+}
+
+/// Issue #7729 AC-4 (SPEC #7007 item 197): a candidate that inherits its place
+/// runs where this project's last launch ran. The session history is read
+/// only for such a candidate.
+fn with_inherited_runtime(
+    cache: &LaunchWizardMemoryCache,
+    project_root: &Path,
+    mut profile: gwt::IssueMonitorLaunchProfile,
+) -> gwt::IssueMonitorLaunchProfile {
+    if profile.runtime_inherit {
+        profile.resolve_inherited_runtime(cache.previous_profiles(project_root).repo_local());
+    }
+    profile
+}
+
+fn with_environment_runtime(
+    prefs: &gwt::IssueMonitorPrefs,
+    profile: gwt::IssueMonitorLaunchProfile,
+    model_chosen_by_tier: bool,
+) -> gwt::IssueMonitorLaunchProfile {
+    gwt::execution_environments::candidate_as_started(prefs, profile, model_chosen_by_tier)
+}
+
+/// Shared current-candidate selector. Preview callers use cached availability
+/// and leave provider preflight to the launch worker.
+pub(super) fn select_issue_monitor_automatic_profile(
+    prefs: &gwt::IssueMonitorPrefs,
+    available: &[String],
+    issue_number: u64,
+    is_spec: bool,
+    codex_config_error: Option<&str>,
+    now: &str,
+) -> Option<gwt::issue_monitor::IssueMonitorTierSelection> {
+    select_issue_monitor_automatic_profile_excluding(
+        prefs,
+        available,
+        issue_number,
+        is_spec,
+        |_| true,
+        |profile, _| codex_config_exclusion(profile, codex_config_error),
+        now,
+    )
+}
+
+fn select_issue_monitor_automatic_profile_excluding(
+    prefs: &gwt::IssueMonitorPrefs,
+    available: &[String],
+    issue_number: u64,
+    is_spec: bool,
+    usable: impl Fn(&str) -> bool,
+    exclusion: impl Fn(&gwt::IssueMonitorLaunchProfile, usize) -> Option<String>,
+    now: &str,
+) -> Option<gwt::issue_monitor::IssueMonitorTierSelection> {
     let holds = prefs.launch_admission_provider_quota_holds();
-    let work_tags = vec![if linked_issue_kind == gwt::LinkedIssueKind::Spec {
+    let work_tags = vec![if is_spec {
         "kind:spec".to_string()
     } else {
         "kind:issue".to_string()
     }];
-    let selection = prefs
-        .select_auto_launch_profile(
-            issue_number,
-            linked_issue_kind == gwt::LinkedIssueKind::Spec,
-            Some(&available),
-            |pool| gwt::select_launch_profile(pool, &holds, &work_tags, None, &now),
-        )
-        .ok_or_else(|| "No eligible Issue Monitor automatic tier candidate".to_string())?;
-    Ok(IssueMonitorLaunchProfileChoice {
-        profiles: gwt::LaunchWizardPreviousProfiles::from_profile(Some(
-            selection.profile.clone().into(),
-        )),
-        selected_agent_id: Some(selection.profile.agent_id),
-        skipped: selection.skipped,
-        tier: Some(selection.tier),
-    })
+    prefs.select_auto_launch_profile_with_tool_filter(
+        issue_number,
+        is_spec,
+        Some(available),
+        usable,
+        |pool| {
+            select_issue_monitor_profiles_excluding(pool, &exclusion, |pool| {
+                gwt::select_launch_profile(pool, &holds, &work_tags, None, now)
+            })
+        },
+    )
 }
 
 fn issue_monitor_launch_profile_choice(
@@ -6841,9 +9536,9 @@ fn issue_monitor_launch_profile_choice(
 ) -> IssueMonitorLaunchProfileChoice {
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
     if let Ok(prefs) = gwt::load_issue_monitor_prefs(&prefs_path) {
-        let pool = prefs.launch_profile_pool();
+        let pool = prefs.preview_launch_profile_pool();
         if !pool.is_empty() {
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             let selection = gwt::select_launch_profile(
                 &pool,
                 &prefs.launch_admission_provider_quota_holds(),
@@ -6857,16 +9552,21 @@ fn issue_monitor_launch_profile_choice(
                     tracing::warn!(
                         project_root = %project_root.display(),
                         skipped = ?selection.skipped,
-                        "every Issue Monitor launch candidate is held; previewing the saved pool head"
+                        "every Issues launch candidate is held; previewing the saved pool head"
                     );
                     (0, Vec::new())
                 }
             };
-            let profile = pool[index].clone();
+            let profile = with_environment_runtime(
+                &prefs,
+                with_inherited_runtime(cache, project_root, pool[index].clone()),
+                false,
+            );
             return IssueMonitorLaunchProfileChoice {
                 profiles: gwt::LaunchWizardPreviousProfiles::from_profile(Some(
                     profile.clone().into(),
                 )),
+                selected_agent_member_id: profile.agent_member_id.clone(),
                 selected_agent_id: Some(profile.agent_id),
                 skipped,
                 tier: None,
@@ -6883,6 +9583,7 @@ fn issue_monitor_launch_profile_choice(
     IssueMonitorLaunchProfileChoice {
         profiles,
         selected_agent_id: None,
+        selected_agent_member_id: None,
         skipped: Vec::new(),
         tier: None,
     }
@@ -6898,10 +9599,30 @@ fn prepare_issue_monitor_resume(
     sessions_dir: &Path,
     cache: &LaunchWizardMemoryCache,
     profile_config_path: &Result<PathBuf, String>,
+    delivery_id: Option<&str>,
     autonomous_handoff: Result<Option<gwt::AutonomousHandoffResumption>, String>,
-) -> Result<Option<PreparedIssueMonitorResume>, String> {
+) -> Result<PreparedIssueMonitorResumeAttempt, String> {
     let autonomous_handoff = autonomous_handoff?;
-    let session = if let Some(handoff) = autonomous_handoff.as_ref() {
+    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs = gwt::load_issue_monitor_prefs(&prefs_path);
+    let saved_source = if autonomous_handoff.is_none() && delivery_id.is_some() {
+        gwt::issue_monitor::load_switch_resume_source(
+            prefs.as_ref().map_err(|error| error.to_string())?,
+            project_root,
+            sessions_dir,
+            issue_number,
+            delivery_id,
+        )?
+    } else {
+        None
+    };
+    let saved_switch = saved_source.is_some();
+    let session = if let Some(source) = saved_source {
+        if normalize_branch_name(&source.branch) != normalize_branch_name(target_branch) {
+            return Err("Saved Work source branch changed before continuing".into());
+        }
+        source
+    } else if let Some(handoff) = autonomous_handoff.as_ref() {
         let session =
             gwt_agent::Session::load(&sessions_dir.join(format!("{}.toml", handoff.session_id)))
                 .ok()
@@ -6925,7 +9646,7 @@ fn prepare_issue_monitor_resume(
     } else {
         let Some(session) = cache.latest_resumable_branch_session(project_root, target_branch)
         else {
-            return Ok(None);
+            return Ok(PreparedIssueMonitorResumeAttempt::default());
         };
         session
     };
@@ -6940,55 +9661,110 @@ fn prepare_issue_monitor_resume(
         .command()
         .eq_ignore_ascii_case(profile_agent_id.trim())
     {
+        if saved_switch {
+            return Err("Saved Work source provider does not match the Monitor profile".into());
+        }
         if autonomous_handoff.is_some() {
             return Err(
                 "answered autonomous handoff provider does not match the Monitor profile"
                     .to_string(),
             );
         }
-        return Ok(None);
+        return Ok(PreparedIssueMonitorResumeAttempt {
+            fresh_reason: Some(
+                "the stored Session provider does not match the current launch profile",
+            ),
+            ..Default::default()
+        });
     }
     if !session_exact_resume_materializable(project_root, &session) {
+        if saved_switch {
+            return Err("Saved Work source can no longer be materialized".into());
+        }
         if autonomous_handoff.is_some() {
             return Err(
                 "answered autonomous handoff Session can no longer be materialized".to_string(),
             );
         }
-        return Ok(None);
+        return Ok(PreparedIssueMonitorResumeAttempt {
+            fresh_reason: Some("the stored Session branch is no longer available"),
+            ..Default::default()
+        });
     }
-    let provider_availability = if session.agent_id == gwt_agent::AgentId::GrokBuild {
+    let grok_home = if session.agent_id == gwt_agent::AgentId::GrokBuild {
         let (effective_env, _) = gwt_agent::LaunchEnvironment::from_active_profile(
             &profile_config_path.clone()?,
             session.runtime_target,
         )?
         .into_parts();
-        let grok_home =
-            gwt_core::usage::grok::grok_home_from_env(&effective_env, &session.worktree_path);
-        provider_conversation_availability_with_grok_home(&session, grok_home.as_deref())
+        gwt_core::usage::grok::grok_home_from_env(&effective_env, &session.worktree_path)
     } else {
-        provider_conversation_availability(&session)
+        None
     };
-    if provider_availability != ProviderConversationAvailability::Present {
-        if autonomous_handoff.is_some() {
-            return Err(
-                "answered autonomous handoff native conversation is unavailable or foreign"
-                    .to_string(),
-            );
-        }
-        return Ok(None);
-    }
-    // Building a resume config resolves its working directory's Git remote and runner.
-    // Keep that work with the other launch facts, before returning to the GUI.
     let mut config = super::launch_config_from_persisted_session(&session);
-    if autonomous_handoff.is_none() && linked_issue_kind == gwt::LinkedIssueKind::Issue {
-        let base_branch = gwt::start_work::resolve_launch_agent_base_branch(project_root)?;
+    if saved_switch {
+        gwt::project_runtime::continuation::configure_provider_continuation_with_grok_home(
+            &mut config,
+            &session,
+            grok_home.as_deref(),
+        );
+        // Preserve the exact source for inherited member admission even when
+        // Continue Work must open a fresh provider conversation.
+        config.predecessor_session_id = Some(session.id.clone());
+    } else {
+        let provider_availability = if session.agent_id == gwt_agent::AgentId::GrokBuild {
+            provider_conversation_availability_with_grok_home(&session, grok_home.as_deref())
+        } else {
+            provider_conversation_availability(&session)
+        };
+        if provider_availability != ProviderConversationAvailability::Present {
+            if autonomous_handoff.is_some() {
+                return Err(
+                    "answered autonomous handoff native conversation is unavailable or foreign"
+                        .to_string(),
+                );
+            }
+            let reason = match provider_availability {
+                ProviderConversationAvailability::Missing => "native conversation is missing",
+                ProviderConversationAvailability::Foreign => {
+                    "native conversation ownership does not match this worktree"
+                }
+                ProviderConversationAvailability::Unknown => {
+                    "native conversation could not be verified"
+                }
+                ProviderConversationAvailability::Present => unreachable!(),
+            };
+            return Ok(PreparedIssueMonitorResumeAttempt {
+                fresh_reason: Some(reason),
+                ..Default::default()
+            });
+        }
+    }
+    if autonomous_handoff.is_none()
+        && (saved_switch || linked_issue_kind == gwt::LinkedIssueKind::Issue)
+    {
+        let base_branch =
+            gwt::issue_monitor::issue_monitor_implementation_base_branch(project_root)?;
         let delivery =
             gwt::issue_monitor_owner_branch_delivery(project_root, &base_branch, target_branch);
-        config.args.push(gwt::issue_monitor_launch_prompt_for_base(
+        let prompt = gwt::issue_monitor_launch_prompt_for_base(
             linked_issue_kind,
             issue_number,
             &base_branch,
             delivery,
+        );
+        let requeue_reason = saved_switch
+            .then(|| {
+                gwt::issue_monitor_launch_delivery_requeue_reason(
+                    &prefs_path,
+                    issue_number,
+                    delivery_id,
+                )
+            })
+            .flatten();
+        config.args.push(gwt::append_issue_monitor_requeue_reason(
+            prompt,
+            requeue_reason.as_deref(),
         ));
     }
     let workspace_resume_context = workspace_resume_context_for_work_item(
@@ -6996,11 +9772,94 @@ fn prepare_issue_monitor_resume(
         Some(session.branch.as_str()),
         &session.worktree_path,
     );
-    Ok(Some(PreparedIssueMonitorResume {
-        session,
-        autonomous_handoff,
-        session_record,
-        config,
-        workspace_resume_context,
-    }))
+    let execution_blocked = session.linked_issue_number == Some(issue_number)
+        && gwt::cli::execution_state::load(&session.worktree_path)
+            .map_err(|error| format!("failed to inspect Monitor resume authority: {error}"))?
+            .is_some_and(|record| {
+                record.owner_number == issue_number
+                    && record.status == gwt::cli::execution_state::ExecutionControlStatus::Blocked
+            });
+    let worktree_exists = session.worktree_path.exists();
+    let autonomous_mode = prefs.map(|prefs| prefs.autonomous_mode).unwrap_or(false);
+    Ok(PreparedIssueMonitorResumeAttempt {
+        resume: Some(PreparedIssueMonitorResume {
+            session,
+            saved_switch,
+            autonomous_handoff,
+            session_record,
+            config,
+            workspace_resume_context,
+            execution_blocked,
+            worktree_exists,
+            autonomous_mode,
+            handoff_delivery: None,
+        }),
+        fresh_reason: None,
+    })
+}
+
+#[cfg(test)]
+mod codex_preflight_memo_tests {
+    use std::cell::Cell;
+
+    use super::IssueMonitorCodexPreflightMemo;
+
+    fn codex_profile(model: &str) -> gwt::LaunchWizardPreviousProfile {
+        gwt::LaunchWizardPreviousProfile {
+            agent_id: "codex".to_string(),
+            model: Some(model.to_string()),
+            reasoning: None,
+            session_mode: gwt_agent::SessionMode::Normal,
+            skip_permissions: false,
+            fast_mode: false,
+            codex_speed: Default::default(),
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            docker_service: None,
+            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+            windows_shell: None,
+            hermes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn source_fact_recheck_reuses_the_delivery_codex_preflight() {
+        // Issue #6299: the source-fact recheck after preparation must not run
+        // a second slow host preflight for the same profile.
+        let probes = Cell::new(0);
+        let profile = codex_profile("gpt-5.5");
+        let mut memo = IssueMonitorCodexPreflightMemo::default();
+        let first = memo.check(Some(&profile), || {
+            probes.set(probes.get() + 1);
+            Ok(Some("codex_config_preflight: broken".to_string()))
+        });
+        let mut recheck = memo.clone();
+        let second = recheck.check(Some(&profile), || {
+            probes.set(probes.get() + 1);
+            Ok(None)
+        });
+
+        assert_eq!(probes.get(), 1);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn a_different_profile_or_a_failed_probe_is_checked_again() {
+        let probes = Cell::new(0);
+        let mut memo = IssueMonitorCodexPreflightMemo::default();
+        let failed = memo.check(Some(&codex_profile("gpt-5.5")), || {
+            probes.set(probes.get() + 1);
+            Err("profile config unavailable".to_string())
+        });
+        assert!(failed.is_err());
+        let _ = memo.check(Some(&codex_profile("gpt-5.5")), || {
+            probes.set(probes.get() + 1);
+            Ok(None)
+        });
+        let _ = memo.check(Some(&codex_profile("gpt-5.4")), || {
+            probes.set(probes.get() + 1);
+            Ok(None)
+        });
+
+        assert_eq!(probes.get(), 3);
+    }
 }

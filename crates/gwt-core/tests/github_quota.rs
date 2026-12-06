@@ -9,13 +9,13 @@
 //!       the exhausted resource are suppressed instead of re-spawning `gh`.
 //! AC-4: REST-backed invocations stay available while GraphQL is exhausted.
 
-use chrono::{DateTime, TimeZone, Utc};
 use gwt_core::github_quota::{
     self, GitHubQuota, RateLimitBlock, RATE_LIMITED_ERROR_CODE, RATE_LIMIT_PROBE_ARGS,
 };
+use gwt_core::timestamp::UtcTimestamp;
 
-fn at(seconds: i64) -> DateTime<Utc> {
-    Utc.timestamp_opt(seconds, 0).single().expect("timestamp")
+fn at(seconds: i64) -> UtcTimestamp {
+    UtcTimestamp::from_unix_seconds(seconds).expect("timestamp")
 }
 
 // ── AC-4 / gating scope: which quota does an argv consume? ──
@@ -49,7 +49,7 @@ fn rest_api_paths_are_classified_as_rest() {
         vec!["api", "repos/{owner}/{repo}/pulls?state=all&per_page=20"],
         vec!["api", "-X", "GET", "repos/o/r/commits/abc/status"],
         vec!["api", "--paginate", "repos/o/r/pulls"],
-        // SPEC #4093 AC-3: the Issue Monitor hot paths moved to these routes.
+        // SPEC #4093 AC-3: Issues hot paths moved to these routes.
         vec![
             "api",
             "repos/{owner}/{repo}/issues?state=all&sort=updated&direction=desc&per_page=100&page=1",

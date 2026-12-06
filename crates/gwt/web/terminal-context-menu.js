@@ -4,10 +4,13 @@ export function createTerminalContextMenuController({
   document,
   window,
   terminalRoot,
+  hasSelection = () => false,
+  copySelection = async () => false,
   readClipboardText = async () => "",
   readClipboardItems = async () => [],
   pasteText = () => {},
   pasteImage = () => {},
+  beforePaste,
   focusTerminal = () => {},
   supportedImageTypes = DEFAULT_IMAGE_MIME_TYPES,
 } = {}) {
@@ -20,6 +23,13 @@ export function createTerminalContextMenuController({
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "Terminal");
   menu.hidden = true;
+
+  const copyButton = document.createElement("button");
+  copyButton.type = "button";
+  copyButton.className = "terminal-context-menu__item";
+  copyButton.setAttribute("role", "menuitem");
+  copyButton.textContent = "Copy";
+  menu.appendChild(copyButton);
 
   const pasteButton = document.createElement("button");
   pasteButton.type = "button";
@@ -35,7 +45,8 @@ export function createTerminalContextMenuController({
     menu.hidden = false;
     menu.style.left = `${event.clientX || 0}px`;
     menu.style.top = `${event.clientY || 0}px`;
-    pasteButton.focus?.();
+    copyButton.disabled = !hasSelection();
+    (copyButton.disabled ? pasteButton : copyButton).focus?.();
   }
 
   function hide() {
@@ -45,12 +56,15 @@ export function createTerminalContextMenuController({
   async function pasteFromClipboard() {
     hide();
     try {
+      const hasPasteContext = typeof beforePaste === "function";
+      const pasteContext = hasPasteContext ? beforePaste() : undefined;
       const image = await readClipboardImage({
         readClipboardItems,
         supportedImageTypes,
       });
       if (image) {
-        await pasteImage(image);
+        if (hasPasteContext) await pasteImage(image, pasteContext);
+        else await pasteImage(image);
         return true;
       }
 
@@ -77,6 +91,17 @@ export function createTerminalContextMenuController({
     void pasteFromClipboard();
   };
 
+  const handleCopyClick = async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    hide();
+    try {
+      if (hasSelection()) await copySelection();
+    } finally {
+      focusTerminal();
+    }
+  };
+
   const handlePointerDown = (event) => {
     if (menu.hidden || menu.contains(event.target)) {
       return;
@@ -95,6 +120,7 @@ export function createTerminalContextMenuController({
   };
 
   terminalRoot.addEventListener("contextmenu", handleContextMenu);
+  copyButton.addEventListener("click", handleCopyClick);
   pasteButton.addEventListener("click", handlePasteClick);
   document.addEventListener("pointerdown", handlePointerDown, true);
   document.addEventListener("keydown", handleKeyDown, true);
@@ -106,6 +132,7 @@ export function createTerminalContextMenuController({
     pasteFromClipboard,
     dispose() {
       terminalRoot.removeEventListener("contextmenu", handleContextMenu);
+      copyButton.removeEventListener("click", handleCopyClick);
       pasteButton.removeEventListener("click", handlePasteClick);
       document.removeEventListener("pointerdown", handlePointerDown, true);
       document.removeEventListener("keydown", handleKeyDown, true);

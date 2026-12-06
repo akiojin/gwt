@@ -6,7 +6,7 @@
 //! Codex initializes `state_*.sqlite` / `logs_*.sqlite` there while it boots,
 //! and SQLite refuses the second writer with `database is locked` when two
 //! Codex processes reach that window together. gwt starts Codex agents in
-//! parallel (Issue Monitor fan-out plus manual launches), so the mitigation
+//! parallel (Issues fan-out plus manual launches), so the mitigation
 //! belongs here.
 //!
 //! Two halves, matching the two acceptance criteria that survive together:
@@ -54,6 +54,14 @@ impl CodexSpawnPacer {
     /// let every waiting launch compute the same delay and then spawn together,
     /// which is the behavior this pacer exists to prevent.
     pub fn wait_for_turn(&self) -> Duration {
+        self.grant_turn().0
+    }
+
+    /// [`Self::wait_for_turn`], also reporting the grant instant the pacer
+    /// recorded while it still held the lock. That instant is what the next
+    /// caller is paced against, so it is the only timestamp from which the
+    /// spacing between two grants can be read without scheduling noise.
+    fn grant_turn(&self) -> (Duration, Instant) {
         let mut last_grant = self
             .last_grant
             .lock()
@@ -62,8 +70,9 @@ impl CodexSpawnPacer {
         if !waited.is_zero() {
             std::thread::sleep(waited);
         }
-        *last_grant = Some(Instant::now());
-        waited
+        let granted = Instant::now();
+        *last_grant = Some(granted);
+        (waited, granted)
     }
 }
 
@@ -119,14 +128,14 @@ pub fn is_codex_shared_state_lock_failure(output: &str) -> bool {
 ///
 /// It states the cause, says the work is intact, and names the one lever the
 /// operator has. It also carries [`TRANSIENT_LAUNCH_RETRY_HINT`], which is what
-/// keeps the Issue Monitor from spending an attempt on someone else's lock
+/// keeps Issues from spending an attempt on someone else's lock
 /// contention.
 pub fn codex_shared_state_lock_detail() -> String {
     format!(
         "Codex could not start: several Codex agents initialized the shared ~/.codex state \
          directory at the same time and SQLite refused the second writer. Nothing about this \
          work failed. gwt spaces Codex launches apart and {TRANSIENT_LAUNCH_RETRY_HINT}. If it \
-         keeps happening, lower the Issue Monitor's max_active so fewer Codex agents start \
+         keeps happening, lower Issues' max_active so fewer Codex agents start \
          together."
     )
 }
@@ -173,9 +182,13 @@ mod tests {
         );
     }
 
+    /// The gap the pacer tests run with. The production gap is 750ms; the
+    /// tests only need one long enough to be told apart from no pacing at all.
+    const TEST_GAP: Duration = Duration::from_millis(100);
+
     #[test]
     fn the_first_shared_codex_spawn_is_not_delayed() {
-        let pacer = CodexSpawnPacer::new(Duration::from_millis(60));
+        let pacer = CodexSpawnPacer::new(TEST_GAP);
         assert_eq!(
             pacer.wait_for_turn(),
             Duration::ZERO,
@@ -187,18 +200,20 @@ mod tests {
     /// launches asking for a turn at once must be handed out one at a time, each
     /// at least the gap after the previous one — no overlapping initialization
     /// windows, whatever order the threads arrive in.
+    ///
+    /// SPEC #4740: the spacing is read from the grant instants the pacer
+    /// recorded under its own lock. A timestamp taken by the caller after
+    /// `wait_for_turn` returned measures when that thread was next scheduled,
+    /// so on a loaded runner an early grant could be stamped late and look
+    /// unpaced against the following one although the pacer honored the gap.
+    /// Load can only widen the spacing between the recorded grants.
     #[test]
     fn concurrent_shared_codex_spawns_are_paced_apart() {
-        let gap = Duration::from_millis(60);
+        let gap = TEST_GAP;
         let pacer = CodexSpawnPacer::new(gap);
         let mut grants = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..4)
-                .map(|_| {
-                    scope.spawn(|| {
-                        pacer.wait_for_turn();
-                        Instant::now()
-                    })
-                })
+                .map(|_| scope.spawn(|| pacer.grant_turn().1))
                 .collect();
             handles
                 .into_iter()
@@ -212,10 +227,9 @@ mod tests {
     /// The first consecutive pair of grants that violates the pacing contract,
     /// described for the assertion message, or `None` when every pair is paced.
     ///
-    /// Issue #4111: the grants a test can observe are thread-side timestamps
-    /// taken after the pacer released its lock, so scheduling jitter on either
-    /// side of a pair shifts the measured spacing by tens of microseconds even
-    /// when the pacer itself honored the gap exactly. A pair only counts as
+    /// Issue #4111: a sleep that returns marginally early against the
+    /// monotonic clock shifts the measured spacing by tens of microseconds
+    /// even when the pacer asked for the whole gap. A pair only counts as
     /// unpaced when it falls short by more than [`pacing_tolerance`].
     fn unpaced_spawn_pair(grants: &[Instant], gap: Duration) -> Option<String> {
         let floor = gap.saturating_sub(pacing_tolerance(gap));
@@ -228,11 +242,10 @@ mod tests {
     }
 
     /// How far short of the gap a measured spacing may fall before it counts
-    /// as a pacing failure: 5% of the gap or 5ms, whichever is larger. Both
-    /// are far above timer and scheduling jitter and far below any gap worth
-    /// pacing with.
+    /// as a pacing failure: 5% of the gap, far above timer jitter and far
+    /// below a missing gap.
     fn pacing_tolerance(gap: Duration) -> Duration {
-        (gap / 20).max(Duration::from_millis(5))
+        gap / 20
     }
 
     /// Issue #4111: the failure observed in CI — a 60ms gap measured as
@@ -240,8 +253,9 @@ mod tests {
     /// must not fail the check.
     #[test]
     fn sub_millisecond_timer_jitter_is_not_a_pacing_failure() {
-        let gap = Duration::from_millis(60);
+        let gap = TEST_GAP;
         let base = Instant::now();
+        // test-hygiene: allow-short-duration the shortfall recorded on Issue #4111, used as data and never waited on
         let observed_spacing = gap - Duration::from_micros(62);
         let grants: Vec<Instant> = (0..4u32).map(|n| base + observed_spacing * n).collect();
         assert_eq!(unpaced_spawn_pair(&grants, gap), None);
@@ -251,21 +265,21 @@ mod tests {
     /// pace. Grants handed out with no spacing at all are still rejected.
     #[test]
     fn unpaced_spawns_are_still_rejected() {
-        let gap = Duration::from_millis(60);
+        let gap = TEST_GAP;
         let base = Instant::now();
         let grants = vec![base; 4];
         let violation = unpaced_spawn_pair(&grants, gap)
             .expect("zero spacing between grants must be reported as unpaced");
-        assert!(violation.contains("60ms"), "got: {violation}");
+        assert!(violation.contains(&format!("{gap:?}")), "got: {violation}");
     }
 
     /// Issue #4111 AC-2: a spacing that falls short by more than the tolerance
     /// is a real regression, not jitter.
     #[test]
     fn spacing_short_by_more_than_the_tolerance_is_rejected() {
-        let gap = Duration::from_millis(60);
+        let gap = TEST_GAP;
         let base = Instant::now();
-        let grants = vec![base, base + gap - Duration::from_millis(6)];
+        let grants = vec![base, base + gap - pacing_tolerance(gap) * 2];
         assert!(unpaced_spawn_pair(&grants, gap).is_some());
     }
 
@@ -302,7 +316,7 @@ mod tests {
         );
         assert!(
             crate::prepare::is_transient_launch_failure(&detail),
-            "the detail must not spend an Issue Monitor attempt: {detail}"
+            "the detail must not spend an Issues attempt: {detail}"
         );
     }
 }

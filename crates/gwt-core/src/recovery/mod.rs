@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -23,7 +22,9 @@ use crate::{
         sanitize_board_terms, AuthorKind, BoardEntry, BoardEntryKind, BoardMention,
         BoardWorktreeForm,
     },
-    paths::{gwt_project_dir_for_repo_path, project_scope_hash},
+    paths::{gwt_project_dir, gwt_project_dir_for_repo_path, project_scope_hash},
+    repo_hash::RepoHash,
+    timestamp::UtcTimestamp,
 };
 
 const RECOVERY_SCHEMA_VERSION: u32 = 1;
@@ -224,8 +225,8 @@ struct PersistedBoardPayloadV1 {
     parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     resolves_entry_ids: Vec<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: UtcTimestamp,
+    updated_at: UtcTimestamp,
     related_topics: Vec<String>,
     related_owners: Vec<String>,
     origin_branch: Option<String>,
@@ -421,8 +422,8 @@ pub struct RecoveryRecord {
     pub acknowledgement: Option<RecoveryAcknowledgement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<RecoveryConflictKind>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
 }
 
 impl fmt::Debug for RecoveryRecord {
@@ -512,8 +513,18 @@ impl RecoveryStore {
         session_id: impl Into<String>,
     ) -> RecoveryResult<Option<Self>> {
         let project_hash = project_scope_hash(repo_root.as_ref());
+        Self::open_for_project_if_exists(&project_hash, session_id)
+    }
+
+    /// Open one saved project/session authority without resolving a repository
+    /// path or materializing storage. The project identity remains valid after
+    /// its producing worktree has moved or been removed.
+    pub fn open_for_project_if_exists(
+        project_hash: &RepoHash,
+        session_id: impl Into<String>,
+    ) -> RecoveryResult<Option<Self>> {
         let authority = RecoveryAuthority::new(project_hash.as_str(), session_id)?;
-        let project_root = gwt_project_dir_for_repo_path(repo_root.as_ref());
+        let project_root = gwt_project_dir(project_hash);
         match fs::symlink_metadata(&project_root) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => return Err(RecoveryError::Storage),
@@ -567,7 +578,7 @@ impl RecoveryStore {
             return Err(RecoveryError::AlreadyExists);
         }
 
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let record = RecoveryRecord {
             recovery_id: intent.recovery_id.clone(),
             revision: 1,
@@ -622,7 +633,7 @@ impl RecoveryStore {
         record.revision += 1;
         record.state = RecoveryState::Acknowledged;
         record.acknowledgement = Some(acknowledgement);
-        record.updated_at = Utc::now();
+        record.updated_at = UtcTimestamp::now();
         let envelope = RevisionEnvelope::new(
             operation_id,
             operation_digest,
@@ -669,7 +680,7 @@ impl RecoveryStore {
         record.revision += 1;
         record.state = RecoveryState::Conflicted;
         record.conflict = Some(conflict);
-        record.updated_at = Utc::now();
+        record.updated_at = UtcTimestamp::now();
         let envelope = RevisionEnvelope::new(
             operation_id,
             operation_digest,
@@ -710,11 +721,24 @@ impl RecoveryStore {
     }
 
     pub fn list(&self) -> RecoveryResult<Vec<RecoveryRecord>> {
+        self.list_records(false)
+    }
+
+    /// Read committed records without creating files, changing permissions, or
+    /// repairing missing heads. Missing or busy record locks fail closed.
+    pub fn list_read_only(&self) -> RecoveryResult<Vec<RecoveryRecord>> {
+        self.list_records(true)
+    }
+
+    fn list_records(&self, read_only: bool) -> RecoveryResult<Vec<RecoveryRecord>> {
         let mut records = Vec::new();
         let entries = fs::read_dir(&self.root).map_err(|_| RecoveryError::Storage)?;
         for entry in entries {
             let entry = entry.map_err(|_| RecoveryError::Storage)?;
             let file_type = entry.file_type().map_err(|_| RecoveryError::Storage)?;
+            if read_only && file_type.is_symlink() {
+                return Err(RecoveryError::Storage);
+            }
             if !file_type.is_dir() {
                 continue;
             }
@@ -725,7 +749,11 @@ impl RecoveryStore {
             if !is_storage_key(key) {
                 continue;
             }
-            let locked = self.lock_record_dir(entry.path())?;
+            let locked = if read_only {
+                self.lock_record_dir_read_only(entry.path())?
+            } else {
+                self.lock_record_dir(entry.path())?
+            };
             if let Some(latest) = locked.revisions.last() {
                 records.push(latest.record.clone());
             }
@@ -785,7 +813,44 @@ impl RecoveryStore {
         // permissions or publishing which process is editing a record, so a
         // contended deadline here stays anonymous on purpose.
         crate::operation_deadline::lock_exclusive(&lock).map_err(|_| RecoveryError::Storage)?;
-        let revisions = load_revisions(&revisions_dir, &heads_dir, &record_dir, &self.authority)?;
+        let revisions = load_revisions(
+            &revisions_dir,
+            &heads_dir,
+            &record_dir,
+            &self.authority,
+            true,
+        )?;
+        Ok(LockedRecord {
+            _lock: lock,
+            revisions_dir,
+            heads_dir,
+            revisions,
+        })
+    }
+
+    fn lock_record_dir_read_only(&self, record_dir: PathBuf) -> RecoveryResult<LockedRecord> {
+        let revisions_dir = record_dir.join("revisions");
+        let heads_dir = record_dir.join("heads");
+        for directory in [&record_dir, &revisions_dir, &heads_dir] {
+            let metadata = fs::symlink_metadata(directory).map_err(|_| RecoveryError::Storage)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(RecoveryError::Storage);
+            }
+        }
+        let lock_path = record_dir.join(".lock");
+        let metadata = fs::symlink_metadata(&lock_path).map_err(|_| RecoveryError::Storage)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(RecoveryError::Storage);
+        }
+        let lock = File::open(lock_path).map_err(|_| RecoveryError::Storage)?;
+        fs2::FileExt::try_lock_shared(&lock).map_err(|_| RecoveryError::Storage)?;
+        let revisions = load_revisions(
+            &revisions_dir,
+            &heads_dir,
+            &record_dir,
+            &self.authority,
+            false,
+        )?;
         Ok(LockedRecord {
             _lock: lock,
             revisions_dir,
@@ -811,7 +876,7 @@ struct RevisionEnvelope {
     operation_id: String,
     operation_digest: String,
     previous_revision_digest: Option<String>,
-    committed_at: DateTime<Utc>,
+    committed_at: UtcTimestamp,
     record: RecoveryRecord,
     revision_digest: String,
 }
@@ -1336,6 +1401,7 @@ fn load_revisions(
     heads_dir: &Path,
     record_dir: &Path,
     authority: &RecoveryAuthority,
+    repair_missing_heads: bool,
 ) -> RecoveryResult<Vec<RevisionEnvelope>> {
     let storage_key = record_dir
         .file_name()
@@ -1414,7 +1480,7 @@ fn load_revisions(
         )?;
         revisions.push(envelope);
     }
-    reconcile_revision_heads(heads_dir, &revisions)?;
+    reconcile_revision_heads(heads_dir, &revisions, repair_missing_heads)?;
     Ok(revisions)
 }
 
@@ -1459,6 +1525,7 @@ fn validate_revision_transition(
 fn reconcile_revision_heads(
     heads_dir: &Path,
     revisions: &[RevisionEnvelope],
+    repair_missing_heads: bool,
 ) -> RecoveryResult<()> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(heads_dir).map_err(|_| RecoveryError::Storage)? {
@@ -1506,8 +1573,10 @@ fn reconcile_revision_heads(
         }
     }
 
-    for revision in revisions.iter().skip(paths.len()) {
-        persist_revision_head(heads_dir, revision)?;
+    if repair_missing_heads {
+        for revision in revisions.iter().skip(paths.len()) {
+            persist_revision_head(heads_dir, revision)?;
+        }
     }
     Ok(())
 }
@@ -1579,7 +1648,7 @@ fn calculate_revision_digest(envelope: &RevisionEnvelope) -> RecoveryResult<Stri
         operation_id: &'a str,
         operation_digest: &'a str,
         previous_revision_digest: &'a Option<String>,
-        committed_at: &'a DateTime<Utc>,
+        committed_at: &'a UtcTimestamp,
         record: &'a RecoveryRecord,
     }
     digest_serializable(&RevisionDigest {
@@ -1730,6 +1799,66 @@ fn sync_directory(_path: &Path) -> RecoveryResult<()> {
 #[cfg(test)]
 mod retention_tests {
     use super::*;
+
+    #[test]
+    fn reads_the_legacy_revision_and_recomputes_its_digest() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "recovery_id": "recovery-id",
+            "revision": 1,
+            "operation_id": "prepare-id",
+            "operation_digest": "v1:sha256:fixture",
+            "previous_revision_digest": null,
+            "committed_at": "2026-11-18T06:07:00.000120Z",
+            "record": {
+                "recovery_id": "recovery-id",
+                "revision": 1,
+                "state": "pending",
+                "authority": {
+                    "project_id": "project-id",
+                    "session_id": "session-id"
+                },
+                "intent": {
+                    "recovery_id": "recovery-id",
+                    "provider": "slack",
+                    "worktree_form": "branch-backed",
+                    "entry": {
+                        "schema_version": 1,
+                        "id": "board-entry",
+                        "author_kind": "agent",
+                        "author": "Codex",
+                        "kind": "status",
+                        "body": "body",
+                        "title": null,
+                        "title_summary": null,
+                        "state": null,
+                        "parent_id": null,
+                        "created_at": "2026-11-18T06:00:00.007980Z",
+                        "updated_at": "2026-11-18T06:02:00.010Z",
+                        "related_topics": [],
+                        "related_owners": [],
+                        "origin_branch": null,
+                        "origin_session_id": null,
+                        "origin_agent_id": null,
+                        "origin_worktree_form": "branch-backed",
+                        "origin_recovery_id": "recovery-id",
+                        "target_owners": [],
+                        "mentions": [],
+                        "audience": []
+                    },
+                    "payload_digest": "v1:sha256:fixture"
+                },
+                "created_at": "2026-11-18T06:05:00.000000125Z",
+                "updated_at": "2026-11-18T06:07:00.000120Z"
+            },
+            "revision_digest": "v1:sha256:19a427890650ea29001be91ac88de2f3f4dcf2b2e1dbb329034e77e9ed52f36f"
+        }"#;
+        let revision: RevisionEnvelope = serde_json::from_str(legacy).unwrap();
+        assert_eq!(
+            calculate_revision_digest(&revision).unwrap(),
+            revision.revision_digest,
+        );
+    }
 
     #[test]
     fn persisted_board_payload_preserves_the_agent_name_snapshot() {

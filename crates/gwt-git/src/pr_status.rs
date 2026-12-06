@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use gwt_core::github_budget::{self, BudgetLedger, ThrottlePolicy};
 use gwt_core::github_quota::{GitHubQuota, RATE_LIMITED_ERROR_CODE};
+use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::{GwtError, Result};
+use pulldown_cmark::{Event, Parser, Tag};
 use serde::{Deserialize, Serialize};
 
 /// Pull Request state.
@@ -38,7 +39,7 @@ pub struct PrStatus {
     pub title: String,
     pub state: PrState,
     pub url: String,
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<UtcTimestamp>,
     /// Overall CI status: "SUCCESS", "FAILURE", "PENDING", or "UNKNOWN".
     pub ci_status: String,
     /// Raw `mergeable` field from GitHub: "MERGEABLE", "CONFLICTING", "UNKNOWN".
@@ -77,7 +78,7 @@ pub const PR_STALE_AFTER_HOURS: i64 = 72;
 pub const PR_ESCALATE_AFTER_UNCHANGED_CYCLES: u32 = 3;
 
 /// The PM fallback attached to rows whose `default_action` cannot be executed
-/// through the Issue Monitor (Issue #3868 AC-2). The order is fixed: triage
+/// through Issues (Issue #3868 AC-2). The order is fixed: triage
 /// first, rerun a flake, fresh-launch a regression, escalate when neither
 /// is possible.
 pub const PR_FALLBACK_WHEN_NOT_EXECUTABLE: &str = "PM triages the failure (#3790) → flake: \
@@ -352,17 +353,20 @@ pub struct PrInventoryFields {
     pub url: String,
     pub is_draft: bool,
     /// PR head branch (`headRefName`). A head sitting on the owner's launch
-    /// ref (`work/issue-<owner>`) is exactly what the Issue Monitor refuses
+    /// ref (`work/issue-<owner>`) is exactly what Issues refuses
     /// to fresh-launch over (unique commits), so it decides executability.
     pub head_ref_name: String,
+    /// Measured head identity; missing fields remain unknown on older reads.
+    pub head_sha: Option<String>,
+    pub is_cross_repository: Option<bool>,
     /// PR base branch (`baseRefName`). The ref a conflict or a behind-count is
     /// measured against (SPEC #3835 AC-4).
     pub base_ref_name: String,
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<UtcTimestamp>,
     /// When the PR was opened. Unlike `updated_at`, no bookkeeping action moves
     /// it, so it is the only sound basis for "how long has this been waiting"
     /// (Issue #4836).
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<UtcTimestamp>,
     pub mergeable: String,
     pub merge_state_status: String,
     pub ci_status: String,
@@ -443,11 +447,15 @@ pub struct PrInventoryItem {
     pub is_draft: bool,
     #[serde(default)]
     pub head_ref_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_cross_repository: Option<bool>,
     #[serde(default)]
     pub base_ref_name: String,
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<UtcTimestamp>,
     #[serde(default)]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<UtcTimestamp>,
     pub mergeable: String,
     pub merge_state_status: String,
     pub ci_status: String,
@@ -471,10 +479,12 @@ pub struct PrInventoryItem {
     pub ready_to_promote_blocker: Option<String>,
     pub lifecycle: String,
     /// `observed` (classified from this read), `held` (previous class kept
-    /// while mergeability is `UNKNOWN` and the real data is unchanged), or
-    /// `undetermined` (unknown mergeability with no usable history).
+    /// while mergeability is `UNKNOWN` and the real data is unchanged),
+    /// `undetermined` (unknown mergeability with no usable history), or
+    /// `stale-cache` (the snapshot could not be refreshed).
     #[serde(default = "lifecycle_source_observed")]
     pub lifecycle_source: String,
+    /// The PR exceeded its dwell threshold, or its inventory snapshot is stale.
     pub stale: bool,
     pub owner_issue_closed: bool,
     #[serde(default)]
@@ -561,11 +571,11 @@ pub struct PrInventoryHistory {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrInventoryHistoryEntry {
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<UtcTimestamp>,
     pub lifecycle: String,
     pub default_action: String,
     pub unchanged_cycles: u32,
-    pub last_seen_at: DateTime<Utc>,
+    pub last_seen_at: UtcTimestamp,
 }
 
 impl PrInventoryHistory {
@@ -594,7 +604,7 @@ impl PrInventoryHistory {
     pub fn observe(
         &mut self,
         items: &mut [PrInventoryItem],
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
         options: &PrInventoryOptions,
     ) {
         let mut next: BTreeMap<u64, PrInventoryHistoryEntry> = BTreeMap::new();
@@ -686,6 +696,8 @@ impl PrInventoryItem {
             url: self.url.clone(),
             is_draft: self.is_draft,
             head_ref_name: self.head_ref_name.clone(),
+            head_sha: self.head_sha.clone(),
+            is_cross_repository: self.is_cross_repository,
             base_ref_name: self.base_ref_name.clone(),
             updated_at: self.updated_at,
             created_at: self.created_at,
@@ -739,11 +751,55 @@ impl PrInventoryItem {
 }
 
 fn looks_superseded(title: &str, body: &str) -> bool {
-    let mut haystack = String::with_capacity(title.len() + body.len() + 1);
-    haystack.push_str(title);
-    haystack.push('\n');
-    haystack.push_str(body);
-    haystack.to_ascii_lowercase().contains("superseded")
+    let title = title.trim().to_ascii_lowercase();
+    let title_suffix = title
+        .strip_suffix(')')
+        .and_then(|title| title.rsplit_once(" ("))
+        .map(|(_, suffix)| suffix);
+
+    names_superseding_pr(&title)
+        || title_suffix.is_some_and(names_superseding_pr)
+        || body_declares_supersession(body)
+}
+
+fn body_declares_supersession(body: &str) -> bool {
+    let is_declaration = |text: &str| {
+        let text = text.trim().trim_end_matches('.').to_ascii_lowercase();
+        let declaration = text
+            .strip_prefix("this pr is ")
+            .or_else(|| text.strip_prefix("this pr was "));
+        declaration == Some("superseded") || names_superseding_pr(declaration.unwrap_or(&text))
+    };
+    if !body.lines().any(is_declaration) {
+        return false;
+    }
+
+    // Check top-level paragraphs so examples in code blocks and quotes do not
+    // count as statements about this PR.
+    let mut depth = 0;
+    Parser::new(body)
+        .into_offset_iter()
+        .any(|(event, range)| match event {
+            Event::Start(tag) => {
+                let matches = depth == 0 && tag == Tag::Paragraph && is_declaration(&body[range]);
+                depth += 1;
+                matches
+            }
+            Event::End(_) => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })
+}
+
+fn names_superseding_pr(declaration: &str) -> bool {
+    declaration
+        .strip_prefix("superseded by #")
+        .is_some_and(|number| {
+            number.bytes().all(|byte| byte.is_ascii_digit())
+                && number.parse::<u64>().is_ok_and(|number| number > 0)
+        })
 }
 
 fn owner_issue_is_closed(issues: &[PrClosingIssue]) -> bool {
@@ -760,8 +816,8 @@ fn owner_issue_is_closed(issues: &[PrClosingIssue]) -> bool {
 
 /// Whole hours between `since` and `now`, floored at zero. Used for both
 /// `dwell_hours` (from `updated_at`) and `age_hours` (from `created_at`).
-fn pr_dwell_hours(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<i64> {
-    since.map(|instant| (now - instant).num_hours().max(0))
+fn pr_dwell_hours(since: Option<UtcTimestamp>, now: UtcTimestamp) -> Option<i64> {
+    since.map(|instant| now.signed_duration_since(instant).whole_hours().max(0))
 }
 
 fn mergeability_unknown(fields: &PrInventoryFields) -> bool {
@@ -823,11 +879,9 @@ pub fn ready_to_promote_blocker(fields: &PrInventoryFields) -> Option<&'static s
         Some(0) => {}
         Some(_) => return Some("unresolved_review_threads"),
     }
-    match fields.coderabbit_review_complete {
-        None => return Some("coderabbit_review_unknown"),
-        Some(false) => return Some("coderabbit_review_pending"),
-        Some(true) => {}
-    }
+    // Issue #7810 AC-1b (owner ruling 2026-11-23): a CodeRabbit review is
+    // not a merge condition. Branch-protection checks and the independent
+    // review verdict decide; `coderabbit_review_complete` is informational.
     match agent_visual_check(&fields.body) {
         AgentVisualCheck::Fail => return Some("agent_visual_check_failed"),
         AgentVisualCheck::Absent => return Some("agent_visual_check_unknown"),
@@ -837,17 +891,14 @@ pub fn ready_to_promote_blocker(fields: &PrInventoryFields) -> Option<&'static s
 }
 
 /// Classify one open PR into the PM inventory taxonomy with default thresholds.
-pub fn classify_pr_lifecycle(
-    fields: &PrInventoryFields,
-    now: DateTime<Utc>,
-) -> PrLifecycleDecision {
+pub fn classify_pr_lifecycle(fields: &PrInventoryFields, now: UtcTimestamp) -> PrLifecycleDecision {
     classify_pr_lifecycle_with(fields, now, &PrInventoryOptions::default())
 }
 
 /// Classify one open PR into the PM inventory taxonomy.
 pub fn classify_pr_lifecycle_with(
     fields: &PrInventoryFields,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     options: &PrInventoryOptions,
 ) -> PrLifecycleDecision {
     let owner_issue_closed = owner_issue_is_closed(&fields.closing_issues)
@@ -899,9 +950,16 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
         class == PrLifecycleClass::Behind && merge_queue_owns_base_sync(fields);
     let base_sync_not_required =
         class == PrLifecycleClass::Behind && fields.required_status_checks_strict == Some(false);
+    let external_merge_route_required = (class == PrLifecycleClass::MergeCandidate
+        || (base_sync_not_required && fields.ci_status.eq_ignore_ascii_case("SUCCESS")))
+        && !fields.is_draft
+        && fields.is_cross_repository == Some(true)
+        && !fields.auto_merge_enabled;
     let default_action = match (class, fields.is_draft) {
         (PrLifecycleClass::ReadyToPromote, _) => "mark ready".to_string(),
         (PrLifecycleClass::MergeCandidate, true) => "mark ready".to_string(),
+        (_, _) if external_merge_route_required =>
+            "human merge required unless the owner delegates this reviewed external fork PR and exact SHA; repository automation may exclude external forks".to_string(),
         (PrLifecycleClass::MergeCandidate, false) => "propose merge".to_string(),
         (PrLifecycleClass::AutoMergeStalled, _) => {
             "rerun the Auto Merge PR workflow run for this head branch".to_string()
@@ -926,7 +984,9 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
     // a blocker because the fresh-launch guard refused any ref with unique
     // commits. The guard now inherits that ref, so the relaunch is executable
     // and only a missing or closed owner still blocks it.
-    let blocker = if owner_issue_closed {
+    let blocker = if external_merge_route_required {
+        Some("external_fork_merge_route_required")
+    } else if owner_issue_closed {
         Some("owner_issue_closed")
     } else if class.relaunches_owner() && owner.is_none() {
         Some("owner_unknown")
@@ -939,9 +999,13 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
     } else {
         default_action_operation(class, fields.is_draft)
     };
-    let default_action_executable = !(class.relaunches_owner() && blocker.is_some());
-    let fallback =
-        (!default_action_executable).then(|| PR_FALLBACK_WHEN_NOT_EXECUTABLE.to_string());
+    let default_action_executable =
+        !external_merge_route_required && !(class.relaunches_owner() && blocker.is_some());
+    let fallback = if external_merge_route_required {
+        Some("After owner delegation and review, use pr.auto_merge.enable with number and reviewed_head_sha (no approval id needed); otherwise human merge required. Report once and wait for delegation or changed PR state.".to_string())
+    } else {
+        (!default_action_executable).then(|| PR_FALLBACK_WHEN_NOT_EXECUTABLE.to_string())
+    };
     PrLifecycleDecision {
         class,
         stale: false,
@@ -1006,7 +1070,7 @@ fn default_action_operation(class: PrLifecycleClass, is_draft: bool) -> Option<&
 
 fn inventory_item_from_fields(
     fields: PrInventoryFields,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     options: &PrInventoryOptions,
 ) -> PrInventoryItem {
     let decision = classify_pr_lifecycle_with(&fields, now, options);
@@ -1031,6 +1095,8 @@ fn inventory_item_from_fields(
         url: fields.url,
         is_draft: fields.is_draft,
         head_ref_name: fields.head_ref_name,
+        head_sha: fields.head_sha,
+        is_cross_repository: fields.is_cross_repository,
         base_ref_name: fields.base_ref_name,
         updated_at: fields.updated_at,
         created_at: fields.created_at,
@@ -1094,7 +1160,7 @@ fn parse_closing_issues(value: &serde_json::Value) -> Vec<PrClosingIssue> {
 
 fn inventory_item_from_value(
     value: &serde_json::Value,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     options: &PrInventoryOptions,
 ) -> Result<PrInventoryItem> {
     let single_json = serde_json::to_string(value).map_err(|e| GwtError::Other(e.to_string()))?;
@@ -1111,6 +1177,14 @@ fn inventory_item_from_value(
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
         head_ref_name: status.head_ref_name,
+        head_sha: value
+            .get("headRefOid")
+            .and_then(serde_json::Value::as_str)
+            .filter(|sha| !sha.is_empty())
+            .map(str::to_owned),
+        is_cross_repository: value
+            .get("isCrossRepository")
+            .and_then(serde_json::Value::as_bool),
         base_ref_name: value
             .get("baseRefName")
             .and_then(serde_json::Value::as_str)
@@ -1164,14 +1238,14 @@ fn inventory_item_from_value(
 }
 
 /// Parse `gh pr list --json` output into classified inventory rows.
-pub fn parse_pr_inventory_json(json: &str, now: DateTime<Utc>) -> Result<Vec<PrInventoryItem>> {
+pub fn parse_pr_inventory_json(json: &str, now: UtcTimestamp) -> Result<Vec<PrInventoryItem>> {
     parse_pr_inventory_json_with(json, now, &PrInventoryOptions::default())
 }
 
 /// Parse `gh pr list --json` output with explicit thresholds.
 pub fn parse_pr_inventory_json_with(
     json: &str,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     options: &PrInventoryOptions,
 ) -> Result<Vec<PrInventoryItem>> {
     let arr: Vec<serde_json::Value> =
@@ -1179,6 +1253,14 @@ pub fn parse_pr_inventory_json_with(
     arr.iter()
         .map(|value| inventory_item_from_value(value, now, options))
         .collect()
+}
+
+fn inventory_row_is_open(row: &serde_json::Value) -> bool {
+    // Older snapshots did not request state. Keep them readable, but never
+    // classify an explicitly terminal PR as open.
+    row.get("state")
+        .and_then(serde_json::Value::as_str)
+        .is_none_or(|state| state.eq_ignore_ascii_case("OPEN"))
 }
 
 /// The bulk list query (Issue #3891 AC-2): no `body`, no `statusCheckRollup`.
@@ -1189,9 +1271,9 @@ pub fn parse_pr_inventory_json_with(
 /// the same cycle is never reported, and the wait is at most one cycle.
 const AUTO_MERGE_STALLED_AFTER_CYCLES: u32 = 1;
 
-const INVENTORY_LIGHT_JSON_FIELDS: &str = "number,title,url,isDraft,headRefName,headRefOid,baseRefName,createdAt,updatedAt,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,closingIssuesReferences";
+const INVENTORY_LIGHT_JSON_FIELDS: &str = "number,title,url,state,isDraft,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,updatedAt,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,closingIssuesReferences";
 const INVENTORY_LIGHT_JSON_FIELDS_WITHOUT_CLOSING: &str =
-    "number,title,url,isDraft,headRefName,headRefOid,baseRefName,createdAt,updatedAt,mergeable,mergeStateStatus,reviewDecision";
+    "number,title,url,state,isDraft,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,updatedAt,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest";
 
 /// File under the machine-local project dir that remembers the previous
 /// `pr.list` observation per PR (Issue #3868 AC-6).
@@ -1234,12 +1316,12 @@ const GWT_STRICT_STATUS_CHECKS_KEY: &str = "gwtRequiresStrictStatusChecks";
 /// Heavy fields of one PR, keyed by the `updated_at` they were fetched for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrInventoryHeavy {
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<UtcTimestamp>,
     #[serde(default)]
     pub head_ref_oid: Option<String>,
     pub status_check_rollup: Option<serde_json::Value>,
     pub body: Option<String>,
-    pub hydrated_at: DateTime<Utc>,
+    pub hydrated_at: UtcTimestamp,
     /// SPEC #3835 AC-6: review state, probed only for a promotion candidate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_state: Option<PrReviewState>,
@@ -1255,7 +1337,7 @@ pub struct PrReviewState {
 /// The persisted `pr.list` snapshot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PrInventoryCache {
-    pub fetched_at: Option<DateTime<Utc>>,
+    pub fetched_at: Option<UtcTimestamp>,
     #[serde(default)]
     pub include: PrInventoryInclude,
     #[serde(default)]
@@ -1280,20 +1362,21 @@ impl PrInventoryCache {
         gwt_core::atomic_file::write_atomic(path, rendered.as_bytes())
     }
 
-    fn age_secs(&self, now: DateTime<Utc>) -> Option<i64> {
+    fn age_secs(&self, now: UtcTimestamp) -> Option<i64> {
         self.fetched_at
-            .map(|fetched_at| (now - fetched_at).num_seconds())
+            .map(|fetched_at| now.whole_seconds_since(fetched_at))
     }
 
     /// Classified rows from the snapshot, exposing only the heavy fields the
     /// caller asked for.
     fn items(
         &self,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
         options: &PrInventoryOptions,
     ) -> Result<Vec<PrInventoryItem>> {
         self.rows
             .iter()
+            .filter(|row| inventory_row_is_open(row))
             .map(|row| {
                 let mut row = row.clone();
                 let number = row.get("number").and_then(serde_json::Value::as_u64);
@@ -1332,7 +1415,7 @@ pub struct PrInventoryRead {
     /// `github` (fetched now), `cache` (inside the TTL), or `stale-cache`
     /// (served because the budget throttled the fetch).
     pub source: &'static str,
-    pub fetched_at: Option<DateTime<Utc>>,
+    pub fetched_at: Option<UtcTimestamp>,
     pub cache_age_secs: Option<i64>,
     /// Why the live fetch was skipped, when it was.
     pub throttled: Option<String>,
@@ -1343,12 +1426,11 @@ pub struct PrInventoryRead {
     /// PRs skipped as unchanged after a live bulk comparison; zero on cache reads.
     pub skipped_unchanged: usize,
     /// Issue #4074 FR-005 / #5053: delivery branches with commits and no open PR
-    /// to land them. Read from local refs, so it stays truthful even when the
-    /// PR rows came from cache.
+    /// to land them. Not observed when the open PR set is stale.
     pub unlanded_branches: Vec<UnlandedBranch>,
 }
 
-/// The base every tracked delivery branch is expected to land on.
+/// The preferred integration base for tracked delivery branches.
 pub const UNLANDED_BRANCH_BASE_REF: &str = "origin/develop";
 
 /// Remote refs included in the unlanded delivery inventory (Issue #5053).
@@ -1357,13 +1439,16 @@ const UNLANDED_DELIVERY_REFS: &[&str] = &[
     "refs/remotes/origin/pm/resident",
 ];
 
+/// At most 1950 stdin bytes per merge/diff batch with SHA256 OID pairs.
+const UNLANDED_BATCH_SIZE: usize = 15;
+
 /// One remote delivery branch carrying commits the base does not have
 /// (Issue #4074 FR-005), before the open-PR filter is applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnlandedBranchProbe {
     pub branch: String,
     pub ahead: usize,
-    pub last_commit_at: Option<DateTime<Utc>>,
+    pub last_commit_at: Option<UtcTimestamp>,
     /// Whether a projected merge changes files outside `.gwt`. `None` means
     /// the local probe could not reach a safe conclusion.
     pub has_non_gwt_changes: Option<bool>,
@@ -1381,7 +1466,7 @@ pub struct UnlandedBranch {
     /// Issue named by the launch ref, when the branch is one.
     pub owner_issue: Option<u64>,
     pub ahead: usize,
-    pub last_commit_at: Option<DateTime<Utc>>,
+    pub last_commit_at: Option<UtcTimestamp>,
     pub has_open_pr: bool,
     /// `false` identifies residue confined to gwt's bookkeeping. Unknown
     /// results stay visible to avoid hiding potentially unlanded source.
@@ -1511,20 +1596,14 @@ pub fn branch_has_non_gwt_changes(
 
 /// Parse `git for-each-ref --format=%(refname:short)%09%(committerdate:iso-strict)`
 /// output into branch names stripped of their `origin/` prefix.
-pub fn parse_unlanded_branch_refs(stdout: &str) -> Vec<(String, Option<DateTime<Utc>>)> {
+pub fn parse_unlanded_branch_refs(stdout: &str) -> Vec<(String, Option<UtcTimestamp>)> {
     stdout
         .lines()
         .filter_map(|line| {
             let (reference, date) = line.split_once('\t')?;
             let branch = reference.trim().strip_prefix("origin/")?;
-            (!branch.is_empty()).then(|| {
-                (
-                    branch.to_string(),
-                    DateTime::parse_from_rfc3339(date.trim())
-                        .ok()
-                        .map(|value| value.with_timezone(&Utc)),
-                )
-            })
+            (!branch.is_empty())
+                .then(|| (branch.to_string(), UtcTimestamp::parse_rfc3339(date.trim())))
         })
         .collect()
 }
@@ -1532,17 +1611,39 @@ pub fn parse_unlanded_branch_refs(stdout: &str) -> Vec<(String, Option<DateTime<
 /// Read tracked remote delivery branches that are not merged into `base_ref`
 /// and count how far each is ahead.
 ///
-/// `git for-each-ref --no-merged` narrows the set in one local command so the
-/// per-branch `rev-list` stays bounded by the residue, not by branch count.
+/// Read the ref snapshot once, then share history walks and merge projections
+/// across small batches. A warm PR cache must not restart three Git processes
+/// for every residual branch (Issue #5390).
 pub fn collect_unlanded_work_branches(
     repo_path: &Path,
     base_ref: &str,
 ) -> std::result::Result<Vec<UnlandedBranchProbe>, String> {
+    let mut base: Vec<String> = Vec::new();
+    for object_type in ["commit", "tree"] {
+        // Resolve the tree from the captured commit OID, never re-read a
+        // moving integration ref between the history and source comparisons.
+        let reference = base.first().map(String::as_str).unwrap_or(base_ref);
+        let revision = format!("{reference}^{{{object_type}}}");
+        let output = gwt_core::process::run_git_logged(
+            &["rev-parse", "--verify", &revision],
+            Some(repo_path),
+        )
+        .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        let oid = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+        let oid = oid.trim();
+        if !inventory_git_oid(oid) {
+            return Err("invalid PR stocktake base snapshot".to_string());
+        }
+        base.push(oid.to_string());
+    }
     let mut args = vec![
         "for-each-ref",
-        "--format=%(refname:short)%09%(committerdate:iso-strict)",
+        "--format=%(refname)%09%(committerdate:iso-strict)%09%(objectname)",
         "--no-merged",
-        base_ref,
+        &base[0],
     ];
     args.extend_from_slice(UNLANDED_DELIVERY_REFS);
     let output = gwt_core::process::run_git_logged(&args, Some(repo_path))
@@ -1551,36 +1652,255 @@ pub fn collect_unlanded_work_branches(
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let mut probes = Vec::new();
-    for (branch, last_commit_at) in
-        parse_unlanded_branch_refs(&String::from_utf8_lossy(&output.stdout))
-    {
+    let mut heads = Vec::new();
+    let refs = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    for line in refs.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 3 || !inventory_git_oid(fields[2]) {
+            return Err("invalid PR stocktake ref snapshot".to_string());
+        }
         // Plain Git ref patterns also include descendants; only entries ending
         // in '/' declare a prefix in our delivery inventory.
-        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let remote_ref = fields[0];
         if !UNLANDED_DELIVERY_REFS.iter().any(|reference| {
             remote_ref == *reference
                 || (reference.ends_with('/') && remote_ref.starts_with(reference))
         }) {
             continue;
         }
-        let Ok(divergence) =
-            crate::git_divergence(repo_path, &format!("origin/{branch}"), base_ref)
-        else {
-            continue;
-        };
+        let branch = remote_ref
+            .strip_prefix("refs/remotes/origin/")
+            .ok_or_else(|| "invalid PR stocktake remote ref".to_string())?;
+        heads.push(fields[2].to_string());
         probes.push(UnlandedBranchProbe {
-            has_non_gwt_changes: branch_has_non_gwt_changes(
-                repo_path,
-                base_ref,
-                &format!("origin/{branch}"),
-            )
-            .ok(),
-            branch,
-            ahead: divergence.ahead,
-            last_commit_at,
+            has_non_gwt_changes: None,
+            branch: branch.to_string(),
+            ahead: 0,
+            last_commit_at: UtcTimestamp::parse_rfc3339(fields[1]),
         });
     }
+    // At most 1950 bytes of stdin even with SHA256 OID pairs. The existing
+    // process helper writes stdin before draining stdout, so keep it below the
+    // Windows pipe buffer even when Git produces a large conflict/diff report.
+    for (heads, probes) in heads
+        .chunks(UNLANDED_BATCH_SIZE)
+        .zip(probes.chunks_mut(UNLANDED_BATCH_SIZE))
+    {
+        let ahead = unlanded_ahead_batch(repo_path, &base[0], heads)?;
+        let source = unlanded_source_batch(repo_path, &base[0], &base[1], heads);
+        for (probe, (ahead, source)) in probes.iter_mut().zip(ahead.into_iter().zip(source)) {
+            probe.ahead = ahead;
+            probe.has_non_gwt_changes = source;
+        }
+    }
     Ok(probes)
+}
+
+fn inventory_git_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn unlanded_ahead_batch(
+    repo: &Path,
+    base: &str,
+    heads: &[String],
+) -> std::result::Result<Vec<usize>, String> {
+    let input = format!("^{base}\n{}\n", heads.join("\n"));
+    let output = gwt_core::process::run_git_logged_with_stdin(
+        &["rev-list", "--parents", "--stdin"],
+        Some(repo),
+        input.as_bytes(),
+    )
+    .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let graph = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    let mut parents = std::collections::HashMap::new();
+    for line in graph.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.is_empty() || !fields.iter().all(|oid| inventory_git_oid(oid)) {
+            return Err("invalid PR stocktake history graph".to_string());
+        }
+        if parents.insert(fields[0], fields[1..].to_vec()).is_some() {
+            return Err("duplicate PR stocktake history node".to_string());
+        }
+    }
+    heads
+        .iter()
+        .map(|head| {
+            if !parents.contains_key(head.as_str()) {
+                return Err("PR stocktake history omitted a candidate head".to_string());
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut pending = vec![head.as_str()];
+            while let Some(oid) = pending.pop() {
+                if let Some(ancestors) = parents.get(oid) {
+                    if seen.insert(oid) {
+                        pending.extend(ancestors.iter().copied());
+                    }
+                }
+            }
+            Ok(seen.len())
+        })
+        .collect()
+}
+
+fn unlanded_source_batch(
+    repo: &Path,
+    base: &str,
+    base_tree: &str,
+    heads: &[String],
+) -> Vec<Option<bool>> {
+    let unknown = || vec![None; heads.len()];
+    let input: String = heads
+        .iter()
+        .map(|head| format!("{base} {head}\n"))
+        .collect();
+    let Ok(merge) = gwt_core::process::run_git_logged_with_stdin(
+        &[
+            "merge-tree",
+            "--write-tree",
+            "--stdin",
+            "--name-only",
+            "--no-messages",
+            "-z",
+        ],
+        Some(repo),
+        input.as_bytes(),
+    ) else {
+        return unknown();
+    };
+    // --write-tree predates --stdin by one Git release. Keep the established
+    // singleton contract on Git 2.38 without hiding ordinary projection errors.
+    let stderr = String::from_utf8_lossy(&merge.stderr);
+    // A fatal head aborts the whole batch. Preserve the singleton's per-head
+    // isolation so healthy neighbors keep their source classification.
+    // parse-options translates unsupported-option prose, but retains stdin.
+    if merge.status.code() == Some(128)
+        || (merge.status.code() == Some(129) && stderr.contains("stdin"))
+    {
+        return heads
+            .iter()
+            .map(|head| branch_has_non_gwt_changes(repo, base, head).ok())
+            .collect();
+    }
+    if !merge.status.success() {
+        return unknown();
+    }
+    let Some(projections) = parse_inventory_merge_batch(&merge.stdout, heads.len()) else {
+        return unknown();
+    };
+    let input: String = projections
+        .iter()
+        .map(|(tree, _)| format!("{base_tree} {tree}\n"))
+        .collect();
+    let mut values: Vec<_> = projections
+        .iter()
+        .map(|(_, conflict)| conflict.then_some(true))
+        .collect();
+    let Ok(diff) = gwt_core::process::run_git_logged_with_stdin(
+        &[
+            "diff-tree",
+            "--stdin",
+            "-r",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--",
+            ":(top,glob)**",
+            ":(top,exclude,glob).gwt/**",
+        ],
+        Some(repo),
+        input.as_bytes(),
+    ) else {
+        return values;
+    };
+    if diff.status.success() {
+        if let Some(changed) = parse_inventory_diff_batch(&diff.stdout, base_tree, &projections) {
+            for (value, changed) in values.iter_mut().zip(changed) {
+                *value = Some(value.unwrap_or(false) || changed);
+            }
+        }
+    }
+    values
+}
+
+fn parse_inventory_merge_batch(raw: &[u8], count: usize) -> Option<Vec<(String, bool)>> {
+    let mut fields = raw.split(|byte| *byte == 0);
+    let mut projections = Vec::with_capacity(count);
+    for _ in 0..count {
+        // The stdin record status is 0=conflicted, 1=clean, independently of
+        // the process exit status, which is zero for either completed result.
+        let conflicted = match fields.next()? {
+            b"0" => true,
+            b"1" => false,
+            _ => return None,
+        };
+        let tree = std::str::from_utf8(fields.next()?).ok()?;
+        if !inventory_git_oid(tree) {
+            return None;
+        }
+        let mut paths = 0;
+        let mut source_conflict = false;
+        loop {
+            let path = fields.next()?;
+            if path.is_empty() {
+                break;
+            }
+            if !conflicted {
+                return None;
+            }
+            paths += 1;
+            source_conflict |= path != b".gwt" && !path.starts_with(b".gwt/");
+        }
+        if conflicted && paths == 0 {
+            return None;
+        }
+        projections.push((tree.to_string(), source_conflict));
+    }
+    (fields.next() == Some(b"".as_slice()) && fields.next().is_none()).then_some(projections)
+}
+
+fn parse_inventory_diff_batch(
+    mut raw: &[u8],
+    base_tree: &str,
+    projections: &[(String, bool)],
+) -> Option<Vec<bool>> {
+    let mut changed = Vec::with_capacity(projections.len());
+    for (tree, _) in projections {
+        let header = format!("{base_tree} {tree}\n");
+        raw = raw.strip_prefix(header.as_bytes())?;
+        let mut has_source = false;
+        while raw.starts_with(b":") {
+            // --raw -z --no-renames produces one metadata field and one path.
+            // Consume paths as bytes so filenames cannot impersonate headers.
+            let end = raw.iter().position(|byte| *byte == 0)?;
+            let metadata = std::str::from_utf8(&raw[..end]).ok()?;
+            let fields: Vec<_> = metadata.split(' ').collect();
+            let mode = |value: &str| {
+                value.len() == 6 && value.bytes().all(|byte| (b'0'..=b'7').contains(&byte))
+            };
+            if fields.len() != 5
+                || !mode(fields[0].strip_prefix(':')?)
+                || !mode(fields[1])
+                || !inventory_git_oid(fields[2])
+                || !inventory_git_oid(fields[3])
+                || !matches!(fields[4], "A" | "B" | "D" | "M" | "T" | "U" | "X")
+            {
+                return None;
+            }
+            raw = &raw[end + 1..];
+            let end = raw.iter().position(|byte| *byte == 0)?;
+            if end == 0 {
+                return None;
+            }
+            raw = &raw[end + 1..];
+            has_source = true;
+        }
+        changed.push(has_source);
+    }
+    raw.is_empty().then_some(changed)
 }
 
 /// Budget/TTL-aware observation without advancing the resident PM's history.
@@ -1593,7 +1913,7 @@ pub fn fetch_pr_inventory_cached(
         repo_path,
         cache_path,
         &BudgetLedger::global(),
-        Utc::now(),
+        UtcTimestamp::now(),
         options,
         run_gh_command,
     )
@@ -1609,7 +1929,7 @@ pub fn fetch_pr_inventory_tracked(
     cache_path: &Path,
     options: &PrInventoryOptions,
 ) -> Result<PrInventoryRead> {
-    let now = Utc::now();
+    let now = UtcTimestamp::now();
     let mut read = fetch_pr_inventory_cached_with(
         repo_path,
         cache_path,
@@ -1618,17 +1938,70 @@ pub fn fetch_pr_inventory_tracked(
         options,
         run_gh_command,
     )?;
+    track_pr_inventory(&mut read, repo_path, history_path, now, options)?;
+    Ok(read)
+}
+
+fn unlanded_branch_base(repo_path: &Path) -> Result<String> {
+    let worktrees = crate::WorktreeManager::new(repo_path);
+    if worktrees.remote_branch_exists(UNLANDED_BRANCH_BASE_REF)? {
+        return Ok(UNLANDED_BRANCH_BASE_REF.to_string());
+    }
+    let default = gwt_core::process::run_git_logged(
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        Some(repo_path),
+    )?;
+    match default.status.code() {
+        Some(0) => {
+            let reference = String::from_utf8_lossy(&default.stdout).trim().to_string();
+            if worktrees.remote_branch_exists(&reference)? {
+                return Ok(reference);
+            }
+            return Err(GwtError::Git(format!(
+                "PR inventory default tracking ref is unavailable: {reference}"
+            )));
+        }
+        Some(1) => {}
+        _ => {
+            return Err(GwtError::Git(format!(
+                "symbolic-ref origin/HEAD: {}",
+                String::from_utf8_lossy(&default.stderr).trim()
+            )))
+        }
+    }
+    for reference in ["origin/main", "origin/master"] {
+        if worktrees.remote_branch_exists(reference)? {
+            return Ok(reference.to_string());
+        }
+    }
+    Err(GwtError::Git(
+        "PR inventory has no available remote integration base".to_string(),
+    ))
+}
+
+fn track_pr_inventory(
+    read: &mut PrInventoryRead,
+    repo_path: &Path,
+    history_path: &Path,
+    now: UtcTimestamp,
+    options: &PrInventoryOptions,
+) -> Result<()> {
+    // Issue #5735: neither lifecycle progress nor absence of an open PR can
+    // be inferred from a snapshot GitHub would not let us refresh.
+    if read.source == "stale-cache" {
+        return Ok(());
+    }
     // Issue #4074 FR-005: the stocktake is local git, so it costs no GitHub
-    // budget and is never served stale beside a cached PR list. A git failure
-    // degrades the inventory to empty rather than failing the whole read.
+    // budget. Required reads must succeed before reporting a complete stocktake
+    // or advancing history; a local failure is not an observed empty inventory.
     let open_pr_head_refs: Vec<String> = read
         .items
         .iter()
         .map(|item| item.head_ref_name.clone())
         .collect();
-    read.unlanded_branches = collect_unlanded_work_branches(repo_path, UNLANDED_BRANCH_BASE_REF)
-        .map(|probes| classify_unlanded_branches(probes, &open_pr_head_refs))
-        .unwrap_or_default();
+    let base_ref = unlanded_branch_base(repo_path)?;
+    let probes = collect_unlanded_work_branches(repo_path, &base_ref).map_err(GwtError::Git)?;
+    read.unlanded_branches = classify_unlanded_branches(probes, &open_pr_head_refs);
     let mut history = PrInventoryHistory::load(history_path);
     history.observe(&mut read.items, now, options);
     if let Err(error) = history.save(history_path) {
@@ -1640,7 +2013,7 @@ pub fn fetch_pr_inventory_tracked(
             history_path.display()
         );
     }
-    Ok(read)
+    Ok(())
 }
 
 /// The cache-first, budget-aware read behind `pr.list`.
@@ -1659,7 +2032,7 @@ fn fetch_pr_inventory_cached_with<F>(
     repo_path: &Path,
     cache_path: &Path,
     ledger: &BudgetLedger,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     options: &PrInventoryOptions,
     mut run_gh: F,
 ) -> Result<PrInventoryRead>
@@ -1696,8 +2069,22 @@ where
     });
     if let Some(reason) = throttle {
         if cache.fetched_at.is_some() {
+            let mut items = cache.items(now, options)?;
+            for item in &mut items {
+                item.stale = true;
+                item.lifecycle = PrLifecycleClass::Undetermined.as_str().to_string();
+                item.lifecycle_source = "stale-cache".to_string();
+                item.default_action = "wait for a fresh PR inventory before acting".to_string();
+                item.default_action_executable = false;
+                item.default_action_operation = None;
+                item.blocker = Some("stale_pr_inventory".to_string());
+                item.fallback = Some(
+                    "retry pr.list with refresh:true after the GitHub budget recovers".to_string(),
+                );
+                item.escalation_due = false;
+            }
             return Ok(PrInventoryRead {
-                items: conflict_measured(repo_path, cache.items(now, options)?),
+                items,
                 source: "stale-cache",
                 fetched_at: cache.fetched_at,
                 cache_age_secs: cache_age,
@@ -1828,7 +2215,7 @@ fn probe_ready_candidates<F>(
     repo_path: &Path,
     rows: &[serde_json::Value],
     heavy: &mut BTreeMap<u64, PrInventoryHeavy>,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     options: &PrInventoryOptions,
     run_gh: &F,
 ) -> u32
@@ -1867,9 +2254,7 @@ where
         // its review threads read.
         if !matches!(
             item.ready_to_promote_blocker.as_deref(),
-            Some("review_threads_unknown")
-                | Some("coderabbit_review_unknown")
-                | Some("agent_visual_check_unknown")
+            Some("review_threads_unknown") | Some("agent_visual_check_unknown")
         ) {
             continue;
         }
@@ -1936,7 +2321,7 @@ fn hydrate_fallback_owners<F>(
     repo_path: &Path,
     rows: &mut [serde_json::Value],
     ledger: &BudgetLedger,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     run_gh: &mut F,
 ) -> Result<usize>
 where
@@ -2053,7 +2438,7 @@ fn probe_merge_queue<F>(
     repo_path: &Path,
     rows: &mut [serde_json::Value],
     ledger: &BudgetLedger,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     run_gh: &mut F,
 ) -> usize
 where
@@ -2169,7 +2554,7 @@ where
 fn periodic_read_throttle<F>(
     repo_path: &Path,
     ledger: &BudgetLedger,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     run_gh: &mut F,
 ) -> Option<String>
 where
@@ -2195,10 +2580,10 @@ where
 /// entry still answers: unchanged data, no running checks due, body already held.
 fn hydration_needed(
     previous: Option<&PrInventoryHeavy>,
-    updated_at: Option<DateTime<Utc>>,
+    updated_at: Option<UtcTimestamp>,
     head_ref_oid: Option<&str>,
     options: &PrInventoryOptions,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
 ) -> Option<PrInventoryInclude> {
     let wanted = options.include;
     if wanted.is_empty() {
@@ -2215,7 +2600,7 @@ fn hydration_needed(
             None => true,
             Some(rollup) => {
                 ci_status_from_rollup(Some(rollup)) == "PENDING"
-                    && (now - previous.hydrated_at).num_seconds().max(0) as u64
+                    && now.whole_seconds_since(previous.hydrated_at).max(0) as u64
                         >= options.checks_refresh_secs
             }
         };
@@ -2488,7 +2873,9 @@ fn parse_inventory_rows(json: &str) -> Result<Vec<serde_json::Value>> {
     let value: serde_json::Value =
         serde_json::from_str(json).map_err(|e| GwtError::Other(format!("gh pr list JSON: {e}")))?;
     match value {
-        serde_json::Value::Array(rows) => Ok(rows),
+        serde_json::Value::Array(rows) => {
+            Ok(rows.into_iter().filter(inventory_row_is_open).collect())
+        }
         _ => Err(GwtError::Other(
             "gh pr list JSON: expected an array".to_string(),
         )),
@@ -2499,7 +2886,7 @@ fn parse_inventory_rows(json: &str) -> Result<Vec<serde_json::Value>> {
 #[cfg(test)]
 fn fetch_pr_inventory_with<F>(
     repo_path: &Path,
-    now: DateTime<Utc>,
+    now: UtcTimestamp,
     options: &PrInventoryOptions,
     mut run_gh: F,
 ) -> Result<Vec<PrInventoryItem>>
@@ -2712,10 +3099,8 @@ pub fn check_counts_from_rollup(rollup: Option<&serde_json::Value>) -> Option<Pr
     Some(counts)
 }
 
-fn parse_github_timestamp(value: Option<&str>) -> Option<DateTime<Utc>> {
-    value
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&Utc))
+fn parse_github_timestamp(value: Option<&str>) -> Option<UtcTimestamp> {
+    value.and_then(UtcTimestamp::parse_rfc3339)
 }
 
 pub fn latest_pr_by_created_at(prs: impl IntoIterator<Item = PrStatus>) -> Option<PrStatus> {
@@ -3105,12 +3490,21 @@ pub(crate) fn run_gh_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOut
 
 /// Reuse only Monitor list reads; callers of per-PR evidence stay live.
 pub(crate) fn run_cached_list_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
+    run_cached_list_command_with_observed_at(repo_path, args).map(|(_, output)| output)
+}
+
+/// Keep the original acquisition time when a Monitor list page is reused.
+pub(crate) fn run_cached_list_command_with_observed_at(
+    repo_path: &Path,
+    args: &[&str],
+) -> Result<(UtcTimestamp, GhCliOutput)> {
     let cache_dir =
         gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages");
-    let stdout = crate::gh_rest::cached_list_response_with(
+    let (observed_at, stdout) = crate::gh_rest::cached_list_response_at_with(
         &cache_dir,
         &args.join(" "),
-        chrono::Utc::now(),
+        UtcTimestamp::now(),
+        crate::gh_rest::monitor_list_cache_ttl_secs(),
         || {
             let output = run_gh_command(repo_path, args).map_err(|error| error.to_string())?;
             if output.success {
@@ -3121,11 +3515,14 @@ pub(crate) fn run_cached_list_command(repo_path: &Path, args: &[&str]) -> Result
         },
     )
     .map_err(GwtError::Git)?;
-    Ok(GhCliOutput {
-        success: true,
-        stdout,
-        stderr: String::new(),
-    })
+    Ok((
+        observed_at,
+        GhCliOutput {
+            success: true,
+            stdout,
+            stderr: String::new(),
+        },
+    ))
 }
 
 fn run_gh_command_with<F>(repo_path: &Path, args: &[&str], mut spawn_gh: F) -> Result<GhCliOutput>
@@ -3140,8 +3537,19 @@ where
 fn spawn_gh_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
     let hub = gwt_core::process_console::global();
     let label = format!("gh {}", args.join(" "));
-    let options =
+    let mut options =
         gwt_core::process_console::SpawnOptions::new(label.clone()).current_dir(repo_path);
+    if let ["api", path, ..] = args {
+        if path.contains("/pulls?") {
+            options = options.github_caller(if path.contains("state=closed") {
+                "pr-status.closed-pulls"
+            } else if path.contains("state=open") {
+                "pr-status.open-pulls"
+            } else {
+                "pr-status.pulls"
+            });
+        }
+    }
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
@@ -3430,8 +3838,79 @@ pub fn try_fetch_open_pr_numbers_by_branch_for_monitor(
 
 fn try_fetch_open_pr_numbers_by_branch_with<F>(
     repo_path: &Path,
-    mut run_gh: F,
+    run_gh: F,
 ) -> Result<std::collections::HashMap<String, u64>>
+where
+    F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
+{
+    Ok(open_pr_numbers_by_branch(&try_fetch_open_pr_rows_with(
+        repo_path, run_gh,
+    )?))
+}
+
+/// Issue #7697: the open-PR inventory with the auto-merge state of each row.
+///
+/// `auto_merge_requested` holds the numbers whose REST row carries a non-null
+/// `auto_merge`, so a scan can tell that something armed a PR without a
+/// request per candidate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenPrInventory {
+    pub numbers_by_branch: std::collections::HashMap<String, u64>,
+    pub auto_merge_requested: std::collections::BTreeSet<u64>,
+    /// Issue #8041: every open PR's head, for the review check published on it.
+    pub heads: Vec<OpenPrHead>,
+}
+
+/// One open PR's head as the inventory read reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrHead {
+    pub number: u64,
+    pub head_ref: String,
+    pub head_sha: String,
+}
+
+fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
+    rows.iter()
+        .filter_map(|row| {
+            let text = |key: &str| {
+                row["head"][key]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            Some(OpenPrHead {
+                number: row["number"].as_u64()?,
+                head_ref: text("ref")?,
+                head_sha: text("sha")?,
+            })
+        })
+        .collect()
+}
+
+/// [`try_fetch_open_pr_numbers_by_branch_for_monitor`] plus the auto-merge
+/// state, from the same single read.
+pub fn try_fetch_open_pr_inventory_for_monitor(repo_path: &Path) -> Result<OpenPrInventory> {
+    try_fetch_open_pr_inventory_with(repo_path, run_cached_list_command)
+}
+
+fn try_fetch_open_pr_inventory_with<F>(repo_path: &Path, run_gh: F) -> Result<OpenPrInventory>
+where
+    F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
+{
+    let rows = try_fetch_open_pr_rows_with(repo_path, run_gh)?;
+    Ok(OpenPrInventory {
+        numbers_by_branch: open_pr_numbers_by_branch(&rows),
+        heads: open_pr_heads(&rows),
+        auto_merge_requested: rows
+            .iter()
+            .filter(|row| row.get("auto_merge").is_some_and(|value| !value.is_null()))
+            .filter_map(|row| row.get("number").and_then(serde_json::Value::as_u64))
+            .collect(),
+    })
+}
+
+fn try_fetch_open_pr_rows_with<F>(repo_path: &Path, mut run_gh: F) -> Result<Vec<serde_json::Value>>
 where
     F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
 {
@@ -3447,7 +3926,7 @@ where
         }
     })
     .map_err(|error| GwtError::Git(format!("gh api pulls open inventory: {error}")))?;
-    Ok(open_pr_numbers_by_branch(&pages.rows))
+    Ok(pages.rows)
 }
 
 fn open_pr_numbers_by_branch(rows: &[serde_json::Value]) -> std::collections::HashMap<String, u64> {
@@ -3495,6 +3974,106 @@ pub fn try_fetch_pr_head_sha(repo_path: &Path, number: u64) -> Result<Option<Str
     try_fetch_pr_head_sha_with(repo_path, number, run_gh_command)
 }
 
+/// Discovery for a held review reuses the same open-pulls pages as the
+/// Monitor inventory. Explicit scans stay live. Actual review dispatch must
+/// still use [`try_fetch_pr_head_sha`] rather than this bounded discovery.
+pub fn try_fetch_pr_head_sha_for_monitor(repo_path: &Path, number: u64) -> Result<Option<String>> {
+    if crate::gh_rest::monitor_read_max_age_secs().is_none() {
+        return try_fetch_pr_head_sha(repo_path, number);
+    }
+    let rows = try_fetch_open_pr_rows_with(repo_path, run_cached_list_command)?;
+    Ok(rows
+        .iter()
+        .find(|row| row.get("number").and_then(serde_json::Value::as_u64) == Some(number))
+        .and_then(|row| row.pointer("/head/sha"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|sha| !sha.trim().is_empty())
+        .map(str::to_string))
+}
+
+/// Fresh lifecycle evidence for Issues' launch decision, without
+/// the completion gate's review-thread and body hydration.
+pub fn try_fetch_pr_lifecycle_for_monitor(
+    repo_path: &Path,
+    number: u64,
+) -> Result<(PrState, PrInventoryItem)> {
+    try_fetch_pr_lifecycle_for_monitor_with(repo_path, number, run_gh_command)
+}
+
+fn try_fetch_pr_lifecycle_for_monitor_with<F>(
+    repo_path: &Path,
+    number: u64,
+    mut run_gh: F,
+) -> Result<(PrState, PrInventoryItem)>
+where
+    F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
+{
+    let number_arg = number.to_string();
+    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest";
+    let output = run_gh(repo_path, &["pr", "view", &number_arg, "--json", fields])?;
+    if !output.success {
+        return Err(GwtError::Git(format!(
+            "gh pr view {number}: {}",
+            output.stderr.trim()
+        )));
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&output.stdout)
+        .map_err(|error| GwtError::Other(format!("gh pr view {number} JSON: {error}")))?;
+    let state = match value.get("state").and_then(serde_json::Value::as_str) {
+        Some("OPEN") => PrState::Open,
+        Some("CLOSED") => PrState::Closed,
+        Some("MERGED") => PrState::Merged,
+        _ => return Err(GwtError::Other("PR state is unknown".into())),
+    };
+    if value.get("number").and_then(serde_json::Value::as_u64) != Some(number)
+        || value
+            .get("isDraft")
+            .and_then(serde_json::Value::as_bool)
+            .is_none()
+        || [
+            "headRefName",
+            "baseRefName",
+            "mergeable",
+            "mergeStateStatus",
+        ]
+        .iter()
+        .any(|field| {
+            value
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+        })
+        || (state == PrState::Open
+            && value
+                .get("statusCheckRollup")
+                .and_then(serde_json::Value::as_array)
+                .is_none())
+    {
+        return Err(GwtError::Other(
+            "PR identity, Draft status or checks are unknown".into(),
+        ));
+    }
+    let now = UtcTimestamp::now();
+    let options = PrInventoryOptions::default();
+    let mut inventory = inventory_item_from_value(&value, now, &options)?;
+    // A non-strict base makes failed CI actionable even while BEHIND. Other
+    // classes do not need another read for the monitor's launch decision.
+    if state == PrState::Open
+        && inventory.lifecycle == PrLifecycleClass::Behind.as_str()
+        && inventory.ci_status.eq_ignore_ascii_case("FAILURE")
+    {
+        probe_merge_queue(
+            repo_path,
+            std::slice::from_mut(&mut value),
+            &BudgetLedger::global(),
+            now,
+            &mut run_gh,
+        );
+        inventory = inventory_item_from_value(&value, now, &options)?;
+    }
+    Ok((state, inventory))
+}
+
 /// Fresh, targeted completion evidence. This never reads the PM inventory
 /// cache: a completion decision must describe the current PR head and gates.
 #[derive(Debug, Clone)]
@@ -3504,11 +4083,144 @@ pub struct PrCompletionSnapshot {
     pub inventory: PrInventoryItem,
 }
 
+/// Delivery facts for a future active-launch watch (SPEC #3431 T235).
+/// These observations never authorize completion, cleanup or a retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrDeliveryStatus {
+    Merged,
+    ClosedUnmerged,
+    /// No observed recovery reason; includes running CI, not Ready approval.
+    Waiting,
+    RecoveryRequired(&'static str),
+    Unknown(&'static str),
+}
+
+impl PrCompletionSnapshot {
+    /// Classify fresh facts without applying completion/promotion predicates.
+    /// Known blockers outrank incomplete or pending observations. Callers must
+    /// still bind this snapshot to their exact launch and lifecycle authority.
+    pub fn delivery_status(&self) -> PrDeliveryStatus {
+        use PrDeliveryStatus::{RecoveryRequired, Unknown, Waiting};
+        match self.state {
+            PrState::Merged => return PrDeliveryStatus::Merged,
+            PrState::Closed => return PrDeliveryStatus::ClosedUnmerged,
+            PrState::Open => {}
+        }
+        let item = &self.inventory;
+        if item.check_counts.is_some_and(|counts| counts.failure > 0) {
+            return RecoveryRequired("checks_failing");
+        }
+        if item.review_status.eq_ignore_ascii_case("CHANGES_REQUESTED") {
+            return RecoveryRequired("changes_requested");
+        }
+        if item
+            .unresolved_review_threads
+            .is_some_and(|count| count > 0)
+        {
+            return RecoveryRequired("unresolved_review_threads");
+        }
+        if item.mergeable.eq_ignore_ascii_case("CONFLICTING")
+            || item.merge_state_status.eq_ignore_ascii_case("DIRTY")
+        {
+            return RecoveryRequired("merge_conflict");
+        }
+        if item.merge_state_status.eq_ignore_ascii_case("BEHIND")
+            && item.required_status_checks_strict != Some(false)
+            && !merge_queue_owns_base_sync(&item.fields())
+        {
+            return RecoveryRequired("behind_base");
+        }
+        if item.check_counts.is_none_or(|counts| counts.total == 0) {
+            return Unknown("checks_unknown");
+        }
+        if item.unresolved_review_threads.is_none() {
+            return Unknown("review_threads_unknown");
+        }
+        if !item.mergeable.eq_ignore_ascii_case("MERGEABLE")
+            || item.merge_state_status.is_empty()
+            || item.merge_state_status.eq_ignore_ascii_case("UNKNOWN")
+        {
+            return Unknown("mergeability_unknown");
+        }
+        Waiting
+    }
+}
+
 pub fn fetch_pr_completion_snapshot(repo_path: &Path, number: u64) -> Result<PrCompletionSnapshot> {
-    fetch_pr_completion_snapshot_with(repo_path, number, run_gh_command)
+    fetch_pr_completion_snapshot_with(None, repo_path, number, run_gh_command)
+}
+
+/// Fresh evidence for a fully qualified `github.com/owner/repo`, independent
+/// of gh's default remote and ambient repository/host environment overrides.
+pub fn fetch_pr_completion_snapshot_in_repository(
+    repo_path: &Path,
+    repository: &str,
+    number: u64,
+) -> Result<PrCompletionSnapshot> {
+    fetch_pr_completion_snapshot_with(Some(repository), repo_path, number, run_gh_command)
+}
+
+fn pinned_pr_command_args(repository: Option<&str>, args: &[&str]) -> Vec<String> {
+    let is_api = args.first() == Some(&"api");
+    let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    if let Some(repository) = repository {
+        if is_api {
+            let mut parts = repository.split('/');
+            let _host = parts.next();
+            let owner = parts.next().unwrap_or_default();
+            let repo = parts.next().unwrap_or_default();
+            // gh substitutes these exact fields from its default repository,
+            // even with --hostname set. Pin only the named field arguments.
+            for arg in &mut args {
+                if arg == "owner={owner}" {
+                    *arg = format!("owner={owner}");
+                } else if arg == "repo={repo}" {
+                    *arg = format!("repo={repo}");
+                }
+            }
+            args.extend(["--hostname".into(), "github.com".into()]);
+        } else {
+            args.extend(["--repo".into(), repository.into()]);
+        }
+    }
+    args
+}
+
+/// GitHub can return concurrent workflow attempts together for the same head.
+fn remove_superseded_cancellations(rollup: &mut serde_json::Value) {
+    fn check_run(node: &serde_json::Value) -> Option<((&str, &str), UtcTimestamp)> {
+        if node.get("__typename")?.as_str()? != "CheckRun" {
+            return None;
+        }
+        let workflow = node.get("workflowName")?.as_str()?;
+        let name = node.get("name")?.as_str()?;
+        let started_at = parse_github_timestamp(node.get("startedAt")?.as_str())?;
+        (!workflow.is_empty() && !name.is_empty()).then_some(((workflow, name), started_at))
+    }
+
+    let Some(checks) = rollup.as_array_mut() else {
+        return;
+    };
+    let mut latest = BTreeMap::<_, UtcTimestamp>::new();
+    for (key, started_at) in checks.iter().filter_map(check_run) {
+        latest
+            .entry(key)
+            .and_modify(|previous| *previous = (*previous).max(started_at))
+            .or_insert(started_at);
+    }
+    let mut keep = checks
+        .iter()
+        .map(|node| {
+            node.get("conclusion").and_then(serde_json::Value::as_str) != Some("CANCELLED")
+                || check_run(node).is_none_or(|(key, started_at)| latest[&key] == started_at)
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    checks.retain(|_| keep.next().unwrap_or(true));
 }
 
 fn fetch_pr_completion_snapshot_with<F>(
+    repository: Option<&str>,
     repo_path: &Path,
     number: u64,
     run_gh: F,
@@ -3516,8 +4228,13 @@ fn fetch_pr_completion_snapshot_with<F>(
 where
     F: Fn(&Path, &[&str]) -> Result<GhCliOutput>,
 {
+    let run_gh = |path: &Path, args: &[&str]| {
+        let args = pinned_pr_command_args(repository, args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_gh(path, &args)
+    };
     let number_arg = number.to_string();
-    let fields = "number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,createdAt,updatedAt,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,body";
+    let fields = "number,title,url,state,isDraft,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,updatedAt,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,autoMergeRequest,body";
     let output = run_gh(repo_path, &["pr", "view", &number_arg, "--json", fields])?;
     if !output.success {
         return Err(GwtError::Git(format!(
@@ -3552,8 +4269,11 @@ where
         ));
     }
     let state = parse_pr_status_json(&output.stdout)?.state;
-    let now = Utc::now();
+    let now = UtcTimestamp::now();
     if state == PrState::Open {
+        if let Some(rollup) = value.get_mut("statusCheckRollup") {
+            remove_superseded_cancellations(rollup);
+        }
         let url = value
             .get("url")
             .and_then(serde_json::Value::as_str)
@@ -3651,6 +4371,18 @@ pub fn try_fetch_pr_diff(
     try_fetch_pr_diff_with(repo_path, number, max_bytes, run_gh_command)
 }
 
+pub fn try_fetch_pr_diff_in_repository(
+    repo_path: &Path,
+    repository: &str,
+    number: u64,
+    max_bytes: usize,
+) -> Result<Option<String>> {
+    try_fetch_pr_diff_with(repo_path, number, max_bytes, |path, args| {
+        let args = pinned_pr_command_args(Some(repository), args);
+        run_gh_command(path, &args.iter().map(String::as_str).collect::<Vec<_>>())
+    })
+}
+
 fn try_fetch_pr_diff_with<F>(
     repo_path: &Path,
     number: u64,
@@ -3684,6 +4416,76 @@ where
     try_fetch_pr_diff_with(repo_path, number, max_bytes, run_gh)
         .ok()
         .flatten()
+}
+
+/// Issue #7300: `gh pr diff` answers HTTP 406 for a pull request that changes
+/// more than 300 files. That is a property of the head, not an outage, so a
+/// retry of the same call can never succeed.
+pub fn pr_diff_exceeds_github_limit(detail: &str) -> bool {
+    detail.contains("HTTP 406")
+        && (detail.contains("maximum number of files") || detail.contains("too_large"))
+}
+
+/// Issue #7300: the diff of a pull request too large for `gh pr diff`, rebuilt
+/// from the paged pull-request files API (`core` budget, 100 files a request).
+/// The read stops at the shared page cap and says so in the text, so a reader
+/// never mistakes a capped listing for the whole change.
+pub fn try_fetch_pr_files_diff(repo_path: &Path, number: u64, max_bytes: usize) -> Result<String> {
+    try_fetch_pr_files_diff_with(repo_path, number, max_bytes, run_gh_command)
+}
+
+fn try_fetch_pr_files_diff_with<F>(
+    repo_path: &Path,
+    number: u64,
+    max_bytes: usize,
+    mut run_gh: F,
+) -> Result<String>
+where
+    F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
+{
+    let endpoint = format!("repos/{{owner}}/{{repo}}/pulls/{number}/files");
+    let pages = crate::gh_rest::read_pages_with(&endpoint, |path| {
+        let output =
+            run_gh(repo_path, &["api", path, "--include"]).map_err(|error| error.to_string())?;
+        if output.success {
+            Ok(output.stdout)
+        } else {
+            Err(output.stderr.trim().to_string())
+        }
+    })
+    .map_err(|error| GwtError::Git(format!("gh api pulls files: {error}")))?;
+    let text = |file: &serde_json::Value, key: &str| {
+        file.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut diff = String::new();
+    for file in &pages.rows {
+        let name = text(file, "filename");
+        let previous = match text(file, "previous_filename") {
+            previous if previous.is_empty() => name.clone(),
+            previous => previous,
+        };
+        diff.push_str(&format!(
+            "diff --git a/{previous} b/{name}\n# status: {}\n",
+            text(file, "status")
+        ));
+        match text(file, "patch") {
+            patch if patch.is_empty() => diff.push_str("# patch not provided by GitHub\n"),
+            patch => {
+                diff.push_str(&patch);
+                diff.push('\n');
+            }
+        }
+    }
+    if pages.capped {
+        diff.push_str(&format!(
+            "... [file list capped at {} files] ...\n",
+            pages.rows.len()
+        ));
+    }
+    Ok(truncate_diff(&diff, max_bytes))
 }
 
 fn truncate_diff(diff: &str, max_bytes: usize) -> String {
@@ -3722,9 +4524,30 @@ pub fn fetch_pr_auto_merge_remote_state(
     repo_path: &Path,
     number: u64,
 ) -> Option<PrAutoMergeRemoteState> {
+    fetch_pr_auto_merge_remote_state_with(None, repo_path, number, run_gh_command)
+}
+
+/// Read reconciliation state from the same explicit repository as the grant.
+pub fn fetch_pr_auto_merge_remote_state_in_repository(
+    repo_path: &Path,
+    repository: &str,
+    number: u64,
+) -> Option<PrAutoMergeRemoteState> {
+    fetch_pr_auto_merge_remote_state_with(Some(repository), repo_path, number, run_gh_command)
+}
+
+fn fetch_pr_auto_merge_remote_state_with<F>(
+    repository: Option<&str>,
+    repo_path: &Path,
+    number: u64,
+    mut run_gh: F,
+) -> Option<PrAutoMergeRemoteState>
+where
+    F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
+{
     let number = number.to_string();
-    let output = run_gh_command(
-        repo_path,
+    let args = pinned_pr_command_args(
+        repository,
         &[
             "pr",
             "view",
@@ -3732,8 +4555,9 @@ pub fn fetch_pr_auto_merge_remote_state(
             "--json",
             "state,headRefOid,autoMergeRequest,mergeCommit",
         ],
-    )
-    .ok()?;
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run_gh(repo_path, &args).ok()?;
     if !output.success {
         return None;
     }
@@ -3777,6 +4601,25 @@ pub fn arm_pr_auto_merge(
     remote: &PrAutoMergeRemoteState,
 ) -> AutoMergeMutationOutcome {
     arm_pr_auto_merge_with(
+        None,
+        repo_path,
+        number,
+        reviewed_head_sha,
+        remote,
+        run_auto_merge_command,
+    )
+}
+
+/// Arm the reviewed head in a fully qualified `github.com/owner/repo`.
+pub fn arm_pr_auto_merge_in_repository(
+    repo_path: &Path,
+    repository: &str,
+    number: u64,
+    reviewed_head_sha: &str,
+    remote: &PrAutoMergeRemoteState,
+) -> AutoMergeMutationOutcome {
+    arm_pr_auto_merge_with(
+        Some(repository),
         repo_path,
         number,
         reviewed_head_sha,
@@ -3786,6 +4629,7 @@ pub fn arm_pr_auto_merge(
 }
 
 fn arm_pr_auto_merge_with<F>(
+    repository: Option<&str>,
     repo_path: &Path,
     number: u64,
     reviewed_head_sha: &str,
@@ -3825,19 +4669,65 @@ where
         return AutoMergeMutationOutcome::AlreadyTargetState;
     }
 
+    let method = permitted_auto_merge_method(repository, repo_path, &mut run_gh);
     let number = number.to_string();
-    classify_auto_merge_command(run_gh(
-        repo_path,
+    let args = pinned_pr_command_args(
+        repository,
         &[
             "pr",
             "merge",
             &number,
             "--auto",
-            "--squash",
+            method,
             "--match-head-commit",
             reviewed_head_sha,
         ],
-    ))
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    classify_auto_merge_command(run_gh(repo_path, &args))
+}
+
+/// Issue #7697: the merge method flag for an auto-merge arm.
+///
+/// A repository that forbids squash merges rejects `--squash`, so the arm
+/// reads which methods the repository allows and takes the first of squash,
+/// merge commit, rebase. An unreadable setting keeps the squash default; the
+/// read is not a mutation, so its failure never becomes the arm's outcome.
+fn permitted_auto_merge_method<F>(
+    repository: Option<&str>,
+    repo_path: &Path,
+    run_gh: &mut F,
+) -> &'static str
+where
+    F: FnMut(&Path, &[&str]) -> std::result::Result<GhCliOutput, AutoMergeCommandError>,
+{
+    let pinned = repository.and_then(|repository| repository.split_once('/'));
+    let path = pinned.map_or_else(
+        || "repos/{owner}/{repo}".to_string(),
+        |(_host, slug)| format!("repos/{slug}"),
+    );
+    let mut args = vec!["api", path.as_str()];
+    if pinned.is_some() {
+        args.extend(["--hostname", "github.com"]);
+    }
+    let settings = run_gh(repo_path, &args)
+        .ok()
+        .filter(|output| output.success)
+        .and_then(|output| serde_json::from_str::<serde_json::Value>(&output.stdout).ok());
+    [
+        ("allow_squash_merge", "--squash"),
+        ("allow_merge_commit", "--merge"),
+        ("allow_rebase_merge", "--rebase"),
+    ]
+    .into_iter()
+    .find(|(setting, _)| {
+        settings
+            .as_ref()
+            .and_then(|settings| settings.get(setting))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    })
+    .map_or("--squash", |(_, flag)| flag)
 }
 
 fn merge_pr_auto_with<F>(
@@ -3873,17 +4763,25 @@ pub fn disarm_pr_auto_merge(
     number: u64,
     remote: &PrAutoMergeRemoteState,
 ) -> AutoMergeMutationOutcome {
-    disarm_pr_auto_merge_with(repo_path, number, remote, run_auto_merge_command)
+    disarm_pr_auto_merge_with(repo_path, number, remote, run_auto_merge_command, || {
+        fetch_pr_auto_merge_remote_state(repo_path, number)
+    })
 }
 
-fn disarm_pr_auto_merge_with<F>(
+/// Issue #7697 AC-6: a disarm is `Confirmed` only once a fresh readback shows
+/// GitHub no longer has auto-merge requested. `gh` exiting zero is not that
+/// proof, and a `gh` that ran and left the request in place is a definite
+/// failure the caller must hand to a human before required CI merges the PR.
+fn disarm_pr_auto_merge_with<F, R>(
     repo_path: &Path,
     number: u64,
     remote: &PrAutoMergeRemoteState,
     mut run_gh: F,
+    mut read_back: R,
 ) -> AutoMergeMutationOutcome
 where
     F: FnMut(&Path, &[&str]) -> std::result::Result<GhCliOutput, AutoMergeCommandError>,
+    R: FnMut() -> Option<PrAutoMergeRemoteState>,
 {
     match remote {
         PrAutoMergeRemoteState::Open {
@@ -3905,10 +4803,42 @@ where
     }
 
     let number = number.to_string();
-    classify_auto_merge_command(run_gh(
-        repo_path,
-        &["pr", "merge", &number, "--disable-auto"],
-    ))
+    let command = run_gh(repo_path, &["pr", "merge", &number, "--disable-auto"]);
+    let failure = match command {
+        Err(AutoMergeCommandError::PreSubmit(message)) => {
+            return AutoMergeMutationOutcome::PreSubmit(message);
+        }
+        Err(AutoMergeCommandError::RemoteOutcomeUnknown(message)) => {
+            return AutoMergeMutationOutcome::RemoteOutcomeUnknown(message);
+        }
+        Ok(output) if output.success => None,
+        Ok(output) => Some(output.stderr.trim().to_string()),
+    };
+    match read_back() {
+        Some(
+            PrAutoMergeRemoteState::Open {
+                auto_merge_requested: false,
+                ..
+            }
+            | PrAutoMergeRemoteState::Closed { .. },
+        ) => AutoMergeMutationOutcome::Confirmed,
+        Some(PrAutoMergeRemoteState::Merged { .. }) => AutoMergeMutationOutcome::AuthorityMismatch(
+            "pull request merged before kill-switch disarm was confirmed".to_string(),
+        ),
+        Some(PrAutoMergeRemoteState::Open {
+            auto_merge_requested: true,
+            ..
+        }) => AutoMergeMutationOutcome::AuthorityMismatch(match failure {
+            Some(stderr) => {
+                format!("auto-merge is still requested on GitHub; the disarm failed: {stderr}")
+            }
+            None => "auto-merge is still requested on GitHub after the disarm reported success"
+                .to_string(),
+        }),
+        None => AutoMergeMutationOutcome::RemoteOutcomeUnknown(
+            "auto-merge readback unavailable after the disarm".to_string(),
+        ),
+    }
 }
 
 fn classify_auto_merge_command(
@@ -3926,7 +4856,32 @@ fn classify_auto_merge_command(
     }
 }
 
+/// Issue #7697 AC-6: run from the same directory as every other `gh` call.
+///
+/// A workspace home is not a Git repository (the bare repository is its
+/// child), so `gh pr merge` started there exited before reaching GitHub and
+/// no arm or disarm ever applied.
 fn run_auto_merge_command(
+    repo_path: &Path,
+    args: &[&str],
+) -> std::result::Result<GhCliOutput, AutoMergeCommandError> {
+    run_auto_merge_command_with(repo_path, args, spawn_auto_merge_command)
+}
+
+fn run_auto_merge_command_with<F>(
+    repo_path: &Path,
+    args: &[&str],
+    mut spawn_gh: F,
+) -> std::result::Result<GhCliOutput, AutoMergeCommandError>
+where
+    F: FnMut(&Path, &[&str]) -> std::result::Result<GhCliOutput, AutoMergeCommandError>,
+{
+    let command_root =
+        crate::worktree::main_worktree_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+    spawn_gh(&command_root, args)
+}
+
+fn spawn_auto_merge_command(
     repo_path: &Path,
     args: &[&str],
 ) -> std::result::Result<GhCliOutput, AutoMergeCommandError> {
@@ -4075,7 +5030,7 @@ pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
     })
 }
 
-/// Checked readback of [`PrMergeReadback`] used by the Issue Monitor's
+/// Checked readback of [`PrMergeReadback`] used by Issues'
 /// deadline-integral scans (Issue #4726).
 pub fn try_fetch_pr_merge_readback(repo_path: &Path, number: u64) -> Result<PrMergeReadback> {
     try_fetch_pr_merge_readback_with(repo_path, number, run_gh_command)
@@ -4110,9 +5065,110 @@ where
         .ok_or_else(|| GwtError::Other("gh pr view mergeable JSON: unparseable".to_string()))
 }
 
+/// The Reviewing gate's PR evidence — CI rollup, head SHA and mergeability —
+/// read in one `gh pr view` (Issue #6877 AC-2: one spawn per scan, not three).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrGateReadback {
+    /// `statusCheckRollup` array JSON (`"[]"` when absent, fail-closed).
+    pub status_check_rollup: String,
+    pub head_sha: Option<String>,
+    pub merge: PrMergeReadback,
+    /// Issue #7810: the PR's base branch, whose protection the gate applies.
+    pub base_ref: Option<String>,
+}
+
+pub fn try_fetch_pr_gate_readback(repo_path: &Path, number: u64) -> Result<PrGateReadback> {
+    try_fetch_pr_gate_readback_with(repo_path, number, run_gh_command)
+}
+
+fn try_fetch_pr_gate_readback_with<F>(
+    repo_path: &Path,
+    number: u64,
+    mut run_gh: F,
+) -> Result<PrGateReadback>
+where
+    F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
+{
+    let number = number.to_string();
+    let output = run_gh(
+        repo_path,
+        &[
+            "pr",
+            "view",
+            &number,
+            "--json",
+            "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName",
+        ],
+    )?;
+    if !output.success {
+        return Err(GwtError::Git(format!(
+            "gh pr view gate readback: {}",
+            output.stderr.trim()
+        )));
+    }
+    let merge = parse_pr_merge_readback(&output.stdout)
+        .ok_or_else(|| GwtError::Other("gh pr view gate readback JSON: unparseable".to_string()))?;
+    Ok(PrGateReadback {
+        status_check_rollup: extract_status_check_rollup(&output.stdout),
+        head_sha: parse_pr_head_sha(&output.stdout),
+        merge,
+        base_ref: serde_json::from_str::<serde_json::Value>(&output.stdout)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("baseRefName")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|base| !base.is_empty())
+                    .map(str::to_string)
+            }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::shift_test_timestamp;
+    use time::Duration;
+
     use super::*;
+
+    #[test]
+    fn gate_readback_reads_rollup_head_and_mergeability_in_one_call() {
+        let mut calls = 0;
+        let readback = try_fetch_pr_gate_readback_with(Path::new("/repo"), 7, |_, args| {
+            calls += 1;
+            assert_eq!(
+                args,
+                [
+                    "pr",
+                    "view",
+                    "7",
+                    "--json",
+                    "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName"
+                ]
+            );
+            Ok(GhCliOutput {
+                success: true,
+                stdout: r#"{"statusCheckRollup":[{"name":"build","status":"IN_PROGRESS"}],"headRefOid":"abc","state":"open","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","baseRefName":"develop"}"#.to_string(),
+                stderr: String::new(),
+            })
+        })
+        .expect("gate readback");
+        assert_eq!(calls, 1);
+        assert!(readback.status_check_rollup.contains("\"build\""));
+        assert_eq!(readback.head_sha.as_deref(), Some("abc"));
+        // Issue #7810: the gate reads the protection of the PR's own base.
+        assert_eq!(readback.base_ref.as_deref(), Some("develop"));
+        assert_eq!(readback.merge.state, "OPEN");
+        assert!(
+            try_fetch_pr_gate_readback_with(Path::new("/repo"), 7, |_, _| Ok(GhCliOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "boom".to_string(),
+            }))
+            .is_err()
+        );
+    }
 
     /// Issue #4726 AC-1: the two states an armed auto-merge cannot get past on
     /// its own are told apart from the ones that resolve themselves.
@@ -4457,9 +5513,11 @@ mod tests {
             }
             let json = serde_json::json!({"number":number,"isDraft":true,
                 "statusCheckRollup":checks});
-            let inventory =
-                parse_pr_inventory_json(&serde_json::json!([json]).to_string(), Utc::now())
-                    .unwrap();
+            let inventory = parse_pr_inventory_json(
+                &serde_json::json!([json]).to_string(),
+                UtcTimestamp::now(),
+            )
+            .unwrap();
             assert_eq!(inventory[0].ci_status, "SUCCESS", "PR #{number}");
             assert_eq!(
                 parse_pr_check_report_json(&json.to_string()).unwrap().ci,
@@ -5111,10 +6169,48 @@ mod tests {
     }
 
     #[test]
+    fn auto_merge_remote_read_pins_the_authorized_repository() {
+        let state = fetch_pr_auto_merge_remote_state_with(
+            Some("github.com/o/r"),
+            Path::new("/repo"),
+            7,
+            |_, args| {
+                assert_eq!(
+                    args,
+                    [
+                        "pr",
+                        "view",
+                        "7",
+                        "--json",
+                        "state,headRefOid,autoMergeRequest,mergeCommit",
+                        "--repo",
+                        "github.com/o/r"
+                    ]
+                );
+                Ok(GhCliOutput {
+                    success: true,
+                    stdout: r#"{"state":"OPEN","headRefOid":"abc123","autoMergeRequest":null}"#
+                        .into(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            state,
+            PrAutoMergeRemoteState::Open {
+                head_sha: "abc123".into(),
+                auto_merge_requested: false
+            }
+        );
+    }
+
+    #[test]
     fn arm_pr_auto_merge_preserves_confirmed_already_target_and_head_changed_outcomes() {
         let repo = Path::new("/tmp/repo");
         let mut calls = 0;
         let already_armed = arm_pr_auto_merge_with(
+            None,
             repo,
             7,
             "abc123",
@@ -5136,6 +6232,7 @@ mod tests {
         assert_eq!(calls, 0, "already-armed readback must not re-submit");
 
         let already_merged = arm_pr_auto_merge_with(
+            None,
             repo,
             7,
             "abc123",
@@ -5155,6 +6252,7 @@ mod tests {
         );
 
         let merged_head_changed = arm_pr_auto_merge_with(
+            None,
             repo,
             7,
             "abc123",
@@ -5177,6 +6275,7 @@ mod tests {
         assert_eq!(calls, 0, "changed merged HEAD must not re-submit");
 
         let head_changed = arm_pr_auto_merge_with(
+            None,
             repo,
             7,
             "abc123",
@@ -5204,6 +6303,7 @@ mod tests {
         assert_eq!(calls, 0, "changed HEAD must reject before mutation");
 
         let confirmed = arm_pr_auto_merge_with(
+            Some("github.com/o/r"),
             repo,
             7,
             "abc123",
@@ -5212,6 +6312,15 @@ mod tests {
                 auto_merge_requested: false,
             },
             |_p, args| {
+                if args.first() == Some(&"api") {
+                    // Issue #7697: the settings read is pinned like the arm.
+                    assert_eq!(args, ["api", "repos/o/r", "--hostname", "github.com"]);
+                    return Ok(GhCliOutput {
+                        success: true,
+                        stdout: r#"{"allow_squash_merge":false,"allow_merge_commit":true,"allow_rebase_merge":true}"#.to_string(),
+                        stderr: String::new(),
+                    });
+                }
                 calls += 1;
                 assert_eq!(
                     args,
@@ -5220,9 +6329,11 @@ mod tests {
                         "merge",
                         "7",
                         "--auto",
-                        "--squash",
+                        "--merge",
                         "--match-head-commit",
                         "abc123",
+                        "--repo",
+                        "github.com/o/r",
                     ]
                 );
                 Ok(GhCliOutput {
@@ -5237,6 +6348,94 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
+    /// Issue #7697: squash stays the method wherever it is allowed or the
+    /// setting cannot be read; otherwise the first allowed method is used.
+    #[test]
+    fn arm_pr_auto_merge_uses_a_merge_method_the_repository_allows() {
+        let remote = PrAutoMergeRemoteState::Open {
+            head_sha: "abc123".to_string(),
+            auto_merge_requested: false,
+        };
+        let method_for = |settings: Option<&str>| {
+            let mut method = String::new();
+            let outcome = arm_pr_auto_merge_with(
+                None,
+                Path::new("/tmp/repo"),
+                7,
+                "abc123",
+                &remote,
+                |_p, args| {
+                    if args.first() == Some(&"api") {
+                        assert_eq!(args, ["api", "repos/{owner}/{repo}"]);
+                        return Ok(GhCliOutput {
+                            success: settings.is_some(),
+                            stdout: settings.unwrap_or_default().to_string(),
+                            stderr: String::new(),
+                        });
+                    }
+                    method = args[4].to_string();
+                    Ok(GhCliOutput {
+                        success: true,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    })
+                },
+            );
+            assert_eq!(outcome, AutoMergeMutationOutcome::Confirmed);
+            method
+        };
+        assert_eq!(
+            method_for(Some(
+                r#"{"allow_squash_merge":true,"allow_merge_commit":true}"#
+            )),
+            "--squash"
+        );
+        assert_eq!(
+            method_for(Some(
+                r#"{"allow_squash_merge":false,"allow_merge_commit":false,"allow_rebase_merge":true}"#
+            )),
+            "--rebase"
+        );
+        assert_eq!(method_for(Some("{}")), "--squash", "settings not exposed");
+        assert_eq!(method_for(None), "--squash", "settings read failed");
+    }
+
+    /// Issue #7697: the inventory names the open PRs that have auto-merge
+    /// requested, from the same single read as the branch index.
+    #[test]
+    fn open_pr_inventory_reports_which_prs_have_auto_merge_requested() {
+        let mut calls = 0;
+        let inventory = try_fetch_open_pr_inventory_with(Path::new("/repo"), |_, _| {
+            calls += 1;
+            Ok(GhCliOutput {
+                success: true,
+                stdout: "HTTP/2.0 200 OK\n\r\n".to_owned()
+                    + r#"[{"number":7,"head":{"ref":"work/issue-43","sha":"aaa111"},"auto_merge":{"merge_method":"merge"}},{"number":8,"head":{"ref":"work/issue-44"},"auto_merge":null},{"number":9,"head":{"ref":"work/issue-45"}}]"#,
+                stderr: String::new(),
+            })
+        })
+        .expect("open PR inventory");
+        assert_eq!(calls, 1);
+        assert_eq!(inventory.numbers_by_branch.get("work/issue-44"), Some(&8));
+        assert_eq!(
+            inventory
+                .auto_merge_requested
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [7]
+        );
+        // Issue #8041: a head is listed only when both its ref and SHA are known.
+        assert_eq!(
+            inventory.heads,
+            [OpenPrHead {
+                number: 7,
+                head_ref: "work/issue-43".to_string(),
+                head_sha: "aaa111".to_string(),
+            }]
+        );
+    }
+
     #[test]
     fn arm_pr_auto_merge_preserves_pre_submit_and_remote_unknown_failures() {
         let repo = Path::new("/tmp/repo");
@@ -5245,7 +6444,7 @@ mod tests {
             auto_merge_requested: false,
         };
 
-        let pre_submit = arm_pr_auto_merge_with(repo, 7, "abc123", &remote, |_p, _args| {
+        let pre_submit = arm_pr_auto_merge_with(None, repo, 7, "abc123", &remote, |_p, _args| {
             Err(AutoMergeCommandError::PreSubmit(
                 "gh executable unavailable".to_string(),
             ))
@@ -5255,7 +6454,7 @@ mod tests {
             AutoMergeMutationOutcome::PreSubmit("gh executable unavailable".to_string())
         );
 
-        let ambiguous = arm_pr_auto_merge_with(repo, 7, "abc123", &remote, |_p, _args| {
+        let ambiguous = arm_pr_auto_merge_with(None, repo, 7, "abc123", &remote, |_p, _args| {
             Err(AutoMergeCommandError::RemoteOutcomeUnknown(
                 "deadline expired after process start".to_string(),
             ))
@@ -5287,6 +6486,7 @@ mod tests {
                     stderr: String::new(),
                 })
             },
+            || unreachable!("no disarm was submitted, so nothing is read back"),
         );
         assert_eq!(
             already_disarmed,
@@ -5309,6 +6509,7 @@ mod tests {
                     stderr: String::new(),
                 })
             },
+            || unreachable!("no disarm was submitted, so nothing is read back"),
         );
         assert_eq!(closed, AutoMergeMutationOutcome::AlreadyTargetState);
         assert!(closed.is_success());
@@ -5328,6 +6529,7 @@ mod tests {
                     stderr: String::new(),
                 })
             },
+            || unreachable!("no disarm was submitted, so nothing is read back"),
         );
         assert_eq!(
             merged,
@@ -5342,35 +6544,178 @@ mod tests {
             head_sha: "abc123".to_string(),
             auto_merge_requested: true,
         };
-        let confirmed = disarm_pr_auto_merge_with(repo, 7, &armed, |_p, args| {
-            calls += 1;
-            assert_eq!(args, ["pr", "merge", "7", "--disable-auto"]);
-            Ok(GhCliOutput {
-                success: true,
-                stdout: String::new(),
-                stderr: String::new(),
+        let disarmed = || {
+            Some(PrAutoMergeRemoteState::Open {
+                head_sha: "abc123".to_string(),
+                auto_merge_requested: false,
             })
-        });
+        };
+        let gh_exit = |success: bool, stderr: &str| {
+            Ok(GhCliOutput {
+                success,
+                stdout: String::new(),
+                stderr: stderr.to_string(),
+            })
+        };
+        let confirmed = disarm_pr_auto_merge_with(
+            repo,
+            7,
+            &armed,
+            |_p, args| {
+                calls += 1;
+                assert_eq!(args, ["pr", "merge", "7", "--disable-auto"]);
+                gh_exit(true, "")
+            },
+            disarmed,
+        );
         assert_eq!(confirmed, AutoMergeMutationOutcome::Confirmed);
         assert_eq!(calls, 1);
 
-        let pre_submit = disarm_pr_auto_merge_with(repo, 7, &armed, |_p, _args| {
-            Err(AutoMergeCommandError::PreSubmit("not started".to_string()))
-        });
+        let pre_submit = disarm_pr_auto_merge_with(
+            repo,
+            7,
+            &armed,
+            |_p, _args| Err(AutoMergeCommandError::PreSubmit("not started".to_string())),
+            || unreachable!("gh never started, so nothing is read back"),
+        );
         assert_eq!(
             pre_submit,
             AutoMergeMutationOutcome::PreSubmit("not started".to_string())
         );
 
-        let ambiguous = disarm_pr_auto_merge_with(repo, 7, &armed, |_p, _args| {
-            Err(AutoMergeCommandError::RemoteOutcomeUnknown(
-                "response lost".to_string(),
-            ))
-        });
+        let ambiguous = disarm_pr_auto_merge_with(
+            repo,
+            7,
+            &armed,
+            |_p, _args| {
+                Err(AutoMergeCommandError::RemoteOutcomeUnknown(
+                    "response lost".to_string(),
+                ))
+            },
+            || unreachable!("the next attempt starts from its own readback"),
+        );
         assert_eq!(
             ambiguous,
             AutoMergeMutationOutcome::RemoteOutcomeUnknown("response lost".to_string())
         );
+    }
+
+    /// Issue #7697 AC-6: `gh` exiting zero does not prove the disarm. Only a
+    /// readback showing auto-merge no longer requested does, and a `gh` that
+    /// ran and left it requested is a failure a human has to resolve.
+    #[test]
+    fn issue_7697_disarm_is_confirmed_only_by_a_github_readback() {
+        let repo = Path::new("/tmp/repo");
+        let armed = PrAutoMergeRemoteState::Open {
+            head_sha: "abc123".to_string(),
+            auto_merge_requested: true,
+        };
+        let gh_exit = |success: bool, stderr: &str| {
+            Ok(GhCliOutput {
+                success,
+                stdout: String::new(),
+                stderr: stderr.to_string(),
+            })
+        };
+        let disarm =
+            |success: bool, stderr: &'static str, after: Option<PrAutoMergeRemoteState>| {
+                disarm_pr_auto_merge_with(
+                    repo,
+                    7,
+                    &armed,
+                    |_p, _args| gh_exit(success, stderr),
+                    || after.clone(),
+                )
+            };
+
+        let still_armed = disarm(true, "", Some(armed.clone()));
+        assert_eq!(
+            still_armed,
+            AutoMergeMutationOutcome::AuthorityMismatch(
+                "auto-merge is still requested on GitHub after the disarm reported success"
+                    .to_string()
+            )
+        );
+        assert!(!still_armed.is_success());
+
+        // The production failure: `gh` exited 1 without reaching GitHub.
+        assert_eq!(
+            disarm(false, "fatal: not a git repository\n", Some(armed.clone())),
+            AutoMergeMutationOutcome::AuthorityMismatch(
+                "auto-merge is still requested on GitHub; the disarm failed: fatal: not a git repository"
+                    .to_string()
+            )
+        );
+
+        // A non-zero exit whose mutation did apply is still a disarm.
+        assert_eq!(
+            disarm(
+                false,
+                "warning",
+                Some(PrAutoMergeRemoteState::Closed {
+                    head_sha: "abc123".to_string(),
+                })
+            ),
+            AutoMergeMutationOutcome::Confirmed
+        );
+
+        assert_eq!(
+            disarm(
+                true,
+                "",
+                Some(PrAutoMergeRemoteState::Merged {
+                    head_sha: "abc123".to_string(),
+                })
+            ),
+            AutoMergeMutationOutcome::AuthorityMismatch(
+                "pull request merged before kill-switch disarm was confirmed".to_string()
+            )
+        );
+
+        assert_eq!(
+            disarm(true, "", None),
+            AutoMergeMutationOutcome::RemoteOutcomeUnknown(
+                "auto-merge readback unavailable after the disarm".to_string()
+            )
+        );
+    }
+
+    /// Issue #7697 AC-6: a workspace home is not a Git repository, so an arm
+    /// or disarm started there never reached GitHub.
+    #[test]
+    fn issue_7697_auto_merge_commands_run_from_the_child_bare_repository() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bare_repo = tmp.path().join("repo.git");
+        let init = gwt_core::process::hidden_command("git")
+            .args([
+                "init",
+                "--bare",
+                bare_repo.to_str().expect("bare repo path"),
+            ])
+            .output()
+            .expect("git init --bare");
+        assert!(init.status.success());
+        let expected = gwt_core::paths::normalize_windows_child_process_path(
+            &std::fs::canonicalize(&bare_repo).expect("canonical bare repo"),
+        );
+        let mut observed_cwd = None;
+
+        let output = run_auto_merge_command_with(
+            tmp.path(),
+            &["pr", "merge", "7", "--disable-auto"],
+            |cwd, _args| {
+                observed_cwd = Some(cwd.to_path_buf());
+                Ok(GhCliOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .expect("fake gh");
+
+        assert!(output.success);
+        assert_eq!(observed_cwd.as_deref(), Some(expected.as_path()));
     }
 
     #[test]
@@ -5417,6 +6762,62 @@ mod tests {
         assert_eq!(failed, None, "gh failure → None");
     }
 
+    /// Issue #7300 AC-1: a pull request over GitHub's 300-file diff limit is
+    /// read through the paged files API instead of failing forever.
+    #[test]
+    fn oversized_pr_diff_is_rebuilt_from_the_paged_files_api() {
+        assert!(pr_diff_exceeds_github_limit(
+            "gh pr diff: could not find pull request diff: HTTP 406: Sorry, the diff exceeded \
+             the maximum number of files (300). Consider using 'List pull requests files' API"
+        ));
+        assert!(!pr_diff_exceeds_github_limit("gh pr diff: HTTP 502"));
+        assert!(!pr_diff_exceeds_github_limit("gh pr diff: no pr"));
+
+        let repo = Path::new("/tmp/repo");
+        let mut paths = Vec::new();
+        let diff = try_fetch_pr_files_diff_with(repo, 7, 200_000, |_p, args| {
+            paths.push(args[1].to_string());
+            let (link, body) = if args[1].ends_with("page=1") {
+                (
+                    "Link: <repos/o/r/pulls/7/files?per_page=100&page=2>; rel=\"next\"\r\n",
+                    r#"[{"filename":"a.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"}]"#,
+                )
+            } else {
+                (
+                    "",
+                    r#"[{"filename":"b.rs","previous_filename":"z.rs","status":"renamed"}]"#,
+                )
+            };
+            Ok(GhCliOutput {
+                success: true,
+                stdout: format!("HTTP/2.0 200 OK\r\n{link}\r\n{body}"),
+                stderr: String::new(),
+            })
+        })
+        .expect("files diff");
+        assert_eq!(
+            paths,
+            [
+                "repos/{owner}/{repo}/pulls/7/files?per_page=100&page=1",
+                "repos/o/r/pulls/7/files?per_page=100&page=2",
+            ]
+        );
+        assert_eq!(
+            diff,
+            "diff --git a/a.rs b/a.rs\n# status: modified\n@@ -1 +1 @@\n-old\n+new\n\
+             diff --git a/z.rs b/b.rs\n# status: renamed\n# patch not provided by GitHub\n"
+        );
+
+        let failed = try_fetch_pr_files_diff_with(repo, 7, 200_000, |_p, _a| {
+            Ok(GhCliOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "HTTP 502".to_string(),
+            })
+        });
+        assert!(failed.is_err(), "a failed page fails the whole read");
+    }
+
     fn sample_inventory_fields() -> PrInventoryFields {
         PrInventoryFields {
             number: 1,
@@ -5424,6 +6825,8 @@ mod tests {
             url: "https://github.com/o/r/pull/1".to_string(),
             is_draft: false,
             head_ref_name: "work/issue-10".to_string(),
+            head_sha: None,
+            is_cross_repository: None,
             base_ref_name: "develop".to_string(),
             updated_at: Some("2026-08-30T00:00:00Z".parse().expect("now")),
             created_at: Some("2026-08-30T00:00:00Z".parse().expect("created")),
@@ -5442,6 +6845,48 @@ mod tests {
             unresolved_review_threads: None,
             coderabbit_review_complete: None,
         }
+    }
+
+    #[test]
+    fn external_fork_inventory_explains_delegation_or_human_merge_fallback() {
+        let mut row = serde_json::json!({
+            "number":17,"title":"External contribution","state":"OPEN","isDraft":false,
+            "headRefName":"contribution","headRefOid":"a".repeat(40),
+            "isCrossRepository":true,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+            "statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],
+            "reviewDecision":"APPROVED","autoMergeRequest":null,
+        });
+        let read = |row: &serde_json::Value| {
+            parse_pr_inventory_json(&serde_json::json!([row]).to_string(), UtcTimestamp::now())
+                .unwrap()
+                .remove(0)
+        };
+        let external = read(&row);
+        assert_eq!(external.head_sha.as_deref(), row["headRefOid"].as_str());
+        assert_eq!(external.is_cross_repository, Some(true));
+        assert!(!external.default_action_executable);
+        assert!(external.default_action.contains("human merge required"));
+        assert!(external.default_action.contains("external fork"));
+        assert!(external
+            .fallback
+            .as_deref()
+            .unwrap()
+            .contains("pr.auto_merge.enable"));
+        row["autoMergeRequest"] = serde_json::json!({"enabledAt":"2026-10-21T00:00:00Z"});
+        assert!(!read(&row).default_action.contains("human merge required"));
+        row["isCrossRepository"] = false.into();
+        row["autoMergeRequest"] = serde_json::Value::Null;
+        assert_eq!(read(&row).default_action, "propose merge");
+        row.as_object_mut().unwrap().remove("isCrossRepository");
+        assert_eq!(
+            read(&row).default_action,
+            "propose merge",
+            "unread metadata stays unknown"
+        );
+        row["isCrossRepository"] = true.into();
+        row["mergeStateStatus"] = "BEHIND".into();
+        row[GWT_STRICT_STATUS_CHECKS_KEY] = false.into();
+        assert!(read(&row).default_action.contains("human merge required"));
     }
 
     /// A Draft PR whose promotion conditions are all met (SPEC #3835 AC-12).
@@ -5463,13 +6908,162 @@ mod tests {
         }
     }
 
+    fn monitor_lifecycle_payload() -> serde_json::Value {
+        serde_json::json!({
+            "number": 42, "title": "Fix issue", "url": "https://github.com/o/r/pull/42",
+            "state": "OPEN", "isDraft": false, "headRefName": "work/issue-4157",
+            "baseRefName": "develop", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]
+        })
+    }
+
+    #[test]
+    fn issue_4157_monitor_lifecycle_reads_pending_and_green_without_review_hydration() {
+        for (checks, expected) in [
+            (
+                serde_json::json!([{"status": "IN_PROGRESS"}]),
+                "IN-PROGRESS",
+            ),
+            (
+                serde_json::json!([{"conclusion": "SUCCESS"}]),
+                "MERGE-CANDIDATE",
+            ),
+        ] {
+            let mut value = monitor_lifecycle_payload();
+            value["statusCheckRollup"] = checks;
+            value["autoMergeRequest"] = if expected == "MERGE-CANDIDATE" {
+                serde_json::json!({"enabledAt": "2026-11-26T00:00:00Z"})
+            } else {
+                serde_json::Value::Null
+            };
+            let mut calls = 0;
+            let (state, item) = try_fetch_pr_lifecycle_for_monitor_with(
+                Path::new("/repo"), 42, |_, args| {
+                    calls += 1;
+                    assert_eq!(&args[..4], &["pr", "view", "42", "--json"]);
+                    assert_eq!(args[4], "number,title,url,state,isDraft,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest");
+                    Ok(GhCliOutput { success: true, stdout: value.to_string(), stderr: String::new() })
+                },
+            ).unwrap();
+            assert_eq!(state, PrState::Open);
+            assert_eq!(item.lifecycle, expected);
+            assert_eq!(item.auto_merge_enabled, expected == "MERGE-CANDIDATE");
+            assert_eq!(calls, 1);
+            assert_eq!(item.unresolved_review_threads, None);
+        }
+    }
+
+    #[test]
+    fn issue_4157_monitor_lifecycle_preserves_repair_classes_and_behind_policy() {
+        for (mergeable, merge_status, strict, expected) in [
+            ("MERGEABLE", "CLEAN", None, "CI-RED"),
+            ("CONFLICTING", "DIRTY", None, "CONFLICTED"),
+            ("MERGEABLE", "BEHIND", Some(false), "CI-RED"),
+            ("MERGEABLE", "BEHIND", Some(true), "BEHIND"),
+        ] {
+            let mut value = monitor_lifecycle_payload();
+            value["mergeable"] = mergeable.into();
+            value["mergeStateStatus"] = merge_status.into();
+            value["statusCheckRollup"] = serde_json::json!([{"conclusion": "FAILURE"}]);
+            let mut calls = 0;
+            let (_, item) = try_fetch_pr_lifecycle_for_monitor_with(
+                Path::new("/repo"), 42, |_, args| {
+                    calls += 1;
+                    let stdout = if args[0] == "pr" {
+                        value.to_string()
+                    } else {
+                        assert_eq!(&args[..2], &["api", "graphql"]);
+                        assert!(args.iter().any(|arg| arg.contains("requiresStrictStatusChecks")));
+                        assert!(!args.iter().any(|arg| arg.contains("reviewThreads")));
+                        serde_json::json!({"data":{"repository":{"pr_42":{
+                            "baseRef":{"branchProtectionRule":{"requiresStrictStatusChecks":strict}},
+                            "isMergeQueueEnabled":false
+                        }}}}).to_string()
+                    };
+                    Ok(GhCliOutput { success: true, stdout, stderr: String::new() })
+                },
+            ).unwrap();
+            assert_eq!(item.lifecycle, expected);
+            assert_eq!(item.required_status_checks_strict, strict);
+            assert_eq!(calls, if strict.is_some() { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn issue_4157_monitor_lifecycle_returns_terminal_state_without_checks() {
+        for (remote, expected) in [("CLOSED", PrState::Closed), ("MERGED", PrState::Merged)] {
+            let mut value = monitor_lifecycle_payload();
+            value["state"] = remote.into();
+            value.as_object_mut().unwrap().remove("statusCheckRollup");
+            let (state, _) =
+                try_fetch_pr_lifecycle_for_monitor_with(Path::new("/repo"), 42, |_, args| {
+                    assert_eq!(args[0], "pr");
+                    Ok(GhCliOutput {
+                        success: true,
+                        stdout: value.to_string(),
+                        stderr: String::new(),
+                    })
+                })
+                .unwrap();
+            assert_eq!(state, expected);
+        }
+    }
+
+    #[test]
+    fn issue_4157_monitor_lifecycle_refuses_incomplete_or_failed_reads() {
+        for field in [
+            "number",
+            "state",
+            "isDraft",
+            "headRefName",
+            "statusCheckRollup",
+        ] {
+            let mut value = monitor_lifecycle_payload();
+            value.as_object_mut().unwrap().remove(field);
+            assert!(
+                try_fetch_pr_lifecycle_for_monitor_with(Path::new("/repo"), 42, |_, _| Ok(
+                    GhCliOutput {
+                        success: true,
+                        stdout: value.to_string(),
+                        stderr: String::new(),
+                    }
+                ),)
+                .is_err(),
+                "missing {field} must not release the hold"
+            );
+        }
+        assert!(
+            try_fetch_pr_lifecycle_for_monitor_with(Path::new("/repo"), 42, |_, _| Ok(
+                GhCliOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: "read failed".into(),
+                }
+            ),)
+            .is_err()
+        );
+        assert!(
+            try_fetch_pr_lifecycle_for_monitor_with(Path::new("/repo"), 42, |_, _| Err(
+                GwtError::Other("deadline".into())
+            ),)
+            .is_err()
+        );
+    }
+
     #[test]
     fn completion_snapshot_reads_current_pr_and_review_without_inventory_cache() {
         let calls = std::cell::RefCell::new(Vec::new());
-        let snapshot = fetch_pr_completion_snapshot_with(Path::new("/repo"), 42, |_, args| {
+        let snapshot = fetch_pr_completion_snapshot_with(Some("github.com/o/r"), Path::new("/repo"), 42, |_, args| {
             calls.borrow_mut().push(args.join(" "));
             let stdout = if args[0] == "pr" {
-                serde_json::json!({"number":42,"state":"OPEN","isDraft":false,"headRefName":"work/issue-5034","headRefOid":"verified-head","url":"https://github.com/o/r/pull/42","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"body":"Agent Visual Check: n/a (no UI surface)"}).to_string()
+                serde_json::json!({"number":42,"state":"OPEN","isDraft":false,"headRefName":"work/issue-5034","headRefOid":"verified-head","url":"https://github.com/o/r/pull/42","mergeable":"MERGEABLE","mergeStateStatus":"BEHIND","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"body":"Agent Visual Check: n/a (no UI surface)"}).to_string()
+            } else if args.iter().any(|arg| arg.contains("requiresStrictStatusChecks")) {
+                assert!(args.contains(&"owner=o"), "strict policy must use the authorized repository: {args:?}");
+                assert!(args.contains(&"repo=r"));
+                serde_json::json!({"data":{"repository":{"pr_42":{
+                    "baseRef":{"branchProtectionRule":{"requiresStrictStatusChecks":false}},
+                    "isMergeQueueEnabled":false
+                }}}}).to_string()
             } else {
                 serde_json::json!({"data":{"repository":{"pullRequest":{
                     "reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}},
@@ -5481,17 +7075,76 @@ mod tests {
         }).unwrap();
         assert_eq!(snapshot.head_sha, "verified-head");
         assert_eq!(snapshot.inventory.completion_blocker(), None);
-        assert_eq!(calls.borrow().len(), 2);
+        assert_eq!(calls.borrow().len(), 3);
         assert!(calls.borrow()[0].starts_with("pr view 42 --json"));
         assert!(calls.borrow()[1].starts_with("api graphql"));
         assert!(calls.borrow()[1].contains("pageInfo { hasNextPage }"));
+        assert!(calls.borrow()[0].ends_with("--repo github.com/o/r"));
+        assert!(calls.borrow()[1].ends_with("--hostname github.com"));
+        assert!(calls.borrow()[2].ends_with("--hostname github.com"));
+    }
+
+    #[test]
+    fn completion_snapshot_ignores_only_superseded_cancelled_checks() {
+        let check = |workflow, started_at, conclusion| {
+            serde_json::json!({
+                "__typename": "CheckRun", "name": "verify", "workflowName": workflow,
+                "startedAt": started_at, "status": "COMPLETED", "conclusion": conclusion
+            })
+        };
+        let old = check("CI", "2026-10-09T00:01:00Z", "CANCELLED");
+        let new = check("CI", "2026-10-09T00:02:00Z", "SUCCESS");
+        let blocker = |checks: Vec<serde_json::Value>| {
+            let payload = serde_json::json!({
+                "number": 42, "state": "OPEN", "isDraft": false, "headRefName": "work/issue-7310",
+                "headRefOid": "same-head", "url": "https://github.com/o/r/pull/42",
+                "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": checks,
+                "body": "Agent Visual Check: n/a (no UI surface)"
+            });
+            fetch_pr_completion_snapshot_with(None, Path::new("/repo"), 42, |_, args| {
+                let stdout = if args[0] == "pr" {
+                    payload.to_string()
+                } else {
+                    serde_json::json!({"data":{"repository":{"pullRequest":{
+                        "reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}
+                    }}}})
+                    .to_string()
+                };
+                Ok(GhCliOutput {
+                    success: true,
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+            .unwrap()
+            .inventory
+            .completion_blocker()
+        };
+        assert_eq!(blocker(vec![new.clone(), old.clone()]), None);
+        let red = Some("checks_not_green");
+        assert_eq!(blocker(vec![old.clone()]), red);
+        assert_eq!(
+            blocker(vec![
+                old.clone(),
+                check("Other CI", "2026-10-09T00:02:00Z", "SUCCESS")
+            ]),
+            red
+        );
+        assert_eq!(
+            blocker(vec![old, check("CI", "2026-10-09T00:02:00Z", "FAILURE")]),
+            red
+        );
+        assert_eq!(
+            blocker(vec![new, check("CI", "2026-10-09T00:03:00Z", "CANCELLED")]),
+            red
+        );
     }
 
     #[test]
     fn completion_snapshot_refuses_unknown_draft_and_unread_review() {
         let payload = serde_json::json!({"number":42,"state":"OPEN","headRefName":"work/issue-5034","headRefOid":"head","url":"https://github.com/o/r/pull/42","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"body":"Agent Visual Check: n/a (no UI surface)"});
         let read = |value: serde_json::Value| {
-            fetch_pr_completion_snapshot_with(Path::new("/repo"), 42, |_, args| {
+            fetch_pr_completion_snapshot_with(None, Path::new("/repo"), 42, |_, args| {
                 Ok(GhCliOutput {
                     success: args[0] == "pr",
                     stdout: value.to_string(),
@@ -5511,7 +7164,7 @@ mod tests {
 
     #[test]
     fn completion_snapshot_refuses_truncated_review_threads() {
-        let snapshot = fetch_pr_completion_snapshot_with(Path::new("/repo"), 42, |_, args| {
+        let snapshot = fetch_pr_completion_snapshot_with(None, Path::new("/repo"), 42, |_, args| {
             let stdout = if args[0] == "pr" {
                 serde_json::json!({"number":42,"state":"OPEN","isDraft":true,"headRefName":"work/issue-5034","headRefOid":"head","url":"https://github.com/o/r/pull/42","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"body":"Agent Visual Check: n/a (no UI surface)"})
             } else {
@@ -5528,19 +7181,142 @@ mod tests {
         );
     }
 
+    /// Issue #7810 AC-1b: a PR with no CodeRabbit review — unread, never
+    /// posted, or skipped by a rate limit — is promotable and completable on
+    /// its required checks alone.
+    #[test]
+    fn issue_7810_coderabbit_review_is_not_a_promotion_or_completion_condition() {
+        for coderabbit in [None, Some(false), Some(true)] {
+            let fields = PrInventoryFields {
+                coderabbit_review_complete: coderabbit,
+                ..promotable_fields()
+            };
+            assert_eq!(ready_to_promote_blocker(&fields), None, "{coderabbit:?}");
+            let row = inventory_item_from_fields(
+                fields,
+                UtcTimestamp::now(),
+                &PrInventoryOptions::default(),
+            );
+            assert_eq!(row.completion_blocker(), None, "{coderabbit:?}");
+        }
+    }
+
     #[test]
     fn completion_uses_non_strict_behind_policy_without_changing_promotion_taxonomy() {
         let mut fields = promotable_fields();
         fields.merge_state_status = "BEHIND".into();
         assert_eq!(ready_to_promote_blocker(&fields), Some("behind_base"));
-        let row =
-            |fields| inventory_item_from_fields(fields, Utc::now(), &PrInventoryOptions::default());
+        let row = |fields| {
+            inventory_item_from_fields(fields, UtcTimestamp::now(), &PrInventoryOptions::default())
+        };
         assert_eq!(
             row(fields.clone()).completion_blocker(),
             Some("behind_base")
         );
         fields.required_status_checks_strict = Some(false);
         assert_eq!(row(fields).completion_blocker(), None);
+    }
+
+    fn delivery_snapshot(fields: PrInventoryFields) -> PrCompletionSnapshot {
+        PrCompletionSnapshot {
+            state: PrState::Open,
+            head_sha: "observed-head".into(),
+            inventory: inventory_item_from_fields(
+                fields,
+                UtcTimestamp::now(),
+                &PrInventoryOptions::default(),
+            ),
+        }
+    }
+
+    #[test]
+    fn delivery_status_keeps_pending_and_unknown_distinct_from_known_failures() {
+        use PrDeliveryStatus::{RecoveryRequired, Unknown, Waiting};
+        let mut snapshot = delivery_snapshot(promotable_fields());
+        snapshot.inventory.body.clear();
+        snapshot.inventory.coderabbit_review_complete = None;
+        snapshot.inventory.review_status = "UNKNOWN".into();
+        snapshot.inventory.lifecycle = "held-obsolete-class".into();
+        let before = serde_json::to_value(&snapshot.inventory).unwrap();
+        assert_eq!(snapshot.delivery_status(), Waiting);
+        assert_eq!(serde_json::to_value(&snapshot.inventory).unwrap(), before);
+        assert_eq!(snapshot.head_sha, "observed-head");
+
+        snapshot.inventory.check_counts = check_counts_from_rollup(Some(&serde_json::json!([
+            {"status":"IN_PROGRESS"}
+        ])));
+        assert_eq!(snapshot.delivery_status(), Waiting);
+        for conclusion in ["FAILURE", "CANCELLED", "TIMED_OUT"] {
+            snapshot.inventory.check_counts = check_counts_from_rollup(Some(&serde_json::json!([
+                {"status":"COMPLETED", "conclusion":conclusion}, {"status":"IN_PROGRESS"}
+            ])));
+            snapshot.inventory.unresolved_review_threads = None;
+            assert_eq!(
+                snapshot.delivery_status(),
+                RecoveryRequired("checks_failing")
+            );
+        }
+        snapshot.inventory.check_counts = None;
+        snapshot.inventory.review_status = "CHANGES_REQUESTED".into();
+        assert_eq!(
+            snapshot.delivery_status(),
+            RecoveryRequired("changes_requested")
+        );
+        snapshot.inventory.review_status = "UNKNOWN".into();
+        snapshot.inventory.unresolved_review_threads = Some(1);
+        assert_eq!(
+            snapshot.delivery_status(),
+            RecoveryRequired("unresolved_review_threads")
+        );
+        snapshot.inventory.unresolved_review_threads = None;
+        snapshot.inventory.mergeable = "CONFLICTING".into();
+        assert_eq!(
+            snapshot.delivery_status(),
+            RecoveryRequired("merge_conflict")
+        );
+        snapshot.inventory.mergeable = "MERGEABLE".into();
+        assert_eq!(snapshot.delivery_status(), Unknown("checks_unknown"));
+        snapshot.inventory.check_counts = promotable_fields().check_counts;
+        assert_eq!(
+            snapshot.delivery_status(),
+            Unknown("review_threads_unknown")
+        );
+        snapshot.inventory.unresolved_review_threads = Some(0);
+        snapshot.inventory.mergeable = "UNKNOWN".into();
+        assert_eq!(snapshot.delivery_status(), Unknown("mergeability_unknown"));
+        snapshot.inventory.mergeable = "MERGEABLE".into();
+        snapshot.inventory.merge_state_status = "UNKNOWN".into();
+        assert_eq!(snapshot.delivery_status(), Unknown("mergeability_unknown"));
+        snapshot.state = PrState::Merged;
+        assert_eq!(snapshot.delivery_status(), PrDeliveryStatus::Merged);
+        snapshot.state = PrState::Closed;
+        assert_eq!(snapshot.delivery_status(), PrDeliveryStatus::ClosedUnmerged);
+    }
+
+    #[test]
+    fn delivery_status_preserves_non_strict_and_merge_queue_behind_policy() {
+        use PrDeliveryStatus::{RecoveryRequired, Waiting};
+        let mut fields = promotable_fields();
+        fields.is_draft = false;
+        fields.merge_state_status = "BEHIND".into();
+        let mut snapshot = delivery_snapshot(fields);
+        assert_eq!(snapshot.delivery_status(), RecoveryRequired("behind_base"));
+        snapshot.inventory.required_status_checks_strict = Some(true);
+        assert_eq!(snapshot.delivery_status(), RecoveryRequired("behind_base"));
+        snapshot.inventory.required_status_checks_strict = Some(false);
+        assert_eq!(snapshot.delivery_status(), Waiting);
+        snapshot.inventory.required_status_checks_strict = None;
+        snapshot.inventory.merge_queue = Some(PrMergeQueueState {
+            enabled: true,
+            position: None,
+            state: None,
+        });
+        assert_eq!(snapshot.delivery_status(), Waiting);
+        snapshot.inventory.is_draft = true;
+        assert_eq!(snapshot.delivery_status(), RecoveryRequired("behind_base"));
+        snapshot.inventory.is_draft = false;
+        snapshot.inventory.merge_queue.as_mut().unwrap().enabled = false;
+        assert_eq!(snapshot.delivery_status(), RecoveryRequired("behind_base"));
     }
 
     #[test]
@@ -5632,6 +7408,27 @@ mod tests {
         fields.body = "This PR is superseded by #100".to_string();
         let decision = classify_pr_lifecycle(&fields, "2026-08-30T00:00:00Z".parse().expect("now"));
         assert_eq!(decision.class, PrLifecycleClass::Superseded);
+    }
+
+    #[test]
+    fn superseded_checks_in_title_or_body_preserve_the_actual_lifecycle() {
+        let mut fields = sample_inventory_fields();
+        fields.title = "fix(build): ignore superseded cancelled checks in completion".to_string();
+        fields.ci_status = "PENDING".to_string();
+        let classify = |fields: &PrInventoryFields| classify_pr_lifecycle(fields, now_3868()).class;
+        assert_eq!(classify(&fields), PrLifecycleClass::InProgress);
+
+        fields.title = "fix(build): handle cancelled checks".to_string();
+        fields.body =
+            "Ignore superseded cancelled checks. A run can be superseded by #100.".to_string();
+        fields.ci_status = "FAILURE".to_string();
+        assert_eq!(classify(&fields), PrLifecycleClass::CiRed);
+
+        fields.mergeable = "CONFLICTING".to_string();
+        assert_eq!(classify(&fields), PrLifecycleClass::Conflicted);
+
+        fields.body = "Example:\n\n```text\nThis PR is superseded by #100\n```".to_string();
+        assert_eq!(classify(&fields), PrLifecycleClass::Conflicted);
     }
 
     #[test]
@@ -5784,7 +7581,7 @@ mod tests {
 
     // ---- Issue #3868: fallback detection, dwell time, no-progress counting ----
 
-    fn now_3868() -> DateTime<Utc> {
+    fn now_3868() -> UtcTimestamp {
         "2026-09-01T12:00:00Z".parse().expect("now")
     }
 
@@ -6087,6 +7884,48 @@ mod tests {
 
     // ---- Issue #4074 FR-005 / AC-4: unlanded branch stocktake ----
 
+    #[test]
+    fn inventory_batch_parsers_require_complete_records() {
+        let tree = "1".repeat(40);
+        let clean = format!("1\0{tree}\0\0");
+        assert_eq!(
+            parse_inventory_merge_batch(clean.as_bytes(), 1),
+            Some(vec![(tree.clone(), false)])
+        );
+        assert!(parse_inventory_merge_batch(&clean.as_bytes()[..clean.len() - 1], 1).is_none());
+        assert!(parse_inventory_merge_batch(format!("{clean}\0").as_bytes(), 1).is_none());
+        assert!(parse_inventory_merge_batch(format!("0\0{tree}\0\0").as_bytes(), 1).is_none());
+        let conflicts = format!("0\0{tree}\0.gwt/state\0\00\0{tree}\0source.txt\0\0");
+        assert_eq!(
+            parse_inventory_merge_batch(conflicts.as_bytes(), 2),
+            Some(vec![(tree.clone(), false), (tree.clone(), true)])
+        );
+        let projections = vec![(tree.clone(), false)];
+        let header = format!("{tree} {tree}\n");
+        assert_eq!(
+            parse_inventory_diff_batch(header.as_bytes(), &tree, &projections),
+            Some(vec![false])
+        );
+        assert!(parse_inventory_diff_batch(
+            format!("{header}:truncated\0path").as_bytes(),
+            &tree,
+            &projections
+        )
+        .is_none());
+        assert!(parse_inventory_diff_batch(
+            format!("{header}:garbage\0source.txt\0").as_bytes(),
+            &tree,
+            &projections
+        )
+        .is_none());
+        assert!(parse_inventory_diff_batch(
+            format!("{header}extra").as_bytes(),
+            &tree,
+            &projections
+        )
+        .is_none());
+    }
+
     fn unlanded_probe(branch: &str, ahead: usize, last_commit_at: &str) -> UnlandedBranchProbe {
         UnlandedBranchProbe {
             branch: branch.to_string(),
@@ -6117,6 +7956,99 @@ mod tests {
         git(tmp.path(), &["add", "."]);
         git(tmp.path(), &["commit", "-m", "initial"]);
         tmp
+    }
+
+    #[test]
+    fn tracked_inventory_selects_local_integration_base() {
+        let tmp = init_merge_projection_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
+        git(
+            tmp.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        std::fs::write(tmp.path().join("source.txt"), "feature\n").unwrap();
+        git(tmp.path(), &["commit", "-am", "source work"]);
+        git(
+            tmp.path(),
+            &["update-ref", "refs/remotes/origin/work/issue-5390", "HEAD"],
+        );
+        let cache_path = tmp.path().join(PR_INVENTORY_CACHE_FILE);
+        PrInventoryCache {
+            fetched_at: Some(UtcTimestamp::now()),
+            ..Default::default()
+        }
+        .save(&cache_path)
+        .unwrap();
+        let history_path = tmp.path().join(PR_INVENTORY_HISTORY_FILE);
+        let options = PrInventoryOptions {
+            cache_ttl_secs: u64::MAX,
+            ..Default::default()
+        };
+        let read = || fetch_pr_inventory_tracked(tmp.path(), &history_path, &cache_path, &options);
+
+        let main = read().expect("main-only project remains observable without a default hint");
+        assert_eq!(main.source, "cache");
+        assert_eq!(main.github_calls, 0);
+        assert_eq!(main.unlanded_branches.len(), 1);
+        assert_eq!(main.unlanded_branches[0].ahead, 1);
+
+        // The advertised default precedes main; develop precedes both.
+        git(
+            tmp.path(),
+            &["update-ref", "refs/remotes/origin/stable", "HEAD~1"],
+        );
+        git(
+            tmp.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        git(
+            tmp.path(),
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/stable",
+            ],
+        );
+        assert_eq!(
+            read()
+                .expect("local remote default")
+                .unlanded_branches
+                .len(),
+            1
+        );
+        git(
+            tmp.path(),
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        );
+        assert!(read()
+            .expect("develop remains preferred")
+            .unlanded_branches
+            .is_empty());
+
+        git(
+            tmp.path(),
+            &["update-ref", "-d", "refs/remotes/origin/develop"],
+        );
+        git(
+            tmp.path(),
+            &["update-ref", "-d", "refs/remotes/origin/stable"],
+        );
+        assert!(
+            read().is_err(),
+            "a dangling explicit default is not an empty stocktake"
+        );
+        git(
+            tmp.path(),
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        git(
+            tmp.path(),
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+        assert!(
+            read().is_err(),
+            "no remote base must not fall back to local HEAD"
+        );
     }
 
     #[test]
@@ -6182,13 +8114,38 @@ mod tests {
             tmp.path(),
             &["update-ref", "refs/remotes/origin/pm/resident", "HEAD"],
         );
-
         let rows = collect_unlanded_work_branches(tmp.path(), UNLANDED_BRANCH_BASE_REF)
             .expect("collect PM bookkeeping");
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].branch, "pm/resident");
         assert_eq!(rows[0].ahead, 1);
         assert_eq!(rows[0].has_non_gwt_changes, Some(false));
+
+        let unrelated = gwt_core::process::run_git_logged(
+            &["commit-tree", "HEAD^{tree}", "-m", "unrelated root"],
+            Some(tmp.path()),
+        )
+        .expect("create unrelated candidate");
+        assert!(unrelated.status.success());
+        let unrelated = String::from_utf8(unrelated.stdout).unwrap();
+        git(
+            tmp.path(),
+            &[
+                "update-ref",
+                "refs/remotes/origin/work/issue-5390",
+                unrelated.trim(),
+            ],
+        );
+
+        let rows = collect_unlanded_work_branches(tmp.path(), UNLANDED_BRANCH_BASE_REF)
+            .expect("isolate unrelated history from PM bookkeeping");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].branch, "pm/resident");
+        assert_eq!(rows[0].ahead, 1);
+        assert_eq!(rows[0].has_non_gwt_changes, Some(false));
+        assert_eq!(rows[1].branch, "work/issue-5390");
+        assert_eq!(rows[1].ahead, 1);
+        assert_eq!(rows[1].has_non_gwt_changes, None);
     }
 
     #[test]
@@ -6834,12 +8791,12 @@ mod tests {
 
     use gwt_core::github_budget::{BudgetLedger, ProbeSnapshot, ResourceWindow};
 
-    fn now_3891() -> DateTime<Utc> {
+    fn now_3891() -> UtcTimestamp {
         "2026-09-02T00:00:00Z".parse().expect("now")
     }
 
     fn healthy_probe_payload() -> String {
-        let reset = (now_3891() + chrono::Duration::hours(1)).timestamp();
+        let reset = shift_test_timestamp(now_3891(), Duration::hours(1)).timestamp();
         serde_json::json!({"resources": {
             "core": {"limit": 5000, "remaining": 4990, "reset": reset},
             "graphql": {"limit": 5000, "remaining": 4800, "reset": reset}
@@ -6936,7 +8893,7 @@ mod tests {
         tmp: &Path,
         ledger: &BudgetLedger,
         gh: &mut FakeGh,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
         options: &PrInventoryOptions,
     ) -> Result<PrInventoryRead> {
         let gh = std::sync::Mutex::new(gh);
@@ -6990,7 +8947,7 @@ mod tests {
             // mutability rather than a captured `&mut`.
             let owner_calls = std::sync::atomic::AtomicUsize::new(0);
             let calls_before = gh.calls.len();
-            let now = now_3891() + chrono::Duration::seconds(offset);
+            let now = shift_test_timestamp(now_3891(), Duration::seconds(offset));
             let read = {
                 let gh = std::sync::Mutex::new(&mut gh);
                 fetch_pr_inventory_cached_with(
@@ -7061,7 +9018,10 @@ mod tests {
             tmp.path(),
             &ledger,
             &mut gh,
-            now_3891() + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 2),
+            shift_test_timestamp(
+                now_3891(),
+                Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 2),
+            ),
             &PrInventoryOptions::default(),
         )
         .unwrap();
@@ -7074,7 +9034,7 @@ mod tests {
     fn read_with_merge_queue_answer(
         tmp: &Path,
         gh: &mut FakeGh,
-        now: DateTime<Utc>,
+        now: UtcTimestamp,
         answer: GhCliOutput,
     ) -> (PrInventoryRead, Vec<String>) {
         let ledger = BudgetLedger::at(&tmp.join("budget"));
@@ -7169,7 +9129,7 @@ mod tests {
             tmp.path(),
             &ledger,
             &mut gh,
-            now_3891() + chrono::Duration::seconds(1),
+            shift_test_timestamp(now_3891(), Duration::seconds(1)),
             &PrInventoryOptions::default(),
         )
         .expect("cached read");
@@ -7373,7 +9333,7 @@ mod tests {
         let first = cached_read(tmp.path(), &ledger, &mut gh, now_3891(), &options).expect("first");
         gh.calls.clear();
 
-        let later = now_3891() + chrono::Duration::seconds(60);
+        let later = shift_test_timestamp(now_3891(), Duration::seconds(60));
         let second = cached_read(tmp.path(), &ledger, &mut gh, later, &options).expect("second");
 
         assert!(
@@ -7415,7 +9375,10 @@ mod tests {
         let options = PrInventoryOptions::default();
         cached_read(tmp.path(), &ledger, &mut gh, now_3891(), &options).expect("warm");
         gh.calls.clear();
-        let later = now_3891() + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1);
+        let later = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
         let read = cached_read(tmp.path(), &ledger, &mut gh, later, &options).expect("periodic");
         assert_eq!(gh.calls, vec![light_list_call()]);
         assert_eq!(read.github_calls, 1);
@@ -7430,7 +9393,7 @@ mod tests {
             tmp.path(),
             &ledger,
             &mut gh,
-            later + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+            shift_test_timestamp(later, Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1)),
             &options,
         )
         .expect("changed head");
@@ -7462,7 +9425,10 @@ mod tests {
         gh.calls.clear();
 
         // The snapshot TTL elapsed, but the independent checks interval has not.
-        let second_at = now_3891() + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1);
+        let second_at = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
         cached_read(tmp.path(), &ledger, &mut gh, second_at, &options).expect("second");
         assert_eq!(
             gh.calls,
@@ -7471,7 +9437,7 @@ mod tests {
         );
         gh.calls.clear();
 
-        let checks_at = now_3891() + chrono::Duration::seconds(602);
+        let checks_at = shift_test_timestamp(now_3891(), Duration::seconds(602));
         cached_read(tmp.path(), &ledger, &mut gh, checks_at, &options).expect("checks due");
         assert_eq!(
             gh.calls,
@@ -7484,7 +9450,10 @@ mod tests {
 
         // PR 3 got a new commit: its updatedAt moved, so it is hydrated again.
         gh.rows[0] = light_row(3, "2026-09-02T00:30:00Z", "CLEAN");
-        let third_at = checks_at + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1);
+        let third_at = shift_test_timestamp(
+            checks_at,
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
         let third = cached_read(tmp.path(), &ledger, &mut gh, third_at, &options).expect("third");
         assert!(
             gh.calls
@@ -7538,7 +9507,10 @@ mod tests {
             5,
             "cold reads must be bounded too"
         );
-        let later = now_3891() + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1);
+        let later = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
         read_at(later).expect("warm remaining 5");
         {
             let mut gh = gh.lock().unwrap();
@@ -7548,8 +9520,11 @@ mod tests {
             gh.calls.clear();
         }
         peak.store(0, Ordering::SeqCst);
-        let read = read_at(later + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1))
-            .expect("changed cycle");
+        let read = read_at(shift_test_timestamp(
+            later,
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        ))
+        .expect("changed cycle");
         assert_eq!(read.github_calls, 6);
         assert_eq!(read.hydrated, 5);
         assert_eq!(read.skipped_unchanged, 30);
@@ -7576,15 +9551,19 @@ mod tests {
         cached_read(tmp.path(), &ledger, &mut gh, now_3891(), &options).expect("warm");
         gh.calls.clear();
 
-        // The account's GraphQL budget is nearly gone (observed by any process).
-        let exhausted_at = now_3891() + chrono::Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1);
+        // The account's GraphQL budget is nearly gone in the warm probe's
+        // same reset window (observed by any process).
+        let exhausted_at = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
         let mut resources = BTreeMap::new();
         resources.insert(
             "graphql".to_string(),
             ResourceWindow {
                 limit: 5000,
                 remaining: 120,
-                reset_at: exhausted_at + chrono::Duration::minutes(30),
+                reset_at: shift_test_timestamp(now_3891(), Duration::hours(1)),
             },
         );
         ledger.record_probe(&ProbeSnapshot {
@@ -7592,7 +9571,8 @@ mod tests {
             resources,
         });
 
-        let read = cached_read(tmp.path(), &ledger, &mut gh, exhausted_at, &options).expect("read");
+        let mut read =
+            cached_read(tmp.path(), &ledger, &mut gh, exhausted_at, &options).expect("read");
         assert!(
             gh.calls.is_empty(),
             "throttled read must not spawn gh: {:?}",
@@ -7600,11 +9580,80 @@ mod tests {
         );
         assert_eq!(read.source, "stale-cache");
         assert_eq!(read.github_calls, 0);
-        let reason = read.throttled.expect("throttle reason");
+        let reason = read.throttled.as_ref().expect("throttle reason");
         assert!(reason.contains("budget_reserve"), "{reason}");
         assert!(reason.contains("remaining=120"), "{reason}");
         assert_eq!(read.items[0].number, 3);
         assert_eq!(read.items[0].ci_status, "SUCCESS");
+        assert!(read.items[0].stale);
+        assert_eq!(read.items[0].lifecycle, "UNDETERMINED");
+        assert_eq!(read.items[0].lifecycle_source, "stale-cache");
+        assert!(!read.items[0].default_action_executable);
+        assert_eq!(read.items[0].default_action_operation, None);
+        assert_eq!(read.items[0].blocker.as_deref(), Some("stale_pr_inventory"));
+        assert!(!read.items[0].escalation_due);
+
+        // Even a pre-existing history file stays byte-identical; stale reads
+        // must not count as another observation or measure branch absence.
+        let history_path = tmp.path().join(PR_INVENTORY_HISTORY_FILE);
+        std::fs::write(&history_path, b"preserve the previous observation").unwrap();
+        track_pr_inventory(&mut read, tmp.path(), &history_path, exhausted_at, &options)
+            .expect("stale inventory does not require a local stocktake");
+        assert_eq!(
+            std::fs::read(&history_path).unwrap(),
+            b"preserve the previous observation"
+        );
+        assert_eq!(read.items[0].lifecycle_source, "stale-cache");
+        assert!(read.unlanded_branches.is_empty());
+
+        // A later successful read replaces the old set, including PRs that
+        // opened while the budget was unavailable.
+        gh.rows = vec![light_row(4, "2026-09-01T00:30:00Z", "CLEAN")];
+        let recovered = cached_read(
+            tmp.path(),
+            &ledger,
+            &mut gh,
+            shift_test_timestamp(exhausted_at, Duration::hours(1)),
+            &options,
+        )
+        .expect("recovered read");
+        assert_eq!(recovered.source, "github");
+        assert_eq!(recovered.items.len(), 1);
+        assert_eq!(recovered.items[0].number, 4);
+        assert_eq!(recovered.items[0].lifecycle_source, "observed");
+        assert!(recovered.items[0].default_action_executable);
+    }
+
+    #[test]
+    fn inventory_excludes_known_terminal_rows_from_live_and_cached_sets() {
+        let mut rows = Vec::new();
+        for (number, state) in [(1, "OPEN"), (2, "MERGED"), (3, "CLOSED")] {
+            let mut row = light_row(number, "2026-09-01T00:00:00Z", "CLEAN");
+            row["state"] = serde_json::json!(state);
+            rows.push(row);
+        }
+        // Snapshots written before state was requested remain readable.
+        rows.push(light_row(4, "2026-09-01T00:00:00Z", "CLEAN"));
+        let raw = serde_json::to_string(&rows).unwrap();
+        let items = parse_inventory_rows(&raw).unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item["number"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [1, 4]
+        );
+        let cache = PrInventoryCache {
+            rows,
+            ..PrInventoryCache::default()
+        };
+        let items = cache
+            .items(now_3891(), &PrInventoryOptions::default())
+            .unwrap();
+        assert_eq!(
+            items.iter().map(|item| item.number).collect::<Vec<_>>(),
+            [1, 4]
+        );
     }
 
     #[test]
@@ -7648,8 +9697,10 @@ mod tests {
         gh.probe_remaining = 50;
         // Past the probe's max age, so the refresh re-probes (free) and sees
         // the exhausted window before spending.
-        let later = now_3891()
-            + chrono::Duration::seconds(ThrottlePolicy::default().probe_max_age_secs + 1);
+        let later = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(ThrottlePolicy::default().probe_max_age_secs + 1),
+        );
         let refresh = PrInventoryOptions {
             refresh: true,
             ..PrInventoryOptions::default()
@@ -7685,7 +9736,7 @@ mod tests {
                 resource: "graphql".to_string(),
                 limit: 5000,
                 remaining: 0,
-                reset_at: later + chrono::Duration::seconds(300),
+                reset_at: shift_test_timestamp(later, Duration::seconds(300)),
             },
             later,
         );
@@ -7730,7 +9781,7 @@ mod tests {
     /// tell a declared owner from one guessed off a branch name.
     #[test]
     fn owner_issue_reports_whether_it_was_declared_or_derived() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         let declared = classify_pr_lifecycle(
             &inventory_fields(
@@ -7823,7 +9874,7 @@ mod tests {
     /// the one operation that performs it.
     #[test]
     fn an_all_green_draft_is_ready_to_promote() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let fields = promotable_fields();
         assert_eq!(ready_to_promote_blocker(&fields), None);
 
@@ -7839,7 +9890,7 @@ mod tests {
     /// PR may never ship. A failed agent visual check is the real refusal.
     #[test]
     fn deferred_user_verification_alone_never_blocks_promotion() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let deferred = promotable_fields();
         assert!(
             deferred.body.contains(DEFERRED_USER_VERIFICATION_RESULT),
@@ -7938,20 +9989,6 @@ mod tests {
                 },
             ),
             (
-                "coderabbit_review_unknown",
-                PrInventoryFields {
-                    coderabbit_review_complete: None,
-                    ..promotable_fields()
-                },
-            ),
-            (
-                "coderabbit_review_pending",
-                PrInventoryFields {
-                    coderabbit_review_complete: Some(false),
-                    ..promotable_fields()
-                },
-            ),
-            (
                 "agent_visual_check_unknown",
                 PrInventoryFields {
                     body: "no verdict here".to_string(),
@@ -7998,7 +10035,7 @@ mod tests {
     /// and the per-state counts through the inventory item.
     #[test]
     fn inventory_rows_carry_the_conflict_and_the_counts() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let fields = PrInventoryFields {
             mergeable: "CONFLICTING".to_string(),
             conflict: Some(PrConflictReport {
@@ -8066,7 +10103,7 @@ mod tests {
     /// not only on the decision.
     #[test]
     fn inventory_rows_carry_the_owner_derivation_source() {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let item = inventory_item_from_fields(
             inventory_fields("work/issue-99", vec![]),
             now,

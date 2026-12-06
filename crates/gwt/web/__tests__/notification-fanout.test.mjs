@@ -12,10 +12,13 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseHTML } from "linkedom";
 
 import { DEFAULT_COALESCE_KINDS } from "../socket-receive-dispatcher.js";
 import { createUiStateStore } from "../ui-state-store.js";
-import { notificationForTransition } from "../agent-completion-notifications.js";
+import { windowCommandErrorPresentation } from "../window-command-error.js";
+import { notificationForTransition, monitorDiagnostic, monitorNoticeIdentity, projectNoticeTitle } from "../agent-completion-notifications.js";
+import { createNotificationCenter } from "../notification-center.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
@@ -25,6 +28,27 @@ const completionSource = readFileSync(
   resolve(here, "../agent-completion-notifications.js"),
   "utf8",
 );
+
+test("window command failures notify without publishing a lifecycle transition", () => {
+  const initialization = appSource.match(/const windowCommandErrorModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  assert.ok(initialization, "operation errors need their own UI model");
+  const records = [], alerts = [];
+  const receive = new Function("createUiStateStore", "notificationCenter", "alertsToasts", "windowCommandErrorPresentation", `
+    ${initialization}
+    return event => { ${caseBlock(appSource, "window_command_error").replace('case "window_command_error":', '')} };
+  `)(createUiStateStore, { recordError: event => records.push(event) }, { push: event => alerts.push(event) }, windowCommandErrorPresentation);
+  receive({ kind: "window_command_error", id: "agent-1", operation: "resize", message: "Refresh the project connection and try again." });
+  assert.equal(records.length, 1);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].title, "Resize failed");
+  assert.equal(alerts[0].message, records[0].message);
+  // SPEC #7007 T-014: the headline is the typed presentation, and the raw
+  // backend wording travels as history details instead of the message.
+  assert.match(records[0].message, /terminal size may be out of date/i);
+  assert.equal(records[0].details, "Refresh the project connection and try again.");
+  assert.doesNotMatch(initialization, /applyStatus|terminalStatusModel|Agent error|hit an error/);
+  assert.equal(DEFAULT_COALESCE_KINDS.has("window_command_error"), false);
+});
 
 // Extract the balanced `{ ... }` body of a `function name(` declaration.
 function functionBody(source, name) {
@@ -75,40 +99,40 @@ function recordCalls(snippet) {
 
 // --- T-015: issue_monitor_toast fan-out (FR-011 / FR-012, Sc 2) ---
 
-test("issue_monitor_toast records into the notification center with the Issue Monitor title and issue suffix", () => {
+test("issue_monitor_toast records into the notification center with Issues title and issue suffix", () => {
   const receiver = caseBlock(appSource, "issue_monitor_toast");
   assert.match(receiver, /issueMonitorNotificationModel\.update\(\(\) => \(\{ \.\.\.event \}\)\)/);
   assert.doesNotMatch(receiver, /notificationCenter\.record/);
   const block = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
-  assert.ok(block, "Monitor notifications must be recorded by a model subscriber");
+  assert.ok(block, "Issues notifications must be recorded by a model subscriber");
   const calls = recordCalls(block);
-  assert.equal(calls.length, 1, "exactly one history record per event");
+  assert.equal(calls.length, 1, "ordinary Issues events keep one history record path");
   const call = calls[0];
   assert.match(call, /kind:\s*"issue-monitor"/);
   assert.match(call, /level:\s*event\?\.level/);
-  assert.match(call, /title:\s*monitorNotice\?\.title \|\| "Issue Monitor"/, "typed Monitor transitions use state wording");
+  assert.match(call, /title:\s*projectTitle\(monitorNotice\?\.title \|\| "Issues"\)/, "typed Issues transitions use state wording");
   assert.match(block, /notification_transition/);
   assert.match(block, /source: "monitor"/);
   assert.match(call, /message:\s*event\?\.message/);
   assert.match(call, /issueNumber:\s*event\?\.issue_number/);
   assert.doesNotMatch(call, /event\?\.title/, "do not copy the dead `event?.title` read");
-  // FR-011: the history record must not be gated by any display path.
+  // FR-011: ordinary Issues events reach history independently of display.
   const recordAt = block.indexOf("notificationCenter.record(");
   const firstIf = block.indexOf("if (");
   assert.match(block, /if \(!event\) return;/, "initial null state creates no history entry");
-  assert.ok(firstIf < recordAt, "only the initial null state gates recording");
+  assert.ok(firstIf < recordAt, "the initial null state is ignored before recording");
 });
 
-test("Monitor model snapshots are immutable and repeated events each reach history once", () => {
+test("Issues model snapshots are immutable and repeated events each reach history once", () => {
   const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
-  assert.ok(initialization, "Monitor notification model must exist");
+  assert.ok(initialization, "Issues notification model must exist");
   const records = [];
-  const { model, receive } = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", `
+  const { model, receive } = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
     ${initialization}
     return { model: issueMonitorNotificationModel, receive(event) {
       ${caseBlock(appSource, "issue_monitor_toast").replace('case "issue_monitor_toast":', '')}
     }};
-  `)(createUiStateStore, notificationForTransition, { record: notice => records.push(notice) });
+  `)(createUiStateStore, notificationForTransition, { recordError: notice => records.push(notice) }, monitorDiagnostic, monitorNoticeIdentity, projectNoticeTitle, () => null);
   assert.equal(records.length, 0);
   const event = { kind: "issue_monitor_toast", level: "error", message: "retry", issue_number: 5016 };
   receive(event);
@@ -117,8 +141,151 @@ test("Monitor model snapshots are immutable and repeated events each reach histo
   assert.equal(first.message, "retry");
   assert.ok(Object.isFrozen(first));
   receive(first);
+  // Issue #7520: this pins the model seam, not the history. The model hands
+  // every event to the sink exactly once; rows are aggregated by the
+  // notification center alone, so this stays unchanged.
   assert.equal(records.length, 2, "identical notifications must not be coalesced");
   assert.deepEqual(records.map(record => record.message), ["retry", "retry"]);
+});
+
+test("launch requested repeats share one Issue row until dismissed or cleared", () => {
+  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  assert.ok(initialization);
+  const { document } = parseHTML("<!doctype html><html><body></body></html>");
+  const center = createNotificationCenter({ document });
+  center.mount(document.body);
+  const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
+    ${initialization}
+    return event => {
+      ${caseBlock(appSource, "issue_monitor_toast").replace('case "issue_monitor_toast":', '')}
+    };
+  `)(createUiStateStore, notificationForTransition, center, monitorDiagnostic, monitorNoticeIdentity, projectNoticeTitle, () => null);
+  const launch = { kind: "issue_monitor_toast", level: "info", message: "Issues launch requested", issue_number: 3852 };
+  for (let i = 0; i < 4; i += 1) receive(launch);
+  assert.equal(center.count(), 1, "repeated launch attempts share one visible row");
+  assert.equal(center.unreadCount(), 1);
+  receive({ ...launch, issue_number: 3853 });
+  assert.equal(center.count(), 2, "each Issue keeps its own launch notice");
+  receive({ ...launch, level: "error" });
+  receive({ ...launch, notification_transition: "needs_human" });
+  assert.equal(center.count(), 4, "errors and typed transitions remain independent events");
+  assert.match(document.body.textContent, /Needs human #3852/);
+  const launchRow = document.querySelector('[data-error-key="issue-monitor:launch-requested:3852"]');
+  assert.ok(launchRow);
+  assert.match(launchRow.textContent, /Issues #3852/);
+  assert.equal(launchRow.querySelector(".notification-center__count"), null);
+  launchRow.querySelector(".notification-center__dismiss")
+    .dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
+  assert.equal(center.count(), 3);
+  receive(launch);
+  assert.equal(center.count(), 4, "a later launch is visible after dismissal");
+  center.clearAll();
+  receive(launch);
+  assert.equal(center.count(), 1, "clear all also releases the keyed row");
+});
+
+test("Issue #7520: a renewed steering request updates one counted row per Issue and reason", () => {
+  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const { document } = parseHTML("<!doctype html><html><body></body></html>");
+  const center = createNotificationCenter({ document });
+  center.mount(document.body);
+  const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
+    ${initialization}
+    return event => { ${caseBlock(appSource, "issue_monitor_toast").replace('case "issue_monitor_toast":', '')} };
+  `)(createUiStateStore, notificationForTransition, center, monitorDiagnostic, monitorNoticeIdentity, projectNoticeTitle, () => null);
+  const steering = (issue, count, reason) => ({ kind: "issue_monitor_toast", level: "warn", issue_number: issue,
+    message: `Issue #${issue} steering requested (${count}): ${reason}` });
+  for (let count = 1; count <= 3; count += 1) receive(steering(4499, count, "launch stuck for 900s"));
+  assert.equal(center.count(), 1, "the same Issue and reason share one row across renewals");
+  const row = document.querySelector(".notification-center__item");
+  assert.equal(row.querySelector(".notification-center__count").textContent, "×3");
+  assert.match(row.textContent, /steering requested \(3\): launch stuck for 900s/, "the row shows the latest request");
+  receive(steering(4499, 4, "launch stuck for 1800s"));
+  assert.equal(center.count(), 1, "an elapsed duration is not a different reason");
+  receive(steering(4499, 5, "resolve the review before closing"));
+  receive(steering(4500, 1, "launch stuck for 900s"));
+  assert.equal(center.count(), 3, "another reason and another Issue keep their own rows");
+  receive({ ...steering(4499, 6, "launch stuck for 900s"), level: "info" });
+  assert.equal(center.count(), 4, "levels never share a row");
+  const monitorSource = readFileSync(resolve(here, "../../src/issue_monitor.rs"), "utf8");
+  assert.ok(monitorSource.includes('format!("Issue #{issue_number} steering requested ({count}): {reason}")'),
+    "the identity follows the wording the monitor emits");
+});
+
+test("Issue #6932 groups repeated Issues failures and suppresses continued/stable stalled attention", () => {
+  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const { document } = parseHTML("<!doctype html><html><body></body></html>");
+  let clock = new Date("2026-11-09T00:00:00Z");
+  const center = createNotificationCenter({ document, now: () => clock });
+  center.mount(document.body);
+  const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
+    ${initialization}
+    return event => { ${caseBlock(appSource, "issue_monitor_toast").replace('case "issue_monitor_toast":', '')} };
+  `)(createUiStateStore, notificationForTransition, center, monitorDiagnostic, monitorNoticeIdentity, projectNoticeTitle, () => null);
+  const failure = { kind: "issue_monitor_toast", level: "error", message: "Issues scan failed at open-pr-readback stage: GitHub connection failed after 30s" };
+  for (let i = 0; i < 5; i++) { clock = new Date(clock.getTime() + 60_000); receive({ ...failure, message: failure.message.replace("30s", `${30 + i}s`) }); }
+  assert.equal(center.count(), 1);
+  const row = document.querySelector(".notification-center__item");
+  assert.equal(row.querySelector(".notification-center__count").textContent, "×5");
+  assert.equal(row.querySelector("time").dateTime, clock.toISOString());
+  assert.match(row.textContent, /GitHub connection failed after 34s/, "grouping preserves the latest diagnostic text");
+  for (const disposition of ["stale_readback", "previous_candidates"]) {
+    receive({ ...failure, message: `scan continued: candidate-load failed (continued_with_${disposition}): offline` });
+  }
+  assert.equal(center.count(), 1, "continued diagnostics must not add red errors");
+  receive({ ...failure, message: "Issues scan failed at candidate-load stage: GitHub connection failed" });
+  assert.equal(center.count(), 2, "different stages remain distinct");
+  receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:00:00Z; previous failure: issue #42: needs_human: decision needed" });
+  const stalled = "Issues scan stalled; last scan at 2026-11-09T00:00:00Z; previous failure: issue #42: needs_human: decision needed";
+  assert.equal(monitorDiagnostic({ message: stalled, kind: "failed_issues", stage: "candidate-load" }).key,
+    monitorDiagnostic({ message: stalled }).key, "toast and status share one stalled diagnosis");
+  const recovery = "Issues authority recovery is blocked: unreadable authority";
+  assert.equal(monitorDiagnostic({ message: recovery }).key, monitorDiagnostic({ message: recovery, kind: "monitor" }).key);
+  center.open(); center.close();
+  receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:01:00Z; previous failure: issue #42: needs_human: decision needed" });
+  assert.equal(center.count(), 3);
+  assert.equal(center.unreadCount(), 0, "stable stalled cause must not rearm unread");
+  receive({ ...failure, message: "Issues scan stalled; last scan at 2026-11-09T00:02:00Z; previous failure: issue #43: needs_human: decision needed" });
+  assert.equal(center.count(), 4, "changed human decision remains actionable");
+});
+
+test("Issue #3922: every Issues notice names its project, so two project pages stay distinguishable", () => {
+  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const page = (projectTab) => {
+    const { document } = parseHTML("<!doctype html><html><body></body></html>");
+    const center = createNotificationCenter({ document });
+    center.mount(document.body);
+    const receive = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeTitle", "activeProjectTab", `
+      ${initialization}
+      return event => { ${caseBlock(appSource, "issue_monitor_toast").replace('case "issue_monitor_toast":', '')} };
+    `)(createUiStateStore, notificationForTransition, center, monitorDiagnostic, monitorNoticeIdentity, projectNoticeTitle, () => projectTab);
+    const titles = () => [...document.querySelectorAll(".notification-center__item")].map(row => `${row.querySelector(".notification-center__title").textContent} ${row.textContent}`);
+    return { receive, titles };
+  };
+  const alpha = page({ title: "alpha", project_root: "/repos/alpha" });
+  const beta = page({ title: "beta", project_root: "/repos/beta" });
+  // Launch request, process exit (ordinary), needs_human (typed), and an error diagnostic.
+  for (const target of [alpha, beta]) {
+    target.receive({ kind: "issue_monitor_toast", level: "info", message: "Issues launch requested", issue_number: 3752 });
+    target.receive({ kind: "issue_monitor_toast", level: "warn", message: "Process exited", issue_number: 3752 });
+    target.receive({ kind: "issue_monitor_toast", level: "warn", message: "decide", issue_number: 3752, notification_transition: "needs_human" });
+    target.receive({ kind: "issue_monitor_toast", level: "error", message: "Issues scan failed at candidate-load stage: offline", issue_number: 3752 });
+  }
+  for (const [target, name, other] of [[alpha, "alpha", "beta"], [beta, "beta", "alpha"]]) {
+    const titles = target.titles();
+    assert.equal(titles.length, 4);
+    for (const title of titles) {
+      assert.match(title, new RegExp(`\\[${name}\\] `), `every notice names its project: ${title}`);
+      assert.doesNotMatch(title, new RegExp(`\\[${other}\\]`));
+    }
+  }
+  // AC-3: a missing project name and a host-wide notice keep the plain title.
+  const unnamed = page(null);
+  unnamed.receive({ kind: "issue_monitor_toast", level: "info", message: "Issues launch requested", issue_number: 7 });
+  assert.match(unnamed.titles()[0], /^Issues #7/);
+  alpha.receive({ kind: "issue_monitor_toast", level: "info", message: "Update ready", host_notice: true });
+  assert.ok(alpha.titles().some(title => /^Issues/.test(title) && title.includes("Update ready")),
+    "host notices are not attributed to a project");
 });
 
 // --- T-017: completion / attention / board-mention seams (FR-011, Sc 3, Sc 7) ---
@@ -131,19 +298,37 @@ test("desktop intents have no duplicate in-app history or toast fan-out", () => 
   assert.doesNotMatch(block, /notificationCenter\.record|alertsToasts\.push|showAgentCompletionToast/);
 });
 
-test("attention keeps error=sticky / done=8s / needs_input=14s and per-window dedup, and records history", () => {
+test("attention keeps lifetimes and uses the controller key for Issue error grouping and recovery", () => {
   const body = functionBody(appSource, "showAttentionToast");
   assert.match(
     body,
     /flavor === "error" \? 0 : flavor === "done" \? 8_000 : 14_000/,
     "attention lifetimes preserved",
   );
-  assert.match(body, /id:\s*`attention-\$\{notice\.windowId\}`/, "per-window alerts dedup preserved");
+  assert.match(body, /id:\s*notice\.id/, "controller owns Issue/window identity");
+  assert.match(body, /notificationCenter\.recordSurfaceNotice\(\{ key: notice\.id/);
+  assert.match(appSource, /applyStatus\(state\.id, state\.status, state\.detail, state\.kind, state\.retryable\)/);
+  assert.match(appSource, /projectKey: windowContext\?\.tab\.project_key/);
+  assert.match(appSource, /notificationCenter\.removeNotice\(id\)/);
   assert.match(body, /alertsToasts\.push\(/);
   const calls = recordCalls(body);
   assert.equal(calls.length, 1);
   assert.match(calls[0], /kind:\s*"attention"/);
   assert.match(body, /onActivate:\s*\(\)\s*=>\s*frameWindow\(notice\.windowId\)/, "jump-to window preserved");
+});
+
+test("authoritative snapshots prune attention before rendering, independently of mounted windows (Issue #6659)", () => {
+  const body = functionBody(appSource, "renderAppState");
+  const prune = body.match(/for \(const windowId of windowRuntimeStateMap\.keys\(\)\) \{([\s\S]*?)\n {12}\}/)?.[1];
+  assert.ok(prune, "all observed runtime windows must participate in snapshot cleanup");
+  assert.match(body, /const currentWindowIds = allProjectWindowIdSet\(\)/);
+  assert.match(prune, /if \(currentWindowIds\.has\(windowId\)\) continue/);
+  assert.match(prune, /agentAttentionToaster\.forgetWindow\(windowId\)/);
+  assert.match(prune, /alertsToasts\.dismiss\(`attention-\$\{windowId\}`\)/);
+  assert.match(prune, /windowRuntimeStateMap\.delete\(windowId\)/);
+  assert.doesNotMatch(prune, /windowMap|notificationCenter/);
+  assert.ok(body.indexOf(prune) < body.indexOf("if (incomingRuntimeStatus)"), "Hub catalog removal also prunes attention");
+  assert.ok(body.indexOf(prune) < body.indexOf("applyStatus(window.id"));
 });
 
 test("board mention keeps its 8s alert and records history at the pushAlertToast seam", () => {

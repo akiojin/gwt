@@ -253,8 +253,22 @@ pub fn run_git_logged_with_stdin(
         .stderr(std::process::Stdio::piped());
     let result = (|| {
         let mut child = command.spawn()?;
-        if let Some(mut pipe) = child.stdin.take() {
-            pipe.write_all(stdin)?;
+        let written = match child.stdin.take() {
+            Some(mut pipe) => pipe.write_all(stdin),
+            None => Ok(()),
+        };
+        if let Err(error) = written {
+            if error.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(error);
+            }
+            // An early argument rejection can close stdin before our write.
+            // Keep its exit status/stderr so callers can handle that refusal.
+            let output = child.wait_with_output()?;
+            return if output.status.success() {
+                Err(error)
+            } else {
+                Ok(output)
+            };
         }
         child.wait_with_output()
     })();
@@ -406,10 +420,35 @@ pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     // The one sanctioned raw constructor; every other call site must go
     // through this helper (enforced via clippy.toml disallowed-methods).
     #[allow(clippy::disallowed_methods)]
-    let mut command = Command::new(program);
+    let mut command = Command::new(program.as_ref());
     configure_hidden_command(&mut command);
     scrub_git_env(&mut command);
+    if is_git_program(program.as_ref()) {
+        command.env(GIT_OPTIONAL_LOCKS, "0");
+    }
+    // Test subprocesses can fetch through production code as well as through
+    // fixture helpers. Set their defaults at the common boundary (Issue #4426).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    command.envs(noninteractive_git_environment());
     command
+}
+
+/// Authentication must fail instead of opening a terminal or credential GUI.
+/// Keep inherited settings and append an empty helper to the highest-priority
+/// inherited configuration, including Git -c settings propagated into hooks.
+pub fn noninteractive_git_environment() -> [(String, String); 4] {
+    let mut parameters = std::env::var("GIT_CONFIG_PARAMETERS").unwrap_or_default();
+    if !parameters.is_empty() {
+        parameters.push(' ');
+    }
+    parameters.push_str("'credential.helper='");
+    [
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        // Empty also blocks fallback to core.askpass and SSH_ASKPASS.
+        ("GIT_ASKPASS".into(), String::new()),
+        ("GCM_INTERACTIVE".into(), "never".into()),
+        ("GIT_CONFIG_PARAMETERS".into(), parameters),
+    ]
 }
 
 /// Resolve a process request with the current platform rules and build a
@@ -420,6 +459,9 @@ pub fn resolved_command(
     let plan = resolve_process_plan(request)?;
     let mut command = hidden_command(&plan.program);
     apply_resolved_std_plan(&mut command, &plan);
+    if is_git_program(plan.program.as_os_str()) && !plan_sets_env(&plan, GIT_OPTIONAL_LOCKS) {
+        command.env(GIT_OPTIONAL_LOCKS, "0");
+    }
     Ok(command)
 }
 
@@ -436,8 +478,33 @@ pub fn resolved_tokio_command(
     for key in GIT_ENV_SCRUB_KEYS {
         command.env_remove(key);
     }
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    command.envs(noninteractive_git_environment());
     apply_resolved_tokio_plan(&mut command, &plan);
+    if is_git_program(plan.program.as_os_str()) && !plan_sets_env(&plan, GIT_OPTIONAL_LOCKS) {
+        command.env(GIT_OPTIONAL_LOCKS, "0");
+    }
     Ok(command)
+}
+
+/// Issue #7327: gwt runs Git in managed worktrees concurrently with the
+/// agent's own `git add` / `git commit`. Read-only scans such as `git status`
+/// otherwise take `index.lock` to write refreshed stat info back, and the
+/// agent's commit then fails with "Unable to create index.lock: File exists".
+/// `GIT_OPTIONAL_LOCKS=0` disables only those optional locks; writes that need
+/// the index lock still take it.
+const GIT_OPTIONAL_LOCKS: &str = "GIT_OPTIONAL_LOCKS";
+
+fn is_git_program(program: &OsStr) -> bool {
+    std::path::Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
+}
+
+fn plan_sets_env(plan: &ResolvedProcessPlan, key: &str) -> bool {
+    plan.env
+        .iter()
+        .any(|(name, _)| name.as_os_str() == OsStr::new(key))
 }
 
 fn apply_resolved_std_plan(command: &mut Command, plan: &ResolvedProcessPlan) {
@@ -596,9 +663,180 @@ pub fn get_command_version(cmd: &str) -> Result<String> {
 mod tests {
     use super::*;
 
+    const GIT_FIXTURE_CHILD: &str = "GWT_TEST_GIT_FIXTURE_CHILD";
+
+    fn run_git_fixture_child(test: &str, environment: &[(&str, &OsStr)]) {
+        let output = hidden_command(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(GIT_FIXTURE_CHILD, test)
+            .envs(environment.iter().copied())
+            .output()
+            .expect("run isolated Git fixture");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated Git fixture failed: {output:?}"
+        );
+    }
+
+    #[test]
+    fn git_stdin_keeps_failed_child_diagnostics_after_broken_pipe() {
+        let _lock = crate::test_support::env_lock().lock().unwrap();
+        // Both commands exit without consuming stdin. Exceed pipe capacity so
+        // the write fails regardless of which process the scheduler runs first.
+        let input = vec![b'x'; 8 * 1024 * 1024];
+        let output = run_git_logged_with_stdin(&["--gwt-pr-list-unsupported-option"], None, &input)
+            .expect("retain the failed child's diagnostic after its stdin closes");
+        assert_eq!(output.status.code(), Some(129));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("gwt-pr-list-unsupported-option"));
+
+        // A successful early exit cannot excuse failing to deliver its input.
+        let error = run_git_logged_with_stdin(&["--version"], None, &input).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn test_commands_disable_git_credentials_and_preserve_inherited_config() {
+        let test =
+            "process::tests::test_commands_disable_git_credentials_and_preserve_inherited_config";
+        if std::env::var(GIT_FIXTURE_CHILD).as_deref() != Ok(test) {
+            run_git_fixture_child(
+                test,
+                &[
+                    ("GIT_CONFIG_COUNT", OsStr::new("1")),
+                    ("GIT_CONFIG_KEY_0", OsStr::new("test.retained")),
+                    ("GIT_CONFIG_VALUE_0", OsStr::new("yes")),
+                    (
+                        "GIT_CONFIG_PARAMETERS",
+                        OsStr::new("'test.alsoRetained=kept'"),
+                    ),
+                    ("GIT_ASKPASS", OsStr::new("inherited-askpass-must-not-run")),
+                ],
+            );
+            return;
+        }
+        let mut command = hidden_command("git");
+        let environment: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            environment.get(OsStr::new("GIT_TERMINAL_PROMPT")),
+            Some(&Some(OsStr::new("0")))
+        );
+        assert_eq!(
+            environment.get(OsStr::new("GCM_INTERACTIVE")),
+            Some(&Some(OsStr::new("never")))
+        );
+        assert_eq!(
+            environment.get(OsStr::new("GIT_ASKPASS")),
+            Some(&Some(OsStr::new("")))
+        );
+        assert_eq!(
+            environment.get(OsStr::new("GIT_CONFIG_COUNT")),
+            None,
+            "the inherited config count must remain untouched"
+        );
+        assert_eq!(
+            environment.get(OsStr::new("GIT_CONFIG_PARAMETERS")),
+            Some(&Some(OsStr::new(
+                "'test.alsoRetained=kept' 'credential.helper='"
+            )))
+        );
+        let output = command
+            .args(["config", "--get", "test.retained"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "yes");
+
+        let output = hidden_command("git")
+            .args(["config", "--get", "test.alsoRetained"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "kept");
+
+        let asynchronous = resolved_tokio_command(ProcessPlanRequest::new("git")).unwrap();
+        let async_environment: std::collections::HashMap<_, _> =
+            asynchronous.as_std().get_envs().collect();
+        for (key, value) in noninteractive_git_environment() {
+            assert_eq!(
+                async_environment.get(OsStr::new(&key)),
+                Some(&Some(OsStr::new(&value))),
+                "async test subprocess default: {key}"
+            );
+        }
+    }
+
+    /// Issue #7327 / #6214: a gwt read-only Git scan (`git status`) must not
+    /// take the optional `index.lock` to refresh stat info, or a concurrent
+    /// user `git commit` in the same managed worktree fails with
+    /// "Unable to create index.lock: File exists".
+    #[test]
+    fn gwt_git_scans_do_not_take_the_optional_index_lock() {
+        let test = "process::tests::gwt_git_scans_do_not_take_the_optional_index_lock";
+        if std::env::var(GIT_FIXTURE_CHILD).as_deref() != Ok(test) {
+            // An inherited opt-in must not leak into gwt's own scans.
+            run_git_fixture_child(test, &[("GIT_OPTIONAL_LOCKS", OsStr::new("1"))]);
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let git = |args: &[&str]| {
+            let output = hidden_command("git")
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_OPTIONAL_LOCKS", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(repo.join("tracked.txt"), "content\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        git(&[
+            "-c",
+            "user.name=gwt",
+            "-c",
+            "user.email=gwt@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "seed",
+        ]);
+        // Same content, new mtime: the cached stat info is stale, so a
+        // status scan with optional locks enabled rewrites the index.
+        let file = std::fs::File::options()
+            .write(true)
+            .open(repo.join("tracked.txt"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+        let index_before = std::fs::read(repo.join(".git/index")).unwrap();
+
+        let output = run_git_logged(&["status", "--porcelain=v1"], Some(repo)).unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(
+            std::fs::read(repo.join(".git/index")).unwrap(),
+            index_before,
+            "gwt's read-only git status refreshed the index under index.lock"
+        );
+    }
+
     #[test]
     fn fixture_git_init_cannot_reinitialize_an_inherited_bare_repository() {
-        let _lock = crate::test_support::env_lock().lock().unwrap();
+        let test =
+            "process::tests::fixture_git_init_cannot_reinitialize_an_inherited_bare_repository";
+        if std::env::var(GIT_FIXTURE_CHILD).as_deref() == Ok(test) {
+            let fixture = std::env::var_os("GWT_TEST_GIT_FIXTURE_DIR").unwrap();
+            let output = hidden_command("git")
+                .args(["init", "--quiet"])
+                .current_dir(fixture)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let bare = temp.path().join("shared.git");
         let fixture = temp.path().join("fixture");
@@ -614,19 +852,15 @@ mod tests {
             .unwrap()
             .success());
         let config = std::fs::read(bare.join("config")).unwrap();
-        let _git_dir = crate::test_support::ScopedEnvVar::set("GIT_DIR", &bare);
-        let _worktree =
-            crate::test_support::ScopedEnvVar::set("GIT_WORK_TREE", &inherited_worktree);
-        let _index =
-            crate::test_support::ScopedEnvVar::set("GIT_INDEX_FILE", bare.join("fixture-index"));
-
-        let output = hidden_command("git")
-            .args(["init", "--quiet"])
-            .current_dir(&fixture)
-            .output()
-            .unwrap();
-
-        assert!(output.status.success(), "{output:?}");
+        run_git_fixture_child(
+            test,
+            &[
+                ("GWT_TEST_GIT_FIXTURE_DIR", fixture.as_os_str()),
+                ("GIT_DIR", bare.as_os_str()),
+                ("GIT_WORK_TREE", inherited_worktree.as_os_str()),
+                ("GIT_INDEX_FILE", bare.join("fixture-index").as_os_str()),
+            ],
+        );
         assert!(
             fixture.join(".git/config").is_file(),
             "git init escaped the fixture"

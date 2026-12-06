@@ -56,6 +56,36 @@ test.describe.serial("Release Notes window (live backend)", () => {
   test("clicking #app-version opens the Release Notes window with the label target focused", async ({
     page,
   }, info) => {
+    const reads: Array<{ id: string; focus_version: string }> = [];
+    let connections = 0;
+    let droppedReplyId: string | null = null;
+    await page.routeWebSocket(/\/ws\?.*repo_hash=/, socket => {
+      connections++;
+      const server = socket.connectToServer();
+      socket.onMessage(message => {
+        const request = typeof message === "string" ? JSON.parse(message) : null;
+        if (request?.kind === "open_release_notes") reads.push(request);
+        server.send(message);
+      });
+      server.onMessage(message => {
+        const reply = typeof message === "string" ? JSON.parse(message) : null;
+        if (reply?.kind === "release_notes_payload" && droppedReplyId === null) {
+          droppedReplyId = reply.id;
+          return;
+        }
+        socket.send(message);
+      });
+    });
+    const closeProjectSocket = () => page.evaluate(() => {
+      const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>
+        socket.readyState === WebSocket.OPEN && new URL(socket.url).searchParams.has("repo_hash"));
+      if (!socket) throw new Error("owning project socket is missing");
+      socket.close();
+    });
+    // Install interception before this document creates its owning socket.
+    await page.reload();
+    await injectReleaseNotesWorkspace(page, CURRENT_VERSION);
+    await expect.poll(() => connections).toBe(1);
     const label = page.locator("#app-version");
     await expect(label).toBeVisible();
     const labelText = (await label.textContent())?.trim() ?? "";
@@ -67,6 +97,13 @@ test.describe.serial("Release Notes window (live backend)", () => {
     expect(expectedVersion).toMatch(/^\d+\.\d+\.\d+$/);
 
     await label.click();
+    await expect.poll(() => droppedReplyId).not.toBeNull();
+    expect(reads).toHaveLength(1);
+    await expect(page.locator("#release-notes-window")).toHaveCount(0);
+    await closeProjectSocket();
+    await expect.poll(() => reads.length, { timeout: 20_000 }).toBe(2);
+    expect(reads[1].id).not.toBe(reads[0].id);
+    expect(reads[1].focus_version).toBe(expectedVersion);
 
     const window = page.locator("#release-notes-window");
     await expect(window).toBeVisible({
@@ -88,6 +125,10 @@ test.describe.serial("Release Notes window (live backend)", () => {
     await expect(
       window.locator(".release-notes-content h2"),
     ).toHaveText(`v${expectedVersion}`);
+    expect(reads).toHaveLength(2);
+    await info.attach("Release Notes lost-reply recovery", {
+      body: JSON.stringify({ reads, droppedReplyId, connections }), contentType: "application/json",
+    });
     await page.screenshot({ path: info.outputPath("release-notes.png") });
   });
 
@@ -166,6 +207,73 @@ test.describe.serial("Release Notes window (live backend)", () => {
     await expect(page.locator("#release-notes-window")).toBeVisible({
       timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS,
     });
+  });
+
+  test("payload bursts share one render and closed windows stay closed with pending frames", async ({ page }, info) => {
+    await page.locator("#app-version").click();
+    const notes = page.locator("#release-notes-window");
+    await expect(notes.locator(".release-notes-content h2")).toBeVisible();
+    const burst = await page.evaluate(async () => {
+      const content = document.querySelector(".release-notes-content")!;
+      const previous = content.firstChild;
+      const focused = document.activeElement;
+      let renders = 0;
+      const observer = new MutationObserver(records => {
+        renders += records.flatMap(record => [...record.addedNodes])
+          .filter(node => node instanceof Element && node.matches(".release-notes-version-header")).length;
+      });
+      observer.observe(content, { childList: true });
+      try {
+        for (let index = 1; index <= 50; index++) {
+          window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
+            kind: "release_notes_payload", current_version: "9.0.50",
+            entries: [{ version: `9.0.${index}`, sections: [] }],
+          } }));
+        }
+        const deferred = content.firstChild === previous;
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const header = content.firstChild;
+        window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
+          kind: "runtime_health", snapshot: {},
+        } }));
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        return { deferred, renders, heading: content.querySelector("h2")?.textContent,
+          selected: document.querySelector(".release-notes-sidebar-item.is-selected")?.getAttribute("data-version"),
+          unrelatedPreserved: content.firstChild === header,
+          focusPreserved: document.activeElement === focused };
+      } finally { observer.disconnect(); }
+    });
+    expect(burst).toEqual({ deferred: true, renders: 1, heading: "v9.0.50",
+      selected: "9.0.50", unrelatedPreserved: true, focusPreserved: true });
+    await info.attach("release-notes-frame-burst", { body: JSON.stringify(burst), contentType: "application/json" });
+    await page.evaluate(async () => {
+      window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
+        kind: "release_notes_error", message: "Pending error",
+      } }));
+      (document.querySelector(".release-notes-close") as HTMLButtonElement).click();
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    await expect(notes).toHaveCount(0);
+    await expect(page.locator("#app-version")).toBeFocused();
+    await page.locator("#app-version").click();
+    await expect(notes.locator(".release-notes-content h2")).toHaveText(`v${CURRENT_VERSION}`);
+    await page.evaluate(() => {
+      (window as any).__releaseNotesRaf = window.requestAnimationFrame;
+      window.requestAnimationFrame = () => 0;
+      (window as any).__releaseNotesFallbackStart = performance.now();
+      window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
+        kind: "release_notes_error", message: "Fallback release notes error",
+      } }));
+    });
+    try {
+      await expect(notes.locator(".release-notes-empty")).toContainText("Fallback release notes error", { timeout: 1000 });
+      const elapsed = await page.evaluate(() => performance.now() - (window as any).__releaseNotesFallbackStart);
+      expect(elapsed).toBeLessThan(1000);
+      await info.attach("release-notes-frame-fallback", { body: JSON.stringify({ elapsed }), contentType: "application/json" });
+      await page.screenshot({ path: info.outputPath("release-notes-frame.png") });
+    } finally {
+      await page.evaluate(() => { window.requestAnimationFrame = (window as any).__releaseNotesRaf; });
+    }
   });
 });
 

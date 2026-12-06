@@ -18,8 +18,8 @@ use gwt_core::{
         runtime::{reconcile_repo, PythonRunnerSpawner, ReconcileOptions, RunnerSpawner},
     },
     index_coordinator::{
-        HeavyHolderContext, IndexCoordinator, JobAdmission, JobOutcome, JobPriority, TargetKey,
-        INDEX_HEAVY_LEASE_TTL,
+        HeavyHolderContext, HeavyWaitCause, IndexCoordinator, JobAdmission, JobOutcome,
+        JobPriority, TargetKey, INDEX_HEAVY_LEASE_TTL,
     },
     repo_hash::RepoHash,
     worktree_hash::compute_worktree_hash,
@@ -48,10 +48,17 @@ fn automatic_background_index_disabled_value(value: Option<&OsStr>) -> bool {
 /// Determine `RepoHash` for the given repository root by shelling out to
 /// `git remote get-url origin`. Returns `None` if no origin is configured.
 pub fn detect_repo_hash(repo_root: &Path) -> Option<RepoHash> {
-    gwt_core::repo_hash::detect_repo_hash(repo_root).or_else(|| {
-        let index_root = resolve_project_index_repo_root(repo_root)?;
-        gwt_core::repo_hash::detect_repo_hash(&index_root)
-    })
+    gwt_core::repo_hash::detect_repo_hash(repo_root)
+        // Issue #6096: an unambiguous Nested Bare + Worktree layout root
+        // resolves from its bare child's config without spawning Git, which
+        // costs seconds per call on a loaded Windows host.
+        .or_else(|| {
+            gwt_core::repo_hash::detect_repo_identity(repo_root).map(|identity| identity.hash)
+        })
+        .or_else(|| {
+            let index_root = resolve_project_index_repo_root(repo_root)?;
+            gwt_core::repo_hash::detect_repo_hash(&index_root)
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,7 +284,7 @@ pub struct ScopeHealthView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy_residue_detected: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_repair_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_repair_at: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
 impl ScopeHealthView {
@@ -380,7 +387,7 @@ pub struct ProjectIndexStatusView {
     pub state: ProjectIndexStatusState,
     pub detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub repair_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub repair_started_at: Option<gwt_core::timestamp::UtcTimestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<RebuildProgress>,
     #[serde(skip_serializing_if = "ProjectIndexScopes::is_empty", default)]
@@ -438,14 +445,6 @@ pub struct WorktreeProbeOutcome {
     pub status_payload: Result<serde_json::Value, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct GitWorktreeListEntry {
-    path: PathBuf,
-    branch: Option<String>,
-    bare: bool,
-    prunable: bool,
-}
-
 /// Translate a single scope sub-payload from the runner status JSON into a
 /// [`ScopeHealthView`]. Returns `None` if the payload is not an object.
 pub fn parse_scope_health(payload: &serde_json::Value) -> Option<ScopeHealthView> {
@@ -481,8 +480,7 @@ pub fn parse_scope_health(payload: &serde_json::Value) -> Option<ScopeHealthView
     let last_repair_at = obj
         .get("last_repair_at")
         .and_then(serde_json::Value::as_str)
-        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-        .map(|dt| dt.with_timezone(&chrono::Utc));
+        .and_then(|raw| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(raw).ok());
     Some(ScopeHealthView {
         healthy,
         repair_required,
@@ -928,26 +926,15 @@ fn collect_current_worktree_probe_inputs(
         .collect()
 }
 
-/// Enumerate worktrees under `repo_root` via `git worktree list --porcelain`.
+/// Enumerate active worktrees from `repo_root`'s shared worktree inventory.
 /// Returned entries pair each worktree's canonicalized path with its branch
 /// label and pre-computed `worktree_hash`.
 pub fn list_worktree_probe_inputs(repo_root: &Path) -> Result<Vec<WorktreeProbeInput>, String> {
-    if gwt_core::operation_deadline::current().is_some() {
-        return list_worktree_probe_inputs_result(repo_root).map_err(|error| error.to_string());
-    }
-    // Issue #4398 AC-4: the logged wrapper records this listing in the gwt.log
-    // process summary; a raw hidden spawn left it out of every measurement.
-    let output =
-        gwt_core::process::run_git_logged(&["worktree", "list", "--porcelain"], Some(repo_root))
-            .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    parse_worktree_probe_inputs(&String::from_utf8_lossy(&output.stdout))
+    list_worktree_probe_inputs_result(repo_root).map_err(|error| error.to_string())
 }
 
 /// Probe inputs from an already-listed inventory, filtered like
-/// [`parse_worktree_probe_inputs`]: the inventory has already dropped
+/// [`active_git_worktrees`]: the inventory has already dropped
 /// prunable entries, and a checkout always has a `.git` entry while a bare
 /// repository has none.
 fn probe_inputs_from_inventory(
@@ -964,91 +951,46 @@ fn probe_inputs_from_inventory(
 }
 
 fn list_worktree_probe_inputs_result(repo_root: &Path) -> io::Result<Vec<WorktreeProbeInput>> {
-    let output = run_project_index_git_probe(repo_root, &["worktree", "list", "--porcelain"])?;
-    if !output.success() {
-        return Err(io::Error::other(output.stderr.trim().to_string()));
-    }
-
-    parse_worktree_probe_inputs(&output.stdout)
+    probe_inputs_from_worktrees(list_git_worktree_inventory(repo_root)?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn parse_worktree_probe_inputs(stdout: &str) -> Result<Vec<WorktreeProbeInput>, String> {
+fn probe_inputs_from_worktrees(
+    worktrees: Vec<gwt_git::WorktreeInfo>,
+) -> Result<Vec<WorktreeProbeInput>, String> {
     let mut inputs = Vec::new();
-    for entry in parse_git_worktree_porcelain(stdout) {
-        if !git_worktree_entry_is_active(&entry) {
-            continue;
-        }
+    for entry in active_git_worktrees(worktrees) {
         push_worktree_probe_input(&mut inputs, entry.path, entry.branch)?;
     }
-
     Ok(inputs)
 }
 
-fn parse_git_worktree_paths(stdout: &str) -> Vec<PathBuf> {
-    parse_git_worktree_porcelain(stdout)
+fn list_git_worktree_inventory(repo_root: &Path) -> io::Result<Vec<gwt_git::WorktreeInfo>> {
+    // An expired operation must fail even when the shared inventory is warm;
+    // a failed listing cannot authorize orphan index deletion.
+    gwt_core::operation_deadline::ensure_remaining("project index git probe")?;
+    gwt_git::WorktreeManager::new(repo_root)
+        .list()
+        .map_err(io::Error::other)
+}
+
+fn active_git_worktrees(
+    worktrees: Vec<gwt_git::WorktreeInfo>,
+) -> impl Iterator<Item = gwt_git::WorktreeInfo> {
+    worktrees
         .into_iter()
-        .filter(git_worktree_entry_is_active)
-        .map(|entry| entry.path)
-        .collect()
-}
-
-fn git_worktree_entry_is_active(entry: &GitWorktreeListEntry) -> bool {
-    !entry.bare && !entry.prunable && entry.path.exists()
-}
-
-fn parse_git_worktree_porcelain(stdout: &str) -> Vec<GitWorktreeListEntry> {
-    let mut entries = Vec::new();
-    let mut current_path: Option<PathBuf> = None;
-    let mut current_branch: Option<String> = None;
-    let mut current_bare = false;
-    let mut current_prunable = false;
-
-    let flush = |entries: &mut Vec<GitWorktreeListEntry>,
-                 current_path: &mut Option<PathBuf>,
-                 current_branch: &mut Option<String>,
-                 current_bare: &mut bool,
-                 current_prunable: &mut bool| {
-        if let Some(path) = current_path.take() {
-            entries.push(GitWorktreeListEntry {
-                path,
-                branch: current_branch.take(),
-                bare: *current_bare,
-                prunable: *current_prunable,
-            });
-        }
-        *current_bare = false;
-        *current_prunable = false;
-    };
-
-    for line in stdout.lines().chain(std::iter::once("")) {
-        if let Some(rest) = line.strip_prefix("worktree ") {
-            flush(
-                &mut entries,
-                &mut current_path,
-                &mut current_branch,
-                &mut current_bare,
-                &mut current_prunable,
-            );
-            current_path = Some(canonicalize_path(PathBuf::from(rest)));
-        } else if let Some(branch) = line.strip_prefix("branch ") {
-            current_branch = Some(branch.trim_start_matches("refs/heads/").to_string());
-        } else if line == "bare" {
-            current_bare = true;
-        } else if line.starts_with("prunable") {
-            current_prunable = true;
-        } else if line.is_empty() {
-            flush(
-                &mut entries,
-                &mut current_path,
-                &mut current_branch,
-                &mut current_bare,
-                &mut current_prunable,
-            );
-        }
-    }
-
-    entries
+        // A checkout has a .git entry; the bare main repository does not.
+        // Check existence on each read so a cached inventory cannot keep a
+        // worktree whose directory has disappeared. A lock still protects an
+        // existing worktree with a missing marker from orphan index deletion.
+        .filter(|entry| {
+            !entry.prunable
+                && (entry.path.join(".git").exists() || (entry.locked && entry.path.exists()))
+        })
+        .map(|mut entry| {
+            entry.path = canonicalize_path(entry.path);
+            entry
+        })
 }
 
 fn push_worktree_probe_input(
@@ -1138,6 +1080,11 @@ pub trait IndexRebuildSpawner: Send + 'static {
 /// fake.
 pub type IndexRebuildRunnerFn =
     dyn Fn(&Path, IndexRebuildScope, Option<&str>) -> Result<(), String> + Send + Sync;
+
+/// Perf-log operation the index build phases are recorded under (Issue
+/// #8112 AC-1): `<scope>.total` for one rebuild request end to end, and
+/// `<scope>.heavy_wait[.<cause>]` for each lease wait inside it.
+const INDEX_REBUILD_PERF_OPERATION: &str = "index.rebuild";
 
 /// How long a caller waits for job admission metadata operations.
 const INDEX_JOB_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1238,9 +1185,35 @@ fn run_coordinated_index_job_with_coordinator<T>(
                     } else {
                         INDEX_HEAVY_LEASE_TTL
                     };
-                    let mut heavy = guard
-                        .acquire_heavy_with_ttl(heavy_timeout, lease_ttl)
-                        .map_err(|err| format!("index heavy lease failed: {err}"))?;
+                    // Issue #8112 AC-1: the lease wait of this build round,
+                    // and the same wait under the holder that caused it.
+                    let wait_started = Instant::now();
+                    let acquired = guard.acquire_heavy_with_ttl(heavy_timeout, lease_ttl);
+                    let waited = wait_started.elapsed();
+                    let waited_behind = match &acquired {
+                        Ok(heavy) => heavy.waited_behind(),
+                        Err(_) => Some(
+                            coordinator
+                                .heavy_lease_status()
+                                .ok()
+                                .and_then(|status| status.wait_cause())
+                                .unwrap_or(HeavyWaitCause::Other),
+                        ),
+                    };
+                    crate::perf::record_operation_phase(
+                        INDEX_REBUILD_PERF_OPERATION,
+                        &format!("{scope_label}.heavy_wait"),
+                        waited,
+                    );
+                    if let Some(cause) = waited_behind {
+                        crate::perf::record_operation_phase(
+                            INDEX_REBUILD_PERF_OPERATION,
+                            &format!("{scope_label}.heavy_wait.{}", cause.as_str()),
+                            waited,
+                        );
+                    }
+                    let mut heavy =
+                        acquired.map_err(|err| format!("index heavy lease failed: {err}"))?;
                     if let Some(context) = holder_context {
                         heavy.record_runner_context(
                             &context.project_root,
@@ -1542,15 +1515,9 @@ pub(crate) fn rebuild_action_for_scope(
     use crate::cli::index::runtime::RebuildAction;
 
     match scope {
-        IndexRebuildScope::Issues => RebuildAction {
+        IndexRebuildScope::Issues | IndexRebuildScope::Specs => RebuildAction {
             label: "issues",
             action: "index-issues",
-            scope: None,
-            needs_worktree_hash: false,
-        },
-        IndexRebuildScope::Specs => RebuildAction {
-            label: "specs",
-            action: "index-specs",
             scope: None,
             needs_worktree_hash: false,
         },
@@ -1634,6 +1601,7 @@ pub fn rebuild_index_target(
     let coordinator_worktree = action
         .needs_worktree_hash
         .then(|| ctx.worktree_hash.clone());
+    let request_started = Instant::now();
     let qos = match priority {
         JobPriority::Background => "background",
         JobPriority::ManualRebuild | JobPriority::InteractiveSearch => "interactive",
@@ -1647,6 +1615,8 @@ pub fn rebuild_index_target(
             project_root: ctx.project_root.clone(),
             action: action.action.to_string(),
             qos: qos.to_string(),
+            session_id: None,
+            artifact_lock: None,
         }),
         || {
             let rebuild_started = Instant::now();
@@ -1661,15 +1631,6 @@ pub fn rebuild_index_target(
                 "project index rebuild started"
             );
             let output = run_rebuild_runner_for_target(&ctx, action, qos)?;
-            tracing::info!(
-                target: "gwt::index",
-                scope = rebuild_label,
-                worktree_hash = %rebuild_worktree_hash,
-                action = rebuild_action,
-                elapsed_ms = rebuild_started.elapsed().as_millis() as u64,
-                exit_status = %output.exit_status(),
-                "project index rebuild completed"
-            );
             if !output.success() {
                 return Err(output.failure());
             }
@@ -1695,9 +1656,25 @@ pub fn rebuild_index_target(
                 );
                 return Ok(BuildStep::Yielded);
             }
+            tracing::info!(
+                target: "gwt::index",
+                scope = rebuild_label,
+                worktree_hash = %rebuild_worktree_hash,
+                action = rebuild_action,
+                elapsed_ms = rebuild_started.elapsed().as_millis() as u64,
+                exit_status = %output.exit_status(),
+                "project index rebuild completed"
+            );
             Ok(BuildStep::Done(()))
         },
-    )?;
+    );
+    // A failed or coalesced request waited too, so it is recorded as well.
+    crate::perf::record_operation_phase(
+        INDEX_REBUILD_PERF_OPERATION,
+        &format!("{}.total", action.label),
+        request_started.elapsed(),
+    );
+    let run = run?;
     if let CoordinatedRun::Coalesced = run {
         tracing::info!(
             target: "gwt::index",
@@ -1747,8 +1724,7 @@ pub fn collect_unhealthy_rebuild_targets(scopes: &ProjectIndexScopes) -> Vec<Reb
     let mut targets = Vec::new();
     if matches!(&scopes.issues, Some(view) if scope_requires_repair(view)) {
         targets.push((IndexRebuildScope::Issues, None));
-    }
-    if matches!(&scopes.specs, Some(view) if scope_requires_repair(view)) {
+    } else if matches!(&scopes.specs, Some(view) if scope_requires_repair(view)) {
         targets.push((IndexRebuildScope::Specs, None));
     }
     if matches!(&scopes.memory, Some(view) if scope_requires_repair(view)) {
@@ -1812,8 +1788,7 @@ fn collect_unhealthy_rebuild_targets_for_worktree_hash(
     let mut targets = Vec::new();
     if matches!(&scopes.issues, Some(view) if scope_requires_repair(view)) {
         targets.push((IndexRebuildScope::Issues, None));
-    }
-    if matches!(&scopes.specs, Some(view) if scope_requires_repair(view)) {
+    } else if matches!(&scopes.specs, Some(view) if scope_requires_repair(view)) {
         targets.push((IndexRebuildScope::Specs, None));
     }
     if matches!(&scopes.memory, Some(view) if scope_requires_repair(view)) {
@@ -1909,7 +1884,7 @@ where
         return None;
     }
     let total = targets.len() as u32;
-    let started_at = chrono::Utc::now();
+    let started_at = gwt_core::timestamp::UtcTimestamp::now();
     let initial_scopes = initial_status.scopes.clone();
     let initial_worktrees = initial_status.worktrees.clone();
 
@@ -2005,30 +1980,11 @@ fn project_index_status_for_path_inner(
     Ok(project_disk_status_view(&repo_hash, selection.inputs).with_coverage(coverage))
 }
 
-fn read_issue_index_source_fingerprint(index_root: &Path, repo_hash: &RepoHash) -> Option<String> {
-    let meta_path = index_root
-        .join(repo_hash.as_str())
-        .join("issues")
-        .join("meta.json");
-    let bytes = std::fs::read(meta_path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    value
-        .get("source_cache_fingerprint")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
-}
-
 fn issue_index_needs_rebuild_for_cache(
     index_root: &Path,
     repo_hash: &RepoHash,
     cache_root: &Path,
 ) -> Result<bool, String> {
-    let Some(source) = crate::issue_cache::issue_cache_source_fingerprint(cache_root)? else {
-        return Ok(false);
-    };
-    if source.document_count == 0 {
-        return Ok(false);
-    }
     let interrupted = std::fs::read(
         index_root
             .join(repo_hash.as_str())
@@ -2036,24 +1992,52 @@ fn issue_index_needs_rebuild_for_cache(
     )
     .ok()
     .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
-    if let Some(repair) = interrupted {
+    let interrupted = interrupted.is_some_and(|repair| {
         let expected = &repair["expected_budget_interruption"];
-        if repair["last_error"].as_str() == Some("BUILD_INCOMPLETE")
-            && repair["fingerprint"].as_str() == Some(source.fingerprint.as_str())
-            && expected["fingerprint"].as_str() == Some(source.fingerprint.as_str())
+        repair["last_error"].as_str() == Some("BUILD_INCOMPLETE")
+            && repair["fingerprint"].as_str().is_some_and(|fingerprint| {
+                !fingerprint.is_empty() && expected["fingerprint"].as_str() == Some(fingerprint)
+            })
             && repair["refresh_run_id"].as_str().is_some_and(|run_id| {
                 !run_id.is_empty() && expected["run_id"].as_str() == Some(run_id)
             })
-        {
-            // Publication may precede the deadline; even current metadata
-            // must drain the known interruption and clear its repair marker.
-            return Ok(true);
+    });
+    let meta = std::fs::read(index_root.join(repo_hash.as_str()).join("issues/meta.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .unwrap_or_default();
+    let revision = std::fs::read_to_string(cache_root.join("source-revision"))
+        .ok()
+        .and_then(|value| uuid::Uuid::parse_str(&value).ok());
+    let indexed = meta["source_cache_revision"]
+        .as_str()
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    if !interrupted {
+        if let (Some(revision), Some(indexed)) = (revision, indexed) {
+            // Canonical UUIDs include SPEC section edits. A changed stamp still
+            // cannot authorize rebuilding an empty/unparseable source corpus.
+            return Ok(indexed != revision
+                && crate::issue_cache::issue_cache_has_source_documents(cache_root)?);
         }
     }
-    Ok(
-        read_issue_index_source_fingerprint(index_root, repo_hash).as_deref()
-            != Some(source.fingerprint.as_str()),
-    )
+    let Some(source) = crate::issue_cache::issue_cache_source_fingerprint(cache_root)? else {
+        return Ok(false);
+    };
+    if source.document_count == 0 {
+        return Ok(false);
+    }
+    if interrupted {
+        // Publication may precede the deadline; drain its known interruption.
+        return Ok(true);
+    }
+    if let Some(revision) = revision {
+        return Ok(indexed != Some(revision));
+    }
+    Ok(meta
+        .get("issue_cache_fingerprint")
+        .or_else(|| meta.get("source_cache_fingerprint"))
+        .and_then(serde_json::Value::as_str)
+        != Some(source.fingerprint.as_str()))
 }
 
 /// Project roots this process registered with the Refresh Broker, keyed by
@@ -2107,9 +2091,8 @@ pub fn registered_refresh_project(repo_hash: &str) -> Option<RegisteredRefreshPr
 /// Both Files scopes always travel together so one View head publishes them
 /// atomically (SPEC #1939 AS-23).
 pub const REFRESH_FILE_SCOPES: [RefreshScope; 2] = [RefreshScope::Files, RefreshScope::FilesDocs];
-const REFRESH_REPO_SCOPES: [RefreshScope; 7] = [
+const REFRESH_REPO_SCOPES: [RefreshScope; 6] = [
     RefreshScope::Issues,
-    RefreshScope::Specs,
     RefreshScope::Memory,
     RefreshScope::Discussions,
     RefreshScope::Board,
@@ -2121,9 +2104,15 @@ fn repo_scope_source_paths(scope: RefreshScope, root: &Path, repo_hash: &RepoHas
     let home = gwt_core::paths::gwt_project_dir(repo_hash);
     match scope {
         RefreshScope::Issues | RefreshScope::Specs => {
-            vec![crate::issue_cache::issue_cache_root_for_repo_hash(
-                repo_hash,
-            )]
+            let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(repo_hash);
+            let revision = cache_root.join("source-revision");
+            // Cache refresh rewrites transport metadata even when the source
+            // content is unchanged. Only its canonical revision admits retry.
+            vec![if revision.is_file() {
+                revision
+            } else {
+                cache_root
+            }]
         }
         RefreshScope::Memory | RefreshScope::Discussions => {
             let name = if scope == RefreshScope::Memory {
@@ -2169,11 +2158,43 @@ fn repo_scope_source_paths(scope: RefreshScope, root: &Path, repo_hash: &RepoHas
     }
 }
 
+fn refresh_source_metadata(path: &Path) -> io::Result<std::fs::Metadata> {
+    #[cfg(test)]
+    REFRESH_SOURCE_READS.with(|reads| {
+        *reads
+            .borrow_mut()
+            .path_metadata_probes
+            .entry(path.to_path_buf())
+            .or_default() += 1;
+    });
+    std::fs::symlink_metadata(path)
+}
+
+#[cfg(windows)]
+fn refresh_source_entry_metadata(entry: &std::fs::DirEntry) -> Option<std::fs::Metadata> {
+    use std::os::windows::fs::MetadataExt;
+    let metadata = entry.metadata().ok()?;
+    // Reparse points retain the original symlink_metadata behavior.
+    (metadata.file_attributes() & 0x400 == 0).then_some(metadata)
+}
+
 /// Metadata-only source snapshot. Nanosecond mtimes detect same-size edits;
 /// missing paths remain in the identity so creation/removal is observable.
 fn refresh_source_snapshot(paths: &[PathBuf]) -> Result<String, String> {
-    fn collect(path: &Path, files: &mut Vec<(PathBuf, u64, u128)>) -> io::Result<()> {
-        let metadata = match std::fs::symlink_metadata(path) {
+    #[cfg(test)]
+    REFRESH_SOURCE_READS.with(|reads| {
+        *reads
+            .borrow_mut()
+            .fingerprints
+            .entry(paths.to_vec())
+            .or_default() += 1;
+    });
+    fn collect(
+        path: &Path,
+        metadata: io::Result<std::fs::Metadata>,
+        files: &mut Vec<(PathBuf, u64, u128)>,
+    ) -> io::Result<()> {
+        let metadata = match metadata {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 files.push((path.to_path_buf(), 0, 0));
@@ -2183,7 +2204,15 @@ fn refresh_source_snapshot(paths: &[PathBuf]) -> Result<String, String> {
         };
         if metadata.is_dir() {
             for entry in std::fs::read_dir(path)? {
-                collect(&entry?.path(), files)?;
+                let entry = entry?;
+                let path = entry.path();
+                #[cfg(windows)]
+                let metadata = refresh_source_entry_metadata(&entry)
+                    .map(Ok)
+                    .unwrap_or_else(|| refresh_source_metadata(&path));
+                #[cfg(not(windows))]
+                let metadata = refresh_source_metadata(&path);
+                collect(&path, metadata, files)?;
             }
         } else if metadata.is_file() {
             files.push((
@@ -2199,9 +2228,49 @@ fn refresh_source_snapshot(paths: &[PathBuf]) -> Result<String, String> {
         Ok(())
     }
     use sha2::{Digest, Sha256};
+    // Windows directory enumeration supplies metadata without per-file syscalls.
+    // Keep it only for this snapshot and only for names requested by the caller.
+    #[cfg(windows)]
+    let metadata_by_path = {
+        let mut parents: HashMap<&Path, HashMap<&std::ffi::OsStr, &Path>> = HashMap::new();
+        for path in paths {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                parents.entry(parent).or_default().insert(name, path);
+            }
+        }
+        let mut metadata = HashMap::new();
+        for (parent, mut names) in parents {
+            // A singleton does not justify scanning unrelated directory entries.
+            if names.len() < 2 {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if let Some(path) = names.remove(entry.file_name().as_os_str()) {
+                    if let Some(value) = refresh_source_entry_metadata(&entry) {
+                        metadata.insert(path, value);
+                    }
+                    if names.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        metadata
+    };
     let mut files = Vec::new();
     for path in paths {
-        collect(path, &mut files)
+        #[cfg(windows)]
+        let metadata = metadata_by_path
+            .get(path.as_path())
+            .cloned()
+            .map(Ok)
+            .unwrap_or_else(|| refresh_source_metadata(path));
+        #[cfg(not(windows))]
+        let metadata = refresh_source_metadata(path);
+        collect(path, metadata, &mut files)
             .map_err(|error| format!("index source snapshot {}: {error}", path.display()))?;
     }
     files.sort();
@@ -2215,15 +2284,165 @@ fn refresh_source_snapshot(paths: &[PathBuf]) -> Result<String, String> {
     Ok(format!("source:{:x}", digest.finalize()))
 }
 
+/// Legacy caches lack a canonical revision. Hash their indexed fields and
+/// full SPEC payloads without admitting transport metadata rewrites as input.
+pub(crate) fn legacy_issue_source_snapshot(cache_root: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    if let Some(source) =
+        crate::issue_cache::issue_cache_source_fingerprint(cache_root).map_err(io::Error::other)?
+    {
+        digest.update(source.fingerprint.as_bytes());
+    }
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(cache_root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            || entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u64>().ok())
+                .is_none()
+        {
+            continue;
+        }
+        let body = entry.path().join("body.md");
+        if body.is_file() {
+            paths.push(body);
+        }
+        let sections = entry.path().join("sections");
+        if sections.is_dir() {
+            for section in std::fs::read_dir(sections)? {
+                let section = section?;
+                if section.file_type()?.is_file()
+                    && section.path().extension() == Some(OsStr::new("md"))
+                {
+                    paths.push(section.path());
+                }
+            }
+        }
+    }
+    paths.sort();
+    for path in paths {
+        digest.update(
+            path.strip_prefix(cache_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .as_bytes(),
+        );
+        digest.update([0]);
+        let mut file = std::fs::File::open(&path)?;
+        digest.update(file.metadata()?.len().to_le_bytes());
+        io::copy(&mut file, &mut digest)?;
+    }
+    Ok(format!("source:{:x}", digest.finalize()))
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RefreshSourceReads {
+    broker_inspections: usize,
+    fingerprints: HashMap<Vec<PathBuf>, usize>,
+    path_metadata_probes: HashMap<PathBuf, usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFRESH_SOURCE_READS: std::cell::RefCell<RefreshSourceReads> = Default::default();
+}
+
+/// Read the broker and each distinct repo source set once within a poll. A new
+/// instance on every poll keeps discovery and the broker quiet window unchanged.
+struct SourceRefreshPoll<'a> {
+    broker: &'a RefreshBroker,
+    previous: gwt_core::index::broker::RefreshBrokerSnapshot,
+    repo_fingerprints: HashMap<Vec<PathBuf>, String>,
+}
+
+impl<'a> SourceRefreshPoll<'a> {
+    fn new(broker: &'a RefreshBroker) -> Result<Self, String> {
+        #[cfg(test)]
+        REFRESH_SOURCE_READS.with(|reads| reads.borrow_mut().broker_inspections += 1);
+        Ok(Self {
+            broker,
+            previous: broker.inspect().map_err(|error| error.to_string())?,
+            repo_fingerprints: HashMap::new(),
+        })
+    }
+
+    fn submit_repo_sources(&mut self, root: &Path, repo_hash: &RepoHash) -> Result<(), String> {
+        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        for scope in REFRESH_REPO_SCOPES {
+            let snapshot =
+                self.repo_snapshot(scope, repo_scope_source_paths(scope, &root, repo_hash))?;
+            self.submit(RefreshTarget::base(repo_hash.as_str(), [scope]), snapshot)?;
+        }
+        Ok(())
+    }
+
+    fn repo_snapshot(
+        &mut self,
+        scope: RefreshScope,
+        paths: Vec<PathBuf>,
+    ) -> Result<String, String> {
+        match self.repo_fingerprints.get(&paths) {
+            Some(snapshot) => Ok(snapshot.clone()),
+            None => {
+                let snapshot = if matches!(scope, RefreshScope::Issues | RefreshScope::Specs)
+                    && paths.len() == 1
+                    && paths[0].is_dir()
+                {
+                    legacy_issue_source_snapshot(&paths[0]).map_err(|error| {
+                        format!(
+                            "legacy index source snapshot {}: {error}",
+                            paths[0].display()
+                        )
+                    })?
+                } else {
+                    refresh_source_snapshot(&paths)?
+                };
+                self.repo_fingerprints.insert(paths, snapshot.clone());
+                Ok(snapshot)
+            }
+        }
+    }
+
+    fn submit(&self, target: RefreshTarget, snapshot: String) -> Result<(), String> {
+        if self
+            .previous
+            .target(&target)
+            .is_some_and(|old| old.desired_snapshot() == snapshot)
+        {
+            return Ok(());
+        }
+        let desired_epoch = unix_millis_now().max(
+            self.previous
+                .target(&target)
+                .map_or(0, |old| old.desired_epoch().saturating_add(1)),
+        );
+        // The poll view is observational. submit rereads the current record
+        // under its target lock and never replaces a newer producer's epoch.
+        self.broker
+            .submit(RefreshIntent {
+                protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
+                target,
+                desired_epoch,
+                desired_snapshot: snapshot,
+                priority: JobPriority::Background,
+                reason: RefreshReason::DirtyEvent,
+                resource_class: RefreshResourceClass::Embedding,
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+}
+
 fn submit_repo_source_refreshes(
     broker: &RefreshBroker,
     root: &Path,
     repo_hash: &RepoHash,
 ) -> Result<(), String> {
-    for scope in REFRESH_REPO_SCOPES {
-        submit_repo_scope_refresh(broker, root, repo_hash, scope)?;
-    }
-    Ok(())
+    SourceRefreshPoll::new(broker)?.submit_repo_sources(root, repo_hash)
 }
 
 fn submit_repo_scope_refresh(
@@ -2233,32 +2452,9 @@ fn submit_repo_scope_refresh(
     scope: RefreshScope,
 ) -> Result<(), String> {
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let previous = broker.inspect().map_err(|error| error.to_string())?;
-    let target = RefreshTarget::base(repo_hash.as_str(), [scope]);
-    let snapshot = refresh_source_snapshot(&repo_scope_source_paths(scope, &root, repo_hash))?;
-    if previous
-        .target(&target)
-        .is_some_and(|old| old.desired_snapshot() == snapshot)
-    {
-        return Ok(());
-    }
-    let desired_epoch = unix_millis_now().max(
-        previous
-            .target(&target)
-            .map_or(0, |old| old.desired_epoch().saturating_add(1)),
-    );
-    broker
-        .submit(RefreshIntent {
-            protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
-            target,
-            desired_epoch,
-            desired_snapshot: snapshot,
-            priority: JobPriority::Background,
-            reason: RefreshReason::DirtyEvent,
-            resource_class: RefreshResourceClass::Embedding,
-        })
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    let mut poll = SourceRefreshPoll::new(broker)?;
+    let snapshot = poll.repo_snapshot(scope, repo_scope_source_paths(scope, &root, repo_hash))?;
+    poll.submit(RefreshTarget::base(repo_hash.as_str(), [scope]), snapshot)
 }
 
 /// Queue the saved Reports sources immediately; the GUI broker drain does model work.
@@ -2280,9 +2476,13 @@ pub fn poll_registered_project_index_sources(broker: &RefreshBroker) -> Result<(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
+    if projects.is_empty() {
+        return Ok(());
+    }
+    let mut poll = SourceRefreshPoll::new(broker)?;
     for project in projects.values() {
         if let Some(repo_hash) = detect_repo_hash(&project.project_root) {
-            submit_repo_source_refreshes(broker, &project.project_root, &repo_hash)?;
+            poll.submit_repo_sources(&project.project_root, &repo_hash)?;
         }
         for root in &project.worktree_roots {
             if let Some(repo_hash) = detect_repo_hash(root) {
@@ -2309,38 +2509,19 @@ pub fn poll_registered_project_index_sources(broker: &RefreshBroker) -> Result<(
                     .split('\0')
                     .filter(|name| !name.is_empty())
                     .map(|name| root.join(name))
-                    .filter(|path| !policy.is_builtin_denied_path(root, path))
                     .collect();
+                let files = policy.filter_builtin_denied_paths(root, files);
                 let snapshot = refresh_source_snapshot(&files)?;
                 let worktree_hash =
                     compute_worktree_hash(root).map_err(|error| error.to_string())?;
-                let target = RefreshTarget::overlay(
-                    repo_hash.as_str(),
-                    worktree_hash.as_str(),
-                    REFRESH_FILE_SCOPES,
-                );
-                let previous = broker.inspect().map_err(|error| error.to_string())?;
-                if previous
-                    .target(&target)
-                    .is_none_or(|old| old.desired_snapshot() != snapshot)
-                {
-                    let desired_epoch = unix_millis_now().max(
-                        previous
-                            .target(&target)
-                            .map_or(0, |old| old.desired_epoch().saturating_add(1)),
-                    );
-                    broker
-                        .submit(RefreshIntent {
-                            protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
-                            target,
-                            desired_epoch,
-                            desired_snapshot: snapshot,
-                            priority: JobPriority::Background,
-                            reason: RefreshReason::DirtyEvent,
-                            resource_class: RefreshResourceClass::Embedding,
-                        })
-                        .map_err(|error| error.to_string())?;
-                }
+                poll.submit(
+                    RefreshTarget::overlay(
+                        repo_hash.as_str(),
+                        worktree_hash.as_str(),
+                        REFRESH_FILE_SCOPES,
+                    ),
+                    snapshot,
+                )?;
             }
         }
     }
@@ -2531,6 +2712,19 @@ fn execute_claimed_refresh(
                 .complete()
                 .map_err(|err| format!("complete project index refresh claim: {err}"))
         }
+        Err(error) if error == REFRESH_QUANTUM_EXHAUSTED => {
+            tracing::info!(
+                target: "gwt::index",
+                repo_hash = intent.target.repo_hash(),
+                kind = ?intent.target.kind(),
+                desired_epoch = intent.desired_epoch,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "project index refresh checkpointed for continuation"
+            );
+            claim
+                .defer()
+                .map_err(|err| format!("defer project index refresh claim: {err}"))
+        }
         Err(error) => {
             tracing::warn!(
                 target: "gwt::index",
@@ -2616,17 +2810,16 @@ fn execute_claimed_refresh_inner(
         }
     }
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
-    match crate::issue_cache::sync_issue_cache_from_remote_if_stale_with_fingerprint(
+    match crate::issue_cache::sync_issue_cache_from_remote_if_stale(
         &refresh_project_root,
         &cache_root,
         crate::issue_cache::ISSUE_CACHE_TTL,
     ) {
-        Ok(outcome) => {
+        Ok(refreshed) => {
             tracing::info!(
                 target: "gwt::index",
                 project_root = %repo_root.display(),
-                cache_refreshed = outcome.refreshed,
-                source_changed = outcome.source_changed,
+                cache_refreshed = refreshed,
                 "project index issue cache refresh checked"
             );
         }
@@ -2679,16 +2872,17 @@ fn execute_claimed_refresh_inner(
     Ok(())
 }
 
-/// File scopes of a refresh target, in build order. Non-file scopes
-/// (`Issues`) are handled by the claim's Issue-cache check, not here.
+/// One v2 action publishes both file scopes atomically; never start a second
+/// cold runner for the same view. Non-file scopes are handled separately.
 fn file_rebuild_scopes(scopes: &[RefreshScope]) -> Vec<IndexRebuildScope> {
     scopes
         .iter()
-        .filter_map(|scope| match scope {
+        .find_map(|scope| match scope {
             RefreshScope::Files => Some(IndexRebuildScope::Files),
             RefreshScope::FilesDocs => Some(IndexRebuildScope::FilesDocs),
             _ => None,
         })
+        .into_iter()
         .collect()
 }
 
@@ -2901,13 +3095,11 @@ fn process_cwd_worktree_root_for_repo(repo_root: &Path) -> Option<PathBuf> {
 }
 
 fn list_git_worktree_paths(project_root: &Path) -> Result<Vec<PathBuf>, String> {
-    let output = run_project_index_git_probe(project_root, &["worktree", "list", "--porcelain"])
-        .map_err(|err| err.to_string())?;
-    if !output.success() {
-        return Err(output.stderr.trim().to_string());
-    }
-
-    let mut worktrees = parse_git_worktree_paths(&output.stdout);
+    let mut worktrees: Vec<PathBuf> = active_git_worktrees(
+        list_git_worktree_inventory(project_root).map_err(|error| error.to_string())?,
+    )
+    .map(|entry| entry.path)
+    .collect();
 
     if worktrees.is_empty() {
         worktrees.push(canonicalize_path(project_root.to_path_buf()));
@@ -2933,8 +3125,19 @@ mod tests {
 
     #[test]
     fn background_refresh_maintenance_has_one_finite_deadline() {
+        struct FixedBrokerClock;
+        impl gwt_core::index::broker::RefreshBrokerClock for FixedBrokerClock {
+            fn now_millis(&self) -> u64 {
+                10_000
+            }
+        }
         let temp = tempfile::tempdir().expect("tempdir");
-        let broker = RefreshBroker::open(temp.path(), Duration::ZERO).expect("broker");
+        let broker = RefreshBroker::open_with_clock(
+            temp.path(),
+            Duration::ZERO,
+            std::sync::Arc::new(FixedBrokerClock),
+        )
+        .expect("broker");
         let target = RefreshTarget::base("budget-repo", [RefreshScope::Issues]);
         broker
             .submit(RefreshIntent {
@@ -2950,6 +3153,21 @@ mod tests {
         let claim = broker.claim_next().expect("claim").expect("claimable");
         let started = Instant::now();
         let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(started);
+        execute_claimed_refresh(claim, |_| Err(REFRESH_QUANTUM_EXHAUSTED.to_string()))
+            .expect("checkpointed maintenance defers without failure");
+        let snapshot = broker.inspect().expect("snapshot");
+        let pending = snapshot.target(&target).expect("target");
+        assert_eq!(pending.completed_epoch(), None);
+        assert_eq!(pending.last_error(), None);
+        assert_eq!(
+            pending.state(),
+            gwt_core::index::broker::RefreshTargetState::Quiet
+        );
+        assert_eq!(pending.quiet_deadline_millis(), Some(10_000));
+        let claim = broker
+            .claim_next()
+            .expect("claim")
+            .expect("checkpointed input remains resumable");
         execute_claimed_refresh(claim, |_| {
             assert_eq!(
                 gwt_core::operation_deadline::current(),
@@ -3008,6 +3226,8 @@ mod tests {
         );
         assert_eq!(pending.desired_epoch(), 7);
         assert_eq!(pending.completed_epoch(), None);
+        assert_eq!(pending.quiet_deadline_millis(), None);
+        assert!(broker.claim_next().expect("stopped input").is_none());
         assert!(pending
             .last_error()
             .expect("error")
@@ -3117,7 +3337,11 @@ mod tests {
                 RefreshScope::FilesDocs,
                 RefreshScope::Issues
             ]),
-            vec![IndexRebuildScope::Files, IndexRebuildScope::FilesDocs]
+            vec![IndexRebuildScope::Files]
+        );
+        assert_eq!(
+            file_rebuild_scopes(&[RefreshScope::FilesDocs]),
+            vec![IndexRebuildScope::FilesDocs]
         );
     }
 
@@ -3285,9 +3509,9 @@ mod tests {
             .join("worktrees/linked-index/keep");
         std::fs::create_dir_all(kept.parent().expect("parent")).expect("index directory");
         std::fs::write(&kept, b"live index").expect("live index");
-        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() - Duration::from_millis(1),
-        );
+        let now = Instant::now();
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(now);
+        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(now);
 
         assert!(
             project_index_git_context(&checkout_root).is_none(),
@@ -3358,42 +3582,42 @@ mod tests {
     }
 
     #[test]
-    fn worktree_probe_input_parser_skips_bare_prunable_and_missing_worktrees() {
+    fn worktree_probe_inputs_skip_bare_prunable_and_missing_worktrees() {
         let temp = tempfile::tempdir().expect("tempdir");
         let bare = temp.path().join("gwt.git");
         let develop = temp.path().join("develop");
         let work = temp.path().join("work");
         let missing = temp.path().join("stale");
+        let prunable = temp.path().join("prunable");
+        let locked = temp.path().join("locked");
         std::fs::create_dir_all(&bare).expect("bare dir");
-        std::fs::create_dir_all(&develop).expect("develop dir");
-        std::fs::create_dir_all(&work).expect("work dir");
-        let stdout = format!(
-            "\
-worktree {bare}
-bare
+        std::fs::create_dir_all(&locked).expect("locked checkout without git marker");
+        for path in [&develop, &work, &prunable] {
+            std::fs::create_dir_all(path.join(".git")).expect("checkout git dir");
+        }
+        let entry = |path: &Path, branch: Option<&str>, prunable| gwt_git::WorktreeInfo {
+            path: path.to_path_buf(),
+            branch: branch.map(str::to_string),
+            locked: false,
+            prunable,
+        };
+        let worktrees = vec![
+            entry(&bare, None, false),
+            entry(&missing, Some("missing"), false),
+            entry(&prunable, Some("prunable"), true),
+            entry(&develop, Some("develop"), false),
+            entry(&work, None, false),
+            gwt_git::WorktreeInfo {
+                locked: true,
+                ..entry(&locked, Some("locked"), false)
+            },
+        ];
+        let paths: Vec<_> = active_git_worktrees(worktrees.clone())
+            .map(|entry| entry.path)
+            .collect();
+        let inputs = probe_inputs_from_worktrees(worktrees).expect("probe inputs");
 
-worktree {missing}
-HEAD 1111111111111111111111111111111111111111
-prunable gitdir file points to non-existent location
-
-worktree {develop}
-HEAD 2222222222222222222222222222222222222222
-branch refs/heads/develop
-
-worktree {work}
-HEAD 3333333333333333333333333333333333333333
-detached
-
-",
-            bare = bare.display(),
-            missing = missing.display(),
-            develop = develop.display(),
-            work = work.display(),
-        );
-
-        let inputs = parse_worktree_probe_inputs(&stdout).expect("parse probe inputs");
-
-        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs.len(), 3);
         assert_eq!(inputs[0].path, canonicalize_path(develop.clone()));
         assert_eq!(inputs[0].branch, "develop");
         assert_eq!(
@@ -3404,9 +3628,15 @@ detached
         );
         assert_eq!(inputs[1].path, canonicalize_path(work.clone()));
         assert_eq!(inputs[1].branch, "(detached)");
+        assert_eq!(inputs[2].path, canonicalize_path(locked.clone()));
+        assert_eq!(inputs[2].branch, "locked");
         assert_eq!(
-            parse_git_worktree_paths(&stdout),
-            vec![canonicalize_path(develop), canonicalize_path(work)]
+            paths,
+            vec![
+                canonicalize_path(develop),
+                canonicalize_path(work),
+                canonicalize_path(locked)
+            ]
         );
     }
 
@@ -3554,7 +3784,7 @@ detached
     }
 
     #[test]
-    fn worktree_listing_for_status_is_a_logged_git_spawn() {
+    fn worktree_listing_for_status_is_logged_and_shared() {
         // Issue #4398 AC-4: the listing reaches the gwt.log process summary
         // through the logged wrapper instead of an invisible hidden spawn.
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3564,6 +3794,14 @@ detached
         list_worktree_probe_inputs(temp.path()).expect("list worktrees");
 
         assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 1);
+
+        list_worktree_probe_inputs_result(temp.path()).expect("reuse probe inventory");
+        list_git_worktree_paths(temp.path()).expect("reuse reconcile inventory");
+        assert_eq!(
+            gwt_core::process::thread_git_spawn_count() - before,
+            1,
+            "status and reconcile must reuse the same worktree inventory"
+        );
     }
 
     struct CurrentDirGuard {
@@ -3775,11 +4013,8 @@ detached
 
     #[test]
     fn project_index_status_view_emits_repair_progress_when_present() {
-        let started = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-            chrono::NaiveDateTime::parse_from_str("2026-05-07T01:23:45", "%Y-%m-%dT%H:%M:%S")
-                .expect("parse fixed timestamp"),
-            chrono::Utc,
-        );
+        let started = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-05-07T01:23:45Z")
+            .expect("parse fixed timestamp");
         let view = ProjectIndexStatusView {
             state: ProjectIndexStatusState::Repairing,
             detail: "rebuilding 1/4: issues".to_string(),
@@ -4277,7 +4512,7 @@ detached
             let snapshot = broker.inspect().unwrap();
             assert_eq!(
                 snapshot.target_count(),
-                7,
+                6,
                 "only repo-shared scopes for empty tree"
             );
             assert!(snapshot
@@ -4339,8 +4574,8 @@ detached
         let snapshot = broker.inspect().expect("inspect");
         assert_eq!(
             snapshot.target_count(),
-            8,
-            "replays coalesce onto one Files pair and seven repo scope targets"
+            7,
+            "replays coalesce onto one Files pair and six repo scope targets"
         );
         assert_eq!(snapshot.queue_depth(), 0);
         assert_eq!(snapshot.running_count(), 0);
@@ -4420,6 +4655,14 @@ detached
 
     #[test]
     fn source_poll_detects_edits_in_each_registered_worktree() {
+        // Source polling uses the same Git probe and process-wide fixture
+        // overrides as the search fault-injection tests.
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _env_guard = GWT_INDEX_TEST_FIXTURE_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let broker =
@@ -4440,13 +4683,36 @@ detached
                 ],
             );
             std::fs::write(root.join("lib.rs"), "fn initial() {}\n").unwrap();
+            std::fs::write(root.join("mod.rs"), "fn sibling() {}\n").unwrap();
             let root = dunce::canonicalize(root).unwrap();
             let repo_hash = detect_repo_hash(&root).unwrap();
             register_refresh_project(repo_hash.as_str(), &root, &temp.path().join("index"));
             roots.push(root);
         }
-        poll_registered_project_index_sources(&broker).unwrap();
         let repo_hash = detect_repo_hash(&roots[0]).unwrap();
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
+        std::fs::create_dir_all(&cache_root).unwrap();
+        std::fs::write(cache_root.join("source-revision"), "content-revision-1").unwrap();
+        std::fs::write(cache_root.join("refresh-meta.json"), "{}").unwrap();
+        let issue_sources = repo_scope_source_paths(RefreshScope::Issues, &roots[0], &repo_hash);
+        REFRESH_SOURCE_READS.with(|reads| *reads.borrow_mut() = RefreshSourceReads::default());
+        poll_registered_project_index_sources(&broker).unwrap();
+        REFRESH_SOURCE_READS.with(|reads| {
+            let reads = reads.borrow();
+            assert_eq!(
+                (reads.broker_inspections, reads.fingerprints[&issue_sources]),
+                (1, 1),
+                "one source poll shares its broker read across repo/worktree scopes and fingerprints Issues/Specs sources once"
+            );
+            #[cfg(windows)]
+            for root in &roots {
+                assert_eq!(
+                    reads.path_metadata_probes.get(&root.join("lib.rs")).copied().unwrap_or(0),
+                    0,
+                    "a regular file's parent enumeration already supplies its metadata"
+                );
+            }
+        });
         let targets: Vec<_> = roots
             .iter()
             .map(|root| {
@@ -4458,9 +4724,30 @@ detached
             })
             .collect();
         let before = broker.inspect().unwrap();
+        // A successful cache refresh can rewrite transport metadata while the
+        // canonical content revision remains unchanged.
+        std::fs::write(cache_root.join("refresh-meta.json"), "{\"refreshed\":true}").unwrap();
         std::fs::write(roots[0].join("lib.rs"), "fn changed_source() {}\n").unwrap();
         poll_registered_project_index_sources(&broker).unwrap();
+        REFRESH_SOURCE_READS.with(|reads| {
+            let reads = reads.borrow();
+            assert_eq!(
+                (reads.broker_inspections, reads.fingerprints[&issue_sources]),
+                (2, 2),
+                "the next source poll must read fresh broker and source state"
+            );
+        });
         let after = broker.inspect().unwrap();
+        let issue_target = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Issues]);
+        assert_eq!(
+            before.target(&issue_target).unwrap().desired_snapshot(),
+            after.target(&issue_target).unwrap().desired_snapshot(),
+            "cache transport rewrites must not resume unchanged failed input"
+        );
+        assert_eq!(
+            before.target(&issue_target).unwrap().desired_epoch(),
+            after.target(&issue_target).unwrap().desired_epoch()
+        );
         let memory_target = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Memory]);
         assert_eq!(
             before.target(&memory_target).unwrap().desired_epoch(),
@@ -4478,6 +4765,81 @@ detached
         assert_eq!(
             before.target(&targets[1]).unwrap().quiet_deadline_millis(),
             after.target(&targets[1]).unwrap().quiet_deadline_millis()
+        );
+
+        std::fs::remove_file(cache_root.join("source-revision")).unwrap();
+        let issue_dir = cache_root.join("7");
+        std::fs::create_dir_all(issue_dir.join("sections")).unwrap();
+        let meta_path = issue_dir.join("meta.json");
+        std::fs::write(
+            &meta_path,
+            r#"{"title":"Legacy SPEC","state":"open","labels":["gwt-spec"],"generation":"initial"}"#,
+        )
+        .unwrap();
+        let body = format!("{}original ending", "x".repeat(2000));
+        std::fs::write(issue_dir.join("body.md"), &body).unwrap();
+        let section_path = issue_dir.join("sections/spec.md");
+        std::fs::write(&section_path, "Full specification").unwrap();
+        poll_registered_project_index_sources(&broker).unwrap();
+        let legacy_before = broker
+            .inspect()
+            .unwrap()
+            .target(&issue_target)
+            .unwrap()
+            .clone();
+        std::fs::write(
+            &meta_path,
+            r#"{"title":"Legacy SPEC","state":"open","labels":["gwt-spec"],"generation":"refreshed transport"}"#,
+        )
+        .unwrap();
+        std::fs::write(cache_root.join("refresh-meta.json"), "{\"refreshed\":2}").unwrap();
+        std::fs::write(issue_dir.join("body.md"), &body).unwrap();
+        std::fs::write(&section_path, "Full specification").unwrap();
+        poll_registered_project_index_sources(&broker).unwrap();
+        let legacy_after = broker
+            .inspect()
+            .unwrap()
+            .target(&issue_target)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (
+                legacy_before.desired_snapshot(),
+                legacy_before.desired_epoch()
+            ),
+            (
+                legacy_after.desired_snapshot(),
+                legacy_after.desired_epoch()
+            ),
+            "legacy cache transport rewrites must not resume unchanged input"
+        );
+        std::fs::write(&section_path, "Changed full specification").unwrap();
+        poll_registered_project_index_sources(&broker).unwrap();
+        let section_changed = broker
+            .inspect()
+            .unwrap()
+            .target(&issue_target)
+            .unwrap()
+            .clone();
+        assert_ne!(
+            legacy_after.desired_snapshot(),
+            section_changed.desired_snapshot()
+        );
+        std::fs::write(
+            issue_dir.join("body.md"),
+            format!("{}new ending", "x".repeat(2000)),
+        )
+        .unwrap();
+        poll_registered_project_index_sources(&broker).unwrap();
+        assert_ne!(
+            section_changed.desired_snapshot(),
+            broker
+                .inspect()
+                .unwrap()
+                .target(&issue_target)
+                .unwrap()
+                .desired_snapshot(),
+            "legacy full body edits beyond the Issue preview remain observable"
         );
     }
 
@@ -4736,7 +5098,6 @@ detached
             targets,
             vec![
                 (IndexRebuildScope::Issues, None),
-                (IndexRebuildScope::Specs, None),
                 (IndexRebuildScope::Files, Some(current_hash.clone())),
             ]
         );
@@ -4838,12 +5199,89 @@ detached
     }
 
     #[test]
+    fn fresh_issue_claim_uses_canonical_revision_without_full_payload_scans() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        run_git_at(
+            &repo,
+            &[
+                "-c",
+                "user.name=Native latency",
+                "-c",
+                "user.email=native@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        let repo_hash = detect_repo_hash(&repo).expect("repo hash");
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
+        gwt_github::Cache::new(cache_root.clone())
+            .write_snapshot(&gwt_github::IssueSnapshot {
+                author_login: None,
+                number: gwt_github::IssueNumber(7),
+                title: "Unchanged".into(),
+                body: "body".into(),
+                labels: vec![],
+                state: gwt_github::IssueState::Closed,
+                updated_at: gwt_github::UpdatedAt::new("2026-11-12T00:00:00Z"),
+                comments: vec![],
+            })
+            .unwrap();
+        std::fs::write(
+            cache_root.join("refresh-meta.json"),
+            serde_json::json!({
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(), "ttl_minutes": 15,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let revision = std::fs::read_to_string(cache_root.join("source-revision")).unwrap();
+        let source = crate::issue_cache::issue_cache_source_fingerprint(&cache_root)
+            .unwrap()
+            .unwrap();
+        let index_root = temp.path().join("index");
+        let issues = index_root.join(repo_hash.as_str()).join("issues");
+        std::fs::create_dir_all(&issues).unwrap();
+        std::fs::write(
+            issues.join("meta.json"),
+            serde_json::json!({
+                "source_cache_revision": revision, "issue_cache_fingerprint": source.fingerprint,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let broker = RefreshBroker::open(temp.path().join("broker"), Duration::ZERO).unwrap();
+        submit_issue_index_refresh(&broker, repo_hash.as_str()).unwrap();
+        let claim = broker
+            .claim_next()
+            .unwrap()
+            .expect("claimable without a real-time wait");
+        crate::issue_cache::take_issue_source_fingerprint_scans();
+        execute_claimed_project_index_refresh_with(claim, &repo, &index_root, &PanicRunnerSpawner)
+            .expect("fresh unchanged Issue claim");
+        assert_eq!(
+            crate::issue_cache::take_issue_source_fingerprint_scans(),
+            0,
+            "fresh TTL and canonical UUID metadata require no complete Issue payload scans"
+        );
+    }
+
+    #[test]
     fn issue_index_source_mismatch_requires_startup_rebuild() {
         let temp = tempfile::tempdir().expect("tempdir");
         let repo_hash =
             gwt_core::repo_hash::compute_repo_hash("https://github.com/example/gwt.git");
         let cache_root = temp.path().join("issue-cache");
         let snapshot = gwt_github::IssueSnapshot {
+            author_login: None,
             number: gwt_github::IssueNumber(2867),
             title: "Recent Projects".to_string(),
             body: "workspace home".to_string(),
@@ -4863,7 +5301,7 @@ detached
             issues_dir.join("meta.json"),
             serde_json::json!({
                 "schema_version": 1,
-                "last_full_refresh": chrono::Utc::now().to_rfc3339(),
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 "ttl_minutes": 15,
                 "source_cache_fingerprint": "stale",
                 "source_document_count": 1,
@@ -4880,18 +5318,50 @@ detached
         let source = crate::issue_cache::issue_cache_source_fingerprint(&cache_root)
             .expect("source fingerprint")
             .expect("source");
+        let revision_path = cache_root.join("source-revision");
+        let revision = std::fs::read_to_string(&revision_path).expect("canonical revision");
         std::fs::write(
             issues_dir.join("meta.json"),
             serde_json::json!({
-                "source_cache_fingerprint": source.fingerprint,
+                "source_cache_fingerprint": "unified-record-fingerprint",
+                "issue_cache_fingerprint": source.fingerprint,
+                "source_cache_revision": revision,
             })
             .to_string(),
         )
         .expect("current published metadata");
+        crate::issue_cache::take_issue_source_fingerprint_scans();
         assert!(
             !issue_index_needs_rebuild_for_cache(&index_root, &repo_hash, &cache_root)
                 .expect("current source")
         );
+        assert_eq!(
+            crate::issue_cache::take_issue_source_fingerprint_scans(),
+            0,
+            "equal known UUIDs do not re-read all Issue bodies"
+        );
+        std::fs::write(&revision_path, uuid::Uuid::new_v4().to_string()).unwrap();
+        assert!(issue_index_needs_rebuild_for_cache(&index_root, &repo_hash, &cache_root).unwrap());
+        assert_eq!(
+            crate::issue_cache::take_issue_source_fingerprint_scans(),
+            0,
+            "changed known UUIDs only need a nonempty valid source guard"
+        );
+        for invalid in [None, Some("not-a-uuid")] {
+            match invalid {
+                None => std::fs::remove_file(&revision_path).unwrap(),
+                Some(value) => std::fs::write(&revision_path, value).unwrap(),
+            }
+            assert!(
+                !issue_index_needs_rebuild_for_cache(&index_root, &repo_hash, &cache_root).unwrap()
+            );
+            assert_eq!(
+                crate::issue_cache::take_issue_source_fingerprint_scans(),
+                1,
+                "unversioned or invalid sources retain the complete fingerprint fallback"
+            );
+        }
+        std::fs::write(&revision_path, &revision).unwrap();
         std::fs::write(
             issues_dir.join("repair.json"),
             serde_json::json!({
@@ -4906,6 +5376,28 @@ detached
         assert!(
             issue_index_needs_rebuild_for_cache(&index_root, &repo_hash, &cache_root)
                 .expect("known interruption must resume and clear the marker")
+        );
+        assert_eq!(
+            crate::issue_cache::take_issue_source_fingerprint_scans(),
+            1,
+            "known interruption keeps the complete nonempty-source check even after metadata publication"
+        );
+        std::fs::remove_dir_all(cache_root.join("2867")).unwrap();
+        assert!(
+            !issue_index_needs_rebuild_for_cache(&index_root, &repo_hash, &cache_root).unwrap(),
+            "an empty source must not resume even a known interrupted build"
+        );
+        std::fs::remove_file(issues_dir.join("repair.json")).unwrap();
+        std::fs::write(&revision_path, uuid::Uuid::new_v4().to_string()).unwrap();
+        assert!(
+            !issue_index_needs_rebuild_for_cache(&index_root, &repo_hash, &cache_root).unwrap(),
+            "a changed UUID does not make an empty source indexable"
+        );
+        std::fs::create_dir_all(cache_root.join("2867")).unwrap();
+        std::fs::write(cache_root.join("2867/meta.json"), "not-json").unwrap();
+        assert!(
+            !issue_index_needs_rebuild_for_cache(&index_root, &repo_hash, &cache_root).unwrap(),
+            "numeric directories without a parseable Issue meta remain an empty source"
         );
     }
 

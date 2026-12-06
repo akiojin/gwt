@@ -202,7 +202,11 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
         let number = args[1]
             .parse()
             .map_err(|_| CliParseError::InvalidNumber(args[1].clone()))?;
-        return Ok(IssueCommand::SpecRepair { number });
+        return Ok(IssueCommand::SpecRepair {
+            number,
+            archive_comments: Vec::new(),
+            wrap_body: false,
+        });
     }
 
     let number = head
@@ -456,7 +460,11 @@ pub(super) fn run<E: CliEnv>(
             }
             0
         }
-        IssueCommand::SpecRepair { number } => {
+        IssueCommand::SpecRepair {
+            number,
+            archive_comments,
+            wrap_body,
+        } => {
             let cache = Cache::new(env.cache_root());
             let ops = SpecOps::new(
                 ClientRef {
@@ -464,16 +472,35 @@ pub(super) fn run<E: CliEnv>(
                 },
                 cache,
             );
+            let wrapped = if wrap_body {
+                Some(ops.wrap_unstructured_body(IssueNumber(number))?)
+            } else {
+                None
+            };
             let repaired = ops.repair_sections(IssueNumber(number))?;
-            if repaired.is_empty() {
+            let archived = ops.archive_orphan_comments(IssueNumber(number), &archive_comments)?;
+            if let Some(receipt) = &wrapped {
+                out.push_str(&format!(
+                    "wrapped the body of Issue #{number} as the spec section ({} bytes, sha256 {}, {}); plan / tasks can now be saved with issue.spec.edit\n",
+                    receipt.bytes, receipt.sha256, receipt.location
+                ));
+            }
+            if wrapped.is_none() && repaired.is_empty() && archived.is_empty() {
                 out.push_str(&format!(
                     "refreshed cache for Issue #{number}; no artifact needed repair\n"
                 ));
-            } else {
+            } else if !repaired.is_empty() {
                 out.push_str(&format!(
                     "repaired {} artifact(s) for Issue #{number}: {}\n",
                     repaired.len(),
                     repaired.join(", ")
+                ));
+            }
+            if !archived.is_empty() {
+                out.push_str(&format!(
+                    "archived {} orphan artifact comment(s) for Issue #{number}: {} (payload preserved)\n",
+                    archived.len(),
+                    archived.join(", ")
                 ));
             }
             0
@@ -688,7 +715,7 @@ fn run_spec_lint<E: CliEnv>(
             marker_header: header,
             roundtrip,
         },
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     );
 
     out.push_str(&format!(
@@ -714,7 +741,7 @@ fn run_spec_lint<E: CliEnv>(
             .iter()
             .map(|section| (section.name.clone(), section_sha256(&section.content)))
             .collect();
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let captured = IntakeInspectionSnapshot::capture(number, hashes, &report, now)
             .with_context(directive_epoch, phase_slice, Vec::new());
         let ledger = FindingDispositionLedger::seed_from_lint(&report, now);
@@ -791,7 +818,7 @@ fn run_spec_inspection_complete<E: CliEnv>(
     let operability = crate::cli::artifact_operability::load(env.repo_path(), number)
         .ok()
         .flatten();
-    let observed_at = chrono::Utc::now();
+    let observed_at = gwt_core::timestamp::UtcTimestamp::now();
 
     let mut sections = Vec::new();
     for name in snapshot.section_hashes.keys() {
@@ -903,6 +930,14 @@ fn render_write_receipt(section: &str, receipt: &gwt_github::WriteReceipt) -> St
         1 => "1 comment part".to_string(),
         n => format!("{n} comment parts"),
     };
+    if let Some(error) = &receipt.verification_error {
+        return format!(
+            "outcome: committed_unverified\nwrote {} bytes to section '{section}' \
+             ({shape}, sha256:{})\nwrite committed; cleanup or final confirmation failed: \
+             {error}\nread the section before retrying; this is not a verified write receipt\n",
+            receipt.bytes, receipt.sha256
+        );
+    }
     format!(
         "wrote {} bytes to section '{section}' ({shape}, sha256:{}, readback verified)\n",
         receipt.bytes, receipt.sha256

@@ -5,14 +5,20 @@
 
 use std::{
     io::Read,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread::{self, JoinHandle},
     time::Instant,
 };
 
-use gwt_terminal::{Pane, PaneStatus};
+use gwt_terminal::{pane::OWNER_QUERY_PREFIX_MAX_BYTES, pty::TerminalReply, Pane, PaneStatus};
 
 use crate::WindowProcessStatus;
+
+/// Bound each parse and GUI notification while allowing PTY bursts in one read.
+pub const OUTPUT_BATCH_MAX_BYTES: usize = 64 * 1024;
 
 /// Observations from one exact pane incarnation, before any GUI adaptation.
 #[derive(Debug)]
@@ -22,6 +28,8 @@ pub enum PaneRuntimeEvent {
         incarnation: u64,
         data: Vec<u8>,
         seq: u64,
+        screen: Option<String>,
+        screen_ansi: Option<Vec<u8>>,
     },
     Status {
         id: String,
@@ -37,6 +45,7 @@ pub fn spawn_output_thread(
     id: String,
     incarnation: u64,
     pane: Arc<Mutex<Pane>>,
+    current: Arc<AtomicBool>,
     sink: impl Fn(PaneRuntimeEvent) + Send + 'static,
 ) -> JoinHandle<()> {
     // Reserve the reader before the status worker can observe an immediate
@@ -45,7 +54,9 @@ pub fn spawn_output_thread(
         .lock()
         .map_err(|error| error.to_string())
         .and_then(|pane| pane.reader().map_err(|error| error.to_string()));
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
     thread::spawn(move || {
+        let _dispatch = tracing::dispatcher::set_default(&dispatch);
         let reader = match reader {
             Ok(reader) => reader,
             Err(error) => {
@@ -61,19 +72,51 @@ pub fn spawn_output_thread(
         };
 
         let mut reader = reader;
-        let mut buffer = [0u8; 4096];
+        // A read can release a withheld query prefix. Leave room for it in
+        // the public chunk.
+        let mut buffer = [0u8; OUTPUT_BATCH_MAX_BYTES - OWNER_QUERY_PREFIX_MAX_BYTES];
         loop {
             match reader.read(&mut buffer) {
-                Ok(0) => break,
+                Ok(0) => {
+                    let tail = pane.lock().ok().and_then(|mut pane| {
+                        let data = pane.finish_owner_output();
+                        (!data.is_empty()).then(|| {
+                            (
+                                data,
+                                pane.output_seq(),
+                                pane.screen().contents(),
+                                pane.screen().contents_formatted(),
+                            )
+                        })
+                    });
+                    if let Some((data, seq, screen, screen_ansi)) = tail {
+                        sink(PaneRuntimeEvent::Output {
+                            id: id.clone(),
+                            incarnation,
+                            data,
+                            seq,
+                            screen: Some(screen),
+                            screen_ansi: Some(screen_ansi),
+                        });
+                    }
+                    break;
+                }
                 Ok(read) => {
-                    let chunk = buffer[..read].to_vec();
+                    let mut chunk = buffer[..read].to_vec();
                     let lock_started = Instant::now();
                     let mut seq = 0;
+                    let mut screen = None;
+                    let mut screen_ansi = None;
+                    let mut responses = None;
                     if let Ok(mut pane) = pane.lock() {
                         let lock_wait_us = lock_started.elapsed().as_micros() as u64;
                         let parse_started = Instant::now();
-                        pane.process_bytes(&chunk);
+                        let output = pane.process_owner_output(&chunk);
+                        chunk = output.data;
+                        responses = Some((pane.shared_pty(), output.replies));
                         seq = pane.output_seq();
+                        screen = Some(pane.screen().contents());
+                        screen_ansi = Some(pane.screen().contents_formatted());
                         let parse_us = parse_started.elapsed().as_micros() as u64;
                         // Log only when the contention window is large enough
                         // to plausibly starve a concurrent `write_input`. The
@@ -91,11 +134,46 @@ pub fn spawn_output_thread(
                             );
                         }
                     }
+                    // Keep replies in stream order and never hold the pane
+                    // lock while waiting for its writer.
+                    if let Some((pty, replies)) = responses {
+                        let report_count = replies
+                            .iter()
+                            .filter(|reply| matches!(reply, TerminalReply::CursorPosition(_)))
+                            .count();
+                        if report_count != 0 {
+                            tracing::debug!(
+                                target: "gwt_terminal_protocol",
+                                stage = "owner_cursor_response",
+                                window_id = id.as_str(),
+                                incarnation,
+                                seq,
+                                report_count,
+                                "answering terminal cursor query"
+                            );
+                        }
+                        for reply in replies {
+                            if let Err(error) = pty.write_terminal_reply(reply, &current) {
+                                if current.load(Ordering::Acquire) {
+                                    sink(PaneRuntimeEvent::Status {
+                                        id,
+                                        incarnation,
+                                        status: WindowProcessStatus::Error,
+                                        detail: Some(error.to_string()),
+                                        exit_confirmed: false,
+                                    });
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     sink(PaneRuntimeEvent::Output {
                         id: id.clone(),
                         incarnation,
                         data: chunk,
                         seq,
+                        screen,
+                        screen_ansi,
                     });
                 }
                 Err(error) => {
@@ -115,19 +193,19 @@ pub fn spawn_output_thread(
             .lock()
             .map_err(|error| error.to_string())
             .and_then(|mut pane| {
-                pane.check_status()
+                let status = pane
+                    .check_status()
                     .cloned()
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error.to_string())?;
+                // Exit confirmation belongs to this status observation. A
+                // second process probe could observe an exit after a Running
+                // status was copied and publish contradictory evidence.
+                Ok((status, pane.last_exit().is_some()))
             });
 
         match status {
-            Ok(status) => {
+            Ok((status, exit_confirmed)) => {
                 let (status, detail) = runtime_status_from_pane_status(&status);
-                let exit_confirmed = pane
-                    .lock()
-                    .ok()
-                    .and_then(|pane| pane.process_has_exited().ok())
-                    .unwrap_or(false);
                 sink(PaneRuntimeEvent::Status {
                     id,
                     incarnation,
@@ -222,7 +300,7 @@ fn runtime_status_from_pane_status(status: &PaneStatus) -> (WindowProcessStatus,
 mod tests {
     use std::{
         collections::HashMap,
-        sync::{mpsc, Arc, Mutex},
+        sync::{atomic::AtomicBool, mpsc, Arc, Mutex},
         time::Duration,
     };
 
@@ -283,14 +361,17 @@ mod tests {
             )
             .unwrap(),
         ));
-        if cfg!(windows) {
-            let _ = pane.lock().unwrap().write_input(b"\x1b[1;1R");
-        }
         let (sender, receiver) = mpsc::channel();
         let output_sender = sender.clone();
-        let output = spawn_output_thread("pane-1".into(), 42, pane.clone(), move |event| {
-            let _ = output_sender.send(("output", event));
-        });
+        let output = spawn_output_thread(
+            "pane-1".into(),
+            42,
+            pane.clone(),
+            Arc::new(AtomicBool::new(true)),
+            move |event| {
+                let _ = output_sender.send(("output", event));
+            },
+        );
         let status = spawn_status_thread("pane-1".into(), 42, pane.clone(), move |event| {
             let _ = sender.send(("status", event));
         });
@@ -308,7 +389,15 @@ mod tests {
                     incarnation,
                     data,
                     seq,
+                    screen,
+                    screen_ansi,
                 } => {
+                    assert!(data.len() <= super::OUTPUT_BATCH_MAX_BYTES);
+                    assert!(screen.is_some(), "the parser worker supplies the screen");
+                    assert!(
+                        screen_ansi.is_some(),
+                        "the parser worker supplies the same-sequence ANSI screen"
+                    );
                     identities.push((id, incarnation));
                     bytes.extend(data);
                     sequences.push(seq);
@@ -337,6 +426,7 @@ mod tests {
         output.join().unwrap();
         status.join().unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("pane-worker-output"));
+        assert!(!bytes.windows(4).any(|window| window == b"\x1b[6n"));
         assert!(identities
             .iter()
             .all(|(id, incarnation)| id == "pane-1" && *incarnation == 42));

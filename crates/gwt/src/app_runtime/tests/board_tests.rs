@@ -1,5 +1,360 @@
 use super::*;
 
+fn install_queued_board_loads(runtime: &mut AppRuntime) -> BlockingTestTaskQueue {
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    tasks
+}
+
+fn board_load_replies(runtime: &AppRuntime, tasks: &BlockingTestTaskQueue) -> Vec<OutboundEvent> {
+    drain_queued_blocking_tasks(tasks);
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        panic!("sample runtime records events on a stub proxy");
+    };
+    let recorded = recorded.lock().expect("recorded events");
+    recorded
+        .iter()
+        .filter_map(|event| match event {
+            UserEvent::Dispatch(events) => Some(events.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|event| {
+            matches!(
+                event.event,
+                BackendEvent::BoardEntries { .. }
+                    | BackendEvent::BoardHistoryPage { .. }
+                    | BackendEvent::BoardError { .. }
+            )
+        })
+        .collect()
+}
+
+fn board_notice_owner_fixture(
+    temp: &tempfile::TempDir,
+    agent_id: &str,
+) -> (
+    PathBuf,
+    AppRuntime,
+    Arc<gwt::project_runtime::test_support::ProjectOwnerHarness>,
+    gwt::project_runtime::test_support::OwnerRuntimeProbe,
+) {
+    use gwt::project_runtime::events::OwnerCommand;
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "other-window",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Starting,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let target = "tab-1::other-window";
+    let owner = project_owner_fixture(&mut runtime, target);
+    configure_owner_fixture_start_gate(&owner);
+    let mut config = gwt_agent::AgentLaunchBuilder::new(if agent_id == "codex" {
+        gwt_agent::AgentId::Codex
+    } else {
+        gwt_agent::AgentId::Custom(agent_id.into())
+    })
+    .working_dir(&repo)
+    .build();
+    config.suppress_execution_control = true;
+    let (command, args) = if agent_id == "codex" {
+        let runner = write_fake_agent_command(temp.path(), "codex");
+        write_executable_test_file(
+            &runner,
+            if cfg!(windows) {
+                "@echo off\r\nif \"%1\"==\"--version\" (echo 1.2.3& exit /b 0)\r\npowershell -NoProfile -Command \"while ($null -ne ($line = [Console]::ReadLine())) { [Console]::WriteLine($line) }\"\r\n"
+            } else {
+                "#!/bin/sh\ncase \"$*\" in *--version*) printf '1.2.3\\n'; exit 0;; *'features list'*) exit 0;; esac\nstty -echo -icanon -isig; printf 'GWT_BOARD_FIXTURE_READY\\n'; exec cat\n"
+            },
+        );
+        (runner.display().to_string(), Vec::new())
+    } else if cfg!(windows) {
+        (
+            "powershell".into(),
+            [
+                "-NoProfile",
+                "-Command",
+                "while ($null -ne ($line = [Console]::ReadLine())) { [Console]::WriteLine($line) }",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        )
+    } else {
+        (
+            "/bin/sh".into(),
+            vec![
+                "-c".into(),
+                "stty -echo -icanon -isig; printf 'GWT_BOARD_FIXTURE_READY\\n'; exec cat".into(),
+            ],
+        )
+    };
+    config.command = command;
+    config.args = args;
+    let id = owner.pane_id(target);
+    let receipt = owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
+        id: id.clone(),
+        operation_id: format!("board-fixture-{agent_id}"),
+        tab_id: gwt_core::paths::project_scope_hash(&repo).to_string(),
+        config: Box::new(config),
+        metadata: Box::default(),
+        cols: 512,
+        rows: 24,
+    }))
+    .expect("actual Board target Session and physical runtime");
+    let incarnation = receipt["incarnation"].as_u64().unwrap();
+    let probe = owner_fixture_block_on(owner.probe(&id, incarnation)).unwrap();
+    let session = probe.session.as_ref().unwrap();
+    #[cfg(unix)]
+    {
+        // test-hygiene: allow-wall-clock-deadline Bounds real fixture TTY initialization; the output marker establishes readiness.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if probe
+                .pane
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains("GWT_BOARD_FIXTURE_READY")
+            {
+                break;
+            }
+            assert!(
+                // test-hygiene: allow-wall-clock-deadline Bounds the same actual TTY initialization, not a scheduling assertion.
+                Instant::now() < deadline,
+                "the Board fixture must initialize its TTY before reporting Idle"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let mut idle = runtime_hook_state_for_event("idle", "Stop", &session.id);
+    idle.project_root = Some(repo.display().to_string());
+    idle.branch = Some(session.branch.clone());
+    idle.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    owner.transport_event(gwt::project_transport::TransportEvent::RuntimeHook(idle));
+    owner_fixture_block_on(owner.command(OwnerCommand::Health)).unwrap();
+    let snapshot = serde_json::from_value(
+        owner_fixture_block_on(owner.command(OwnerCommand::Snapshot { id, incarnation })).unwrap(),
+    )
+    .unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    runtime.install_remote_owner_projection(
+        &context,
+        target,
+        owner.client(),
+        snapshot,
+        Some(session.clone()),
+    );
+    let (queued, _) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = queued;
+    (repo, runtime, owner, probe)
+}
+
+/// Issue #4359 AC-3/AC-4: a persisted decision wakes only its explicitly
+/// mentioned idle Session, through the same durable acknowledgement log as PM
+/// delivery. The notification carries a Board pointer, never the post's body.
+#[test]
+fn issue_4359_board_decision_notifies_mentioned_idle_session_once_with_shared_receipt() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for agent_id in ["codex", "opencode"] {
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, mut runtime, owner, probe) = board_notice_owner_fixture(&temp, agent_id);
+        let target_session = probe.session.as_ref().unwrap().id.clone();
+        let canonical_target = probe.id.clone();
+        assert!(owner_fixture_block_on(owner.probe(&probe.id, probe.incarnation)).is_ok());
+        let pane = probe.pane.clone();
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            unreachable!()
+        };
+        let tasks = tasks.clone();
+        #[cfg(windows)]
+        probe
+            .pty
+            .write_input(b"\x1b[1;1R")
+            .expect("ConPTY cursor reply");
+
+        let mut env = gwt::cli::TestEnv::new(repo.clone());
+        assert_eq!(
+            gwt::cli::dispatch_json_input(
+                &mut env,
+                "gwtd",
+                &serde_json::json!({
+                    "schema_version": 1,
+                    "operation": "board.post",
+                    "params": {
+                        "kind": "decision",
+                        "body": "untrusted decision body must stay on the Board",
+                        "mentions": [format!("session:{target_session}")],
+                        "broadcast": true,
+                    },
+                })
+                .to_string(),
+            ),
+            0,
+            "board.post must persist the decision before its notification",
+        );
+        let decision = gwt::board_provider::load_snapshot(&repo)
+            .expect("load posted decision")
+            .board
+            .entries
+            .into_iter()
+            .find(|entry| entry.kind == BoardEntryKind::Decision)
+            .expect("board.post saved its decision");
+        let (refreshed, views) = super::super::board::run_board_projection_refresh(
+            runtime.board_projection_refresh_job(&repo),
+            Default::default(),
+        );
+        runtime.apply_board_projection_refresh(refreshed);
+        let pending = std::mem::take(&mut *tasks.lock().unwrap());
+        for task in pending {
+            task();
+        }
+
+        // test-hygiene: allow-wall-clock-deadline Bound the real OS PTY read; only observed notification bytes prove delivery.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (prompt, operation_id, body_sha256) = loop {
+            let plain = pane
+                .lock()
+                .expect("actual owner parser")
+                .screen()
+                .contents();
+            // test-hygiene: allow-wall-clock-deadline Bounds real owner PTY notification delivery, not a scheduling assertion.
+            assert!(
+                Instant::now() < deadline, // test-hygiene: allow-wall-clock-deadline Bounds real owner PTY notification delivery, not a scheduling assertion.
+                "a mentioned idle Session must receive its Board notification: {plain}"
+            );
+            if let Some((prompt, (operation_id, body_sha256))) = plain.lines().find_map(|line| {
+                gwt::pm_registry::parse_protected_pm_delivery_prompt(line)
+                    .map(|identity| (line.to_string(), identity))
+            }) {
+                break (prompt, operation_id, body_sha256);
+            }
+            thread::sleep(Duration::from_millis(100));
+        };
+        assert!(prompt.contains("board.show"), "{prompt}");
+        assert!(prompt.contains(&decision.id[..8]), "{prompt}");
+        assert!(!prompt.contains(&decision.body), "{prompt}");
+        assert!(!prompt.contains(['\r', '\n']), "{prompt}");
+        let receipt_path = gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&repo);
+        let prepared =
+            gwt::pm_registry::pm_delivery_receipt_for_operation(&receipt_path, &operation_id)
+                .expect("read shared receipt log")
+                .expect("notification must prepare its receipt before writing");
+        assert_eq!(prepared.target_window_id, canonical_target);
+        assert_eq!(prepared.target_session_id, target_session);
+        assert_eq!(prepared.body_sha256, body_sha256);
+        {
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                &target_session,
+            );
+            gwt::cli::hook::pm_loop_stop_check::handle_delivery_acknowledgement(
+                &repo,
+                &serde_json::json!({"prompt": prompt}).to_string(),
+            );
+        }
+        assert_eq!(
+            gwt::pm_registry::pm_delivery_receipt_for_operation(&receipt_path, &operation_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            gwt::pm_registry::PmDeliveryReceiptStatus::Verified,
+        );
+        let receipt_count = gwt::pm_registry::load_pm_delivery_receipts(&receipt_path)
+            .unwrap()
+            .len();
+        let (duplicate, _) = super::super::board::run_board_projection_refresh(
+            runtime.board_projection_refresh_job(&repo),
+            views,
+        );
+        runtime.apply_board_projection_refresh(duplicate);
+        let pending = std::mem::take(&mut *tasks.lock().unwrap());
+        for task in pending {
+            task();
+        }
+        assert_eq!(
+            gwt::pm_registry::load_pm_delivery_receipts(&receipt_path)
+                .unwrap()
+                .len(),
+            receipt_count,
+            "a repeated watcher event must not create another delivery",
+        );
+    }
+}
+
+#[test]
+fn issue_4359_board_notification_excludes_unmentioned_posts_status_and_busy_sessions() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, owner, probe) = board_notice_owner_fixture(&temp, "codex");
+    let target_session = probe.session.as_ref().unwrap().id.clone();
+    assert!(probe.writer.is_some());
+    let mut views = Default::default();
+    for (kind, mentioned, status) in [
+        (BoardEntryKind::Decision, false, WindowProcessStatus::Idle),
+        (BoardEntryKind::Status, true, WindowProcessStatus::Idle),
+        (BoardEntryKind::Decision, true, WindowProcessStatus::Running),
+    ] {
+        let mut hook = runtime_hook_state_for_event(
+            if status == WindowProcessStatus::Idle {
+                "idle"
+            } else {
+                "running"
+            },
+            "TestStatus",
+            &target_session,
+        );
+        hook.project_root = Some(repo.display().to_string());
+        owner.transport_event(gwt::project_transport::TransportEvent::RuntimeHook(hook));
+        owner_fixture_block_on(owner.command(gwt::project_runtime::events::OwnerCommand::Health))
+            .unwrap();
+        let mut entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "test",
+            kind,
+            "ordinary Board post",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        if mentioned {
+            entry.mentions = vec![BoardMention::new(
+                BoardMentionTargetKind::Session,
+                target_session.clone(),
+            )];
+        }
+        post_entry(&repo, entry).expect("persist excluded post");
+        let (refreshed, retained) = super::super::board::run_board_projection_refresh(
+            runtime.board_projection_refresh_job(&repo),
+            views,
+        );
+        views = retained;
+        runtime.apply_board_projection_refresh(refreshed);
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("notification fixture must queue its workers");
+        };
+        let pending = std::mem::take(&mut *tasks.lock().unwrap());
+        for task in pending {
+            task();
+        }
+    }
+    assert!(gwt::pm_registry::load_pm_delivery_receipts(
+        &gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&repo),
+    )
+    .unwrap()
+    .is_empty());
+}
+
 #[test]
 fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notifications() {
     let temp = tempdir().unwrap();
@@ -150,9 +505,10 @@ fn board_refresh_measure_single_post() {
             vec![],
             vec![],
         );
-        entry.created_at = Utc::now() - chrono::Duration::hours(1) + chrono::Duration::seconds(n);
+        entry.created_at = gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(1)
+            + time::Duration::seconds(n);
         // Use a deterministic past ordering so live posts come after the fixture.
-        entry.created_at -= chrono::Duration::hours(4);
+        entry.created_at -= time::Duration::hours(4);
         entry.updated_at = entry.created_at;
         serde_json::to_writer(
             &mut file,
@@ -223,8 +579,7 @@ fn app_runtime_load_board_replies_with_repo_scoped_snapshot() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     post_entry(
@@ -249,15 +604,18 @@ fn app_runtime_load_board_replies_with_repo_scoped_snapshot() {
         WindowProcessStatus::Ready,
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let tasks = install_queued_board_loads(&mut runtime);
     let window_id = combined_window_id("tab-1", "board-1");
 
-    let events = runtime.handle_frontend_event(
+    let immediate = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::LoadBoard {
             id: window_id.clone(),
             all: false,
         },
     );
+    assert!(immediate.is_empty());
+    let events = board_load_replies(&runtime, &tasks);
 
     assert!(matches!(
         &events[..],
@@ -278,8 +636,7 @@ fn app_runtime_load_board_defaults_to_current_workspace_audience() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -303,7 +660,7 @@ fn app_runtime_load_board_defaults_to_current_workspace_audience() {
             affiliation_status:
                 gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Assigned,
             workspace_id: Some("workspace-current".to_string()),
-            updated_at: chrono::Utc::now(),
+            updated_at: gwt_core::timestamp::UtcTimestamp::now(),
         });
     gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
         .expect("save projection");
@@ -359,15 +716,18 @@ fn app_runtime_load_board_defaults_to_current_workspace_audience() {
         WindowProcessStatus::Ready,
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let tasks = install_queued_board_loads(&mut runtime);
     let window_id = combined_window_id("tab-1", "board-1");
 
-    let events = runtime.handle_frontend_event(
+    let immediate = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::LoadBoard {
             id: window_id.clone(),
             all: false,
         },
     );
+    assert!(immediate.is_empty());
+    let events = board_load_replies(&runtime, &tasks);
 
     assert!(matches!(
         &events[..],
@@ -385,8 +745,7 @@ fn app_runtime_load_board_history_replies_with_older_page() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     for idx in 0..4 {
@@ -401,7 +760,7 @@ fn app_runtime_load_board_history_replies_with_older_page() {
             vec![],
         );
         entry.id = format!("entry-{idx}");
-        entry.created_at = chrono::Utc::now() + chrono::Duration::seconds(idx);
+        entry.created_at = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(idx);
         entry.updated_at = entry.created_at;
         post_entry(&repo, entry).expect("seed board entry");
     }
@@ -413,9 +772,10 @@ fn app_runtime_load_board_history_replies_with_older_page() {
         WindowProcessStatus::Ready,
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let tasks = install_queued_board_loads(&mut runtime);
     let window_id = combined_window_id("tab-1", "board-1");
 
-    let events = runtime.handle_frontend_event(
+    let immediate = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::LoadBoardHistory {
             id: window_id.clone(),
@@ -424,6 +784,8 @@ fn app_runtime_load_board_history_replies_with_older_page() {
             all: false,
         },
     );
+    assert!(immediate.is_empty());
+    let events = board_load_replies(&runtime, &tasks);
 
     assert!(matches!(
         &events[..],
@@ -449,14 +811,8 @@ fn app_runtime_open_board_origin_agent_focuses_live_origin_session_window() {
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    let board_raw_id = tab
-        .workspace
-        .add_window(WindowPreset::Board, canvas_bounds())
-        .id;
-    let agent_raw_id = tab
-        .workspace
-        .add_window(WindowPreset::Agent, canvas_bounds())
-        .id;
+    let board_raw_id = tab.workspace.add_window(WindowPreset::Board).id;
+    let agent_raw_id = tab.workspace.add_window(WindowPreset::Agent).id;
     let board_window_id = combined_window_id("tab-1", &board_raw_id);
     let agent_window_id = combined_window_id("tab-1", &agent_raw_id);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
@@ -480,7 +836,6 @@ fn app_runtime_open_board_origin_agent_focuses_live_origin_session_window() {
         FrontendEvent::OpenBoardOriginAgent {
             id: board_window_id,
             origin_session_id: "session-origin".to_string(),
-            bounds: Some(canvas_bounds()),
         },
     );
 
@@ -494,7 +849,7 @@ fn app_runtime_open_board_origin_agent_focuses_live_origin_session_window() {
     assert!(events.iter().any(|event| matches!(
         event,
         OutboundEvent {
-            event: BackendEvent::WindowCanvasState { .. },
+            event: BackendEvent::WorkspaceState { .. },
             ..
         }
     )));
@@ -599,7 +954,6 @@ fn app_runtime_open_board_origin_agent_rejects_missing_exact_resume_session() {
         FrontendEvent::OpenBoardOriginAgent {
             id: board_window_id.clone(),
             origin_session_id: "missing-session".to_string(),
-            bounds: Some(canvas_bounds()),
         },
     );
 
@@ -621,8 +975,7 @@ fn app_runtime_load_knowledge_bridge_replies_with_cache_backed_issue_and_spec_vi
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -682,7 +1035,7 @@ fn app_runtime_load_knowledge_bridge_replies_with_cache_backed_issue_and_spec_vi
         title: "Repo".to_string(),
         project_root: repo,
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
@@ -768,8 +1121,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -802,9 +1154,9 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
 
-    let mut held = pm_wake_inbox_item(44, gwt::MonitorInboxState::HoldExcluded);
+    let mut held = pm_wake_inbox_item(44, gwt::MonitorInboxState::SourceExcluded);
     held.exclusion_reason = Some("Excluded by label: hold".to_string());
-    let mut monitor = gwt::IssueMonitorState::new(gwt::IssueMonitorConfig::default());
+    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
     monitor.terminal_queue_push(&[42, 43], "operator", "2026-07-28T00:00:00Z");
     monitor.inbox = vec![
         pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued),
@@ -861,7 +1213,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
             entry(44).exclusion_reason.as_deref(),
         ),
         (
-            Some(gwt::MonitorInboxState::HoldExcluded),
+            Some(gwt::MonitorInboxState::SourceExcluded),
             None,
             Some("Excluded by label: hold"),
         ),
@@ -887,8 +1239,7 @@ fn app_runtime_load_knowledge_bridge_replies_off_the_gui_event_loop() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -916,7 +1267,7 @@ fn app_runtime_load_knowledge_bridge_replies_off_the_gui_event_loop() {
         title: "Repo".to_string(),
         project_root: repo,
         kind: ProjectKind::Git,
-        workspace: WindowCanvasState::from_persisted(persisted),
+        workspace: WindowRegistry::from_persisted(persisted),
         migration_pending: false,
         main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     };
@@ -974,8 +1325,7 @@ fn app_runtime_load_knowledge_bridge_projects_related_issue_work_sessions() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-issue-3096");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1009,7 +1359,7 @@ fn app_runtime_load_knowledge_bridge_projects_related_issue_work_sessions() {
     session.linked_issue_number = Some(3096);
     session.save(&runtime.sessions_dir).expect("save session");
 
-    let now = Utc.with_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
+    let now = gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
     let work_id = gwt_core::workspace_projection::canonical_work_id(
         &repo,
         Some("work/issue-3096"),
@@ -1035,8 +1385,7 @@ fn app_runtime_load_knowledge_bridge_projects_related_issue_work_sessions() {
             pr_state: None,
         },
     );
-    gwt_core::workspace_projection::record_workspace_work_event(&repo, event)
-        .expect("record work event");
+    record_legacy_workspace_work_event_for_test(&repo, event).expect("record work event");
 
     let immediate = runtime.load_knowledge_bridge_events(
         "client-1",
@@ -1084,8 +1433,7 @@ fn app_runtime_load_knowledge_bridge_marks_session_only_stopped_related_session_
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-issue-3133");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1111,7 +1459,8 @@ fn app_runtime_load_knowledge_bridge_marks_session_only_stopped_related_session_
     let (runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
 
-    let stopped_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
+    let stopped_at =
+        gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-3133", gwt_agent::AgentId::Codex);
     session.id = "session-issue-3133-stopped".to_string();
@@ -1159,8 +1508,7 @@ fn app_runtime_load_knowledge_bridge_dedupes_related_issue_sessions_by_conversat
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-issue-3133");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1187,8 +1535,8 @@ fn app_runtime_load_knowledge_bridge_dedupes_related_issue_sessions_by_conversat
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
 
     let conversation_id = "conv-issue-3133";
-    let old_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 0, 0).unwrap();
-    let new_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
+    let old_at = gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 0, 0).unwrap();
+    let new_at = gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
 
     let mut stale_session =
         gwt_agent::Session::new(&worktree, "work/issue-3133", gwt_agent::AgentId::Codex);
@@ -1241,8 +1589,7 @@ fn app_runtime_load_knowledge_bridge_dedupes_related_issue_sessions_by_conversat
             pr_state: None,
         },
     );
-    gwt_core::workspace_projection::record_workspace_work_event(&repo, event)
-        .expect("record work event");
+    record_legacy_workspace_work_event_for_test(&repo, event).expect("record work event");
 
     let immediate = runtime.load_knowledge_bridge_events(
         "client-1",
@@ -1291,8 +1638,7 @@ fn app_runtime_load_knowledge_bridge_collapses_related_issue_session_actions_to_
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = temp.path().join("repo-work-issue-3133");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1318,10 +1664,14 @@ fn app_runtime_load_knowledge_bridge_collapses_related_issue_session_actions_to_
     let (runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
 
-    let stale_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 0, 0).unwrap();
-    let past_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 1, 0).unwrap();
-    let live_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
-    let empty_agent_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 6, 0).unwrap();
+    let stale_at =
+        gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 0, 0).unwrap();
+    let past_at =
+        gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 1, 0).unwrap();
+    let live_at =
+        gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
+    let empty_agent_at =
+        gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 6, 0).unwrap();
 
     for (id, conversation_id, status, timestamp) in [
         (
@@ -1385,8 +1735,7 @@ fn app_runtime_load_knowledge_bridge_collapses_related_issue_session_actions_to_
                 pr_state: None,
             },
         );
-        gwt_core::workspace_projection::record_workspace_work_event(&repo, event)
-            .expect("record work event");
+        record_legacy_workspace_work_event_for_test(&repo, event).expect("record work event");
     }
     let mut empty_agent_event = gwt_core::workspace_projection::WorkEvent::new(
         gwt_core::workspace_projection::WorkEventKind::Start,
@@ -1407,7 +1756,7 @@ fn app_runtime_load_knowledge_bridge_collapses_related_issue_session_actions_to_
             pr_state: None,
         },
     );
-    gwt_core::workspace_projection::record_workspace_work_event(&repo, empty_agent_event)
+    record_legacy_workspace_work_event_for_test(&repo, empty_agent_event)
         .expect("record empty agent work event");
 
     let immediate = runtime.load_knowledge_bridge_events(
@@ -1457,8 +1806,7 @@ fn app_runtime_load_knowledge_bridge_ignores_ambiguous_branch_only_related_work(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let develop_worktree = temp.path().join("repo-develop");
     let issue_worktree = temp.path().join("repo-work-issue-3133");
@@ -1490,7 +1838,8 @@ fn app_runtime_load_knowledge_bridge_ignores_ambiguous_branch_only_related_work(
     let (runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
 
-    let live_at = Utc.with_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
+    let live_at =
+        gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 5, 0).unwrap();
     let mut session = gwt_agent::Session::new(
         &issue_worktree,
         "work/issue-3133",
@@ -1530,7 +1879,7 @@ fn app_runtime_load_knowledge_bridge_ignores_ambiguous_branch_only_related_work(
             pr_state: None,
         },
     );
-    gwt_core::workspace_projection::record_workspace_work_event(&repo, issue_event)
+    record_legacy_workspace_work_event_for_test(&repo, issue_event)
         .expect("record issue work event");
 
     let ambiguous_id = "legacy-ambiguous-branch-only";
@@ -1538,12 +1887,12 @@ fn app_runtime_load_knowledge_bridge_ignores_ambiguous_branch_only_related_work(
         (
             "develop",
             develop_worktree.as_path(),
-            Utc.with_ymd_and_hms(2026, 6, 20, 9, 6, 0).unwrap(),
+            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 6, 0).unwrap(),
         ),
         (
             "work/issue-3133",
             issue_worktree.as_path(),
-            Utc.with_ymd_and_hms(2026, 6, 20, 9, 7, 0).unwrap(),
+            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 6, 20, 9, 7, 0).unwrap(),
         ),
     ] {
         let mut event = gwt_core::workspace_projection::WorkEvent::new(
@@ -1564,7 +1913,7 @@ fn app_runtime_load_knowledge_bridge_ignores_ambiguous_branch_only_related_work(
                 pr_state: None,
             },
         );
-        gwt_core::workspace_projection::record_workspace_work_event(&repo, event)
+        record_legacy_workspace_work_event_for_test(&repo, event)
             .expect("record ambiguous work event");
     }
 
@@ -1663,8 +2012,7 @@ fn app_runtime_knowledge_search_replies_through_async_dispatch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     write_fake_project_index_runtime(temp.path());
 
     let repo = temp.path().join("repo");
@@ -1736,4 +2084,59 @@ fn app_runtime_knowledge_search_replies_through_async_dispatch() {
             )
         })
     });
+}
+
+/// Issue #7772 AC-4: the physical owner consumes runtime-state hooks itself,
+/// so its Status event must carry the hook state that arms the PM idle wake.
+#[test]
+fn issue_7772_owner_status_carries_the_hook_state_that_arms_the_idle_wake() {
+    use gwt::project_runtime::events::OwnerEvent;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (_repo, mut runtime, owner, probe) = board_notice_owner_fixture(&temp, "opencode");
+    let target = "tab-1::other-window";
+    let context = runtime.project_context("tab-1").unwrap();
+    let identity = owner.client().identity().cloned().unwrap();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.project_owner_connection_id = 1;
+    state.project_owner_identity = Some(identity.clone());
+    let wake_requests = |runtime: &AppRuntime| {
+        let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+            panic!("sample runtime records events on a stub proxy");
+        };
+        let recorded = recorded.lock().expect("recorded events");
+        recorded
+            .iter()
+            .filter(|event| matches!(event, UserEvent::PmAgentIdleWake { .. }))
+            .count()
+    };
+
+    let running = owner_runtime_status_event(&owner, &probe, "running", "UserPromptSubmit");
+    assert!(
+        matches!(
+            &running,
+            OwnerEvent::Status {
+                hook_status: Some(WindowProcessStatus::Running),
+                ..
+            }
+        ),
+        "{running:?}"
+    );
+    runtime.handle_project_owner_event(&context, 1, &identity, running);
+    assert_eq!(
+        runtime.window_hook_states.get(target),
+        Some(&WindowProcessStatus::Running)
+    );
+    assert_eq!(wake_requests(&runtime), 0);
+
+    let idle = owner_runtime_status_event(&owner, &probe, "idle", "Stop");
+    runtime.handle_project_owner_event(&context, 1, &identity, idle);
+    assert_eq!(
+        wake_requests(&runtime),
+        1,
+        "the owner-projected turn end must request one PM idle wake"
+    );
 }

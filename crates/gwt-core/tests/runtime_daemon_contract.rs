@@ -725,14 +725,22 @@ fn client_frame_hook_round_trips_through_json() {
 fn client_frame_subscribe_serializes_channel_list() {
     let frame = ClientFrame::Subscribe {
         channels: vec!["board".to_string(), "runtime-status".to_string()],
+        gui_window: false,
     };
     let json_value = serde_json::to_value(&frame).unwrap();
     assert_eq!(json_value["type"], "subscribe");
     assert_eq!(json_value["channels"][0], "board");
     assert_eq!(json_value["channels"][1], "runtime-status");
+    assert!(json_value.get("gui_window").is_none());
 
     let round_trip: ClientFrame = serde_json::from_value(json_value).unwrap();
     assert_eq!(round_trip, frame);
+    let legacy: ClientFrame = serde_json::from_value(json!({
+        "type": "subscribe",
+        "channels": ["board", "runtime-status"]
+    }))
+    .unwrap();
+    assert_eq!(legacy, frame);
 }
 
 #[test]
@@ -945,5 +953,37 @@ fn bootstrap_retires_a_live_daemon_of_another_version_instead_of_reusing_it() {
     assert!(
         matches!(dead, DaemonBootstrapAction::Spawn { .. }),
         "a dead stale-version daemon is simply replaced: {dead:?}"
+    );
+}
+
+#[test]
+fn daemon_endpoint_preserves_startup_intent_and_defaults_legacy_to_standalone() {
+    let root = tempdir().unwrap();
+    let scope = RuntimeScope::new(
+        "abcdef0123456789",
+        "feedfacecafebeef",
+        root.path().to_path_buf(),
+        RuntimeTarget::Host,
+    )
+    .unwrap();
+    let endpoint = DaemonEndpoint::new(
+        scope,
+        42,
+        "fixture.sock".into(),
+        "token".into(),
+        "test".into(),
+    );
+    let mut legacy = serde_json::to_value(&endpoint).unwrap();
+    legacy.as_object_mut().unwrap().remove("startup_intent");
+    let decoded: DaemonEndpoint = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap()["startup_intent"],
+        "standalone"
+    );
+    legacy["startup_intent"] = json!("gui_managed");
+    let decoded: DaemonEndpoint = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap()["startup_intent"],
+        "gui_managed"
     );
 }

@@ -3,18 +3,31 @@
 //! This lives below gwt-core so settings and runtime paths cannot disagree.
 
 use std::{
-    cell::RefCell,
     ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
     sync::OnceLock,
 };
 
-thread_local! {
-    static HOME_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-}
+/// Key the shared thread-local override (SPEC #4072) uses for the user home.
+const HOME_KEY: &str = "HOME";
+
+/// Leaf prefix of the per-command temporary directory verify.run creates.
+pub const VERIFICATION_COMMAND_TEMP_PREFIX: &str = "gwt-verify-";
 
 pub fn gwt_home_override() -> Option<PathBuf> {
-    HOME_OVERRIDE.with(|home| home.borrow().clone())
+    crate::env::override_for(HOME_KEY)
+        .flatten()
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `dirs::home_dir` that honours a test's thread-local `ScopedGwtHome` pin.
+///
+/// Production readers that must keep the platform `dirs` resolution call this
+/// instead of `dirs::home_dir()` (SPEC #4072 FR-003); without a pin it is
+/// exactly `dirs::home_dir()`.
+pub fn home_dir() -> Option<PathBuf> {
+    gwt_home_override().or_else(dirs::home_dir)
 }
 
 /// Resolve the user-home root, isolating Cargo test executables by default.
@@ -23,9 +36,9 @@ pub fn user_home() -> Option<PathBuf> {
         return Some(home);
     }
     let home = resolve_config_home_dir(
-        std::env::var_os("HOME"),
-        std::env::var_os("USERPROFILE"),
-        dirs::home_dir(),
+        crate::env::var_os(HOME_KEY),
+        crate::env::var_os("USERPROFILE"),
+        dirs::home_dir,
     );
     if is_test_process() {
         if let Some(home) = &home {
@@ -47,15 +60,30 @@ pub fn user_home() -> Option<PathBuf> {
     home
 }
 
+/// Keep a derived third-party config path, such as Codex's, in test storage.
+///
+/// Cargo test processes redirect an unisolated path to the same relative
+/// location under [`user_home`], as `user_home` does for HOME, so fixtures and
+/// their worker threads cannot write the real account config. Production
+/// returns the path unchanged (SPEC #5082 AC-22).
+pub fn test_isolated_config_path(path: PathBuf, home_relative: &Path) -> PathBuf {
+    if (is_test_process() || gwt_home_override().is_some()) && !is_isolated(&path) {
+        if let Some(home) = user_home() {
+            return home.join(home_relative);
+        }
+    }
+    path
+}
+
 pub(crate) fn resolve_config_home_dir(
     home: Option<OsString>,
     userprofile: Option<OsString>,
-    fallback: Option<PathBuf>,
+    fallback: impl FnOnce() -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     home.filter(|value| !value.is_empty())
         .or_else(|| userprofile.filter(|value| !value.is_empty()))
         .map(PathBuf::from)
-        .or(fallback)
+        .or_else(fallback)
 }
 
 fn is_test_process() -> bool {
@@ -119,6 +147,12 @@ fn is_isolated(path: &Path) -> bool {
     {
         return true;
     }
+    // verify.run may relocate a command's temp base to another volume (#7344).
+    // Trust only its fresh per-command leaf, never the base or another TEMP.
+    if verification_command_temp_dir().is_some_and(|temporary| is_isolated_under(path, &temporary))
+    {
+        return true;
+    }
     // Socket fixtures deliberately use the OS short temp root when TMPDIR
     // is a long per-user or per-verification directory. Resolve /tmp's macOS
     // alias, and apply the same parent/leaf checks to this trusted root.
@@ -131,6 +165,15 @@ fn is_isolated(path: &Path) -> bool {
         return true;
     }
     false
+}
+
+fn verification_command_temp_dir() -> Option<PathBuf> {
+    let temporary = std::env::temp_dir().canonicalize().ok()?;
+    temporary
+        .file_name()?
+        .to_str()?
+        .starts_with(VERIFICATION_COMMAND_TEMP_PREFIX)
+        .then_some(temporary)
 }
 
 #[cfg(windows)]
@@ -230,7 +273,13 @@ fn resolved_path(path: &Path) -> Option<PathBuf> {
                 resolved.push(component.as_os_str());
                 match std::fs::symlink_metadata(&resolved) {
                     Ok(_) => resolved = resolved.canonicalize().ok()?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    // Below a regular file nothing can be created, so keep
+                    // the lexical remainder like a missing path.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) => {}
                     Err(_) => return None,
                 }
             }
@@ -242,8 +291,7 @@ fn resolved_path(path: &Path) -> Option<PathBuf> {
 /// Thread-local user-home override shared by every gwt crate.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ScopedGwtHome {
-    previous: Option<PathBuf>,
-    _not_send: std::marker::PhantomData<*const ()>,
+    _home: crate::env::ScopedEnvOverride,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -255,22 +303,30 @@ impl ScopedGwtHome {
             "test HOME isolation: ScopedGwtHome requires a temporary home"
         );
         Self {
-            previous: HOME_OVERRIDE.with(|home| home.replace(Some(path.to_path_buf()))),
-            _not_send: std::marker::PhantomData,
+            _home: crate::env::ScopedEnvOverride::set(HOME_KEY, path),
         }
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for ScopedGwtHome {
-    fn drop(&mut self) {
-        HOME_OVERRIDE.with(|home| home.replace(self.previous.take()));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_home_does_not_query_the_os_fallback() {
+        assert_eq!(
+            resolve_config_home_dir(Some("home-env".into()), None, || {
+                panic!("HOME must not query the OS fallback")
+            }),
+            Some(PathBuf::from("home-env"))
+        );
+        assert_eq!(
+            resolve_config_home_dir(Some("".into()), Some("userprofile-env".into()), || {
+                panic!("USERPROFILE must not query the OS fallback")
+            }),
+            Some(PathBuf::from("userprofile-env"))
+        );
+    }
 
     #[cfg(unix)]
     #[test]
@@ -294,6 +350,44 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    // Same child-process shape as configured_temp_root_cannot_disable_the_guard.
+    #[allow(clippy::disallowed_methods)]
+    fn relocated_verification_command_temp_isolates_only_its_own_leaf() {
+        // #7344: verify.run may place a command's temp base on another volume.
+        // The target dir stands in for that volume: it is outside the OS temp roots.
+        let exe = std::env::current_exe().unwrap();
+        let base = exe.parent().unwrap().parent().unwrap();
+        let run_child = |temporary: &Path| {
+            std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "home::tests::scoped_home_is_nested_and_thread_local",
+                ])
+                .env("TMPDIR", temporary)
+                .env("TMP", temporary)
+                .env("TEMP", temporary)
+                .output()
+                .unwrap()
+        };
+        let command_temp = tempfile::Builder::new()
+            .prefix(VERIFICATION_COMMAND_TEMP_PREFIX)
+            .tempdir_in(base)
+            .unwrap();
+        let output = run_child(command_temp.path());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let other = tempfile::Builder::new()
+            .prefix("gwt-other-")
+            .tempdir_in(base)
+            .unwrap();
+        assert!(!run_child(other.path()).status.success());
     }
 
     #[test]
@@ -324,6 +418,28 @@ mod tests {
         assert_ne!(std::thread::spawn(user_home).join().unwrap(), user_home());
         drop(outer);
         assert_eq!(user_home(), initial);
+    }
+
+    /// SPEC #4072 FR-002: ScopedGwtHome is the generic keyed override, so a
+    /// scoped HOME pin is what `crate::env::var_os("HOME")` reports too.
+    #[test]
+    fn scoped_home_rides_on_the_generic_env_override() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        assert_eq!(
+            crate::env::var_os("HOME"),
+            Some(home.path().as_os_str().to_os_string())
+        );
+    }
+
+    /// A generic HOME override is honoured by the shared resolver and by the
+    /// `dirs::home_dir` seam (SPEC #4072 AC-3) as well.
+    #[test]
+    fn a_generic_home_override_drives_user_home() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::env::ScopedEnvOverride::set("HOME", home.path());
+        assert_eq!(user_home(), Some(home.path().to_path_buf()));
+        assert_eq!(home_dir(), Some(home.path().to_path_buf()));
     }
 
     #[cfg(unix)]

@@ -6,7 +6,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use chrono::{DateTime, Utc};
+#[cfg(test)]
+use time::Duration as SignedDuration;
+
+use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 
 use super::{
@@ -18,8 +21,11 @@ use super::{
 
 struct CodexTranscript {
     session: SessionUsage,
-    account: Option<(codex::CodexAccount, Option<DateTime<Utc>>)>,
+    account: Option<(codex::CodexAccount, Option<UtcTimestamp>)>,
     events: Vec<ConsumptionEvent>,
+    last_event_total: Option<Value>,
+    observed_at: Option<UtcTimestamp>,
+    incomplete: bool,
 }
 
 impl Default for CodexTranscript {
@@ -28,6 +34,9 @@ impl Default for CodexTranscript {
             session: codex::parse_codex_session("", ""),
             account: None,
             events: Vec::new(),
+            last_event_total: None,
+            observed_at: None,
+            incomplete: false,
         }
     }
 }
@@ -50,13 +59,31 @@ impl CodexTranscript {
             let observed_at = obj
                 .get("timestamp")
                 .and_then(Value::as_str)
-                .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
-                .map(|ts| ts.to_utc());
+                .and_then(UtcTimestamp::parse_rfc3339);
             self.account = payload
                 .get("rate_limits")
                 .and_then(|limits| codex::parse_rate_limits_at(limits, observed_at))
                 .map(|account| (account, observed_at));
-            self.events.extend(consumption::parse_codex_events(line));
+            let info = payload.get("info");
+            // Cache only the reported window: a later model-only line must
+            // not inherit an estimate made for an earlier model.
+            self.session.context_limit_tokens = info
+                .and_then(|info| info.get("model_context_window"))
+                .and_then(Value::as_u64);
+            let total = info.and_then(|info| info.get("total_token_usage"));
+            let last = info.and_then(|info| info.get("last_token_usage"));
+            if total.is_some() || last.is_some() {
+                self.observed_at = observed_at.or(self.observed_at);
+                let duplicate = total.is_some() && total == self.last_event_total.as_ref();
+                if !duplicate {
+                    let events = consumption::parse_codex_events(line);
+                    self.incomplete |= events.is_empty();
+                    if !events.is_empty() {
+                        self.last_event_total = total.cloned();
+                        self.events.extend(events);
+                    }
+                }
+            }
         }
         if model.is_some() {
             self.session.model = model;
@@ -67,6 +94,8 @@ impl CodexTranscript {
 struct ClaudeTranscript {
     session: SessionUsage,
     events: Vec<ConsumptionEvent>,
+    observed_at: Option<UtcTimestamp>,
+    incomplete: bool,
 }
 
 impl Default for ClaudeTranscript {
@@ -74,6 +103,8 @@ impl Default for ClaudeTranscript {
         Self {
             session: claude::parse_claude_transcript("", ""),
             events: Vec::new(),
+            observed_at: None,
+            incomplete: false,
         }
     }
 }
@@ -85,10 +116,27 @@ impl ClaudeTranscript {
             return;
         }
         let session = &mut self.session;
+        let first = session.state != UsageState::Ok;
         session.state = UsageState::Ok;
         session.input_tokens += next.input_tokens;
         session.output_tokens += next.output_tokens;
         session.total_tokens += next.total_tokens;
+        session.cache_read_tokens = if first {
+            next.cache_read_tokens
+        } else {
+            session
+                .cache_read_tokens
+                .zip(next.cache_read_tokens)
+                .map(|(a, b)| a + b)
+        };
+        session.cache_creation_tokens = if first {
+            next.cache_creation_tokens
+        } else {
+            session
+                .cache_creation_tokens
+                .zip(next.cache_creation_tokens)
+                .map(|(a, b)| a + b)
+        };
         if next.model.is_some() {
             session.model = next.model;
         }
@@ -103,7 +151,12 @@ impl ClaudeTranscript {
             session.context_used_tokens,
             session.context_limit_tokens,
         );
-        self.events.extend(consumption::parse_claude_events(line));
+        let events = consumption::parse_claude_events(line);
+        self.incomplete |= events.is_empty();
+        if let Some((at, _)) = events.last() {
+            self.observed_at = Some(*at);
+        }
+        self.events.extend(events);
     }
 }
 
@@ -148,6 +201,8 @@ impl UsageCache {
                     claude::transcripts_modified_since(home, SystemTime::UNIX_EPOCH, usize::MAX)
                 })
             }
+            // No local transcripts are read for the other providers.
+            _ => &[],
         }
     }
 
@@ -164,6 +219,28 @@ impl UsageCache {
             .session
             .clone();
         usage.session_id = session_id.to_owned();
+        usage.provider_session_id = Some(session_id.to_owned());
+        // Incremental parsing restores the model from a separate line. Apply
+        // the estimate to the returned snapshot, keeping reported windows intact.
+        usage.context_limit_tokens = usage.context_limit_tokens.or_else(|| {
+            usage
+                .model
+                .as_deref()
+                .and_then(model_context::context_limit)
+        });
+        usage.context_left_pct =
+            SessionUsage::context_left_from(usage.context_used_tokens, usage.context_limit_tokens);
+        Some(usage)
+    }
+
+    pub fn codex_session_at(
+        &mut self,
+        home: &Path,
+        session_id: &str,
+        now: UtcTimestamp,
+    ) -> Option<SessionUsage> {
+        let mut usage = self.codex_session(home, session_id)?;
+        self.project_session_telemetry_at(home, &mut usage, now);
         Some(usage)
     }
 
@@ -184,19 +261,103 @@ impl UsageCache {
             .session
             .clone();
         usage.session_id = session_id.to_owned();
+        usage.provider_session_id = Some(session_id.to_owned());
         Some(usage)
+    }
+
+    pub fn claude_session_at(
+        &mut self,
+        home: &Path,
+        session_id: &str,
+        now: UtcTimestamp,
+    ) -> Option<SessionUsage> {
+        let mut usage = self.claude_session(home, session_id)?;
+        self.project_session_telemetry_at(home, &mut usage, now);
+        Some(usage)
+    }
+
+    /// Project a previously read conversation at a shared observation boundary.
+    /// No filesystem reads may occur after that clock is captured: newly appended
+    /// events belong to the next observation, not to a falsely future-dated one.
+    pub fn project_session_telemetry_at(
+        &self,
+        home: &Path,
+        usage: &mut SessionUsage,
+        now: UtcTimestamp,
+    ) {
+        let Some(session_id) = usage.provider_session_id.as_deref() else {
+            return;
+        };
+        usage.telemetry = match usage.provider {
+            UsageProvider::Codex => self
+                .codex_paths
+                .get(home)
+                .and_then(|paths| {
+                    paths
+                        .iter()
+                        .find(|path| codex::rollout_matches_session(path, session_id))
+                })
+                .and_then(|path| self.codex.cached(path))
+                .filter(|summary| usage.state == UsageState::Ok || !summary.events.is_empty())
+                .map(|summary| {
+                    consumption::session_telemetry(
+                        usage.provider,
+                        &summary.events,
+                        summary.observed_at,
+                        summary.incomplete,
+                        now,
+                    )
+                }),
+            UsageProvider::ClaudeCode => {
+                let filename = format!("{session_id}.jsonl");
+                self.claude_paths
+                    .get(home)
+                    .and_then(|paths| {
+                        paths.iter().find(|path| {
+                            path.file_name()
+                                .is_some_and(|name| name == filename.as_str())
+                        })
+                    })
+                    .and_then(|path| self.claude.cached(path))
+                    .filter(|_| usage.state == UsageState::Ok)
+                    .map(|summary| {
+                        consumption::session_telemetry(
+                            usage.provider,
+                            &summary.events,
+                            summary.observed_at,
+                            summary.incomplete,
+                            now,
+                        )
+                    })
+            }
+            _ => None,
+        };
     }
 
     pub fn codex_account_since(
         &mut self,
         home: &Path,
-        now: DateTime<Utc>,
-        authenticated_at: Option<DateTime<Utc>>,
+        now: UtcTimestamp,
+        authenticated_at: Option<UtcTimestamp>,
+    ) -> ProviderUsage {
+        self.codex_account_matching(home, now, authenticated_at, |_| true)
+    }
+
+    /// Like [`Self::codex_account_since`], reading only the rollouts `include`
+    /// accepts. Account homes share one `sessions/` directory (Issue #7841),
+    /// so each pool account reads only the conversations it ran.
+    pub fn codex_account_matching(
+        &mut self,
+        home: &Path,
+        now: UtcTimestamp,
+        authenticated_at: Option<UtcTimestamp>,
+        include: impl Fn(&Path) -> bool,
     ) -> ProviderUsage {
         codex::read_codex_account_with(home, now, authenticated_at, || {
             let paths: Vec<_> = self
                 .paths(home, UsageProvider::Codex)
                 .iter()
+                .filter(|path| include(path))
                 .take(8)
                 .cloned()
                 .collect();
@@ -216,8 +377,8 @@ impl UsageCache {
     pub fn codex_consumption(
         &mut self,
         home: &Path,
-        week_start: DateTime<Utc>,
-        now: DateTime<Utc>,
+        week_start: UtcTimestamp,
+        now: UtcTimestamp,
     ) -> ProviderConsumption {
         self.consumption(home, UsageProvider::Codex, week_start, now)
     }
@@ -225,8 +386,8 @@ impl UsageCache {
     pub fn claude_consumption(
         &mut self,
         home: &Path,
-        week_start: DateTime<Utc>,
-        now: DateTime<Utc>,
+        week_start: UtcTimestamp,
+        now: UtcTimestamp,
     ) -> ProviderConsumption {
         self.consumption(home, UsageProvider::ClaudeCode, week_start, now)
     }
@@ -235,8 +396,8 @@ impl UsageCache {
         &mut self,
         home: &Path,
         provider: UsageProvider,
-        week_start: DateTime<Utc>,
-        now: DateTime<Utc>,
+        week_start: UtcTimestamp,
+        now: UtcTimestamp,
     ) -> ProviderConsumption {
         let cutoff = SystemTime::now()
             .checked_sub(Duration::from_secs(
@@ -269,6 +430,7 @@ impl UsageCache {
                         events.extend_from_slice(&summary.events);
                     }
                 }
+                _ => {}
             }
         }
         consumption::aggregate(provider, events, week_start, now)
@@ -284,6 +446,93 @@ mod tests {
     use super::*;
     use crate::usage::{claude, codex, consumption};
     use std::{fs, io::Write};
+
+    #[test]
+    fn session_telemetry_keeps_thirty_minutes_and_does_not_mix_transcripts() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("sessions")).unwrap();
+        let line = |timestamp: &str,
+                    (total_input, total_cached, total_output),
+                    (input, cached, output)| {
+            serde_json::json!({"timestamp": timestamp, "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": total_input, "cached_input_tokens": total_cached, "output_tokens": total_output},
+                "last_token_usage": {"input_tokens": input, "cached_input_tokens": cached, "output_tokens": output}
+            }}}).to_string() + "\n"
+        };
+        fs::write(
+            home.path().join("sessions/rollout-owned.jsonl"),
+            line("2026-10-15T12:00:59.999Z", (10, 4, 2), (10, 4, 2))
+                + &line("2026-10-15T12:01:00Z", (30, 9, 5), (20, 5, 3))
+                + &line("2026-10-15T12:28:00Z", (60, 15, 9), (30, 6, 4))
+                + &line("2026-10-15T12:28:00Z", (60, 15, 9), (30, 6, 4)),
+        )
+        .unwrap();
+        fs::write(
+            home.path().join("sessions/rollout-other.jsonl"),
+            line(
+                "2026-10-15T12:29:00Z",
+                (9000, 8000, 1000),
+                (9000, 8000, 1000),
+            ),
+        )
+        .unwrap();
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T12:30:30Z").unwrap();
+        let mut cache = UsageCache::default();
+        let usage = cache.codex_session_at(home.path(), "owned", now).unwrap();
+        let telemetry = usage.telemetry.unwrap();
+        assert_eq!(telemetry.minute_buckets.len(), 30);
+        assert_eq!(telemetry.minute_buckets[0].tokens, Some(23));
+        assert_eq!(telemetry.minute_buckets[26].tokens, Some(0));
+        assert_eq!(telemetry.minute_buckets[27].tokens, Some(34));
+        assert_eq!(telemetry.today_tokens, Some(69));
+        assert_eq!(telemetry.today_input_tokens, Some(60));
+        assert_eq!(telemetry.today_cache_read_tokens, Some(15));
+        assert_eq!(telemetry.today_output_tokens, Some(9));
+        assert_eq!(
+            telemetry.observed_at,
+            Some(now - SignedDuration::seconds(150))
+        );
+        assert_eq!(telemetry.source, "codex_rollout");
+        let bytes = cache.bytes_read();
+        cache.begin_poll();
+        assert!(cache.codex_session_at(home.path(), "owned", now).is_some());
+        assert_eq!(cache.bytes_read(), bytes);
+    }
+
+    #[test]
+    fn session_telemetry_distinguishes_unobserved_minutes_from_measured_zero() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join("projects/project")).unwrap();
+        let path = home.path().join("projects/project/session.jsonl");
+        fs::write(&path, concat!(
+            r#"{"timestamp":"2026-10-15T12:29:00Z","type":"assistant","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#,
+            "\n"
+        )).unwrap();
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T12:30:30Z").unwrap();
+        let mut cache = UsageCache::default();
+        let usage = cache
+            .claude_session_at(home.path(), "session", now)
+            .unwrap();
+        let telemetry = usage.telemetry.unwrap();
+        assert_eq!(telemetry.minute_buckets[27].tokens, None);
+        assert_eq!(telemetry.minute_buckets[28].tokens, Some(0));
+        assert_eq!(telemetry.today_tokens, Some(0));
+        assert_eq!(usage.cache_read_tokens, Some(0));
+        fs::OpenOptions::new().append(true).open(path).unwrap().write_all(
+            b"{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n"
+        ).unwrap();
+        let usage = cache
+            .claude_session_at(home.path(), "session", now)
+            .unwrap();
+        let telemetry = usage.telemetry.unwrap();
+        assert_eq!(telemetry.quality, "partial");
+        assert_eq!(telemetry.today_tokens, None);
+        assert!(telemetry
+            .minute_buckets
+            .iter()
+            .all(|bucket| bucket.tokens.is_none()));
+        assert_eq!(usage.cache_read_tokens, None);
+    }
 
     #[test]
     fn cached_and_stateless_session_readers_match_the_exact_rollout_id() {
@@ -338,10 +587,8 @@ mod tests {
             r#"{"tokens":{"account_id":"fixture-account"}}"#,
         )
         .unwrap();
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-15T01:00:00Z")
-            .unwrap()
-            .to_utc();
-        let boundary = Some(now - chrono::Duration::days(1));
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T01:00:00Z").unwrap();
+        let boundary = Some(now - SignedDuration::days(1));
         let mut cache = UsageCache::default();
         assert_eq!(
             cache.codex_session(&codex_home, "cx"),
@@ -371,7 +618,10 @@ mod tests {
             bytes,
             "unchanged poll reads no transcript bytes"
         );
-        let cx_tail = "{\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":200,\"output_tokens\":30}}}}\n";
+        let cx_tail = concat!(
+            "{\"payload\":{\"type\":\"token_count\",\"model\":\"gpt-6-astra\",\"info\":{\"total_token_usage\":{\"input_tokens\":200,\"output_tokens\":30}}}}\n",
+            "{\"payload\":{\"model\":\"some-future-model\"}}\n",
+        );
         let cc_tail = "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":20,\"output_tokens\":3}}}\n";
         fs::OpenOptions::new()
             .append(true)
@@ -406,7 +656,7 @@ mod tests {
             cache.codex_account_since(&codex_home, now, Some(now)),
             codex::read_codex_account_since(&codex_home, now, Some(now))
         );
-        let week = now - chrono::Duration::days(7);
+        let week = now - SignedDuration::days(7);
         assert_eq!(
             cache.codex_consumption(&codex_home, week, now),
             consumption::read_codex_consumption(&codex_home, week, now)

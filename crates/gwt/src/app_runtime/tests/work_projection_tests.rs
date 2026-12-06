@@ -1,5 +1,180 @@
 use super::*;
 
+fn attachment_target(runtime: &AppRuntime, id: &str) -> serde_json::Value {
+    let installed = &runtime.runtimes[id];
+    serde_json::json!({ "project_key": runtime.test_context().project_key.to_string(),
+        "session_id": runtime.active_agent_sessions[id].session_id,
+        "host_id": format!("{}:{}", installed.owner_identity.pid, installed.owner_identity.host_started_at),
+        "runtime_incarnation": installed.incarnation })
+}
+
+pub(super) fn qualified_attachment_event(
+    runtime: &AppRuntime,
+    id: &str,
+    mut value: serde_json::Value,
+) -> FrontendEvent {
+    value["expected_target"] = attachment_target(runtime, id);
+    value["operation_id"] = value
+        .get("operation_id")
+        .cloned()
+        .unwrap_or(serde_json::json!("fixture-attachment"));
+    serde_json::from_value(value).unwrap()
+}
+
+pub(super) fn drain_attachment_work(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture")
+    };
+    let tasks = tasks.clone();
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        panic!("recording fixture")
+    };
+    let recorded = recorded.clone();
+    let mut events = Vec::new();
+    let mut unrelated = Vec::new();
+    loop {
+        let work = std::mem::take(&mut *tasks.lock().unwrap());
+        let completed = std::mem::take(&mut *recorded.lock().unwrap());
+        if work.is_empty() && completed.is_empty() {
+            recorded.lock().unwrap().extend(unrelated);
+            return events;
+        }
+        for task in work {
+            task();
+        }
+        for event in completed {
+            // Initial shared-fixture snapshot/census workers belong to their
+            // own handlers, not attachment acceptance. Preserve them intact.
+            if !matches!(
+                recorded_project_payload(&event),
+                UserEvent::AttachmentPromptReady { .. }
+                    | UserEvent::RemoteRuntimeCommandComplete(_)
+                    | UserEvent::Dispatch(_)
+            ) {
+                unrelated.push(event);
+                continue;
+            }
+            let Some(event) = runtime.accept_project_completion(event) else {
+                continue;
+            };
+            match event {
+                UserEvent::AttachmentPromptReady { operation, prompt } => {
+                    events.extend(runtime.inject_attachment_prompt_events(*operation, prompt))
+                }
+                UserEvent::RemoteRuntimeCommandComplete(completion) => {
+                    events.extend(runtime.handle_remote_runtime_command_complete(*completion))
+                }
+                UserEvent::Dispatch(progress) => events.extend(progress),
+                _ => unreachable!("filtered attachment completion"),
+            }
+        }
+    }
+}
+
+fn assert_attachment_phase(events: &[OutboundEvent], phase: AttachmentProgressPhase) {
+    assert!(events.iter().any(|event| matches!(&event.event, BackendEvent::AttachmentProgress { phase: actual, .. } if *actual == phase)), "missing {phase:?}: {events:?}");
+}
+
+#[test]
+fn local_agent_activity_reports_an_observed_empty_project() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    assert!(runtime
+        .active_work_projection_reply("client", "tab-1")
+        .is_some());
+    assert_eq!(
+        tasks.lock().unwrap().len(),
+        2,
+        "first hydration schedules independent census and Work preparation"
+    );
+    runtime.active_work_projection_reply("reconnected-client", "tab-1");
+    assert_eq!(
+        tasks.lock().unwrap().len(),
+        2,
+        "refresh bursts keep one census and one Work worker"
+    );
+    let view = runtime
+        .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
+        .unwrap();
+    let wire = serde_json::to_value(view).unwrap();
+    assert_eq!(
+        wire["local_agent_activity"]["agents"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        wire["local_agent_activity"]["project_key"],
+        runtime.project_key_for_tab("tab-1").unwrap().to_string()
+    );
+    assert!(gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(
+        wire["local_agent_activity"]["observed_at"]
+            .as_str()
+            .unwrap()
+    )
+    .is_ok());
+}
+
+#[test]
+fn local_agent_activity_cache_removes_retired_members_without_redating_proof() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut view = runtime
+        .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
+        .unwrap();
+    let activity = view.local_agent_activity.as_mut().unwrap();
+    activity
+        .agents
+        .as_mut()
+        .unwrap()
+        .push(gwt::LocalAgentActivityAgentView {
+            window_id: "tab-1::retired".into(),
+            session_id: "retired-session".into(),
+            runtime_incarnation: 17,
+            issue_number: Some(4777),
+            is_pm: false,
+            current_task: None,
+            review_dispatch: false,
+            agent_name: None,
+        });
+    let observed_at = activity.observed_at.clone();
+    runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .active_work_projection_cache
+        .borrow_mut()
+        .insert("tab-1".into(), view);
+    let patch = runtime
+        .cached_active_work_projection_broadcast_for_tab("tab-1")
+        .unwrap();
+    let wire = serde_json::to_value(patch.event).unwrap();
+    assert_eq!(
+        wire["projection"]["local_agent_activity"]["agents"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        wire["projection"]["local_agent_activity"]["observed_at"],
+        observed_at
+    );
+    assert!(runtime
+        .active_work_projection_reply("client", "tab-1")
+        .is_none());
+    assert!(!runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .active_work_projection_payload_cache
+        .borrow()
+        .contains_key("tab-1"));
+}
+
 #[test]
 fn app_runtime_work_singleton_treats_legacy_branches_as_alias() {
     let temp = tempdir().expect("tempdir");
@@ -9,12 +184,7 @@ fn app_runtime_work_singleton_treats_legacy_branches_as_alias() {
     let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
 
-    runtime.create_window_events(
-        &runtime.test_context(),
-        WindowPreset::Branches,
-        canvas_bounds(),
-        None,
-    );
+    runtime.create_window_events(&runtime.test_context(), WindowPreset::Branches, None);
     let legacy = runtime
         .tab("tab-1")
         .expect("tab")
@@ -22,12 +192,7 @@ fn app_runtime_work_singleton_treats_legacy_branches_as_alias() {
         .persisted()
         .windows[0]
         .clone();
-    let events = runtime.create_window_events(
-        &runtime.test_context(),
-        WindowPreset::Work,
-        canvas_bounds(),
-        None,
-    );
+    let events = runtime.create_window_events(&runtime.test_context(), WindowPreset::Work, None);
     let windows = &runtime
         .tab("tab-1")
         .expect("tab")
@@ -37,18 +202,18 @@ fn app_runtime_work_singleton_treats_legacy_branches_as_alias() {
 
     assert_eq!(windows.len(), 1, "Branches and Work must share identity");
     assert_eq!(windows[0].id, legacy.id);
-    assert_eq!(windows[0].preset, WindowPreset::Settings);
+    assert_eq!(windows[0].preset, WindowPreset::Issue);
     assert!(windows[0].z_index > legacy.z_index);
     assert!(events
         .iter()
-        .any(|event| matches!(event.event, BackendEvent::WindowCanvasState { .. })));
+        .any(|event| matches!(event.event, BackendEvent::WorkspaceState { .. })));
     assert!(!events
         .iter()
         .any(|event| matches!(event.event, BackendEvent::TerminalStatus { .. })));
 }
 
 #[test]
-fn app_runtime_work_singleton_activates_inactive_grouped_work_tab() {
+fn app_runtime_work_singleton_refocuses_existing_work_surface() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -61,34 +226,26 @@ fn app_runtime_work_singleton_activates_inactive_grouped_work_tab() {
         &[WindowPreset::Work, WindowPreset::Board],
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-    let work_id = combined_window_id("tab-1", "work-1");
     let board_id = combined_window_id("tab-1", "board-1");
 
-    runtime.dock_window_tab_events(&board_id, &work_id);
+    runtime.focus_window_events(&board_id);
     let before = runtime.tab("tab-1").expect("tab").workspace.persisted();
     assert!(
         before
             .windows
             .iter()
             .find(|window| window.id == "board-1")
-            .expect("Board tab")
-            .tab_group_active
-    );
-    assert!(
-        !before
-            .windows
-            .iter()
-            .find(|window| window.id == "work-1")
-            .expect("inactive Work tab")
-            .tab_group_active
+            .expect("Board")
+            .z_index
+            > before
+                .windows
+                .iter()
+                .find(|window| window.id == "work-1")
+                .expect("Work")
+                .z_index
     );
 
-    let events = runtime.create_window_events(
-        &runtime.test_context(),
-        WindowPreset::Work,
-        canvas_bounds(),
-        None,
-    );
+    let events = runtime.create_window_events(&runtime.test_context(), WindowPreset::Work, None);
     let after = runtime.tab("tab-1").expect("tab").workspace.persisted();
     let work = after
         .windows
@@ -99,18 +256,16 @@ fn app_runtime_work_singleton_activates_inactive_grouped_work_tab() {
         .windows
         .iter()
         .find(|window| window.id == "board-1")
-        .expect("grouped Board tab");
+        .expect("Board surface");
 
     assert_eq!(after.windows.len(), 2);
     assert!(
-        work.tab_group_active,
-        "reuse must reveal the Work group tab"
+        work.z_index > board.z_index,
+        "reuse must focus the existing Work surface"
     );
-    assert!(!board.tab_group_active);
-    assert!(work.z_index >= board.z_index);
     assert!(events
         .iter()
-        .any(|event| matches!(event.event, BackendEvent::WindowCanvasState { .. })));
+        .any(|event| matches!(event.event, BackendEvent::WorkspaceState { .. })));
 }
 
 #[test]
@@ -121,8 +276,10 @@ fn app_runtime_work_singleton_preserves_historical_duplicates() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedEnvVar::set("HOME", temp.path());
     let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
+    let owner = Arc::new(owner_fixture_block_on(production_owner_fixture(&repo)));
     let tab = sample_project_tab(
         "tab-1",
         "Repo",
@@ -131,13 +288,9 @@ fn app_runtime_work_singleton_preserves_historical_duplicates() {
         &[WindowPreset::Work, WindowPreset::Branches],
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    runtime.test_project_owners.insert(repo.clone(), owner);
 
-    runtime.create_window_events(
-        &runtime.test_context(),
-        WindowPreset::Work,
-        canvas_bounds(),
-        None,
-    );
+    runtime.create_window_events(&runtime.test_context(), WindowPreset::Work, None);
     let windows = &runtime
         .tab("tab-1")
         .expect("tab")
@@ -175,21 +328,16 @@ fn app_runtime_work_singleton_preserves_shell_multi_instance_runtime() {
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let owner = Arc::new(owner_fixture_block_on(production_owner_fixture(&repo)));
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    runtime.test_project_owners.insert(repo, owner);
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
 
-    runtime.create_window_events(
-        &runtime.test_context(),
-        WindowPreset::Shell,
-        canvas_bounds(),
-        None,
-    );
-    runtime.create_window_events(
-        &runtime.test_context(),
-        WindowPreset::Shell,
-        canvas_bounds(),
-        None,
-    );
+    runtime.create_window_events(&runtime.test_context(), WindowPreset::Shell, None);
+    runtime.create_window_events(&runtime.test_context(), WindowPreset::Shell, None);
+    drain_owner_launch_fixtures(&mut runtime, &tasks);
     let shell_ids = runtime
         .tab("tab-1")
         .expect("tab")
@@ -203,9 +351,22 @@ fn app_runtime_work_singleton_preserves_shell_multi_instance_runtime() {
 
     assert_eq!(shell_ids.len(), 2);
     assert_eq!(runtime.runtimes.len(), 2);
+    let physical = shell_ids
+        .iter()
+        .map(|id| owner_runtime_probe(&runtime, id).pty)
+        .collect::<Vec<_>>();
+    assert!(
+        !Arc::ptr_eq(&physical[0], &physical[1]),
+        "each Shell has its own physical owner runtime"
+    );
     for shell_id in shell_ids {
         runtime.close_window_events(&shell_id);
     }
+    drain_queued_blocking_tasks(&tasks);
+    assert!(
+        physical.iter().all(|pty| pty.try_wait().unwrap().is_some()),
+        "both actual Shell children are reaped"
+    );
 }
 
 // SPEC-2359 Workspace → Work → Session: a Work row (keyed by the gwt session
@@ -219,11 +380,11 @@ fn workspace_work_agent_view_attaches_session_history() {
     session.session_history = vec![
         gwt_agent::AgentSessionHistoryEntry {
             agent_session_id: "conv-1".to_string(),
-            started_at: chrono::Utc::now(),
+            started_at: gwt_core::timestamp::UtcTimestamp::now(),
         },
         gwt_agent::AgentSessionHistoryEntry {
             agent_session_id: "conv-2".to_string(),
-            started_at: chrono::Utc::now(),
+            started_at: gwt_core::timestamp::UtcTimestamp::now(),
         },
     ];
     let sessions = vec![session];
@@ -233,7 +394,7 @@ fn workspace_work_agent_view_attaches_session_history() {
         session_id: "work-1".to_string(),
         agent_id: Some("codex".to_string()),
         display_name: Some("Codex".to_string()),
-        updated_at: chrono::Utc::now(),
+        updated_at: gwt_core::timestamp::UtcTimestamp::now(),
         attached_by: None,
     };
     let view = super::super::workspace_work_agent_view_from_ref(
@@ -375,7 +536,19 @@ fn start_work_launch_uses_repo_global_work_items_and_worktree_local_event() {
     );
     assert_eq!(live_rows[0].lifecycle_state, "active");
     assert_eq!(live_rows[0].active_agents, 1);
-    runtime.mark_agent_session_stopped(&session.window_id);
+    gwt::project_runtime::workspace::paused_work_record_task(
+        &project_root,
+        &session,
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
+    .expect("canonical stopped Work task")();
+    gwt_core::workspace_projection::mark_workspace_agent_stopped(
+        &project_root,
+        &session.session_id,
+        Some(&session.window_id),
+    )
+    .expect("canonical stopped Work projection");
+    runtime.active_agent_sessions.remove(&session.window_id);
     let stopped_items = gwt_core::workspace_projection::load_workspace_work_items(&project_root)
         .expect("load stopped repo-global WorkItems")
         .expect("stopped repo-global WorkItems");
@@ -419,71 +592,6 @@ fn start_work_launch_uses_repo_global_work_items_and_worktree_local_event() {
     assert_eq!(paused_rows[0].active_agents, 0);
 }
 
-// #3426: the genesis Start Work projection must let the canonical execution
-// owner override a presentation-derived Issue-kind resume context, mirroring
-// the Blocked-successor path.
-#[test]
-fn start_work_projection_prefers_canonical_execution_owner_over_resume_context() {
-    let _env_guard = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let project_root = temp.path().join("repo");
-    fs::create_dir_all(&project_root).expect("create repo");
-    init_repo(&project_root);
-    let mut session = sample_active_agent_session("tab-1", "window-1921");
-    session.session_id = "session-launch-1921".to_string();
-    session.branch_name = "work/issue-1921".to_string();
-    session.worktree_path = project_root.clone();
-    session.agent_project_root = project_root.display().to_string();
-    let context = WorkspaceResumeContext {
-        title: Some("SPEC-1921: agent management".to_string()),
-        owner: Some("Issue #1921".to_string()),
-        summary: None,
-        next_action: None,
-    };
-
-    save_start_work_workspace_projection(
-        &project_root,
-        &session,
-        "develop",
-        Some(1921),
-        Some(gwt::cli::execution_state::ExecutionOwnerKey {
-            kind: gwt::cli::execution_state::ExecutionOwnerKind::Spec,
-            number: 1921,
-        }),
-        Some(&context),
-        Some(&std::collections::HashSet::from([session
-            .session_id
-            .clone()])),
-    )
-    .expect("Start Work launch publication");
-
-    let work_items = gwt_core::workspace_projection::load_workspace_work_items(&project_root)
-        .expect("load WorkItems")
-        .expect("WorkItems");
-    let work = work_items
-        .work_items
-        .iter()
-        .find(|item| {
-            item.agents
-                .iter()
-                .any(|agent| agent.session_id == session.session_id)
-        })
-        .expect("materialized Work");
-    assert_eq!(
-        work.owner.as_deref(),
-        Some("SPEC-1921"),
-        "trusted execution owner must override the mis-kinded resume context"
-    );
-    assert_eq!(
-        work.title, "SPEC-1921: agent management",
-        "non-owner resume context fields stay presentation-owned"
-    );
-}
-
 // #3065: the Workspace Resume context must come from the resumed branch's
 // own Work item — never from the repo-shared current projection, whose
 // identity may belong to a different Work.
@@ -493,8 +601,7 @@ fn workspace_resume_context_prefers_work_item_over_shared_projection() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let project_state_root = temp.path().join("workspace-home");
     let worktree = temp.path().join("workspace-home/work/foo");
     std::fs::create_dir_all(&worktree).expect("worktree dir");
@@ -510,7 +617,7 @@ fn workspace_resume_context_prefers_work_item_over_shared_projection() {
         .expect("save shared projection");
 
     // The resumed branch has its own Work item with its own identity.
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let work_id = gwt_core::workspace_projection::canonical_work_id(
         &project_state_root,
         Some("work/foo"),
@@ -534,7 +641,7 @@ fn workspace_resume_context_prefers_work_item_over_shared_projection() {
             pr_state: None,
         },
     );
-    gwt_core::workspace_projection::record_workspace_work_event(&project_state_root, event)
+    record_legacy_workspace_work_event_for_test(&project_state_root, event)
         .expect("record work event");
 
     let context = super::super::workspace_resume_context_for_work_item(
@@ -565,8 +672,7 @@ fn save_workspace_launch_projection_retains_only_live_agents() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
     let mut session = sample_active_agent_session("tab-1", "win-1");
@@ -636,14 +742,13 @@ fn save_shell_work_projection_registers_shell_and_survives_agent_launch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
 
     // シナリオ1: registering a Start-Work Shell makes it a Work in the projection.
     let empty: std::collections::HashSet<String> = std::collections::HashSet::new();
-    super::super::save_shell_work_projection(
+    gwt::project_runtime::workspace::save_shell_work_projection(
         &repo,
         "tab-1:shell-3",
         Some(repo.join("wt-shell")),
@@ -694,7 +799,7 @@ fn save_shell_work_projection_registers_shell_and_survives_agent_launch() {
 #[test]
 fn retain_live_workspace_agents_keeps_shell_work_with_no_live_sessions() {
     let repo = std::path::Path::new("/repo");
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut projection =
         gwt_core::workspace_projection::WorkspaceProjection::default_for_project(repo);
     projection.agents.push(
@@ -735,7 +840,7 @@ fn retain_live_workspace_agents_keeps_shell_work_with_no_live_sessions() {
 #[test]
 fn active_work_view_surfaces_shell_work_and_groups_with_same_branch_agent() {
     let repo = std::path::Path::new("/repo");
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut projection =
         gwt_core::workspace_projection::WorkspaceProjection::default_for_project(repo);
     projection.agents.push(
@@ -867,89 +972,35 @@ fn image_paste_prepare_rejects_unsupported_mime_and_empty_payload() {
 }
 
 #[test]
-fn image_paste_event_saves_file_under_worktree() {
-    let temp = tempdir().expect("tempdir");
+fn image_paste_legacy_valid_body_also_refuses_before_staging() {
+    let temp = tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let event = serde_json::from_value(serde_json::json!({"kind":"paste_image","id":window_id,
+        "data_base64":base64::engine::general_purpose::STANDARD.encode(b"webp-bytes"), "mime_type":"image/webp"})).unwrap();
+    let before = probe.pty.ordinary_input_revision();
+    assert_attachment_phase(
+        &runtime.handle_frontend_event("client-1".into(), event),
+        AttachmentProgressPhase::Failed,
     );
-    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some(tab_id));
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: "session-1".to_string(),
-            agent_id: "codex".to_string(),
-            branch_name: "feature/image-paste".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
-    );
-    let payload = base64::engine::general_purpose::STANDARD.encode(b"webp-bytes");
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "paste_image",
-        "id": window_id,
-        "data_base64": payload,
-        "mime_type": "image/webp",
-        "filename": "capture.webp"
-    }))
-    .expect("deserialize paste image event");
-
-    let events = runtime.handle_frontend_event("client-1".to_string(), event);
-
-    assert!(events.is_empty());
-    let drop_dir = worktree.join(".gwt").join("drop-files");
-    let files = fs::read_dir(&drop_dir)
-        .expect("read drop dir")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("collect paste files");
-    assert_eq!(files.len(), 1, "expected one saved image");
-    assert!(
-        !worktree.join(".gwt").join("paste-images").exists(),
-        "new image paste files must not be written to legacy paste-images"
-    );
-    let saved_path = files[0].path();
-    assert_eq!(
-        saved_path.extension().and_then(|ext| ext.to_str()),
-        Some("webp")
-    );
-    assert_eq!(
-        fs::read(saved_path).expect("read saved image"),
-        b"webp-bytes"
-    );
+    assert_eq!(probe.pty.ordinary_input_revision(), before);
+    assert!(!probe
+        .session
+        .as_ref()
+        .unwrap()
+        .worktree_path
+        .join(".gwt/drop-files")
+        .exists());
 }
 
 #[test]
 fn uploaded_image_paste_event_saves_file_under_drop_files() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let worktree = probe.session.as_ref().unwrap().worktree_path.clone();
     let uploaded_path = temp.path().join("image-upload.tmp");
     fs::write(&uploaded_path, b"png-upload").expect("write uploaded image");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
-    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some(tab_id));
     runtime
         .attachment_uploads
         .insert(
@@ -962,33 +1013,32 @@ fn uploaded_image_paste_event_saves_file_under_drop_files() {
             },
         )
         .expect("register image upload");
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: "session-1".to_string(),
-            agent_id: "codex".to_string(),
-            branch_name: "feature/image-paste".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
-    );
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "paste_image_uploaded",
-        "id": window_id,
-        "upload_id": "image-upload-1",
-        "mime_type": "image/png",
-        "filename": "Screenshot.png",
-        "size": 10
-    }))
-    .expect("deserialize uploaded paste image event");
 
+    let event: FrontendEvent = qualified_attachment_event(
+        &runtime,
+        &window_id,
+        serde_json::json!({
+            "kind": "paste_image_uploaded",
+            "id": window_id,
+            "upload_id": "image-upload-1",
+            "mime_type": "image/png",
+            "filename": "Screenshot.png",
+            "size": 10
+        }),
+    );
+
+    let input_before = probe.pty.ordinary_input_revision().unwrap();
     let events = runtime.handle_frontend_event("client-1".to_string(), event);
 
-    assert!(events.is_empty());
+    assert_attachment_phase(&events, AttachmentProgressPhase::Queued);
+    assert_attachment_phase(
+        &drain_attachment_work(&mut runtime),
+        AttachmentProgressPhase::Attached,
+    );
+    assert!(
+        probe.pty.ordinary_input_revision().unwrap() == input_before + 1,
+        "the actual owner committed the attachment prompt"
+    );
     let drop_dir = worktree.join(".gwt").join("drop-files");
     let files = fs::read_dir(&drop_dir)
         .expect("read drop dir")
@@ -1038,7 +1088,7 @@ fn image_paste_event_ignores_non_agent_terminal_window() {
 
     let events = runtime.handle_frontend_event("client-1".to_string(), event);
 
-    assert!(events.is_empty());
+    assert_attachment_phase(&events, AttachmentProgressPhase::Failed);
     assert!(
         !worktree.join(".gwt").join("drop-files").exists(),
         "non-agent terminal paste must not create image files"
@@ -1092,26 +1142,6 @@ fn clipboard_upload_failure_records_cause_and_target_without_stopping_agent() {
         runtime.tab("tab-1").unwrap().workspace.persisted().windows[0].status,
         WindowProcessStatus::Running
     );
-    // An Agent that exited between save and prompt delivery must not appear attached.
-    let events = runtime.inject_attachment_prompt_events(
-        "client-1".into(),
-        window_id.clone(),
-        "paste-after-exit".into(),
-        "Image file: .gwt/drop-files/image.png".into(),
-        1,
-        Some("image.png".into()),
-    );
-    assert!(matches!(
-        events.last().unwrap().event,
-        BackendEvent::AttachmentProgress {
-            phase: gwt::AttachmentProgressPhase::Failed,
-            ..
-        }
-    ));
-    assert!(gwt_core::error_ledger::list_since(None)
-        .unwrap()
-        .iter()
-        .any(|error| error.message.contains("terminal runtime not found")));
 }
 
 #[test]
@@ -1354,52 +1384,40 @@ fn file_attachment_prompt_formats_single_and_multiple_paths_without_newlines() {
 fn file_attachment_event_saves_inline_file_under_worktree() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
-    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some(tab_id));
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: "session-1".to_string(),
-            agent_id: "codex".to_string(),
-            branch_name: "feature/file-drop".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
-    );
-    let payload = base64::engine::general_purpose::STANDARD.encode(b"text-bytes");
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "attach_files",
-        "id": window_id,
-        "files": [
-            {
-                "source": "inline",
-                "filename": "notes.txt",
-                "mime_type": "text/plain",
-                "size": 10,
-                "data_base64": payload
-            }
-        ]
-    }))
-    .expect("deserialize attach files event");
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let worktree = probe.session.as_ref().unwrap().worktree_path.clone();
 
+    let payload = base64::engine::general_purpose::STANDARD.encode(b"text-bytes");
+    let event: FrontendEvent = qualified_attachment_event(
+        &runtime,
+        &window_id,
+        serde_json::json!({
+            "kind": "attach_files",
+            "id": window_id,
+            "files": [
+                {
+                    "source": "inline",
+                    "filename": "notes.txt",
+                    "mime_type": "text/plain",
+                    "size": 10,
+                    "data_base64": payload
+                }
+            ]
+        }),
+    );
+
+    let input_before = probe.pty.ordinary_input_revision().unwrap();
     let events = runtime.handle_frontend_event("client-1".to_string(), event);
 
-    assert!(events.is_empty());
+    assert_attachment_phase(&events, AttachmentProgressPhase::Queued);
+    assert_attachment_phase(
+        &drain_attachment_work(&mut runtime),
+        AttachmentProgressPhase::Attached,
+    );
+    assert!(
+        probe.pty.ordinary_input_revision().unwrap() == input_before + 1,
+        "the actual owner committed the attachment prompt"
+    );
     let drop_dir = worktree.join(".gwt").join("drop-files");
     let files = fs::read_dir(&drop_dir)
         .expect("read drop dir")
@@ -1416,50 +1434,38 @@ fn file_attachment_event_saves_inline_file_under_worktree() {
 fn file_attachment_event_saves_native_path_under_drop_files() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let worktree = probe.session.as_ref().unwrap().worktree_path.clone();
     let source = temp.path().join("large-host-file.bin");
     fs::write(&source, b"native-bytes").expect("write native source");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
-    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some(tab_id));
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: "session-1".to_string(),
-            agent_id: "codex".to_string(),
-            branch_name: "feature/file-drop".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
-    );
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "attach_files",
-        "id": window_id,
-        "files": [
-            {
-                "source": "native_path",
-                "path": source.display().to_string()
-            }
-        ]
-    }))
-    .expect("deserialize attach files event");
 
+    let event: FrontendEvent = qualified_attachment_event(
+        &runtime,
+        &window_id,
+        serde_json::json!({
+            "kind": "attach_files",
+            "id": window_id,
+            "files": [
+                {
+                    "source": "native_path",
+                    "path": source.display().to_string()
+                }
+            ]
+        }),
+    );
+
+    let input_before = probe.pty.ordinary_input_revision().unwrap();
     let events = runtime.handle_frontend_event("client-1".to_string(), event);
 
-    assert!(events.is_empty());
+    assert_attachment_phase(&events, AttachmentProgressPhase::Queued);
+    assert_attachment_phase(
+        &drain_attachment_work(&mut runtime),
+        AttachmentProgressPhase::Attached,
+    );
+    assert!(
+        probe.pty.ordinary_input_revision().unwrap() == input_before + 1,
+        "the actual owner committed the attachment prompt"
+    );
     let drop_dir = worktree.join(".gwt").join("drop-files");
     let files = fs::read_dir(&drop_dir)
         .expect("read drop dir")
@@ -1483,21 +1489,10 @@ fn file_attachment_event_saves_native_path_under_drop_files() {
 fn file_attachment_event_saves_uploaded_file_under_drop_files() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let worktree = probe.session.as_ref().unwrap().worktree_path.clone();
     let uploaded_path = temp.path().join("upload.tmp");
     fs::write(&uploaded_path, b"uploaded-bytes").expect("write uploaded temp");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
-    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some(tab_id));
     runtime
         .attachment_uploads
         .insert(
@@ -1510,38 +1505,37 @@ fn file_attachment_event_saves_uploaded_file_under_drop_files() {
             },
         )
         .expect("register upload");
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: "session-1".to_string(),
-            agent_id: "codex".to_string(),
-            branch_name: "feature/file-drop".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
-    );
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "attach_files",
-        "id": window_id,
-        "files": [
-            {
-                "source": "uploaded",
-                "upload_id": "upload-1",
-                "filename": "Browser Large.bin",
-                "mime_type": "application/octet-stream",
-                "size": 14
-            }
-        ]
-    }))
-    .expect("deserialize attach files event");
 
+    let event: FrontendEvent = qualified_attachment_event(
+        &runtime,
+        &window_id,
+        serde_json::json!({
+            "kind": "attach_files",
+            "id": window_id,
+            "files": [
+                {
+                    "source": "uploaded",
+                    "upload_id": "upload-1",
+                    "filename": "Browser Large.bin",
+                    "mime_type": "application/octet-stream",
+                    "size": 14
+                }
+            ]
+        }),
+    );
+
+    let input_before = probe.pty.ordinary_input_revision().unwrap();
     let events = runtime.handle_frontend_event("client-1".to_string(), event);
 
-    assert!(events.is_empty());
+    assert_attachment_phase(&events, AttachmentProgressPhase::Queued);
+    assert_attachment_phase(
+        &drain_attachment_work(&mut runtime),
+        AttachmentProgressPhase::Attached,
+    );
+    assert!(
+        probe.pty.ordinary_input_revision().unwrap() == input_before + 1,
+        "the actual owner committed the attachment prompt"
+    );
     let drop_dir = worktree.join(".gwt").join("drop-files");
     let files = fs::read_dir(&drop_dir)
         .expect("read drop dir")
@@ -1560,93 +1554,32 @@ fn file_attachment_event_saves_uploaded_file_under_drop_files() {
 
 #[test]
 fn file_attachment_operation_dispatches_failed_progress_without_prompt_on_stage_failure() {
-    let temp = tempdir().expect("tempdir");
+    let temp = tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let event = qualified_attachment_event(
+        &runtime,
+        &window_id,
+        serde_json::json!({
+            "kind":"attach_files", "id":window_id, "operation_id":"attachment-op-fail",
+            "files":[{"source":"native_path","path":temp.path().display().to_string()}]
+        }),
     );
-    let (mut runtime, recorded_events) =
-        sample_runtime_with_events(temp.path(), vec![tab], Some(tab_id));
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: "session-1".to_string(),
-            agent_id: "codex".to_string(),
-            branch_name: "feature/file-drop".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
+    let before = probe.pty.ordinary_input_revision();
+    assert_attachment_phase(
+        &runtime.handle_frontend_event("client-1".into(), event),
+        AttachmentProgressPhase::Queued,
     );
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "attach_files",
-        "id": window_id,
-        "operation_id": "attachment-op-fail",
-        "files": [
-            {
-                "source": "native_path",
-                "path": temp.path().display().to_string()
-            }
-        ]
-    }))
-    .expect("deserialize operation attach files event");
-
-    let events = runtime.handle_frontend_event("client-1".to_string(), event);
-
-    assert!(
-            events.iter().any(|event| matches!(
-                &event.event,
-                BackendEvent::AttachmentProgress {
-                    id,
-                    operation_id,
-                    phase: AttachmentProgressPhase::Queued,
-                    ..
-                } if id == &window_id && operation_id == "attachment-op-fail"
-            )),
-            "operation-aware attachment handling should acknowledge queued progress immediately: {events:?}"
-        );
-    wait_for_recorded_event("failed attachment progress", &recorded_events, |events| {
-        events.iter().any(|event| {
-            matches!(
-                recorded_project_payload(event),
-                UserEvent::Dispatch(dispatched)
-                    if dispatched.iter().any(|outbound| matches!(
-                        &outbound.event,
-                        BackendEvent::AttachmentProgress {
-                            id,
-                            operation_id,
-                            phase: AttachmentProgressPhase::Failed,
-                            message: Some(message),
-                            ..
-                        } if id == &window_id
-                            && operation_id == "attachment-op-fail"
-                            && message.contains("not a file")
-                    ))
-            )
-        })
-    });
-    {
-        let events = recorded_events.lock().expect("event log");
-        assert!(
-            !events.iter().any(|event| matches!(
-                recorded_project_payload(event),
-                UserEvent::AttachmentPromptReady { .. }
-            )),
-            "failed staging must not enqueue terminal prompt injection"
-        );
-    }
+    let events = drain_attachment_work(&mut runtime);
+    assert_attachment_phase(&events, AttachmentProgressPhase::Failed);
+    assert!(!events.iter().any(|event| matches!(
+        event.event,
+        BackendEvent::AttachmentProgress {
+            phase: AttachmentProgressPhase::Attached,
+            ..
+        }
+    )));
+    assert_eq!(probe.pty.ordinary_input_revision(), before);
 }
 
 #[test]
@@ -1698,62 +1631,43 @@ fn file_attachment_copy_reports_byte_progress() {
 fn file_attachment_event_saves_prepared_files_incrementally() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let worktree = temp.path().join("repo");
-    fs::create_dir_all(&worktree).expect("create worktree");
-    let tab_id = "tab-1";
-    let raw_window_id = "agent-1";
-    let window_id = combined_window_id(tab_id, raw_window_id);
-    let tab = sample_project_tab_with_window_at(
-        tab_id,
-        raw_window_id,
-        worktree.clone(),
-        WindowPreset::Agent,
-        WindowProcessStatus::Running,
-    );
-    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some(tab_id));
-    runtime.active_agent_sessions.insert(
-        window_id.clone(),
-        ActiveAgentSession {
-            window_id: window_id.clone(),
-            session_id: "session-1".to_string(),
-            agent_id: "codex".to_string(),
-            branch_name: "feature/file-drop".to_string(),
-            display_name: "Codex".to_string(),
-            worktree_path: worktree.clone(),
-            agent_project_root: worktree.display().to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            tab_id: tab_id.to_string(),
-        },
-    );
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let worktree = probe.session.as_ref().unwrap().worktree_path.clone();
     let valid_payload = base64::engine::general_purpose::STANDARD.encode(b"saved-first");
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "attach_files",
-        "id": window_id,
-        "files": [
-            {
-                "source": "inline",
-                "filename": "first.txt",
-                "mime_type": "text/plain",
-                "size": 11,
-                "data_base64": valid_payload
-            },
-            {
-                "source": "inline",
-                "filename": "invalid.txt",
-                "mime_type": "text/plain",
-                "size": 4,
-                "data_base64": "not base64"
-            }
-        ]
-    }))
-    .expect("deserialize attach files event");
+    let event: FrontendEvent = qualified_attachment_event(
+        &runtime,
+        &window_id,
+        serde_json::json!({
+            "kind": "attach_files",
+            "id": window_id,
+            "files": [
+                {
+                    "source": "inline",
+                    "filename": "first.txt",
+                    "mime_type": "text/plain",
+                    "size": 11,
+                    "data_base64": valid_payload
+                },
+                {
+                    "source": "inline",
+                    "filename": "invalid.txt",
+                    "mime_type": "text/plain",
+                    "size": 4,
+                    "data_base64": "not base64"
+                }
+            ]
+        }),
+    );
 
     let events = runtime.handle_frontend_event("client-1".to_string(), event);
 
-    assert!(
-        events.is_empty(),
-        "invalid later attachment must not inject a partial prompt",
+    assert_attachment_phase(&events, AttachmentProgressPhase::Queued);
+    let before = probe.pty.ordinary_input_revision();
+    assert_attachment_phase(
+        &drain_attachment_work(&mut runtime),
+        AttachmentProgressPhase::Failed,
     );
+    assert_eq!(probe.pty.ordinary_input_revision(), before);
     let drop_dir = worktree.join(".gwt").join("drop-files");
     let files = fs::read_dir(&drop_dir)
         .expect("read drop dir")
@@ -1805,9 +1719,473 @@ fn file_attachment_event_ignores_non_agent_terminal_window() {
 
     let events = runtime.handle_frontend_event("client-1".to_string(), event);
 
-    assert!(events.is_empty());
+    assert_attachment_phase(&events, AttachmentProgressPhase::Failed);
     assert!(
         !worktree.join(".gwt").join("drop-files").exists(),
         "non-agent terminal file drop must not create files"
     );
+}
+
+#[test]
+fn attachment_outer_project_refusals_reply_without_staging() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let target = serde_json::json!({
+        "project_key": context.project_key.to_string(),
+        "session_id": probe.session.as_ref().unwrap().id,
+        "host_id": "correlation-only-host",
+        "runtime_incarnation": probe.incarnation
+    });
+    let path = temp.path().join("unconsumed-upload");
+    fs::write(&path, b"body").unwrap();
+    runtime
+        .attachment_uploads
+        .insert(
+            "outer-upload".into(),
+            UploadedAttachment {
+                path: path.clone(),
+                filename: "notes.txt".into(),
+                mime_type: None,
+                size: 4,
+            },
+        )
+        .unwrap();
+    let request = |window: &str, op: &str| {
+        serde_json::from_value(serde_json::json!({
+        "kind":"attach_files", "id":window, "operation_id":op, "expected_target":target,
+        "files":[{"source":"uploaded","upload_id":"outer-upload","filename":"notes.txt","size":4}]
+    })).unwrap()
+    };
+    let before = probe.pty.ordinary_input_revision();
+    let unavailable = runtime.handle_frontend_event_in_scope(
+        "client-original".into(),
+        request(&id, "outer-missing"),
+        &ClientScope::Project(gwt_core::repo_hash::ProjectKey::parse("0000000000000000").unwrap()),
+    );
+    let mut stale_context = context.clone();
+    stale_context.generation += 1;
+    let foreign = runtime.handle_frontend_event_for_project(
+        &stale_context,
+        "client-original".into(),
+        request(&id, "outer-foreign"),
+    );
+    let hub = runtime.handle_frontend_event_in_scope(
+        "client-original".into(),
+        request(&id, "outer-hub"),
+        &ClientScope::Hub,
+    );
+    let mut reasons = Vec::new();
+    for (events, window, op) in [
+        (unavailable, id.as_str(), "outer-missing"),
+        (foreign, id.as_str(), "outer-foreign"),
+        (hub, id.as_str(), "outer-hub"),
+    ] {
+        assert_eq!(
+            events.len(),
+            1,
+            "each actual outer ingress must visibly refuse"
+        );
+        assert_eq!(
+            events[0].target,
+            gwt::project_transport::DispatchTarget::Client("client-original".into())
+        );
+        let wire = serde_json::to_value(&events[0].event).unwrap();
+        assert_eq!(wire["id"], window);
+        assert_eq!(wire["operation_id"], op);
+        assert_eq!(wire["expected_target"], target);
+        assert_eq!(wire["phase"], "failed");
+        reasons.push(wire["message"].clone());
+    }
+    assert_eq!(reasons[0], reasons[1]);
+    assert_eq!(reasons[0], reasons[2]);
+    assert_eq!(fs::read(&path).unwrap(), b"body");
+    assert!(runtime
+        .attachment_uploads
+        .take("outer-upload")
+        .unwrap()
+        .is_some());
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture")
+    };
+    assert!(tasks.lock().unwrap().is_empty());
+    assert_eq!(probe.pty.ordinary_input_revision(), before);
+}
+
+#[test]
+fn attachment_legacy_body_is_visibly_refused_before_staging_or_input() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let before = probe.pty.ordinary_input_revision();
+    let request = serde_json::from_value(serde_json::json!({
+        "kind":"paste_image", "id":id, "data_base64":"not even base64", "mime_type":"image/png"
+    }))
+    .unwrap();
+    let events = runtime.handle_frontend_event("legacy-client".into(), request);
+    assert_eq!(events.len(), 1);
+    let wire = serde_json::to_value(&events[0].event).unwrap();
+    assert_eq!(wire["kind"], "attachment_progress");
+    assert_eq!(wire["phase"], "failed");
+    assert!(wire["message"].as_str().unwrap().contains("Reload"));
+    assert!(!probe
+        .session
+        .as_ref()
+        .unwrap()
+        .worktree_path
+        .join(".gwt/drop-files")
+        .exists());
+    assert_eq!(probe.pty.ordinary_input_revision(), before);
+}
+
+#[test]
+fn attachment_busy_writer_refuses_without_queueing_and_exact_receipt_writes_once() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let request = |runtime: &AppRuntime| {
+        qualified_attachment_event(
+            runtime,
+            &id,
+            serde_json::json!({
+                "kind":"attach_files", "id":id, "files":[{"source":"inline", "filename":"notes.txt", "size":4,
+                "data_base64":base64::engine::general_purpose::STANDARD.encode(b"body")}]
+            }),
+        )
+    };
+    let held = probe.pty.reserve_input_transaction().unwrap();
+    let before = probe.pty.ordinary_input_revision().unwrap();
+    let event = request(&runtime);
+    assert_attachment_phase(
+        &runtime.handle_frontend_event("client".into(), event),
+        AttachmentProgressPhase::Queued,
+    );
+    assert_attachment_phase(
+        &drain_attachment_work(&mut runtime),
+        AttachmentProgressPhase::Failed,
+    );
+    assert_eq!(probe.pty.ordinary_input_revision().unwrap(), before);
+    drop(held);
+    assert_eq!(
+        probe.pty.ordinary_input_revision().unwrap(),
+        before,
+        "no queued attachment writes on reservation release"
+    );
+    let event = request(&runtime);
+    let queued = runtime.handle_frontend_event("client".into(), event);
+    assert_attachment_phase(&queued, AttachmentProgressPhase::Queued);
+    assert_eq!(probe.pty.ordinary_input_revision().unwrap(), before);
+    let events = drain_attachment_work(&mut runtime);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                e.event,
+                BackendEvent::AttachmentProgress {
+                    phase: AttachmentProgressPhase::Attached,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(probe.pty.ordinary_input_revision().unwrap(), before + 1);
+    assert!(
+        probe.pty.has_unsent_user_input(),
+        "physical body did not append Enter/CR"
+    );
+    assert!(
+        drain_attachment_work(&mut runtime).is_empty(),
+        "no automatic replay"
+    );
+}
+
+#[test]
+fn attachment_captured_staging_target_and_dispatched_completion_never_rebind() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let request = qualified_attachment_event(
+        &runtime,
+        &id,
+        serde_json::json!({"kind":"attach_files","id":id,
+        "files":[{"source":"inline","filename":"notes.txt","size":4,"data_base64":"Ym9keQ=="}]}),
+    );
+    runtime.handle_frontend_event("original-client".into(), request);
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture")
+    };
+    let tasks = tasks.clone();
+    let stage = tasks.lock().unwrap().pop().unwrap();
+    stage();
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        panic!("recorded fixture")
+    };
+    let recorded = recorded.clone();
+    let captured = std::mem::take(&mut *recorded.lock().unwrap())
+        .into_iter()
+        .filter_map(|event| runtime.accept_project_completion(event))
+        .find_map(|event| match event {
+            UserEvent::AttachmentPromptReady { operation, prompt } => Some((operation, prompt)),
+            _ => None,
+        })
+        .unwrap();
+    let (operation, prompt) = captured;
+    let before = probe.pty.ordinary_input_revision();
+    let original_session = runtime.active_agent_sessions[&id].session_id.clone();
+    runtime
+        .active_agent_sessions
+        .get_mut(&id)
+        .unwrap()
+        .session_id = "replacement-session".into();
+    // Stale scoped envelopes must reach the no-start classifier, not silently vanish.
+    let mut stale = operation.context.clone();
+    stale.generation += 1;
+    let event = UserEvent::ProjectCompletion {
+        context: stale,
+        event: Box::new(UserEvent::AttachmentPromptReady {
+            operation: operation.clone(),
+            prompt: prompt.clone(),
+        }),
+    };
+    let Some(UserEvent::Dispatch(refused)) = runtime.accept_project_completion(event) else {
+        panic!("correlated no-start must survive stale wrapper")
+    };
+    assert_attachment_phase(&refused, AttachmentProgressPhase::Failed);
+    assert!(tasks.lock().unwrap().is_empty());
+    assert_eq!(probe.pty.ordinary_input_revision(), before);
+    runtime
+        .active_agent_sessions
+        .get_mut(&id)
+        .unwrap()
+        .session_id = original_session;
+    assert_attachment_phase(
+        &runtime.inject_attachment_prompt_events(*operation, prompt),
+        AttachmentProgressPhase::Injecting,
+    );
+    runtime
+        .active_agent_sessions
+        .get_mut(&id)
+        .unwrap()
+        .session_id = "replacement-session".into();
+    let events = drain_attachment_work(&mut runtime);
+    assert_attachment_phase(&events, AttachmentProgressPhase::OutcomeUnknown);
+    assert!(!events.iter().any(|e| matches!(
+        e.event,
+        BackendEvent::AttachmentProgress {
+            phase: AttachmentProgressPhase::Attached,
+            ..
+        }
+    )));
+    assert_eq!(
+        probe.pty.ordinary_input_revision(),
+        before.map(|v| v + 1),
+        "dispatched original owner may have written despite adoption change"
+    );
+}
+
+#[test]
+fn attachment_completion_requires_typed_original_receipt_and_timeout_is_unknown() {
+    use crate::app_runtime::RemoteRuntimeCommandKind;
+    use gwt::project_runtime::events::{
+        OwnerAttachmentInputOutcome as Outcome, OwnerAttachmentInputReason as Reason,
+        OwnerAttachmentInputReceipt, OwnerCommand, OwnerInputObservation,
+    };
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+    let event = qualified_attachment_event(
+        &runtime,
+        &id,
+        serde_json::json!({"kind":"attach_files","id":id,
+        "files":[{"source":"inline","filename":"notes.txt","size":4,"data_base64":"Ym9keQ=="}]}),
+    );
+    runtime.handle_frontend_event("original-client".into(), event);
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture")
+    };
+    let work = std::mem::take(&mut *tasks.lock().unwrap());
+    for task in work {
+        task();
+    }
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        panic!("recorded fixture")
+    };
+    let completed = std::mem::take(&mut *recorded.lock().unwrap());
+    let operation = completed
+        .into_iter()
+        .filter_map(|event| runtime.accept_project_completion(event))
+        .find_map(|event| match event {
+            UserEvent::AttachmentPromptReady { operation, .. } => Some(operation),
+            _ => None,
+        })
+        .unwrap();
+    let completion = super::super::RemoteRuntimeCommandCompletion {
+        context: operation.context.clone(),
+        connection_id: operation.connection_id,
+        identity: operation.identity.clone(),
+        id: operation.id.clone(),
+        incarnation: operation.expected_target.runtime_incarnation,
+        kind: super::super::RemoteRuntimeCommandKind::AttachmentInput(operation.clone()),
+        approval_resolution_started: false,
+        result: Ok(None),
+        attachment_outcome: None,
+        input_command_id: None,
+    };
+    // Ordinary ok/input_observation or a missing private receipt proves nothing.
+    assert_attachment_phase(
+        &runtime.handle_remote_runtime_command_complete(completion.clone()),
+        AttachmentProgressPhase::OutcomeUnknown,
+    );
+    let mut timeout = completion.clone();
+    timeout.result = Err("project command timed out".into());
+    assert_attachment_phase(
+        &runtime.handle_remote_runtime_command_complete(timeout),
+        AttachmentProgressPhase::OutcomeUnknown,
+    );
+    let receipt = OwnerAttachmentInputReceipt {
+        tag: "attachment_input_receipt".into(),
+        schema_version: 1,
+        pane_id: operation.owner_pane_id.clone(),
+        incarnation: operation.expected_target.runtime_incarnation,
+        session_id: operation.expected_target.session_id.clone(),
+        outcome: Outcome::NotStarted,
+        reason: Some(Reason::WriterUnavailable),
+        input_observation: None,
+    };
+    let mut no_start = completion.clone();
+    no_start.attachment_outcome = Some(receipt.clone());
+    assert_attachment_phase(
+        &runtime.handle_remote_runtime_command_complete(no_start.clone()),
+        AttachmentProgressPhase::Failed,
+    );
+    let original_session = runtime.active_agent_sessions[&id].session_id.clone();
+    runtime
+        .active_agent_sessions
+        .get_mut(&id)
+        .unwrap()
+        .session_id = "replacement-session".into();
+    assert_attachment_phase(
+        &runtime.handle_remote_runtime_command_complete(no_start),
+        AttachmentProgressPhase::OutcomeUnknown,
+    );
+    runtime
+        .active_agent_sessions
+        .get_mut(&id)
+        .unwrap()
+        .session_id = original_session;
+    let mut written = receipt;
+    written.outcome = Outcome::Written;
+    written.reason = None;
+    // An attachment ACK cannot clear an undelivered desktop input lane.
+    for chunk in ["first", "second"] {
+        runtime.terminal_input_events(&id, chunk);
+    }
+    let in_flight = runtime.runtimes[&id].input_in_flight.unwrap();
+    let observation = OwnerInputObservation {
+        revision: runtime.runtimes[&id]
+            .input_observation
+            .map_or(1, |previous| previous.revision + 1),
+        has_unsent_user_input: false,
+        human_input_elapsed_ms: None,
+    };
+    written.input_observation = Some(observation);
+    let mut matching = completion.clone();
+    matching.attachment_outcome = Some(written.clone());
+    assert_attachment_phase(
+        &runtime.handle_remote_runtime_command_complete(matching.clone()),
+        AttachmentProgressPhase::Attached,
+    );
+    assert!(runtime.runtimes[&id]
+        .input_observation
+        .is_some_and(
+            |current| current.revision == observation.revision && !current.has_unsent_user_input
+        ));
+    assert!(runtime.pane_has_unsent_user_input(&id));
+    assert_eq!(runtime.runtimes[&id].input_in_flight, Some(in_flight));
+    let pending = &runtime.runtimes[&id].pending_input_commands;
+    assert!(
+        pending.len() == 1
+            && matches!(pending.front(), Some((OwnerCommand::Input {
+        id: pane_id, incarnation, data,
+    }, RemoteRuntimeCommandKind::Input { reply_client: None, .. }))
+        if pane_id == &operation.owner_pane_id
+            && *incarnation == operation.expected_target.runtime_incarnation
+            && data.as_slice() == b"second")
+    );
+    assert!(drain_browser_owner_input(&mut runtime).is_empty());
+    assert!(
+        runtime.runtimes[&id].input_in_flight.is_none()
+            && runtime.runtimes[&id].pending_input_commands.is_empty()
+            && runtime.pane_has_unsent_user_input(&id)
+    );
+    written.input_observation = Some(OwnerInputObservation {
+        revision: runtime.runtimes[&id].input_observation.unwrap().revision + 1,
+        ..observation
+    });
+    matching.attachment_outcome = Some(written.clone());
+    assert_attachment_phase(
+        &runtime.handle_remote_runtime_command_complete(matching),
+        AttachmentProgressPhase::Attached,
+    );
+    assert!(!runtime.pane_has_unsent_user_input(&id));
+    written.session_id = "different-session".into();
+    let mut wrong = completion;
+    wrong.attachment_outcome = Some(written);
+    assert_attachment_phase(
+        &runtime.handle_remote_runtime_command_complete(wrong),
+        AttachmentProgressPhase::OutcomeUnknown,
+    );
+}
+
+#[test]
+fn attachment_missing_contract_and_stale_runtime_refuse_before_upload_take() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let path = temp.path().join("contract-upload");
+    fs::write(&path, b"body").unwrap();
+    runtime
+        .attachment_uploads
+        .insert(
+            "contract-upload".into(),
+            UploadedAttachment {
+                path: path.clone(),
+                filename: "notes.txt".into(),
+                mime_type: None,
+                size: 4,
+            },
+        )
+        .unwrap();
+    let valid = serde_json::json!({"kind":"attach_files","id":id,"operation_id":"original-op",
+        "expected_target":attachment_target(&runtime,&id),
+        "files":[{"source":"uploaded","upload_id":"contract-upload","filename":"notes.txt","size":4}]});
+    let before = probe.pty.ordinary_input_revision();
+    let mut missing_target = valid.clone();
+    missing_target
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_target");
+    let mut missing_op = valid.clone();
+    missing_op.as_object_mut().unwrap().remove("operation_id");
+    let mut stale = valid;
+    stale["expected_target"]["runtime_incarnation"] = serde_json::json!(probe.incarnation + 1);
+    for value in [missing_target, missing_op, stale] {
+        let event = serde_json::from_value(value).unwrap();
+        let events = runtime.handle_frontend_event("original-client".into(), event);
+        assert_eq!(events.len(), 1);
+        assert_attachment_phase(&events, AttachmentProgressPhase::Failed);
+    }
+    assert_eq!(probe.pty.ordinary_input_revision(), before);
+    assert_eq!(fs::read(&path).unwrap(), b"body");
+    assert!(runtime
+        .attachment_uploads
+        .take("contract-upload")
+        .unwrap()
+        .is_some());
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture")
+    };
+    assert!(tasks.lock().unwrap().is_empty());
 }

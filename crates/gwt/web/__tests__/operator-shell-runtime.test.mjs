@@ -4,11 +4,137 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
+import { createUiStateStore } from "../ui-state-store.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
 const runtimeCpuUnitsPattern =
   /aggregate CPU.*logical-core-normalized host share.*process rows.*1 core\s*=\s*100%/i;
+
+test("Issues strip reads shared attention summaries on model-only updates", async () => {
+  const { subscribeIssueMonitorStatus } = await importOperatorShell();
+  const { document } = parseHTML(html);
+  const model = createUiStateStore({ status: { enabled: false }, decisionAttention: {
+    count: null, summary: "",
+  } }, { scheduleFrame: run => { run(); return () => {}; } });
+  const unsubscribe = subscribeIssueMonitorStatus(document, model);
+  const cell = document.getElementById("op-strip-issue-monitor");
+  const attention = "Awaiting attention 2 | Needs human 1 | Review holds 1 | PM steering 1";
+  model.update(state => ({ ...state, decisionAttention: { count: 2, summary: attention } }));
+  assert.ok(cell.title.includes(attention));
+  // SPEC #5016 AC-HS2: the strip must not recombine component summaries itself.
+  model.update(state => ({ ...state, humanAttention: { count: 9, summary: "Needs human 9", byIssue: {} } }));
+  assert.equal(cell.title.includes("Needs human 9"), false);
+  model.update(state => ({ ...state, decisionAttention: { count: 0,
+    summary: "Awaiting attention 0 | Needs human 0 | Review holds 0 | PM steering 0" } }));
+  assert.match(cell.title, /Awaiting attention 0/);
+  assert.equal(document.getElementById("op-strip-issue-monitor-value").textContent, "Off");
+  model.update(state => ({ ...state, status: { enabled: true, state: "active" },
+    counts: { queue: 3, active: 1, maxActive: 2 } }));
+  assert.equal(document.getElementById("op-strip-issue-monitor-value").textContent, "Running · 3 queued · 1 of 2 active");
+  model.update(state => ({ ...state, counts: { queue: 0, active: 0, maxActive: 0 } }));
+  assert.equal(document.getElementById("op-strip-issue-monitor-value").textContent, "Running · 0 queued · 0 of 0 active");
+  model.update(state => ({ ...state, decisionAttention: { count: null, summary: "" },
+    status: { ...state.status, needs_human_count: 2 } }));
+  const count = document.getElementById("op-strip-needs-human");
+  assert.equal(count.hidden, false);
+  assert.equal(count.textContent, "Needs human 2");
+  assert.match(cell.getAttribute("aria-label"), /Needs human 2/);
+  model.update(state => ({ ...state, status: { ...state.status, needs_human_count: 0 } }));
+  assert.equal(count.hidden, false);
+  assert.equal(count.textContent, "Needs human 0");
+  model.update(state => ({ ...state, status: { enabled: false } }));
+  assert.equal(count.hidden, true);
+  unsubscribe();
+});
+
+test("BLOCK tooltips in the strip and Works heading read the same Work projection summary", async () => {
+  const { subscribeWorkAttentionSummary, applyTelemetryCounts } = await importOperatorShell();
+  const { createActiveWorkProjectionModel } = await import("../issue-other-surface.js");
+  const { createWorksSurface } = await import("../works-surface.js");
+  const { document } = parseHTML(html);
+  const store = value => createUiStateStore(value, { scheduleFrame: run => { run(); return () => {}; } });
+  const { model, applyActiveWorkProjectionReceiveEvent: receive } = createActiveWorkProjectionModel();
+  const unsubscribe = subscribeWorkAttentionSummary(document, model);
+  const surface = createWorksSurface({ document, workProjectionModel: model,
+    windowCatalogModel: store({ catalog: { appState: { tabs: [] }, runtimeStates: {} } }),
+    activityModel: store({ agents: [] }), rosterModel: store({ members: [] }),
+    summaryModel: store({ running: 3, block: 7, idle: 0, error: 0 }), mountTerminal() {}, mountPreview() {} });
+  applyTelemetryCounts(document, { running: 3, waiting: 7 });
+  const strip = document.querySelector(".op-status-strip__cell--waiting");
+  const heading = surface.element.querySelector('[data-count="block"]');
+  const unchangedCounts = () => {
+    assert.equal(document.getElementById("op-strip-waiting").textContent, "7");
+    assert.equal(heading.textContent, "7", "Workspace counts never replace agent BLOCK counts");
+  };
+  for (const reason of ["Await token", "Await review"]) {
+    receive({ kind: "active_work_projection", projection: { id: "project",
+      active_works: [{ id: "w", title: "Ship change", blocked_reason: reason }] } });
+    const expected = model.read().projection.attentionSummary.summary;
+    // Initial delivery is frame-batched; awaiting its task observes the actual subscription.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(strip.title, expected);
+    assert.equal(heading.parentElement.title, expected);
+    unchangedCounts();
+  }
+  receive({ kind: "active_work_projection", projection: null });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(strip.title, "");
+  assert.equal(heading.parentElement.title, "");
+  unchangedCounts();
+  unsubscribe(); surface.dispose(); model.dispose();
+});
+
+test("runtime health batches a frame into the same latest immutable cell and detail snapshot", async () => {
+  const { subscribeRuntimeHealth } = await importOperatorShell();
+  assert.equal(typeof subscribeRuntimeHealth, "function");
+  const { document, window } = parseHTML(html);
+  const frames = new Set();
+  const model = createUiStateStore(null, {
+    scheduleFrame(callback) { frames.add(callback); return () => frames.delete(callback); },
+  });
+  const unsubscribe = subscribeRuntimeHealth(document, model);
+  const cell = document.getElementById("op-strip-runtime-health-value");
+  const initial = cell.textContent;
+  model.update(() => ({ state: "warn", cpu_percent: 40, processes: [] }));
+  const payload = { state: "hot", cpu_percent: 80, memory_bytes: 1024 ** 3,
+    processes: [{ pid: 7, name: "original", cpu_percent: 80, memory_bytes: 1024 ** 3 }] };
+  model.update(() => payload);
+  const previous = model.read();
+  assert.equal(previous.cpu_percent, 80, "model reads stay synchronous");
+  assert.equal(cell.textContent, initial, "updates must wait for the display frame");
+  assert.equal(frames.size, 1, "a burst schedules only one display frame");
+  const flush = () => {
+    const callbacks = [...frames];
+    frames.clear();
+    callbacks.forEach(callback => callback());
+  };
+  payload.processes[0].name = "mutated";
+  payload.cpu_percent = 5;
+  flush();
+  const detail = document.getElementById("op-runtime-health-detail");
+  detail.querySelector('[data-sort="cpu"]')?.dispatchEvent(new window.Event("click"));
+  assert.equal(cell.textContent, "High 80% 1.0G");
+  assert.match(detail.textContent, /original/);
+  assert.doesNotMatch(detail.textContent, /mutated/);
+  assert.equal(previous.processes[0].name, "original");
+  model.update(() => ({ state: "ok", cpu_percent: 5, processes: [] }));
+  assert.equal(cell.textContent, "High 80% 1.0G");
+  flush();
+  assert.match(cell.textContent, /^OK 5%/);
+  assert.doesNotMatch(detail.textContent, /original/);
+  assert.equal(previous.cpu_percent, 80);
+  const last = cell.textContent;
+  model.update(() => ({ state: "warn", cpu_percent: 50 }));
+  assert.equal(frames.size, 1);
+  const cancelled = [...frames][0];
+  unsubscribe();
+  assert.equal(frames.size, 0, "unmount cancels the pending display frame");
+  cancelled();
+  model.update(() => ({ state: "hot", cpu_percent: 90 }));
+  assert.equal(cell.textContent, last);
+  assert.equal(frames.size, 0);
+});
 
 test("clock uses second boundaries and cancels all work while hidden", async () => {
   const { wireStatusStripClock } = await importOperatorShell();
@@ -167,50 +293,18 @@ test("Operator shell keeps the Command Rail always visible with no reveal state 
   }
 });
 
-test("FR-047 (anshin): MISSION cell shows done/total and converges to complete", async () => {
+test("Issue #3340 AS-03: runtime counts never render MISSION completion", async () => {
   const { applyTelemetryCounts } = await importOperatorShell();
   assert.equal(typeof applyTelemetryCounts, "function");
   const { document } = parseHTML(html);
 
-  const missionCell = () =>
-    document.querySelector(".op-status-strip__cell--mission");
-  const missionValue = () => document.getElementById("op-strip-mission");
-
-  // In-progress mission: 2 of 5 agents done.
-  applyTelemetryCounts(document, { done: 2, agents: 5 });
-  assert.equal(missionValue()?.textContent, "2/5");
-  assert.equal(
-    missionCell()?.classList.contains("op-status-strip__cell--complete"),
-    false,
-    "in-progress mission must not be marked complete",
-  );
-
-  // No agents: the cell collapses to the em dash placeholder.
-  applyTelemetryCounts(document, { agents: 0 });
-  assert.equal(missionValue()?.textContent, "—");
-  assert.equal(
-    missionCell()?.classList.contains("op-status-strip__cell--complete"),
-    false,
-    "an empty fleet is not a converged mission",
-  );
-
-  // Full convergence: every agent done flips the positive complete state.
-  applyTelemetryCounts(document, { done: 4, agents: 4 });
-  assert.equal(missionValue()?.textContent, "4/4");
-  assert.equal(
-    missionCell()?.classList.contains("op-status-strip__cell--complete"),
-    true,
-    "all agents done marks the mission complete",
-  );
-
-  // Regressing away from convergence clears the complete state again.
-  applyTelemetryCounts(document, { done: 1, agents: 4 });
-  assert.equal(missionValue()?.textContent, "1/4");
-  assert.equal(
-    missionCell()?.classList.contains("op-status-strip__cell--complete"),
-    false,
-    "dropping below full convergence removes the complete state",
-  );
+  applyTelemetryCounts(document, { running: 2, idle: 1, waiting: 1, error: 1, branches: 4, done: 5, agents: 5 });
+  assert.ok(!document.getElementById("op-strip-mission"), "no MISSION value");
+  assert.ok(!document.querySelector(".op-status-strip__cell--mission, .op-status-strip__cell--complete"), "no completion cell");
+  for (const [id, value] of Object.entries({ running: "2", idle: "1", waiting: "1", error: "1", branches: "4" })) {
+    assert.equal(document.getElementById(`op-strip-${id}`).textContent, value);
+  }
+  assert.ok(document.getElementById("op-briefing"), "Mission Briefing remains available");
 });
 
 test("Runtime health renderer updates severity-first compact PERF values", async () => {
@@ -236,11 +330,11 @@ test("Runtime health renderer updates severity-first compact PERF values", async
   const cell = document.getElementById("op-strip-runtime-health");
   const value = document.getElementById("op-strip-runtime-health-value");
   assert.equal(cell?.dataset.state, "warn");
-  assert.equal(value?.textContent, "WARN 42% 768M");
-  assert.match(cell?.getAttribute("title") ?? "", /processes: 3/);
-  assert.match(cell?.getAttribute("title") ?? "", /dropped: \+2/);
+  assert.equal(value?.textContent, "Elevated 42% 768M");
+  assert.match(cell?.getAttribute("title") ?? "", /Processes: 3/);
+  assert.match(cell?.getAttribute("title") ?? "", /Dropped events: \+2/);
   assert.match(cell?.getAttribute("title") ?? "", runtimeCpuUnitsPattern);
-  assert.match(cell?.getAttribute("aria-label") ?? "", /WARN.*42%.*768M/i);
+  assert.match(cell?.getAttribute("aria-label") ?? "", /Elevated.*42%.*768M/);
   assert.match(cell?.getAttribute("aria-label") ?? "", runtimeCpuUnitsPattern);
 
   cell?.dispatchEvent(new window.Event("focus", { bubbles: true }));
@@ -301,10 +395,10 @@ test("Runtime health renderer shows structured diagnostic hover detail", async (
   assert.equal(processRows.length, 2);
   assert.equal(
     document.getElementById("op-strip-runtime-health-value")?.textContent,
-    "HOT 100% 2.0G",
+    "High 100% 2.0G",
     "legacy aggregate payloads must clamp to the host-share ceiling",
   );
-  assert.match(summary?.textContent ?? "", /HOT/);
+  assert.match(summary?.textContent ?? "", /StateHigh/);
   assert.match(summary?.textContent ?? "", /100%/);
   assert.doesNotMatch(summary?.textContent ?? "", /501%/);
   assert.match(summary?.textContent ?? "", /2.0G/);
@@ -818,7 +912,7 @@ test("Issue #3884 AC-3: RUNNING cell breaks out inline-terminal agents", async (
 
   applyTelemetryCounts(document, { running: 6, running_inline: 5 });
   assert.equal(document.getElementById("op-strip-running")?.textContent, "6");
-  assert.equal(inline()?.textContent, "5 inline");
+  assert.equal(inline()?.textContent, "5 in Issues");
   assert.equal(inline()?.hidden, false);
   assert.match(
     runningCell()?.title || "",
@@ -833,4 +927,152 @@ test("Issue #3884 AC-3: RUNNING cell breaks out inline-terminal agents", async (
   // Counts that omit the breakdown (legacy callers) keep the slot hidden.
   applyTelemetryCounts(document, { running: 2 });
   assert.equal(inline()?.hidden, true);
+});
+
+// AC-5: the project owner lane is independent of the browser connection.
+test("project health renders its immutable latest frame without changing ONLINE", async () => {
+  const { subscribeProjectOwnerHealth } = await importOperatorShell();
+  const { document } = parseHTML(html);
+  const frames = new Set();
+  const model = createUiStateStore(null, {
+    scheduleFrame(callback) { frames.add(callback); return () => frames.delete(callback); },
+  });
+  const unsubscribe = subscribeProjectOwnerHealth(document, model);
+  const cell = document.querySelector("[data-project-owner-health]");
+  const initial = cell.dataset.state;
+  const health = { state: "degraded", detail: "Project connection lost" };
+  model.update(() => health);
+  health.state = "healthy";
+  assert.equal(cell.dataset.state, initial, "receive only commits immutable data until the display frame");
+  const flush = () => { const pending = [...frames]; frames.clear(); pending.forEach(callback => callback()); };
+  flush();
+  assert.equal(cell.dataset.state, "degraded");
+  assert.match(cell.textContent, /unavailable/i);
+  assert.equal(cell.title, "Project connection lost");
+  assert.equal(document.querySelector('[data-role="connection-label"]').textContent, "Connected");
+  model.update(() => ({ state: "healthy", detail: null }));
+  flush();
+  assert.equal(cell.dataset.state, "healthy");
+  assert.match(cell.textContent, /ready/i);
+  model.update(() => ({ state: "degraded" }));
+  unsubscribe();
+  assert.equal(frames.size, 0, "unmount cancels the pending frame");
+});
+
+
+test("Issue #6992: wedged recovery requires a current explicit confirmation", async () => {
+  const { subscribeProjectOwnerHealth } = await importOperatorShell();
+  const { document } = parseHTML(html);
+  const frames = new Set();
+  const model = createUiStateStore(null, {
+    scheduleFrame(callback) { frames.add(callback); return () => frames.delete(callback); },
+  });
+  const sent = [];
+  const unsubscribe = subscribeProjectOwnerHealth(document, model, { send: message => { sent.push(message); return "sent"; } });
+  const flush = () => { const pending = [...frames]; frames.clear(); pending.forEach(callback => callback()); };
+  model.update(() => ({ state: "wedged", recovery_id: "wedge-test-1", detail: "Health timed out repeatedly" })); flush();
+  const cell = document.querySelector("[data-project-owner-health]");
+  assert.equal(cell.dataset.state, "wedged");
+  assert.match(cell.textContent, /Not responding/);
+  const restart = cell.querySelector("[data-owner-restart]");
+  assert.ok(restart);
+  restart.click();
+  const modal = document.querySelector("#owner-restart-modal");
+  const dialog = modal.querySelector(".modal-shell");
+  assert.equal(dialog.getAttribute("role"), "dialog");
+  assert.equal(dialog.getAttribute("aria-modal"), "true");
+  for (const primitive of ["modal-header", "modal-body", "modal-footer"]) assert.ok(dialog.querySelector(`.${primitive}`));
+  assert.match(modal.textContent, /all agents/i);
+  assert.match(modal.textContent, /SIGTERM.*SIGKILL/s);
+  assert.equal(sent.length, 0, "opening the dialog grants no termination authority");
+  modal.querySelector("[data-owner-restart-cancel]").click();
+  assert.equal(sent.length, 0);
+  restart.click();
+  model.update(() => ({ state: "healthy" })); flush();
+  assert.equal(modal.classList.contains("open"), false, "recovery invalidates stale confirmation");
+  assert.equal(restart.hidden, true);
+  model.update(() => ({ state: "wedged", recovery_id: "wedge-test-1" })); flush();
+  restart.click();
+  model.update(() => ({ state: "wedged", recovery_id: "wedge-test-2" }));
+  modal.querySelector("[data-owner-restart-confirm]").click();
+  assert.equal(sent.length, 0, "receive invalidates confirmation before its display frame");
+  flush();
+  assert.equal(modal.classList.contains("open"), false, "a different wedged incarnation invalidates the old confirmation");
+  modal.querySelector("[data-owner-restart-confirm]").click();
+  assert.equal(sent.length, 0);
+  restart.click();
+  modal.querySelector("[data-owner-restart-confirm]").click();
+  assert.deepEqual(sent, [{ kind: "restart_wedged_owner", confirmed: true, recovery_id: "wedge-test-2" }]);
+  assert.equal(modal.classList.contains("open"), false);
+  assert.equal(restart.disabled, true, "duplicate clicks do not replay confirmation");
+  model.update(() => ({ state: "wedged", recovery_id: "wedge-test-2", detail: "Diagnostics could not be saved; retry available" })); flush();
+  assert.equal(restart.disabled, false, "a fresh health observation allows retry after backend refusal");
+  restart.click();
+  assert.equal(modal.classList.contains("open"), true);
+  assert.equal(sent.length, 1, "retry still requires a new explicit confirmation");
+  modal.querySelector("[data-owner-restart-cancel]").click();
+  unsubscribe();
+  assert.equal(document.querySelector("#owner-restart-modal"), null);
+});
+
+test("Issue #7519: all four running counters read the same server aggregate", async () => {
+  const { applyTelemetryCounts } = await importOperatorShell();
+  const { createProjectPageMetadata } = await import("../project-page-metadata.js");
+  const { createWorksSurface } = await import("../works-surface.js");
+  const { createAgentsSurface } = await import("../agents-surface.js");
+  const { document, window: domWindow } = parseHTML(html);
+  const frames = new Set();
+  const scheduleFrame = fn => { frames.add(fn); return () => frames.delete(fn); };
+  const flush = () => { while (frames.size) for (const fn of [...frames]) { frames.delete(fn); fn(); } };
+  document.hasFocus = () => false;
+  const window = { addEventListener() {}, navigator: {}, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const metadata = createProjectPageMetadata({ document, window, scheduleFrame, send() {} });
+  metadata.setProjectName("Repo");
+  // The census disagrees with the server on purpose: no surface may recount it.
+  const windows = [{ id: "a", session_id: "s", preset: "codex", status: "running" }];
+  const activity = { count: 1, agents: [{ window_id: "a", session_id: "s", runtime_incarnation: 1 }] };
+  const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows } }] } };
+  const store = value => createUiStateStore(value, { scheduleFrame });
+  const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store(activity),
+    rosterModel: store({ members: [] }), systemSettingsModel: store({ worksPreviewLines: 3 }), summaryModel: metadata.summary,
+    windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
+  document.body.append(works.element);
+  const agents = createAgentsSurface({ document, summaryModel: metadata.summary,
+    windowCatalogModel: store({ catalog }), activityModel: store(activity), rosterModel: store({ members: [] }) });
+  document.body.append(agents.element);
+  const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
+  const start = appSource.indexOf("function recomputeOperatorTelemetry() {");
+  let depth = 0, end = appSource.indexOf("{", start);
+  do { if (appSource[end] === "{") depth += 1; else if (appSource[end] === "}") depth -= 1; end += 1; } while (depth > 0);
+  const definition = appSource.slice(start, end);
+  const dependencies = { window: { __operatorShell: { applyTelemetryCounts: () => {} } },
+    projectAgentSummaryModel: metadata.summary, projectAgentSummary: () => null,
+    agentActivityModel: { read: () => activity }, windowCatalogModel: { read: () => ({ catalog }) },
+    presetSupportsWaitingStatus: () => true, activeWorkItemsFromProjection: () => [],
+    applyOperatorTelemetryCounts: counts => applyTelemetryCounts(document, counts) };
+  const recomputeStrip = Function(...Object.keys(dependencies), `${definition}; return recomputeOperatorTelemetry;`)(...Object.values(dependencies));
+  const surfaces = () => {
+    const [, run, block] = document.title.match(/(\d+) running · (\d+) blocked/);
+    const strip = id => document.getElementById(`op-strip-${id}`).textContent;
+    const heading = key => works.element.querySelector(`[data-count="${key}"]`).textContent;
+    return {
+      title: { running: run, block },
+      strip: { running: strip("running"), block: strip("waiting"), idle: strip("idle"), error: strip("error") },
+      works: { running: heading("running"), block: heading("block"), idle: heading("idle"), error: heading("error") },
+    };
+  };
+  for (const [revision, aggregate] of [[1, { running_count: 3, block_count: 2, idle_count: 1, error_count: 1 }],
+    [2, { running_count: 0, block_count: 4, idle_count: 0, error_count: 0 }]]) {
+    metadata.update({ ...aggregate, unread: false, revision });
+    flush(); recomputeStrip();
+    const { title, strip, works: heading } = surfaces();
+    const expected = { running: String(aggregate.running_count), block: String(aggregate.block_count),
+      idle: String(aggregate.idle_count), error: String(aggregate.error_count) };
+    assert.deepEqual(strip, expected, "the status strip renders the server summary");
+    assert.deepEqual(heading, expected, "the Works heading renders the server summary");
+    assert.deepEqual(title, { running: expected.running, block: expected.block }, "the tab title renders the server summary");
+    assert.equal(agents.element.querySelector(".roster-active").textContent, `Running ${expected.running}`);
+    assert.equal(works.element.querySelector(".works-active"), null, "Works shows a single running count");
+  }
+  works.dispose(); agents.dispose();
 });

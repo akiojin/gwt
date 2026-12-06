@@ -38,14 +38,23 @@ fn live_harness_requires_explicit_project_surface_suppression() {
 #[test]
 fn project_open_surfaces_have_ci_runnable_browser_coverage() {
     let spec = read("crates/gwt/playwright/tests/project-open-surfaces.spec.ts");
+    let (deterministic, live) = spec
+        .split_once(
+            "test('live backend-only context refuses a shell until a visible Project receipt'",
+        )
+        .expect("project-open coverage retains its isolated-backend receipt scenario");
 
     assert!(
         spec.contains("gotoLiveGwt(page, APP_URL"),
         "the project-open spec must exercise the shared live harness against the rendered frontend"
     );
     assert!(
-        !spec.contains("test.skip("),
+        !deterministic.contains("test.skip("),
         "the deterministic project-open spec must run in the existing CI browser job"
+    );
+    assert!(
+        live.contains("test.skip(!base || !checkHome"),
+        "only the real-backend scenario requires an isolated server and HOME"
     );
     for contract in [
         "#project-picker",
@@ -75,6 +84,27 @@ fn playwright_config_does_not_claim_unused_visual_snapshots() {
             "unused visual-regression setting `{dead_contract}` must not remain in the Playwright config"
         );
     }
+}
+
+#[test]
+fn playwright_config_opens_headed_chromium_off_screen_without_minimizing() {
+    let config = read("crates/gwt/playwright/playwright.config.ts");
+
+    assert!(
+        config.contains("launchOptions") && config.contains("--window-position=-32000,-32000"),
+        "headed Chromium must open off screen so verify.run does not steal focus (#6977)"
+    );
+    assert!(
+        !config.contains("--start-minimized"),
+        "a minimized window reports document.visibilityState hidden and breaks focus specs (#6977)"
+    );
+    // macOS clamps --window-position back onto the display, where the real
+    // cursor and other workers' windows deliver native mouse events (#7755).
+    assert!(
+        config.contains("process.platform === \"darwin\"")
+            && config.contains("Browser.setWindowBounds"),
+        "headed Chromium on macOS must be moved off the display after launch (#7755)"
+    );
 }
 
 #[test]

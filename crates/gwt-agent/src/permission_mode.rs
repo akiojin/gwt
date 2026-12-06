@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::custom::CustomCodingAgent;
@@ -43,7 +43,7 @@ use crate::types::{AgentId, LaunchRoute};
 pub enum PermissionLaunchSource {
     /// A human pressed Start Work in the GUI.
     StartWork,
-    /// A saved Issue Monitor launch profile.
+    /// A saved Issues launch profile.
     IssueMonitorProfile,
     /// The Launch Wizard's last-used settings for this agent.
     LaunchWizardLastSettings,
@@ -51,7 +51,7 @@ pub enum PermissionLaunchSource {
     ResumeOrAdopt,
     /// A `PhaseLaunchPacket` materialized for a phase hand-off.
     PhaseLaunchPacket,
-    /// An Issue Monitor launch made with no window and nobody watching.
+    /// An Issues launch made with no window and nobody watching.
     SilentIssueMonitor,
     /// A `$gwt-execute` prompt launch.
     GwtExecute,
@@ -280,7 +280,7 @@ pub struct PermissionModeDecision {
     /// Set when the materialized launch failed the mapping check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped_evidence: Option<String>,
-    pub decided_at: DateTime<Utc>,
+    pub decided_at: UtcTimestamp,
 }
 
 impl Default for PermissionModeDecision {
@@ -301,7 +301,7 @@ impl Default for PermissionModeDecision {
             recovery_action: "Build the launch through `AgentLaunchBuilder` so the permission mode decision is recorded.".to_string(),
             provider_mapping: ProviderSkipMapping::unsupported(String::new()),
             dropped_evidence: None,
-            decided_at: DateTime::<Utc>::UNIX_EPOCH,
+            decided_at: UtcTimestamp::UNIX_EPOCH,
         }
     }
 }
@@ -365,7 +365,7 @@ pub fn decide(inputs: &PermissionModeInputs<'_>) -> PermissionModeDecision {
 /// Re-decide an already-materialized launch.
 ///
 /// Two launch surfaces only identify themselves — or only force
-/// skip-permissions — *after* the config exists: the Issue Monitor stamps its
+/// skip-permissions — *after* the config exists: Issues stamps its
 /// own route onto a request the wizard already built. Re-deciding from the
 /// mapping the first decision resolved keeps the recorded verdict describing
 /// the launch that actually ships, instead of the one the builder guessed at.
@@ -461,7 +461,7 @@ fn decide_with_mapping(
         recovery_action,
         provider_mapping: mapping,
         dropped_evidence: None,
-        decided_at: Utc::now(),
+        decided_at: UtcTimestamp::now(),
     }
 }
 

@@ -22,13 +22,16 @@
 //   imported as a sibling module.
 // - getIndexStatus: per-project shared index status snapshot owned by the
 //   Project Index surface instance created in app.js (E3).
-import { createInteractionGuard } from "/interaction-guard.js";
-import { renderIndexSettingsPanel } from "/index-settings-panel.js";
-import { renderCustomAgentEnvEditor } from "/custom-agent-env-editor.js";
+import { createInteractionGuard } from "./interaction-guard.js";
+import { renderIndexSettingsPanel } from "./index-settings-panel.js";
+import { renderCustomAgentEnvEditor } from "./custom-agent-env-editor.js";
+import { renderHookCenterPanel, hookRepairUnavailableReason } from "./hook-center-panel.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { setControlExplanation } from "./control-explanations.js";
+import { createRepositoryLabelChip } from "./ui-content.js";
+import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
+import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
 
-function renderUpdateSettingsStatus(panel, status) {
+function renderUpdateSettingsStatus(panel, status, send) {
   const document = panel.ownerDocument;
   panel.replaceChildren();
   const values = document.createElement("p");
@@ -36,6 +39,10 @@ function renderUpdateSettingsStatus(panel, status) {
   const configured = status.auto_apply_updates;
   values.textContent = `Saved: ${configured == null ? "Default (Off)" : configured ? "On" : "Off"} · Effective: ${status.auto_apply_updates_effective ? "On" : "Off"}`;
   panel.appendChild(values);
+  // Issue #7248 AC-2: the last settled apply (outcome, target, expected /
+  // observed version, time) and this session's last apply error, whatever the
+  // update CTA status was when it arrived.
+  renderApplyOutcome();
   const drain = status.update_drain;
   const pending = document.createElement("p");
   pending.className = "settings-help";
@@ -58,6 +65,44 @@ function renderUpdateSettingsStatus(panel, status) {
   }
   if (!list.children.length) pending.textContent += " · waiting for quiet observations";
   panel.appendChild(list);
+
+  function renderApplyOutcome() {
+    const result = status.last_apply_result;
+    const line = document.createElement("p");
+    line.className = "settings-help";
+    line.dataset.updateLastApplyResult = "true";
+    if (!result) {
+      line.textContent = "Last update: none recorded";
+    } else if (result.outcome === "failure") {
+      line.setAttribute("role", "alert");
+      line.textContent = `Last update: Failed · v${result.from_version} → v${result.to_version} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}`
+        + (result.message ? ` · ${result.message}` : "");
+    } else {
+      line.textContent = `Last update: Succeeded · v${result.from_version} → v${result.to_version} · observed v${result.observed_version} · ${result.recorded_at}`;
+    }
+    panel.appendChild(line);
+    const error = status.last_apply_error;
+    if (error) {
+      const errorLine = document.createElement("p");
+      errorLine.className = "settings-help";
+      errorLine.dataset.updateLastApplyError = "true";
+      errorLine.setAttribute("role", "alert");
+      errorLine.textContent = `Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`;
+      panel.appendChild(errorLine);
+    }
+    if (!error && result?.outcome !== "failure") return;
+    const openLog = document.createElement("button");
+    openLog.type = "button";
+    openLog.className = "wizard-button is-compact";
+    openLog.dataset.updateOpenLog = "true";
+    openLog.textContent = "Open update log";
+    openLog.addEventListener("click", () => {
+      const message = { kind: "open_update_log" };
+      if (error?.log_path) message.log_path = error.log_path;
+      send?.(message);
+    });
+    panel.appendChild(openLog);
+  }
 }
 
 function settingsTabId(windowId, tabId) {
@@ -81,8 +126,8 @@ function supportedAgentVersion(value) {
 // SPEC #5017: maintain the built-in catalog without changing launch profiles.
 function renderSupportedAgentsPanel(panel, agents, options) {
   const document = panel.ownerDocument;
-  panel.replaceChildren();
   if (agents === null) {
+    panel.replaceChildren();
     const loading = document.createElement("p");
     loading.className = "settings-help";
     loading.setAttribute("role", "status");
@@ -93,26 +138,30 @@ function renderSupportedAgentsPanel(panel, agents, options) {
   const send = options?.send || (() => {});
   const maintenance = options?.maintenanceByAgent || new Map();
   const busy = Array.from(maintenance.values()).some((entry) => entry.pending);
-  const automaticLabel = document.createElement("label");
+  // Keep the local checkbox mounted while catalog tables advance in a frame.
+  const automaticLabel = panel.querySelector(".settings-checkbox-label") || document.createElement("label");
+  for (const child of [...panel.childNodes]) if (child !== automaticLabel) child.remove();
   automaticLabel.className = "settings-checkbox-label";
-  const automatic = document.createElement("input");
+  const automatic = automaticLabel.querySelector("input") || document.createElement("input");
   automatic.type = "checkbox";
   automatic.className = "settings-checkbox";
   automatic.setAttribute("aria-label", "Automatically update agents");
   automatic.checked = options?.autoUpdate === true;
   automatic.disabled = busy;
-  automatic.addEventListener("change", () => {
+  automatic.onchange = () => {
     send({ kind: "set_agent_auto_update", enabled: automatic.checked });
-  });
-  automaticLabel.appendChild(automatic);
-  automaticLabel.appendChild(document.createTextNode("Automatically update agents"));
-  panel.appendChild(automaticLabel);
+  };
+  if (!automatic.parentNode) {
+    automaticLabel.appendChild(automatic);
+    automaticLabel.appendChild(document.createTextNode("Automatically update agents"));
+  }
+  if (automaticLabel.parentNode !== panel) panel.appendChild(automaticLabel);
   const help = document.createElement("p");
   help.className = "settings-help";
   help.textContent = "At the next app startup, update installed agents with a verified update route and a known newer version. "
-    + "Updates require no open agent windows or pending launches, including the Project Manager. "
-    + "Nothing is installed automatically. Manual installs and updates are refused while agent windows are running; "
-    + "close them and retry. Update failures leave launches available.";
+    + "A tool is skipped while an agent window, including the Project Manager, is running it. "
+    + "Nothing is installed automatically. Manual installs and updates of a tool are refused while an agent window "
+    + "is running that tool; close those windows and retry. Update failures leave launches available.";
   panel.appendChild(help);
   const globalResult = maintenance.get("");
   if (globalResult?.message) {
@@ -184,15 +233,16 @@ function renderSupportedAgentsPanel(panel, agents, options) {
     const result = maintenance.get(agent.id);
     if (result?.message) {
       const status = document.createElement("p");
-      status.className = "settings-status";
+      status.className = "settings-status settings-agent-maintenance-result";
+      status.dataset.agentMaintenanceId = agent.id;
       status.setAttribute("role", result.success === false ? "alert" : "status");
-      status.textContent = result.message;
+      status.textContent = `${agent.name}: ${result.message}`;
       if (result.before_version || result.after_version) {
         status.textContent += ` Before: ${result.before_version || "Unknown (version unavailable)"}. `
           + `After: ${result.after_version || "Unknown (version unavailable)"}.`;
       }
       status.title = status.textContent;
-      actions.appendChild(status);
+      panel.appendChild(status);
     }
     row.appendChild(actions);
   }
@@ -209,29 +259,14 @@ function scopeSettingsControlIds(panel) {
   }
 }
 
-export function mountProjectManagerSettingsPanel(
-  document,
-  parent,
-  pmSettingsPanel,
-  windowId = "shared",
-) {
-  const panel = document.createElement("section");
-  panel.className = "settings-panel hidden";
-  panel.setAttribute("role", "tabpanel");
-  panel.dataset.settingsPanel = "project-manager";
-  panel.id = `settings-${windowId}-panel-project-manager`;
-  panel.setAttribute(
-    "aria-labelledby",
-    `settings-${windowId}-tab-project-manager`,
-  );
-  parent.appendChild(panel);
-  pmSettingsPanel?.mount?.(panel);
-  return panel;
-}
+
 
 function renderIssuesSettingsPanel(panel, options) {
-  const { project, status, send, launchControls = [] } = options;
+  const { project, status, send, launchControls = [], catalog = {}, autonomyControl = null } = options;
   const document = panel.ownerDocument;
+  const labelsScrollTop = panel.querySelector(".settings-label-options")?.scrollTop ?? 0;
+  const focusedLabel = panel.dataset.pendingLabelFocus ?? (panel.contains(document.activeElement) ? document.activeElement?.dataset.repositoryLabel : undefined);
+  const restoreRefreshFocus = panel.contains(document.activeElement) && document.activeElement?.dataset.action === "refresh-repository-labels";
   panel.replaceChildren();
   const heading = document.createElement("h3");
   heading.className = "settings-section-heading";
@@ -273,50 +308,47 @@ function renderIssuesSettingsPanel(panel, options) {
     return input;
   };
   const launch = group("Launch control");
-  for (const [action, name] of [["monitor-autonomous", "Autonomous"], ["monitor-toggle", "Monitoring"]]) {
+  // Issue #7728: monitoring has no switch of its own. It follows the one
+  // project stop/start, shared with the Hub project list.
+  if (autonomyControl) {
+    const field = document.createElement("div");
+    field.className = "settings-field";
+    field.dataset.settingsLaunchAction = "project-autonomy";
+    const caption = document.createElement("span");
+    caption.textContent = "Project";
+    field.append(caption, autonomyControl.element);
+    setControlExplanation(autonomyControl.element, "Stop or start this project. Stopping halts new Issue assignments and the Project Manager patrol together; agents already working finish first.", "settings-project-autonomy");
+    launch.appendChild(field);
+  }
+  for (const [action, name, key, kind] of [
+    ["monitor-autonomous", "Autonomous", "autonomous_mode", "set_issue_monitor_autonomous_mode"],
+  ]) {
     const slot = document.createElement("span");
-    const control = launchControls.find(control => control.dataset.action === action);
-    if (control) slot.appendChild(control);
+    let control = launchControls.find(control => control.dataset.action === action);
+    if (!control) {
+      control = document.createElement("input");
+      control.type = "checkbox";
+      control.className = "settings-checkbox";
+      control.dataset.action = action;
+      control.setAttribute("aria-label", name);
+      control.addEventListener("change", () => {
+        const enabled = control.checked;
+        control.checked = control.dataset.confirmed === "true";
+        send({ kind, enabled });
+      });
+    }
+    control.checked = status?.[key] === true;
+    control.dataset.confirmed = String(control.checked);
+    control.disabled = !status;
+    setControlExplanation(control, "Allow eligible issues to run without waiting for human approval. Also send structured gwt feedback without a dialog; free text is excluded. This is separate from Auto capacity. Feedback needs existing GH_TOKEN/GITHUB_TOKEN credentials; GitHub CLI sign-in alone keeps it unsent.", `settings-${action}`);
+    slot.appendChild(control);
     row(launch, name, slot).dataset.settingsLaunchAction = action;
   }
-  const max = field(launch, "Max active", "number", status?.max_active_agents ?? 0);
-  const capacityExplanation = "Maximum number of issue agents the monitor may run at once. Auto uses the current recommended capacity; Manual sets a fixed maximum.";
-  setControlExplanation(max, capacityExplanation, "settings-max-active");
-  launch.insertBefore(max.closest("label"), launch.querySelector('[data-settings-launch-action="monitor-toggle"]'));
-  max.min = "1";
-  max.step = "1";
-  const mode = document.createElement("select");
-  mode.className = "settings-select";
-  mode.setAttribute("aria-label", "Max active mode");
-  setControlExplanation(mode, "Choose Automatic capacity from current system limits, or Manual to set a fixed maximum.", "settings-max-active-mode");
-  for (const [value, name] of [["auto", "Auto"], ["manual", "Manual"]]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = name;
-    option.selected = value === (status?.max_active_agents_override == null ? "auto" : "manual");
-    mode.appendChild(option);
-  }
-  max.disabled = status?.max_active_agents_override == null;
-  const capacity = document.createElement("span");
-  capacity.className = "settings-issues-capacity";
-  setControlExplanation(capacity, capacityExplanation, "settings-capacity");
-  max.replaceWith(capacity);
-  capacity.append(mode, max);
-  mode.addEventListener("change", () => {
-    max.disabled = mode.value === "auto";
-    if (!max.disabled && !(Number.isInteger(Number(max.value)) && Number(max.value) > 0)) max.value = "1";
-    send({ kind: "set_issue_monitor_max_active_agents",
-      max_active_agents: mode.value === "auto" ? null : Number(max.value) });
-  });
-  max.addEventListener("change", () => {
-    const value = Number(max.value);
-    if (!max.disabled && Number.isInteger(value) && value > 0) send({ kind: "set_issue_monitor_max_active_agents", max_active_agents: value });
-  });
   const replenishment = group("Refill");
   const refill = field(replenishment, "Auto-refill", "checkbox", status?.terminal_queue_auto_refill);
-  const limit = field(replenishment, "Refill limit", "number", status?.terminal_queue_auto_refill_limit ?? 3);
+  const limit = field(replenishment, "Refill limit", "number", status?.terminal_queue_auto_refill_limit ?? 0);
   setControlExplanation(refill, "Automatically add eligible issues to the launch queue when it has fewer issues than the refill limit.", "settings-auto-refill");
-  setControlExplanation(limit, "Target number of eligible issues kept in the launch queue by Auto-refill. 0 disables automatic refill.", "settings-refill-limit");
+  setControlExplanation(limit, "Target number of eligible issues kept in the launch queue by Auto-refill. Turning Auto-refill on with 0 uses the default limit of 3.", "settings-refill-limit");
   limit.min = "0";
   limit.step = "1";
   const saveRefill = () => {
@@ -325,9 +357,78 @@ function renderIssuesSettingsPanel(panel, options) {
   };
   refill.addEventListener("change", saveRefill);
   limit.addEventListener("change", saveRefill);
-  const labels = field(group("Target"), "Allowed labels", "text", (status?.allowed_labels || []).join(", "));
-  setControlExplanation(labels, "Comma-separated labels. Only matching issues enter the launch queue.", "settings-allowed-labels");
-  labels.addEventListener("change", () => send({ kind: "set_issue_monitor_allowed_labels", allowed_labels: [...new Set(labels.value.split(",").map(v => v.trim()).filter(Boolean))] }));
+  const target = group("Target");
+  const labels = document.createElement("div");
+  labels.className = "settings-label-options";
+  labels.setAttribute("role", "group");
+  labels.setAttribute("aria-label", "Allowed labels");
+  setControlExplanation(labels, "Only matching issues enter the launch queue. Select one or more repository labels, or clear all selections to allow every label.", "settings-allowed-labels");
+  const help = document.createElement("p");
+  help.className = "settings-help";
+  help.textContent = "Match any selected label. No selection allows all labels.";
+  target.appendChild(help);
+  target.appendChild(labels);
+  const labelKey = name => name.replace(/[A-Z]/g, character => character.toLowerCase());
+  const selected = new Set(status?.allowed_labels || []);
+  const available = new Map((catalog.labels || []).map(label => [labelKey(label.name), label]));
+  const names = [...available.values()].map(label => label.name)
+    .concat([...selected].filter(name => !available.has(labelKey(name))));
+  for (const name of names) {
+    const label = document.createElement("label");
+    label.className = "settings-label-option";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.setAttribute("aria-label", name);
+    checkbox.dataset.repositoryLabel = name;
+    const wasSelected = [...selected].some(value => labelKey(value) === labelKey(name));
+    checkbox.checked = wasSelected;
+    checkbox.disabled = options.labelsPending === true;
+    checkbox.addEventListener("change", () => {
+      const next = [...selected].filter(value => labelKey(value) !== labelKey(name));
+      if (checkbox.checked) next.push(name);
+      checkbox.checked = wasSelected;
+      panel.dataset.pendingLabelFocus = name;
+      for (const input of labels.querySelectorAll("input")) input.disabled = true;
+      send({ kind: "set_issue_monitor_allowed_labels", allowed_labels: next });
+    });
+    label.appendChild(checkbox);
+    label.appendChild(createRepositoryLabelChip(document, name, available.get(labelKey(name))?.color));
+    if (catalog.loaded && !available.has(labelKey(name))) {
+      const missing = document.createElement("span");
+      missing.className = "settings-help";
+      missing.textContent = "Unavailable on GitHub";
+      label.appendChild(missing);
+    }
+    labels.appendChild(label);
+  }
+  if (!names.length) {
+    const empty = document.createElement("p");
+    empty.className = "settings-help";
+    empty.textContent = catalog.loaded ? "This repository has no labels." : "Loading repository labels…";
+    labels.appendChild(empty);
+  }
+  if (catalog.error) {
+    const error = document.createElement("p");
+    error.className = "settings-help";
+    error.setAttribute("role", "alert");
+    error.textContent = catalog.error;
+    target.appendChild(error);
+  }
+  const refresh = document.createElement("button");
+  refresh.type = "button";
+  refresh.className = "wizard-button is-compact";
+  refresh.textContent = "Refresh labels";
+  refresh.dataset.action = "refresh-repository-labels";
+  refresh.setAttribute("aria-label", "Refresh repository labels");
+  refresh.addEventListener("click", () => send({ kind: "get_repository_labels", refresh: true }));
+  target.appendChild(refresh);
+  if (restoreRefreshFocus) refresh.focus({ preventScroll: true });
+  else if (focusedLabel !== undefined && !options.labelsPending) {
+    const replacement = [...labels.querySelectorAll("input")].find(input => input.dataset.repositoryLabel === focusedLabel);
+    (replacement || refresh).focus({ preventScroll: true });
+    delete panel.dataset.pendingLabelFocus;
+  }
+  labels.scrollTop = labelsScrollTop;
 }
 
 function renderCandidateSaveError(panel, event) {
@@ -341,7 +442,7 @@ function renderCandidateSaveError(panel, event) {
     feedback.textContent = event.message;
     feedback.dataset.kind = "error";
     feedback.setAttribute("role", "alert");
-    const field = event.message.match(/\b(prefer_for|agent_id|model|reasoning|session_mode|runtime_target|docker_service|windows_shell|skip_permissions|fast_mode)\b/)?.[1];
+    const field = event.message.match(/\b(prefer_for|agent_member_id|agent_id|model|reasoning|session_mode|runtime_target|docker_service|docker_lifecycle_intent|windows_shell|skip_permissions|fast_mode)\b/)?.[1];
     const row = panel.candidateSaveTarget?.closest("fieldset") || panel;
     const rejectedTag = event.message.match(/prefer_for entry ("(?:\\.|[^"\\])*")/)?.[1];
     const rejectedInput = rejectedTag && [...panel.querySelectorAll('[data-profile-field="prefer_for"]')]
@@ -378,9 +479,23 @@ function reconcileCandidateSave(panel, event) {
       // Even a successful normalization must not move a live text cursor.
       if (input === focused) continue;
       const key = input.dataset.profileField;
+      if (key === "model" || key === "reasoning") continue;
+      if (input.dataset.inheritedDefault !== undefined && !input.dataset.profileEdited && profile[key] == null) continue;
       if (input.type === "checkbox") input.checked = profile[key] === true;
-      else input.value = key === "prefer_for" ? (profile[key] || []).join(", ")
-        : String(profile[key] ?? (key === "session_mode" ? "Normal" : key === "runtime_target" ? "Host" : ""));
+      else {
+        const saved = key === "prefer_for" ? (profile[key] || []).join(", ")
+          : key === "runtime_target" && profile.runtime_inherit ? "Inherit"
+            : String(profile[key] ?? ({ session_mode: "Normal", runtime_target: "Host", docker_lifecycle_intent: "Connect" }[key] || ""));
+        if (input.localName === "select") {
+          if (![...input.options].some(option => option.value === saved)) {
+            const option = panel.ownerDocument.createElement("option");
+            option.value = saved;
+            option.textContent = saved || "Auto";
+            input.appendChild(option);
+          }
+          [...input.options].find(option => option.value === saved).selected = true;
+        } else input.value = saved;
+      }
     }
   }
   if (!dirty) for (const invalid of panel.querySelectorAll('[aria-invalid="true"]')) invalid.removeAttribute("aria-invalid");
@@ -393,25 +508,189 @@ function reconcileCandidateSave(panel, event) {
   }
 }
 
-function positionIssuesLaunchControls(body) {
-  const open = body.querySelector(".settings-issues-options")?.hasAttribute("open");
-  const summary = body.querySelector(".knowledge-monitor-controls");
-  for (const action of ["monitor-autonomous", "monitor-toggle"]) {
-    const control = body.querySelector(`[data-action="${action}"]`);
-    const slot = body.querySelector(`[data-settings-launch-action="${action}"] > :last-child`);
-    if (!control) continue;
-    if (open) slot?.appendChild(control);
-    else summary?.insertBefore(control, summary.querySelector('[data-action="monitor-settings"]'));
+export function renderMemberTuningControls(host, options) {
+  const { target, choices = null, available = true, launchFields = true, onEdit = () => {}, onRetry = () => {}, onReload = null, onReloadCatalog = null } = options;
+  const editable = available && target?.available !== false;
+  const document = host.ownerDocument;
+  host.dataset.memberTuningHost = "";
+  const identity = target ? `${target.canonical.role}:${target.canonical.member_id}` : "unavailable";
+  if (host.memberTuningIdentity !== identity) {
+    host.replaceChildren(); host.memberTuningIdentity = identity;
+    const owns = control => host.memberTuningIdentity === identity && host.isConnected && control.isConnected && host.contains(control);
+    const title = document.createElement("h4"); title.textContent = target?.canonical.role === "pm" ? "Saved Project Manager profile" : "Saved implementation settings"; host.append(title);
+    // Issue #7647: the agent ledger offers no tool, model or reasoning for a
+    // member; those controls stay in the document, unshown, for the shared
+    // state below.
+    const launchHost = launchFields ? host : host.appendChild(Object.assign(document.createElement("div"), { hidden: true }));
+    if (!launchFields) launchHost.dataset.memberTuningLaunch = "";
+    for (const [key, caption] of [["agent_id", "Tool"], ["model", "Model"], ["reasoning", "Reasoning"]]) {
+      const label = document.createElement("label"); label.className = "settings-field";
+      const text = document.createElement("span"); text.textContent = caption;
+      const selectTool = key === "agent_id" && target?.canonical.role === "implementation";
+      const input = document.createElement(selectTool ? "select" : "input");
+      if (!selectTool) input.type = "text";
+      input.className = selectTool ? "settings-select" : "settings-input";
+      input.dataset.memberTuningField = key; input.setAttribute("aria-label", caption);
+      if (selectTool) {
+        input.addEventListener("change", () => {
+          if (!owns(input) || input.disabled || ![...input.options].some(option => option.value === input.value && !option.disabled)) return;
+          if (input.value !== host.memberTuningAgentId) for (const field of host.querySelectorAll('input[data-member-tuning-field]')) { field.memberComposing = false; field.value = ""; }
+          host.memberTuningOptions.onEdit({ agent_id: input.value });
+        });
+        label.append(text, input); launchHost.append(label); continue;
+      }
+      const list = document.createElement("datalist"); list.id = `member-tuning-${key}-${Math.random().toString(36).slice(2)}`;
+      input.setAttribute("list", list.id); label.append(text, input, list); launchHost.append(label);
+      const edit = composing => { if (owns(input) && !input.disabled) host.memberTuningOptions.onEdit({ [key]: input.value }, { composing }); };
+      input.addEventListener("compositionstart", () => { input.memberComposing = owns(input); if (input.memberComposing) edit(true); });
+      input.addEventListener("compositionend", () => { const completed = input.memberComposing && owns(input); input.memberComposing = false; if (completed) edit(false); });
+      input.addEventListener("input", event => edit(input.memberComposing || event.isComposing === true));
+    }
+    if (target?.canonical.role === "implementation") {
+      for (const [key, caption, choices] of [
+        ["runtime_target", "Runtime", [["", "Inherit launch runtime"], ["Host", "Host"], ["Docker", "Docker"]]],
+        ["skip_permissions", "Permissions", [["", "Inherit launch permissions"], ["false", "Require permission prompts"], ["true", "Skip permission prompts"]]],
+      ]) {
+        const label = document.createElement("label"); label.className = "settings-field";
+        const text = document.createElement("span"); text.textContent = caption;
+        const control = document.createElement("select"); control.className = "settings-select";
+        control.dataset.memberTuningField = key; control.setAttribute("aria-label", caption);
+        for (const [value, name] of choices) { const option = document.createElement("option"); option.value = value; option.textContent = name; control.append(option); }
+        control.addEventListener("change", () => {
+          if (!owns(control) || control.disabled || [...control.options].some(option => option.value === control.value && option.disabled)) return;
+          host.memberTuningOptions.onEdit({ [key]: control.value === "" ? null : key === "skip_permissions" ? control.value === "true" : control.value });
+        });
+        label.append(text, control); host.append(label);
+      }
+      const support = document.createElement("p"); support.className = "settings-help"; support.dataset.permissionsSupport = ""; support.setAttribute("role", "status"); host.append(support);
+      const scope = document.createElement("p"); scope.className = "settings-help";
+      scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form and keeps its prompt-free permission policy; Auto uses tier settings. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
+      const tools = document.createElement("button"); tools.type = "button"; tools.className = "wizard-button"; tools.dataset.action = "manage-tools"; tools.textContent = "Manage tools";
+      tools.title = "Open supported tools to manage installation and updates.";
+      tools.addEventListener("click", () => { if (owns(tools) && !tools.disabled) document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { target: "supported-agents" } })); });
+      host.append(tools);
+      const signIn = document.createElement("button"); signIn.type = "button"; signIn.className = "wizard-button"; signIn.dataset.action = "sign-in-shell"; signIn.textContent = "Open shell for sign-in";
+      signIn.title = "Open a shell and use your tool's native sign-in command. No command runs automatically.";
+      signIn.addEventListener("click", () => { if (owns(signIn) && !signIn.disabled) document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id: "spawn-shell" } })); });
+      host.append(signIn);
+    }
+    if (target?.canonical.role === "pm") {
+      const label = document.createElement("label"); label.className = "settings-field";
+      const caption = document.createElement("span"); caption.textContent = "Speed";
+      const speed = document.createElement("select"); speed.className = "settings-select";
+      speed.dataset.memberTuningField = "speed"; speed.setAttribute("aria-label", "Speed");
+      setControlExplanation(speed, "Ultrafast requires an eligible Codex account and supported model. Provider warnings explain unavailable service tiers. Changes apply after restart.", "pm-speed");
+      speed.addEventListener("change", () => { if (owns(speed) && !speed.disabled) host.memberTuningOptions.onEdit({ speed: speed.value }); });
+      label.append(caption, speed); host.append(label);
+    }
+    const modelUnavailable = document.createElement("p");
+    modelUnavailable.className = "settings-help";
+    modelUnavailable.setAttribute("role", "status");
+    modelUnavailable.dataset.modelUnavailable = "";
+    launchHost.append(modelUnavailable);
+    const catalogStatus = document.createElement("p");
+    catalogStatus.className = "settings-help"; catalogStatus.setAttribute("role", "status");
+    catalogStatus.dataset.modelCatalogStatus = ""; launchHost.append(catalogStatus);
+    const retryCatalog = document.createElement("button"); retryCatalog.type = "button"; retryCatalog.className = "wizard-button";
+    retryCatalog.textContent = "Retry model catalog"; retryCatalog.dataset.action = "retry-model-catalog";
+    retryCatalog.addEventListener("click", () => { if (owns(retryCatalog) && !retryCatalog.disabled) host.memberTuningOptions.onReloadCatalog?.(); });
+    launchHost.append(retryCatalog);
+    const revision = document.createElement("p"); revision.className = "settings-help"; revision.dataset.memberTuningRevision = ""; host.append(revision);
+    const status = document.createElement("p"); status.className = "settings-status"; status.dataset.memberTuningStatus = ""; status.setAttribute("role", "status"); host.append(status);
+    const retry = document.createElement("button"); retry.type = "button"; retry.className = "wizard-button"; retry.textContent = "Retry profile"; retry.dataset.action = "retry-tuning";
+    retry.addEventListener("click", () => { if (owns(retry) && !retry.disabled) host.memberTuningOptions.onRetry(); }); host.append(retry);
+    const reload = document.createElement("button"); reload.type = "button"; reload.className = "wizard-button"; reload.textContent = "Reload profile"; reload.dataset.action = "reload-tuning";
+    reload.addEventListener("click", () => { if (owns(reload) && !reload.disabled) host.memberTuningOptions.onReload?.(); }); host.append(reload);
   }
+  host.memberTuningOptions = { onEdit, onRetry, onReload, onReloadCatalog };
+  host.memberTuningAgentId = target?.draft.agent_id;
+  const catalog = Array.isArray(choices) ? choices : choices?.agents || [];
+  const agentChoices = target?.canonical.role === "pm" && target.canonical.agent_options
+    ? target.canonical.agent_options.map(option => catalog.find(agent => agent.id === option.id) || option) : catalog;
+  const entry = agentChoices.find(agent => agent.id === target?.draft.agent_id);
+  const selectedModel = entry?.models?.find(model => model.value === target?.draft.model);
+  for (const input of host.querySelectorAll("input[data-member-tuning-field]")) {
+    const key = input.dataset.memberTuningField, value = target?.draft[key] ?? "";
+    if (!input.memberComposing && input.value !== value) input.value = value;
+    input.disabled = !target || !editable;
+    input.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === key)));
+    const suggestions = key === "agent_id" ? agentChoices.map(agent => agent.id)
+      : key === "model" ? [...(entry?.models || []).map(model => model.value), ...(entry?.model_suggestions || [])]
+        : (selectedModel?.reasoning_options || entry?.reasoning_options || []).map(option => typeof option === "string" ? option : option.value);
+    const list = input.parentElement.querySelector("datalist"); list.replaceChildren();
+    for (const value of suggestions) {
+      const option = document.createElement("option"); option.value = value;
+      if (key === "model") option.label = entry?.models?.find(model => model.value === value)?.label || value;
+      list.append(option);
+    }
+  }
+  const tool = host.querySelector('select[data-member-tuning-field="agent_id"]');
+  if (tool) {
+    const current = target?.draft.agent_id || "";
+    tool.replaceChildren();
+    for (const agent of agentChoices) { const option = document.createElement("option"); option.value = agent.id; option.textContent = agent.name || agent.id; tool.append(option); }
+    if (!agentChoices.some(agent => agent.id === current)) {
+      const option = document.createElement("option"); option.value = current; option.textContent = `${current || "Tool"} · Catalog unavailable`; option.selected = true; option.disabled = true; tool.append(option);
+    }
+    const selectedTool = [...tool.options].find(option => option.value === current);
+    if (selectedTool) selectedTool.selected = true;
+    tool.disabled = !target || !editable || !agentChoices.length;
+    tool.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === "agent_id")));
+    for (const key of ["runtime_target", "skip_permissions"]) {
+      const control = host.querySelector(`[data-member-tuning-field="${key}"]`), value = target?.draft[key];
+      for (const option of control.options) option.disabled = key === "skip_permissions" && option.value === "true" && entry?.supports_skip_permissions !== true;
+      const selected = [...control.options].find(option => option.value === (value == null ? "" : String(value)));
+      if (selected) selected.selected = true;
+      control.disabled = !target || !editable;
+      control.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === key)));
+    }
+    const support = host.querySelector('[data-permissions-support]');
+    support.textContent = entry?.supports_skip_permissions === true ? "" : entry ? "This tool does not support skipping permission prompts. Use inherited settings or require prompts." : "Permission support is unavailable until the tool catalog loads. Inherited settings and required prompts remain available.";
+    support.hidden = !support.textContent;
+  }
+  const speed = host.querySelector('[data-member-tuning-field="speed"]');
+  if (speed) {
+    const agentId = target?.draft.agent_id;
+    speed.parentElement.hidden = !["codex", "claude"].includes(agentId);
+    speed.disabled = !target || !editable;
+    const selected = agentId === "codex" ? target?.draft.codex_speed || ""
+      : typeof target?.draft.fast_mode === "boolean" ? target.draft.fast_mode ? "fast" : "off" : "";
+    speed.replaceChildren();
+    for (const value of agentId === "codex" ? ["", "off", "fast", "ultrafast"] : ["", "off", "fast"]) {
+      const option = document.createElement("option"); option.value = value;
+      option.textContent = value === "" ? "Agent Settings default" : value === "ultrafast" ? "Ultrafast" : value === "fast" ? "Fast" : "Off";
+      option.selected = value === selected; speed.append(option);
+    }
+    speed.setAttribute("aria-invalid", String(!!target?.error && (!target.field || ["codex_speed", "fast_mode"].includes(target.field))));
+  }
+  const model = target?.draft.model;
+  const unlisted = Boolean(entry && (entry.id === "codex" || entry.models?.length) && model && !selectedModel);
+  const modelUnavailable = host.querySelector("[data-model-unavailable]");
+  modelUnavailable.textContent = unlisted
+    ? `Model ${model} is not listed in the current ${entry.name} catalog. Your value is kept and not replaced; an unlisted model may still be supported.`
+    : "";
+  modelUnavailable.hidden = !unlisted;
+  const catalogStatus = host.querySelector("[data-model-catalog-status]");
+  catalogStatus.textContent = entry?.model_catalog_warning || "";
+  catalogStatus.hidden = !catalogStatus.textContent;
+  const retryCatalog = host.querySelector('[data-action="retry-model-catalog"]');
+  retryCatalog.hidden = !catalogStatus.textContent || !onReloadCatalog;
+  retryCatalog.disabled = !onReloadCatalog;
+  host.querySelector("[data-member-tuning-revision]").textContent = target ? `Revision: ${target.canonical.revision}` : "Settings unavailable. Reload registered members.";
+  host.querySelector("[data-member-tuning-status]").textContent = !editable ? "Settings unavailable. Reload the current profile; your draft is retained." : target?.error || ({ saving: "Saving…", queued: "Saving…", saved: "Saved" }[target?.status] || "");
+  const retry = host.querySelector('[data-action="retry-tuning"]'); retry.hidden = !target?.blocked; retry.disabled = !editable || !!target?.composing || !!target?.pending;
+  host.querySelector('[data-action="reload-tuning"]').disabled = !onReload;
 }
 
 export function renderAgentsSettingsPanel(panel, options) {
-  const { project, profiles, send, availableAgents = null } = options;
+  const { project, profiles, send, availableMembers = null, choices = null, tuningController = null, onReloadProfile = null } = options;
   const document = panel.ownerDocument;
+  for (const unsubscribe of panel.candidateTuningUnsubscribers || []) unsubscribe();
+  panel.candidateTuningUnsubscribers = [];
   panel.replaceChildren();
   panel.dataset.dirty = "false";
-  panel.oninput = () => {
-    panel.dataset.dirty = "true";
+  panel.oninput = event => {
+    if (!event.target.closest("[data-member-tuning-host]")) panel.dataset.dirty = "true";
   };
   const heading = document.createElement("h3");
   heading.className = "settings-section-heading";
@@ -419,7 +698,7 @@ export function renderAgentsSettingsPanel(panel, options) {
   panel.appendChild(heading);
   const help = document.createElement("p");
   help.className = "settings-help";
-  help.textContent = `${project?.project_root || "Open a project"} · Candidates are tried in order. Switch to the next candidate when a provider rejects a launch due to a rate limit. Changes apply to future launches.`;
+  help.textContent = `${project?.project_root || "Open a project"} · Each candidate selects a registered member with a fixed tool. The first member in the list fixes the launch tool. Only selected members using that tool are tried in order. If none is available, new launches wait; tools never switch automatically. Changes apply to future launches.`;
   panel.appendChild(help);
   if (!profiles) {
     help.textContent += " Loading launch profiles…";
@@ -434,7 +713,34 @@ export function renderAgentsSettingsPanel(panel, options) {
     feedback.setAttribute("role", error ? "alert" : "status");
     if (error) panel.dataset.dirty = "true";
   };
+  // Match resolve_agent_id aliases and the backend's provider comparison.
+  const providerAliases = new Map([
+    ["claudecode", "claude"], ["claude-code", "claude"], ["claude code", "claude"],
+    ["grok build", "grok"], ["grok-build", "grok"],
+    ["antigravity", "agy"], ["antigravity cli", "agy"], ["antigravity-cli", "agy"],
+    ["open-code", "opencode"], ["open-claw", "openclaw"],
+    ["hermes agent", "hermes"], ["hermes-agent", "hermes"],
+    ["copilot", "gh"], ["github copilot", "gh"], ["github-copilot", "gh"],
+  ]);
+  const provider = agentId => {
+    const id = String(agentId ?? "").trim().replace(/[A-Z]/g, character => character.toLowerCase());
+    return providerAliases.get(id) || id;
+  };
+  const implementationEligible = member => !member.is_pm && !member.pm_project_key && member.assignment?.role !== "pm";
   const rows = [];
+  const setChoices = (input, options, value) => {
+    input.replaceChildren();
+    const entries = options.map(option => typeof option === "string" ? { value: option, label: option || "Auto" } : option);
+    const saved = String(value ?? "");
+    if (!entries.some(option => option.value === saved)) entries.push({ value: saved, label: saved || "Auto" });
+    for (const entry of entries) {
+      const option = document.createElement("option");
+      option.value = entry.value;
+      option.textContent = entry.label;
+      option.selected = entry.value === saved;
+      input.appendChild(option);
+    }
+  };
   const field = (parent, name, key, value, type = "text", choices = null) => {
     const label = document.createElement("label");
     label.className = "settings-field";
@@ -442,34 +748,44 @@ export function renderAgentsSettingsPanel(panel, options) {
     span.textContent = name;
     label.appendChild(span);
     const input = document.createElement(choices ? "select" : "input");
-    if (choices) {
-      for (const choice of new Set([...choices, value ?? ""])) {
-        const option = document.createElement("option");
-        option.value = choice;
-        option.textContent = choice || "Auto";
-        option.selected = choice === String(value ?? "");
-        input.appendChild(option);
-      }
-    } else input.type = type;
+    if (choices) setChoices(input, choices, value);
+    else input.type = type;
     input.className = choices ? "settings-select" : type === "checkbox" ? "settings-checkbox" : "settings-input";
     input.dataset.profileField = key;
-    input.setAttribute("aria-label", `${name} ${parent.dataset.agentId || "candidate"}`);
+    input.setAttribute("aria-label", `${name} ${parent.dataset.profileLabel || parent.dataset.agentId || "candidate"}`);
     if (type === "checkbox") input.checked = value === true;
     else if (!choices) input.value = String(value ?? "");
     label.appendChild(input);
     parent.appendChild(label);
     if (key !== "new") input.addEventListener("change", () => {
-      if (!input.disabled) submit(draft(), input);
+      if (!input.disabled) {
+        input.dataset.profileEdited = "true";
+        parent.updateCandidateChoices?.(key);
+        submit(draft(), input);
+      }
     });
     return input;
   };
-  const draft = () => rows.map(({ row, profile }) => {
-    const next = { ...profile };
+  const draft = (repair = false) => rows.map(({ row, profile, staleTool }) => {
+    const { model: _model, reasoning: _reasoning, ...next } = profile;
     for (const input of row.querySelectorAll("[data-profile-field]")) {
       const key = input.dataset.profileField;
+      if (key === "model" || key === "reasoning") continue;
+      if (input.dataset.inheritedDefault !== undefined && !input.dataset.profileEdited) continue;
       next[key] = input.type === "checkbox" ? input.checked
         : key === "prefer_for" ? input.value.split(",").map(v => v.trim()).filter(Boolean)
           : input.value.trim() || null;
+    }
+    // Issue #7729 AC-4: "Inherit" is a choice of its own, not a third place.
+    // The place the candidate last named stays saved under it.
+    next.runtime_inherit = next.runtime_target === "Inherit";
+    if (next.runtime_inherit) next.runtime_target = profile.runtime_target || "Host";
+    const member = availableMembers?.find(member => (member.member_id || member.agent_member_id) === next.agent_member_id);
+    if (member) next.agent_id = member.agent_id;
+    if (repair && staleTool) {
+      // Sparse writes otherwise inherit these settings from the old tool by member ID.
+      Object.assign(next, { model: null, reasoning: null, version: null, session_mode: "Normal", fast_mode: false, codex_speed: "off" });
+      if (!choices?.agents.find(tool => provider(tool.id) === provider(next.agent_id))?.supports_skip_permissions) next.skip_permissions = false;
     }
     return next;
   });
@@ -483,6 +799,7 @@ export function renderAgentsSettingsPanel(panel, options) {
     panel.candidateDisabledControls = new Map();
     if (panel.candidateStructuralSave) {
       for (const control of panel.querySelectorAll("input, select, button")) {
+        if (control.closest("[data-member-tuning-host]")) continue;
         panel.candidateDisabledControls.set(control, control.disabled);
         control.disabled = true;
       }
@@ -509,66 +826,139 @@ export function renderAgentsSettingsPanel(panel, options) {
     const row = document.createElement("fieldset");
     row.className = "settings-section";
     row.dataset.agentId = profile.agent_id;
+    row.dataset.agentMemberId = profile.agent_member_id || "";
+    const savedMember = availableMembers?.find(member => (member.member_id || member.agent_member_id) === profile.agent_member_id);
+    row.dataset.profileLabel = savedMember?.name || profile.agent_id;
     const legend = document.createElement("legend");
-    legend.textContent = `${index + 1}. ${profile.agent_id}`;
+    legend.textContent = `${index + 1}. ${savedMember?.name || profile.agent_member_id || "Unavailable member"}`;
     row.appendChild(legend);
     panel.appendChild(row);
-    rows.push({ row, profile });
-    for (const [name, key, fallback] of [
-      ["Agent", "agent_id", ""], ["Model", "model", ""], ["Reasoning", "reasoning", ""],
-      ["Docker service", "docker_service", ""],
-      ["Prefer for", "prefer_for", ""],
-    ]) field(row, name, key, key === "prefer_for" ? (profile[key] || []).join(", ") : profile[key] ?? fallback);
-    field(row, "Session mode", "session_mode", profile.session_mode || "Normal", "text", ["Normal", "Continue", "Resume"]);
-    field(row, "Runtime", "runtime_target", profile.runtime_target || "Host", "text", ["Host", "Docker"]);
-    field(row, "Windows shell", "windows_shell", profile.windows_shell || "", "text", ["", "command_prompt", "windows_power_shell", "power_shell_7"]);
-    field(row, "Skip permissions", "skip_permissions", profile.skip_permissions, "checkbox");
-    field(row, "Fast mode", "fast_mode", profile.fast_mode, "checkbox");
+    const staleTool = savedMember?.agent_id && implementationEligible(savedMember)
+      && provider(savedMember.agent_id) !== provider(profile.agent_id);
+    rows.push({ row, profile, staleTool });
+    const memberChoices = (availableMembers || []).filter(implementationEligible).map(member => ({ value: member.member_id || member.agent_member_id,
+      label: `${member.name} (${choices?.agents.find(tool => provider(tool.id) === provider(member.agent_id))?.name || member.agent_id})` }));
+    if ((!savedMember || !implementationEligible(savedMember)) && profile.agent_member_id) memberChoices.push({ value: profile.agent_member_id, label: `${profile.agent_member_id} · Unavailable member` });
+    const agent = field(row, "Agent", "agent_member_id", profile.agent_member_id || "", "text", memberChoices);
+    agent.disabled = availableMembers === null;
+    const toolField = document.createElement("label"); toolField.className = "settings-field";
+    const toolCaption = document.createElement("span"), toolValue = document.createElement("output");
+    toolCaption.textContent = "Tool"; toolValue.dataset.profileTool = "";
+    toolField.append(toolCaption, toolValue); row.append(toolField);
+    const memberStatus = document.createElement("p"); memberStatus.className = "settings-help"; memberStatus.setAttribute("role", "status"); row.append(memberStatus);
+    const selectedMember = () => availableMembers?.find(member => (member.member_id || member.agent_member_id) === agent.value);
+    let previousTool = provider(profile.agent_id);
+    const capabilities = () => choices?.agents.find(entry => provider(entry.id) === provider(selectedMember()?.agent_id || profile.agent_id));
+    const initial = capabilities();
+    field(row, "Prefer for", "prefer_for", (profile.prefer_for || []).join(", "));
+    const mode = field(row, "Session mode", "session_mode", profile.session_mode || "Normal", "text", []);
+    // Issue #7729 AC-4 (SPEC #7007 item 197): where the candidate runs. Docker
+    // is offered only in a project that has a Docker setup; a saved Docker
+    // choice stays visible, and the launch falls back to the host.
+    const dockerAvailable = (choices?.docker_services || []).length > 0;
+    const runtime = field(row, "Runs on", "runtime_target", profile.runtime_inherit ? "Inherit" : profile.runtime_target || "Host", "text", [
+      { value: "Inherit", label: "Inherit (this project's last launch)" }, "Host", ...(dockerAvailable ? ["Docker"] : []),
+    ]);
+    const docker = field(row, "Docker service", "docker_service", profile.docker_service ?? "", "text", [
+      { value: "", label: choices?.default_docker_service ? `Auto (${choices.default_docker_service})` : "Auto" },
+      ...(choices?.docker_services || []),
+    ]);
+    const lifecycle = field(row, "Docker lifecycle", "docker_lifecycle_intent", profile.docker_lifecycle_intent || "Connect", "text", [
+      { value: "Connect", label: "Connect only" }, { value: "Start", label: "Start then launch" },
+      { value: "Restart", label: "Restart then launch" }, { value: "Recreate", label: "Recreate then launch" },
+      { value: "CreateAndStart", label: "Create and start then launch" },
+    ]);
+    const runtimeNote = document.createElement("p"); runtimeNote.className = "settings-help"; runtimeNote.dataset.profileRuntimeNote = "";
+    runtimeNote.setAttribute("role", "status"); row.append(runtimeNote);
+    const shell = field(row, "Windows shell", "windows_shell", profile.windows_shell || "", "text", ["", "command_prompt", "windows_power_shell", "power_shell_7"]);
+    const skip = field(row, "Skip permissions", "skip_permissions", profile.skip_permissions, "checkbox");
+    const fast = field(row, "Fast mode", "fast_mode", profile.fast_mode, "checkbox");
+    const tuning = document.createElement("section"); row.append(tuning);
+    const syncTuning = () => {
+      const memberId = agent.value, role = "implementation";
+      renderMemberTuningControls(tuning, { onReload: onReloadProfile, target: tuningController?.model.read().targets[`${role}:${memberId}`], choices,
+        onEdit: (patch, options) => tuningController?.editTuning(role, memberId, patch, options),
+        onRetry: () => tuningController?.retryTuning(role, memberId) });
+    };
+    panel.candidateTuningUnsubscribers ||= [];
+    if (tuningController) panel.candidateTuningUnsubscribers.push(tuningController.model.subscribeFrame(state => state, syncTuning));
+    row.updateCandidateChoices = changed => {
+      const entry = capabilities();
+      const member = selectedMember();
+      const tool = member?.agent_id || profile.agent_id;
+      const agentChanged = changed === "agent_member_id" && previousTool !== provider(tool);
+      previousTool = provider(tool);
+      row.dataset.agentMemberId = agent.value;
+      row.dataset.agentId = tool;
+      const memberLabel = member?.name || agent.value || "Unavailable member";
+      row.dataset.profileLabel = memberLabel;
+      legend.textContent = `${index + 1}. ${memberLabel}`;
+      for (const input of row.querySelectorAll("[data-profile-field]")) {
+        const caption = input.closest("label")?.querySelector("span")?.textContent;
+        if (caption) input.setAttribute("aria-label", `${caption} ${memberLabel}`);
+      }
+      for (const button of row.querySelectorAll("button[data-action]")) {
+        const action = button.dataset.action;
+        button.setAttribute("aria-label", action === "remove" ? `Remove ${memberLabel}` : `Move ${action} ${memberLabel}`);
+        button.textContent = action === "remove" ? `Remove ${memberLabel}` : `Move ${action} ${memberLabel}`;
+      }
+      toolValue.setAttribute("aria-label", `Tool ${memberLabel}`);
+      toolValue.textContent = entry?.name || tool;
+      memberStatus.textContent = availableMembers === null ? "Loading registered members…" : !member
+        ? "Selected member is unavailable. Choose a registered member; no substitute will be launched."
+        : !implementationEligible(member) ? "This member holds a Project Manager role and is unavailable for implementation launches." : "";
+      memberStatus.hidden = !memberStatus.textContent;
+      if (!changed || agentChanged) {
+        setChoices(mode, entry?.session_modes || ["Normal"], agentChanged ? "Normal" : mode.value);
+        mode.disabled = !entry || entry.session_modes.length <= 1;
+        if (agentChanged) fast.checked = false;
+        if (agentChanged && !entry?.supports_skip_permissions) skip.checked = false;
+      }
+      syncTuning();
+      skip.disabled = !entry?.supports_skip_permissions;
+      fast.disabled = !entry?.supports_fast_mode;
+      const onDocker = runtime.value === "Docker";
+      docker.disabled = lifecycle.disabled = !onDocker;
+      docker.closest("label").hidden = lifecycle.closest("label").hidden = !onDocker;
+      runtimeNote.textContent = runtime.value === "Inherit"
+        ? "Runs where this project's last launch ran. With no earlier launch, it runs on the host."
+        : onDocker && !dockerAvailable ? "This project has no Docker setup, so launches run on the host." : "";
+      runtimeNote.hidden = !runtimeNote.textContent;
+      shell.disabled = onDocker || !choices?.windows_shell_supported;
+    };
+    row.updateCandidateChoices();
     for (const [direction, offset] of [["up", -1], ["down", 1]]) {
-      const move = button(row, `Move ${direction} ${profile.agent_id}`, direction, () => {
+      const move = button(row, `Move ${direction} ${row.dataset.profileLabel}`, direction, () => {
         const next = draft();
         [next[index], next[index + offset]] = [next[index + offset], next[index]];
         submit(next);
       });
       move.disabled = index + offset < 0 || index + offset >= profiles.length;
     }
-    const remove = button(row, `Remove ${profile.agent_id}`, "remove", () => submit(draft().filter((_, i) => i !== index)));
+    const remove = button(row, `Remove ${row.dataset.profileLabel}`, "remove", () => submit(draft().filter((_, i) => i !== index)));
     remove.disabled = profiles.length <= 1;
+  }
+  if (rows.some(({ staleTool }) => staleTool)) {
+    const repair = button(panel, "Use registered profiles", "repair-candidates", () => submit(draft(true)));
+    poolHeading.after(repair);
   }
   const add = document.createElement("section");
   add.className = "settings-section";
   panel.appendChild(add);
-  // Match resolve_agent_id aliases and the backend's provider comparison.
-  const providerAliases = new Map([
-    ["claudecode", "claude"], ["claude-code", "claude"], ["claude code", "claude"],
-    ["grok build", "grok"], ["grok-build", "grok"],
-    ["antigravity", "agy"], ["antigravity cli", "agy"], ["antigravity-cli", "agy"],
-    ["open-code", "opencode"], ["open-claw", "openclaw"],
-    ["hermes agent", "hermes"], ["hermes-agent", "hermes"],
-    ["copilot", "gh"], ["github copilot", "gh"], ["github-copilot", "gh"],
-  ]);
-  const provider = agentId => {
-    const id = String(agentId ?? "").trim().replace(/[A-Z]/g, character => character.toLowerCase());
-    return providerAliases.get(id) || id;
-  };
-  const remaining = (availableAgents || []).filter(agent => !profiles.some(profile => provider(profile.agent_id) === provider(agent.id)));
-  const candidate = field(add, "Add candidate", "new", "", "text", ["", ...remaining.map(agent => agent.id)]);
-  candidate.options[0].textContent = "Select an agent…";
-  for (const option of candidate.options) {
-    const agent = remaining.find(agent => agent.id === option.value);
-    if (agent) option.textContent = `${agent.name || agent.id} (${agent.id})`;
-  }
+  const remaining = (availableMembers || []).filter(member => implementationEligible(member) && !profiles.some(profile => profile.agent_member_id === (member.member_id || member.agent_member_id)));
+  const candidate = field(add, "Add candidate", "new", "", "text", [{ value: "", label: "Select a registered member…" },
+    ...remaining.map(member => ({ value: member.member_id || member.agent_member_id, label: `${member.name} (${member.agent_id})` }))]);
   const addButton = button(add, "Add candidate", "add-candidate", () => {
-    const agent = candidate.value.trim();
-    const next = draft();
-    if (!agent) showFeedback("Select an agent to add.", true);
-    else if (next.some(profile => provider(profile.agent_id) === provider(agent))) showFeedback(`Agent ${agent} is already in the candidate pool.`, true);
-    else if (!availableAgents?.some(known => known.id === agent)) showFeedback(`Unknown agent: ${agent}. Select a known agent.`, true);
-    else submit([...next, { agent_id: agent }]);
+    const memberId = candidate.value.trim(), next = draft();
+    const member = availableMembers?.find(member => (member.member_id || member.agent_member_id) === memberId);
+    if (!memberId) showFeedback("Select a registered member to add.", true);
+    else if (next.some(profile => profile.agent_member_id === memberId)) showFeedback(`Member ${memberId} is already in the candidate pool.`, true);
+    else if (!member) showFeedback(`Unknown member: ${memberId}. Select a registered member.`, true);
+    else submit([...next, { agent_member_id: memberId, agent_id: member.agent_id }]);
   });
-  candidate.disabled = addButton.disabled = availableAgents === null || remaining.length === 0;
-  showFeedback(availableAgents === null ? "Loading available agents…"
-    : remaining.length === 0 ? "All known agents are already in the candidate pool." : "Select an agent to add.");
+  candidate.disabled = addButton.disabled = availableMembers === null || remaining.length === 0;
+  showFeedback(availableMembers === null ? "Loading registered members…"
+    : remaining.length === 0 ? "All registered members are already in the candidate pool." : "Select a registered member to add.");
   add.appendChild(feedback);
 }
 
@@ -576,10 +966,6 @@ export function switchSettingsTab(body, target, focus = false) {
   const showCandidates = target === "agents";
   if (showCandidates) target = "issues";
   body.dataset.settingsSection = target;
-  if (showCandidates) {
-    const disclosure = body.querySelector(".settings-issues-options");
-    if (disclosure) disclosure.open = true;
-  }
   const tabs = body.querySelectorAll(".settings-tab");
   tabs.forEach((tab) => {
     const isSelected = tab.dataset.settingsTab === target;
@@ -616,6 +1002,10 @@ export function installSettingsOpenHandler(options) {
     const target = event?.detail?.section || event?.detail?.target || "system";
     const projectRoot = event?.detail?.project_root || activeProjectTab?.()?.project_root || "";
     const surfaceOwner = event?.detail?.surface_owner === "pm" ? "pm" : null;
+    if (target === "project-manager") {
+      (options.onOpenAgents || (() => focusOrSpawnPreset("agents")))();
+      return;
+    }
     if (target === "index") {
       focusOrSpawnPreset("index");
       return;
@@ -625,8 +1015,8 @@ export function installSettingsOpenHandler(options) {
         && (settingsBody.dataset.surfaceOwner || null) === surfaceOwner,
     );
     if (existingBody) {
-      switchSettingsTab(existingBody, target, true);
       focusOrSpawnPreset("settings", { surfaceOwner });
+      switchSettingsTab(existingBody, target, true);
       if (target === "system") send({ kind: "get_update_settings" });
       return;
     }
@@ -643,8 +1033,17 @@ export function createSettingsSurface({
   focusOrSpawnPreset,
   renderUsagePanel,
   getIndexStatus,
-  pmSettingsPanel,
-  mountIssues,
+  onOpenAgents,
+  rosterModel,
+  tuningController,
+  onReloadProfile,
+  renderProjectEnvironments = null,
+  renderPmEnvironments = null,
+  projectEnvironmentSetsModel = createUiStateStore({}),
+  // Issue #7728: the PM half of the project stop/start state.
+  projectAutonomyPmModel = createUiStateStore({ paused: null }),
+  createProjectAutonomyControl = null,
+  scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
       // Output Language `<select>`. Backend echoes `system_settings`
@@ -726,6 +1125,8 @@ export function createSettingsSurface({
           return {
             ...state,
             language: event.language || (updated ? state.language : "auto"),
+            worksPreviewLines: Number.isInteger(event.works_preview_lines) && event.works_preview_lines >= 3 && event.works_preview_lines <= 10
+              ? event.works_preview_lines : updated ? state.worksPreviewLines : 3,
             codexTrustManagedHooks: event.codex_trust_managed_hooks !== false,
             boardProvider: event.board_provider || state.boardProvider || "local",
             agentResource: normalizeAgentResource(event.agent_resource, state.agentResource),
@@ -773,11 +1174,12 @@ export function createSettingsSurface({
       // All DOM nodes are built via createElement + textContent to avoid
       // innerHTML with mixed trust. Secrets in env tables are redacted by
       // the backend before reaching this layer (see redact_secrets_in_agent).
+      let renderedCustomAgentsState = null;
       const customAgentsModel = createUiStateStore({
-        catalog: { agents: [], loading: false },
+        catalog: { agents: [], loading: false, loaded: false },
         statusMessage: "",
         statusKind: "",
-      });
+      }, { scheduleFrame });
       // SPEC-1921 2026-05-18 amendment / FR-099: Settings > Agent Backends
       // per-built-in backend profile state. `backends` is keyed by
       // BuiltinAgentId string ("claudeCode" / "codex"). Status messages keep
@@ -785,11 +1187,12 @@ export function createSettingsSurface({
       const agentBackendsModel = createUiStateStore({
         backends: { claudeCode: [], codex: [] },
         loadingAgent: null,
-      });
+      }, { scheduleFrame });
       // SPEC-1933 US-4: System tab state. `language` is the raw stored value
       // (auto/en/ja); the backend `system_settings` reply seeds it.
       const systemSettingsModel = createUiStateStore({
         language: "auto",
+        worksPreviewLines: 3,
         codexTrustManagedHooks: true,
         // SPEC #1921 Phase 86 (#3813): agent process-tree resource policy.
         // Numeric null = automatic (derived from max active agents / cores).
@@ -828,19 +1231,118 @@ export function createSettingsSurface({
         autostartChecking: false,
         autostartStatusMessage: "",
         autostartStatusKind: "",
-      });
+      }, { scheduleFrame });
       // Renderer cache only: the model remains the sole source of settings values.
       const renderedSystemPanels = new WeakMap();
       const settingsWindowBodies = new Set();
-      agentBackendsModel.subscribe(state => state, state => {
+      function renderProjectEnvironmentSet(body, snapshots = projectEnvironmentSetsModel.read()) {
+        const event = snapshots[body.dataset.settingsProjectRoot];
+        const select = body.querySelector("[data-project-environment-set]");
+        if (!event || !select) return;
+        const names = event.names || [];
+        const options = [createNode("option", "", "None"), ...names.map(name => createNode("option", "", name))];
+        options[0].value = "";
+        select.replaceChildren(...options);
+        select.value = event.assigned || "";
+        select.disabled = Boolean(event.error && !names.length);
+        body.querySelector("[data-project-environment-set-status]").textContent =
+          event.error || "Applies to new agent sessions in this project.";
+      }
+      projectEnvironmentSetsModel.subscribe(state => state, state => {
+        for (const body of settingsWindowBodies) {
+          renderProjectEnvironmentSet(body, state);
+        }
+      });
+      const hookDoctorModel = createUiStateStore({}, { scheduleFrame });
+      let nextHookDoctorRequest = 0;
+      function requestHookDoctor(projectRoot, repair = false, recovering = false, userHookChange = null) {
+        if (!projectRoot || projectRoot !== activeProjectTab()?.project_root) return;
+        const current = hookDoctorModel.read()[projectRoot];
+        if (repair && hookRepairUnavailableReason(current)) return;
+        if (!recovering && current?.pending) return;
+        const requestId = ++nextHookDoctorRequest;
+        hookDoctorModel.update(state => ({ ...state, [projectRoot]: {
+          report: null, error: null, requestId, pending: true, repairRequested: repair,
+          lastRepairOutcome: repair ? "unknown" : current?.lastRepairOutcome ?? null,
+        } }));
+        const result = send(userHookChange
+          ? { kind: "update_user_hooks", request_id: requestId, change: userHookChange }
+          : { kind: "get_hook_doctor", request_id: requestId, repair });
+        if ((repair || userHookChange) && result === "unavailable") hookDoctorModel.update(state => ({ ...state, [projectRoot]: {
+          ...state[projectRoot], pending: false,
+          error: repair
+            ? "Repair could not be confirmed on this connection. Reconnect and refresh the audit; the repair will not be retried automatically."
+            : "The hook change could not be confirmed on this connection. Reconnect and refresh the audit; the change will not be retried automatically.",
+        } }));
+      }
+      function applyHookDoctorEvent(event) {
+        const current = hookDoctorModel.read()[event.project_root];
+        if (!current?.pending || current.requestId !== event.request_id) return;
+        hookDoctorModel.update(state => ({ ...state, [event.project_root]: {
+          ...current, pending: false, report: event.report || null,
+          error: event.error || (event.report ? null : "Hook audit did not return a report."),
+          lastRepairOutcome: current.repairRequested
+            ? !event.error && event.report?.repair?.repaired === true ? "regenerated"
+              : !event.error && event.report?.repair?.repaired === false ? "no_changes" : "unknown"
+            : current.lastRepairOutcome,
+        } }));
+      }
+      function renderHookCenterPanels(state = hookDoctorModel.read()) {
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) {
+          const panel = body.querySelector('[data-settings-panel="hooks"]');
+          if (!panel) continue;
+          const root = body.dataset.settingsProjectRoot || "";
+          renderHookCenterPanel(panel, {
+            projectRoot: root, state: state[root], available: Boolean(root && root === activeProjectTab()?.project_root),
+            onRefresh: () => requestHookDoctor(root), onRepair: () => requestHookDoctor(root, true),
+            onChangeUserHook: change => requestHookDoctor(root, false, false, change),
+          });
+        }
+      }
+      hookDoctorModel.subscribeFrame(state => state, renderHookCenterPanels);
+      agentBackendsModel.subscribeFrame(state => state, state => {
         renderAgentBackendsPanelInAllSettingsWindows(state);
       });
+      // Autostart must disable before send and recover immediately. Other
+      // received snapshots only change presentation on the next shared frame.
+      let previousSystemSettingsState = systemSettingsModel.read();
       systemSettingsModel.subscribe(state => state, state => {
-        renderSystemPanelInAllSettingsWindows(state);
+        const autostartChanged = Object.keys(state).some(key => key.startsWith("autostart")
+          && !Object.is(previousSystemSettingsState[key], state[key]));
+        previousSystemSettingsState = state;
+        if (autostartChanged) renderSystemPanelInAllSettingsWindows(state);
+      });
+      systemSettingsModel.subscribeFrame(state => state, state => {
+        renderSystemPanelInAllSettingsWindows(state, true);
       });
       let nextProfilesRequest = 0;
-      const issueSettingsModel = createUiStateStore({});
-      const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, loaded: false, drains: {} });
+      let nextLabelsRequest = 0;
+      const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
+      issueSettingsModel.subscribeFrame(state => {
+        const root = activeProjectTab()?.project_root;
+        return root ? state[root]?.profilesSaveToken : null;
+      }, token => {
+        const root = activeProjectTab()?.project_root;
+        if (!root || !token || issueSettingsModel.read()[root]?.profilesSaveToken !== token) return;
+        send({ kind: "agent_roster", action: { kind: "read" }, expected_revision: null });
+      });
+      const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, loaded: false, drains: {} }, { scheduleFrame });
+      const renderedUpdateStatuses = new WeakMap();
+      function renderUpdateStatus(body, state) {
+        const panel = body.querySelector('[data-update-settings-status]');
+        if (!panel || !state.loaded) return;
+        const root = body.dataset.settingsProjectRoot || "";
+        const previous = renderedUpdateStatuses.get(panel);
+        if (previous && previous.auto_apply_updates === state.auto_apply_updates
+          && previous.auto_apply_updates_effective === state.auto_apply_updates_effective
+          && previous.last_apply_result === state.last_apply_result
+          && previous.last_apply_error === state.last_apply_error
+          && previous.drains[root] === state.drains[root]) return;
+        renderUpdateSettingsStatus(panel, { ...state, update_drain: state.drains[root] || null }, send);
+        renderedUpdateStatuses.set(panel, state);
+      }
+      // Preserve synchronous control reconciliation, including same-value save errors.
       globalUpdateModel.subscribe(state => state, state => {
         purgeDetachedSettingsBodies();
         for (const body of settingsWindowBodies) {
@@ -849,11 +1351,11 @@ export function createSettingsSurface({
             toggle.checked = state.auto_apply_updates_effective;
             toggle.disabled = !state.loaded;
           }
-          const panel = body.querySelector('[data-update-settings-status]');
-          if (panel && state.loaded) renderUpdateSettingsStatus(panel, {
-            ...state, update_drain: state.drains[body.dataset.settingsProjectRoot] || null,
-          });
         }
+      });
+      globalUpdateModel.subscribeFrame(state => state, state => {
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) renderUpdateStatus(body, state);
       });
       function applyGlobalUpdateSettings(event) {
         if (!event.status) {
@@ -864,15 +1366,43 @@ export function createSettingsSurface({
           drains: { ...state.drains, [event.project_root || ""]: event.status.update_drain },
         }));
       }
+      function applyUpdateApplyFailure(failure) {
+        if (!failure) return;
+        globalUpdateModel.update(state => ({ ...state,
+          last_apply_error: { ...failure, at: new Date().toISOString() } }));
+      }
       function projectSettingsSnapshot(body) {
         const root = body.dataset.settingsProjectRoot || "";
         return issueSettingsModel.read()[root] || {};
       }
+      // Issue #7728: one control per Settings window, re-rendered in place.
+      function projectAutonomyControl(body, status, dispatch) {
+        if (!createProjectAutonomyControl) return null;
+        body.projectAutonomyControl ??= createProjectAutonomyControl({
+          projectTitle: () => body.dataset.settingsProjectName || "",
+          send: running => body.projectAutonomyDispatch?.({ kind: "set_project_autonomy", running }),
+        });
+        body.projectAutonomyDispatch = dispatch;
+        const pmPaused = projectAutonomyPmModel.read().paused;
+        body.projectAutonomyControl.update(status ? {
+          monitor_enabled: status.enabled === true, pm_paused: pmPaused, active_agents: status.active_count ?? 0,
+        } : null);
+        return body.projectAutonomyControl;
+      }
+      projectAutonomyPmModel.subscribe(state => state.paused, () => {
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) renderProjectSettings(body);
+      });
       function renderProjectSettings(body) {
         const root = body.dataset.settingsProjectRoot || "";
         const current = projectSettingsSnapshot(body);
         const project = { project_root: root, name: body.dataset.settingsProjectName };
-        const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"], [data-action="monitor-toggle"]')];
+        const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"]')];
+        for (const control of launchControls) {
+          control.checked = current.status?.autonomous_mode === true;
+          control.dataset.confirmed = String(control.checked);
+          control.disabled = !current.status;
+        }
         const focusedLaunchControl = launchControls.find(control => control === document.activeElement);
         const agentsPanel = body.querySelector("[data-settings-candidates]");
         if (agentsPanel) renderCandidateSaveError(agentsPanel, current.profilesFailure);
@@ -883,6 +1413,12 @@ export function createSettingsSurface({
           // Project WebSockets own mutation authority. Never replay this
           // window's edit through a different active project's connection.
           if (!root || activeProjectTab()?.project_root !== root) return;
+          if (message.kind === "set_issue_monitor_allowed_labels") {
+            message.request_id = ++nextLabelsRequest;
+            issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root],
+              labelsExpected: message.allowed_labels, labelsRequestId: message.request_id,
+            } }));
+          }
           if (message.kind === "issue_monitor_profiles_set") {
             message.request_id = ++nextProfilesRequest;
             const panel = body.querySelector("[data-settings-candidates]");
@@ -894,34 +1430,129 @@ export function createSettingsSurface({
           }
           send(message);
         };
+        // Issue #7741: the project's available execution environments.
+        const environmentsPanel = body.querySelector("[data-settings-environments]");
+        if (environmentsPanel) renderProjectEnvironments?.(environmentsPanel, {
+          view: current.environments || null, error: current.environmentsError || null,
+          send: message => {
+            if (!root || activeProjectTab()?.project_root !== root) return;
+            issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root], environmentsPending: true, environmentsError: null } }));
+            send(message);
+          },
+        });
+        const availableMembers = rosterModel?.read().revision == null ? null : rosterModel.read().members;
         for (const [section, render] of [["issues", renderIssuesSettingsPanel], ["agents", renderAgentsSettingsPanel]]) {
           const panel = body.querySelector(section === "issues" ? "[data-settings-issues-controls]" : "[data-settings-candidates]");
+          // A field's focusout can flush here between a button's mousedown and click.
           const editing = panel?.contains(document.activeElement)
-            && document.activeElement?.matches(section === "agents" ? "input, select, textarea" : "input:not([type=checkbox]), select, textarea");
+            && document.activeElement?.matches(section === "agents" ? "input, select, textarea, button" : "input:not([type=checkbox]), select, textarea");
           if (editing) body.dataset.issuesRenderDeferred = "true";
           if (panel && !editing && !(section === "agents" && panel.dataset.dirty === "true")) render(panel, {
-            project, status: current.status, profiles: current.profiles, send: dispatch, launchControls,
-            availableAgents: supportedAgentsModel.read().agents === null || customAgentsModel.read().catalog.loading ? null : [
-              ...supportedAgentsModel.read().agents,
-              ...customAgentsModel.read().catalog.agents.map(agent => ({ id: agent.id, name: agent.display_name || agent.id })),
-            ],
+            project, status: current.status, catalog: current.catalog, labelsPending: Array.isArray(current.labelsExpected), profiles: current.profiles, choices: current.choices, send: dispatch, launchControls,
+            autonomyControl: section === "issues" ? projectAutonomyControl(body, current.status, dispatch) : null,
+            availableMembers, tuningController, onReloadProfile,
           });
         }
-        positionIssuesLaunchControls(body);
         focusedLaunchControl?.focus({ preventScroll: true });
-        body.querySelector(".issue-bridge-root")?.dispatchEvent(new document.defaultView.Event("control-explanations:refresh"));
+        body.settingsExplanations?.refresh();
+      }
+      function applySettingsRepositoryLabels(event) {
+        if (!event.project_root) return;
+        issueSettingsModel.update(state => ({ ...state, [event.project_root]: {
+          ...state[event.project_root], catalog: !event.loaded && state[event.project_root]?.catalog?.loaded
+            ? { ...state[event.project_root].catalog, error: event.error } : event,
+        } }));
+      }
+      function applySettingsLabelsFailure(event) {
+        issueSettingsModel.update(state => {
+          const root = event.project_root || Object.keys(state).find(key => state[key]?.labelsRequestId === event.request_id);
+          if (!root || (event.request_id != null && event.request_id !== state[root]?.labelsRequestId)) return state;
+          return { ...state, [root]: { ...state[root], labelsExpected: null, labelsRequestId: null } };
+        });
       }
       function applyIssueSettingsStatus(status, projectRoot) {
         if (!projectRoot) return;
         globalUpdateModel.update(state => ({ ...state, drains: { ...state.drains, [projectRoot]: status.update_drain } }));
-        issueSettingsModel.update(state => ({ ...state, [projectRoot]: { ...state[projectRoot], status } }));
+        issueSettingsModel.update(state => {
+          const current = state[projectRoot] || {};
+          const keys = values => (values || []).map(value => value.replace(/[A-Z]/g, character => character.toLowerCase())).sort();
+          const confirmed = !current.labelsExpected || JSON.stringify(keys(status.allowed_labels)) === JSON.stringify(keys(current.labelsExpected));
+          return { ...state, [projectRoot]: { ...current, status,
+            labelsExpected: confirmed ? null : current.labelsExpected,
+            labelsRequestId: confirmed ? null : current.labelsRequestId,
+          } };
+        });
+      }
+      // Issue #7741: `execution_environments` carries the list of the project
+      // the reply was scoped to.
+      // Issue #7732: the Project Manager's own list is saved with this
+      // machine, so every reply carries it, with or without a project.
+      const pmEnvironmentsModel = createUiStateStore({ view: null, pending: false, error: null }, { scheduleFrame });
+      function renderPmEnvironmentsPanel(body, state = pmEnvironmentsModel.read()) {
+        const panel = body.querySelector("[data-settings-pm-environments]");
+        if (panel) renderPmEnvironments?.(panel, {
+          view: state.view, error: state.error,
+          send: message => {
+            pmEnvironmentsModel.update(current => ({ ...current, pending: true, error: null }));
+            send(message);
+          },
+        });
+      }
+      pmEnvironmentsModel.subscribe(state => state, state => {
+        purgeDetachedSettingsBodies();
+        for (const body of settingsWindowBodies) renderPmEnvironmentsPanel(body, state);
+      });
+      function applyExecutionEnvironments(view) {
+        if (view) pmEnvironmentsModel.update(() => ({ view, pending: false, error: null }));
+        const root = view?.project?.project_root;
+        if (!root) return;
+        issueSettingsModel.update(state => ({ ...state, [root]: {
+          ...state[root], environments: view, environmentsPending: false, environmentsError: null,
+        } }));
+      }
+      // Only a save this window sent is answered here; other refusals belong
+      // to the Execution environments screen.
+      function applyExecutionEnvironmentError(event) {
+        if (pmEnvironmentsModel.read().pending) {
+          pmEnvironmentsModel.update(state => ({ ...state, pending: false, error: event.message }));
+          return;
+        }
+        const root = event.project_root;
+        if (!root) return;
+        issueSettingsModel.update(state => state[root]?.environmentsPending ? { ...state, [root]: {
+          ...state[root], environmentsPending: false, environmentsError: event.message,
+        } } : state);
       }
       function applyIssueMonitorProfiles(event) {
         const root = event.project_root;
         if (!root) return;
+        const bound = Array.isArray(event.profiles) && event.profiles.every(profile => profile.agent_member_id);
         issueSettingsModel.update(state => ({ ...state, [root]: {
-          ...state[root], profiles: event.profiles, profilesRequestId: event.request_id,
+          ...state[root], profiles: event.profiles, choices: event.choices, profilesRequestId: event.request_id,
+          profilesSaveToken: event.request_id == null ? state[root]?.profilesSaveToken : JSON.stringify([root, event.request_id]),
+          rosterProfilesPending: bound ? false : state[root]?.rosterProfilesPending,
         } }));
+      }
+      function refreshProfilesAfterRoster(roster) {
+        issueSettingsModel.update(state => ({ ...state, completedRoster: roster }));
+      }
+      issueSettingsModel.subscribe(state => state.completedRoster, roster => {
+        purgeDetachedSettingsBodies();
+        const root = activeProjectTab()?.project_root;
+        if (!root || ![...settingsWindowBodies].some(body => body.dataset.settingsProjectRoot === root)) return;
+        if (typeof roster?.project_key !== "string" || roster.project_key !== rosterModel?.read().project_key) return;
+        // This wire ACK follows the producer's committed migration, even
+        // when only profiles changed and the roster revision stayed equal.
+        issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root], rosterProfilesReady: true, rosterProfilesPending: false } }));
+      });
+      function refreshUnboundProfiles() {
+        const root = activeProjectTab()?.project_root;
+        if (!root || ![...settingsWindowBodies].some(body => body.dataset.settingsProjectRoot === root)) return;
+        const current = issueSettingsModel.read()[root];
+        if (!current?.rosterProfilesReady || current.rosterProfilesPending
+          || Array.isArray(current.profiles) && current.profiles.every(profile => profile.agent_member_id)) return;
+        issueSettingsModel.update(state => ({ ...state, [root]: { ...state[root], rosterProfilesPending: true } }));
+        send({ kind: "get_issue_monitor_profiles" });
       }
       function applyIssueMonitorProfilesError(event) {
         if (!event.project_root) return;
@@ -931,6 +1562,7 @@ export function createSettingsSurface({
       }
       issueSettingsModel.subscribe(state => state, () => {
         purgeDetachedSettingsBodies();
+        refreshUnboundProfiles();
         for (const body of settingsWindowBodies) {
           renderProjectSettings(body);
         }
@@ -938,13 +1570,15 @@ export function createSettingsSurface({
       const supportedAgentsModel = createUiStateStore({
         agents: null,
         autoUpdate: false,
+        autoUpdateDraft: null,
         maintenanceByAgent: {},
-      });
+      }, { scheduleFrame });
+      const renderedSupportedAgentPanels = new WeakMap();
 
       function supportedAgentPanelOptions() {
         const state = supportedAgentsModel.read();
         return {
-          autoUpdate: state.autoUpdate,
+          autoUpdate: state.autoUpdateDraft ?? state.autoUpdate,
           maintenanceByAgent: new Map(Object.entries(state.maintenanceByAgent)),
           send(message) {
             if (message.kind === "maintain_supported_agent") {
@@ -958,6 +1592,9 @@ export function createSettingsSurface({
                   },
                 },
               }));
+              renderSupportedAgentPanels();
+            } else if (message.kind === "set_agent_auto_update") {
+              supportedAgentsModel.update(current => ({ ...current, autoUpdateDraft: message.enabled === true }));
             }
             send(message);
           },
@@ -966,9 +1603,13 @@ export function createSettingsSurface({
 
       function renderSupportedAgentPanels() {
         purgeDetachedSettingsBodies();
+        const state = supportedAgentsModel.read();
         for (const body of settingsWindowBodies) {
           const panel = body.querySelector("[data-settings-panel='supported-agents']");
-          if (panel) renderSupportedAgentsPanel(panel, supportedAgentsModel.read().agents, supportedAgentPanelOptions());
+          if (panel && renderedSupportedAgentPanels.get(panel) !== state) {
+            renderSupportedAgentsPanel(panel, state.agents, supportedAgentPanelOptions());
+            renderedSupportedAgentPanels.set(panel, state);
+          }
         }
       }
 
@@ -986,6 +1627,7 @@ export function createSettingsSurface({
           return {
             agents: event.agents,
             autoUpdate: event.auto_update === true,
+            autoUpdateDraft: null,
             maintenanceByAgent,
           };
         });
@@ -994,21 +1636,16 @@ export function createSettingsSurface({
       function applySupportedAgentMaintenance(event) {
         supportedAgentsModel.update(state => ({
           ...state,
+          autoUpdateDraft: event.agent_id === "" && event.success === false ? null : state.autoUpdateDraft,
           maintenanceByAgent: { ...state.maintenanceByAgent, [event.agent_id]: event },
         }));
       }
 
-      supportedAgentsModel.subscribe(state => state, () => {
-        renderSupportedAgentPanels();
-        for (const body of settingsWindowBodies) renderProjectSettings(body);
+      supportedAgentsModel.subscribeFrame(state => state, () => renderSupportedAgentPanels());
+      customAgentsModel.subscribeFrame(state => state, state => {
+        if (state !== renderedCustomAgentsState) renderSettingsAgentList(state);
       });
-
-      customAgentsModel.subscribe(state => state, state => {
-        renderSettingsAgentList(state);
-      });
-      customAgentsModel.subscribe(state => state.catalog, catalog => {
-        // Read recovery must not replace candidate inputs while awaiting a reply.
-        if (catalog.loading) return;
+      rosterModel?.subscribeFrame(state => state, () => {
         purgeDetachedSettingsBodies();
         for (const body of settingsWindowBodies) renderProjectSettings(body);
       });
@@ -1020,8 +1657,14 @@ export function createSettingsSurface({
 
       function requestSettingsSnapshots(recovering = false) {
         if (activeProjectTab()?.project_root) {
+          send({ kind: "get_project_environment_set" });
           send({ kind: "list_issue_monitor" });
+          send({ kind: "get_repository_labels", refresh: false });
           send({ kind: "get_issue_monitor_profiles" });
+          send({ kind: "get_execution_environments" });
+          send({ kind: "agent_roster", action: { kind: "read" }, expected_revision: null });
+        } else {
+          send({ kind: "get_execution_environments" });
         }
         send({ kind: "list_supported_agents" });
         send({ kind: "get_system_settings" });
@@ -1049,12 +1692,25 @@ export function createSettingsSurface({
         }
       }
 
+      function resyncHookDoctor() {
+        purgeDetachedSettingsBodies();
+        const root = activeProjectTab()?.project_root;
+        // Lost replies must recover after leaving the tab; never replay repair.
+        if (hookDoctorModel.read()[root]?.pending
+          || [...settingsWindowBodies].some(body => body.dataset.settingsProjectRoot === root && body.dataset.settingsSection === "hooks")) requestHookDoctor(root, false, true);
+        renderHookCenterPanels();
+      }
+
       function resyncSettings() {
         purgeDetachedSettingsBodies();
         if (settingsWindowBodies.size) {
           requestSettingsSnapshots(true);
           renderSystemPanelInAllSettingsWindows();
+        } else {
+          // Works shares this global presentation setting without mounting Settings.
+          send({ kind: "get_system_settings" });
         }
+        resyncHookDoctor();
       }
       let editingCustomAgentId = null;
 
@@ -1064,9 +1720,23 @@ export function createSettingsSurface({
         return el;
       }
 
+      function disposeSettingsBody(body) {
+        if (!body) return;
+        body.settingsExplanations?.dispose();
+        body.projectAutonomyControl?.unmount?.();
+        body.projectAutonomyControl = null;
+        for (const panel of body.querySelectorAll("[data-settings-candidates]")) {
+          for (const unsubscribe of panel.candidateTuningUnsubscribers || []) unsubscribe();
+          panel.candidateTuningUnsubscribers = [];
+        }
+        settingsWindowBodies.delete(body);
+      }
+
       function purgeDetachedSettingsBodies() {
         for (const body of Array.from(settingsWindowBodies)) {
-          if (!body.isConnected) settingsWindowBodies.delete(body);
+          if (!body.isConnected) {
+            disposeSettingsBody(body);
+          }
         }
       }
 
@@ -1078,15 +1748,17 @@ export function createSettingsSurface({
         // Sweep detached bodies up-front so repeated open/close cycles do
         // not accumulate references.
         purgeDetachedSettingsBodies();
+        disposeSettingsBody(body);
         while (body.firstChild) body.removeChild(body.firstChild);
         const project = activeProjectTab();
-        body.dataset.settingsSection = "issues";
+        body.dataset.settingsSection = "system";
         body.dataset.settingsWindowId = windowData.id;
         body.dataset.surfaceOwner = windowData.surface_owner || "";
         body.dataset.settingsProjectRoot = project?.project_root || "";
         body.dataset.settingsProjectName = project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "No project";
 
         const root = createDiv("settings-root");
+        body.settingsExplanations = bindControlExplanations({ document, root, id: `settings-control-explanation-${windowData.id}` });
 
         const toolbar = document.createElement("header");
         toolbar.className = "settings-toolbar";
@@ -1106,14 +1778,6 @@ export function createSettingsSurface({
           buildSettingsTab("supported-agents", "Supported Agents", false, windowData.id),
         );
         tabs.appendChild(
-          buildSettingsTab(
-            "project-manager",
-            "Project Manager",
-            false,
-            windowData.id,
-          ),
-        );
-        tabs.appendChild(
           buildSettingsTab("custom-agents", "Custom Agents", false, windowData.id),
         );
         // SPEC-1921 2026-05-18 amendment / FR-099: Agent Backends tab is the
@@ -1128,16 +1792,15 @@ export function createSettingsSurface({
           buildSettingsTab("usage", "Usage & Limits", false, windowData.id),
         );
         tabs.appendChild(createNode("span", "settings-label", `Project settings · ${body.dataset.settingsProjectName}`));
-        tabs.appendChild(buildSettingsTab("issues", "Issues", true, windowData.id));
-        // PM settings are also project-owned; keep all project tabs together.
-        tabs.appendChild(tabs.querySelector('[data-settings-tab="project-manager"]'));
+        tabs.appendChild(buildSettingsTab("issues", "Issues execution settings", false, windowData.id));
+        tabs.appendChild(buildSettingsTab("hooks", "Hook Center", false, windowData.id));
 
         toolbar.appendChild(heading);
 
         const bodyEl = createDiv("settings-body");
 
         const panelSystem = document.createElement("section");
-        panelSystem.className = "settings-panel hidden";
+        panelSystem.className = "settings-panel";
         panelSystem.setAttribute("role", "tabpanel");
         panelSystem.dataset.settingsPanel = "system";
         linkSettingsPanel(panelSystem, windowData.id, "system");
@@ -1160,6 +1823,35 @@ export function createSettingsSurface({
         updateStatus.setAttribute("role", "status");
         updateSection.appendChild(updateStatus);
         panelSystem.appendChild(updateSection);
+        // Issue #7646: members, their order and deletion live in the agent
+        // ledger. Settings only links there.
+        const ledgerSection = createDiv("settings-section");
+        ledgerSection.appendChild(createNode("p", "settings-help", "Agent members, their order and deletion are managed in the agent ledger."));
+        const ledgerLink = createNode("button", "wizard-button", "Open agent ledger");
+        ledgerLink.type = "button";
+        ledgerLink.dataset.action = "open-agent-ledger";
+        ledgerLink.addEventListener("click", () => document.dispatchEvent(new document.defaultView.CustomEvent("agents:open")));
+        ledgerSection.appendChild(ledgerLink);
+        panelSystem.appendChild(ledgerSection);
+        // Issue #7732: the Project Manager's execution environments.
+        const pmEnvironments = createDiv();
+        pmEnvironments.dataset.settingsPmEnvironments = "";
+        panelSystem.appendChild(pmEnvironments);
+        // Issue #7731: every step of the first-run setup stays reachable
+        // from here. The setup lives on the Hub page.
+        const setupSection = createDiv("settings-section");
+        setupSection.dataset.firstRunSetupReview = "";
+        setupSection.appendChild(createNode("h4", "settings-section-heading", "Review first-run setup"));
+        setupSection.appendChild(createNode("p", "settings-help", "Open any step of the setup again. It shows this machine's current state."));
+        const setupLinks = createDiv("settings-link-row");
+        for (const { step, label } of SETUP_REVIEW_STEPS) {
+          const link = createNode("a", "wizard-button", label);
+          link.href = firstRunSetupUrlPath(step);
+          link.dataset.setupStep = step;
+          setupLinks.appendChild(link);
+        }
+        setupSection.appendChild(setupLinks);
+        panelSystem.appendChild(setupSection);
         const systemContent = createDiv();
         systemContent.id = `${panelSystem.id}-content`;
         systemContent.dataset.systemSettingsContent = "";
@@ -1196,23 +1888,51 @@ export function createSettingsSurface({
 
         bodyEl.appendChild(panelSystem);
         bodyEl.appendChild(panelSupportedAgents);
-        mountProjectManagerSettingsPanel(
-          document,
-          bodyEl,
-          pmSettingsPanel,
-          windowData.id,
-        );
         bodyEl.appendChild(panelAgents);
         bodyEl.appendChild(panelBackends);
         bodyEl.appendChild(panelUsage);
         const panelIssues = document.createElement("section");
-        panelIssues.className = "settings-panel settings-issues-panel";
+        panelIssues.className = "settings-panel settings-issues-panel hidden";
         panelIssues.setAttribute("role", "tabpanel");
         panelIssues.dataset.settingsPanel = "issues";
         linkSettingsPanel(panelIssues, windowData.id, "issues");
         bodyEl.appendChild(panelIssues);
-        const issuesHost = createDiv("settings-issues-host surface-knowledge");
-        panelIssues.appendChild(issuesHost);
+        const panelHooks = document.createElement("section");
+        panelHooks.className = "settings-panel hidden";
+        panelHooks.setAttribute("role", "tabpanel");
+        panelHooks.dataset.settingsPanel = "hooks";
+        linkSettingsPanel(panelHooks, windowData.id, "hooks");
+        bodyEl.appendChild(panelHooks);
+        const controls = createDiv();
+        controls.dataset.settingsIssuesControls = "";
+        panelIssues.appendChild(controls);
+        if (project?.project_root) {
+          const environmentSet = createNode("fieldset", "settings-section");
+          environmentSet.appendChild(createNode("legend", "", "Environment variables"));
+          const field = createNode("label", "settings-field");
+          field.appendChild(createNode("span", "", "Environment variable set"));
+          const select = createNode("select", "settings-select");
+          select.dataset.projectEnvironmentSet = "";
+          select.disabled = true;
+          field.appendChild(select);
+          environmentSet.appendChild(field);
+          const status = createNode("p", "settings-help", "Loading environment variable sets…");
+          status.setAttribute("role", "status");
+          status.dataset.projectEnvironmentSetStatus = "";
+          environmentSet.appendChild(status);
+          select.addEventListener("change", () => {
+            if (activeProjectTab()?.project_root !== project.project_root) return;
+            select.disabled = true;
+            send({ kind: "set_project_environment_set", name: select.value || null });
+          });
+          panelIssues.appendChild(environmentSet);
+        }
+        const environments = createDiv();
+        environments.dataset.settingsEnvironments = "";
+        panelIssues.appendChild(environments);
+        const candidates = createDiv();
+        candidates.dataset.settingsCandidates = "";
+        panelIssues.appendChild(candidates);
 
         const layout = createDiv("settings-layout");
         layout.appendChild(tabs);
@@ -1220,27 +1940,6 @@ export function createSettingsSurface({
         root.appendChild(toolbar);
         root.appendChild(layout);
         body.appendChild(root);
-        mountIssues(windowData, issuesHost);
-        const issuesRoot = issuesHost.querySelector(".issue-bridge-root");
-        const issuesOptions = document.createElement("details");
-        issuesOptions.className = "settings-issues-options";
-        const summary = document.createElement("summary");
-        summary.textContent = "Settings · Capacity, refill, labels and candidates";
-        issuesOptions.appendChild(summary);
-        const controls = createDiv();
-        controls.dataset.settingsIssuesControls = "";
-        issuesOptions.appendChild(controls);
-        const candidates = createDiv();
-        candidates.dataset.settingsCandidates = "";
-        issuesOptions.appendChild(candidates);
-        issuesRoot.querySelector(".knowledge-monitor-bar").after(issuesOptions);
-        const gear = issuesRoot.querySelector('[data-action="monitor-settings"]');
-        gear.setAttribute("aria-expanded", "false");
-        issuesOptions.addEventListener("toggle", () => {
-          gear.setAttribute("aria-expanded", String(issuesOptions.open));
-          positionIssuesLaunchControls(body);
-        });
-        gear.addEventListener("click", () => { issuesOptions.open = !issuesOptions.open; });
 
         tabs.addEventListener("click", (e) => {
           const btn = e.target.closest("[data-settings-tab]");
@@ -1260,16 +1959,33 @@ export function createSettingsSurface({
           send({ kind: "focus_window", id: windowData.id });
         });
         settingsWindowBodies.add(body);
-        body.addEventListener("focusout", () => queueMicrotask(() => {
-          if (body.dataset.issuesRenderDeferred === "true") {
-            delete body.dataset.issuesRenderDeferred;
-            renderProjectSettings(body);
+        body.addEventListener("settings:section-changed", event => {
+          if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
+          if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
+            send({ kind: "get_project_environment_set" });
           }
-        }));
+        });
+        renderHookCenterPanels();
+        renderUpdateStatus(body, globalUpdateModel.read());
+        body.addEventListener("focusout", event => {
+          // activeElement can still be BODY until the next focusin fires.
+          const candidates = event.target.closest?.("[data-settings-candidates]");
+          if (candidates && event.relatedTarget?.closest?.("[data-settings-candidates]") === candidates) return;
+          queueMicrotask(() => {
+            if (!body.isConnected || !settingsWindowBodies.has(body)) return;
+            if (body.dataset.issuesRenderDeferred === "true") {
+              delete body.dataset.issuesRenderDeferred;
+              renderProjectSettings(body);
+            }
+          });
+        });
         renderProjectSettings(body);
+        renderProjectEnvironmentSet(body);
+        renderPmEnvironmentsPanel(body);
         requestSettingsSnapshots();
         renderSystemPanel(systemContent);
         renderSupportedAgentsPanel(panelSupportedAgents, supportedAgentsModel.read().agents, supportedAgentPanelOptions());
+        renderedSupportedAgentPanels.set(panelSupportedAgents, supportedAgentsModel.read());
         renderUsagePanel(panelUsage);
         renderSettingsAgentList();
         // SPEC-1921 2026-05-18 amendment / FR-099: hydrate the Agent
@@ -1281,7 +1997,7 @@ export function createSettingsSurface({
         // Honour any pending settings:open dispatch (e.g. from the badge
         // click) by switching to the requested tab once the panel is mounted.
         const target = pendingSettingsTabTargets.get(windowData.surface_owner || null);
-        switchSettingsTab(body, target || "issues", Boolean(target));
+        switchSettingsTab(body, target || "system", Boolean(target));
         pendingSettingsTabTargets.delete(windowData.surface_owner || null);
       }
 
@@ -1364,7 +2080,7 @@ export function createSettingsSurface({
       function renderAgentBackendsPanelInAllSettingsWindows(state = agentBackendsModel.read()) {
         for (const settingsBody of Array.from(settingsWindowBodies)) {
           if (!settingsBody.isConnected) {
-            settingsWindowBodies.delete(settingsBody);
+            disposeSettingsBody(settingsBody);
             continue;
           }
           const panel = settingsBody.querySelector(
@@ -1377,7 +2093,7 @@ export function createSettingsSurface({
       function renderIndexPanelInAllSettingsWindows() {
         for (const settingsBody of Array.from(settingsWindowBodies)) {
           if (!settingsBody.isConnected) {
-            settingsWindowBodies.delete(settingsBody);
+            disposeSettingsBody(settingsBody);
             continue;
           }
           const panel = settingsBody.querySelector(
@@ -1397,6 +2113,7 @@ export function createSettingsSurface({
         document,
         send,
         settingsWindowBodies,
+        onOpenAgents,
         focusOrSpawnPreset,
         activeProjectTab,
         setPendingTarget: (target, surfaceOwner) => {
@@ -1523,11 +2240,13 @@ export function createSettingsSurface({
           const control = suffix => panel.querySelector(`[id$='-settings-${suffix}']`);
           for (const [suffix, value] of [
             ["system-language", state.language || "auto"],
+            ["works-preview-lines", state.worksPreviewLines],
             ["system-agent-preset", resource.preset || "automatic"],
             ["system-agent-priority", resource.priority || "below-normal"],
             ["system-agent-cpu-limit", resource.cpuLimitPercent ?? ""],
             ["system-agent-build-jobs", resource.buildJobs ?? ""],
           ]) control(suffix).value = String(value);
+          control("works-preview-lines").disabled = !state.loaded;
           control("system-codex-hooks").checked = state.codexTrustManagedHooks !== false;
           control("system-agent-resource-enabled").checked = resource.enabled !== false;
           for (const suffix of ["system-agent-preset", "system-agent-priority",
@@ -1569,6 +2288,7 @@ export function createSettingsSurface({
           const next = e.target.value;
           systemSettingsModel.update(state => ({ ...state, language: next,
             statusMessage: "Saving…", statusKind: "info" }));
+          renderSystemPanelInAllSettingsWindows();
           send({ kind: "update_system_settings", language: next });
         });
         section.appendChild(select);
@@ -1579,6 +2299,32 @@ export function createSettingsSurface({
           "Used for narrative outputs (Work summaries and Board post bodies). " +
           "Settings UI text and gwtd subcommands stay English.";
         section.appendChild(help);
+
+        const worksSection = createDiv("settings-section");
+        const worksLabel = createNode("label", "settings-label", "Works output lines");
+        worksLabel.setAttribute("for", "settings-works-preview-lines");
+        const worksLines = document.createElement("input");
+        worksLines.id = "settings-works-preview-lines";
+        worksLines.className = "settings-input";
+        worksLines.type = "number";
+        worksLines.setAttribute("min", "3"); worksLines.setAttribute("max", "10"); worksLines.setAttribute("step", "1");
+        worksLines.setAttribute("aria-label", "Works output lines");
+        worksLines.value = String(state.worksPreviewLines);
+        worksLines.disabled = !state.loaded;
+        worksLines.addEventListener("change", () => {
+          const next = Number(worksLines.value);
+          if (!worksLines.value.trim() || !Number.isInteger(next) || next < 3 || next > 10) {
+            systemSettingsModel.update(state => ({ ...state,
+              statusMessage: "Works output lines must be a whole number from 3 to 10.", statusKind: "error" }));
+            renderSystemPanelInAllSettingsWindows();
+            return;
+          }
+          systemSettingsModel.update(state => ({ ...state, statusMessage: "Saving…", statusKind: "info" }));
+          renderSystemPanelInAllSettingsWindows();
+          send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", works_preview_lines: next });
+        });
+        worksSection.append(worksLabel, worksLines, createNode("p", "settings-help",
+          "Show 3–10 lines of terminal output in Works and its read-only list. Default: 3. Applies across projects."));
 
         const trustSection = createDiv("settings-section");
         const trustLabel = document.createElement("label");
@@ -1594,6 +2340,7 @@ export function createSettingsSurface({
           const next = e.target.checked === true;
           systemSettingsModel.update(state => ({ ...state, codexTrustManagedHooks: next,
             statusMessage: "Saving…", statusKind: "info" }));
+          renderSystemPanelInAllSettingsWindows();
           send({
             kind: "update_system_settings",
             language: systemSettingsModel.read().language || "auto",
@@ -1623,6 +2370,7 @@ export function createSettingsSurface({
           systemSettingsModel.update(state => ({ ...state,
             agentResource: { ...state.agentResource, ...patch },
             statusMessage: "Saving…", statusKind: "info" }));
+          renderSystemPanelInAllSettingsWindows();
           send({
             kind: "update_system_settings",
             language: systemSettingsModel.read().language || "auto",
@@ -1632,6 +2380,7 @@ export function createSettingsSurface({
         const rejectAgentResourceInput = (message, input, previous) => {
           input.value = Number.isInteger(previous) ? String(previous) : "";
           systemSettingsModel.update(state => ({ ...state, statusMessage: message, statusKind: "error" }));
+          renderSystemPanelInAllSettingsWindows();
         };
 
         const resourceLabel = document.createElement("label");
@@ -1825,6 +2574,7 @@ export function createSettingsSurface({
           for (const form of panel.querySelectorAll("[data-dirty]")) delete form.dataset.dirty;
           systemSettingsModel.update(state => ({ ...state, boardProvider: next,
             statusMessage: "Saving…", statusKind: "info" }));
+          renderSystemPanelInAllSettingsWindows();
           send({
             kind: "update_system_settings",
             language: systemSettingsModel.read().language || "auto",
@@ -1969,6 +2719,7 @@ export function createSettingsSurface({
                   systemSettingsModel.update(state => ({ ...state,
                     statusMessage: "Paste a valid Teams channel link with groupId and /channel/...",
                     statusKind: "error" }));
+                  renderSystemPanelInAllSettingsWindows();
                   return;
                 }
                 nextTeamsDefaultChannel = composeTeamsDefaultChannel(
@@ -2162,6 +2913,7 @@ export function createSettingsSurface({
         status.dataset.role = "system-settings-status";
 
         panel.appendChild(section);
+        panel.appendChild(worksSection);
         panel.appendChild(trustSection);
         panel.appendChild(resourceSection);
         panel.appendChild(boardSection);
@@ -2185,31 +2937,62 @@ export function createSettingsSurface({
         }
       }
 
-      function renderSystemPanelInAllSettingsWindows(state = systemSettingsModel.read()) {
+      function renderSystemPanelInAllSettingsWindows(state = systemSettingsModel.read(), skipAlreadyRendered = false) {
         // State commits immediately; only destructive DOM swaps wait for a
         // native select/input interaction to finish. Flush reads the latest version.
-        const deferred = systemSettingsInteractionGuard.defer(true);
+        let deferred;
         for (const body of Array.from(settingsWindowBodies)) {
           if (!body.isConnected) {
-            settingsWindowBodies.delete(body);
+            disposeSettingsBody(body);
             continue;
           }
           const panel = body.querySelector("[data-system-settings-content]");
-          if (panel) {
+          if (panel && (!skipAlreadyRendered || renderedSystemPanels.get(panel) !== state)) {
+            deferred ??= systemSettingsInteractionGuard.defer(true);
             if (deferred) renderSystemPanelStatus(panel, state);
             else renderSystemPanel(panel, state);
           }
         }
       }
 
+      function renderCustomAgentStatus(scroll, state) {
+        let section = scroll.querySelector('[data-role="custom-agent-status"]');
+        if (!state.statusMessage) {
+          section?.remove();
+          return;
+        }
+        if (!section) {
+          section = createDiv("mock-section");
+          section.dataset.role = "custom-agent-status";
+          const label = createDiv("mock-label");
+          label.textContent = "Status";
+          section.appendChild(label);
+          const row = createDiv("mock-row");
+          row.appendChild(document.createElement("span"));
+          section.appendChild(row);
+          scroll.insertBefore(section, scroll.children[1] || null);
+        }
+        section.querySelector(".mock-label").style.color = state.statusKind === "error"
+          ? "var(--color-state-blocked)" : state.statusKind === "success"
+            ? "var(--color-state-success)" : "var(--color-text-muted)";
+        section.querySelector("span").textContent = state.statusMessage;
+      }
+
       function renderSettingsAgentList(state = customAgentsModel.read()) {
         for (const body of Array.from(settingsWindowBodies)) {
           if (!body.isConnected) {
-            settingsWindowBodies.delete(body);
+            disposeSettingsBody(body);
             continue;
           }
           const scroll = body.querySelector("[data-role='settings-scroll']");
           if (!scroll) continue;
+          const editor = scroll.querySelector('[data-role="custom-agent-env-editor"]');
+          if (editor?.dataset.agentId === editingCustomAgentId &&
+              state.catalog.agents.some(agent => agent.id === editingCustomAgentId)) {
+            // Keep the live draft and focus while the canonical catalog advances.
+            renderCustomAgentStatus(scroll, state);
+            continue;
+          }
           while (scroll.firstChild) scroll.removeChild(scroll.firstChild);
 
           const addBtn = document.createElement("button");
@@ -2235,25 +3018,7 @@ export function createSettingsSurface({
             );
           });
           scroll.appendChild(addBtn);
-
-          if (state.statusMessage) {
-            const section = createDiv("mock-section");
-            const label = createDiv("mock-label");
-            label.textContent = "Status";
-            label.style.color =
-              state.statusKind === "error"
-                ? "#ff6b6b"
-                : state.statusKind === "success"
-                  ? "#7abf7a"
-                  : "#999";
-            section.appendChild(label);
-            const row = createDiv("mock-row");
-            const text = document.createElement("span");
-            text.textContent = state.statusMessage;
-            row.appendChild(text);
-            section.appendChild(row);
-            scroll.appendChild(section);
-          }
+          renderCustomAgentStatus(scroll, state);
 
           if (state.catalog.loading && state.catalog.agents.length === 0) {
             const section = createDiv("mock-section");
@@ -2316,25 +3081,35 @@ export function createSettingsSurface({
             row.appendChild(delBtn);
             section.appendChild(row);
             if (editingCustomAgentId === agent.id) {
-              section.appendChild(
-                renderCustomAgentEnvEditor({
-                  document,
-                  agent,
-                  onSave: (updatedAgent) => {
-                    editingCustomAgentId = null;
-                    setSettingsStatus("Saving custom agent…", "info");
-                    send({ kind: "update_custom_agent", agent: updatedAgent });
-                  },
-                  onCancel: () => {
-                    editingCustomAgentId = null;
+              const editor = renderCustomAgentEnvEditor({
+                document,
+                agent,
+                onSave: (draftAgent) => {
+                  const currentAgent = customAgentsModel.read().catalog.agents.find(entry => entry.id === draftAgent.id);
+                  editingCustomAgentId = null;
+                  if (!currentAgent) {
+                    setSettingsStatus("Custom agent is no longer available.", "error");
                     renderSettingsAgentList();
-                  },
-                }),
-              );
+                    return;
+                  }
+                  const updatedAgent = { ...currentAgent, env: draftAgent.env };
+                  setSettingsStatus("Saving custom agent…", "info");
+                  renderSettingsAgentList();
+                  send({ kind: "update_custom_agent", agent: updatedAgent });
+                },
+                onCancel: () => {
+                  editingCustomAgentId = null;
+                  renderSettingsAgentList();
+                },
+              });
+              editor.dataset.agentId = agent.id;
+              section.appendChild(editor);
             }
             scroll.appendChild(section);
           }
         }
+        // Local edits can render this snapshot before its scheduled frame.
+        renderedCustomAgentsState = state;
       }
 
 
@@ -2376,7 +3151,7 @@ export function createSettingsSurface({
         customAgentsModel.update(state => {
           switch (event.kind) {
             case "custom_agent_list":
-              return { ...state, catalog: { agents: event.agents || [], loading: false } };
+              return { ...state, catalog: { agents: event.agents || [], loading: false, loaded: true } };
             case "custom_agent_saved": {
               const agents = [...state.catalog.agents];
               if (event.agent) {
@@ -2384,7 +3159,7 @@ export function createSettingsSurface({
                 if (index >= 0) agents[index] = event.agent;
                 else agents.push(event.agent);
               }
-              return { ...state, catalog: { agents, loading: false },
+              return { ...state, catalog: { ...state.catalog, agents, loading: false },
                 statusMessage: `Saved custom agent "${event.agent ? event.agent.id : "?"}".`, statusKind: "success" };
             }
             case "custom_agent_deleted":
@@ -2392,7 +3167,7 @@ export function createSettingsSurface({
                   agents: state.catalog.agents.filter(agent => agent.id !== event.agent_id) },
                 statusMessage: `Deleted custom agent "${event.agent_id}".`, statusKind: "success" };
             case "custom_agent_error":
-              return { ...state, catalog: { ...state.catalog, loading: false },
+              return { ...state, catalog: { ...state.catalog, loading: false, loaded: true },
                 statusMessage: `Error [${event.code}]: ${event.message}`, statusKind: "error" };
             case "backend_connection_result":
               return { ...state, statusMessage: `/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
@@ -2402,11 +3177,20 @@ export function createSettingsSurface({
       }
 
       return {
+        hookDoctorModel,
+        applyHookDoctorEvent,
         applyGlobalUpdateSettings,
+        applyUpdateApplyFailure,
         applyIssueSettingsStatus,
+        applySettingsRepositoryLabels,
+        applySettingsLabelsFailure,
+        applyExecutionEnvironments,
+        applyExecutionEnvironmentError,
         applyIssueMonitorProfiles,
+        refreshProfilesAfterRoster,
         applyIssueMonitorProfilesError,
         customAgentsModel,
+        supportedAgentsModel,
         agentBackendsModel,
         applyAgentBackendsReceiveEvent,
         systemSettingsModel,
@@ -2419,8 +3203,10 @@ export function createSettingsSurface({
         applySupportedAgentList,
         applySupportedAgentMaintenance,
         requestSupportedAgentRefresh,
+        resyncHookDoctor,
         resyncSettings,
         renderSettingsWindow,
+        disposeSettingsBody,
         renderSettingsAgentList,
         renderAgentBackendsPanel,
         renderAgentBackendsPanelInAllSettingsWindows,

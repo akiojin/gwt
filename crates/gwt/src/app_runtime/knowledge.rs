@@ -68,7 +68,7 @@ struct KnowledgeMonitorSnapshotEntry {
     snapshot: Arc<KnowledgeMonitorByNumber>,
 }
 
-/// SPEC #3214 Phase 15: bounded latest Issue Monitor read models keyed by
+/// SPEC #3214 Phase 15: bounded latest Issues read models keyed by
 /// project root. Monitor lifecycle producers remain the authority; Knowledge
 /// load/search workers only consume the newest complete projection.
 #[derive(Default)]
@@ -379,6 +379,8 @@ mod related_snapshot_cache_tests {
                 phase: None,
                 has_unknown_phase: false,
                 is_spec: false,
+                autonomous_target: false,
+                autonomous_target_label: String::new(),
                 parent_spec: None,
                 monitor_state: None,
                 queue_position: None,
@@ -568,7 +570,9 @@ mod monitor_snapshot_cache_tests {
         exclusion_reason: Option<&str>,
     ) -> gwt::IssueMonitorInboxItem {
         gwt::IssueMonitorInboxItem {
+            dependency: None,
             issue: gwt::IssueMonitorIssue {
+                author_login: None,
                 number,
                 title: format!("Issue {number}"),
                 labels: Vec::new(),
@@ -619,6 +623,8 @@ mod monitor_snapshot_cache_tests {
             phase: None,
             has_unknown_phase: false,
             is_spec: false,
+            autonomous_target: false,
+            autonomous_target_label: String::new(),
             parent_spec: None,
             monitor_state: Some(gwt::MonitorInboxState::Launched),
             queue_position: Some(99),
@@ -657,8 +663,8 @@ mod monitor_snapshot_cache_tests {
                 inbox_item(30, gwt::MonitorInboxState::Queued, None),
                 inbox_item(
                     40,
-                    gwt::MonitorInboxState::HoldExcluded,
-                    Some("Excluded by label: hold"),
+                    gwt::MonitorInboxState::SourceExcluded,
+                    Some("Untrusted source; PM triage required"),
                 ),
             ],
         );
@@ -688,9 +694,9 @@ mod monitor_snapshot_cache_tests {
                 filtered_entries[1].exclusion_reason.as_deref(),
             ),
             (
-                Some(gwt::MonitorInboxState::HoldExcluded),
+                Some(gwt::MonitorInboxState::SourceExcluded),
                 None,
-                Some("Excluded by label: hold"),
+                Some("Untrusted source; PM triage required"),
             ),
         );
         assert_eq!(
@@ -730,7 +736,7 @@ mod monitor_snapshot_cache_tests {
         let states = [
             gwt::MonitorInboxState::Queued,
             gwt::MonitorInboxState::NotReady,
-            gwt::MonitorInboxState::HoldExcluded,
+            gwt::MonitorInboxState::SourceExcluded,
             gwt::MonitorInboxState::Launching,
             gwt::MonitorInboxState::Launched,
             gwt::MonitorInboxState::Merged,
@@ -1303,9 +1309,7 @@ fn knowledge_related_agent_from_workspace_history(
 fn knowledge_related_work_from_session(
     session: &gwt_agent::Session,
 ) -> gwt::KnowledgeRelatedWorkView {
-    let updated_at = session
-        .updated_at
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let updated_at = session.updated_at.to_rfc3339_seconds();
     let is_active = session_status_is_active(session.status);
     let sessions = session
         .agent_session_id
@@ -1571,12 +1575,46 @@ fn related_action_key_from_parts(
 }
 
 fn parse_related_time_millis(value: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(value)
+    gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(value)
         .map(|timestamp| timestamp.timestamp_millis())
         .unwrap_or_default()
 }
 
 impl AppRuntime {
+    pub(crate) fn repository_labels_events(
+        &self,
+        context: &super::ProjectContext,
+        client_id: &str,
+        refresh: bool,
+    ) -> Vec<OutboundEvent> {
+        let project_root = context.project_root.clone();
+        let client = client_id.to_string();
+        let proxy = self.proxy.for_project(context.clone());
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let snapshot = gwt::issue_cache::load_repository_labels(&project_root, refresh);
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client,
+                BackendEvent::RepositoryLabels {
+                    project_root: project_root.display().to_string(),
+                    labels: snapshot.labels,
+                    loaded: snapshot.loaded,
+                    error: snapshot.error,
+                },
+            )]));
+        }) {
+            return vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::RepositoryLabels {
+                    project_root: context.project_root.display().to_string(),
+                    labels: Vec::new(),
+                    loaded: false,
+                    error: Some(format!("Cannot load repository labels: {error}")),
+                },
+            )];
+        }
+        Vec::new()
+    }
+
     pub(crate) fn report_knowledge_error(&self, id: &str, stage: &str, message: &str) {
         if !matches!(stage, "load" | "render") || message.trim().is_empty() {
             return;
@@ -1662,7 +1700,7 @@ impl AppRuntime {
                 if gwt::issue_cache::issue_cache_refresh_status(
                     &root,
                     gwt::issue_cache::ISSUE_CACHE_TTL,
-                    chrono::Utc::now(),
+                    gwt_core::timestamp::UtcTimestamp::now(),
                 )
                 .stale
                 {
@@ -1947,6 +1985,36 @@ impl AppRuntime {
         request_id: Option<u64>,
         number: u64,
     ) -> Vec<OutboundEvent> {
+        self.knowledge_detail_events(client_id, id, kind, request_id, number, None)
+    }
+
+    pub(crate) fn issue_subtask_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        request_id: u64,
+        number: u64,
+        change: gwt::knowledge_bridge::IssueSubtaskChange,
+    ) -> Vec<OutboundEvent> {
+        self.knowledge_detail_events(
+            client_id,
+            id,
+            KnowledgeKind::Issue,
+            Some(request_id),
+            number,
+            Some(change),
+        )
+    }
+
+    fn knowledge_detail_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        kind: KnowledgeKind,
+        request_id: Option<u64>,
+        number: u64,
+        subtask_change: Option<gwt::knowledge_bridge::IssueSubtaskChange>,
+    ) -> Vec<OutboundEvent> {
         let Some(address) = self.window_lookup.get(id) else {
             return vec![OutboundEvent::reply(
                 client_id,
@@ -1983,8 +2051,25 @@ impl AppRuntime {
         let project_root = tab.project_root.clone();
         let related_snapshot = self.knowledge_related_snapshot.clone();
         let proxy = self.proxy.clone();
+        let client_factory = Arc::clone(&self.issue_client_factory);
         self.blocking_tasks.spawn(move || {
-            let event = match gwt::load_knowledge_bridge_detail(&project_root, kind, number) {
+            let detail = (|| {
+                if let Some(change) = subtask_change {
+                    let (owner, repo) =
+                        gwt::issue_monitor_worker::github_remote_owner_and_repo(&project_root)
+                            .map_err(|error| error.to_string())?;
+                    let client =
+                        client_factory(&owner, &repo).map_err(|error| error.to_string())?;
+                    gwt::knowledge_bridge::edit_issue_subtask(
+                        &project_root,
+                        client.as_ref(),
+                        number,
+                        &change,
+                    )?;
+                }
+                gwt::load_knowledge_bridge_detail(&project_root, kind, number)
+            })();
+            let event = match detail {
                 Ok(mut detail) => {
                     let related = related_snapshot
                         .lock()
@@ -2308,6 +2393,48 @@ impl AppRuntime {
         issue_number: u64,
         target_phase: Option<&str>,
     ) -> Vec<OutboundEvent> {
+        let target_phase = target_phase.map(str::to_string);
+        self.knowledge_label_update_events(
+            client_id,
+            id,
+            request_id,
+            issue_number,
+            move |project_root| {
+                gwt::update_knowledge_phase(project_root, issue_number, target_phase.as_deref())
+            },
+        )
+    }
+
+    /// Issue #7729 AC-1: include an Issue in, or exclude it from, autonomous
+    /// runs. The reply is the same fresh-entry event a phase change sends, so
+    /// the surface replaces its row from one authoritative shape.
+    pub(crate) fn set_issue_autonomous_target_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        request_id: u64,
+        issue_number: u64,
+        enabled: bool,
+    ) -> Vec<OutboundEvent> {
+        self.knowledge_label_update_events(
+            client_id,
+            id,
+            request_id,
+            issue_number,
+            move |project_root| {
+                gwt::set_knowledge_autonomous_target(project_root, issue_number, enabled)
+            },
+        )
+    }
+
+    fn knowledge_label_update_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        request_id: u64,
+        issue_number: u64,
+        update: impl FnOnce(&Path) -> Result<gwt::KnowledgeListItem, String> + Send + 'static,
+    ) -> Vec<OutboundEvent> {
         let Some(address) = self.window_lookup.get(id) else {
             return vec![OutboundEvent::reply(
                 client_id,
@@ -2357,14 +2484,9 @@ impl AppRuntime {
         let client_id = client_id.to_string();
         let id_owned = id.to_string();
         let project_root = tab.project_root.clone();
-        let target_phase = target_phase.map(str::to_string);
         let monitor_snapshot = self.knowledge_monitor_snapshot.clone();
         self.blocking_tasks.spawn(move || {
-            let event = match gwt::update_knowledge_phase(
-                &project_root,
-                issue_number,
-                target_phase.as_deref(),
-            ) {
+            let event = match update(&project_root) {
                 Ok(mut fresh_entry) => {
                     apply_latest_knowledge_monitor_projection_to_entry(
                         &project_root,

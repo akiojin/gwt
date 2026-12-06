@@ -1,6 +1,4976 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.184.0] - 2026-12-05
+
+### Bug Fixes
+
+- **test:** Honor scoped sessions in ready pr obligations
+- **specs:** Markdownlint と surface-naming の CI 失敗を直す
+- **core:** Close proof base store が却下済みの close を確認しないようにする (#8111)
+
+### Documentation
+
+- **design:** GUI刷新の最終版モック（v4）と仕様カバレッジ対応表を追加する
+- **specs:** 仕様のファイル管理の土台を追加する（#8148）
+- **specs:** 現行仕様18件を Issue から SPEC ファイルへ移行する（#8148）
+- **specs:** 転記形式を量産前の合意に合わせる（supersedes_issues一覧化・設計節・チェック欄なし）
+- **specs:** FR-010とFR-011の並びを番号順に直す
+- **specs:** 変換済み仕様から受け入れ基準のチェック欄を全て外す（#8148）
+- **specs:** IDなし7件に転記時の付番ルールを適用する（#8148）
+- **specs:** A の未転記分10件を処理（#8148 第2弾）
+- **specs:** A の未転記分10件を処理（#8148 第3弾）
+- **specs:** A の未転記分10件を処理（#8148 第4弾）
+- **specs:** A の未転記分10件を処理（#8148 第5弾）
+- **specs:** A の未転記分10件を処理（#8148 第6弾）
+- **specs:** A の未転記分10件を処理（#8148 第7弾）
+- **specs:** A の未転記分10件を処理（#8148 第8弾）
+- **specs:** A の未転記分10件を処理（#8148 第9弾）
+- **specs:** A の未転記分10件を処理（#8148 第10弾）
+- **specs:** A の未転記分10件を処理（#8148 第11弾）
+- **specs:** A の未転記分10件を処理（#8148 第12弾）
+- **specs:** A の未転記分10件を処理（#8148 第13弾）
+- **specs:** A の未転記分10件を処理（#8148 第14弾）
+- **specs:** B の未処理分10件を処理（#8148 第15弾）
+- **specs:** B の未処理分10件を処理（#8148 第16弾）
+- **specs:** 転記破損2件を原典どおりに修復する（#8148）
+- **specs:** B の未処理分10件を処理（#8148 第17弾）
+- **specs:** B の未処理分10件を処理（#8148 第18弾）
+- **specs:** B の未処理分10件を処理（#8148 第19弾）
+- **specs:** B の未処理分10件を処理（#8148 第20弾）
+- **specs:** B の未処理分10件を処理（#8148 第21弾）
+- **specs:** B の未処理分10件を処理（#8148 第22弾）
+- **specs:** B の未処理分10件を処理（#8148 第23弾）
+- **specs:** B の未処理分10件を処理（#8148 第24弾）
+- **specs:** B の未処理分10件を処理（#8148 第25弾）
+- **specs:** B の未処理分10件を処理（#8148 第26弾）
+- **specs:** B の未処理分10件を処理（#8148 第27弾）
+- **specs:** B の未処理分10件を処理（#8148 第28弾）
+- **specs:** B の未処理分10件を処理（#8148 第29弾）
+- **specs:** B の未処理分10件を処理（#8148 第30弾）
+- **specs:** B の未処理分10件を処理（#8148 第31弾）
+- **specs:** B の未処理分10件を処理（#8148 第32弾）
+- **specs:** B の未処理分10件を処理（#8148 第33弾）
+- **specs:** B の未処理分10件を処理（#8148 第34弾）
+- **specs:** B の未処理分10件を処理（#8148 第35弾）
+- **specs:** B の未処理分10件を処理（#8148 第36弾）
+- **specs:** B の未処理分10件を処理（#8148 第37弾）
+- **specs:** B の未処理分10件を処理（#8148 第38弾）
+- **specs:** B の未処理分10件を処理（#8148 第39弾）
+- **specs:** B の未処理分12件を処理（#8148 第40弾）
+- **specs:** B の残件整理として #1322 を未判定に記録し件数の3件差異を照合（#8148 残件整理）
+- **specs:** F 第1弾として docs/ 文書10件を判定し build-profiles を転記する（#8148 F 第1弾）
+- **specs:** F 第2弾として docs/perf 配下10件を判定し完了契約を転記（#8148 F 第2弾）
+- **specs:** F 第3弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第3弾）
+- **specs:** F 第4弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第4弾）
+- **specs:** F 第5弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第5弾）
+- **specs:** F 第6弾として残り8件を判定し G 記録5件・対象外2件・未判定1件とする（#8148 F 第6弾）
+- **specs:** 第1弾の記録漏れ5件を補完し E 区分7件を判定して記録する（#8148 残件整理）
+- **perf:** Work projection I/O の配分の実測を記録する (#8111)
+
+### Features
+
+- **perf:** Work projection I/O の phase 計測を追加する (#8111)
+- **mobile:** Add bounded DataChannel text writes
+- **mobile:** Authorize each snapshot frame before sending
+- **perf:** Index heavy lease 待ちの原因種別と Issue member 検証の phase 計測を追加する (#8112)
+- **core:** Close proof の compaction 済み identity を Work 単位の base store に持つ (#8111)
+- **mobile:** Send authorized terminal snapshots
+
+### Miscellaneous Tasks
+
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal Work events for the PERF-CLOCK slice (#4740)
+- **work:** Record SPEC 4072 slice delivery for PR 8185
+- **work:** Record mobile snapshot PR delivery
+- **work:** Record mobile DataChannel PR delivery
+- **work:** Record pr 8191 delivery
+- **work:** Record workspace fixture slice
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal Work events for the DOCKER-CLOCK slice (#4740)
+- **work:** Record Work events for the TERMINAL-CLOCK slice (#4740)
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal diagnosis fixture delivery
+- **work:** Settle mobile snapshot delivery
+- **work:** Issue #8111 の Work event を記録する
+
+### Performance
+
+- **core:** Work projection の保存で旧 publication の decode を 1 回にする (#8111)
+- **index:** Issue member の検索を ids だけの query にして種別絞り込みの数秒を除く (#8112)
+
+### Testing
+
+- **docker:** Take the gwt-docker fixture and probe tests off the wall clock (#4740)
+- **workspace:** Scope synchronous session fixtures
+- **terminal:** Use a true binary that exists on macOS in the gated fd test (#4740)
+- **terminal:** Take the gwt-terminal PTY tests off the wall clock (#4740)
+- **workspace:** Scope terminal diagnosis identity fixtures
+- **index:** Issue member 検証時間の比較を丸め誤差に耐える形にする (#8112)
+
+## [9.183.0] - 2026-12-04
+
+### Bug Fixes
+
+- **monitor:** Policy が差し止めた予約に max_active 枠を占有させない
+- **test:** Honor scoped managed build environment
+
+### Features
+
+- **mobile:** Bound workspace snapshot frames
+
+### Miscellaneous Tasks
+
+- **work:** Record terminal Work events for the HEALTH-TIMEOUT slice (#4740)
+- **work:** Record PR 8159 verification and delivery
+- **work:** Record SPEC 3590 AC-1 acceptance review
+- **work:** Record SPEC 3590 AC-3 withheld claim slice progress
+
+### Testing
+
+- **perf:** Take the detector wait and phase clock tests off the wall clock (#4740)
+- **env:** Isolate registry and settings sync fault fixtures
+- **env:** Isolate CLI update and instance lock fixtures
+- **env:** Isolate remaining agent registry sync faults
+- **env:** Isolate Board and knowledge bridge fixtures
+- **env:** Remove redundant PM Work process home guards
+- **env:** Isolate host contract caller fixtures
+- **env:** Isolate pane session and bridge fixtures
+- **env:** Isolate completion and verification session fixtures
+
+## [9.182.0] - 2026-12-03
+
+### Bug Fixes
+
+- **monitor:** Independent Review check の clippy 違反を解消する (#8041)
+- **mobile:** Enforce host data channel admission
+- **issue-monitor:** リリース確認待ちの Issue の再起動を防ぐ (#8098)
+- **launch:** Recover missing session holders with dead PTYs
+- **launch:** Retry missing session holds after recovery
+- **verify:** Pre-pr CI 契約が経路予算ゲートのステップを受け入れるようにする
+- **pm:** 性能見直しの起票に必要な最小証跡を定める (#3820)
+
+### Documentation
+
+- **perf:** PM による inventory の定期見直し手順を定める (#3820)
+- **perf:** 定期見直しの起票条件と起点の記録を揃える (#3820)
+
+### Features
+
+- **mobile:** Accept trickled ICE candidates on host peers
+- **monitor:** 独立レビュー判定を PR head の Independent Review check として発行する (#8041)
+- **mobile:** Bound host data channel frames to 16 KiB
+- **mobile:** Decode bounded mobile command frames
+- **mobile:** Scope outbound events to the authorized project
+- **pm:** 常駐ループに性能バジェットの定期見直しを追加する (#3820)
+- **mobile:** Build scoped project snapshots
+
+### Miscellaneous Tasks
+
+- **work:** SPEC #4072 の後継実行を記録する
+- **work:** Record host ICE candidate slice progress
+- **work:** Record linked search feedback
+- **work:** Issue #8041 の後継実行を記録する
+- **work:** SPEC #4072 T-8 execution_state スライスの進捗を記録する
+- **work:** HUB-SORT の Work イベントを記録する (#4740)
+- **work:** Issue #8098 の後継実行を記録する
+- **work:** Issue #8098 の検証進捗を記録する
+- **work:** #3590 AC-1 スライスの配送を記録する
+- **work:** #3590 AC-1 Session 欠落スライスの後継実行を記録する
+- **work:** Record #3590 launch recovery handoff
+- **work:** Issue #4072 の develop 配送確認を記録する
+- **work:** SPEC #4072 の後継実行を記録する
+- **work:** SPEC #4072 のマージ反映を記録する
+- **work:** SPEC #4072 の配送精算を記録する
+- **work:** T-003l2d の受信 frame 上限の進捗を記録する
+- **work:** SPEC #3820 Phase 4 の Work event を記録する
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** Record SPEC 4072 slice delivery progress
+- **work:** Record SPEC 4072 delivery progress
+- **work:** SPEC #3820 Phase 5 slice の Work event を記録する
+- **work:** Record SPEC 4072 verified delivery boundary
+- **work:** Record terminal Work events for the USAGE-MTIME slice (#4740)
+- **work:** SPEC #3820 Phase 5 完了 slice の Work event を記録する
+- **work:** SPEC #3820 Phase 6 slice の Work event を記録する
+
+### Testing
+
+- **core:** Coordination の HOME fixture をスレッドごとに隔離する
+- **cli:** Execution_state の HOME fixture をスレッドごとに隔離する
+- **index-coordinator:** Signal waiter release through a channel (#4740)
+- **hook:** Codex の thread ID fixture を隔離する (#4072)
+- **slack:** Isolate the shared store home fixture (#4072)
+- **github:** Isolate the gh auth capture fixture (#4072)
+- **index-coordinator:** Defer the early claimant with a zero budget (#4740)
+- **perf:** Gate five inventory route budgets in CI
+- **perf:** 経路予算ゲートが最新の workspace snapshot を見失わないようにする
+- **hook:** Isolate the board reminder home fixture (#4072)
+- **github:** Isolate HTTP client environment fixtures (#4072)
+- **usage:** Pin transcript and rollout mtimes instead of sleeping (#4740)
+- **hook:** Observe board decoder release order
+- **hook:** Document decoder watchdog boundary
+- **hook:** Isolate session and managed hook health fixtures (#4072)
+- **pm:** Pass native fixture environment to the child
+- **pm:** Isolate the delivery acknowledgement session
+- **pm:** Pin fixture budgets across owner workers
+- **runtime:** Scope codex fixtures to owner workers
+- **perf:** P08 検索と P18 スクロールの予算ゲートを追加する (#3820)
+- **env:** Isolate owner launch and monitor fixtures
+- **env:** Isolate startup hook repair fixtures
+- **env:** Inject PATH into startup hook lookup
+- **owner-fixture:** Wait for the bound owner's health reply at fixture startup (#4740)
+- **env:** Isolate Claude and Grok continuation preflight
+- **env:** Isolate PM delivery home fixtures
+- **env:** Pin Board and Work projection home fixtures
+- **env:** Isolate continuation completion home fixtures
+- **env:** Pin workspace resume home fixtures
+- **env:** Isolate startup status home fixtures
+- **env:** Pin startup restore and reaper homes
+- **env:** Isolate remaining UI trace home fixtures
+- **env:** Isolate workspace watcher home fixtures
+- **env:** Isolate execution recovery home fixtures
+- **env:** Isolate terminal lifecycle home fixtures
+- **env:** Isolate remaining workspace resume home fixtures
+- **env:** Isolate PM wake home fixtures
+- **env:** Isolate PM context home fixtures
+- **env:** Isolate PM registration home fixtures
+- **env:** Isolate monitor feedback home fixtures
+- **env:** Isolate managed launch home fixtures
+- **env:** Isolate logging filter fixtures
+- **env:** Isolate workspace transaction logging fixtures
+- **env:** Isolate deadline budget environment fixtures
+- **env:** Use the hidden command wrapper for budget tests
+- **env:** Pass agent environment fixtures directly to children
+- **env:** Carry fixture home across readiness executors
+- **env:** Pin strict-target home across asynchronous fixtures
+- **env:** Isolate Docker binary and timeout fixtures
+- **env:** Isolate Issue Monitor settings home fixtures
+- **env:** Isolate Build workflow home fixtures
+- **env:** Isolate the Board CLI session fixture
+- **env:** Isolate PM CLI and report fixtures
+- **env:** Isolate Knowledge Bridge home fixtures
+- **env:** Isolate trusted verification record fixtures
+- **env:** Isolate daemon publisher home fixtures
+- **env:** Isolate Work event settlement home fixtures
+- **env:** Isolate inherited Codex preflight redaction
+- **env:** Isolate reviewed Git and diagnosis fixtures
+- **env:** Isolate inherited Git process fixtures
+- **env:** Isolate LOCALAPPDATA update fixtures
+- **env:** Isolate pane WebSocket configuration fixtures
+- **env:** Isolate managed assets environment fixtures
+- **env:** Isolate PM fixtures from home and Git config
+- **env:** Isolate Work projection home fixtures
+- **env:** Isolate execution status and blocked session fixtures
+- **env:** Isolate PR authority fixtures from home and Git config
+- **env:** Isolate workspace caller session fixtures
+- **env:** Isolate feedback Git identity overrides
+- **env:** Isolate launch contract home fixtures
+- **env:** Isolate terminal bridge home fixtures
+- **env:** Isolate workspace JSON caller session fixtures
+- **env:** Isolate queued Board home fixtures
+- **env:** Isolate local clone protocol fixture
+- **env:** Isolate Issue Monitor fallback home fixtures
+- **env:** Isolate inherited coordination Git directory
+- **env:** Isolate execution recovery session fixtures
+- **env:** Isolate queued Issue Monitor scan home fixtures
+- **env:** Isolate Issue Monitor local driver home fixtures
+- **env:** Isolate verification authority home fixtures
+- **env:** Isolate execution PR handoff caller session
+- **env:** Remove unused coordination fixture lock import
+- **env:** Isolate agent project authority home fixtures
+- **env:** Isolate duplicate runtime census home fixtures
+- **env:** Isolate concern JSON home fixtures
+- **env:** Isolate registered PM repair caller session
+- **verify:** Isolate drift fixture from global Git excludes
+
+### Ci
+
+- **test:** Rust job の上限を経路予算ゲートを含む step 予算の合計以上に引き上げる
+
+## [9.181.4] - 2026-12-02
+
+### Bug Fixes
+
+- **git:** Stop remeasuring merge scan verdicts on every launch (#8121)
+- **core:** Reuse settled work-event shard directory scans (#8121)
+- **core:** Share identity resolution and ledger decode across one projection build (#8121)
+
+## [9.181.3] - 2026-12-01
+
+### Bug Fixes
+
+- **core:** Make latest_agents single-pass to remove quadratic session scan
+
+## [9.181.2] - 2026-12-01
+
+### Bug Fixes
+
+- **app:** Skip context comparison for non-output events in queue coalescing
+- **app:** Coalesce owner inventory requests per project
+- **app:** Stop active work projection recapture loop on unverifiable identity
+
+## [9.181.1] - 2026-11-30
+
+### Bug Fixes
+
+- **owner:** Release PTY descriptors when a pane retirement fails
+
+## [9.181.0] - 2026-11-30
+
+### Bug Fixes
+
+- **pane:** Discard expired queued snapshot syncs
+- **issue-monitor:** 起動前の claim 拒否を再試行する
+- **env:** Production の HOME 直読みを thread-local override 経由の seam に寄せる (#4072)
+- **env:** キーを転送する env ヘルパー経由の HOME 間接読みも seam に寄せる (#4072)
+- **launch:** 自律起動で消滅した holder の世代を回収してから起動する
+- **monitor:** Park unchanging autonomous failures past the attempt cap
+- **terminal:** Log PTY creation failures and cover gated spawn FD release
+- **deps:** Update curve25519-dalek to 5.1.0 for RUSTSEC-2026-0620
+
+### Documentation
+
+- **perf:** P10 Issues scan を読み取り専用 GitHub 再生で計測して記録する (#3820)
+- **perf:** 横断原因の認定条件と起票・紐づけ手順を追加する (#3820)
+
+### Features
+
+- **mobile:** Bind host WebRTC peers after DTLS verification
+
+### Miscellaneous Tasks
+
+- **work:** Record the P12 evidence pull request
+- **work:** SPEC #3820 T-006f スライス精算の Work event を記録する
+- **work:** SPEC #3820 T-006g の Work event を記録する
+- **work:** SPEC #3820 PR #8101 の Work event を記録する
+- **work:** Record delivery handoff for pr 8073
+- **work:** #8086 の再評価と精算完了を記録する
+- **work:** #8086 の後継スライス再評価を記録する
+- **work:** #8086 の後継スライス完了を記録する
+- **work:** SPEC #4072 の Work 記録を更新
+- **work:** Record mobile WebRTC adapter pull request
+- **work:** #3590 AC-8 の develop 配送確認を記録する
+- **work:** #3590 AC-8 の受け入れ確認を記録する
+- **work:** SPEC #3820 T-006g / T-007 スライス精算の Work event を記録する
+- **work:** SPEC #3820 Phase 3 の Work event を記録する
+- **work:** CLEANUP-CAP の Work イベントを記録する (#4740)
+
+### Testing
+
+- **process:** 仮想時計の cleanup 上限テストを理由付き例外へ移す (#4740)
+- **hygiene:** Production の HOME 直読みを検出する RED テストを追加 (#4072)
+- **process:** ProcessConsoleHub の時刻順テストを明示時刻へ移す (#4740)
+
+## [9.180.1] - 2026-11-28
+
+### Bug Fixes
+
+- **issue-monitor:** Reject acceptance criteria stored in tasks
+- **pm:** PM 操作の承認ダイアログを撤去し、監査・Reports・Decide で事後確認にする
+- **feedback:** Gwt-feedback の送信可否を Decide の判断待ちで扱う
+- **pm:** 昇格スコープの PM 操作をオーナーへ回さず、feedback 送信は利用者の回答だけで決める
+- **pm:** 未マージのビルドキャッシュ掃除でオーナーへ許可を求めるガイダンスを撤去する
+- **feedback:** 長い報告の全文プレビューを示し、セッション外 CLI の回答を同意として扱わない
+
+### Miscellaneous Tasks
+
+- **work:** #8086 の配信確認と精算記録を保存する
+
+### Testing
+
+- **decision:** テスト衛生の台帳キーに合わせて既存テスト名を維持する
+
+### Ci
+
+- Feedback 同意テスト削除に合わせて Windows feedback スライスの期待件数を 40 にする
+- Feedback 回帰テスト追加に合わせて Windows feedback スライスの期待件数を 41 にする
+
+## [9.180.0] - 2026-11-28
+
+### Bug Fixes
+
+- **mobile:** End_of_candidates の未知 field を拒否する
+- **test:** Wait for Home history page transitions
+- **test:** Require GUI presence in isolated Shell checks
+- **test:** Store_consolidation fixture の bare repo で自動 maintenance を止める
+- **work:** Require source evidence for portable containers
+- **perf:** Restore production route measurements
+- **pane:** Report self-close acceptance timeouts
+- **pane:** Bound authenticated snapshot sync (#3760)
+- **pane:** Retain runtime until self-close commits
+- **issue-monitor:** 死亡した review / 未紐付 pane を max_active 枠から外す
+- **pm:** Verify ruling delivery and agent resumption (#3843)
+- **issue-monitor:** 重複起動ガードを生存判定に揃え、死亡 pane で再起動を止めない
+- **web:** Align refreshed screens with mock v3
+- **web:** Preserve the mock body type scale
+- **web:** Use v3 headings and account usage colors
+- **web:** Match v3 navigation and surface treatment
+- **web:** Match v3 conversation and decision surfaces
+- **web:** Preserve primary button boundaries in forced colors
+- **web:** Remove legacy chrome colors and typography
+- **web:** Use neutral controls in the project header
+- **web:** Match v3 settings and environment card surfaces
+- **web:** Preserve compact mobile headers and tap targets
+- **web:** Match mock status tones and remove visual effects
+- **gui:** Show mid-turn owner PM messages and the PM name in every tab
+- **web:** Projects 一覧をモック v3 の構成に揃え、状態の連結表示をなくす
+
+### Documentation
+
+- **perf:** P07 / P17 / P18 の暫定値を隔離インスタンスで計測して記録する (#3820)
+- **perf:** P11 / P12 を定義どおりの起点・終点で再計測して記録する (#3820)
+- **perf:** P11 / P12 の記録で旧サーフェス名を Issues に改める (#3820)
+- **perf:** P03 / P04 / P06 を #8040 の計装修復後の production route で計測して記録する (#3820)
+- **perf:** Record successful P12 refresh on a replay fixture
+- **web:** Record mock v3 visual comparisons
+- **web:** Refresh v3 comparison evidence after review
+- **web:** Capture final v3 header comparisons
+- **web:** Record v3 neutral surfaces in both themes
+
+### Features
+
+- **mobile:** Host受信signalを限定wireで検査し違反connectionを閉じる
+- **mobile:** Host送信signalを限定wireで検査し違反connectionを閉じる
+- **mobile:** Claim接続の初回pairingを限定signal wireで通す
+- **perf:** Workspace merge 状態 scan を ingest の phase として計測する (#3820)
+- **git:** Worktree 強制削除前に未コミット成果を rescue ref へ退避する
+- **mobile:** 再接続端末の鍵所持proofを限定signal wireで通す
+- **issue-monitor:** Tasks 領域にだけある AC を理由付きで readiness 拒否する (#3836)
+
+### Miscellaneous Tasks
+
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** SPEC #3820 の棚卸し検証イベントを記録する
+- **work:** SPEC #4740 の PR #8047 関連付けを記録する
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** SPEC #3820 T-006a の Work event を記録する
+- **work:** Issue #8042 の Work イベントを記録する
+- **work:** Issue #8042 の Work イベントを記録する
+- **work:** ASYNC-READY の Work イベントを記録する (#4740)
+- **work:** SPEC #3820 T-006c/d/e の Work event を記録する
+- **work:** UNUSED-DEADLINE の Work イベントを記録する (#4740)
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** Issue #3836 の Work イベントを記録する
+- **work:** SPEC #3820 T-006c/d/e 完了の Work event を記録する
+- **work:** WIN-DETACHED の Work イベントを記録する (#4740)
+- **work:** #3590 AC-3 スライスの Work 記録
+- **work:** #3590 AC-8 スライスの Work 記録
+- **work:** #4740 の期限テスト引き継ぎ記録を保存する
+
+### Refactor
+
+- **terminal:** Share screen tail extraction
+
+### Testing
+
+- **process:** 起動リトライの事前期限を外す (#4740)
+- **process:** 非同期 spawn の成功テストを readiness フックへ移す (#4740)
+- **process:** 期限超過 cleanup テストの未使用な期限引数を除く (#4740)
+- **pane:** Preserve transport fixture deadline hygiene
+- **process:** Windows の detached 成功テストの期限起点を spawn 後へ移す (#4740)
+- **process:** Unix の期限ツリーテストの期限起点を fixture 準備後へ移す (#4740)
+- **web:** Select mock comparison panes deterministically
+- **web:** Cover provider usage and tool management
+- **web:** Check motion overrides without a minimum animation count
+- **process:** 子孫保持 pipe の期限テストの起点を fixture 準備後へ移す (#4740)
+
+## [9.179.0] - 2026-11-27
+
+### Bug Fixes
+
+- **gui:** 台帳ロード前に PM 名をウィンドウのカタログ名で描画しない
+- **monitor:** 返却済み Work の待機表示を状態に合わせる
+- **monitor:** Switch 要求の対象指定をデコード時に検証する
+- **monitor:** 保存返却と再開の依存および割当を再検証する
+- **monitor:** 返却後の再開を Monitor の配送に限定する
+- **gwtd:** Pm.message.send を pm / pane / 全体 help から発見できるようにする (#4061)
+- **gui:** Issues 通知にプロジェクト名を表示し発生元プロジェクトを区別できるようにする (#3922)
+- **github:** Resolve the target of duplicate issue closes
+- **review:** 独立レビューの必須 criterion から外部検証タグ付き AC を除外する
+- **test:** Override キーの Windows 大小無視・分割呼び出し検出・文字列内マーカー拒否・空 pin を直す (#4072)
+- **update:** インストール済みバンドルの版数で更新を判定し、helper の適用段階を記録する (#3807)
+- **update:** 再接続時の staged CTA もインストール済みバンドルの版数で判定する (#3807)
+- **review:** Slice を特定できない SPEC PR を親 AC で判定しない
+- **review:** Slice 判定のレビュー文脈に PR 本文を含める
+
+### Documentation
+
+- **perf:** 性能改善の完了条件と計測の自己劣化検証手順を定める (#3820)
+- **perf:** Project open の暫定値と計装の健全性を記録する (#3820)
+- **perf:** 計測できなかった性能経路の理由と条件を記録する (#3820)
+- **issue-monitor:** 設計フェーズモジュールの旧称を Issues に揃える (#3836)
+- **perf:** T-006 証跡の旧サーフェス名を Issues に揃える (#3820)
+
+### Features
+
+- **monitor:** 保存済み Work の共有枠返却と再開を追加する
+- **issue-monitor:** 設計フェーズの起動判定・完了 gate・AC 正規化を純関数として追加 (#3836)
+- **test:** テスト env 差し替えを汎用 thread-local override と process-env ガードに集約する (#4072)
+- **mobile:** 承認済み端末のreconnect接続をHost台帳の端末へ結び付ける
+
+### Miscellaneous Tasks
+
+- **skills:** Scopes 違いだけの検索スキル 5 本を gwt-search に統合し alias の期限切れ表現を削除
+- **skills:** Transition alias 3 本を転送ヘッダのみに縮小し旧本文を削除
+- **work:** HTTP-EXPIRY の Work 終端イベントを記録する
+- **work:** Issue 4740 の Work イベントを記録する
+- **work:** HYGIENE-DATA の Work イベントを記録する
+- **work:** WINREAP の Work イベントを記録する
+- **work:** WINREAP の配信精算を記録する
+- **work:** Issue #4740 の継続実行を精算する
+- **work:** SPEC #4740 の PR 関連付けを記録する
+- **work:** Issue #4489 の作業イベントを記録
+- **work:** Issue #7954 の Work 記録を更新する
+- **work:** Issue #7942 の Work 記録を追加
+- **work:** Issue #7942 の Work 記録を更新
+- **work:** Issue #7942 の Work 記録を更新
+- **work:** Issue 5447 の PM 引継ぎを記録
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** Issue #6476 の Work イベントを記録する
+- **work:** SPEC #4740 の PR #8035 関連付けを記録する
+- **work:** Issue #3807 の作業記録を追加する
+- **work:** Issue #8006 の契約記録の Work 履歴を追加
+- **work:** SPEC #4740 の PR #8037 関連付けを記録する
+- **work:** Issue #7942 の Work 記録を更新
+
+### Testing
+
+- **gui:** PM 名が台帳ロード前に描画されないことを headed E2E で固定
+- **hook:** Grok-build の UserPromptSubmit / Stop 実 payload を fixture に追加する
+- **hook:** Pin real provider payload contracts
+- **hygiene:** 合成データの短い Duration を理由付き宣言へ移し baseline を縮める (#4740)
+- **process:** Windows の reap 判定を cleanup 予算の残量から切り離す (#4740)
+- **process:** サイレント実行の期限を子プロセス登録後に失効させる (#4740)
+- **process:** Cleanup の猶予を仮想時刻で検証する (#4740)
+- **hygiene:** Gwt-git に process env 書き込みを置きガードの RED を確認する (#4072)
+- **hygiene:** ガード RED 確認用の process env 書き込みを取り除く (#4072)
+- **process:** ツリー停止の猶予を仮想時刻で検証する (#4740)
+- **process:** 期限切れの起動拒否から時間差を外す (#4740)
+
+## [9.178.0] - 2026-11-27
+
+### Bug Fixes
+
+- **feedback:** Auto 送信の GitHub 認証拒否を auth_rejected として区別する
+- **verify:** Resolve bare pnpm on Windows
+- **runtime:** 未 claim の Monitor 起動失敗を durable に確定して slot を解放する
+- **update:** Show a dedicated auto-apply cancel button and countdown
+- **update:** Verify downloaded release asset checksums
+- **feedback:** Auto 送信の discovery で受けた 401 も auth_rejected にする
+- **test:** Wait for successor startup output before invariance baseline
+- **update:** 適用失敗を CTA 状態によらず通知センターと Settings status に残す
+- **update:** Settle installer and headless CLI apply results
+- **update:** Keep the payload while the CLI helper is running
+- **update:** Cancel active update downloads
+- **update:** Discard release lookups completed after cancel
+- **update:** Render download status through the shared model
+- **update:** Include cancel failures in update notifications
+- **update:** Add notify_on_gui_startup to settings status test fixture
+
+### Features
+
+- **gui:** List provider usage from the backend's provider list
+
+### Testing
+
+- **ci:** Pin the Windows pnpm verification regression
+- **gui:** Send the provider list in the Hub usage fixture
+- **update:** 適用失敗の通知センター・Settings status 表示を headed E2E で固定
+- **update:** Isolate cancel fixtures and synchronize on events
+- **update:** Mock both websocket scopes in the cancel browser test
+
+### Ci
+
+- Windows feedback ownership の固定件数を新テストに合わせて 42 件にする
+
+## [9.177.0] - 2026-11-26
+
+### Bug Fixes
+
+- **agents:** Antigravity のモデル選択を agy models のラベルと推論段階に合わせる
+- **pm:** 定期 wake が届かない PM のタイトルを最後の操作名から「Not receiving wakes」に切り替える
+- **pm:** 失敗した PM 起動が一時的な容量拒否の再試行を止めないようにする
+- **test:** Census worker を止めて reused session 不変性テストの断続失敗を解消する
+- **runtime:** 回復経路が途中で尽きる 5 件に出口を用意する
+- **issue-monitor:** 紐付けを失った独立レビューを再試行する
+- **issue-monitor:** ワークツリーに live Session がある間は Monitor 起動を保留する
+- **test:** Stabilize Home history and Issues tap target checks
+- **test:** Measure Profile desktop baseline after the editor renders
+- **issues:** 初回状態の受信前は Issues スイッチの操作を送信しない
+- **work:** Preserve settlement on post-completion session launches
+- **verify:** Relocated command TEMP をテスト HOME 隔離で信頼する
+- **runtime:** Report finalizer-killed panes as stopped
+- **runtime:** Scope stopped projection to settled cleanup
+
+### Features
+
+- **usage:** Add provider usage source registry skeleton
+- **usage:** Read default account usage through the source registry
+- **usage:** List every built-in agent as a usage provider
+
+### Miscellaneous Tasks
+
+- **work:** #7778 の Work イベントを記録する
+- **work:** Issue #7922 の Work イベントを記録する
+- **work:** #7778 の Work 完了イベントを記録する
+- **work:** Issue #7696 の Work イベントを記録
+- **work:** Issue #7696 の Work イベントを記録
+- **work:** Issue #7630 の Work イベントを記録
+- **work:** Issue #7628 の Work イベントを記録
+- **work:** Record Issue #7990 work events
+- **work:** Record Issue #7347 work events
+
+### Testing
+
+- **pm:** 再起動後の復元の一時拒否から periodic wake が再開することを確認する
+- **issue-monitor:** Stabilize registry churn coverage
+- **work:** Seed monitor predecessor history before settlement
+
+## [9.176.0] - 2026-11-26
+
+### Bug Fixes
+
+- **capacity:** GUI CPU の一時的な急上昇で Agent 枠が揺れないよう平滑化する
+- **issue-monitor:** 空き枠があるのに起動が止まった状態を理由付きでログに残す
+- **pr:** Require an explicit supersession declaration
+- **gui:** パレット撤去後に残った Recovery Center・全停止・projection prune の内部経路を撤去する
+- **migration:** 移行中の fetch で自動 maintenance を起動せず worktree add との競合を防ぐ
+- **test:** Decouple explicit quit checks from runner timing
+- **issue-monitor:** Queue 0 が続く起動停滞を Monitor 自身の再スキャンで回復する
+- **execution:** 認証済み Host gateway がある Docker Session で workspace.update を適用可能と診断する
+- **board:** Bound PM unread reads by the explicit cursor
+- **spec:** 見出しの無い gwt-spec Issue を spec 区画に包む修復を追加する
+- **pm:** 状況の質問には同じターンで取り直した実測で答える規則を追加する
+- **ci:** Headed 証跡をテーマと確認対象の試行で照合する
+- **ci:** Headed の画像と必要な操作 trace を保持する
+- **verify:** CI への headed 証跡委譲と回帰検証を整える
+- **skills:** CI 委譲時もローカル検証の PASS 条件を明記する
+- **ci:** Headed WebView のフォーカスを単一 worker に割り当てる
+- **monitor:** Codex の sandbox 起動失敗を即時に再試行へ回す
+- **issue-monitor:** Issue.monitor.status を registry 競合下でも 1 秒以内に返す
+
+### Documentation
+
+- **verify:** CI に移した headed 証跡の必須条件を明記する
+- **verify:** CI の記入例と証跡欄の定義を区別する
+
+### Features
+
+- **verify:** WebView の headed 証跡を必須 CI に移す
+
+### Miscellaneous Tasks
+
+- **work:** Issue #7922 の Work イベントを記録する
+- **work:** Issue #7922 の Work イベントを記録する
+- **work:** Issue #7922 の Work イベントを記録する
+
+### Testing
+
+- **gui:** UI trace の開発者診断経路と撤去したコマンドが何も送らないことを headed E2E で固定する
+- **playwright:** Native attention の Issues 回帰を CI で実行する
+- **ci:** WebView の契約テストを headed ステップに合わせる
+- **issue-monitor:** #7851 回帰テストの壁時計依存を test hygiene 契約に合わせる
+
+## [9.175.1] - 2026-11-25
+
+### Bug Fixes
+
+- **issue-monitor:** 配信後に残り AC が verification のみになった Issue を確認待ちにする
+- **ci:** Restore frontend naming and roster checks
+- **review:** SPEC の slice PR を slice 節の Acceptance で独立レビューする
+- **pm:** Deliver multiline messages and diagnose recovery refusals
+- **feedback:** LSUIElement バンドル内の gwtd でも native 同意画面を開けるようにする
+
+### Documentation
+
+- **readme:** Align navigation with the task-centered GUI
+- **readme:** 新GUIの画面構成と用語集をREADMEに追加する
+
+### Miscellaneous Tasks
+
+- **work:** Issue #6071 の Work イベントを保存する
+- **work:** Issue #7936 の Work 記録を追加
+
+### Testing
+
+- **ci:** 回答送信の再検証を定期窓集計から切り離す
+- **ci:** Windows feedback 契約の固定テスト数を 41 件に更新する
+
+## [9.175.0] - 2026-11-25
+
+### Bug Fixes
+
+- **test:** リリースで生成される CHANGELOG.md を旧名チェックの対象から外す
+- **agents:** 台帳の PM 指名で端末の PM 指名を上書きしない
+
+### Documentation
+
+- **readme:** 実行環境の画面を開始画面から開けることと優先度リストの置き場所を追記する
+
+### Features
+
+- **gui:** 実行環境の画面でプロジェクトの優先度リストを編集し Hub からも開けるようにする
+- **agents:** 台帳から PM 適格を外し、PM 表示を指名に追随させ Hub から台帳を開けるようにする
+
+### Miscellaneous Tasks
+
+- **work:** #7836 の検証記録を保存する
+- **work:** #7929 の関連記録を保存する
+- **work:** Record PR #7737 delivery event
+- **work:** Issue #7648 の Work イベントを記録する
+- **work:** Issue #7648 の Work イベントを記録する
+- **work:** Issue #7641 の作業状態を記録
+- **work:** Issue #7641 の後続スライスの作業状態を記録
+- **work:** Issue #7641 の配信作業の状態を記録
+- **work:** Issue #7646 の作業状態記録を保存する
+- **work:** Issue #7646 の作業状態記録を保存する
+- **work:** Issue #7646 の作業状態記録を保存する
+
+### Performance
+
+- **gui:** 変更のない owner 棚卸しの再配信を省く
+
+### Testing
+
+- **gui:** 復旧テストで Session を持つプロバイダー起動だけを数える
+- **gui:** Verify bundled decisions resolve across home views
+- **hub:** ヘッダーの無効項目の説明確認を Hub でも無効な通知で行う
+
+## [9.174.0] - 2026-11-25
+
+### Bug Fixes
+
+- **gui:** テーマ詳細の見出しが React バンドルの自己完結チェックに一致しないようにする
+- **gui:** Keep issue selection cache backed
+- **gui:** Reconcile theme updates and subtask edits
+- **config:** Preserve unrelated settings during environment migration
+- **gui:** Keep the environment variables rail entry compact
+- **gui:** ステータスバーとタブタイトルを平易な言葉で表示する
+- **gui:** 判断の回答が拒否されたとき内部IDと内部文言を出さない
+- **gui:** Reflect the designated PM avatar on home (#7638)
+- **gui:** Retain PM avatar on a failed identity read
+- **gui:** Preserve PM terminal and Home conversation state
+- **accounts:** Scope directory builder mutation to Unix
+- **accounts:** Assemble the child environment before launch
+- **issue-monitor:** Auto-refill 提案を rebase で失わず、ラベル無し sub-issue を親経由で受け付ける
+- **gui:** レビュー窓を Agents と Works 間で開く
+- **pm:** 更新直後の一時的な capacity 拒否で PM を再試行し、pm.refresh の network git に期限を付ける
+- **gui:** 再接続時の優先度設定と起動通知を検証する
+- **gui:** Keep Home attachments within frontend contracts
+- **gui:** Keep chat history within render contracts
+- **gui:** Keep hydration reads off the event loop and coalesce resends
+- **accounts:** Hold sessions when only other tools remain
+- **monitor:** 消えた窓の終了済み runtime sidecar で queue の Issue が止まらないようにする
+- **pm:** Record branch freshness through gwtd fetch
+- **pm:** Fleet.inventory が workspace-home の pane snapshot を別 project として拒否しないようにする
+- **gui:** プロジェクト画面の判断待ち件数を判断キューから数える
+- **gui:** LoadDecisionCounts を GUI envelope parity ledger に登録する
+- **skill:** Browser-check で no-tray の再接続猶予を越えてセッションを保持する
+- **skills:** Route gwt-agent Board posts through mentions
+- **gui:** 廃止済みのコマンドパレット（⌘K）の導線とパレット本体を撤去する
+- **verify:** Report the command waiting for admission
+- **verify:** Keep host details out of shared wait notices
+- **pr:** Pr.view が再検証後の canonical 記録を PR 本文の旧マーカーより優先する
+- **gui:** 廃止済みの Works 画面のレール入口を撤去する
+- **monitor:** Allow PM-authorized review of merged evidence
+- **build:** Distinguish workspace contention during completion
+- **build:** Construct static authority error directly
+- **verify:** Cargo.toml の無い checkout で verify.plan derive が cargo コマンドを導出しない
+- **verify:** Preserve arrival when a live waiter's reservation expires
+- **pr:** Byte-identical UI file moves no longer require headed evidence
+- **hook:** Trust 登録中に出現した Codex hooks コピーも同じ判定で信頼する
+- **build:** Ignore superseded cancelled checks in completion
+- **execution:** Ignore intact predecessor revival records
+- **pm:** Use the Issues name in branch protection guidance
+- **hooks:** Allow completed sessions to stop after verification follow-up
+- **verify:** Stop admitted resume notice once the attempt completes
+- **execution:** Select newest inherited merged PR after relaunch
+- **monitor:** Exclude explicitly historical SPEC tasks
+- **verify:** Report a missing own attempt instead of refusing it as foreign
+- **monitor:** Preserve independent review failure evidence
+- **process:** Gwt の git 実行で optional index.lock を取らない
+- **verify:** 初回 Ready PR 前に既知 flake を typed quarantine できるようにする
+- **skills:** Clarify verify plan command combinations
+- **workspace:** 応答消失後に Host の公開完了を待って receipt を確認する
+- **monitor:** Recover committed controls after lost acknowledgments
+- **skills:** Bootstrap order で identity 設定を checkout build より先に置く
+- **hooks:** Recognize resolved gwtd workspace identity command
+- **hooks:** Validate identity heredoc body and redirects
+- **skills:** Build.complete の完了手順で params.pr を案内する
+- **issue-spec:** Restore legacy artifact comment readback
+- **monitor:** Record manual recovery from the resident PM
+- **register:** Register.phase が SPEC-0 placeholder から作成済み SPEC へ bind できるようにする
+- **monitor:** Retain waits for live sessions across merges
+- **pr:** Keep post-merge Work metadata refreshes local
+- **server:** クライアント起点の正常 close で WebSocket の closing handshake を完了する
+- **monitor:** 起動の再試行を待機させ配信済みの確認待ちを除外する
+- **workspace:** 応答消失した workspace.update を not_applied で確定できるようにする
+
+### Documentation
+
+- #7007 項目253 モバイル体験の基準を Muse アプリと同等とする
+- **gui:** エージェントの優先度設定を操作台帳に記載する
+- T-036 の実装の形を設計正本に記録する
+
+### Features
+
+- **pm:** 会話で頼まれたこと・決まったことをテーマとして自動で記録する
+- **gui:** Show issue subtasks and parent theme progress
+- **pm:** PM の報告を掲示板に時系列の記録として必ず載せる
+- **gui:** エージェントのアバター属性とプリセット選択を追加 (#7635)
+- **gui:** PM ビューの Log タブを撤去しログ面を Logs に一本化する
+- **gui:** Assign environment variable sets per project
+- **gui:** 画像アップロードによるエージェントのアバター設定を追加 (#7636)
+- **gui:** Retire PM tabs and move decisions to Home
+- **accounts:** Preserve provider accounts on launch and resume
+- **gui:** Show when the Project Manager is replying
+- **gui:** プロジェクト停止・開始を Issue Monitor と PM 巡回を束ねる1操作として新設する
+- **gui:** 一覧と Settings の停止・開始を共有の確認と1操作に統合し、独立した止める操作を撤去する
+- **accounts:** エージェントごとの実行環境の優先度を設定する
+- **gui:** Attach files to Project Manager chat
+- **gui:** Page Project Manager conversation history
+- **accounts:** アカウント単位の使用量・制限表示と「不明」の明示
+- **accounts:** Add login terminals and switch pooled accounts
+- **accounts:** Enroll Copilot accounts with macOS Keychain
+- **pm:** Add repository.branch_protection.update for Monitor protection gaps
+- **worktree:** マージ済み idle worktree を削除する worktree.remove_merged を追加
+
+### Miscellaneous Tasks
+
+- **work:** Issue #7813 の Work イベントを記録する
+- **work:** Record Issue #7844 work events
+- **work:** #7845 の作業イベントを記録する
+- **work:** Record Issue #7841 work events
+- **work:** Record Issue #7841 work events
+- **work:** Record Issue #7841 work events
+- **work:** Record Issue #7841 work events
+- **work:** Record Issue #7869 work events
+- **work:** Record Issue #7869 work events
+- **work:** Record Issue #7869 work events
+- **work:** Record Issue #7349 work events
+- **work:** Record Issue #7654 work events
+- **work:** Record Issue #7654 work events
+- **work:** Record Issue #7654 work events
+- **work:** Record Issue #7879 work events
+- **work:** Record Issue #7357 work events
+- **work:** Record issue 7310 completion receipt
+- **work:** Record Issue #7311 Work events
+- **work:** Record Issue #7311 Work events
+- **work:** Record Issue #7311 Work events
+- **work:** Record issue 7313 pull request event
+- **work:** Issue #7312 の Work イベントを記録
+- **work:** Record issue 7322 PR receipt
+- **work:** Record issue 7325 PR receipt
+- **work:** Issue #7327 の Work イベントを記録
+- **work:** #7815 の完了記録を保存する
+- **work:** #7926 の関連記録を保存する
+
+### Performance
+
+- **gui:** Board 更新の通知と配信準備を GUI スレッドから移す
+
+### Refactor
+
+- **gui:** 起動プロファイル判定の入れ子 if を clippy に沿ってまとめる
+
+### Styling
+
+- **pm:** 掲示板反映テストの書式を整える
+
+### Testing
+
+- **gui:** Cover subtask and reconnect protocol contracts
+- **gui:** PM ビューのタブ数を Log タブ撤去後の 7 に合わせる
+- **gui:** Expect environment set reads after reconnect
+- **gui:** Align environment set protocol contracts
+- **gui:** タスク中心の基礎面を実 headed で回帰確認する E2E を追加する
+- **gui:** Follow PM terminal and Board search routes
+- **gui:** Verify Home links from the header and Themes
+- **gui:** Issues 窓の Start/Stop 撤去に合わせて E2E の期待を更新する
+- **gui:** SetProjectAutonomy を GUI 対応表と Issues 窓の契約テストに反映する
+- **pm:** PM base fetch の期限テストを壁時計に依存しない形にする
+- **gui:** Isolate the Home attachment staging test
+- **gui:** Drop wall-clock bounds from hydration lock tests
+- **accounts:** Verify exact resume when deleting the active account
+- **frontend:** Include the shared focus trap in the bundle fixture
+- **frontend:** Allow nullable stores in Issue Bridge fixtures
+- **pm:** Lock process environment in freshness regression
+- **pm:** Recover poisoned environment lock in freshness test
+- **gui:** V3 全画面の総合 E2E とターミナル要件の再現手順を追加する
+- **verify:** Make admission notice regression clock independent
+- **gui:** 電話幅レールの項目数をパレットと Works の撤去後に合わせる
+- **monitor:** Update persisted review fixture
+- **verify:** Give the UI-move derivation fixture a root Cargo.toml
+- **monitor:** Stale reviewed-SHA 修正通知が検証中に再注入されない回帰テストを追加
+- **verify:** UI パス間移動テストの fixture に Cargo.toml を置く
+- **verify:** Expect no admitted notice after the attempt completes
+- **verify:** Keep the resume contract inside the time-dependency ledger
+- **hooks:** Cover temporary verification log imports
+- **server:** Close handshake 回帰テストから壁時計 deadline を除去する
+- **gui:** Workspace 更新後の worker による旧キャッシュ破棄を確認する
+
+### Ci
+
+- **test:** Linux の T94418 失敗時に trace と backend log を artifact に残す
+
+## [9.173.1] - 2026-11-23
+
+### Bug Fixes
+
+- **pm:** 添付とモバイルの人の入力でも unconfirmed の PM wake の入力予約を解放する
+- **search:** Cold の query worker が試行の期限切れを越えて warm に到達する
+- **deps:** Url を 2.5.9 に更新して RUSTSEC-2026-0592 を解消する
+- **ci:** Coverage shard のテスト列挙に制限時間を付ける
+- **monitor:** 準備予算切れの launch delivery を再準備せず失敗として終わらせる
+- **web:** 終了時の後始末を unload から pagehide へ移す
+- **deps:** Filetime 0.2.30 の非推奨 set_file_mtime を std::fs::set_times に置き換える
+- **agents:** Remove persistent member resting state
+- **agents:** Apply saved settings to derived member candidates
+- **agents:** Grok の更新をインストール元に合った経路で行う
+- **issue-monitor:** Auto-refill の上限から稼働中の launch を除外する
+- **issue-monitor:** Reviewing gate が PR の base の branch protection を読み、閉じた理由を記録する
+- **pr-status:** CodeRabbit の check が head で成功していればレビュー完了として扱う
+- **pr-status:** CodeRabbit のレビュー記録を Ready 化・auto-merge・完了の条件から外す
+
+### Documentation
+
+- **test:** Node 26 で trace ZIP が閉じない原因を記録する
+
+### Miscellaneous Tasks
+
+- **work:** Issue #7701 の作業記録を更新する
+- **work:** Issue #7320 の Work イベントを記録する
+- **work:** Issue #7320 の後続 Work イベントを記録する
+- **work:** Record Issue 7494 work events
+- **work:** Issue #7493 の作業記録を更新する
+- **work:** Issue #7724 の作業記録を更新する
+- **work:** Issue #7726 の作業記録を更新する
+- **test:** Playwright を 1.65.1 へ更新し Node 26 を runner の対象に加える
+- **work:** Issue #7791 の作業記録を更新する
+
+### Testing
+
+- **agents:** Verify reassignment preserves saved launch profiles
+- **agents:** Align admission fixtures with registered roster
+- **issue-monitor:** Queued 列の Auto-refill hold 案内を headed E2E で固定する
+- **issue-monitor:** 回帰テストの不要な借用を外す
+- **issue-monitor:** Gate readback の順序変更に合わせて最初の失敗段を StatusCheckReadback にする
+
+## [9.173.0] - 2026-11-22
+
+### Bug Fixes
+
+- **workspace:** Done Work への再試行で fresh launch escalation を出さない
+- **skills:** OpenClaw が拒否する commands.ownerDisplay を外す
+- **ci:** 独立レビュー対象の PR を auto-merge.yml が verdict 前に arm しない
+- **ci:** Auto-merge.yml の文言を Issues の名称に合わせる
+- **issue-monitor:** 起動できない待ち行列メンバーを Auto-refill の上限に数えない
+- **agents:** 台帳の入口と行操作が既存の画面操作を妨げないようにする
+- **gui:** スマホ幅で上部バーが 3 行にならないよう実行環境の入口を短い表記にする
+- **test:** 設計文書を旧名称の検査対象から外す
+- **environments:** 候補が 1 つのときは未サインインの確認を起動準備に任せる
+- **agents:** ツールの導入・更新の可否を対象ツールごとに判定する
+- **git:** 遠隔ブランチ公開の待ち合わせを repo と branch で絞る
+- **gui:** 課題詳細の Open terminal に固有の操作 ID を与える
+- **gui:** プロジェクトを既に持つ端末を台帳の状態だけで初回セットアップへ送らない
+- **gui:** Issues のキュー操作を daemon のコミット待ちごとイベントループ外の lane へ移す
+- **gui:** Issues 窓の Workspace 行の ▶ と Launch Agent から起動ウィザードを開けるようにする
+- **gwtd:** 全体ヘルプに decision 系統の説明を追加する
+- **agents:** インストール時にシェル設定へ PATH を自動登録する
+- **pm:** Owner 管理のペインが idle になったら常駐 PM に即時通知する
+- **pm:** 貼り付けの包みで届いた自動通知を配送確認と Q&A 判定で認識する
+- **issue-monitor:** Auto-merge の解除を GitHub の readback で確認し、失敗を needs_human にする
+
+### Documentation
+
+- **design:** Issue #7007 の設計正本（項目 1〜252）とモック v3 を develop に取り込む
+- 実行環境の登録・編集とプロジェクトの優先度リストを README に追記する
+- 自律駆動の対象に含める手順を README に追記する
+- **gui:** 初回セットアップの画面メッセージを GUI と envelope の対応台帳に登録する
+
+### Features
+
+- **pm:** 判断の表示と回答を判断待ち画面と PM との会話に一本化する
+- **agents:** エージェント台帳に並べ替えと削除を追加しヘッダーから開けるようにする
+- **gui:** 実行環境の画面を追加し使用量の表示をアカウントに一元化する
+- **gui:** 全ページ共通のヘッダーとフッターを導入し上部バーの入口を一本化する
+- **environments:** 実行環境のモデルとプロジェクトの優先度リストを追加する
+- **gui:** 実行環境の登録・編集・削除とプロジェクトの優先度リストの画面を追加する
+- **wizard:** 起動ウィザードに実行環境の順位・上書きの区別・実行場所の由来を表示する
+- **gui:** ホームを Project Manager との会話にし、プロジェクト一覧をヘッダーの Projects へ移す
+- **agents:** プロジェクトのエージェント画面に全員分の履歴と担当予定を出し台帳から外す
+- **gui:** プロジェクトにテーマ画面を追加し、今日の完了数を実データで表示する
+- **gui:** テーマの削除を GitHub Issue の not planned クローズにする
+- **gui:** Hook Center に登録済みフックの一覧とスクリプトの登録を追加する
+- **gui:** 検索の範囲を 9 種に揃え健全性を範囲単位で数える
+- **issues:** 起動候補で実行場所の継承・Docker のサービスとライフサイクルを指定する
+- **gui:** 課題詳細に優先度・自律駆動の対象・セッションの操作を置く
+- **gui:** 初回セットアップ画面を追加し Tool 登録と PM の指名を済ませてから始められるようにする
+- **gui:** 通知を判断・完了報告・情報の3分類で表示し分類ごとの件数を出す
+- **gui:** PM 専用の実行環境リストをアプリ設定に持ち最後の1件を外せないようにする
+- **gwtd:** 判断キューを gwtd の機能として追加する
+- **gui:** ホームの判断を判断キューから読み、回答と先送りをキュー操作にする
+- **agents:** エージェント台帳に特性を追加し起動時に反映する
+- **agents:** 登録エージェントをプロジェクトの実行環境の Tool で起動する
+- **agents:** Project Manager の推論と速度に特性を反映する
+- **agents:** 台帳からメンバーの Tool・Model・Reasoning の指定を外す
+- **gui:** 課題つきの新規起動を 3 段構成にする
+
+### Miscellaneous Tasks
+
+- **work:** Issue #7339 の作業状態を記録
+- **work:** Issue #7740 の Work 更新を記録する
+- **work:** Issue #7741 の Work 更新を記録する
+- **work:** PR #7747 の Work イベントを記録する
+- **work:** Issue #7639 の Work 更新を記録する
+- **work:** Issue #7649 の Work 更新を記録する
+- **work:** Issue #7730 の Work 更新を記録する
+- **work:** Issue #7729 の Work 更新を記録する
+- **work:** Issue #7729 の Work 更新を記録する
+- **work:** Issue #7755 の Work 更新を記録する
+- **work:** Issue #7749 の Work 更新を記録する
+- **work:** Issue #7766 の Work 更新を記録する
+- **work:** Issue #7742 の Work イベントを記録する
+- **work:** Issue #7647 の Work イベントを記録する
+- **work:** Record Issue #7697 delivery work events
+- **work:** Record Issue #7697 successor work events
+
+### Testing
+
+- **settings:** Supported Agents の説明文の契約をツール単位の規則に合わせる
+- **monitor:** 共有スロット返却テストで ack 期限切れと操作の拒否を取り違えない
+- **e2e:** MacOS の headed Chromium を実カーソルの届かない画面隅へ移す
+- **settings:** Supported Agents の実機 E2E を現行の画面と起動経路に追従させる
+- **e2e:** 実機ヘルパーの起動ウィザードを窓に依存しない経路で開く
+- **e2e:** 起動ウィザードと PM 起床の実機スペックを現行の挙動に合わせる
+- **monitor:** 並び替え保存テストでワーカーの完了を待ってから順序を読む
+- **issue-monitor:** Fake gh が disarm 後の readback に解除済みを返す
+
+## [9.172.0] - 2026-11-19
+
+### Bug Fixes
+
+- **test:** 背景 publication の待ち合わせを env lock 下で行い失敗内容を返す
+- Activation 中の owner lease 待ちを 10 秒 budget に合わせる
+- **ci:** InRelease の fd 待ち・TLS 切断と索引なし install をミラー障害として扱う
+- **gui:** 送信キューに Issues inbox を最新 1 件だけ残す
+
+### Features
+
+- **github:** Gwtd の Issue と PR 書き込みに担当者名を付ける
+
+### Miscellaneous Tasks
+
+- **work:** Issue #7714 の作業状態を記録
+- **work:** Issue #7717 の作業状態を記録
+- **work:** Issue #5561 の作業状態を記録
+
+## [9.171.4] - 2026-11-19
+
+### Bug Fixes
+
+- **test:** Slow remote push テストの判定を実時間上限から順序に変更
+- **gui:** GUI 停止中の IME 確定が二重に送られないようにする
+- **pm:** Unconfirmed の PM wake が保持する PTY 入力予約を人の入力・turn 境界・期限で解放する
+- **pm:** 保持期限の判定に clock seam を入れ、テストの wall-clock 依存を除く
+
+### Miscellaneous Tasks
+
+- **work:** Issue #7702 の作業イベントを記録する
+- **work:** Issue #7701 の作業記録を更新する
+
+### Testing
+
+- **gui:** Works の端末生成フィクスチャに IME 確定ゲートを渡す
+
+## [9.171.3] - 2026-11-19
+
+### Bug Fixes
+
+- **verify:** 明示済みの gwtd 復元ビルドを verify.run が重複追加しないようにする
+- **monitor:** 窓の無いレビュー予約を scan の時計で解放する
+- **pm:** Periodic wake の見送り理由を記録し issue.monitor.status に表示する
+- **restore:** 通常 Agent の自動復元も census の次回観測を待つ
+- **pm:** PM wake の停滞を最終配送からの経過で判定して issue.monitor.status に表示する
+- **verify:** Nextest の --config-file を libtest 区切り -- より前に挿入する
+- **verify:** Admission defer 後も実行中の gwtd.exe を復元する
+- **issue-monitor:** 独立レビューの PASS が記録されるまで auto-merge を保留する
+
+### Documentation
+
+- **monitor:** Private 関数への rustdoc リンクを外す
+- **issue-monitor:** Private 関数への rustdoc リンクを外す
+
+### Miscellaneous Tasks
+
+- **work:** Record Issue #7688 PR handoff work events
+- **work:** Record Issue #7694 delivery work events
+- **work:** Record Issue #7697 work events
+
+## [9.171.2] - 2026-11-18
+
+### Bug Fixes
+
+- **issue-monitor:** Source 拒否を 1 回で保留にし bot 作成者名を統一する
+- **issue-monitor:** Disarm auto-merge after an accepted review FAIL
+- **issue-monitor:** Keep slow remote branch pushes out of the launch deadline
+- **hook:** PM の turn receipt を RuntimeState 公開と並行に書く
+- **issue-monitor:** 更新再起動後に launch が理由なく止まる経路を直す
+- **monitor:** Free the active slot when the window close ack returns
+- **verify:** Nextest の --retries 0 で名前付き target を Heavy 判定しない
+- **issue-monitor:** 実証のない process hold で windowless timeout を止めない
+- **monitor:** Idle のレビュー窓を重複 launch として自動 close しない
+- **release:** Windows の portable zip を ZipFile で展開する
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 7616 acceptance evaluation
+- **work:** Record issue 7632 delivery
+- **work:** Record issue 7670 delivery
+- **work:** Record issue 7670 delivery
+- **work:** Issue #7270 の作業記録を残す
+- **work:** Record Issue #7270 acceptance evaluation
+- **work:** Issue #7270 の受け入れ評価と完了を記録する
+- **work:** Record issue 7679 delivery
+- **work:** Record issue 7035 delivery work events
+- **work:** Record issue 7035 review window slice work events
+- **work:** Record Issue #7682 PR handoff
+
+### Styling
+
+- **hook:** Clippy の unnecessary_lazy_evaluations に従う
+
+### Testing
+
+- **e2e:** Windows の cold restart owner capture と PM prompt の deadline 劣化を固定する
+
+## [9.171.1] - 2026-11-18
+
+### Bug Fixes
+
+- **issue-monitor:** 重複 runtime の needs_human 理由に判別材料を載せる
+- **ci:** Answer ConPTY startup in monitor hook tests
+- **daemon:** Exit after exact retirement recovery is exhausted
+- **issue-monitor:** Stop retries for invalid agent profiles
+- **runtime:** Close stopped diagnostic agent windows
+- **hook:** Wait for pr contention during tool runtime publication
+- **gui:** Work event の dirty 診断を変更時だけ再スキャンする
+
+### Miscellaneous Tasks
+
+- **work:** Issue 5132 の Work イベントを記録
+- **work:** Issue 5132 の blocked イベントを記録
+- **work:** Issue 5132 の Work イベントを記録
+- **work:** Issue 5132 の検証 Work イベントを記録
+- **work:** Record Windows verification handoff
+- **work:** Record PR #7631 delivery event
+- **work:** Record issue 7608 pull request
+- **work:** Issue 7616 の Work イベントを記録
+- **work:** Issue 7616 の検証 Work イベントを記録
+- **work:** Record issue 7608 acceptance evaluation
+
+### Testing
+
+- **ci:** Record ConPTY regressions in Windows inventory
+- **daemon:** Keep shutdown deadline annotation attached
+- **gui:** Work event 診断テストの Git 起動数を対象リポジトリに限定する
+
+## [9.171.0] - 2026-11-18
+
+### Bug Fixes
+
+- **monitor:** 送り仮名なしの受入条件見出しを受け入れ基準として認識する
+- **verify:** Report cleanup after admission deadline
+- **test:** Reap interrupted exact relaunch fixtures
+- **monitor:** Unblock agent switches on non-root macos
+- **build:** Preserve standalone build stamp tests on macos
+- **verify:** Pre-PR 導出が T94418 の Linux step を委譲対象として受け入れる
+- **issue-monitor:** Recover slots after native update restart
+- **issue-monitor:** Require host exit for immediate restart recovery
+
+### Features
+
+- **pm:** Expose shared agent member registration
+
+### Miscellaneous Tasks
+
+- **build:** Document macos-only cc use for cargo machete
+- **work:** Issue #7610 の PR 作成イベントを記録する
+
+### Testing
+
+- **monitor:** Count only clear switch cwd observations
+- **issue-monitor:** Initialize restart observation fixture
+
+### Ci
+
+- **test:** T94418 を必須の Linux テスト shard で実行する
+- **test:** T94418 の step 名を Issues の表記に合わせる
+
+## [9.170.0] - 2026-11-18
+
+### Bug Fixes
+
+- **update:** Wait for project daemon retirement before apply
+- **gwtd:** Authenticate pane placement before reading the request
+- **gui:** 実行中・判断待ち件数と Fleet 利用率の表示をそろえる
+- **pm:** 判断待ち件数の変更をレポートに反映する
+- **ci:** Bound nextest test enumeration
+- **ci:** Bound nextest listing output forwarding
+- **issue-monitor:** 引退した Issue の claim 記録と解除済みの open PR 観測を保存時に落とす
+- **issue-monitor:** Confirm GitHub state before agent launch
+- **test:** Synchronize owner readiness before quit
+- **issue-monitor:** Reclaim closed settled runtime slots
+- **issue-monitor:** Scope scan test helper to unix
+- **test:** Require node 22 for the visual runner
+- **workspace:** 既存ブランチの Issue 付き起動で Work を公開する
+- **hook:** Preserve prompts on runtime writer timeout
+- **monitor:** Refuse expired wait renewals
+- **monitor:** Use utc timestamp for wait expiry
+- **execution:** Settle verified design-only work without a PR
+- **hook:** Retry contended session leases for runtime state
+
+### Features
+
+- **gwtd:** Add GUI operation parity ledger and controls
+
+### Miscellaneous Tasks
+
+- **work:** Record first operation parity pull request
+- **work:** Record Switch helper registration design
+- **work:** Record PR for Switch helper design
+- **work:** Record the Windows startup restore delivery
+
+### Performance
+
+- **agents:** Prefs transaction が project の mirror を重複してデコードしないようにする
+
+### Testing
+
+- **agents:** Commit する mirror の bytes が以前の encoder と一致することを固定する
+- **issue-monitor:** Seed live state for relaunch fixtures
+- **ci:** Pin conditional quit stress check
+- **windows:** 起動フィクスチャの時刻を直接代入する
+- **monitor:** 同一 HOME の 2 project で共有スロットの返却・admission・再開を実測する
+- **monitor:** 共有上限による保留を拒否と見送りの両方の形で受け入れる
+- **monitor:** 共有上限の保護が成立するまで待ってから未起動を確認する
+- **hook:** Guard the prompt regression fixture environment
+- **windows:** Wait for the old GUI and owner before cold restore
+- **windows:** Preserve the provider wait and log contract
+- **monitor:** Pin the equal-marker prefs transaction clock
+- **issues:** T94418 の issue.monitor.stop を非同期 fixture 操作で実行する
+- **monitor:** Stabilize the shared slot return fixture
+
+## [9.169.0] - 2026-11-17
+
+### Bug Fixes
+
+- **gui:** ページ復帰後も PM の Execution log をウィンドウに残す
+- **daemon:** Continue authenticated retirement after IPC loss
+- **pm:** 未登録候補の優先順指定に応答の説明を合わせる
+- **terminal:** Answer Codex startup queries in the PTY owner
+
+### Features
+
+- **pm:** 自律モードのキュー投入を Monitor に一本化する
+
+### Miscellaneous Tasks
+
+- **work:** Issue 7542 の配信を PR 7555 に関連付ける
+- **work:** Issue 7542 の配信監査と継続履歴を保存する
+- **work:** Issue 7542 の履歴配信を PR 7559 に関連付ける
+- **work:** Issue 7558 の Work event を記録する
+- **work:** Issue 7558 の進捗イベントを記録する
+- **work:** Record Issue #7541 retirement investigation
+- **work:** Record verified daemon retirement slice
+- **work:** Track PR #7561 delivery
+- **work:** Finalize Issue #7541 retirement slice
+- **work:** Issue 7558 の精算イベントを記録する
+- **work:** Issue 7558 の後続スライスの Work event を記録する
+
+### Testing
+
+- **gui:** 回収の境界とネイティブ非表示からの復帰を固定する
+- **pm:** キュー制御回帰の環境変数変更を直列化する
+
+## [9.168.0] - 2026-11-17
+
+### Bug Fixes
+
+- **runtime:** Keep debug state out of user-facing failures
+- **runtime:** Keep launch diagnostics in logs and remove timing flake
+- **agents:** 他 project の record 書き込みを待たずに prefs を保存できるようにする
+- **agents:** Confirm restored registry durability on retry
+- **issues:** Park delivered owners awaiting external verification
+- **issues:** Clarify manual verification settlement guidance
+- **pm:** Reconcile or quarantine wedged PM reservations on NEW launch
+- **ui:** Steering の再要求を Issue と reason ごとの 1 行に集約する
+- **pm:** Expect the identity guard error for a foreign PM registration
+- **daemon:** Bound stale-daemon retirement with staged termination
+- **update:** 再起動後の停止済み担当が占有する枠を回復する
+- **cli:** Preserve local error kinds in envelope failures
+- **pm:** 世代交代後に残った PM 予約を新規起動時に回収する
+- **pm:** PM の起動失敗を PM が起動していない状態として明示する
+
+### Features
+
+- **agents:** Restore current split registry to schema 3
+- **gwtd:** ヘルプの operation 一覧をカタログから生成する
+- **cli:** Expose structured envelope data and error categories
+
+### Miscellaneous Tasks
+
+- **work:** Resume verified runtime failure delivery
+- **work:** Issue 7486 の配信を PR 7515 と PR 7530 に関連付ける
+- **work:** Issue 7486 の後続 slice の Work event を記録する
+- **work:** Issue 7486 の受け入れ条件 4 の作業 Work event を記録する
+- **work:** Record registry restore delivery PR
+- **work:** Record structured response delivery PR
+- **work:** Record external verification delivery PR
+- **work:** Issue 7520 の配信を PR 7540 に関連付ける
+- **security:** Allowlist the chrono unmaintained advisory in deny.toml
+- **work:** Issue 7526 の再開検証と配信記録を保存
+- **work:** Issue 7526 の継続検証と配信状態を記録
+- **work:** Issue 7526 の配信を PR 7544 に関連付ける
+- **work:** Record local failure delivery PR
+
+### Performance
+
+- **agents:** Core を変えないと分かった時点で core lock を放す
+- **terminal:** Drain large terminal backlogs in a time-budgeted catch-up
+
+### Testing
+
+- **gwtd:** ヘルプの手書き文が catalog に無い operation を名指さないことを固定する
+
+## [9.167.3] - 2026-11-17
+
+### Bug Fixes
+
+- **agents:** Registry を共有 core と project ごとの record に分ける
+- **agents:** Mirror と floor の publish で directory sync を 1 回にまとめる
+- **observability:** RSS と検証容量をライブ表示する
+
+### Documentation
+
+- **gwtd:** Daemon と operation の説明を README に集約
+
+### Miscellaneous Tasks
+
+- **work:** Issue 7525 を PR 7527 に関連付ける
+- **work:** PR #7529 の配信参照を記録する
+
+### Testing
+
+- **observability:** ライブ容量を既存 projection テストへ反映する
+- **observability:** 既存 E2E の指標数と Tab 順を更新する
+
+## [9.167.2] - 2026-11-17
+
+### Bug Fixes
+
+- **execution:** Preserve delivered Work settlement proofs
+- **agents:** Prefs の書き換えごとの registry 検証と fsync を減らす
+- **issue-monitor:** Stop rejected scans from scheduling themselves
+
+### Miscellaneous Tasks
+
+- **work:** Associate Issue 7507 with PR 7512
+- **work:** Link issue 7510 delivery to PR 7514
+- **work:** Issue 7513 を PR 7517 に関連付ける
+- **work:** Link scan cadence fix to PR 7516
+
+### Testing
+
+- **issue-monitor:** Observe daemon state without GUI status deadline
+- **issue-monitor:** 成功 ACK の観測で phantom-pane テストを同期する
+
+## [9.167.1] - 2026-11-17
+
+### Bug Fixes
+
+- **verify:** Match JavaScript runtime to CI Node major
+- **gui:** PM Execution Log の遅延レイアウト後に初期化を完了する
+- **pr:** Recover auto-merge when the workflow cannot start
+- **agents:** インストール完了時にシェルの PATH 設定手順を表示する
+- **search:** Align readiness with cold workers and ANN health
+- **search:** Distinguish unreadable coordinator status from idle
+- **agents:** 検出した絶対配置先を伏字処理後の導入案内に保持する
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 3165 pull request reference
+- **work:** Record Issue 7494 pull request delivery
+- **work:** Issue 7492 の配信を PR 7497 に関連付ける
+- **work:** Link PM readiness verification to PR 7495
+- **work:** Link auto-merge recovery to PR 7503
+- **work:** Issue 7496 の配信を PR 7506 に関連付ける
+- **work:** Record issue 7493 pull request reference
+- **work:** PATH 案内の追補を PR 7509 に関連付ける
+
+### Testing
+
+- **runtime:** Cover stale completion and claimed switch successors
+- **runtime:** Keep claimed successors running during switch checks
+- **runtime:** Await native source natural close receipts
+- **agents:** Wait for PM readiness before launch assertions
+- **runtime:** Hold endpoint failure through notification completion
+- **agents:** シェル検証で共通プロセス起動経路を使用する
+
+## [9.167.0] - 2026-11-16
+
+### Bug Fixes
+
+- **ci:** Allow setup-node action version updates in budget contract
+- **ci:** Standalone Windows probe に native library 探索パスを引き継ぐ
+- **deps:** Unify rfd version across Windows targets
+- **issue-monitor:** 300 ファイル超の PR の review diff を files API から読む
+- **ci:** Flake 対象の選択を検査対象 merge commit の現在の base 基準にする
+- **test:** Absent-runtime の fleet close を census writer と同期する
+- **issue-monitor:** 起動時の authority 確立を収束させ、予算切れ後も再起動なしで回復する
+
+### Documentation
+
+- **perf:** 配備済み v9.166.1 の gh 起動数と GUI CPU の実測を記録する
+
+### Features
+
+- **agents:** Edit saved tools and preserve exact session resume
+
+### Miscellaneous Tasks
+
+- **work:** Issue 6877 の実測世代の作業イベントを記録する
+- **work:** Issue 5170 の Flake 対象選択修正の作業イベントを記録する
+- **work:** Issue 5170 の PR 7484 配送の作業イベントを記録する
+- **work:** Issue 5170 の PR 7485 の作業イベントを記録する
+- **work:** Link member settings delivery to PR 7489
+
+### Testing
+
+- **runtime:** ACK 待ちの例外理由を検出行へ移す
+- **issue-monitor:** 起動回復テストの待機から壁時計 timeout を外す
+
+## [9.166.2] - 2026-11-16
+
+### Bug Fixes
+
+- **agents:** 移行で取り込まれた legacy PM 予約（停止済み Session 束縛）を新規 PM 起動時に reconciliation する
+
+## [9.166.1] - 2026-11-16
+
+### Bug Fixes
+
+- **skills:** 書き込み対象と祖先のsymlinkを共通ガードで拒否する
+- **skills:** Prune対象のないproject共有リンクを保持する
+- **issue-monitor:** Drain解除後の保留claimをretry_backoffと誤報告しない
+- **ci:** Measure completion with skipped required checks
+- **ci:** Leave reversed skipped-only windows unmeasured
+- **agents:** Reactivate a selected resting member
+- **agents:** 未掲載モデルの案内と設定保存の検証を整合する
+- **agents:** Preserve catalog drafts and recorded history facts
+- **agents:** Preserve registration defaults and tool drafts
+- **hooks:** Reject queued notifications from replaced sessions
+- **restore:** Reserve names from the shared registry history
+- **actions:** Nested Bare layout の登録済み PM を workflow policy 操作で受理する
+- **concern:** 拒否時に不足・不正な params 名を返す
+- **agents:** Windows で Grok の managed hook を Git Bash で実行し hook 失敗を即時報告する
+- **daemon:** 到達不能な退役候補 daemon の stale endpoint を除去して新 daemon を起動する
+- **skills:** Symlink検査をworktree配下の管理名前空間に限定する
+- **skills:** 公開docから非公開関数へのリンクを外す
+- **agents:** 消滅した host の未 spawn PM 予約を新規 PM 起動時に reconciliation する
+
+### Features
+
+- **mobile:** Host発行inviteの登録とclaimをregistrationでHost台帳へ結び付ける
+- **agents:** Select model and reasoning during registration
+
+### Miscellaneous Tasks
+
+- **work:** 作業イベントを記録する
+- **work:** 作業イベントを記録する
+- **work:** 作業イベントを記録する
+- **work:** Include final T94431 delivery event
+- **work:** Link T94431 delivery to PR 7430
+- **work:** Link T94432 delivery to PR 7434
+- **work:** Link T94433 delivery to PR 7436
+- **work:** Record native macOS timing audit
+- **work:** Link T94434 delivery to PR 7439
+- **work:** Link T94435 delivery to PR 7443
+- **work:** Record resting member pull request
+- **work:** Link T94436 delivery to PR 7446
+- **work:** T94437の配送をPR 7448へ関連付ける
+- **work:** T25設定検証とPR7452の配送履歴を記録する
+- **work:** Link T94438 delivery to PR 7453
+- **work:** 共有CIビルド案の採否と計測を記録する
+- **work:** Link T94439 delivery to PR 7456
+- **work:** Record PR 7457 delivery history
+- **work:** Link T94440 delivery to PR 7459
+- **work:** Record PR 7458 delivery history
+- **work:** Link T94441 delivery to PR 7461
+- **work:** 作業イベントを記録する
+- **work:** Issue 6877 の作業イベントを記録する
+- **work:** PR 7466 の配送記録を追加する
+- **work:** Issue 4249 の作業イベントを記録する
+- **work:** Issue #7259 の作業イベントを記録する
+- **work:** Issue #7259 の作業イベントを記録する
+- **work:** Issue #7259 の作業イベントを記録する
+- **work:** Issue #7259 の作業イベントを記録する
+- **work:** Issue #7259 の配送完了を記録する
+- **work:** Issue #7465 の作業イベントを記録する
+- **work:** Issue #7463 の作業イベントを記録する
+
+### Performance
+
+- **ci:** Omit Linux build artifact line tables
+- **ci:** MacOSキャッシュの保存元を完全warmに限定する
+- **ci:** Avoid unused binaries in socket preparation
+- **ci:** Share Python runtime for model verification
+- **monitor:** Pace launch-discovery timeline pages across periodic scans
+
+### Testing
+
+- **monitor:** Cancel switch during target revalidation
+- **e2e:** Worksの起動同期と最初の失敗診断を保持する
+- **monitor:** Preserve input during target revalidation
+- **works:** Await measured children before manual fleet launch
+- **works:** Scope census wait to fixed capacity fixtures
+- **works:** Match Windows census against the PTY child identity
+- **monitor:** Revalidate submitted input during target refresh
+- **monitor:** Preserve drafts during the final switch target check
+- **agents:** Verify issue assignments across two projects
+- **monitor:** Preserve cancellation during the final switch check
+- **monitor:** Reject checkpoint body after reserved input
+- **agents:** 休止中の作業終了と名簿保持を検証する
+- **monitor:** 同Host後継を旧Switch完了通知から保全する回帰検証
+- **monitor:** Preserve successors from stale hook and output events
+- **monitor:** Prove input ordering after checkpoint body
+- **monitor:** Prove checkpoint reservation input fences
+- **agents:** 消滅した host incarnation の PM 予約が全起動を塞ぐ回帰テストを追加
+
+## [9.166.0] - 2026-11-15
+
+### Bug Fixes
+
+- **monitor:** Invalidate stale stop observations before prompts
+- **monitor:** Preserve cancellation before prompt acceptance
+- **mobile:** Profileの操作を狭画面で44pxにし環境変数を2列カードで表示する
+- **mobile:** 狭画面のProfile一覧を30vhで頭打ちにしeditorを押し出さない
+- **hook:** Allow scratchpad and temporary artifact operations
+- **mobile:** Launch Wizardの操作を狭画面で44pxのタッチ目標にする
+- **runtime:** 未作成の手動起動をキャンセル時に精算する
+- **launch:** Intake / 新規ブランチ launch で worktree 設定 env を再適用する
+- **mobile:** Notification centerの操作を狭画面で44pxのタッチ目標にする
+- **mobile:** Notification centerのDetailsに開閉マーカーを残す
+- **index:** Retain base metadata during interrupted repair
+- **workspace:** Owner と builtin agent の正規化を統一
+- **mobile:** 全modalの操作を狭画面で44pxのタッチ目標にする
+- **mobile:** Modal内のsummaryを44px行の中央に揃える
+- **runtime:** 同一 Session の restore で残る placeholder 行を退役する
+- **mobile:** 登録数のtest用accessorを利用側と同じunix限定にする
+- **monitor:** Fence stop observations before raw input
+- **mobile:** CoordinatorがHost資格のsecretを解放時に消去する
+- **monitor:** Advance pending switches without read requests
+- **monitor:** 制御再送時の通知履歴を再現可能にする
+- **usage:** モデル別のコンテキスト推定と増分キャッシュを統一
+- **monitor:** 同時刻の通知順と履歴の時系列を保持する
+- **mobile:** Pairing招待のsecretを解放時に消去する
+- **pm:** PM タイトルを自身の操作に限定する
+- **issue-monitor:** Allow keyring-only codex authentication
+- **execution:** Align holder diagnostics and recovery guidance
+- **mobile:** Host資格secretの保持bufferを解放時に消去する
+- **mobile:** Inviteのreplay fenceをHostごと16件に制限する
+- **test:** Unix専用の準備変数を同じcfg内へ移動
+- **monitor:** Recover saved switches when the owner restarts
+- **agents:** 初期復元時の画面選択を保持する
+- **agents:** Preserve shared ownership runtime contracts
+- **works:** Preserve content during surface reactivation
+- **monitor:** Retain accepted owner during materialization recovery
+- **test:** Prepare Windows roster before owner activation
+- **monitor:** 予定保存と起動受付の適合検査を揃える
+- **agents:** Reconcile confirmed display name edits
+- **agents:** 休止メンバーを登録一覧に保持する
+- **works:** 同一端末の表示と所有権を保持する
+- **attachments:** 送信対象と進捗を操作ごとに固定する
+- **pm:** 編集権限を完全な対象プロジェクト状態に限定する
+- **attachments:** 元Sessionの物理書込み結果で完了を確定する
+- **agents:** 登録と起動の権限および設定保持を修復する
+- **pm:** Refresh role cache from the accepted project owner
+- **agents:** Resume exited diagnostic sessions through their owner
+- **agents:** Preserve startup identity and pending roster controls
+- **agents:** Scope shared member assignments by project
+- **agents:** Align shared assignment regression fixtures
+- **agents:** Keep retained Works previews live
+- **agents:** Discount reaped children from admission census
+- **agents:** 未初期化の共通名簿を panic せずエラーで返す
+- **pm:** 所有者と更新番号で古い名簿の PM 表示を防ぐ
+- **launch:** Codex speed の owner 照合を実効設定に揃える
+- 起動拒否理由と既存テストの統合契約を保持する
+- **agents:** モバイルのチェックボックス操作領域を復元
+- **ci:** Restore operational binaries before Windows headed checks
+- **ui:** Preserve workspace order around terminal snapshots
+- **runtime:** Publish retained STOP window before census
+- **works:** Keep coherent successor terminal identity stable
+- **terminal:** Retain tail position across viewport fit
+- **startup:** Retain ready notifications during restore admission
+- **agents:** Wait for fresh census during automatic PM restore
+
+### Documentation
+
+- **mobile:** Coordinatorの無通信期限が遅いhandlerも切ることを明記する
+- **usage:** 公開APIから非公開定数へのrustdocリンクを修正
+- **perf:** Distinguish private native refresh auditing
+
+### Features
+
+- **mobile:** Coordinatorの総接続数を上限化し無通信の接続を閉じる
+- **mobile:** Coordinatorの接続元ごとの同時接続数を上限化する
+- **pm:** タスク詳細から理由付きで追跡を取り消す
+- **mobile:** Coordinatorのrequest bodyを64KiBに制限する
+- **pm:** 不透明キーで選択タスクを再オープンする
+- **mobile:** CoordinatorにHost登録WebSocket入口を追加する
+- **mobile:** Coordinatorの登録をHostごと8件に制限する
+- **pm:** 完了Taskを詳細画面から再オープンする
+- **monitor:** PM向け通知履歴を保持する
+- **pm:** 選択Taskキーで完了を記録する
+- **mobile:** Hostからcoordinatorへ登録WSSで接続しleaseを更新する
+- **mobile:** Host登録WSSでinviteを登録し回復可能な拒否を返す
+- **mobile:** Host登録clientからinviteを登録し結果を返す
+- **mobile:** Browser専用WSSでinviteをclaimしHost終了で閉じる
+- **mobile:** Browser claimと切断をHost登録socketへ通知する
+- **mobile:** Claim済みbrowserとHostの間でsignalを中継する
+- **mobile:** Host登録clientからclaim済みbrowserへsignalを送る
+- **mobile:** Claim通知でclaimされたinviteをHostへ示す
+- **mobile:** 承認済み端末のreconnectを登録中のHostへ中継する
+- **agents:** 共通名簿と割当の所有権を一元化する
+- **agents:** PM と実装メンバーの共通編集を追加する
+- **agents:** PM の登録と起動を共通メンバーに接続する
+- **agents:** メンバーと PM の設定を安全に共通編集する
+- **agents:** Consolidate project PM settings in Agents
+- **mobile:** Browser signalを端末単位のrateで制限する
+- **mobile:** Host socketのmessageをHost単位のrateで制限する
+- **mobile:** Browser開始要求を接続元単位のrateで制限する
+- **mobile:** Host clientのsignal送信をcoordinator通知のrateで自己制限する
+- **mobile:** Pairing要求を端末鍵所持proofと接続peerに結び付ける
+- **mobile:** Pairing要求をPC発行inviteのclaimに一回だけ結び付ける
+
+### Miscellaneous Tasks
+
+- **work:** Issue #5082 AC-22 の作業記録を保存する
+- **work:** Issue #5082 の PM 裁定待ちの作業記録を保存する
+- **work:** Issue #5082 の blocked 精算記録を保存する
+- **work:** Issue #5082 T21-storage slice の作業記録を保存する
+- **work:** Record issue 3165 successor settlement
+- **work:** Record issue 3165 current generation settlement
+- **work:** Record issue 3165 prompt-fence delivery
+- **work:** Record launch test verification
+- **work:** T-005lw の Work イベントを保存する
+- **work:** Issue #3910 の Work event を記録
+- **work:** T-5170-G の Work イベントを保存する
+- **work:** Issue #3441 の PR メタデータを保存
+- **work:** #4735 T-MANUAL-EARLY 配送確認の Work イベントを記録
+- **work:** #4735 RSR 前提 fixture 探索結果の Work イベントを記録
+- **work:** #4735 RSR 同一 Session restore 修正の Work イベントを記録
+- **work:** T-003l1aaのWork eventを記録する
+- **work:** タスク取消PRの関連付けを記録する
+- **work:** 再オープンPRの関連付けを記録する
+- **work:** 作業イベントを記録する
+- **work:** 作業イベントを記録する
+- **work:** 作業イベントを記録する
+- **work:** 診断証跡PRの関連付けを記録する
+- **work:** Reconcile issue 3165 delivery evidence
+- **work:** 作業イベントを記録する
+- **ci:** 必須チェックの完了時間と全緑判定を記録
+- **work:** 再オープンUIのPR関連付けを記録する
+- **work:** PR の作業イベントを記録する
+- **work:** PR #7292 の関連付け履歴を記録
+- **work:** Keyed CompleteのPR関連付けを記録する
+- **work:** 作業イベントを記録する
+- **work:** PR #7293 の配信先を記録する
+- **work:** Record PR 7367 delivery metadata
+- **work:** 作業イベントを記録する
+- **work:** Record Issue #4251 PR association
+- **work:** Record PR 7373 delivery metadata
+- **work:** 作業イベントを記録する
+- **work:** 作業イベントを記録する
+- **work:** Record PR 7376 delivery metadata
+- **work:** Record T94419 delivery PR
+- **work:** Record T94420 delivery PR
+- **work:** Python CI改善のPRを記録
+- **work:** Record T94421 delivery PR
+- **work:** Record PR 7384 delivery
+- **work:** Record T94422 delivery PR
+- **work:** Record T94423 delivery PR
+- **work:** Record PR 7389 delivery
+- **work:** Record PR 7390 delivery
+- **work:** Record T94424 delivery PR
+- **work:** Record PR 7393 delivery
+- **work:** Record PR 7394 delivery
+- **work:** Record PR 7396 delivery
+- **work:** Record PR 7397 delivery
+- **work:** Record PR 7398 delivery
+- **work:** Record PR 7396 merged state
+- **work:** Record PR 7400 delivery
+- **work:** Record PR 7402 delivery
+- **work:** Record PR 7403 delivery
+- **work:** 更新適用の待機状態を記録 [skip ci]
+- **work:** Issue #4777 の再開と検証引継ぎを記録
+- **work:** Issue #4777 の再開待機を保存する
+- **work:** Issue #4777 の容量修復待ちを引き継ぐ
+- **work:** Issue #4777 の再開 checkpoint を保存する
+- **work:** Issue #4777 の窓解放 handoff を保存する
+- **work:** Issue #4777 の検証結果と再開条件を保存する
+- **work:** 共通名簿とWorksの検証結果を記録
+- **work:** Record rejected dependency audit runner experiment
+- **work:** Record PR 7405 delivery
+- **work:** Record PR 7425 delivery
+
+### Performance
+
+- **persistence:** MacOS の atomic write で rename 前の file sync を barrier にする
+- **ci:** Test workflow の gate job を source-sync 1つに統合する
+- **ci:** Omit line tables from Linux workspace tests
+- **index:** Reuse payloads for unchanged canonical trees
+- **ci:** Windows agentの重複ビルドを除去
+- **ci:** MacOSソケット検証のビルドを共有する
+- **test:** 終了済みfixture PIDの照会を省く
+- **ci:** コンパイル対象に合わせてFlakeの再実行を絞る
+- **ci:** Overlap Linux timeout checks with artifact builds
+- **index:** Avoid redundant collection and git startup
+- **ci:** Cancel duplicate Test work after metadata pushes
+- **ci:** Run source classification on ubuntu-slim
+- **ci:** Python検証で不要なCUDA依存を省く
+- **ci:** Skip libraries proven unaffected by changed sources
+- **ci:** Run frontend unit files with two workers
+- **ci:** Use slim runners for required result aggregation
+- **ci:** Windowsブラウザ導入をコンパイルと並行化
+- **ci:** Windows cmd検証とdriver反復を並行化
+- **ci:** Linux infrastructureのデバッグ情報を省く
+- **ci:** Reuse workspace artifacts for front-door tests
+- **ci:** Run dependency audits on a slim runner
+- **ci:** Omit Windows core test line tables
+
+### Testing
+
+- **persistence:** Rename 前 sync のテストから Windows で不成立の read-only ケースを除く
+- **launch:** Harden installed provider fixture assertions
+- **launch:** Isolate the resume assertion fixture home
+- **migration:** Make rollback acceptance deterministic
+- **verify:** Pin inherited PATH and child git resolution
+- **hook:** Keep rejection fixtures outside nested temp roots
+- **workspace:** 修復テスト本体で環境ロックを保持
+- **pm:** コールド復元の診断証跡を保持する
+- **monitor:** Provider終了後のキュー自動配車を検証
+- **monitor:** 状態レスポンスの空履歴を検証する
+- **monitor:** 明示停止中の終了と再開を検証
+- **monitor:** 固定担当の終了後配車を検証
+- **pm:** 操作テストの環境変数を共有ロックで保護する
+- **pm:** 再起動後のタイトルに役割と初期活動を期待する
+- **mobile:** Host登録WSSの64KiB上限と容量503を実routeで固定する
+- **issue-monitor:** Make fifo auth refusal explicit
+- **monitor:** 停止holdの保護と明示復帰を検証
+- **monitor:** 他者claimを守る自然配車を検証
+- **ci:** Pin replacement recovery budget after shutdown timeout
+- **monitor:** 未完依存を守る自然配車を検証
+- **ci:** 初回censusを待って起動設定を比較する
+- **monitor:** Protect checkpoint switch from post-ack input
+- **monitor:** Preserve unsaved source after checkpoint ack
+- **monitor:** Preserve cancellation after checkpoint ack
+- **monitor:** Preserve source after checkpoint target removal
+- **monitor:** ACK後の実ジョブ完了を待って切り替える
+- **monitor:** Preserve cancellation after pending job exits
+- **mobile:** Signal超過時のconnection close試験をイベント待ちにする
+- **monitor:** Preserve source while job cwd is unknown
+- **ci:** Align derived gate command with workspace reuse
+- **agents:** Isolate continuation child Codex homes
+- **agents:** Isolate fake provider config and retain failure phases
+- **agents:** Preserve roster replies and broker admission
+- **agents:** Observe census before failed launch replay baseline
+- **agents:** Cover fleet close caller prefs contention
+- **agents:** 登録と実PMの表示保持を検証する
+- **attachments:** 実添付の物理受信から表示完了まで検証する
+- **ui:** Qualify the native owner before live PM verification
+- **ui:** Observe native owner reap before cold restart
+- **e2e:** PM 設定の受入を更新前 checkpoint に保存 [skip ci]
+- **e2e:** PM 設定の Tool 保存と起動完了の観測を整える
+- **e2e:** Drain owned Host before cold restore
+- **gui:** 添付検証に正規のsource起動を使う
+- **runtime:** Await authority before sibling discovery
+- **issues:** Retain launch authority until exit receipt
+- **terminal:** Await native repaint before reading baseline
+- **notifications:** Isolate synthetic events from live capacity
+- **pm:** 共通 Agents 設定で保存と再起動表示を検証する
+- **pm:** Native renderer の機械入力と診断記録を整える
+- **terminal:** 実 PTY の登録後に入力 probe を開始する
+- **fixture:** Done 操作に provider 自身の識別情報を渡す
+- **terminal:** Native の同期再描画完了を厳密に確認する
+- **e2e:** 保存設定のCodex speed期待を実効値へ揃える
+- **e2e:** 再入場の最新性とPTY起動前提を契約に整合する
+- **agents:** Windowsの5台復元に資源fixtureを使う
+- **terminal:** Handle native quota warning in renderer acceptance
+- **terminal:** Stop native verification on quota warnings
+- **runtime:** Configure the restored agent fixture tool
+- **launch:** Align controls with the active Work entry
+- **ci:** Allow operational restore after shared Windows tests
+- **runtime:** Wait for the durable census fault baseline
+- **daemon:** Initialize registry before normal shutdown checks
+- Align settings and Windows ownership fixtures
+- **runtime:** Retain the observed raw census baseline
+- **issues:** Observe canonical roster and launch receipts
+- **runtime:** Bind admission baseline to durable census
+- **daemon:** Isolate authority retry preferences
+- **monitor:** Preserve unsent draft after checkpoint ack
+- **monitor:** Preserve draft before initial switch request
+
+## [9.165.0] - 2026-11-14
+
+### Bug Fixes
+
+- **worktree:** 作業メモだけの worktree を整理候補に含める
+- **worktree:** 完了済み Work の残存 Workspace を安全に整理可能にする
+- **gui:** スマートフォン幅で Board の操作を 44px のタッチ目標にする
+- **launch:** Preserve assets when runner health checks fail
+- **workspace:** Restore canonical close proof for active producers
+- **workspace:** Retain binary test entrypoint after intake move
+- **workspace:** Preserve terminal provenance through proof recovery
+- **monitor:** Scan却下時の失敗effect再実行ループを止める
+- **mobile:** Keep settings and status controls usable on phones
+- **mobile:** Preserve usage readability with long diagnostics
+- **ui:** Derive one awaiting-attention count for the Issues strip and pill
+- **gui:** Preserve runtime status order across workspace snapshots
+- **deps:** Update ammonia to 4.2.5
+- **ui:** Count unanswered PM decisions in the shared awaiting-attention value
+- **mobile:** Issuesタブのタッチ領域と操作行を確保する
+- **ui:** Count unresolved reviews in the shared awaiting-attention value
+- **ci:** Restore Windows nightly fixture assumptions
+- **pm:** 連結された自動通知のQ&A誤判定を防ぐ
+- **ui:** Show the shared needs_human value in PM Live facts
+- **terminal:** MacOSのOptionドラッグ選択を復旧する
+- **mobile:** 共通chromeのCheckと通知の閉じるを44pxのタッチ目標にする
+- **issue-monitor:** Unify priority order and report queue reasons
+- **mobile:** Issues上部の操作行・検索・New/Refreshを44pxのタッチ目標にする
+- **test:** Codex trust の書込みを test 時に実ユーザー config から隔離する
+- **launch:** Trust repositories for Grok host launches
+- **mobile:** Issuesカード内の選択・操作・メニューを44pxのタッチ目標にする
+- **terminal:** Retain Codex partial-region scrollback
+- **launch:** Bind Grok trust to the provider cwd
+- **mobile:** Works一覧のOpen terminalとメンバー名を44pxのタッチ目標にする
+- **mobile:** Settings panel内のフォーム操作を44pxのタッチ目標にする
+- **mobile:** PM surfaceのview切替と操作を狭画面で44pxのタッチ目標にする
+- **mobile:** Logsの操作を狭画面で44pxのタッチ目標にしdetailを積み重ねる
+- **mobile:** Indexの操作を狭画面で44pxのタッチ目標にし結果と詳細を積み重ねる
+
+### Features
+
+- **issue-monitor:** 同一ワークツリーの重複 Session を status に出す
+
+### Miscellaneous Tasks
+
+- **work:** T-005g 配送精算の Work イベントを保存する
+- **work:** T-005g2 の配送記録を精算
+- **work:** Issue #3447 の PR 関連付けを記録
+- **work:** T-005b2 着手時の Work イベントを保存する
+- **work:** Issue 7102 の Work 記録を追加する
+- **work:** Record Issue 7102 acceptance audit and delivery
+- **work:** Link Issue #3725 to PR #7190
+- **work:** PR #7197 の関連付けを記録
+- **work:** Record issue 6979 metadata delivery
+- **work:** Boardモバイル操作の独立監査を記録
+- **work:** 監査PRの紐付けを記録
+- **work:** Record mobile UI pull request
+- **work:** PR #7197 の配送確認を記録
+- **work:** PR #7201 の関連付けを記録
+- **work:** Record Issue 6072 pull request
+- **work:** Record Issue 7206 PR association
+- **work:** Record HSJ delivery work events
+- **work:** Record HSK work events
+- **work:** Issue 7209 の CI 復旧確認を記録
+- **work:** Issue 7209 の PR 関連付けを記録
+- **work:** PR #7214の関連付けを記録する
+- **work:** Record HSK delivery work events
+- **work:** Record HSV work events
+- **work:** Issue 5469 の main 配信監査を記録
+- **work:** Record Issue 5941 pull request
+- **work:** Issue 5541 の PR 関連付けを記録
+- **work:** Record HSV delivery work events
+- **work:** Record HSF work events
+- **work:** Issue 5132 の Work イベントを記録
+- **work:** PR 7220 の関連付けを記録
+- **work:** PR #7223 の関連付けを記録する
+- **work:** T-005b2 配送精算の Work イベントを保存する
+- **work:** T-005c の Work イベントを保存する
+- **work:** Record Issue 5083 pull request linkage
+- **work:** T-005c 配送精算の Work イベントを保存する
+- **work:** T-005q の Work イベントを保存する
+- **work:** Record grok trust scope investigation
+- **work:** Correct main delivery evidence
+- **work:** Link Grok trust fix to PR 7229
+- **work:** T-005ic の Work イベントを保存する
+- **work:** Record scrollback PR handoff
+- **work:** Record Grok trust follow-up pull request
+- **work:** T-005wo の Work イベントを保存する
+- **work:** T-005sf の Work イベントを保存する
+- **work:** T-005 狭画面タッチ寸法の配送精算 Work イベントを保存する
+- **work:** T-005pm の Work イベントを保存する
+- **work:** T-005lg の Work イベントを保存する
+- **work:** T-005ix の Work イベントを保存する
+
+### Performance
+
+- **index:** Share raw issue metadata across source readers
+- **ci:** Embedded E2Eを2ワーカーで実行する
+- **ci:** Trim macOS test debug information
+- **ci:** Trim Windows warm test debug information
+
+### Testing
+
+- **workspace:** Include close proof recovery in probe contract
+- **workspace:** Cover missing-session close proof recovery probe
+- **workspace:** Preserve legacy compacted done abort fixture
+- **workspace:** Reserve stopped host port during build probe
+- **ci:** Develop Coverage を落とす2件の flake を根本原因で止める
+- **ci:** PM delivery fixture の待機から壁時計 deadline を除く
+- **ci:** Develop Coverage の残り2件の flake を壁時計 budget から切り離す
+- **ci:** Held PM wake テストで env lock を実際に取得する
+- **e2e:** Replay計測前に初期描画を待つ
+- **issue-monitor:** Align status snapshot with priority provenance
+- **launch:** Explain live startup clock measurement
+- **terminal:** Wait for the real shell view before scrollback checks
+- **launch:** Isolate Grok cleanup fixture homes
+- **mobile:** Works行操作の受入名とdesktop寸法の比較を実態に合わせる
+- **mobile:** Index受入で結果一覧の内部スクロールとsurfaceの横overflowを固定する
+- **mobile:** Index受入の寸法測定をpanel再描画の完了まで再試行する
+
+## [9.164.1] - 2026-11-13
+
+### Bug Fixes
+
+- **gui:** スマートフォン幅で Agents 画面の操作を 44px のタッチ目標にする
+- **runtime:** Preserve owner identity in terminal convergence
+- **launch:** Diagnose grok startup confirmation waits
+- **monitor:** Publish GUI disconnect grace before exposing zero windows
+- **issue-monitor:** Exclude unhealthy runners from member scheduling
+- **issue-monitor:** Retain unhealthy runner diagnostics without a plan
+- **issue-monitor:** Check runner health in the launch environment
+
+### Documentation
+
+- **perf:** Record recovered local admission delivery
+- **perf:** Record delivered source and live probe limits
+
+### Miscellaneous Tasks
+
+- **work:** Issue #7171 配送完了の Work イベントを保存する
+- **work:** Issue #7171 後続スライスの Work イベントを保存する
+- **work:** T-005t 配送精算の Work イベントを保存する
+- **work:** T-005g 着手時の Work イベントを保存する
+- **work:** Record issue 7183 diagnostic PR
+
+## [9.164.0] - 2026-11-13
+
+### Bug Fixes
+
+- **test:** Visual runnerのNode環境パスを正規化する
+- **test:** Windows Claudeの保存先を隔離HOMEに合わせる
+- **test:** PM branchを登録済みworktreeで検証する
+- **ui:** Derive review holds from shared monitor state
+- **test:** Signal-free GUI停止の待機をQuitApp猶予後まで延ばす
+- **ui:** PM steering の件数と理由を共有モデルから描画
+- **gui:** 狭画面の Command Rail を横スクロールでなく折返しで全項目表示する
+- **gui:** 狭画面 rail の PM 規則を ID セレクタにして PM CSS 検査範囲を保つ
+- **ui:** Share workspace attention summaries
+- **runtime:** Preserve PM identity across cold restore
+- **runtime:** Refresh activity when PM identity changes
+- **ui:** Issues stripの不要な再描画を抑止する
+- **pm:** タスク更新時に詳細ボタンのフォーカスを保持する
+- **gui:** 狭画面 Works header の名前で focus ring を切らない
+- **gui:** ソフトキーボード表示時に terminal 入力行を覆わない
+- **ui:** タイトルとfaviconの不要な再描画を抑止する
+- **execution:** Parse verification status in blocker reasons
+- **gui:** タップ後に操作の説明 tooltip を表示したまま残さない
+- **issue-monitor:** Provider quota hold を他ツールのメンバーに割り当てた Issue へ波及させない
+- **restore:** 起動失敗を該当エージェント窓だけに反映する
+- **workspace:** 警告を分離して終端診断のJSONを保持する
+- **process:** Normalize verbatim cmd paths before shell execution
+- **windows:** Cmd の verbatim パス表記を共有境界で正規化
+
+### Features
+
+- **pm:** ChatとReportsから判断へ回答できるようにする
+- **mobile:** Coordinatorの明示serveコマンドを追加する
+- **pm:** Tasksに目的と完了条件のプレビューを追加する
+- **mobile:** Enforce coordinator origin and response headers
+- **gui:** スマートフォン幅で Command Rail を1行に収めて terminal 表示を広げる
+- **pm:** Tasksに直接の子タスクの進捗を表示する
+- **pm:** タスクの原依頼・証拠・変更履歴を表示する
+- **gui:** スマートフォン幅で Works の terminal header を3行に詰める
+- **web:** Add #7007 Progress and Log surfaces, typed window errors (T-012, T-013, T-014)
+
+### Miscellaneous Tasks
+
+- **work:** PR #6949 の参照記録を保存する
+- **work:** Windows cold restart の再開検証を記録する
+- **work:** Windows cold restart 再検証のイベントを記録する
+- **work:** 質問形式回帰の配信監査を保存する
+- **work:** 判断回答のPR記録を保存する
+- **work:** Record coordinator serve PR linkage
+- **work:** Record review hold PR linkage
+- **work:** #4735 新世代のWorkイベントを記録する
+- **work:** #4735 レビュー追随sliceのWorkイベントを記録する
+- **work:** PR #7155 の関連付けを記録
+- **work:** 完了条件プレビューのPR記録を保存する
+- **work:** Record coordinator HTTP PR linkage
+- **work:** T-005r 配信中の Work イベントを保存する
+- **work:** T-005r 精算後の Work イベントを保存する
+- **work:** 後継世代の精算 Work イベントを保存する
+- **work:** T-005h 着手時の Work イベントを保存する
+- **work:** Record workspace attention PR
+- **work:** Record PR #7158 delivery link
+- **work:** 直接子進捗のPR記録を保存する
+- **work:** Record monitor counts PR
+- **work:** タスク詳細のPR関連記録を保存する
+- **work:** MSELのPR関連付けを記録する
+- **work:** タスク詳細の補正PR関連付けを記録する
+- **work:** T-005h 配送確定の Work イベントを保存する
+- **work:** T-005k 着手時の Work イベントを保存する
+- **work:** T-005k 配送確定の Work イベントを保存する
+- **work:** T-005k 精算の Work イベントを保存する
+- **work:** 共有状態モデルのPR関連記録を保存する
+- **work:** T-005t 着手時の Work イベントを保存する
+- **work:** Issue #7125 の完了 Work イベントを記録する
+- **work:** Record issue 7125 acceptance verification
+- **work:** Record issue 7125 pull request linkage
+- **work:** Record issue 7015 source delivery scope
+- **work:** Record issue 7015 pull request link
+- **work:** Record issue 7015 delivery settlement
+- **work:** Record Issue 6382 CI audit and delivery boundary
+- **work:** Record issue 6382 successor delivery
+- **work:** Link issue 6382 delivery PR
+- **work:** Record Issue #3725 diagnostic verification
+- **work:** Link Issue #3725 diagnostic PR
+- **work:** Issue #6474 のPR関連付けを記録
+- **work:** Record issue 6474 verified PR association
+
+### Performance
+
+- **monitor:** Scope pr discovery to local launch candidates
+
+### Refactor
+
+- **ui:** Share monitor queue and slot counts
+
+### Testing
+
+- **windows:** Worksのcold restartを実ブラウザで検証する
+- **windows:** Shell入力をprompt表示後まで待つ
+- **windows:** Cursor行でShell入力準備を確認する
+- **windows:** Fake Claudeのhook shellを実CLIに合わせる
+- **ui:** 実PTY検証を現行の起動と復元に追従させる
+- **works:** 状態配送のACK後に表示を検証する
+- **pm:** Assert backoff through PM preparation state
+- **runtime:** Hook失敗前に実censusの反映を待つ
+- **web:** Specify #7007 Progress/Log surfaces and typed window errors (T-011)
+- **web:** Align window-interrupted-state E2E with typed window errors (#7007 T-014)
+- **windows:** ConPTY 検証で起動時の端末応答を返す
+
+### Ci
+
+- **windows:** Native試験より前にcheckoutをビルドする
+
+## [9.163.0] - 2026-11-12
+
+### Bug Fixes
+
+- **workspace:** 後続ホストの実行 anchor を保持して復旧する
+- **workspace:** PM が branch-only 履歴の invalid successor を superseded で閉じられるようにする
+- **usage:** Claude モデル枠満了で画面の上限通知を即時に裏付ける
+- **pm:** Correlate chat send results to preserve drafts
+- **ci:** Skip unrelated feedback intake jobs before runner allocation
+- **errors:** Error ledger のロックを明示解放し期限切れ診断の残存ロック失敗を防ぐ
+- **errors:** Windows で未使用になる ledger lock observer を unix テストに限定する
+- **mobile:** Require named coordinator configuration fields
+- **mobile:** Symlink拒否のunsafe診断を保持する
+- **web:** Decideの回答確定を相関なしpane結果でも観測できるようにする
+- **web:** DecideのDOM所有をhostsへ移しReact移行契約に適合させる
+- **ui:** Count only unanswered decisions on PM Home
+- **hook:** Start live transport budget after journaling
+- **ui:** 仕事の詰まり理由を共有状態から描画する
+- **capacity:** 再計測が TTL を超える target の完了計測を進行中は公開し続ける
+- **ui:** 人の判断待ちを共有状態から表示する
+- **ui:** Inbox未受信時のWork理由を保持する
+- **hook:** UserPromptSubmit の PM delivery ACK を dispatcher スレッドで実行する
+- **test:** Claim/settlement 再入場テストの prefs 予算を pin する
+
+### Documentation
+
+- **readme:** Note the status strip and Works heading share tab title counts
+
+### Features
+
+- **mobile:** Validate coordinator deployment configuration
+- **mobile:** Load private coordinator configuration
+- **web:** Add Decide surface for typed PM decisions (#7007)
+- **ui:** Derive RUN/BLOCK/IDLE/ERROR counts from one server aggregate
+- **pm:** Open the PM terminal in Works from Chat
+- **mobile:** Load coordinator configuration from private home
+- **pm:** Chat と Tasks を同じ画面で結び付ける
+- **mobile:** Build coordinator TLS config from private material
+- **mobile:** Accept coordinator connections only after TLS completes
+- **mobile:** Bind coordinator startup to private state
+
+### Miscellaneous Tasks
+
+- **work:** Settle Issue 5542 execution after PM acceptance
+- **work:** PR #7110 の配送メタデータを記録
+- **work:** Record issue 5016 NAGG delivery settlement
+- **work:** Record issue 5016 terminal Work update
+- **work:** Record issue 5016 delivery diagnostics
+- **work:** Record notification verification boundary
+- **work:** Associate notification history delivery with pr 7111
+- **work:** Record Grok test delivery state
+- **work:** Record PR 7114 delivery metadata
+- **work:** #2970 T-6638-8 の検証イベントを記録する
+- **work:** Home から Chat 導線 slice の配信完了を記録する
+- **work:** Record chat send correlation delivery state
+- **work:** Record intake delivery diagnostics
+- **work:** Issue #7098 の検証と Host 互換性診断を記録
+- **work:** PR #7116 の関連付けを記録
+- **work:** Issue #7098 の main 配送引き継ぎを記録
+- **work:** Issue #6604 の作業状態を記録
+- **work:** Issue #6604 の検証記録を更新
+- **work:** T-CHAT-NOISE の検証と Work 更新を記録する
+- **work:** Preserve coordinator configuration PR link
+- **work:** Issue #7123 の作業状態を記録
+- **work:** Preserve notification history delivery handoff
+- **work:** Record notification history final work update
+- **work:** T-CHAT-NOISE の配信完了を記録する
+- **work:** PM チャット配信記録を継承して精算する
+- **work:** 記録配送 PR の紐付けを保存する
+- **work:** Preserve private configuration PR link
+- **work:** 診断修復PRのリンクを記録する
+- **work:** Record notification history pr association
+- **work:** Record HS1 count slice work events
+- **work:** Record HS1 verification work events
+- **work:** PMターミナル導線のPR記録を保存する
+- **work:** Preserve coordinator configuration PR delivery link
+- **work:** Record HS1 count slice delivery
+- **work:** Record HSD work events
+- **work:** Record HSD verification work events
+- **work:** PM Chat と Tasks の PR 記録を保存する
+- **work:** Record coordinator TLS material slice events
+- **work:** Record HSD delivery
+- **work:** 共有派生のPR関連付けを記録する
+- **work:** Record coordinator TLS listener slice events
+- **work:** 質問形式回帰の PR 記録を保存する
+- **work:** 判断待ち共有派生のPR関連付けを記録する
+- **work:** Record coordinator TLS listener settlement events
+- **work:** Record coordinator startup PR linkage
+- **work:** 更新再起動回帰のPR記録を保存する
+
+### Performance
+
+- **index:** Reduce refresh overhead and defer gui snapshots
+- **monitor:** 深い timeline の続きページを 1 回の GraphQL 呼出に集約する
+
+### Refactor
+
+- **ui:** Render notification history from shared state
+
+### Testing
+
+- **ui:** Align live notification expectations with aggregation
+- **grok:** Await applied monitor ack before startup deadline
+- **runtime:** Late ACK fixture の timeout 確定を決定的にする
+- **pm:** PM チャットが実記録の内部要素を表示しないことを固定する
+- **verify:** PM 表示 fixture の hook 監査を正規 preflight に揃える
+- **verify:** PM 表示 fixture の隔離 gwt をテスト間で終了させない
+- **pm:** Pm-chat-live の Reports 系テストを Chat 既定表示に追従させる
+- **runtime:** Hook失敗試験の物理census観測を整合する
+- **web:** Add Decide surface tests for #7007
+- **ui:** Check live title, strip and Works heading share one aggregate
+- **ui:** Read the live HS2 aggregate from the rendered title
+- **pm:** 質問形式の正負対照を固定する
+- **monitor:** 更新再起動後の購読復旧と実pane起動を固定する
+- **monitor:** 本番admission経路を通して昇格回帰を検出する
+
+## [9.162.0] - 2026-11-12
+
+### Bug Fixes
+
+- **workspace:** 親 Work の終端権限を保護し同一世代の復旧を追加
+- **workspace:** 終端時の認可再検証とテストのHOME隔離を修正
+- **ci:** Ubuntu ミラー到達不能時に別ミラー・キャッシュ・指数バックオフで回復する
+- **execution:** Preserve authority during PM fence repair
+- **execution:** Finish interrupted and legacy fence recovery
+- **ui:** 集約した通知行で最新の jump-to を有効にする
+- **launch:** Admit Grok panes to exact PM delivery
+- **grok:** Guard PM input and acknowledge accepted turns
+- **grok:** Preserve composer ownership across prompt redraws
+- **grok:** Keep startup watchdog until accepted work
+- **execution:** Accept workspace home during PM fence recovery
+- **execution:** Resume audited workspace recovery safely
+- **workspace:** Recover missing legacy successor ancestry
+- **workspace:** Preserve legacy batch order and snapshot identity
+- **workspace:** Restore missing host session container anchors
+- **pm:** Keep navigation boundary stable across launch directories
+- **monitor:** Reconnect the Issues materializer while the window is open
+
+### Features
+
+- **usage:** Show Codex credit balance and consumption pace
+- **pm:** PM ウィンドウを Chat 表示で開く
+
+### Miscellaneous Tasks
+
+- **work:** Record Issue 5542 PR delivery
+- **work:** Issue #7081 の Work イベントを記録
+- **work:** Record PR #7089 delivery metadata
+- **work:** Record jump-to fix verification progress
+- **work:** Record Codex credits delivery handoff
+- **work:** Checkpoint Codex credits PR metadata
+- **work:** Record PR #7099 delivery metadata
+- **work:** Record PR #7100 delivery metadata
+- **work:** Record Issue 5542 after-measurement handoff
+- **work:** Record host delivery compatibility diagnosis
+- **work:** Record canonical verification evidence
+- **work:** Record PR 7104 delivery metadata
+- **work:** PM チャット既定表示 slice の Work イベントを記録する
+- **work:** Home から Chat 導線 slice の Work イベントを記録する
+- **work:** Home から Chat 導線 slice の Work 更新を記録する
+- **work:** Home から Chat 導線 slice の検証イベントを記録する
+- **work:** PR #7107 の関連付けを記録
+- **work:** Record issue 6989 delivery blocker
+- **work:** Record PR 7105 delivery metadata
+- **work:** Record issue 6989 delivery recovery
+
+### Performance
+
+- **monitor:** Skip gate reads until review verdict arrives
+
+### Refactor
+
+- **ui:** Toast push の JSDoc を push の直上へ戻す
+
+### Testing
+
+- **workspace:** Reopen の競合検証を決定的にする
+- **runtime:** Preserve fixture operation clocks across threads
+- **workspace:** Use native absolute paths in anchor fixture
+- **pm:** Home からの切替検証と Work 記録を揃える
+- **gui:** Retry 要求に合わせて隔離状態ファイルを復元
+- **pm:** Recover poisoned environment lock in boundary regression
+
+### Ci
+
+- **frontend:** React 描画境界と未移行モジュールの増加を検査
+
+## [9.161.1] - 2026-11-11
+
+### Bug Fixes
+
+- **execution:** Recover prepared fences across owner kind drift
+- **execution:** Add audited PM repair for absent fenced sessions
+- **runtime:** Retain explicitly stopped agent windows
+- **runtime:** Honor close when retrying a failed stop
+- **pane:** Tear down closed runtimes after writer removal
+- **monitor:** 再割当先メンバー自身の起動不可理由を exclusion_reason に名指しする
+- **pm:** Reports の保存済み項目が表示から欠落しないようにし、作業中・期限切れの質問への回答も Q&A として残す
+- **update:** Reclaim stopped executions during update drain
+- **monitor:** Preserve live PTY capacity at final admission
+- **tray:** Drain managed owners on explicit quit
+- **tray:** Cover quit before startup ownership
+- **tray:** Scope quit delivery to its GUI instance
+
+### Miscellaneous Tasks
+
+- **work:** Record PR #7074 delivery metadata
+- **work:** Record issue 6955 delivery pull request
+- **work:** Record issue 7027 delivery work events
+- **work:** Record Issue #7072 delivery PR
+- **work:** Record Issue #6946 delivery pull request
+
+### Performance
+
+- **monitor:** Reuse pull inventory for held review heads
+
+### Testing
+
+- **pane:** Document dispatch completion hang guard
+- **tray:** Exercise Quit after a real GUI disconnect
+
+## [9.161.0] - 2026-11-11
+
+### Bug Fixes
+
+- **monitor:** Stabilize host names and expose retired queue adoption
+- **monitor:** Resolve hostname probe through shared process adapter
+- **monitor:** Clear recovered queue exclusions during adoption
+- **gui:** Register task-home in Playwright routes and align mock naming for #7007
+- **launch:** Revalidate owner admission after prefs updates
+- **launch:** Preserve transient retries across daemon rebases
+- **runtime:** Classify exits after final PTY output drains
+- **monitor:** Hook 前の review 起動失敗を即時記録する
+- **launch:** Preserve recovery and session metadata errors
+- **index:** Keep health probes from creating missing stores
+- **pm:** PM セッションの cd 境界を pm/ 全体にして reference 読み込みを通す
+- **gwtd:** Detect wedged owners and confirm daemon recovery
+- **e2e:** Headed Playwright の Chromium を画面外で起動してフォーカス奪取を抑える
+- **feedback:** Windows の送信 worker を生成時点で kill-on-close Job に所属させる
+- **verify:** Align supported modes and expose safe mode diagnostics
+- **issue-monitor:** Preserve merged continuation across stale reloads
+
+### Documentation
+
+- **readme:** PM チャットの応答折りたたみを説明する
+- **gui:** Add task-centered GUI design and mocks for #7007
+- **ui:** Plan task-centered GUI for issue 7007
+- Escape issue refs at line starts in the #7007 design readme
+
+### Features
+
+- **pm:** PM チャットで同一ターンの過去の PM 応答を折りたたむ
+- **gui:** Add task-centered Home surface for #7007
+- **launch:** Add explicit Codex speed and agent defaults
+
+### Miscellaneous Tasks
+
+- **work:** PM チャット入力欄の配信完了を記録する
+- **work:** PM チャット折りたたみ slice の Work イベントを記録する
+- **work:** Link issue 7040 delivery to PR 7054
+- **work:** Issue #6877 Reviewing gate スライスの Work イベントを記録する
+- **work:** Record Issue #7016 PR delivery metadata
+- **work:** Record issue 6979 delivery handoff
+- **work:** Issue #6989 の Work イベントを記録する
+- **work:** Issue #6989 の後継世代 Work イベントを記録する
+- **work:** Issue #7030 の PR 配信情報を記録
+- **work:** Record Issue #6992 delivery pull request
+- **work:** Issue #6977 の Work イベントを記録する
+- **work:** Record Issue #6962 delivery pull request
+
+### Performance
+
+- **monitor:** Reviewing gate の gh readback を 1 本に束ね CI 待ちの再読を抑える
+- **index:** Issue世代の未変更recordを共有poolで再利用する
+
+### Testing
+
+- **monitor:** Include host diagnostics in status contract
+- **launch:** Monitor の速度表示とテスト宣言を更新
+- **gwtd:** Await owner readiness before health transitions
+
+### Ci
+
+- Hold off wiring the task-home test into test.yml for #7007
+- **test:** Bound embedded E2E runs by theme
+- Wire task-home test into test.yml for #7007
+
+## [9.160.0] - 2026-11-11
+
+### Bug Fixes
+
+- **runtime:** Preserve interrupted state through transient overlays
+- **monitor:** Daemon の idle close を owner pane id から GUI 窓へ解決する
+- **agents:** 実行枠を使うレビュー窓を Agents 画面に表示し Busy に数える
+- **usage:** Usage 非表示時の既存レイアウトを維持
+- **workspace:** 複数ホストの portable alias を実行先の権限から除外
+- **git:** ブランチのマージ判定キャッシュが base ごとの lineage を保持するようにする
+- **issue-monitor:** Retry interrupted bound idle implementations
+- **issue-monitor:** Retire exact exited panes after retry commits
+- **issue-monitor:** Preserve failure publication diagnostics
+- **launch:** Wait for in-flight workspace finalizers
+
+### Features
+
+- **usage:** Claude のモデル別週次使用量を常時表示
+- **ui:** 同一内容の通知を 1 行に集約する
+- **pm:** PM チャットに入力欄を追加し PM へテキストを送れるようにする
+
+### Miscellaneous Tasks
+
+- **work:** RECEIPT-OPCLK の Work 終端イベントを記録する
+- **work:** Record interrupted precedence successor delivery
+- **work:** Reconcile provider usage delivery evidence
+- **work:** Record provider usage scope settlement
+- **work:** PR #6967 の関連付けを記録
+- **work:** Record dependency gate pull request
+- **work:** Record notification aggregation delivery PR
+- **work:** Link issue-6924 regression evidence to PR 7024
+- **work:** Record issue-6924 delivery continuation
+- **work:** Link issue-6924 delivery to PR 7024
+- **work:** Issue #6877 の Work イベントを記録する
+- **work:** Issue #6877 完了世代の Work イベントを記録する
+- **work:** Record #4131 AC-4 resume scenario start
+
+### Testing
+
+- **github:** 送信前の期限失効テストを同値期限で決定化する
+- **monitor:** Idle close 回帰テストの壁時計待機を理由付きで宣言する
+- **ui:** Recovery Center の CSS 検査範囲を限定
+- **usage:** テーマ初期化をアプリ origin に限定
+- **usage:** 通知付きレイアウトを実イベントで検証
+- **ui:** 通知集約 E2E の名称を Issues に揃える
+- **monitor:** Keep expired settings clock through scan commit
+
+### Ci
+
+- **frontend:** Gate dependency licenses and production advisories
+- **frontend:** Allow headroom for the full WebView E2E suite
+
+## [9.159.0] - 2026-11-11
+
+### Bug Fixes
+
+- **ui:** Reconnect agent registration catalogs
+- Issues の案内文と通信契約テストを揃える
+- **update:** 実体のない起動窓が更新 drain を塞ぐ問題を修正する
+- **update:** 再試行の権限と進行中の起動を区別する
+- **monitor:** Include recovery writes in save timing
+- **cache:** Reuse pages for stale background refreshes
+- **issue-monitor:** Continue remaining acceptance after merge
+- **issue-monitor:** Retain measurement waits for completed specs
+- **issue-monitor:** Preserve live acceptance decisions
+- **ui:** Refresh board destination after reconnect
+- **test:** Windows 検証 fixture の実行元と終了処理を修正
+- **test:** Monitor fixture の KnownFolder cache 依存を解消
+- **verify:** Preserve caller authority in daemon workers
+- **launch:** Align durable control commits with worker budgets
+- **launch:** Revalidate owner admission after prefs churn
+- **monitor:** Stop launch storms and retain pm control
+- **monitor:** Keep storm recovery bounded and independent
+- **monitor:** 稼働中メンバーの自動予約を起動可能な他ツールの空きメンバーへ回す
+- **monitor:** 自動予約の CLI 判定を起動と同じ profile 環境で行う
+- **monitor:** 自動予約から CLI 起動可否の事前判定を外す
+
+### Features
+
+- **ui:** 利用者向け表記を Issues に統一する
+- **pm:** PM 会話をチャット形式で表示する Chat ビューを追加する
+- **gui:** React 描画層を導入し workspace-state-notice を最初の React 面にする
+
+### Miscellaneous Tasks
+
+- **work:** Record agent catalog delivery PR
+- **work:** Issues 表記統一の PR を記録する
+- **work:** Record issue 6533 acceptance recovery
+- **work:** Record PR #7010 delivery reference
+- **work:** Record PM chat view verification
+- **work:** Record board recovery delivery PR
+- **work:** Record issue 6405 pull request link
+- **work:** Preserve mobile slice delivery records
+- **work:** Record mobile slice delivery PR
+- **work:** Record issue 6997 delivery PR
+- **work:** Record PR 7036 delivery reference
+- **work:** Work イベントログを記録
+- **work:** Record React foundation delivery handoff
+- **work:** Record React foundation pull request
+- **work:** Reconcile clone search delivery records
+- **work:** Record clone audit delivery PR
+- **work:** Record monitor delivery receipt
+- **work:** Record issue 4804 delivery receipt
+- **work:** Record issue 7027 delivery work events
+
+### Performance
+
+- **index:** Reuse immutable file records between refreshes
+
+### Styling
+
+- **gui:** React バンドル検査テストに rustfmt を適用
+
+### Testing
+
+- **update:** Drain結果テストの制御予算を明示する
+- **update:** Drain 回帰の結果を制御 IPC の遅延から切り離す
+- **issue-monitor:** Align daemon settlement contracts
+- **board:** PM未読プロンプト期限失効テストの時計を固定する
+- **ui:** Show board during reconnect verification
+- **verify:** Use the managed process constructor
+- **launch:** Pin blocked-control fixture budget
+- **gui:** React 通知の実アプリ検証を修正
+
+## [9.158.0] - 2026-11-10
+
+### Bug Fixes
+
+- **issue-monitor:** Retain live launches across merged deliveries
+- **ui:** 再接続時に未完了のリポジトリ検索を回復する
+- **owner:** Retry each failed cleanup independently
+- **issue-monitor:** Fix quota release launch admission
+- **issue-monitor:** Preserve review failure routing
+- **monitor:** Group launch errors across delivery attempts
+- Reject verification runs missing registered plan commands
+- **ui:** ラベル選択一覧のスクロール位置を保持する
+- **ui:** ラベル取得先とカードの更新範囲を固定する
+- **ui:** 再接続時に関連作業検索を回復する
+- **index:** Preserve below-normal CPU class in background mode
+- **restore:** Restore マーク解除済み Session の自動復元を launch_failure にしない
+- **monitor:** Reduce JSON work before durable commit
+
+### Features
+
+- **ui:** GitHubラベルの選択とKanban色表示を追加
+
+### Miscellaneous Tasks
+
+- **work:** PR #6981の配送参照を記録する
+- **work:** Link issue-6934 follow-up pull request
+- **work:** Link issue-6934 error aggregation pull request
+- **work:** PR #6995 の配信参照を記録する
+- **work:** 関連作業検索の配送 PR を記録する
+- **work:** Record Issue 5542 delivery continuation
+- **work:** Record issue 6979 work events
+- **work:** Record issue 5561 delivery continuation
+- **work:** Issue #6991 の Work イベントを記録
+- **work:** Issue #6991 の Work イベントを記録
+- **work:** Record PR #7006 delivery reference
+
+### Performance
+
+- **index:** Publish Issue refreshes as a delta over an immutable base
+- **hook:** Avoid unrelated process metadata in ancestry checks
+- **index:** Lower Windows background refresh I/O priority
+- **memory:** Share pending work source metadata
+
+### Testing
+
+- **monitor:** Readback予算テストの時計を固定する
+- **index:** Assert delta-served content, not semantic rank
+- **daemon:** 起動時の期限失効テストの時計を固定する
+- **ui:** セッション内の監査と検証子プロセスを分離する
+- **ui:** ラベル選択に既存E2Eの期待値を合わせる
+- **ui:** 検索再接続の埋め込み契約を整合する
+- **monitor:** Observe initial census before scan baseline
+- **pm:** Cover native chat record projection
+
+## [9.157.0] - 2026-11-10
+
+### Bug Fixes
+
+- **issue-monitor:** Normalize auto-refill limit when enabling
+- **notifications:** Coalesce recurring monitor failures
+- **notifications:** 診断の集約時も元の表示文を保持する
+- **terminal:** Keep stopped agent scrolling local
+- **hooks:** 転送前の残り時間と実際の失敗を記録する
+- **agents:** Deduplicate model reports across cache recovery
+- **agents:** Validate Codex cache rows and await picker renders
+- **test:** Inherit scoped ack budgets in coverage fixtures
+- **test:** Preserve finite refusal budgets in negative fixtures
+- **runtime:** Close daemon listener before draining owner publishers
+- **index:** Stop unchanged failed background refresh retries
+- **monitor:** Bound incremental PR timeline readback
+- **owner:** Recover exact cleanup without disconnecting live panes
+- **terminal:** Keep scrollback stable during mouse movement
+- **terminal:** Preserve link hover during history review
+- **index:** Ignore legacy cache transport updates
+- **monitor:** Preserve cached reads across routine maintenance
+
+### Documentation
+
+- **perf:** Record issue 5379 final 1800-second latency measurements
+
+### Features
+
+- **pm:** Expose native source IDs for intake lookup
+- **agents:** Follow Codex model cache and report weekly changes
+- **pm:** 質問を選択形式にする共通ガイダンスを追加
+- **pm:** Render numbered report choices and accept four options
+
+### Miscellaneous Tasks
+
+- **work:** Issue #6877 の Work event shard を記録
+- **work:** Record auto-refill pull request
+- **work:** Record auto-refill delivery evidence
+- **work:** Record issue 4735 bounded recheck
+- **work:** Reconcile issue 4735 delivered provider scope
+- **work:** Record mobile shutdown delivery
+- **work:** Issue #4499 の配信済み補修を記帳する
+- **work:** PR #6966 の配送参照を記録する
+- **work:** Record Issue 6909 pull request
+- **work:** Record resumed Issue 6909 delivery
+- **work:** Record PR #6969 delivery reference
+- **work:** Reconcile delivered scrollback acceptance
+- **work:** Preserve scrollback acceptance handoff
+- **work:** Record fetched-base scrollback acceptance audit
+- **work:** Record issue 5379 GUI blocking slice delivery
+- **work:** Record PR #6975 delivery reference
+- **work:** 4択Reportsの配信記録を照合する
+- **work:** Record PR 6976 delivery reference
+
+### Performance
+
+- **monitor:** Reuse cached reads for automatic scan retries
+- **gui:** Encode terminal snapshots on the client sender, not the GUI loop
+
+### Refactor
+
+- **agents:** Simplify model catalog expressions
+
+### Testing
+
+- **issue-monitor:** Align refill explanation with default limit
+- **git:** Freeze the clock in the worktree deadline test
+- **coordination:** Freeze the clock in the board deadline test
+- **monitor:** Scan期限テストを固定時計で決定化する
+- **agents:** Apply browser setup timeout before fixtures
+- **agents:** Avoid stale elements during model screenshots
+- **agents:** Audit model pickers from a managed source
+- **agents:** Use current models in settings save fixtures
+- **monitor:** Freeze durable write deadline test
+- **index:** 期限切れGit情報テストの時計を固定する
+- **daemon:** Require live reads in the routine retry fixture
+- **terminal:** Respect native wheel normalization in Codex fixture
+- **perf:** Restore owner runtime output measurements
+- **perf:** Decode gwtd output as UTF-8 in issue 5379 fixture
+- **e2e:** Register roster member before issue 5379 functional launch
+
+## [9.156.0] - 2026-11-09
+
+### Bug Fixes
+
+- **gui:** Remove misleading mission completion counter
+- **verification:** 不可能なディスク予約を待機前に拒否する
+- **update:** Release inactive automatic host drains
+- **runtime:** Retain exit state against delayed running events
+- **hooks:** PM 文脈を session に隔離し開始通知を一度にする
+- **update:** Preserve drain state and scope cancellation
+- **verify:** Show disk admission blockers in lease status
+- **hooks:** 現在のhook本人だけに完了観測を結び付ける
+- **verify:** Playwright 計測を実 worker の起動範囲に限定する
+- **update:** Preserve manual holds across deferred cleanup
+- **update:** Withdraw obsolete scheduled update notices
+- **update:** Finish MSI client enumeration before re-entry
+- **gui:** Separate runtime termination from work completion
+- **test:** Respect elapsed alias binding lifetimes
+- **runtime:** Preserve final diagnostics and revalidated handoffs
+- **verification:** Gate resume notice on disk admission
+- **ui:** Recovery Center の未送信 read を再接続で一度だけ送信する
+- **pm:** Recover task reads without discarding the list
+- **pm:** Bound task retries and retain stale summary
+- **monitor:** Isolate scan commits from unchanged machine settings
+- **notifications:** Notify sustained agent interruption
+- **test:** Scope interruption notification history assertions
+- **gui:** Recover unsent pane commands after owner resynchronization
+- **mobile:** Revoke input authority before GUI shutdown
+
+### Documentation
+
+- **perf:** 保存境界の RED と GREEN 証跡を保持
+
+### Features
+
+- **mobile:** Bind input authority to the owning host
+- **pm:** 保存済みの依頼タスクを既定の一覧で表示する
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 6899 pull request delivery
+- **work:** Record issue 6899 follow-up PR
+- **work:** PR #6910 の配送記録を保存する
+- **work:** Record issue 6899 final PR
+- **work:** Issue 5876 の receipt 承継精算を記録
+- **work:** Record issue 5876 reliability observations
+- **work:** Record mobile host authority delivery
+- **work:** Recovery Center の配送 PR を関連付ける
+- **work:** Record recovery center delivery continuation
+- **work:** Reconcile native request delivery evidence
+- **work:** Record issue-6476 work events
+- **work:** Reconcile Reports schema dependencies
+- **work:** Link SAFE-T3 audit pull request
+
+### Performance
+
+- **memory:** 保存済み Work source map を解放
+- **gui:** Keep startup admission and hook health reads off the event loop
+
+### Testing
+
+- **update:** Mark host-release fixture as automatic
+- **hooks:** Align guarded helper and runtime cache fixtures
+- **memory:** 現行の Agent 登録と hook 検査で計測する
+- **runtime:** Make Work profile timing deterministic
+- **runtime:** Handoff fixture を再検証後の owner RPC に同期する
+- **core:** 操作時計テストの期限を明示して壁時計依存を除く
+
+## [9.155.2] - 2026-11-08
+
+### Bug Fixes
+
+- **launch:** Converge accepted owner delivery observations
+- **build:** Settle active build when canonical Work is Done
+- **build:** Preserve missing Work abort recovery
+- **monitor:** Artifact 再投稿後の readiness を自動再評価する
+- **board:** PM復元後の古いIssue帰属とstatus投稿を修正
+- **completion:** Merge 済み PR の receipt 承継を fresh HEAD からの settlement で受理する
+- **launch:** Pass hermes initial tasks with query flag
+
+### Miscellaneous Tasks
+
+- **work:** PR #6898 の配信メタデータを記録
+
+### Testing
+
+- **launch:** Consume replay ack before delivery phase assertions
+- **launch:** Seed owner fixtures with supported monitor profile
+
+## [9.155.1] - 2026-11-08
+
+### Bug Fixes
+
+- **workspace:** Rebuild missing close projection proofs
+- **runtime:** Keep operation failures out of lifecycle state
+- **terminal:** Drain queued redraws before resizing the grid
+
+### Documentation
+
+- **perf:** Reconcile legacy delivery prerequisites
+
+### Performance
+
+- **monitor:** 無効プロジェクトの scan 停止・GitHub 読み取りの TTL 化・cherry 判定キャッシュ
+- **monitor:** Periodic read max age を budget 化し #4783 回帰テストの live 読みを維持
+
+### Testing
+
+- **terminal:** Align parse completion contract with counted writes
+
+## [9.155.0] - 2026-11-08
+
+### Bug Fixes
+
+- **monitor:** Checkpoint の停止理由を可視化する
+- **terminal:** Keep input live and preserve chunk order
+- **web:** 強制回復で未送信のKnowledge読込を重複させない
+- **test:** Pending観測とhook準備予算を決定的にする
+- **test:** Cargo復元fixtureの期待パスを正規化する
+- **ci:** 実 E5 試験の runtime 配置と隔離 HOME を一致させる
+- **test:** Detect inclusive comparisons with clocks on the right
+- **mobile:** Persist coordinator registration clock observations
+- **pm:** Keep PR owners active through merge and triage stalled work
+- **terminal:** Settle input lifecycle across owner changes
+- **monitor:** 失敗した制御再試行によるscan結果の破棄を防ぐ
+- **test:** Await monitor fixture startup before discovery
+- **test:** Continue provider cleanup after a partial log receipt
+- **ui:** Recover pending release notes reads after reconnect
+
+### Documentation
+
+- **perf:** Reconcile scan retry correction delivery
+
+### Features
+
+- **mobile:** Bound registration renewal polling
+- **pm:** ブラウザから依頼タスクを完了できるようにする
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 5876 wait acceptance
+- **work:** Preserve issue 5876 PR receipt
+- **work:** Reconcile issue 5876 wait acceptance
+- **work:** Record terminal input delivery handoff
+- **work:** Record terminal input pull request
+- **work:** Issue #5016 のPR関連付けを記録
+- **work:** Record fixture follow-up PR association
+- **work:** Record issue 5876 review re-acceptance owner routing
+- **work:** Issue #4735 の PR 参照を記録する
+- **work:** Record Issue #4735 PR reference
+- **work:** #5098 の起動履歴を配送
+- **work:** #5098 の配送記録を追加
+- **work:** Record input lifecycle delivery handoff
+- **work:** Record latest issue 5876 reliability measurements
+- **work:** Attach issue 5876 measurement pull request
+- **work:** Record issue 5390 scan retry delivery continuation
+- **work:** Monitor fixture 修復の引継ぎと検証を記録する
+- **work:** Record clipboard fixture cleanup delivery
+- **work:** 画像貼り付け検証修正の配送記録を保存
+- **work:** Release Notes 回復の配送引き継ぎを記録
+- **work:** Issue #3431 の完了操作の配送記録を保存
+
+### Refactor
+
+- **terminal:** Clarify input lane preservation
+
+### Testing
+
+- **terminal:** Record resumed input continuity verification
+- **pm:** Wait for composer input acknowledgements
+- **git:** 共有fixtureの初回コミット前に自動maintenanceを隔離
+- **windows:** Wait for child readiness before CPU sampling
+- **playwright:** Align Works provider fixture paths
+- **process:** 注入時計の復元ガードを生成スレッドに固定
+- **ui:** Align socket replay contract with read recovery
+
+## [9.154.0] - 2026-11-07
+
+### Bug Fixes
+
+- **perf:** Avoid idle process scans and redundant path lookups
+- **perf:** Reuse conversation decisions and skip empty disabled scans
+- **perf:** Project status の重複読み取りを省く
+- **test:** PM wake の結果検証を既定期限から独立させる
+- **logging:** Tolerate concurrent history cleanup
+- **web:** Knowledge未送信readの期限開始を再送時に揃える
+- **test:** PM wake の復旧fixtureを実ACKへ移行する
+- **launch:** Prevent monitor preparation loops on unconnected panes
+- **monitor:** Honor explicit member launch profiles
+
+### Documentation
+
+- **perf:** Record issue 6743 delivery recovery
+
+### Features
+
+- **mobile:** Add bounded one-shot invitation registry
+- **mobile:** Gate invitations on authenticated host registrations
+- **pm:** ブラウザから依頼タスクを訂正できるようにする
+- **mobile:** Enforce registration leases at authorization fences
+
+### Miscellaneous Tasks
+
+- **work:** 依頼タスク取消の配送監査を記録する
+- **work:** 配送監査 PR の関連付けを保存する
+- **work:** Preserve canonical verification blocker evidence
+- **work:** Record issue 6743 delivery continuation
+- **work:** Record issue 6743 verified delivery scope
+- **work:** Record issue 6743 delivery verification scope
+- **work:** Record issue 6743 final verification plan
+- **work:** Knowledge queued readのPR関連付けを記録
+- **work:** PR #6825 の着地記録を同期する
+- **work:** Record issue 5876 reliability verification
+- **work:** Record issue 5876 reliability snapshot delivery
+
+### Testing
+
+- **perf:** Preserve source hook audits during recovered measurement
+- **perf:** Honor requested cpu acceptance window in both themes
+
+## [9.153.0] - 2026-11-07
+
+### Bug Fixes
+
+- **web:** Settings の通常再接続で読込を回復する
+- **runtime:** 起動の生存期間とPM登録の表示同期を補正する
+- **runtime:** Retain gui residency and pm identity on restore
+- **mobile:** 到達不能なリポジトリmarkerを拒否する
+- **web:** 再接続の一覧応答から編集中の環境変数を保護する
+- **monitor:** 停止済み runtime の再利用 PID を履歴として扱う
+- **verify:** Windows 復旧 worker の source authority を検証する
+- **web:** 通常再接続で Knowledge の中断読込を回復する
+- **web:** Retain queued Knowledge reads through socket closing
+- **runtime:** Worktree をまたぐ監督接続を復旧する
+- **ci:** Preserve home guard compatibility with older pr heads
+- **mobile:** Guard終了時に共有FDのlockを解放する
+- **issue-monitor:** Restore manual admission and auto controls
+- **issue-monitor:** Preserve terminal authority exhaustion
+
+### Features
+
+- **mobile:** 固定私有設定からHost資格を選択する
+- **pm:** ブラウザから依頼タスクを取り消す
+- **mobile:** PC Host資格の取込と点検を追加する
+
+### Miscellaneous Tasks
+
+- **work:** ロック競合テスト移行の配信検証を記録
+- **work:** Settings 再接続 PR の関連記録を保存する
+- **work:** Issue #5876 の配送記録を精算する
+- **work:** Issue #6476の配送継続記録を保存する
+- **work:** Issue #4740の配送継続記録を保存する
+- **work:** Settings の編集保護に関する引継ぎを記録する
+- **work:** 編集保護の PR 関連記録を保存する
+- **work:** 依頼タスク取消の PR 関連付けを保存する
+- **work:** Issue #5876 の配送記録を照合する
+- **work:** 起動障害修正の PR 関連付けを保存する
+- **work:** Record PR 6829 delivery association
+- **work:** Knowledge 再接続 PR の関連記録を保存する
+- **work:** Record the Knowledge queued-read recovery PR
+- **work:** Record issue 6809 delivery audit
+- **work:** Settle issue 6809 work event
+- **work:** Record issue 6809 pull request
+- **work:** Record issue 6732 verification blocker
+- **work:** Record issue 6732 active recovery wait
+- **work:** Preserve issue 6732 recovery handoff
+- **work:** Record issue 6732 delivery scope
+- **work:** Record issue 6732 delivery verification
+- **work:** Record issue 6732 recovered delivery slice
+- **work:** Record issue 6732 verified delivery scope
+- **work:** Issue #6732 の最終配送範囲を記録
+- **work:** Record issue 6732 delivery continuation
+
+### Performance
+
+- **paths:** Avoid stale project identity scans and guard test homes
+
+### Testing
+
+- **core:** ロック競合通知を論理期限で検証する
+- **windows:** Shell snapshot の観測サイズを実行時に合わせる
+- **core:** ロック期限検証の無関係な速度上限を除く
+- **fleet:** Multicall cat の起動名を指定する
+- **fleet:** 孤立プロセス fixture を Rust で構築する
+- **verify:** Recover poisoned native test environment locks
+- **web:** Align reconnect contract assertions with recovery mode
+- **paths:** Audit browser hooks from the managed caller
+- **issue-monitor:** Select issues before checking auto recovery
+- **issue-monitor:** Target the active issues surface
+- **runtime:** 対照終了後の Monitor 更新を待つ
+- **runtime:** Await quota fixture launch acknowledgement
+- **fleet:** Select cat applet in renamed orphan fixture
+- **fleet:** Use shell builtins for orphan fixture echo
+- **runtime:** Publish owner fixture endpoints atomically
+
+## [9.152.0] - 2026-11-06
+
+### Bug Fixes
+
+- **web:** 通常再接続でProfile読込を回復する
+- **web:** 未確認rename中のProfile編集を保持する
+- **usage:** Restrict Claude account totals to shared windows
+- **usage:** Route resumed acceptance to the live project
+- **usage:** Harden browser check setup and cleanup
+- **usage:** Scope browser check to model limit regression
+- **update:** Discard failed staged updates and prevent replay
+- **ci:** Migrate release macOS runners to macos-15
+- **execution:** 完了履歴の通信失敗を警告として扱う
+- **web:** Recover index searches after reconnect
+- **terminal:** 再接続と出力修復でスクロール履歴を保持
+- **terminal:** Keep snapshot repair advancing during output
+- **terminal:** Keep reconnect snapshots ahead of live output
+- **terminal:** Broadcast snapshots that overtake live output
+- **terminal:** Retry failed history snapshots while output is idle
+
+### Documentation
+
+- **perf:** Reconcile delivered child acceptance for issue 5390
+
+### Features
+
+- **pm:** Capture selected native requests for tracking
+- **pm:** Expose browser task reassessment
+
+### Miscellaneous Tasks
+
+- **work:** Profile回復PRの関連付けを保存する
+- **work:** Native wake修復の配送検証を記録
+- **work:** Rename保護PRの関連付けを保存する
+- **work:** Record usage fix delivery verification
+- **work:** Resume update failure delivery
+- **work:** Deliver verified update failure recovery
+- **work:** Resume failed update delivery
+- **work:** Record index reconnect PR association
+- **work:** Native選択受付PRの関連付けを保存する
+- **work:** Record scrollback repair delivery continuation
+- **work:** Record scrollback delivery verification scope
+- **work:** Preserve scrollback environment handoff
+- **work:** Preserve scrollback retry verification handoff
+- **work:** Record scrollback delivery scope
+- **work:** 端末履歴修復の配信範囲を確定
+
+### Testing
+
+- **pm:** Reject unconfirmed native wake before file wait
+- **pm:** Wake回帰fixtureのHOMEを隔離する
+- **windows:** Observe snapshots in survivor output probe
+- **pm:** Reject unconfirmed native wake before file wait
+- **terminal:** Align async snapshot fixtures with scrollback restore
+
+## [9.151.0] - 2026-11-06
+
+### Bug Fixes
+
+- **ui:** 非表示時の受信更新を共有スケジューラで進める
+- **monitor:** Wait の制御状態を更新と終了処理で保持する
+- **actions:** Reject contradictory diagnostic cleanup receipts
+- **issue:** Kanban のドラッグ受入と拒否理由を表示する
+- **verify:** Recover measured runs from opaque windows gui jobs
+- **gui:** Qualify and resolve local agent error notifications
+- **gui:** Retain recovered issue diagnostics across page reloads
+- **gui:** Keep routine restore exclusions out of agent errors
+- **gui:** Share routine restore exclusion classification
+- **verify:** Measure headed Playwright runs across trace versions
+- **verify:** Reject nominated targets in unregistered native jobs
+- **render:** 更新チェック結果を共有state経由で反映する
+- **mobile:** Revoke native input without waiting for owner replies
+- **update:** 手動チェックの更新状態と再接続を整合させる
+- **update:** ステージ保持と失敗時の回復性を保証する
+- **monitor:** Preserve launches after completion probe timeouts
+- **monitor:** Skip impossible completion readbacks
+- **web:** 端末受信失敗後のストリームを再同期する
+- **web:** 端末バッチ失敗後にストリームを再同期する
+- **web:** Snapshot適用成功まで端末の復旧待ちを維持する
+- **web:** 端末出力の保留量を制限しsnapshotで回復する
+- **project:** Fence execution authority and reconcile close outcomes
+- **project:** Reconcile completed close notifications
+- **project:** Preserve admissions across reconciliation
+- **monitor:** Skip settlements without project admission
+- **mobile:** MacOSの拡張ACL付き資格を拒否する
+- **pm:** 候補原文の読込容量を制限し大容量の回収経路を保つ
+- **web:** 非アクティブなWorks端末の寸法を追従させる
+- **web:** Recover Board and Logs reads on reconnect
+
+### Documentation
+
+- **mobile:** Host資格pathをRustdocのコード表記にする
+
+### Features
+
+- **update:** ヘッダから手動で更新を確認する
+- **mobile:** Bind device snapshots to host identity
+- **mobile:** Bind authentication to connection peers
+- **mobile:** 登録leaseの期限と一回限りの更新を管理する
+- **pm:** 保存済み依頼タスクの継続照合をPMへ接続
+- **mobile:** Host資格台帳の検証と更新候補を追加する
+- **pm:** Preserve unverified prompt candidates before reporting
+- **mobile:** Persist host credentials under a private registry lock
+- **pm:** 未認証入力候補の一覧と原文を取得する
+- **project:** Add explicit project execution choices
+- **mobile:** Validate private host credential files
+- **pm:** 未認証入力候補の照合手順を生成ガイダンスへ接続する
+- **mobile:** Add offline host credential administration
+- **mobile:** Host資格を固定私有領域へ取り込む
+
+### Miscellaneous Tasks
+
+- **work:** Settle mobile touch scroll delivery
+- **work:** Record diagnostic cleanup delivery
+- **work:** Record issue 6735 delivery checkpoint
+- **work:** Record notification repair delivery
+- **work:** Record Playwright trace delivery
+- **work:** Issue #6744 の検証環境と再開条件を記録
+- **work:** Record verified nominated target delivery
+- **work:** 非表示端末の再描画調査を記録する
+- **work:** レビュー修正のPR配信記録を保存する
+- **work:** PM依頼タスク照合のPR関連付けを保存
+- **work:** Save request candidate PR association
+- **work:** Record mobile credential PR association
+- **work:** 入力候補取得PRの関連付けを保存する
+- **work:** PR #6791 の関連付けを記録する
+- **work:** Host資格読込PRの関連付けを保存する
+- **work:** 候補容量PRの関連付けを保存する
+- **work:** PR #6794 の関連付けを記録する
+- **work:** Issue #5082のPR参照履歴を保存する
+- **work:** 候補照合ガイダンスPRの関連付けを保存する
+
+### Refactor
+
+- **project:** Simplify stop and view conditions
+
+### Testing
+
+- **gui:** Locate status contract by helper name
+- **ui:** 非表示窓で両面の共同状態版を検証する
+- **update:** HTTP fixtureの受信バイト数を検証する
+- **web:** Snapshot復旧の埋め込み契約を整合する
+- **runtime:** 未送信回答の失敗診断を補強
+- **execution:** Host拒否テストのHOMEを隔離
+- **project:** Use a bound source for daemon browser checks
+- **project:** Align fixtures with explicit view admission
+- **runtime:** Observe provider and creator lease completion
+- **runtime:** Await native lifecycle and census observations
+- **mobile:** Isolate credential rejection reasons
+- **verify:** Windows CPU fixtureの観測値と取得エラーを記録する
+- **index:** Remove timing race from reserved search fixture
+
+## [9.150.0] - 2026-11-05
+
+### Bug Fixes
+
+- **monitor:** Retain runtime wait controls across stale writers
+- **monitor:** Converge typed waits after interrupted receipts
+- **ui:** Render cold terminals while document is hidden
+- **pm:** Keep periodic supervision moving after automatic turns
+- **ui:** Update related work without waiting for reload
+- **actions:** Mark unobserved diagnostic cleanup uncertain
+- **actions:** Satisfy Windows diagnostic publisher lint
+- **actions:** Report safe Windows self-test failure stages
+- **actions:** Preserve fixed diagnostic observation and CI contracts
+- **actions:** Preserve diagnostic cleanup and workflow identity
+- **actions:** Select one diagnostic application path
+- **actions:** Remove readonly diagnostic self-test fixtures
+
+### Features
+
+- **terminal:** モバイルの縦スワイプで端末履歴をスクロールする
+- **pm:** Add revision-pinned request task inventory
+- **actions:** Add bounded historical Windows diagnostics
+
+### Miscellaneous Tasks
+
+- **work:** PR #6686 の配信記録を確定
+- **work:** Runtime-only 待機消失の因果調査を記録
+- **work:** Runtime-only 待機保持の実装設計を確定
+- **work:** Record issue 5876 update checkpoint
+- **work:** Record cold terminal delivery scope
+- **work:** PM 巡回修正の配信記録を確定
+- **work:** 依頼一覧APIの引継ぎと配信記録を保存
+- **work:** 依頼一覧APIのPR関連付けを保存
+- **work:** Record Windows diagnostic pull request
+- **ci:** Retrigger required checks after GitHub outage
+- **work:** Record diagnostic remediation pull request
+
+### Testing
+
+- **pm:** 定期巡回fixtureのWindows HOMEを正規化
+- **pm:** Windows の実配送テストのパスを正規化
+- **pm:** 対象停止後の巡回とescalation除外を検証
+- **pm:** Expose receipt state on unconfirmed failures
+
+## [9.149.0] - 2026-11-04
+
+### Bug Fixes
+
+- **ui:** Preserve pending renders across hidden transitions
+- **pm:** 依頼タスクstate消失時の再初期化を防ぐ
+- **spec:** Distinguish committed but unverified section edits
+- **ui:** Advance queued terminal work after hidden transitions
+- **runtime:** Retire expected automatic restore refusals
+- **index:** Reclaim orphan artifacts and bound generation retention
+- **index:** Honor refresh deadlines during GC scans
+
+### Documentation
+
+- **perf:** Record bounded coverage timeout investigation
+
+### Features
+
+- **pm:** Add durable request task domain
+- **pm:** Expose protected request task operations
+
+### Miscellaneous Tasks
+
+- **work:** Record hidden transition delivery context
+- **work:** Record request task foundation PR
+- **work:** 依頼タスク保存修正のPR関連付けを記録
+- **work:** Associate request task API PR
+- **work:** Replay pull request synchronization after outage
+
+### Performance
+
+- **issue-monitor:** Release raw PR bodies between timeline pages
+
+## [9.148.4] - 2026-11-04
+
+### Bug Fixes
+
+- **notifications:** Dismiss attention for removed unmounted windows
+
+### Performance
+
+- **issue-monitor:** Read initial pr pages before continuations
+
+### Testing
+
+- **issue-monitor:** Keep home fixture in windows temp
+- **issue-monitor:** Expose last-settings launch phases
+- **issue-monitor:** チャンク間のPR継続結果保持を固定
+
+## [9.148.3] - 2026-11-03
+
+### Bug Fixes
+
+- **verify:** Restore gwtd in the verified cargo target
+- **verify:** Retain restoration targets after command failures
+- **issue-monitor:** Recover window creation timeouts with bounded retries
+- **issue-monitor:** Preserve concurrent failures and legacy launch order
+- **issue-monitor:** Reconcile delivered failure states
+
+### Miscellaneous Tasks
+
+- **work:** Link Issue #6689 to PR #6712
+
+### Testing
+
+- **issue-monitor:** Keep queue fixtures under the isolated test home
+- **issue-monitor:** Isolate fixture homes from compiler temp
+- **issue-monitor:** Qualify Windows fixture path
+
+## [9.148.2] - 2026-11-03
+
+### Bug Fixes
+
+- **ui:** Detect missing xterm beside attachment progress
+- **pm:** PM wake の通信失敗を有限再試行にする
+- **pm:** 保留中の wake の再試行回数を維持する
+- **terminal:** Preserve history scrolling and forced selection
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 6691 delivery continuation
+
+### Testing
+
+- **terminal:** Use the native forced selection modifier
+
+## [9.148.1] - 2026-11-03
+
+### Bug Fixes
+
+- **runtime:** Preserve interleaved pane output delivery
+- **ui:** Reclaim selected work terminal after kanban remount
+- **runtime:** Reuse private HTTP connections across caller runtimes
+
+### Miscellaneous Tasks
+
+- **work:** Record backend merge delivery
+- **work:** Record UI candidate verification handoff
+
+### Performance
+
+- **ui:** Preserve terminal hosts and unchanged sparklines
+
+### Testing
+
+- **perf:** Trace native pane input verification
+
+## [9.148.0] - 2026-11-03
+
+### Bug Fixes
+
+- **terminal:** Keep Unicode in xterm ignored strings
+- **hooks:** Resolve nested current worktree paths
+- **process-tree:** Preserve uncertain census with sysinfo 0.40
+- **test:** Coverage fixture の起動状態と ACK を同期
+- **test:** Authenticated scan の待ち予算を明示
+- **runtime:** Observe readiness, census and successor fixture completion
+- **runtime:** Retain failed monitor delivery state
+- **runtime:** Refine agent diagnostic after reader drain
+- **runtime:** Reject unproved manual cancellation cleanup
+- **runtime:** Retain accepting owner for delivery replay
+- **pm:** Preserve Reports input, replay and rendering contracts
+- **ci:** E5実モデルCIでCPU版torchを導入する
+- **spec:** Reject embedded markers and restore orphan repair
+- **monitor:** 許可ラベル失効後の未所有配信を起動前に止める
+- **deps:** Pulldown-cmarkを0.13.6へ更新
+- **build:** 完了済みWorkを保持してBlocked技能を終了する
+- **hooks:** 過去の台帳破損による現Sessionの誤拒否を防ぐ
+- **verify:** Slot取得取消時のlockを明示解放
+- **verify:** 後継世代テストのディスク前提を隔離
+- **verify:** 状態取得probeのlockを明示解放
+- **monitor:** 未読込候補の許可ラベル検査を保持
+- **build:** 圧縮後のDone Workを保持してBlocked技能を終了する
+- **hooks:** Expose Codex discovery and trust audits
+- **monitor:** Refresh plain issue cache before launch checks
+- **verify:** Align Windows managed browser checks
+- **runtime:** Isolate private HTTP connections across caller runtimes
+- **hooks:** Keep historical ledger corruption outside current windows
+- **perf:** Reuse unchanged graphs and scan PR inventory
+- **pm:** Bound deferred wake retries and diagnostic log storage
+- **logging:** Simplify bounded writer result handling
+- **logging:** Preserve records across retention recovery
+- **logging:** Preserve history at recovery boundaries
+- **update:** Allow verified per-user MSI updates without elevation
+- **feedback:** Enforce process checks on busy receipts
+- **hooks:** 監査のコマンド同定と既存テスト名を修復
+- **index:** 未claimのbroker host lockを明示解放
+- **monitor:** Preserve committed waits across stale writers
+- **ui:** Render terminal updates in hidden browser documents
+- **ui:** 非表示中の共有状態描画をタイマーから切り離す
+- **hooks:** Hook CenterをPlaywright配信へ登録
+- **hooks:** 修復要求の接続と監査結果を保護
+- **spec:** Multipart孤立artifactの退役と再試行を修復する
+
+### Documentation
+
+- **perf:** Keep issue reference in paragraph
+
+### Features
+
+- **pm:** Reportsの概要・詳細と変更時投稿を共通機能化する
+- **hooks:** Report managed repair plans
+- **hooks:** Managed hook の設定監査情報を公開
+- **hooks:** SettingsにHook Centerを追加
+- **pm:** リリース workflow の限定許可設定を追加する
+
+### Miscellaneous Tasks
+
+- **work:** Issue 6637 の PR 関連付けを保存
+- **pm:** 改行バイト比較のlint警告を解消する
+- **work:** Record Reports review follow-up PR
+- **work:** Reconcile goal impact delivery evidence
+- **work:** Record goal impact reconciliation PR
+- **work:** Issue #4838 の配送監査を記録
+- **work:** Issue #5876の継続配信記録を保存
+- **work:** Issue #5876の再開と配信証跡を保存
+- **work:** Issue #5876の信頼性実測と配信記録を保存
+- **work:** Issue #1935 LC配送の現Session記録を保存する
+- **work:** PR参照履歴を記録
+- **work:** Record terminal rendering acceptance
+- **work:** Record finite rendering delivery recovery
+- **work:** 同一scan共有sliceのPR記録を精算する
+- **work:** Preserve issue 5390 delivery receipts
+- **work:** Preserve issue 5390 recovery handoff
+- **work:** Preserve issue 5390 RPC technical wait
+- **work:** Preserve issue 5390 PR delivery preparation
+- **work:** Preserve issue 5390 headed gate diagnostics
+- **work:** Preserve issue 5390 performance priority ruling
+- **work:** Preserve ledger repair and GUI recovery handoff
+- **work:** Preserve shared GUI recovery preconditions
+- **work:** Preserve independent performance fixes and verification prerequisites
+- **work:** Retain final performance handoff receipt
+- **work:** Record backend delivery verification
+- **work:** Record merged rendering acceptance
+- **work:** 有限修復のPR配送記録を保存
+- **work:** Record merged T-2ap delivery
+- **work:** PR #6685 の配送参照を保存
+- **work:** Record PM operational verification handoff
+- **work:** PM 操作の受け入れ照合と未達事項を記録する
+- **work:** Issue #4249 の PR 配送記録を保存する
+- **work:** モバイル接続の実装境界と資格管理を記録する
+- **work:** 設計PRの参照を記録する
+- **work:** Record mobile probe PR handoff
+
+### Performance
+
+- **monitor:** Skip execution census without owners
+- **ui:** Avoid forced terminal layout on telemetry updates
+
+### Testing
+
+- **browser:** Audit the managed source around isolation cases
+- **runtime:** Await the Grok holder's committed readiness
+- **pm:** Windowsのrollback検証をロック済みhandleで行う
+- **spec:** Anchor lint fixture homes to the validated sandbox
+- **hooks:** Trust fixtureのGit maintenanceを隔離する
+- **monitor:** Pin durable budget in successor fixtures
+- **feedback:** Distinguish public marker collisions from source data
+- **monitor:** Align scan fixtures and failure diagnostics
+- **runtime:** Drive activated fixture recovery through owner
+- **hooks:** Cover managed health display states
+- **hooks:** Tighten metadata and retirement assertions
+- **runtime:** 既存 lease で Activated fixture の準備を保護する
+- **runtime:** Isolate shutdown retry fixture home
+- **runtime:** Isolate natural exit fixture home
+- **pm:** Assert the deferred wake lock budget
+- **pm:** Observe provider output before releasing exit
+- **ui:** Verify unfocused terminal rendering with peer focus
+- **ui:** Make unfocused output probe portable
+- **ui:** Wait for the initial workspace catalog
+- **monitor:** Pin replay outcome control budget
+- **pm:** リリース許可テストの環境変数を共有 lock で保護する
+- **verify:** Cover root lock cleanup on cancelled slot grants
+- **runtime:** Order provider diagnostics before exit readiness
+- **verify:** Isolate successor fixture from host disk admission
+
+### Ci
+
+- **macos:** Prepare socket tests before runtime budget
+
+### Revert
+
+- **build:** Compacted Doneの証拠設計までLC配送を分離する
+
+## [9.147.0] - 2026-11-01
+
+### Bug Fixes
+
+- **monitor:** Sync explicit limits with agent rosters
+- **ci:** 非release macOS CIをmacos-15へ移行する
+- **gui:** Remove duplicate project capacity controls
+- **gui:** Preserve candidate clicks across focus changes
+- **mobile:** 狭画面の上部操作を収めてタッチ領域を確保する
+- **mobile:** 長文警告をスクロールして作業領域を保つ
+- **pane:** Inspection権限で割当済みの自名を取得する
+- **test:** Isolate Windows driver fixture disk policy
+- **agents:** Preserve name drafts across autosave receipts
+- **monitor:** Checkpoint前のexact source自己待ちを解消する
+- **issue-monitor:** 再起動後の復元窓へ同一Sessionのbindingを引き継ぐ
+- **agents:** 移行元の消失と破損を一貫した診断で拒否する
+- **monitor:** Linux source threadのcheckpoint自己待ちを解消する
+- **test:** Isolate and maintain FIFO fixture reservations
+- **frontend:** Serialize BigInt receiver audit labels
+- **frontend:** RAF停止時も端末の初回fitを進める
+- **agent:** Ignore foreign session tools during roster sync
+- **runtime:** Project owner purpose titles into agent windows
+- **runtime:** 承認settle期限の自己再設定を止める
+- **runtime:** Close完了通知を元のproject世代へ紐付ける
+- **runtime:** 継承名の頭文字検査と履歴記録を復元する
+- **runtime:** 診断終了後の所有者状態を保持する
+- **runtime:** 登録済み PM の異常終了後の再開を維持する
+- **runtime:** PM idle 通知でも実ターンの開始を再確認する
+- **runtime:** Preserve registered PM crash recovery
+- **runtime:** Terminal settlement を実 Monitor 経路へ揃える
+- **runtime:** 出力時の画面 capture を owner で再利用する
+- **runtime:** Native owner 移管後の GUI census 発行を止める
+- **runtime:** Monitor OFF で materialized owner を閉じない
+- **runtime:** Retain genesis receipt through native roster recovery
+- **runtime:** Fence mobile authorization through native PTY input
+- **runtime:** Retain valid monitor reservations with auto disabled
+- **runtime:** Preserve owner migration contracts
+- **terminal:** Reject missing absolute commands before spawn attempts
+- **runtime:** Keep close cleanup in its captured project
+- **runtime:** Audit producing permissions before GUI rows
+- **runtime:** Refresh live activity after native window removal
+- **runtime:** Preserve permission checks across shell transport
+- **runtime:** Reobserve activity after confirmed pane close
+- **runtime:** Retain final screen after owner retirement
+- **verify:** Explicitly unlock retired heavy leases
+- **terminal:** Snapshot跨ぎのUTF-8出力を保全する
+- **terminal:** 長いOSCのsnapshot復元で制御文脈を保つ
+- **terminal:** Retain APC context after snapshot tail overflow
+- **feedback:** Correct Windows contention and fault fixtures
+- **feedback:** Preserve manual intake when mode is unreadable
+- **hooks:** Separate browser preflight from retained diagnostics
+- **bridge:** Trace stalled work materialization probes
+- **bridge:** Preserve filtered probe correlation
+
+### Features
+
+- **agents:** 共通名簿移行の非稼働snapshotを原子的に保存する
+- **agents:** Reconcile inactive registry snapshots explicitly
+- **feedback:** Submit safe reports without prompts in auto mode
+- **feedback:** Windows workerの所有と取消境界を管理
+
+### Miscellaneous Tasks
+
+- **work:** PR #6529の配送参照を記録する
+- **work:** PR #6543 の配送参照を記録する
+- **work:** Record issue 6533 delivery evidence
+- **work:** Record mobile security design gate
+- **work:** Link mobile design delivery pull request
+- **work:** Record mobile transport conformance probes
+- **work:** Link mobile conformance delivery pull request
+- **work:** TURN connectorの適合調査を記録する
+- **work:** TURN調査のPR参照を記録する
+- **work:** Link FIFO fixture delivery PR
+- **work:** CFIT配信確認のWork記録を保存
+- **work:** 共通Agentsの完全切替計画を記録
+- **work:** プロジェクト監督移管の最終配送を記録する
+- **work:** Record project owner delivery PR
+- **work:** Link heavy lease repair PR
+- **work:** Record native feedback reader design handoff
+- **work:** Record feedback worker lifecycle design
+- **work:** Issue #6576のworker接続設計を記録
+- **work:** Record CLI-origin feedback ownership design
+
+### Refactor
+
+- **runtime:** Move project lifecycle ownership into supervisor
+
+### Testing
+
+- **frontend:** 全UI受信経路の構造監査を記録
+- **monitor:** Checkpointでlive child保持を固定する
+- **verify:** Isolate lease FIFO fixture disk policy
+- **frontend:** 新しい初回fit予約へembedded契約を整合
+- **agent:** Cover foreign tools in legacy roster migration
+- **runtime:** Align monitor fixtures with owner launch authority
+- **monitor:** 最終起動判定を実ownerのfixtureへ移す
+- **runtime:** Window操作を実ownerの完了境界へ揃える
+- **runtime:** RuntimeState hook試験を実ownerへ移す
+- **runtime:** Terminal projection を実所有者の世代へ同期する
+- **runtime:** 終了診断の対照を実所有者へ同期する
+- **runtime:** 正常終了の単一回収を実所有者で検証する
+- **runtime:** Alias 観測を正規 project context に同期する
+- **monitor:** 回答元の認証済み owner readiness を観測する
+- **runtime:** Sibling tab の非発行 canvas 検査を移管境界に合わせる
+- **runtime:** Monitor claim 拒否時の実状態を診断へ残す
+- **runtime:** Keep migrated PM and scrollback fixtures live
+- **runtime:** Preserve owner status projection contracts
+- **runtime:** Observe exact native ACK and diagnostic lifetimes
+- **runtime:** Configure the native supervisor fixture provider
+- **runtime:** Initialize board fixture tty before idle
+- **runtime:** Await fanout readiness before independent resend
+- **feedback:** Wire native worker CI and retain safe diagnostics
+- **feedback:** Cover real HTTP mutation interruption
+- **feedback:** Expose closed loopback failure state
+- **feedback:** Supply Windows loopback runtime metadata
+- **monitor:** Stabilize pending launch failure readback
+
+## [9.146.0] - 2026-10-30
+
+### Bug Fixes
+
+- **agents:** 名簿更新時のキーボードフォーカスを保持する
+- **gui:** 再描画でも最新の実行状態を維持する
+- **monitor:** Hold unready specs before materialization
+- **gui:** Retain native focus through roster reordering
+- **execution:** 完了後のbuild記帳障害で終了とStopを止めない
+- **build:** 完了後の記帳読取障害で再終了を拒否しない
+- **runtime:** Reclaim worker-owned ptys on drop
+- **launch:** Reduce redundant Git work before window creation
+- **monitor:** Release roster assignments for removed sessions
+- **monitor:** Recheck switch pins under the roster write lock
+- **terminal:** Parse hidden pm output before viewport resizing
+- **gui:** サイドバーの説明が隣の操作を覆わないようにする
+- **agents:** 人物再検証と設定復旧の既存経路を保つ
+- **gui:** 説明を読めるままメイン操作へクリックを通す
+- **session:** Hold missing-session leases through roster updates
+- **frontend:** 受信ガードで Project Shell の2段委譲を追跡
+- **gui:** Fence cached census against newer unknown observations
+- **agent:** Restore configured Custom agents from saved Sessions
+- **agent:** Recover orphan assignments with exact owner evidence
+- **daemon:** Bound authority resolution enum size
+- **gui:** Avoid repeated adoption of bound agent sessions
+- **terminal:** Avoid native resize for unchanged geometry
+- **pm:** Confirm periodic and signal wake submission
+- **gui:** 設定保存後のAgents表示を同期する
+- **pm:** 人間入力後の周期通知を満額待機させる
+- **pr:** Propagate local inventory read failures
+- **pr:** Retain inventory on remote default branches
+- **monitor:** 閉じたownerの完了窓を記帳警告後も解放する
+- **runtime:** 記帳警告の終了を新しい観測で再確認する
+- **pr:** Preserve localized Git fallback and stable CI fixtures
+- **process:** Retain failed Git diagnostics after broken stdin
+- **pr:** Isolate fatal merge projections by branch
+- **monitor:** 同一scanの完了済みPR読込を再利用する
+- **git:** Recognize git 2.56 invalid gitfile diagnostics
+- **mobile:** Bound authentication challenges per device
+- **usage:** Freeze session reads before telemetry projection
+- **monitor:** Route failed acceptance reviews to autonomous steering
+- **launch:** Genesis起動失敗後のmember割当を清算する
+- **launch:** Durable genesis回復のroster再試行まで記録を保持する
+
+### Documentation
+
+- **perf:** Anonymize profile path in CPU samples
+- **perf:** Clarify pr list measurement values
+- **mobile:** 自己ホスト接続の前提と未提供範囲を明記
+- **mobile:** 実機検証の英語表現を明確化
+
+### Features
+
+- **monitor:** Open Monitor の監査イベントを記録する
+- **agents:** 登録ツールを固定してサイドバーを整理する
+- **gui:** Separate issues from project settings
+- **gui:** Configure Works terminal preview lines
+- **daemon:** 起動意図と private owner endpoint を保持
+- **gui:** Register agents with explicit display names
+- **gui:** Autosave registered agent display names
+- **gui:** 対応履歴に記録済みの名前と起動設定を表示
+- **gui:** 保存候補と現在Sessionの起動設定を区別する
+- **gui:** Show saved manual setting content revisions
+- **mobile:** Add paired device authorization foundation
+- **mobile:** Persist device authorization snapshots
+- **git:** Retain bounded merged pull request observations
+- **pm:** 供給依存辺の到達可能性を診断へ表示する
+- **mobile:** 承認と失効の保存失敗時にアクセスを無効化
+- **mobile:** 共有sessionの最終実行時に認可と失効を同期する
+- **git:** Classify pull request delivery observations
+- **mobile:** Authorize terminal input through the runtime queue
+
+### Miscellaneous Tasks
+
+- **work:** Save PR #6404 delivery receipt
+- **work:** Save PR #6410 delivery receipt
+- **work:** Record issues settings delivery PR
+- **work:** Record Works preview delivery PR
+- **work:** Associate issue 6362 follow-up delivery PR
+- **work:** Issue #6362 の配信検証を引き継ぐ
+- **work:** Record PR metadata for issue 6362 delivery
+- **work:** Preserve Issue #4735 checkpoint continuation
+- **work:** Record Issue #4735 resume after cancelled switch
+- **work:** Record Issue #4735 PR delivery
+- **work:** Record named registration delivery PR
+- **work:** Record performance slice PR handoff
+- **work:** Record inline name delivery PR
+- **work:** 対応履歴スライスのPR引継ぎを記録
+- **work:** 設定表示スライスのPR引継ぎを記録
+- **work:** Record pm wake delivery pull request
+- **work:** 保存後表示の追跡PRを記録
+- **work:** 周期待機修正のPRを紐付ける
+- **work:** Link issue 5390 inventory repair PR
+- **work:** Issue #3590のPR配送履歴を記録する
+- **work:** Record Issue #4777 PR delivery link
+- **work:** Record issue 5390 PR association
+- **work:** Record issue 5390 follow-up PR
+- **work:** Retain merged PR state for issue 5390
+- **work:** Record issue 4740 verification
+- **work:** Record issue 4740 PR
+- **work:** Record issue 4740 guard delivery
+- **work:** Record mobile authorization PR
+- **work:** Record mobile admission pull request
+- **work:** Record device snapshot pull request
+- **work:** Record historical usage source audit
+- **work:** モバイル接続文書のPR連携を記録
+- **work:** モバイル文書の用語修正PRを記録
+- **work:** PR #6499 の配送情報を記録する
+- **work:** 端末認可保存のPR連携を記録
+- **work:** PR検証証拠の連携履歴を記録
+- **work:** PR #6506 の配送情報を記録する
+- **work:** Record issue 5016 delivery audit
+- **work:** Record issue 5016 successor settlement
+- **work:** Issue 5016 の PR 配送記録を関連付け
+- **work:** PR #6508 の配送情報を記録する
+- **work:** Record pull request 6510 delivery reference
+- **work:** Record mobile input pull request delivery
+- **work:** PR #6514の配送参照を記録する
+- **work:** PR #6516の配送参照を記録する
+
+### Performance
+
+- **work:** Scan dirty work events with one git process
+- **runtime:** Skip terminal identity reads before completion
+- **runtime:** Avoid duplicate execution ledger validation
+- **runtime:** Reuse validated generation snapshots
+- **pr:** Batch local inventory history and source reads
+
+### Refactor
+
+- **ui:** Knowledge一覧応答を共有状態へ取り込む
+- **agents:** 選択 facts の型表記を整理する
+- **ui:** Commit board responses through shared state
+- **ui:** Knowledge の不要な Cleanup 委譲を削除
+- **agent:** Owner 移管向けの launch 設定と Session CAS を整備
+
+### Testing
+
+- **web:** Align workspace ingress rendering contracts
+- **monitor:** Seed ready specs in relaunch fixtures
+- **launch:** Distinguish hidden terminal fit from window creation
+- **terminal:** Update hidden output contract for pm buffers
+- **terminal:** Select current parser probe artifacts
+- **gui:** 登録メンバーの受け入れ画像と配送記録を保全する
+- **agents:** 移行テストの初期化を lint に合わせる
+- **monitor:** Isolate launch now browser controls
+- **gui:** Align legacy work host assertion
+- **gui:** Adapt live issue host consumers
+- **gui:** Align independent issue surface contracts
+- **gui:** Align canonical issue host lifecycle assertions
+- **gui:** Prove live census after restart and force requeue
+- **ci:** Include the nonempty observer in Windows slice inventory
+- **gui:** Host の終了確定を待って force requeue を検証する
+- **gui:** Budget the two-launch acceptance scenario
+- **gui:** Await Monitor enable before immediate launch
+- **gui:** Keep registration names unique across themes
+- **perf:** Allocate roster members for idle agent workload
+- **perf:** Send revision when adding workload members
+- **hooks:** Pin clock for intake stop fixture
+- **pm:** 重要通知の保留テストを新周期契約に合わせる
+- **launch:** WindowsのACK後停滞を対照測定する
+- **pr:** Declare the inventory fixture environment lock
+- **deadline:** Observe contention before expiring lock fixtures
+- **deadline:** Release fixture locks when notifications are lost
+- **pm:** Expose metadata failure before checking retry fence
+- **frontend:** 非アクティブ時の共同版更新期限を検証
+- **frontend:** 非フォーカスでのReports通常差分を検証
+- **frontend:** 非フォーカスでのReports再接続を検証
+- **frontend:** Reports再接続の取得と追記を同期
+
+## [9.145.0] - 2026-10-25
+
+### Bug Fixes
+
+- **lint:** 書き換えられた共有モデルの信頼を無効にする
+- **execution:** 完了後のreceipt障害でbuild終了を止めない
+- **lint:** Loop宣言のモデル信頼をスコープ内に閉じる
+- **ui:** Isolate branch entries through shared state
+- **monitor:** Tier変更で候補を失った未所有配送を解放する
+- **monitor:** Reassign automatic plans from busy members
+- **monitor:** Identify status strip navigation
+- **bridge:** Allow slow host materialization probes
+- **startup:** Protect restoring owners from scan recovery
+- **ui:** Keep live works visible during catalog updates
+- **monitor:** Release unowned specs after readiness loss
+- **monitor:** Explain start without saved agent settings
+- **gui:** Preserve PM report and execution log scroll positions
+- **ui:** 検索応答を共有状態経由で隔離する
+- **gui:** Align live agent activity across project surfaces
+- **gui:** Publish agent census independently of work history
+- **gui:** Scope agent metadata to the observed project
+- **gui:** Preserve mission convergence outside the live census
+- **agents:** 自動予定調停で切り替え先のメンバーを保持する
+- **agents:** 切り替え要求がない通常 tick の worker を増やさない
+- **agents:** UUID API がない環境でも名簿の読み取りを開く
+- **monitor:** Release unowned deliveries after source exclusion
+- **ui:** Isolate knowledge detail response snapshots
+- **monitor:** Release dependency-blocked unowned deliveries
+- **monitor:** Honor branch-prune maintenance deadlines
+- **test:** Make target remeasurement independent of scan deadlines
+- **test:** Isolate remote head verification fixtures
+- **test:** Isolate full parallel acceptance fixtures
+- **test:** Isolate index refresh fixture home
+- **test:** Pin monitor delivery projection inputs
+- **test:** Normalize Windows monitor status fixture path
+- **test:** Own projection in materializer replay fixture
+- **test:** Own reserved search queue fixture
+- **test:** Own deadline and Windows handoff fixtures
+- **test:** Own failed handoff projection inputs
+- **test:** Pin equal-marker rebase transaction clock
+- **test:** Isolate quota rebase fixture home
+- **test:** Own claim projections and lock clocks
+- **test:** Own replay fixture projections
+- **test:** Own successful live handoff projection
+- **test:** Observe cache age across status projection
+- **test:** Own cache fallback source projection
+- **test:** Own competing subscriber projection inputs
+- **test:** Expire pr metadata budget on observed contention
+- **test:** Own fresh required delivery projection inputs
+
+### Features
+
+- **pm:** Goal別の直接依存影響を表示する
+- **pm:** Roadmap項目の直接依存影響を表示する
+- **agents:** 作業を保存して同じメンバーの次担当へ切り替える
+
+### Miscellaneous Tasks
+
+- **work:** Issue #3590 の記帳復旧案内の受入証跡を記録
+- **work:** Issue #3431のPR配信記録を保存する
+- **work:** Link session payload PR
+- **work:** Issue #3431のPR関連付けを保存する
+- **work:** Record issue 5876 runtime recovery evidence
+- **work:** Issue #4735のPR関連付けを保存する
+- **work:** Issue #4735のPR関連付けを保存する
+- **work:** Record Issue #6301 PR association
+- **work:** Issue #4735のPR配送記録を同期する
+- **work:** Record Issue #6369 pull request
+- **work:** Record Issue #6235 PR association
+- **work:** Record Issue #6362 pull request association
+- **work:** PR #6392 の配信記録を保存する
+- **work:** Issue 5876の信頼性実測を記録
+- **work:** Record issue 5330 delivery verification scope
+- **work:** Record issue 5330 final delivery audit
+- **work:** Record issue 5330 delivery continuation
+- **work:** Record issue 5330 delivery resumption
+- **work:** Record issue 5330 delivery continuation
+- **work:** Record issue 5330 generation delivery
+- **work:** Record issue 5330 delivery generation
+- **work:** Record issue 5330 delivery audit
+- **scope:** Exclude unrelated fixtures from capacity delivery
+- **work:** 容量走査修正の再開と配信監査を記録
+- **work:** Record capacity delivery after recovery fixture repair
+
+### Refactor
+
+- **runtime:** Share launch worker session payloads
+- **ui:** Resume一覧の受信を共有状態へ統合
+- **runtime:** Prepared起動候補の回復を共有化する
+- **runtime:** 起動失敗時のexact rollbackを共有化する
+- **runtime:** GenesisのWork補償を共有libraryへ移す
+- **ui:** Commit knowledge errors through shared state
+
+### Testing
+
+- **monitor:** Verify dependency warning transitions and queue order
+- **ui:** Align works fixtures with project identity
+- **monitor:** 未設定 Start の容量と永続設定を検証
+- **monitor:** Honor Codex config probes in recovery fixture
+- **gui:** Retain census work while catalog metadata is missing
+- **gui:** Verify census counts across roles and launch reservations
+- **monitor:** Verify saved-profile start in browser
+- **agents:** 再描画後の計画表示順序を待って検証する
+- **monitor:** Wait for initial browser status
+
+## [9.144.0] - 2026-10-25
+
+### Bug Fixes
+
+- **works:** Restore live agents and pm identity
+- **work:** Match missing upstream recovery to its condition
+- **ui:** Share public Monitor status updates
+- **works:** Preserve primary watch if pm watch fails
+- **work:** Align remote readback recovery with its check
+- **monitor:** Compensate permission-blocked quota fallbacks
+- **lint:** Resolve named factory controller handlers
+- **test:** Avoid git probes in queued repair log fixture
+- **pr:** Draft PR 操作を禁止して検証済み Ready 配信へ統一
+- **monitor:** Cold復元後もSPECの起動tierを維持する
+- **execution:** Guide Git status readback recovery
+- **lint:** Named import の受信経路を検査する
+- **runtime:** 終了済みPTYを回収し起動確定処理を共有化する
+- **execution:** Guide offline Work event recovery
+- **lint:** 再代入された factory handler 別名を拒否する
+- **execution:** Guide invalid Work commit subject recovery
+- **execution:** Reap recovered same-session holders
+
+### Features
+
+- **pm:** Expose observed direct dependency impacts
+- **pm:** Expose milestone direct dependency impacts
+
+### Miscellaneous Tasks
+
+- **work:** Record Issue #3431 PR association
+- **work:** PM 直接依存影響の配信確認を記録する
+- **work:** 直接依存影響の配信記録を PR に関連付ける
+- **work:** Monitor共有状態の配送精算を記録
+- **work:** Record launch recovery delivery PR
+- **work:** Record issue-6209 delivery preparation
+- **work:** Record issue 3590 readback recovery settlement
+- **work:** SPEC #4326 の完了確認世代の Work イベントを記録する
+- **work:** PR #6332 の連携記録を保存する
+- **work:** Link milestone impact pull request
+- **work:** Link readiness policy PR
+
+### Refactor
+
+- **runtime:** Share durable launch recovery receipts
+- **ui:** Distinguish monitor rendering from state receivers
+- **runtime:** Share SessionStart readiness policy
+
+### Testing
+
+- **ui:** Lock shared Issue list rendering
+- **pr:** 引き継ぎ検証に Git 比較基準を設定する
+
+## [9.143.0] - 2026-10-25
+
+### Bug Fixes
+
+- **monitor:** 同数の新規予定では空きメンバーを優先する
+- **monitor:** Preserve member while claim is in flight
+- **gui:** Align issue kanban with approved layout
+- **gui:** Kanbanの優先度ラベルをカード内で折り返す
+- **work:** Preserve evaluated settlement comparisons in diagnostics
+- **agents:** 現在タスクの後に予定操作を配置する
+- **work:** 未pushの既存event commitだけを復旧案内する
+- **pm:** Reject aborted scans as policy comparison evidence
+- **work:** 分岐した既存event commitの復旧案内を限定する
+- **pm:** WIP 比較の時刻精度を既存契約に揃える
+- **launch:** Keep Codex Issues launches inside the window budget
+
+### Features
+
+- **monitor:** メンバー別の担当予定と原子的な再割当を保存する
+- **pm:** Queue 滞留時間を保存閾値と照合する
+- **agents:** 予定操作と現在タスクリンクの実装を保存
+
+### Miscellaneous Tasks
+
+- **work:** Record Issue 4777 schedule delivery handoff
+- **work:** PR #6271の関連付け記録を保存
+- **work:** Issue 5016の配信再開記録を確定する
+- **work:** Deliver issue 5016 work records
+- **work:** Reconcile completed kanban task accounting
+- **work:** Record kanban accounting pull request
+- **work:** Record PR 6288 delivery metadata
+- **work:** Deliver issue 3431 PR link
+- **work:** Settlement診断の後継世代を精算する
+- **work:** Record issue 3431 PR delivery link
+- **work:** Issue #3431 の PR 関連付けを記録する
+
+### Refactor
+
+- **ui:** Render Hub catalog from shared state
+- **ui:** Render Hub open results from shared state
+- **ui:** Render workspace snapshots from shared state
+
+### Testing
+
+- **monitor:** Isolate scheduled admission fixture home
+- **issue:** Kanban選択とlaunch_nowの回帰を固定
+
+## [9.142.0] - 2026-10-25
+
+### Bug Fixes
+
+- **issue:** Expose auto-refill beside autonomous
+- **gui:** Count observed local agents in Active views
+- **gui:** Fence stale agent activity and focus targets
+- **gui:** Pluralize active issue counts correctly
+- **hooks:** Warn when skill-state cannot be read
+- **agents:** Preserve spec member continuity across reuse
+- **hooks:** Obligation読取失敗のStop警告を保持する
+- **launch:** Raise direct runner health probe deadline to 20s for slow hosts
+- **hooks:** Warn on unreadable discussion state
+
+### Features
+
+- **issue:** Connect per-issue tier controls
+- **pm:** ロードマップ項目に依存診断を表示する
+- **agents:** Add persistent roster and live works
+
+### Miscellaneous Tasks
+
+- **work:** Record issue kanban acceptance audit
+- **work:** Issue #3431 の PR 関連付けを保存する
+- **work:** Record T-095 delivery settlement audit
+- **work:** Link T-095 settlement audit PR
+- **work:** Link skill-state warning delivery PR
+- **work:** Record local live activity delivery PR
+- **work:** Reconcile issue kanban acceptance records
+- **work:** Obligation警告の配送PRを関連付ける
+- **work:** Record discussion warning delivery PR
+
+### Refactor
+
+- **ui:** 詳細応答の描画を共有状態購読へ移す
+- **ui:** Render knowledge errors from shared state
+- **ui:** Render active card previews from shared state
+- **ui:** Render branch entries from shared state
+- **ui:** Recovery Centerを共有状態から描画
+- **ui:** Render recovery Board responses from shared state
+- **ui:** Hub カタログを共有状態から描画する
+
+### Testing
+
+- **issue:** Align legacy controls with the refill switch
+- **gui:** Close live client before fixture shutdown
+
+## [9.141.2] - 2026-10-24
+
+### Bug Fixes
+
+- **hooks:** Retain unreadable execution record stop warnings
+- **issue-monitor:** Launch admission converges on slow Windows hosts (#6096)
+
+### Miscellaneous Tasks
+
+- **work:** Record canvas removal delivery scope
+- **work:** Record knowledge search delivery successor
+- **work:** Record unreadable stop warning delivery audit
+- **work:** Link unreadable stop warning pr
+- **work:** PR #6244の検証引継ぎを記録
+
+### Refactor
+
+- **gui:** Remove retired canvas state and placement APIs
+- **ui:** Render knowledge search completions from shared state
+
+### Testing
+
+- **gui:** 端末計測前にAgents面を表示する
+- **gui:** Isolate focus dispatch from log rendering
+- Align launch and resume contracts with surface APIs
+- **hooks:** Stop警告に既存consumerの期待値を整合
+
+## [9.141.1] - 2026-10-24
+
+### Bug Fixes
+
+- **monitor:** Ignore scan re-stamped prefs record fields in launch admission (#6096)
+
+### Refactor
+
+- **ui:** Render knowledge phase completions from shared state
+
+## [9.141.0] - 2026-10-24
+
+### Bug Fixes
+
+- **monitor:** Autoのkind優先候補で起動前権限を判定する
+- **monitor:** Normalize accepted launch profile agent ids
+- **monitor:** Stop prefs churn from invalidating spawn admission forever
+
+### Features
+
+- **pm:** Expose milestone member dependency diagnostics
+- **pm:** Goal の所属 Issue に依存診断を表示する
+
+### Miscellaneous Tasks
+
+- **work:** Record live Logs delivery metadata
+- **work:** Record stop warning slice delivery audit
+- **work:** Record stop warning audit pr metadata
+- **work:** Link milestone dependency PR
+- **work:** Settle public stop warning delivery records
+- **work:** Link final stop warning audit pr
+- **work:** Link Goal dependency PR
+
+### Refactor
+
+- **ui:** Render live Logs from shared state
+- **ui:** Notify Board mentions from shared state
+
+### Testing
+
+- **monitor:** Backdate mtimes instead of sleeping in #6096 tests
+
+## [9.140.0] - 2026-10-24
+
+### Bug Fixes
+
+- **monitor:** Auto配信を手動profile保存時の補償から保護する
+- **issue-monitor:** Hold ラベルの起動除外を Backlog に統一する
+- **monitor:** Tier保存時に非対応の未所有配信を補償する
+- **ci:** Bypass slow runner HTTP mirrors for cold apt installs
+- **gh:** Preserve comment success after cache refresh failures
+- **monitor:** Issue別tier保存時に未所有配信を補償する
+- **monitor:** Claim launch deliveries from the worker with the durable publish budget
+- **hooks:** Preserve stop bookkeeping warnings
+
+### Features
+
+- **pm:** Expose canonical dependency observations
+
+### Miscellaneous Tasks
+
+- **work:** Record periodic wake contract reconciliation
+- **work:** Record periodic wake reconciliation pr
+- **work:** Record monitor list delivery metadata
+- **work:** Record Logs error delivery metadata
+- **work:** Record headless profile acceptance
+- **work:** Record headless acceptance pr metadata
+- **work:** Record issue 3590 delivery audit
+- **work:** Settle issue 3590 delivery evidence
+- **work:** Record issue 3590 slice settlement
+- **work:** Record issue 3590 current settlement
+- **work:** Record issue 3590 completion order pr
+- **work:** Record cold apt delivery metadata
+- **work:** Record Logs snapshot delivery metadata
+- **work:** Record dependency observation PR
+- **work:** Record issue 3165 compatibility pr
+- **work:** Record stop warning delivery metadata
+
+### Performance
+
+- **ui:** Batch monitor-driven issue list renders
+
+### Refactor
+
+- **ui:** Render Logs errors from shared state
+- **ui:** Render Logs snapshots from shared state
+
+### Testing
+
+- **issue-monitor:** Hold 廃止後の admission 前提を更新する
+- **execution:** Cover execution then build completion
+- **monitor:** Preserve markerless scan and launch behavior
+
+## [9.139.0] - 2026-10-23
+
+### Bug Fixes
+
+- **monitor:** 起動エージェント切替時の未起動配信を補償する
+- **runtime:** Close remaining process teardown gaps
+- **pty:** Wait for native windows job member completion
+- **pty:** Reject unstable unix process census
+- **pane:** Distinguish restored view removal from tree exit
+- **pane:** Forward restored view removal to agent clients
+- **pty:** Recognize process disappearance during procfs reads
+- **work:** Preserve portable supersession audit identity
+- **deps:** Update ctutils to address constant-time advisory
+- **workspace:** Repair proven container aliases
+- **monitor:** Guard launch instructions with observed queue order
+- **monitor:** Compensate pending launches after profile saves
+- **deps:** Update ctutils to 0.4.4
+- **launch:** Preflight Codex configuration before candidate launch
+- **launch:** Keep inconclusive config probes eligible
+- **monitor:** Track accepted provider tool lifetimes
+- **startup:** Resend canvas readiness after reconnect
+- **execution:** Preserve completed quarantine replay
+- **pm:** Evaluate standing mandate on cold start
+- **agent:** 起動直後のpane操作を正確なactivationまで待機する
+- **issues-kanban:** Keep closed issues with live sessions active
+- **pm:** Handle disabled monitors in resident cycles
+- **errors:** Preserve capture-time repository identity
+- **pr:** Distinguish unprovable head comparisons from drift
+- **issue:** Kanban のドロップ結果と拒否理由を表示する
+- **pm:** Bootstrap missing profiles in resident cycles
+- **skills:** Reference runtime guidance without static links
+- **monitor:** Compensate wizard profile saves before publication
+- **launch:** Refresh admission without repeating launch facts
+- **daemon:** Prefer the running companion over hook fallback
+- **pty:** Treat dead procfs records as disappeared
+
+### Features
+
+- **issue-monitor:** Defer launches until dependencies are ready
+- **pm:** Persist priority rationale with its applied order
+- **skills:** Emit monitor relationship markers
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 4168 pull request link
+- **work:** Record issue 4168 delivery verification
+- **work:** Record portable audit repair PR
+- **work:** Record launch queue guard PR delivery
+- **work:** Record ctutils advisory PR
+- **work:** Record blocked replay verification
+- **work:** Record split frame delivery recovery
+- **work:** Record issue 3431 update pause
+- **work:** Link issue 3431 priority rationale PR
+- **work:** Link issue 3590 quarantine replay PR
+- **work:** Record board configuration pull request
+- **work:** Link issue 3431 cold-start guidance PR
+- **work:** Record PR 6165 delivery link
+- **work:** Record issue 3590 terminal replay acceptance
+- **work:** Link issue 3590 acceptance PR
+- **work:** Reconcile issue 3165 phase d1 delivery
+- **work:** Record issue 3165 bookkeeping pr
+- **work:** Link disabled monitor slice to pr
+- **work:** Record issue 6156 delivery handoff
+- #4499 配信後の Work 記帳を追加する
+- **work:** Record issue 3590 operation order pr
+- **work:** Record profile bootstrap delivery PR
+- **work:** Record issue 3165 delivery pr
+- **work:** Record issue 6096 delivery audit
+- **work:** Record issue 6096 PR delivery
+- **work:** Record issue 6182 pull request delivery
+
+### Performance
+
+- **ui:** Batch agents catalog rendering per frame
+- **ui:** Batch split catalog rendering per frame
+- **ui:** Batch board destination configuration renders
+- **ui:** Batch monitor status strip renders
+- **ui:** Batch issue catalog renders
+
+### Refactor
+
+- **cli:** Move workspace command model into family
+- **ui:** Share board destination configuration state
+- **runtime:** Share active resume launch authority
+
+### Testing
+
+- **monitor:** Isolate preferences cache retention assertions
+- **execution:** Preserve blocked replay history
+- **pm:** Include priority rationale in status contract
+- **hook:** Isolate CPU controls from wall deadlines
+- **issues-kanban:** Align monitor metrics with displayed cards
+- **pr:** Split head comparison scenarios within timeout budget
+- **execution:** Cover abort and blocked operation order
+- **launch:** Initialize canonical slots in prefetch fixture
+- **launch:** Bind helper libraries to cargo artifacts
+- **launch:** Retain answer freshness diagnostics
+- **launch:** Isolate admission fixtures from host probe latency
+- **launch:** Align functional projection and admission fixtures
+- **launch:** Replay complete admitted delivery state
+
+## [9.138.1] - 2026-10-23
+
+### Bug Fixes
+
+- **gwtd:** Protocolとschemaの不一致による誤った観測を拒否する
+- **monitor:** Recheck issue tier availability after claims
+- **build:** 終了済み lifecycle の再実行を読み取り確認にする
+- **monitor:** Compensate tier-limited unclaimed deliveries
+- **ci:** CI依存をimageとオフラインcacheで安定化
+- **ci:** コンテナ内のFrontend検証をNodeの既存経路で実行
+- **ci:** ブラウザE2EだけをPlaywright imageで実行
+- **ci:** Manifestで検証済みのarchiveだけを復元
+- **pane:** 遅延終了の永続化と Work shard の可搬性を修正
+- **workspace:** Preserve legacy work history during portable writes
+- **workspace:** Publish Board milestones in the assigned worktree
+- **launch:** 起動準備中の配信をFIFOで保留する
+- **launch:** 既存ペイン採用時の起動記録を保つ
+- **build:** Preserve terminal history on abort replay
+- **agent:** Assign fresh names without numeric suffixes
+- **pm:** Guard individual tier writes with saved config token
+- **logs:** 初回 snapshot にも既存の保持上限を適用
+- **monitor:** Canvas準備完了まで新規起動を保留する
+- **monitor:** Recover generation-less active executions
+
+### Miscellaneous Tasks
+
+- **work:** Accept delivered pane status task mirrors
+- **work:** PR #6079 の配信証跡を記録
+- **work:** Record Issue 3744 PR delivery
+- **work:** Record Issue #4222 delivery scope
+- **work:** Link Issue #4222 delivery PR
+- **work:** PR #6109の連携イベントを記録
+- **work:** Record tier configuration CAS PR
+- **work:** Record Issue 6118 PR delivery
+
+### Refactor
+
+- **runtime:** 起動 cache をGUI非依存の共有処理へ移す
+- **runtime:** 起動payloadをGUI非依存の共有libraryへ移す
+
+### Testing
+
+- **hooks:** Cover monitor wait across stop obligations
+- **fleet:** Windows で orphan handle の実行を必須にする
+- **monitor:** Isolate launch fixtures from Git observation latency
+- **monitor:** Stabilize the remaining delivery preparation fixture
+- **startup:** Assert delivery stays queued during restore
+- **monitor:** Scan workerの環境ロック契約を満たす
+- **execution:** Cover autonomous completion replay
+
+### Ci
+
+- **index:** Run alternating worker benchmark on Windows nightly
+
+## [9.138.0] - 2026-10-22
+
+### Bug Fixes
+
+- **monitor:** Stop repeating resolved remediation notices
+- **workspace:** ローカル拒否と通信障害の分類を分ける
+- **monitor:** 無出力の子プロセス活動で実行中ペインの誤回収を防ぐ
+- **workspace:** Host障害と結果前切断を通信障害に分類する
+- **monitor:** Tier 設定の競合更新を防止する
+- **execution:** Settle receipts across audited takeovers
+- **monitor:** 未完SPECを完了slice後に起動待ちへ戻す
+- **fleet:** 整理直前の権限とプロセス終了証明を保護する
+
+### Features
+
+- **fleet:** Checkpoint inventory and guarded cleanup
+
+### Miscellaneous Tasks
+
+- **work:** Record tier CAS PR handoff
+- **work:** Reconcile delivered issue 5876 slice
+- **work:** Record Issue #3623 delivery reconciliation
+- **work:** Reconcile successor evidence delivery
+- **work:** Reconcile delivered tier configuration CAS slice
+- **work:** Record tier CAS reconciliation PR
+- **work:** PR #6092 の配送記録を保存する
+
+### Refactor
+
+- **runtime:** Session復元をGUI非依存の共有処理へ移す
+
+### Styling
+
+- **docs:** Fix fleet usage spacing for checkpoint push
+
+### Testing
+
+- **pane:** Windows health fixtureをconsoleから切り離す
+- **monitor:** 子プロセス検証を標準の起動ヘルパーへ統一する
+- **monitor:** 既存スキャンの Git 観測予算を fixture に合わせる
+- **ui:** 画面更新と競合する E2E fixture を修復
+- **fleet:** Live backend が無い環境では起動前に E2E を skip する
+
+## [9.137.1] - 2026-10-22
+
+### Bug Fixes
+
+- **gui:** エージェント状態とMonitor活動時刻を実ペインに追従させる
+- **execution:** Preserve blockers without monitor bindings
+- **monitor:** Report launch blockers and deduplicate retry notices
+- **launch:** Quota 復帰時に終了済みペインから同じ会話を再開する
+- **issue-monitor:** Retain error provenance and record bulk faults once
+- **monitor:** Preserve scans across capacity observations
+- **launch:** Clamp unsupported Astra reasoning overrides
+- **runtime:** Stop exact agent process trees after revocation
+- **pane:** Confirm captured process trees before close success
+- **agents:** Continue autonomous work after board decisions
+- **agents:** Preserve skill and environment test contracts
+- **process-tree:** Exclude exited windows processes from census
+- **monitor:** Require fresh healthy launch snapshots
+- **launch:** 再起動準備中は旧ペインの終了後も会話を予約する
+- **gwtd:** レビュー返信を指定スレッドのみに適用する
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 4363 pull request
+- **work:** Record review follow-up pull request
+- **work:** Record replacement pull request
+- **work:** Link scan observation fix to PR 6051
+- **work:** Associate issue 4168 with pr 6029
+- **work:** Refresh issue 4168 pr delivery link
+- **work:** Associate issue 4168 with pr 6054
+
+### Testing
+
+- **gui:** プレビューのモード表示と状態チップを区別して検証する
+- **monitor:** Name capacity observation hook type
+- **runtime:** Remove redundant stop fixture borrows
+- **pane:** Align close checks with deferred completion
+- **gwtd:** レビュー返信テストの環境設定を共通 fixture にまとめる
+
+## [9.137.0] - 2026-10-22
+
+### Bug Fixes
+
+- **monitor:** 緊急キュー降格の競合更新を防止する
+- **execution:** Hook活動記録だけの更新で復帰を拒否しない
+- **monitor:** Reject retained panes before launch claims
+- **update:** Authenticate release checks and honor rate-limit deadlines
+- **update:** Satisfy release retry clippy checks
+- **issue-monitor:** Commit sparse profile updates atomically
+- **issue-monitor:** Order profile reads after pending saves
+- **issue-monitor:** Align profile commits with current prefs APIs
+- **verify:** Explain Windows gwtd artifact lock recovery
+- **issue-cache:** Recover targeted reads from generation conflicts
+- **issue-monitor:** Recover unsent delivery ACK failures
+- **execution:** 状態診断と世代回収のレビュー残件を修正
+- **launch:** Degrade resume capability install failures to unbound PTYs
+- **launch:** Preserve capability cleanup on fatal install errors
+- **launch:** Restore prior issue context at session startup
+- **issue-monitor:** Detect live provider reauthentication requests
+- **issue-monitor:** Scan失敗の診断を永続化する
+- **issue-monitor:** 通常の取得上限をscan障害から除外する
+- **issue-monitor:** Preserve local scan timestamps during diagnostic rebase
+- **issue-cache:** Preserve authoritative reads across validated generations
+- **pm:** 配送未確認を区別し同一IDの再送を保護する
+- **pm:** 承認付き送信でも同じ操作IDを保持する
+
+### Features
+
+- **pane:** Add read-only agent health census
+
+### Miscellaneous Tasks
+
+- **work:** Reconcile delivered issue 5876 slices
+- **work:** Issue #3431 の PR 関連付けを記録する
+- **work:** #3590 の Work event を記録
+- **work:** Issue #3590 の PR 配信記録
+- **work:** Record issue 4148 delivery handoff
+- **work:** Link issue 4148 delivery pull request
+- **work:** Record issue 4148 verification handoff
+- **work:** Record issue 4148 verified delivery
+- **work:** Record ac7 successor investigation evidence
+- **work:** Retain ac7 review delivery reference
+- **work:** Issue #3953 の PR 受領イベントを記録
+- **work:** Record issue 4224 delivery pull request
+- **work:** PR #6037 の関連付け履歴を保存する
+
+### Refactor
+
+- **ui:** Index検索結果の描画をフレーム単位に集約
+- **runtime:** Docker起動ログの転送処理をGUIから分離
+- **ui:** Batch windows list rendering by frame
+- **test:** Name the issue fetch hook callback type
+
+### Testing
+
+- **execution:** Cover dependency-held successor recovery
+- **issue-monitor:** Serialize profile receipt fault injection
+- **pane:** Remove platform assumptions from health fixtures
+
+## [9.136.0] - 2026-10-22
+
+### Bug Fixes
+
+- **monitor:** Guard queue refill settings against stale writes
+- **issue-monitor:** Refresh terminal holds before PR discovery
+- **monitor:** Reconcile cancelled claim phases after runtime checks
+- **usage:** Live枠優先と不正creditsの劣化を守る
+- **monitor:** 緊急キュー上限の競合更新を防止する
+- **monitor:** Cold controlの取消をruntime観測後に整合する
+
+### Features
+
+- **usage:** Fable週次枠とUsage creditsを表示する
+
+### Miscellaneous Tasks
+
+- **work:** Link refill guard delivery to pr 5989
+- **work:** Record Issue 4157 delivery PR
+- **work:** Issue #3431 の PR 関連付けを記録する
+
+### Refactor
+
+- **ui:** Batch system settings snapshot rendering
+
+### Testing
+
+- **usage:** Headed検証中のpopover開状態を保持する
+
+## [9.135.0] - 2026-10-22
+
+### Bug Fixes
+
+- **pm:** 復元する PM の権限設定を役割に合わせる
+- **monitor:** Fence settled slice continuations across stale prefs
+- **monitor:** Durable claimの権限前提を起動前に検証する
+- **monitor:** Recheck permission readiness when claims succeed
+- **monitor:** Clear in-flight phases on permission rejection
+- **pm:** Bound auxiliary delegation across intake and subscribe
+- **monitor:** Clear provisional phases for excluded candidates
+- **monitor:** Clear provisional phases on readiness rejection
+- **pm:** Preserve launch activity timestamp precision
+- **monitor:** Recheck admission holds when claims succeed
+- **pm:** Preserve capacity timestamp precision
+- **monitor:** Clear provisional phases after provider claim cancellation
+- **monitor:** Clear provisional phase when PR holds cancel claims
+- **monitor:** 古い優先順の上書きを CAS で防ぐ
+- **monitor:** Clear provisional phases after queue removal
+- **monitor:** Preserve unobserved phases during queue reconciliation
+- **monitor:** Guard launch priority updates against stale order
+- **monitor:** Clear cancelled phases across monitor toggles
+- **monitor:** Guard queue edits against stale observations
+- **monitor:** 自律モード切替で取消した起動前状態を解除する
+- **monitor:** Reconcile cancelled claims at authority changes
+- **issue-monitor:** Honor PR holds in backlog and tied observations
+- **feedback:** 公開情報と承認画面の表示範囲を制限する
+- **monitor:** Wait for startup restore inventory before launching
+- **monitor:** 古い保存設定の観測による上書きを拒否する
+- **monitor:** Continue completed slices after child exits
+- **gui:** 固定面から旧キャンバスの窓操作を撤去する
+- **verify:** 子検証プロセスから自動起動の環境変数を隔離する
+- **gui:** ターミナルの選択範囲を右クリックでコピー可能にする
+- **test:** 隔離検証でもPlaywrightの依存参照先を維持する
+- **test:** Linux CIではターミナルの明示コピーキーを使う
+- **verify:** Stop ancestry checks at recycled parent pids
+- **test:** 検証スクリプトの実行要件と作業ディレクトリを固定する
+- **monitor:** Preserve scans during liveness updates
+
+### Features
+
+- **pm:** PM runtime の skill 配布を役割に限定する
+- **monitor:** Share agent limits across projects
+
+### Miscellaneous Tasks
+
+- **work:** Issue #3431 の復元修正 PR を記録する
+- **work:** Issue #3431 の PM skill 配布 PR を記録する
+- **work:** Record auxiliary budget pull request
+- **work:** Record activity precision pull request
+- **work:** Record capacity precision pull request
+- **work:** 優先順 CAS の PR 参照を記録する
+- **work:** Launch_now CAS の PR 参照を記録する
+- **work:** キュー変更CASのPR参照を記録する
+- **work:** Record issue 4157 relaunch delivery
+- **work:** Link issue 4157 review pull request
+- **work:** PR #5963 の参照を記録する
+- **work:** Record startup inventory delivery
+- **work:** 設定CASのPR参照を記録する
+- **work:** Issue #4878 と PR #5981 の関連付けを記録する
+- **work:** Associate issue 5966 with pr 5985
+- **work:** Link issue 5644 pull request
+
+### Refactor
+
+- **ui:** Batch project metadata rendering by frame
+- **ui:** Batch index health rendering by frame
+- **ui:** Batch agent backend rendering by frame
+- **ui:** Batch update status rendering by frame
+- **ui:** Batch workspace load notices by frame
+- **ui:** Batch release notes rendering by frame
+- **ui:** Batch update progress rendering by frame
+- **ui:** Batch custom agent list rendering by frame
+- **ui:** Skip already rendered custom agent snapshots
+- **ui:** Batch migration progress rendering by frame
+- **ui:** Batch clone progress rendering by frame
+- **ui:** Batch supported agent catalog rendering
+
+### Testing
+
+- **monitor:** Serialize partial policy save fault injection
+- **monitor:** Serialize completed-child recovery environment
+- **monitor:** Recover poisoned environment lock
+
+## [9.134.0] - 2026-10-21
+
+### Bug Fixes
+
+- **execution:** Accept verified receipts after merged PRs
+- **monitor:** Continue completed spec slices with fresh context
+- **ui:** Drain terminal output when animation frames pause
+- **monitor:** Refresh launch prerequisites during fallback
+- **monitor:** 同revisionの起動前提差分を再検証する
+- **feedback:** Mask private content before public submission
+- **agent:** 容量エラーで停止したターンをPMへ通知する
+- **ui:** Reports の欠落応答を適用済み版から再同期する
+- **agent:** Retry autonomous capacity-ended turns once
+- **agent:** Retain capacity retry after trailing stop hook
+- **update:** Record polling and automatic apply decisions
+- **workspace:** Wait for in-flight launch transactions
+- **verify:** Yield idle slots after admission deferral
+- **feedback:** Gate upstream reports behind PM curation
+- **feedback:** Complete private evidence and result tracking
+- **review:** Defer verdicts until required CI completes
+- **monitor:** SPEC取得保留中の後継キュー選択を保持する
+
+### Features
+
+- **pm:** Report scan-relative idle window durations
+- **pm:** マイルストーン目標日の経過を観測する
+- **pm:** リスクと意思決定のレビュー日を観測する
+- **monitor:** Retry failed required CI once before remediation
+- **pm:** 定期作業の次回実行時刻を観測する
+- **pm:** 定期作業の設定不足と重複識別を診断する
+- **pm:** リスク情報の不足と重複識別を診断する
+- **ui:** Batch Usage views through shared frame subscriptions
+- **pm:** 意思決定記録の不足と重複識別を診断する
+- **pm:** 意思決定の参照revision差を観測する
+- **pm:** 保存済み予測の根拠不足を可視化する
+- **pm:** ロードマップ項目ごとの Issue 状態を示す
+- **pm:** ホストキューの滞留時間を観測する
+
+### Miscellaneous Tasks
+
+- **work:** Record PR #5878 merged state
+- **work:** Record PR #5885 association
+- **work:** Link idle observation delivery PR
+- **work:** マイルストーン期限観測のPR参照を記録する
+- **work:** Record PR #5885 merged state
+- **work:** Record PR #5890 association
+- **work:** レビュー日観測のPR参照を記録する
+- **work:** Record PR #5893 association
+- **work:** 定期作業観測のPR参照を記録する
+- **work:** Record PR #5896 association
+- **work:** 定期作業設定診断のPR参照を記録する
+- **work:** PR #5898 の関連を記録する
+- **work:** Record feedback privacy pull request
+- **work:** リスク診断のPR参照を記録する
+- **work:** PR #5903 の関連を記録する
+- **work:** 意思決定診断のPR参照を記録する
+- **work:** Issue #3431 のPR参照を記録する
+- **work:** Record PR #5907 association
+- **work:** Record Usage frame subscription recovery
+- **work:** Issue #3431 の PR 参照を記録する
+- **work:** Record PR #5910 reference
+- **work:** Record PR #5913 reference
+- **work:** Issue #3431 の PR 参照を記録する
+- **work:** Record intake pull request
+- **work:** Issue #3431 の PR 参照を記録する
+
+### Refactor
+
+- **frontend:** Bind renderers to model content types
+- **ui:** Render branch errors from shared state
+- **ui:** Runtime Health の描画をフレーム単位に集約
+- **feedback:** Name monitor fallback projection type
+- **ui:** Batch project manager settings by frame
+
+### Testing
+
+- **ui:** Align Reports layout fixture with split panes
+- **feedback:** Normalize isolated terminal queue identity
+- **feedback:** Seed known authors in queue cache fixture
+- **index:** Guard source polling against shared probe fixtures
+- **feedback:** Account for current-source admission checks
+- **runtime:** Drain physical spawn fixture output
+- **feedback:** Resolve source after legacy state loading
+
+## [9.133.0] - 2026-10-21
+
+### Bug Fixes
+
+- **gui:** Focus existing Issue windows before windowizing
+- **gui:** Focus existing Issue windows from Agent Kanban
+- **gui:** Preserve live issue output and project queue guards
+- **work:** Host 間の tombstone shard 衝突を解消
+- **gui:** Restore agents with colliding saved initials
+- **workspace:** Protect live session ledgers during recovery
+- **workspace:** Retain live sessions after missing-ledger probes
+- **issue-monitor:** Exclude owners waiting on open pull requests
+- **feedback:** Synchronize receipts with writable handles
+- **feedback:** Serialize upstream deduplication and align skill routers
+- **hooks:** Stabilize shared Codex hook identities across writers
+
+### Documentation
+
+- **pm:** Explain stopping during blocked monitor recovery
+
+### Features
+
+- **pm:** Report retry deadlines from monitor snapshots
+- **monitor:** Add daily agent reliability measurements
+- **pm:** Compare observed issue counts with saved WIP limits
+- **feedback:** Add upstream reporting with native consent
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 4804 delivery scope and acceptance audit
+- **work:** Record issue 5829 delivery continuation
+- **work:** Record wizard error delivery recovery
+- **work:** Record Issue #5864 pull request
+- **work:** Record retry deadline diagnostic pull request
+- **work:** Record retry deadline delivery continuation
+- **work:** Record restore fix PR
+- **work:** Record restore delivery handoff
+- **work:** Record issue 4157 delivery handoff
+- **work:** Record PR #5878 association
+- **work:** Record WIP comparison pull request
+- **work:** Record feedback delivery state
+- **work:** Record feedback successor delivery state
+- **work:** Record feedback delivery pull request
+
+### Performance
+
+- **health:** Skip pm home probes for ordinary work rows
+
+### Refactor
+
+- **frontend:** Render wizard open errors from shared state
+- **frontend:** Render wizard state from shared model
+- **issue-monitor:** Use entries for PR observations
+
+### Testing
+
+- **health:** Isolate external inventory fixtures on Windows
+- **frontend:** Verify wizard error subscription in embedded bundle
+- **windows:** Stabilize nightly acceptance measurements
+- **gui:** Use one receive hook for restore notifications
+- **gui:** Align restore route fixture with name reallocation
+- **issue-monitor:** Expect canonical quota diagnostic after PR discovery
+- **monitor:** Align status snapshot with reliability data
+- **feedback:** Isolate delivery verification fixtures
+- **feedback:** Remove redundant fixture path borrow
+- **hooks:** Align shared root fixtures with portable fallback
+
+## [9.132.0] - 2026-10-21
+
+### Bug Fixes
+
+- **perf:** Verify source fingerprints across line endings
+- **test:** Check live fixture before browser allocation
+- **issue-monitor:** Max_active の保存をバックグラウンド化
+- **monitor:** Release closed bindings and preserve scan retries
+- **monitor:** Reconcile closed bindings from daemon snapshots
+- **monitor:** Release bindings on successful owner termination
+- **actions:** Support gh versions without the escape flag
+- **runtime:** 明示 close 後の Session 復元を抑止
+- **runtime:** Direct preset の Session を close 用キャッシュへ登録
+- **git:** Retain recent metadata failure fences
+- **index:** Shorten background handover on Windows
+- **runtime:** Codex の履歴検索中への通知入力を拒否
+- **execution:** Select completion PR by verified head
+- **pm:** Expose missing goal metadata
+- **monitor:** Launch ACK と PM authority 復旧を修復
+- **git:** Coordinate launch ref reads with config writers
+- **issue-monitor:** Recover stopped holders before duplicate launch
+- **verify:** Diagnose self-held verification leases immediately
+- **github:** 外部 PR の委任配送と wrapper 検出を修正
+- **verify:** Refuse degraded launches without a compatible daemon
+- **verify:** Prevent git authentication from wedging test runners
+- **test:** Keep clone and monitor fixtures offline
+- **test:** Reject rewritten network origins in scan fixtures
+- **verify:** Preserve fixture identity and block inherited askpass
+- **deps:** Update TLS certificate validation crates
+
+### Documentation
+
+- **perf:** Preserve capped latency results for delivery
+
+### Features
+
+- **pm:** Retain recurring planning change evidence
+- **pm:** Issue trace に inbox の観測状態を表示する
+- **pm:** Monitor の容量観測を計画状況へ追加する
+- **pm:** Expose snapshot-relative launch activity
+- **pm:** Expose snapshot-relative claim block deadlines
+- **pm:** Report declared wait timing from monitor snapshots
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 5379 delivery continuation
+- **work:** Associate issue 5379 with delivery PR
+- **work:** Record monitor binding recovery PR
+- **work:** Link recurring planning audit to PR
+- **work:** Record issue 1921 dependency handoff
+- **work:** Resume remote branches delivery after restart
+- **work:** Link remote branches recovery to delivery PR
+- **work:** Issue #5495 の再開と配信状態を記録
+- **work:** Reconcile recovery acceptance after PM scope ruling
+- **work:** Link goal metadata diagnostics to PR
+- **work:** Record issue 5694 pull request delivery
+- **work:** Link monitor recovery delivery to PR
+- **work:** Link project open error delivery PR
+- **work:** Record project open error PR takeover
+- **work:** Reconcile delivered agent management task mirrors
+- **work:** Record Issue #4358 pull request association
+- **work:** Record Issue #4473 pull request
+- **work:** PR #5857 の参照を記録する
+- **work:** Attach issue 4426 pull request
+- **work:** Issue #3431 の PR 参照を記録する
+- **work:** Record Issue #3431 PR reference
+- **work:** Record merged Issue #3431 PR state
+- **work:** Record Issue #3431 PR reference
+- **work:** Record declared wait diagnostic pull request
+
+### Performance
+
+- **runtime:** Capture terminal screens outside the GUI loop
+- **runtime:** Defer quota clock lookup until a native notice
+
+### Refactor
+
+- **ui:** Render remote branches from shared state
+- **ui:** Render project open errors from shared state
+- **frontend:** Render work advisory from shared state
+
+### Testing
+
+- **runtime:** Verify output delivery independently of latency acceptance
+- **issue-monitor:** Max_active の live 検証を状態受信に同期
+- **monitor:** Slow ACK の検証から同期保存待ちを分離
+- **monitor:** Assert successor launch ledger survives reconciliation
+- **recovery:** Prove live Store to Board delivery
+- **recovery:** Reuse canonical temporary home guard
+- **board:** Isolate rollover fixture from elapsed time
+- **launch:** Serialize stale-base Git fixture with PATH changes
+- **ci:** Remove timing assumptions from coverage fixtures
+- **ui:** Clear the hub catalog in project error fixture
+- **ui:** Wait for project toolbar hydration before focus
+- **verify:** Distinguish independent admission sessions
+- **cli:** Preserve namespace fallback after fork delivery operation
+- **gui:** Verify offline issue fixtures through the current surface
+
+## [9.131.0] - 2026-10-20
+
+### Bug Fixes
+
+- **ci:** Invalidate cache when embedded inputs change
+- **ci:** Stabilize Cargo cache fixture log assertions
+- **test:** Freeze clock for stale pool settings save
+- **issue-monitor:** FAIL verdict でレビュー窓を同一 SHA に再 dispatch しない
+- **issue-monitor:** Release settled idle review capacity
+- **issue-monitor:** Retain stopped review pane accounting
+- **issue-monitor:** Close late terminal review panes
+- **guidance:** Continue autonomous in-scope repairs
+- **skills:** Avoid links to runtime-generated guidance
+- **ui:** Settle missing project routes through shared state
+- **issue-monitor:** Keep capacity available without build targets
+- **index:** Stabilize Windows unified store access
+- **scan:** Invalidate cached metadata across input changes
+- **scan:** Reuse absent worktree verdicts safely
+- **test:** Share short socket fixture paths and detect unsafe binds
+- **test:** Isolate TMPDIR regression and install flake prerequisites
+- **hooks:** 起動時の名前取得を identity gate で許可する
+- **monitor:** Align status phase with running launch observations
+- **monitor:** Live 窓の結合を維持して Gate 修正を継続
+- **verify:** Remove measurement CPU caps across verification slots
+- **settings:** Restore candidate agent input choices
+- **settings:** Retain Hermes model suggestions
+- **settings:** Retain agent choices during catalog loading
+- **settings:** Avoid secure-context dependency for model choices
+- **settings:** Wait for named candidate catalog
+- **settings:** Match saved agent aliases in model choices
+- **settings:** Keep candidate saves and choices responsive
+- **test:** Synchronize daemon subscriber callback fixture
+- **gui:** Align launch feedback with notification transitions
+- **gui:** Reuse fresh monitor facts during admission retries
+- **gui:** Serialize monitor launch materialization per project
+- **gui:** Preserve launch identity and bound monitor materialization
+- **gui:** Prefetch queued monitor launch facts
+- **gui:** Skip launch facts for existing delivery panes
+- **gui:** Unblock monitor launch logging and hook replay
+- **test:** Dispatch monitor preparation stages in relaunch fixture
+- **gui:** Emit monitor phase diagnostics from workers
+- **test:** Skip monitor perf fixture before browser setup
+- **test:** Observe the monitor window list response
+- **test:** Require durable monitor launch acknowledgements
+
+### Features
+
+- **search:** Share the SPEC and Issue index
+
+### Miscellaneous Tasks
+
+- **work:** Record Issue #5566 PR handoff
+- **work:** PR #5800 の関連付けを記録
+- **work:** Record Issue #5377 pull request
+- **work:** Record issue-4117 pull request
+- **work:** Link Issue #5380 to PR #5808
+- **work:** Link project not-found delivery PR
+- **work:** Record PR #5812 association
+- **work:** Record unified index delivery handoff
+- **work:** Record Issue 5562 verification and delivery
+- **work:** Record PR #5814 association
+- **work:** Record merged project route PR
+- **work:** Link work prune delivery PR
+- **work:** PR #5819 の関連付けを記録する
+- **work:** Record PR #5822 association
+- **work:** PR #5818 の配信記録を保存
+- **work:** Link continue work state migration to PR
+- **work:** PR #5826 の関連付けを記録する
+- **work:** Record candidate settings pull request
+- **work:** Record PR #5827 delivery link
+- **work:** Link session resume state migration to PR
+
+### Performance
+
+- **ci:** Reuse content-verified coverage builds
+- **memory:** Release decoded Work events across source aliases
+- **git:** Share worktree inventories across repository callers
+- **ci:** Preserve same-revision coverage artifacts
+- **work:** Report containerless intake events once
+- **scan:** Reuse unchanged workspace metadata scans
+- **gui:** Prepare Issues launches off the event loop
+- **gui:** Defer home fallback and share materialization lock
+- **gui:** Reserve monitor agent names on worker
+
+### Refactor
+
+- **rust:** Remove proven unused code and dependencies
+- **ui:** Work 投影を共有状態から描画する
+- **index:** Keep ASCII store paths unchanged
+- **scan:** Clone input paths after fingerprinting
+- **ui:** Render work prune feedback from shared state
+- **ui:** Render continue work outcomes from shared state
+- **ui:** Render session resume outcomes from shared state
+
+### Testing
+
+- **git:** Use repository process helpers in inventory checks
+- **pm:** 準備完了fixtureの実時間依存を除去
+- **monitor:** Assert launch registration without wall clock
+- **search:** Update shared publisher failure coverage
+- **search:** Expect shared writer for SPEC repairs
+- **search:** Target the Issues navigation button
+- **search:** Cover the shared SPEC rebuild writer
+- **scan:** Lock environment while comparing external inputs
+- **issue-monitor:** Synchronize refused launch scan assertions
+- **verify:** 計測記録 fixture の HOME を固定する
+- **settings:** Synchronize live candidate assertions
+- **settings:** Fence candidate fixture startup
+- **settings:** Align embedded candidates with native selects
+- **gui:** Verify live prompt receipt in launch performance fixture
+- **gui:** Isolate terminal predecessor launch scenarios
+- **gui:** Keep launch fixture cache outside isolated temp
+- **gui:** Isolate provider resume availability cases
+
+### Ci
+
+- **rust:** Enforce unused dependency checks in required lint
+
+## [9.130.0] - 2026-10-20
+
+### Bug Fixes
+
+- **issue-monitor:** Commit max active once and record its source
+- **settings:** Apply remote max active mode while editing
+- **recovery:** Isolate handles and make store reads side-effect free
+- **github:** Preserve graphql budgets across rest probes
+- **hook:** Allow declared waits to release active stop gates
+- **monitor:** Respect declared waits in idle stall notices
+- **test:** Freeze clock for stale pool settings save
+- **hooks:** Preserve reachable PM action obligations
+- **github:** Monitor 全更新の再試行で取得済みページを再利用する
+- **github:** Release cache locks before inherited descriptors close
+- **test:** Freeze clock for stale pool settings save
+
+### Features
+
+- **pm:** 計画状態の型付き更新と監査付き再試行を公開する
+- **pm:** 目標とロードマップの読み取り診断を追加する
+- **pm:** Retain planning change history and direct impact
+- **pm:** 目標変更の証跡と直接影響を記録する
+- **pm:** マイルストーンの観測状態と未観測Issueを示す
+- **pm:** Expose goal issue observations
+- **pm:** リスク・意思決定・ポリシー変更の監査証跡を保持する
+
+### Miscellaneous Tasks
+
+- **work:** Record issue 5026 pull request
+- **work:** Issue #5016 のPR関連付けを記録
+- **work:** Issue #5016 の配送記録を確定
+- **work:** Issue #5016 のPR関連付けを記録
+- **work:** Issue #5016 のPR関連付けを記録
+- **work:** Link update availability slice to PR 5761
+- **work:** Link migration modal delivery PR
+- **work:** Link clone project modal delivery PR
+- **work:** Open Project の配送 PR を関連付け
+- **work:** エージェント一覧の受入照合を記録
+- **work:** 受入照合 PR の配送記録を保存
+- **work:** PM 計画 API の PR 参照を記録する
+- **work:** フォルダー選択の配送 PR を関連付け
+- **work:** Reconcile remaining agent acceptance mirrors
+- **work:** Record remaining acceptance audit delivery
+- **work:** PR #5770 の参照イベントを保存する
+- **work:** Reports 共同描画の配送 PR を関連付け
+- **work:** Link planning change delivery PR
+- **work:** Link launch progress delivery PR
+- **work:** Record merged launch progress delivery
+- **work:** 更新設定独立性の配送PRを関連付け
+- **work:** 目標変更スライスの PR 参照を記録する
+- **work:** Reconcile Launch Settings verification gates
+- **work:** Link verification gate reconciliation PR
+- **work:** 端末状態移行の配信情報を記録
+- **work:** 添付進捗の配信記録を保存
+- **work:** マイルストーン診断の配信引継ぎを記録する
+- **work:** マイルストーン診断の PR 参照を記録する
+- **work:** Record goal observation PR
+- **work:** Runtime hook の配信記録を保存
+- **work:** PR #5786 の監査証跡参照を保存する
+- **work:** Record issue 5737 delivery handoff
+- **work:** Record issue 5630 delivery handoff
+- **work:** Runtime hook の回復検証を記録
+- **work:** 回復検証 PR の関連付けを記録
+- **work:** Link Issue #5790 to PR #5796
+- **work:** Record Issue #5730 delivery handoff
+
+### Refactor
+
+- **ui:** 更新進捗を共有状態から描画
+- **ui:** 更新適用エラーを共有状態から描画
+- **ui:** 更新準備状態を共有モデルから描画
+- **ui:** Render update availability and auto-apply from shared state
+- **ui:** Render migration modal from shared state
+- **ui:** Render clone project modal from shared state
+- **ui:** Open Project の結果表示を共有状態から描画
+- **ui:** フォルダー選択を共有状態から通知する
+- **ui:** Render launch progress from shared state
+- **ui:** 端末状態を共有モデルから描画
+- **ui:** 添付進捗を共有モデルから描画
+- **ui:** Render runtime hook updates from shared state
+- **agent:** Remove redundant unconditional libc dependency
+- **github:** Remove unused import silencing helpers
+
+### Testing
+
+- **gc:** Fixture の自動 Git maintenance を停止する
+- **ui:** Reports と実行ログの共同状態版を headed E2E で固定
+- **agent:** 本体とエージェントの更新設定の独立性を固定
+- Align reserve windows and pin settings save time
+
+### Ci
+
+- **windows:** 起動修復の14件を固定 head で検証する
+
+## [9.129.4] - 2026-10-19
+
+### Bug Fixes
+
+- **github:** 期限切れのRESTページキャッシュを回収
+- **github:** 未知のキャッシュ補助ファイルを保持
+- **ci:** Windows nightly の前提ツールを準備する
+- **pr:** Prevent stale inventories from driving PM actions
+- **pr:** Preserve merged PR parser compatibility
+- **workspace:** Resumeで認証済みownerを保持する
+
+### Documentation
+
+- **perf:** Preserve Git batch allocation evidence for issue 5561
+
+### Miscellaneous Tasks
+
+- **work:** Record PR #5744 delivery
+- **work:** Issue #5016 のPR関連付けを記録
+- **work:** PR #5754の配信記録を保存する
+
+### Performance
+
+- **work:** Bound source metadata retention during ingest
+- **work:** Transfer metadata during history rebuild
+- **git:** Move work event batch descriptors into results
+
+### Refactor
+
+- **terminal:** 未使用のTokioテスト依存を削除
+- **ui:** プロジェクトメタデータを共有状態から描画
+
+### Testing
+
+- **issue-monitor:** Cover relaunch after prior delivery
+- **work:** Isolate shared container allocation fixture
+
+## [9.129.3] - 2026-10-18
+
+### Bug Fixes
+
+- **ui:** Preserve guarded system status feedback
+- **test:** Synchronize runtime hook lock profiling fixture
+- **issue-monitor:** Pane 不在の起動と再利用 ID の誤紐付けを防ぐ
+- **issue-monitor:** Skip recovery identity checks for live holders
+- **issue-monitor:** Retain panes after applied ACK replay
+- **issue-monitor:** Preserve active launch preparation
+- **issue-monitor:** Preserve ack deadlines across scheduled scans
+
+### Documentation
+
+- **projects:** Explain explicit project shutdown
+
+### Miscellaneous Tasks
+
+- **work:** Link system settings delivery
+- **work:** Link custom agents delivery
+- **work:** Link agent backends delivery
+- **work:** Runtime healthのPRを関連付け
+
+### Performance
+
+- **gui:** Reduce idle work across twelve agent panes
+
+### Refactor
+
+- **ui:** Render system settings from shared state
+- **ui:** Render custom agents from shared state
+- **ui:** Render agent backends from shared state
+- **ui:** Runtime healthを共有状態から描画
+- **clipboard:** Remove unused tempfile dependency
+
+### Testing
+
+- **scope:** プロジェクト間イベント分離の回帰を補完する
+- **browser-check:** Git環境を分離して検証fixtureを保護する
+- **issue-monitor:** Classify launch worker timing contracts
+- **index:** Borrow expected path in Unix policy regression
+
 ## [9.129.2] - 2026-10-18
 
 ### Bug Fixes
@@ -728,7 +5698,7 @@ All notable changes to this project will be documented in this file.
 - **pm:** Decouple prompt refresh and scan recovery
 - **pm:** Recover metadata failures and stalled scans
 - **pm:** 非互換 JSON の破損バックアップ作成を抑止する
-- **update:** Move automatic update policy out of issue monitor
+- **update:** Move automatic update policy out of Issues
 - **gui:** Cycle existing agent tabs without reframing
 - **pm:** Compact Reports and use English GUI labels
 - **gui:** Include native consent in English copy checks
@@ -925,7 +5895,7 @@ All notable changes to this project will be documented in this file.
 - **work:** PM現在状態の受け入れ監査と更新待ちを記録
 - **work:** Record Q&A Reports delivery scope
 - **work:** Record fresh Q&A Reports delivery
-- **work:** Record Issue Monitor pull request delivery
+- **work:** Record Issues pull request delivery
 - **work:** Preserve #5082 successor assignment
 - **work:** Record #5082 fixture delivery state
 - **work:** Record #5082 successor fixture delivery
@@ -2034,7 +7004,7 @@ All notable changes to this project will be documented in this file.
 - **index:** Index 資源診断に runner tree の実測値と broker カウンタを追加
 - **pm:** オーナー操作を依頼する前に PM 自身の権限を確認する規定を追加する
 - **perf:** Restore_drain の内訳と event loop ブロックを perf.startup に記録する
-- **pm:** Let the resident PM turn the Issue Monitor back on
+- **pm:** Let the resident PM turn Issues back on
 - Issueを明示投入キューと4列Kanbanに統一する (#4499)
 - Issue本文と読み取り専用出力の切り替えを維持する
 
@@ -2099,9 +7069,9 @@ All notable changes to this project will be documented in this file.
 - **launch-wizard:** Claudeモデル表示を版数なしにして復元値を正規化
 - **launch-wizard:** Claude モデル行をバージョンレスにする
 - **gui:** Issue ウィンドウを 2 段の操作帯と AC 先頭の詳細ペインに再構成する
-- **pm:** PM 権限の自己記述と Issue Monitor の停止理由を追加する
+- **pm:** PM 権限の自己記述と Issues の停止理由を追加する
 - **gui:** Issue一覧へOtherとWorkspace操作を統合する
-- **gui:** Issue Monitorの候補プール設定を追加
+- **gui:** Issuesの候補プール設定を追加
 - **pm:** Restart で解消しない PM 起動拒否を pm.status に出す
 - **verify:** Verify.run の外部シグナル終了を FAIL と分け lease id を記録する
 
@@ -3405,7 +8375,7 @@ All notable changes to this project will be documented in this file.
 ### Testing
 
 - **verify:** 待機列の譲り合いが循環しないことを検証する
-- **daemon:** Issue Monitor 権限テストの判定を 250ms 予算から切り離す
+- **daemon:** Issues 権限テストの判定を 250ms 予算から切り離す
 - **index:** 空Issueキャッシュの公開前停止を期待値に反映する
 - **execution:** 再起動テストのCodex状態を隔離
 - **index:** Interactive burst の livelock を pin し双方向の非 starvation を固定する
@@ -3601,7 +8571,7 @@ All notable changes to this project will be documented in this file.
 - **test:** Prefs 予算の test override を thread-local にし retry 系 assert を hang guard 化する
 - **gwt-terminal:** PTY テストの読み取り判定から ANSI 制御シーケンスを除去する
 - **test:** 締切依存テストを決定論化する
-- **test:** Issue Monitor のホームをテストごとに隔離する
+- **test:** Issues のホームをテストごとに隔離する
 - **test:** Converge on the foreign heavy scan instead of a fixed 300ms wait
 - **test:** Attribute the sibling heavy scan by binary path, not cwd
 - **app-runtime:** GUI-local prefs persist の deadline 失効を無言で成功扱いしない
@@ -3619,7 +8589,7 @@ All notable changes to this project will be documented in this file.
 - **update:** Resume marker に update_drain を記録し再起動後の bootstrap で hold を解除する
 - **daemon:** Windows の stale daemon retire を hidden_command 経由の taskkill にし disallowed method を避ける
 - **test:** Managed_assets_test の GWT_HOOK_BIN 依存を thread-local seam に置換する
-- **gui:** Issue Monitor の Autonomous トグルを状態スイッチにしサーバー状態のみを表示する
+- **gui:** Issues の Autonomous トグルを状態スイッチにしサーバー状態のみを表示する
 - **issue-monitor:** Completion probe の deadline 超過を fail-closed にし GUI-local scan の契約を統一する
 - **test:** Effect commit / control CAS テストを 250ms prefs budget から隔離して CI flake を止める
 - **issue-monitor:** Generation reclaim の判定源を launch refusal と統一し reclaim loop を停止する
@@ -4130,7 +9100,7 @@ All notable changes to this project will be documented in this file.
 
 ### Features
 
-- **window:** Issue Monitor 自動起動をキャンバス外プレビューにする
+- **window:** Issues 自動起動をキャンバス外プレビューにする
 - **window:** Issue 行に Work 情報と Work 操作を移設し面の命名を揃える
 - **pm:** 常駐報告と周回駆動規範を恒久化する
 - **verify:** Add typed failure quarantine gate
@@ -4578,8 +9548,8 @@ All notable changes to this project will be documented in this file.
 
 ### Bug Fixes
 
-- **test:** Stabilize issue monitor daemon synchronization
-- **test:** Observe issue monitor scan ownership directly
+- **test:** Stabilize Issues daemon synchronization
+- **test:** Observe Issues scan ownership directly
 - **execution:** Recover blocked build aborts
 - **execution:** Harden blocked abort reconciliation
 - **execution:** Bound blocked abort diagnostics
@@ -4587,10 +9557,10 @@ All notable changes to this project will be documented in this file.
 ### Miscellaneous Tasks
 
 - Refresh lockfile for v9.79.0
-- Record issue monitor verification
-- Record issue monitor PR handoff
-- Settle issue monitor work handoff
-- **work:** Record issue monitor PR handoff receipt
+- Record Issues verification
+- Record Issues PR handoff
+- Settle Issues work handoff
+- **work:** Record Issues PR handoff receipt
 
 ## [9.79.0] - 2026-08-14
 
@@ -4679,7 +9649,7 @@ All notable changes to this project will be documented in this file.
 
 - **workspace:** Closed owner の滞留 Work を整理する work_prune を追加 (#3448)
 - **workspace:** 孤児化した worktree placeholder の整理と対象プロジェクト指定を work_prune に追加 (#3448)
-- **gui:** Issues ビューと Issue Monitor を単一 Issue サーフェスへ統合する (#3461)
+- **gui:** Issues ビューと Issues を単一 Issue サーフェスへ統合する (#3461)
 
 ### Miscellaneous Tasks
 
@@ -4762,7 +9732,7 @@ All notable changes to this project will be documented in this file.
 
 - **pm:** Stop/failover の IPC 層 failure injection と残 matrix を固定する (SPEC #3431 T-087d/T-080/T-081)
 - **index:** Deadline-reap fake runner の cold-start 競合 flake を根治する
-- **gwt:** HOME 依存の issue monitor テストに env lock を追加して並走 flake を止める
+- **gwt:** HOME 依存の Issues テストに env lock を追加して並走 flake を止める
 
 ## [9.75.0] - 2026-08-09
 
@@ -4797,7 +9767,7 @@ All notable changes to this project will be documented in this file.
 - **pm:** Close/crash 弁別と backoff 付き自動復旧を実装 (SPEC #3431)
 - **pm:** PM worktree のライフサイクル管理を追加 (SPEC #3431)
 - **pm:** Launch_now op と ScanNow control を追加 (SPEC #3431 Phase 3)
-- **pm:** PM 特権による Issue Monitor 非対称境界の適用除外 (SPEC #3431 Phase 4)
+- **pm:** PM 特権による Issues 非対称境界の適用除外 (SPEC #3431 Phase 4)
 - **pm:** PM ウィンドウの識別子と PM 起動イベントを追加 (SPEC #3431 FR-018〜020 backend)
 - **pm:** PM ランチャーと PM ウィンドウ識別の UI を追加 (SPEC #3431 FR-018〜022)
 - **pm:** PM に他エージェントの読み取り専用観測を与える (SPEC #3431 FR-023〜025)
@@ -5093,11 +10063,11 @@ All notable changes to this project will be documented in this file.
 - 検証計画の権限引数を統合
 - PR レビューで判明した実行境界を強化
 - **launch:** Intake worktreeをfreshなorigin baseで実体化しstale skillsを自己修復する (#3374)
-- Harden issue monitor side-effect authority
-- Harden issue monitor claim and control authority
-- Make issue monitor scans deadline integral
-- Harden issue monitor launch delivery transactions
-- Reconcile issue monitor failure deliveries
+- Harden Issues side-effect authority
+- Harden Issues claim and control authority
+- Make Issues scans deadline integral
+- Harden Issues launch delivery transactions
+- Reconcile Issues failure deliveries
 - **issue-monitor:** Linearize durable launch delivery
 - **issue-monitor:** Keep autonomous retry single-path
 - **issue-monitor:** コンテナルートの autonomous loop 正規化を回帰テストで固定する
@@ -5108,7 +10078,7 @@ All notable changes to this project will be documented in this file.
 - **issue-monitor:** Close durable recovery authority gaps
 - **gwt-git:** Windows ローカルパスから repo 名を導出できるようにする
 - **gwt-core:** Windows のファイルロック競合を移植可能に扱う
-- **gwt:** Issue Monitor authority fence の Windows ロック競合を WouldBlock に正規化する
+- **gwt:** Issues authority fence の Windows ロック競合を WouldBlock に正規化する
 - **gwt-core:** Index coordinator の登録ロックを shared に戻す
 - **gwt-core:** Windows で登録ロックと JSONL 修復が失敗する問題を直す
 - **lane:** Resolve session kind from the worktree lane file before env
@@ -5402,12 +10372,12 @@ All notable changes to this project will be documented in this file.
 ### Features
 
 - **intake:** Ephemeral detached worktree 基盤を追加 (SPEC-3214 Phase 1)
-- **intake:** Quick issue 登録+即 launch を Issue Monitor に追加 (SPEC-3214 Phase 2)
+- **intake:** Quick issue 登録+即 launch を Issues に追加 (SPEC-3214 Phase 2)
 - **intake:** Palette「Intake session」から ephemeral 起動導線を追加 (SPEC-3214 Phase 3)
 - **work-notes:** Memory/discussions をマシンローカル HOME scratch へ移行 (SPEC-3214 Phase 4)
 - **intake:** Start Work 入口を完全撤去し Open existing branch 独立導線を追加 (SPEC-3214 Phase 5)
 - Clarify intake and execution workflows
-- Refine intake and issue monitor settings
+- Refine intake and Issues settings
 - **cli:** Workflow.bypass operation で WorkflowBypass::Release を配線 (#3267)
 
 ### Miscellaneous Tasks
@@ -5484,7 +10454,7 @@ All notable changes to this project will be documented in this file.
 - Release flow にマージ後監視と完了ゴールを追加
 - **memory:** Release push timeout と post-merge監視の教訓を記録
 - Rustdoc の private intra-doc-link と unclosed HTML tag を解消
-- **readme:** Issue Monitor 節を追加（human-gated + autonomous）(T-107)
+- **readme:** Issues 節を追加（human-gated + autonomous）(T-107)
 - **readme:** 安全モデル段落を1行要約+SPEC リンクに縮約
 - **skills:** Gwt-manage-pr を pr.ready / pr.draft の sanctioned surface に追随
 - Describe the 2-lane Curate/Execute workflow in README (SPEC-3245 Phase 5)
@@ -5535,7 +10505,7 @@ All notable changes to this project will be documented in this file.
 - **cli:** Gwtd に pr.ready / pr.draft を追加し pr.edit を read:org 非依存化
 - **intake:** SPEC-3214 Phase 1 — ephemeral detached intake worktree の基盤
 - **intake:** SPEC-3214 Phase 2a — Quick issue 登録の backend handler
-- **intake:** SPEC-3214 Phase 2b — Issue Monitor に Quick issue 入力欄を追加
+- **intake:** SPEC-3214 Phase 2b — Issues に Quick issue 入力欄を追加
 - **intake:** SPEC-3214 Phase 3 — intake session 起動導線（ephemeral 起動）
 - **intake:** SPEC-3245 Phase 3 — Start Work を撤去し 2 レーン入口へ置換
 - **intake:** Rename Curate entry label to "Intake" (SPEC-3245 Phase 4)
@@ -5564,7 +10534,7 @@ All notable changes to this project will be documented in this file.
 - **work:** Browser-check の sandbox/リモートブラウザ制約を memory に記録
 - **work:** Issue #3201 の memory 記録（pr.edit read:org 解消・pr.ready 新設）を追加
 - **work:** SPEC #3206 PR 作成と conflict-marker lesson の memory を記録
-- **work:** Issue Monitor 多重起動 root-cause lesson を memory に記録
+- **work:** Issues 多重起動 root-cause lesson を memory に記録
 - **ci:** Re-trigger checks (docker.io レジストリ transient flake の再実行)
 - **work:** Quick issue 撤回の設計判断を memory に記録
 - **work:** 2 レーン workflow 再整理 (SPEC-3245) の設計判断を memory に記録
@@ -5598,7 +10568,7 @@ All notable changes to this project will be documented in this file.
 - Restore workspace cleanup readiness
 - Clear stale workspace cleanup cache
 - Prevent launch wizard pending crash
-- Preserve issue monitor origin errors
+- Preserve Issues origin errors
 
 ### Documentation
 
@@ -5636,14 +10606,14 @@ All notable changes to this project will be documented in this file.
 
 - Require SessionStart session id association
 - **hook:** Self-improvement Stop hook を古い gwtd でも graceful degrade させる (#3178)
-- Render issue monitor as canvas window
+- Render Issues as canvas window
 - **test:** Set playwright project root
-- **windows:** Guard issue monitor daemon publish
+- **windows:** Guard Issues daemon publish
 
 ### Features
 
 - Add issue auto-improve monitor
-- Complete issue monitor auto queue
+- Complete Issues auto queue
 
 ### Miscellaneous Tasks
 
