@@ -18008,6 +18008,13 @@ impl Issue8111RootProofMode {
         ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE.with(|mode| mode.set(Some(false)));
         Self
     }
+
+    /// A stage 1 binary: it writes the base store and keeps every base
+    /// identity in the root proof.
+    fn retaining() -> Self {
+        ROOT_PROOF_RETAINS_BASE_IDENTITIES_OVERRIDE.with(|mode| mode.set(Some(true)));
+        Self
+    }
 }
 
 impl Drop for Issue8111RootProofMode {
@@ -18016,15 +18023,11 @@ impl Drop for Issue8111RootProofMode {
     }
 }
 
-/// FR-8111-5: a state that only has the version 1 root proof migrates on the
-/// next publication, and the root proof keeps confirming on its own.
-#[test]
-fn issue_8111_root_proof_only_state_migrates_into_the_base_store() {
-    let temp = tempfile::tempdir().unwrap();
-    let (works, closes, mut second) = issue_8111_compacted_close_fixture(temp.path());
-    // What a binary that predates the base store leaves behind.
+/// What a binary that predates the base store leaves behind: the version 1
+/// root proof with every inherited identity, no binding and no base store.
+fn issue_8111_strip_base_store(works: &Path) {
     fs::remove_dir_all(works.with_extension("close-proofs.base")).unwrap();
-    let proofs_path = workspace_close_projection_proofs_path(&works);
+    let proofs_path = workspace_close_projection_proofs_path(works);
     let mut proofs: serde_json::Value =
         serde_json::from_slice(&fs::read(&proofs_path).unwrap()).unwrap();
     for snapshot in proofs["snapshots"].as_array_mut().unwrap() {
@@ -18034,9 +18037,20 @@ fn issue_8111_root_proof_only_state_migrates_into_the_base_store() {
             .remove(CLOSE_PROOF_BASE_BINDING);
     }
     fs::write(&proofs_path, serde_json::to_vec_pretty(&proofs).unwrap()).unwrap();
+}
+
+/// FR-8111-5: a stage 1 binary migrates a state that only has the version 1
+/// root proof, and the root proof keeps confirming on its own.
+#[test]
+fn issue_8111_root_proof_only_state_migrates_into_the_base_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let mode = Issue8111RootProofMode::retaining();
+    let (works, closes, mut second) = issue_8111_compacted_close_fixture(temp.path());
+    issue_8111_strip_base_store(&works);
     let inherited_before = issue_8111_root_identities(&works);
 
     issue_8111_publish_updates(&works, &closes, &mut second, 1);
+    drop(mode);
 
     let base = issue_8111_base_identities(&works);
     assert!(
@@ -18052,6 +18066,47 @@ fn issue_8111_root_proof_only_state_migrates_into_the_base_store() {
     issue_8111_confirm(&works, &closes).expect("confirm with the base store");
     fs::remove_dir_all(works.with_extension("close-proofs.base")).unwrap();
     issue_8111_confirm(&works, &closes).expect("confirm from the root proof alone");
+}
+
+/// FR-8111-6 (stage 2): the shipped writer reads a root-proof-only state and a
+/// state a stage 1 binary wrote, moves the inherited identities out of the
+/// root proof, and what it leaves is rejected by a reader that has no base
+/// store (a binary below the supported-version floor reads the root proof
+/// alone).
+#[test]
+fn issue_8111_shipped_writer_prunes_older_states_and_the_root_proof_alone_rejects() {
+    for stage_1_state in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let mode = Issue8111RootProofMode::retaining();
+        let (works, closes, mut second) = issue_8111_compacted_close_fixture(temp.path());
+        issue_8111_strip_base_store(&works);
+        if stage_1_state {
+            issue_8111_publish_updates(&works, &closes, &mut second, 1);
+        }
+        drop(mode);
+        let inherited_before = issue_8111_root_identities(&works);
+
+        issue_8111_publish_updates(&works, &closes, &mut second, 1);
+
+        let base = issue_8111_base_identities(&works);
+        let root = issue_8111_root_identities(&works);
+        assert!(!base.is_empty(), "stage 1 state: {stage_1_state}");
+        assert!(base.is_subset(&inherited_before));
+        assert!(
+            root.is_disjoint(&base),
+            "the root proof no longer lists base identities (stage 1 state: {stage_1_state})"
+        );
+        issue_8111_confirm(&works, &closes).expect("confirm through the base store");
+
+        fs::remove_dir_all(works.with_extension("close-proofs.base")).unwrap();
+        let error = issue_8111_confirm(&works, &closes).expect_err("root proof alone");
+        assert!(
+            error
+                .to_string()
+                .contains("unprojected machine-local close event"),
+            "{error}"
+        );
+    }
 }
 
 /// FR-8111-6: once the root proof stops listing base identities, confirmation
@@ -18085,9 +18140,11 @@ fn issue_8111_pruned_root_proof_confirms_through_the_bound_base_store() {
 
     // A retaining writer after a pruned one keeps the binding pruned: the
     // root proof cannot claim identities it no longer lists.
+    let mode = Issue8111RootProofMode::retaining();
     for _ in 0..2 {
         issue_8111_publish_updates(&works, &closes, &mut second, 1);
     }
+    drop(mode);
     issue_8111_confirm(&works, &closes).expect("confirm after a retaining publication");
     assert!(issue_8111_root_identities(&works).is_disjoint(&issue_8111_base_identities(&works)));
     let mode = Issue8111RootProofMode::pruned();
@@ -18192,6 +18249,8 @@ fn issue_8111_unpublished_identities_are_not_promoted() {
 #[test]
 fn issue_8111_base_store_does_not_vouch_for_a_rejected_replayed_close() {
     let temp = tempfile::tempdir().unwrap();
+    // A stage 1 binary wrote the state: the root proof still lists the close.
+    let mode = Issue8111RootProofMode::retaining();
     let (works, closes, _) = issue_8111_compacted_close_fixture(temp.path());
     let base = issue_8111_base_identities(&works);
     let compacted = read_machine_local_workspace_work_events_from_path_read_only(&closes)
@@ -18212,6 +18271,7 @@ fn issue_8111_base_store_does_not_vouch_for_a_rejected_replayed_close() {
     };
     // Leave room in the inline window, then replay the compacted close.
     publish(&|events| drop(events.drain(..events.len() - 10)));
+    drop(mode);
     publish(&|events| events.push(compacted.clone()));
     issue_8111_confirm(&works, &only_compacted).expect("the replayed close is projected");
 
