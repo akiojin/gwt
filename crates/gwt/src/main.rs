@@ -10509,17 +10509,29 @@ fn apply_agent_frontend_dispatch_outcome(
 /// enumeration, the embedded server bind and the first render.
 static PROCESS_STARTED_AT: OnceLock<std::time::Instant> = OnceLock::new();
 
+/// Issue #8105: the moment the tray (or, without one, the published URL) lets a
+/// person open the browser UI. gwt opens no browser itself, so from here until
+/// a page is navigated the process is waiting for the person, not the reverse.
+static STARTUP_OPENABLE_AT: OnceLock<std::time::Instant> = OnceLock::new();
+
 /// Record the startup route exactly once per process.
 ///
 /// The frontend can report readiness again after a reconnect; only the first report
-/// is the startup a user experienced.
-fn record_startup_perf_route_once() {
+/// is the startup a user experienced. `navigation_ms` is that page's time since
+/// its navigation started; see [`gwt::perf::route::startup_route_wait`].
+fn record_startup_perf_route_once(navigation_ms: Option<f64>) {
     static RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if RECORDED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     if let Some(started) = PROCESS_STARTED_AT.get() {
-        gwt::perf::record_route(gwt::perf::PerfRoute::Startup, started.elapsed());
+        let openable = STARTUP_OPENABLE_AT
+            .get()
+            .map(|openable| openable.saturating_duration_since(*started));
+        gwt::perf::record_route(
+            gwt::perf::PerfRoute::Startup,
+            gwt::perf::route::startup_route_wait(started.elapsed(), openable, navigation_ms),
+        );
     }
 }
 
@@ -11210,6 +11222,7 @@ fn main() -> std::io::Result<()> {
     if tray_icon_handle.is_some() {
         gwt::perf::startup::mark(gwt::perf::startup::StartupPhase::TrayReady);
     }
+    let _ = STARTUP_OPENABLE_AT.set(std::time::Instant::now());
 
     // Mark the URL on the tray lock file so a concurrent `gwt`
     // launch and `gwt open` invocation can read it back. Best effort —
@@ -11598,7 +11611,10 @@ fn main() -> std::io::Result<()> {
                 // Issue #4145 AC-1: the frontend mounting its initial surfaces is the
                 // app's own definition of "ready", and the gate agent panes
                 // wait on, so it closes the startup route.
-                let surface_ready = matches!(event, FrontendEvent::StartupAutoResumeReady { .. });
+                let surface_ready = match &event {
+                    FrontendEvent::StartupAutoResumeReady { navigation_ms } => Some(*navigation_ms),
+                    _ => None,
+                };
                 // Phase 0 perf instrumentation (measure-first): time the handler
                 // on the main event-loop thread so a synchronous repo-scaling
                 // handler that freezes the GUI is diagnosable, and inter-event
@@ -11606,8 +11622,8 @@ fn main() -> std::io::Result<()> {
                 let dispatch_started = std::time::Instant::now();
                 let events = app.handle_frontend_event_in_scope(client_id, event, &scope);
                 let completed_at = std::time::Instant::now();
-                if surface_ready {
-                    record_startup_perf_route_once();
+                if let Some(navigation_ms) = surface_ready {
+                    record_startup_perf_route_once(navigation_ms);
                     board_daemon_subscribers.sync(app, proxy.clone());
                 }
                 log_frontend_timing(

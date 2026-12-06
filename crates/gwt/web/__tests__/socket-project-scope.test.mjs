@@ -43,6 +43,7 @@ function fixture({ routeProjectKey = null } = {}) {
     URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, hubReconnectTimer: null, pendingHubMessages: [],
     pendingMessages: [], reconnectTimer: null, socketReceiveDispatcherGeneration: 0, socketInputHandoff: null,
     startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [], earlyReadySocket: null,
+    performance: { now: () => 0 },
     requestAnimationFrame(callback) { context.startupFrames.push(callback); return context.startupFrames.length; },
     cancelAnimationFrame() {},
     setTimeout(callback) { context.startupTimers.push(callback); return context.startupTimers.length; },
@@ -855,13 +856,15 @@ test("a queued startup notification ignores a route that became missing", () => 
       setTimeout() {}, clearTimeout() {}, cancelAnimationFrame() {},
       requestAnimationFrame(callback) { queued.push(callback); },
       send(message) { sent.push(message); },
+      performance: { now: () => 887.5 },
     });
     vm.runInContext(functionSource('sendStartupAutoResumeReady'), context);
     context.sendStartupAutoResumeReady();
     context.routeProjectMissing = missing;
     queued[0]();
     assert.equal(sent.length, missing ? 0 : 1);
-    if (!missing) assert.equal(sent[0].kind, 'startup_auto_resume_ready');
+    // Issue #8105: the page reports its own time since navigation with readiness.
+    if (!missing) assert.deepEqual({ ...sent[0] }, { kind: 'startup_auto_resume_ready', navigation_ms: 887.5 });
   }
 });
 

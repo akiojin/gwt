@@ -7320,7 +7320,9 @@ pub(super) fn handle_startup_auto_resume_ready(
     let (mut events, completion) = with_inline_startup_admission(runtime, |runtime| {
         runtime.handle_frontend_event(
             client_id.to_string(),
-            FrontendEvent::StartupAutoResumeReady {},
+            FrontendEvent::StartupAutoResumeReady {
+                navigation_ms: None,
+            },
         )
     });
     events.extend(completion);

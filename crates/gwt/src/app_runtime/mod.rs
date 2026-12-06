@@ -12606,7 +12606,7 @@ impl AppRuntime {
                 self.agent_switch_events(context, &client_id, action)
             }
             FrontendEvent::RefreshUsage => self.request_usage_refresh_events(),
-            FrontendEvent::StartupAutoResumeReady {} => {
+            FrontendEvent::StartupAutoResumeReady { .. } => {
                 if self.agent_maintenance.busy {
                     self.agent_maintenance.deferred_startup_ready = true;
                     Vec::new()
