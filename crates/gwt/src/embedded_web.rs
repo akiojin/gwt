@@ -15,8 +15,14 @@
 //! the routing source of truth. A missing file fails the build at
 //! `include_str!` / `include_bytes!` time instead of 404ing in production.
 
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    sync::{Mutex, OnceLock},
+};
+
 use axum::{
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 
@@ -26,8 +32,9 @@ const CSS_CONTENT_TYPE: &str = "text/css; charset=utf-8";
 const FONT_CONTENT_TYPE: &str = "font/woff2";
 const ICON_CONTENT_TYPE: &str = "image/x-icon";
 
-/// First-party sources change on every build; never serve them stale.
-const MUTABLE_CACHE_CONTROL: &str = "no-store, max-age=0";
+/// First-party sources change on every build; never serve them stale. The
+/// browser keeps them but revalidates on every use (see [`revalidated`]).
+const MUTABLE_CACHE_CONTROL: &str = "no-cache";
 /// Fonts are immutable binaries; let the browser cache them aggressively.
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
@@ -458,23 +465,68 @@ pub fn app_js() -> &'static str {
 }
 
 /// Builds the response for one [`StaticAsset`] manifest entry.
-pub fn static_asset_response(asset: &'static StaticAsset) -> Response {
-    let mut response = match asset.body {
-        AssetBody::Text(text) => text.into_response(),
-        AssetBody::Bytes(bytes) => bytes.into_response(),
+pub fn static_asset_response(asset: &'static StaticAsset, request: &HeaderMap) -> Response {
+    let bytes = match asset.body {
+        AssetBody::Text(text) => text.as_bytes(),
+        AssetBody::Bytes(bytes) => bytes,
+    };
+    revalidated(request, bytes, asset.content_type, asset.cache_control)
+}
+
+/// Issue #8106: a Project switch is a page navigation that requests every
+/// asset again. Each response carries a content validator, and a request that
+/// already holds that content gets `304` without the body, so the browser
+/// reuses its copy (and its compiled code) and a new build is still picked up
+/// on the next request.
+fn revalidated(
+    request: &HeaderMap,
+    body: &'static [u8],
+    content_type: &'static str,
+    cache_control: Option<&'static str>,
+) -> Response {
+    let etag = content_etag(body);
+    let current = request
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|candidate| candidate.trim().trim_start_matches("W/") == etag);
+    let mut response = if current {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut response = body.into_response();
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        response
     };
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(asset.content_type),
-    );
-    if let Some(cache_control) = asset.cache_control {
+    headers.insert(header::ETAG, etag);
+    if let Some(cache_control) = cache_control {
         headers.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static(cache_control),
         );
     }
     response
+}
+
+/// Validator of one embedded payload, hashed once per process.
+fn content_etag(body: &'static [u8]) -> HeaderValue {
+    static ETAGS: OnceLock<Mutex<HashMap<usize, HeaderValue>>> = OnceLock::new();
+    let mut etags = ETAGS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    etags
+        .entry(body.as_ptr() as usize)
+        .or_insert_with(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            body.hash(&mut hasher);
+            HeaderValue::from_str(&format!("\"{:x}-{:016x}\"", body.len(), hasher.finish()))
+                .expect("a hexadecimal validator is a valid header value")
+        })
+        .clone()
 }
 
 /// Issue #4538 AC-1: deterministic, path-free answer for a per-project URL
@@ -484,9 +536,9 @@ const PROJECT_NOT_FOUND_HTML: &str = include_str!("../web/project-not-found.html
 
 /// `GET /p/<repo_hash>`: the shared entrypoint for a canonical ProjectKey,
 /// otherwise the not-found page. Never touches the filesystem.
-pub fn project_route_response(repo_hash: &str) -> Response {
+pub fn project_route_response(repo_hash: &str, request: &HeaderMap) -> Response {
     if gwt_core::repo_hash::ProjectKey::parse(repo_hash).is_ok() {
-        static_asset_response(&STATIC_ASSETS[0])
+        static_asset_response(&STATIC_ASSETS[0], request)
     } else {
         project_not_found_response()
     }
@@ -507,14 +559,13 @@ pub fn project_not_found_response() -> Response {
 
 /// Builds the response for one [`RootJsModuleAsset`] manifest entry
 /// (JavaScript content type + mutable cache policy).
-pub fn root_js_module_response(asset: RootJsModuleAsset) -> impl IntoResponse {
+pub fn root_js_module_response(asset: RootJsModuleAsset, request: &HeaderMap) -> Response {
     debug_assert!(asset.source.contains(asset.marker));
-    (
-        [
-            (header::CONTENT_TYPE, JS_CONTENT_TYPE),
-            (header::CACHE_CONTROL, MUTABLE_CACHE_CONTROL),
-        ],
-        asset.source,
+    revalidated(
+        request,
+        asset.source.as_bytes(),
+        JS_CONTENT_TYPE,
+        Some(MUTABLE_CACHE_CONTROL),
     )
 }
 
