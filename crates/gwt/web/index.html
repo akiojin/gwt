@@ -36,25 +36,36 @@
         document.head.append(projectApp);
         try {
           var origin = (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host;
+          // Held only until app.js adopts them. If it never does (a module
+          // failed to load), nothing may keep buffering: close both, and a
+          // later app.js opens its own connections and fresh snapshots.
+          var held = [];
+          var abandon = function () {
+            held.forEach(function (entry) {
+              if (!entry.early.events) return;
+              entry.early.events = null;
+              if (window[entry.name] === entry.early) window[entry.name] = null;
+              try { entry.early.socket.close(); } catch (e) { /* already closed */ }
+            });
+          };
+          var hold = function (name, url, projectKey) {
+            var socket = new WebSocket(url);
+            var early = { projectKey: projectKey, socket: socket, events: [] };
+            socket.addEventListener("open", function () {
+              socket.send('{"kind":"frontend_ready"}');
+            });
+            socket.addEventListener("message", function (event) {
+              if (!early.events) return;
+              early.events.push(event);
+              if (early.events.length > 2048) abandon();
+            });
+            held.push({ name: name, early: early });
+            window[name] = early;
+          };
           // The Hub connection is created first, as app.js creates them.
-          var hubSocket = new WebSocket(origin + "/ws");
-          var earlyHub = { socket: hubSocket, events: [] };
-          hubSocket.addEventListener("open", function () {
-            hubSocket.send('{"kind":"frontend_ready"}');
-          });
-          hubSocket.addEventListener("message", function (event) {
-            if (earlyHub.events) earlyHub.events.push(event);
-          });
-          window.__gwtEarlyHubSocket = earlyHub;
-          var socket = new WebSocket(origin + "/ws?repo_hash=" + match[1]);
-          var early = { projectKey: match[1], socket: socket, events: [] };
-          socket.addEventListener("open", function () {
-            socket.send('{"kind":"frontend_ready"}');
-          });
-          socket.addEventListener("message", function (event) {
-            if (early.events) early.events.push(event);
-          });
-          window.__gwtEarlyProjectSocket = early;
+          hold("__gwtEarlyHubSocket", origin + "/ws", null);
+          hold("__gwtEarlyProjectSocket", origin + "/ws?repo_hash=" + match[1], match[1]);
+          window.setTimeout(abandon, 30000);
         } catch (e) {
           /* app.js opens the connection itself */
         }

@@ -241,6 +241,7 @@ test.describe("SPEC #3820 route budget gate", () => {
         await writeFile(join(out, `route-budget-gate-${theme}.json`), evidence + "\n");
       }
       expect(gated.filter(route => !(route.budget > 0)).map(route => route.path), "routes without a #3700 budget").toEqual([]);
+      expect(observed.n, "P03 switches recorded by route:project.switch").toBeGreaterThanOrEqual(Math.ceil(GATE_SAMPLES * 0.9));
       expect(switches.filter(sample => !(sample.transferred_bytes < 256 * 1024)), "switches that downloaded their assets again").toEqual([]);
       // Not socket_ms < app_js_ms: a revalidated app.js can arrive within 0.1 ms of the connection.
       expect(switches.filter(sample => !sample.socket_while_parsing), "switches that connected only after the document was parsed").toEqual([]);

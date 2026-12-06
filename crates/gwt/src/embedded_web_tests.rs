@@ -1838,8 +1838,14 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
     let index = index_html();
     assert!(
         index.contains("socket.send('{\"kind\":\"frontend_ready\"}');")
-            && index.contains("window.__gwtEarlyProjectSocket = early;"),
-        "expected the entrypoint to open the Project connection early",
+            && index.contains("hold(\"__gwtEarlyHubSocket\", origin + \"/ws\", null);")
+            && index.contains("hold(\"__gwtEarlyProjectSocket\", origin + \"/ws?repo_hash=\" + match[1], match[1]);"),
+        "expected the entrypoint to open the Hub and Project connections early, in that order",
+    );
+    assert!(
+        index.contains("if (early.events.length > 2048) abandon();")
+            && index.contains("window.setTimeout(abandon, 30000);"),
+        "expected connections the app never adopts to stop buffering",
     );
     assert!(
         html.contains("const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;")
