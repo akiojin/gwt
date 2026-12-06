@@ -2593,14 +2593,16 @@ mod tests {
         );
     }
 
+    /// Outlives any timeout a test hands it, so the timeout — never the
+    /// command's own exit — ends the run however late the caller is scheduled.
     fn slow_command() -> std::process::Command {
         if cfg!(windows) {
             let mut command = gwt_core::process::hidden_command("powershell");
-            command.args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 250"]);
+            command.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
             command
         } else {
             let mut command = gwt_core::process::hidden_command("sh");
-            command.args(["-c", "sleep 0.25"]);
+            command.args(["-c", "sleep 30"]);
             command
         }
     }
@@ -4146,7 +4148,7 @@ prunable gitdir file points to non-existent location
         let err = run_command_with_timeout(
             &mut command,
             "git push origin --delete feature/slow",
-            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(100),
         )
         .unwrap_err();
 

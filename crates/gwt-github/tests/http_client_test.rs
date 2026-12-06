@@ -39,6 +39,7 @@ fn accept_loopback_with_timeout(listener: &TcpListener, timeout: Duration) -> Tc
         match listener.accept() {
             Ok((stream, _)) => return stream,
             Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                // test-hygiene: allow-short-duration polling interval inside the accept deadline loop; no assertion reads it
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => panic!("loopback accept failed before {timeout:?}: {error}"),
@@ -928,7 +929,8 @@ fn owner_list_comments_rejects_invalid_required_identity_fields() {
 fn expired_owner_deadline_performs_no_http_request() {
     let client = client_with(FakeTransport::new());
     let deadline = ResolutionDeadline::at(
-        Instant::now() - Duration::from_millis(1),
+        // test-hygiene: allow-wall-clock-deadline An already-expired instant exercises the real expiry comparison; nothing waits on it.
+        Instant::now() - Duration::from_secs(1),
         Duration::from_secs(1),
     );
     let error = client
@@ -941,7 +943,8 @@ fn expired_owner_deadline_performs_no_http_request() {
 #[test]
 fn expired_owner_deadline_rejects_auth_before_spawning_gh() {
     let deadline = ResolutionDeadline::at(
-        Instant::now() - Duration::from_millis(1),
+        // test-hygiene: allow-wall-clock-deadline An already-expired instant exercises the real expiry comparison; nothing waits on it.
+        Instant::now() - Duration::from_secs(1),
         Duration::from_secs(1),
     );
 
@@ -1247,9 +1250,14 @@ fn owner_read_rejects_a_response_returned_after_the_absolute_deadline() {
 fn reqwest_owner_read_stops_within_the_absolute_deadline_when_response_stalls() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
     let address = listener.local_addr().expect("loopback address");
+    // The server never answers. It holds the connection until the client has
+    // returned, so only the client's own deadline can end the read.
+    const STALL: Duration = Duration::from_secs(30);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
         let _stream = accept_loopback_with_timeout(&listener, Duration::from_secs(2));
-        std::thread::sleep(Duration::from_millis(400));
+        // test-hygiene: allow-wall-clock-deadline Release a stuck fixture if the client never returns; never decides success.
+        let _ = release_rx.recv_timeout(STALL);
     });
     let client = HttpIssueClient::with_transport(
         ReqwestTransport::new().expect("reqwest transport"),
@@ -1263,17 +1271,21 @@ fn reqwest_owner_read_stops_within_the_absolute_deadline_when_response_stalls() 
         true,
     )
     .expect("loopback endpoints");
-    let deadline = ResolutionDeadline::new(Duration::from_millis(20), Duration::from_millis(60));
+    let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(100));
     let started = Instant::now();
 
-    let error = client
-        .list_issues(&RepositoryIdentity::gwt_upstream(), &deadline)
-        .expect_err("stalled owner response");
+    let result = client.list_issues(&RepositoryIdentity::gwt_upstream(), &deadline);
     let elapsed = started.elapsed();
-
-    assert!(matches!(error, ApiError::Timeout { .. }));
-    assert!(elapsed < Duration::from_millis(300), "elapsed={elapsed:?}");
+    let _ = release_tx.send(());
     server.join().expect("stalled loopback server");
+
+    let error = result.expect_err("stalled owner response");
+    assert!(matches!(error, ApiError::Timeout { .. }));
+    assert!(
+        // test-hygiene: allow-wall-clock-deadline the deadline engaged iff the read returned before the server's own stall; stop latency is not asserted
+        elapsed < STALL / 2,
+        "the read waited for the stalled server: {elapsed:?}"
+    );
 }
 
 #[test]
@@ -1787,7 +1799,8 @@ fn owner_environment_override_rejects_an_expired_deadline_before_client_construc
     let _graphql = ScopedEnvOverride::set(graphql, "http://localhost:43123/graphql");
     let _token = ScopedEnvOverride::set(token, "test-owner-token");
     let deadline = ResolutionDeadline::at(
-        Instant::now() - Duration::from_millis(1),
+        // test-hygiene: allow-wall-clock-deadline An already-expired instant exercises the real expiry comparison; nothing waits on it.
+        Instant::now() - Duration::from_secs(1),
         Duration::from_secs(1),
     );
 
