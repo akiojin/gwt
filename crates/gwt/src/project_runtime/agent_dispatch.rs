@@ -3373,6 +3373,11 @@ impl AgentDispatchCapture {
             if captured.id != id {
                 return Err("close target changed before dispatch".into());
             }
+            // A requester that left while this worker was stalled can no longer
+            // observe the result; the Owner keeps the same incarnation instead.
+            if self.clients.scope(&client_id).is_none() {
+                return Err("requester disconnected before close acceptance".into());
+            }
             captured.accepted = true;
             if let Some(runtime) = captured.runtime.as_ref() {
                 runtime
