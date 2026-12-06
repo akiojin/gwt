@@ -105,3 +105,12 @@ GWT_PLAYWRIGHT_NODE_MODULES="${TMPDIR:-/tmp}/gwt-playwright-1.65.1/node_modules"
 
 4 番目の引数が、URL の公開からページを開くまでの待ち時間（ms）である。
 Playwright は `scripts/run-visual-tests.sh` が導入する `gwt-playwright-<version>` を使う。
+
+## 6. SPEC #3820 inventory（AC-4）
+
+2026-12-06 に SPEC #3820 の `inventory` section を更新した。
+
+- P01 起動 の行: 現在値を treatment の「公開直後に開く」条件（p50 611.7 / p95 1083.4 / 最悪 1126.3 ms、n=20）にし、
+  状態を controlled local PASS にした。終点の列に、除く区間を書き加えた。
+- 末尾に「Issue #8105: P01 の計測境界の修正（2026-12-06）」を追加した。原因、§3 の 4 条件の値、未測定の項目、
+  2026-12-06 より前の P01 の値が放置時間を含む母集団であることを記録した。
