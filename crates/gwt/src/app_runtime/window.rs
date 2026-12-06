@@ -713,7 +713,11 @@ impl AppRuntime {
     /// existing [`Self::start_window`] primitive. `Agent` windows re-spawn
     /// through the persisted Session (the same resume path the Workspace /
     /// Board resume buttons use) bound to the existing window id.
-    pub(crate) fn restart_window_events(&mut self, id: &str) -> Vec<OutboundEvent> {
+    pub(crate) fn restart_window_events(
+        &mut self,
+        client_id: &str,
+        id: &str,
+    ) -> Vec<OutboundEvent> {
         let Some(address) = self.window_lookup.get(id).cloned() else {
             return Vec::new();
         };
@@ -739,7 +743,20 @@ impl AppRuntime {
         let preset = window.preset;
 
         if preset == WindowPreset::Agent {
-            return self.restart_agent_window_in_place(&address.tab_id, &address.raw_id);
+            // SPEC #3340 FR-012 / AS-08: a refused Restart answers the client
+            // that asked, with the reason, instead of doing nothing.
+            return self
+                .restart_agent_window_in_place(&address.tab_id, &address.raw_id)
+                .unwrap_or_else(|reason| {
+                    vec![OutboundEvent::reply(
+                        client_id,
+                        BackendEvent::WindowCommandError {
+                            id: id.to_string(),
+                            operation: "restart".into(),
+                            message: reason.into(),
+                        },
+                    )]
+                });
         }
 
         // Clear any stale "restored window is paused" detail before relaunching

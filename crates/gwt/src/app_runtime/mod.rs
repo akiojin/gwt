@@ -12752,7 +12752,7 @@ impl AppRuntime {
                 },
             )],
             FrontendEvent::StopWindow { id } => self.stop_window_events(&id),
-            FrontendEvent::RestartWindow { id } => self.restart_window_events(&id),
+            FrontendEvent::RestartWindow { id } => self.restart_window_events(&client_id, &id),
             FrontendEvent::TerminalInput { id, data } => self.terminal_input_events(&id, &data),
             FrontendEvent::LoadPmConversation { id } => {
                 self.load_pm_conversation_events(context, client_id, &id)
