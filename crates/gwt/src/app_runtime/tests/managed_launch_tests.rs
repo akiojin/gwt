@@ -3556,7 +3556,7 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     let _ = runtime.launch_wizard_cache.agent_preferences();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    runtime.restart_window_events(&codex_id);
+    runtime.restart_window_events("client-1", &codex_id);
     runtime.create_window_events(&runtime.test_context(), WindowPreset::Claude, None);
     let pending = runtime
         .pending_launch_completions
