@@ -92,22 +92,31 @@ fn distribute_to_worktree_materializes_claude_and_codex_skill_bundles() {
     let dir = tempfile::tempdir().expect("tempdir");
     init_git_repo(dir.path());
 
+    let mut retired_assets = Vec::new();
+    for provider in [".claude", ".codex", ".gwt/hermes"] {
+        for alias in ["gwt-build-spec", "gwt-fix-issue", "gwt-register-spec"] {
+            retired_assets.push(
+                dir.path()
+                    .join(format!("{provider}/skills/{alias}/SKILL.md")),
+            );
+        }
+    }
+    for alias in ["gwt-build-spec", "gwt-fix-issue"] {
+        retired_assets.push(dir.path().join(format!(".claude/commands/{alias}.md")));
+    }
+    for asset in &retired_assets {
+        fs::create_dir_all(asset.parent().unwrap()).unwrap();
+        fs::write(asset, "previously distributed alias").unwrap();
+    }
+
     let report = distribute_to_worktree(dir.path()).expect("distribute bundle");
 
     assert!(report.files_written > 0, "bundle must write files");
-    // Issue #4741: the legacy aliases only forward; the delivery contract
-    // lives in gwt-execute.
-    for alias in ["gwt-build-spec", "gwt-fix-issue"] {
-        let relative = format!("skills/{alias}/SKILL.md");
-        let claude = fs::read_to_string(dir.path().join(".claude").join(&relative)).unwrap();
-        let codex = fs::read_to_string(dir.path().join(".codex").join(&relative)).unwrap();
-        assert_eq!(
-            claude, codex,
-            "{alias} must have identical delivered aliases"
-        );
+    for asset in retired_assets {
         assert!(
-            claude.contains("Alias for [gwt-execute](../gwt-execute/SKILL.md)"),
-            "{alias} must forward to gwt-execute"
+            !asset.exists(),
+            "retired alias remains at {}",
+            asset.display()
         );
     }
     for skill in ["gwt-execute", "gwt-verify", "gwt-manage-pr"] {

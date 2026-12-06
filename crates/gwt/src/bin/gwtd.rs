@@ -162,8 +162,8 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     ("discuss", "gwt-discussion exit CLI (SPEC-1935)"),
     ("discussion", "Persist/update Git-managed discussion notes"),
     ("plan", "gwt-plan-spec exit CLI (SPEC-1935)"),
-    ("build", "gwt-build-spec exit CLI (SPEC-1935)"),
-    ("register", "gwt-register-spec exit CLI (SPEC-2784)"),
+    ("build", "gwt-execute exit CLI (SPEC-1935)"),
+    ("register", "gwt-register-issue exit CLI (SPEC-2784)"),
     ("pane", "Inspect and control live agent panes"),
     (
         "pm",
@@ -742,7 +742,7 @@ fn format_plan_help() -> String {
 
 fn format_build_help() -> String {
     [
-        "build.* — gwt-build-spec state operations via JSON envelope.",
+        "build.* — gwt-execute state operations via JSON envelope.",
         "",
         "Usage:",
         "  gwtd <<'JSON'",
@@ -778,7 +778,7 @@ fn format_execution_help() -> String {
         "",
         "Notes:",
         "  Settlement binds to GWT_SESSION_ID; a successful build.complete also",
-        "  settles the record for gwt-build-spec flows. Blocked is not done.",
+        "  settles the record for gwt-execute flows. Blocked is not done.",
         "  execution.adopt takes over another session's active record with an",
         "  audited params.reason (crash recovery / handoff) only when integrity",
         "  is valid. For an integrity-failed ECR or generation ledger, use",
@@ -857,7 +857,7 @@ fn format_verify_help() -> String {
 
 fn format_register_help() -> String {
     [
-        "register.* — gwt-register-spec state operations via JSON envelope.",
+        "register.* — gwt-register-issue state operations via JSON envelope.",
         "",
         "Usage:",
         "  gwtd <<'JSON'",

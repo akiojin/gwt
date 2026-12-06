@@ -6,7 +6,7 @@ This skill is a **mandatory preflight step** before:
 
 - `gwt-discussion`
 - `gwt-register-issue`
-- `gwt-fix-issue`
+- `gwt-execute`
 - any visible workflow that must decide an existing SPEC/Issue owner
 
 Establish sufficient duplicate/owner coverage before creating a new SPEC or Issue. Query variations help when terminology or ownership is uncertain; reuse current evidence when it already answers the question.

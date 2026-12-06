@@ -118,7 +118,7 @@ After enough signal:
 | Duplicate Check | Chosen Path | Action |
 |---|---|---|
 | EXISTING-SPEC | EXISTING-SPEC | Skip to Phase 4 (clarify owning SPEC) |
-| EXISTING-ISSUE | EXISTING-ISSUE | Hand off to `gwt-fix-issue` |
+| EXISTING-ISSUE | EXISTING-ISSUE | Hand off to `gwt-execute` |
 | CLEAN | NEW-SPEC | Continue to Phase 2 (domain discovery) |
 | CLEAN | ISSUE | Hand off to `gwt-register-issue` |
 | AMBIGUOUS | -- | Present candidates to user, ask to disambiguate |

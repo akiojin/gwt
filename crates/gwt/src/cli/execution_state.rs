@@ -6,8 +6,8 @@
 //! execution lifecycle machine-visible independent of skill state: the Stop
 //! gate (`hook/execution_control_stop_check`) keeps the session working until
 //! the record is settled, even when the agent never called `build.start`
-//! (T-108/T-109, AS-30), so a plain-Issue `$gwt-fix-issue` launch cannot
-//! bypass the lifecycle that `$gwt-build-spec` follows.
+//! (T-108/T-109, AS-30), so a plain-Issue launch follows the same lifecycle
+//! as a design-required launch through `$gwt-execute`.
 //!
 //! Settlement is explicit: `execution.complete` marks the execution done,
 //! `execution.blocked` records a terminal blocked exit with the blocker
@@ -37285,7 +37285,7 @@ exit 1
                     panic!("Stop must warn without blocking completed work: {output:?}");
                 };
                 assert!(
-                    message.contains("build") || message.contains("gwt-build-spec"),
+                    message.contains("build") || message.contains("gwt-execute"),
                     "{message}"
                 );
                 assert_eq!(record_contents(dir.path()).unwrap(), completed_bytes);
