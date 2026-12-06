@@ -1245,7 +1245,8 @@ fn embedded_web_assets_answer_a_matching_validator_without_a_body() {
         .find(|asset| asset.route == "/app.js")
         .unwrap();
     let module = root_js_module_assets()[0];
-    let responses: [(&str, Box<dyn Fn(&HeaderMap) -> axum::response::Response>); 3] = [
+    type Respond<'a> = Box<dyn Fn(&HeaderMap) -> axum::response::Response + 'a>;
+    let responses: [(&str, Respond<'_>); 3] = [
         (
             "/app.js",
             Box::new(|headers| static_asset_response(app, headers)),
