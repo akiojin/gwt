@@ -67,7 +67,7 @@ Priority-ordered list of concrete improvements:
 To act on these findings:
 1. Pick the top 1-3 proposals
 2. Use `gwt-discussion` to create improvement SPECs
-3. Follow the normal gwt-plan-spec → gwt-build-spec pipeline
+3. Follow the normal gwt-plan-spec → gwt-execute pipeline
 4. Run `gwt-arch-review` again after implementation to verify improvement
 ```
 

@@ -29,23 +29,23 @@ Blocking items:
 - A2. <traceability gap>
 
 Next:
-- gwt-build-spec (on CLEAR)
+- gwt-execute (on CLEAR)
 - self-repair and rerun (on AUTO-FIXABLE)
 - ask user for decision (on NEEDS-DECISION)
 ```
 
 **Decision rule:**
 
-- **CLEAR** — implementation may proceed through `gwt-build-spec`
+- **CLEAR** — implementation may proceed through `gwt-execute`
 - **AUTO-FIXABLE** — repair the artifact set in-place and rerun the quality gate
 - **NEEDS-DECISION** — report points to the exact user decision or unresolved ambiguity
 
 **Boundary:** CLEAR means artifacts are ready for execution. It does not mean the SPEC is
-complete — completion requires post-implementation reconciliation in `gwt-build-spec`.
+complete — completion requires post-implementation reconciliation in `gwt-execute`.
 
 ## Chain suggestion
 
-On `CLEAR` verdict, suggest proceeding to `gwt-build-spec` for implementation.
+On `CLEAR` verdict, suggest proceeding to `gwt-execute` for implementation.
 
 ## Lightweight mode
 
