@@ -36,7 +36,8 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 5. When the request is a narrow bug, docs, chore, or investigation item and the `Spec Status` allows a plain Issue, create it with JSON operation `issue.create`, applying the autonomous-eligibility defaults below (`"labels":["auto-merge"]` unless the registration opts out).
 6. When the request needs design first, stop plain-Issue creation and hand off to `gwt-discussion` until the design is complete.
 7. When `gwt-discussion` returns a Register Spec action bundle with a title and body file, create the design-required Work Item from this skill:
-   - validate the body against the canonical SPEC sections
+   - check the supplied body against the canonical sections in the
+     [SPEC body template](body-template.md)
    - call JSON operation `issue.spec.create`
    - inject the `spec` body with JSON operation `issue.spec.edit`
    - perform a roundtrip read with JSON operation `issue.spec.section`

@@ -4,7 +4,7 @@
 are actually installed before invoking them. When a runner is missing, the
 skill follows a bounded best-effort auto-install path. If the auto-install
 path is exhausted, the skill records `failed: tooling-missing: <component>`
-in the evidence bundle. Callers (`gwt-build-spec` Phase 3,
+in the evidence bundle. Callers (`gwt-execute` Phase 3,
 `gwt-manage-pr` Pre-PR) treat that as a hard completion blocker.
 
 This contract is the same regardless of project language. The auto-install
@@ -96,6 +96,6 @@ If the environment is hermetic (no internet), the auto-install attempts
 fail fast and the skill records `failed: tooling-missing` with the
 network error preserved verbatim. The caller may either:
 
-- Treat it as a hard block (default behavior in `gwt-build-spec` Phase 3).
+- Treat it as a hard block (default behavior in `gwt-execute` Phase 3).
 - Override with an explicit JSON operation `build.abort` and have the
   user run the tests on a network-reachable host.

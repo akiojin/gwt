@@ -575,10 +575,6 @@ mod tests {
             })
             .collect();
         assert!(
-            dirs.contains(&"gwt-fix-issue"),
-            "missing gwt-fix-issue skill dir"
-        );
-        assert!(
             dirs.contains(&"gwt-register-issue"),
             "missing gwt-register-issue skill dir"
         );
@@ -593,10 +589,6 @@ mod tests {
         assert!(
             dirs.contains(&"gwt-execute"),
             "missing gwt-execute skill dir"
-        );
-        assert!(
-            dirs.contains(&"gwt-build-spec"),
-            "missing gwt-build-spec skill dir"
         );
         assert!(
             dirs.contains(&"gwt-arch-review"),
@@ -636,10 +628,6 @@ mod tests {
             })
             .collect();
         assert!(
-            files.contains(&"gwt-fix-issue.md"),
-            "missing gwt-fix-issue.md command"
-        );
-        assert!(
             files.contains(&"gwt-register-issue.md"),
             "missing gwt-register-issue.md command"
         );
@@ -654,10 +642,6 @@ mod tests {
         assert!(
             files.contains(&"gwt-execute.md"),
             "missing gwt-execute.md command"
-        );
-        assert!(
-            files.contains(&"gwt-build-spec.md"),
-            "missing gwt-build-spec.md command"
         );
         assert!(
             files.contains(&"gwt-arch-review.md"),
@@ -896,19 +880,6 @@ mod tests {
             );
         }
 
-        for relative in [
-            ".claude/skills/gwt-register-spec/SKILL.md",
-            ".codex/skills/gwt-register-spec/SKILL.md",
-        ] {
-            let register_spec = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                register_spec.contains("Alias for [gwt-register-issue]")
-                    && register_spec.contains("gwt-register-issue"),
-                "expected gwt-register-spec to route through gwt-register-issue: {relative}"
-            );
-        }
-
         let issue_command =
             std::fs::read_to_string(workspace_root.join(".claude/commands/gwt-register-issue.md"))
                 .unwrap_or_else(|err| panic!("failed to read gwt-register-issue command: {err}"));
@@ -996,32 +967,6 @@ mod tests {
                 && execute_command.contains(".claude/skills/gwt-execute/SKILL.md"),
             "expected gwt-execute command wrapper to load the canonical execute skill"
         );
-
-        for relative in [
-            ".claude/skills/gwt-build-spec/SKILL.md",
-            ".codex/skills/gwt-build-spec/SKILL.md",
-            ".claude/skills/gwt-fix-issue/SKILL.md",
-            ".codex/skills/gwt-fix-issue/SKILL.md",
-        ] {
-            let alias_skill = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                alias_skill.contains("Alias for [gwt-execute]"),
-                "expected legacy execute skill to route through gwt-execute: {relative}"
-            );
-        }
-
-        for relative in [
-            ".claude/commands/gwt-build-spec.md",
-            ".claude/commands/gwt-fix-issue.md",
-        ] {
-            let alias_command = read_asset_contract(workspace_root.join(relative))
-                .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
-            assert!(
-                alias_command.contains("/gwt:gwt-execute"),
-                "expected legacy execute command to point users at gwt-execute: {relative}"
-            );
-        }
 
         for relative in [
             ".claude/skills/gwt-discussion/SKILL.md",
@@ -1127,7 +1072,7 @@ mod tests {
             assert!(
                 discussion_skill.contains("`gwt-plan-spec`")
                     && discussion_skill.contains("`gwt-register-issue`")
-                    && discussion_skill.contains("`gwt-build-spec`"),
+                    && discussion_skill.contains("`gwt-execute #N`"),
                 "expected discussion skill to hand off through visible task entrypoints in {relative}"
             );
             assert!(
@@ -1686,10 +1631,9 @@ mod tests {
             .unwrap_or_else(|err| panic!("failed to read AGENTS.md: {err}"));
         for needle in [
             "gwt-register-issue",
-            "gwt-fix-issue",
+            "gwt-execute",
             "gwt-discussion",
             "gwt-plan-spec",
-            "gwt-build-spec",
             "gwt-arch-review",
             "gwt-search",
             "gwt-agent",
@@ -1759,7 +1703,7 @@ mod tests {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             assert!(
-                content.contains("gwt-plan-spec") && content.contains("gwt-build-spec"),
+                content.contains("gwt-plan-spec") && content.contains("gwt-execute"),
                 "expected current plan/build chain guidance in {relative}"
             );
             assert!(
@@ -2069,12 +2013,12 @@ mod tests {
 
         // Verify all distribution targets exist
         assert!(wt.join(".claude/skills/gwt-manage-pr/SKILL.md").exists());
-        assert!(wt.join(".claude/skills/gwt-fix-issue/SKILL.md").exists());
+        assert!(wt.join(".claude/skills/gwt-execute/SKILL.md").exists());
         assert!(wt.join(".codex/skills/gwt-manage-pr/SKILL.md").exists());
-        assert!(wt.join(".codex/skills/gwt-fix-issue/SKILL.md").exists());
+        assert!(wt.join(".codex/skills/gwt-execute/SKILL.md").exists());
         assert!(!wt.join(".agents/skills/gwt-manage-pr/SKILL.md").exists());
         assert!(wt.join(".claude/commands/gwt-manage-pr.md").exists());
-        assert!(wt.join(".claude/commands/gwt-fix-issue.md").exists());
+        assert!(wt.join(".claude/commands/gwt-execute.md").exists());
         for retired in [
             ".claude/skills/gwt-pr/SKILL.md",
             ".codex/skills/gwt-pr/SKILL.md",

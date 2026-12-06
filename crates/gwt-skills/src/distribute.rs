@@ -28,7 +28,6 @@ const PM_SHARED_SKILLS: &[&str] = &[
     "gwt-feedback",
     "gwt-plan-spec",
     "gwt-register-issue",
-    "gwt-register-spec",
     "gwt-search",
 ];
 
@@ -856,19 +855,17 @@ mod tests {
 
         distribute_to_worktree_for_targets(dir.path(), &[ManagedAssetTarget::Hermes]).unwrap();
 
-        let skill_md = dir
-            .path()
-            .join(".gwt/hermes/skills/gwt-build-spec/SKILL.md");
+        let skill_md = dir.path().join(".gwt/hermes/skills/gwt-execute/SKILL.md");
         assert!(skill_md.exists(), "expected {}", skill_md.display());
         assert!(
             !dir.path()
-                .join(".claude/skills/gwt-build-spec/SKILL.md")
+                .join(".claude/skills/gwt-execute/SKILL.md")
                 .exists(),
             "Hermes launch must not materialize Claude Code skills"
         );
         assert!(
             !dir.path()
-                .join(".codex/skills/gwt-build-spec/SKILL.md")
+                .join(".codex/skills/gwt-execute/SKILL.md")
                 .exists(),
             "Hermes launch must not materialize Codex skills"
         );

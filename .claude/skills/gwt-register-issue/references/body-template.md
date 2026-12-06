@@ -1,11 +1,11 @@
 # SPEC body template
 
 The 8 required sections, in canonical order. Copy this skeleton, fill in
-each section, and pass the resulting file to `gwt-register-spec` via
+each section, and pass the resulting file to `gwt-register-issue` via
 `body_path`.
 
 The H1 line MUST equal the GitHub Issue title (the same `SPEC: <title>` you
-pass as `title`). See `validation-rules.md` for the full rule set.
+pass as `title`).
 
 ```markdown
 # SPEC: <one-line work name>
@@ -114,7 +114,7 @@ FR-002, …) — gaps cause a Format validation issue.>
 
 - Listing `FR-001` and `FR-003` but no `FR-002` — Format validation fails.
 - Adding `[NEEDS CLARIFICATION]` markers and forgetting to resolve them
-  before calling `gwt-register-spec`. Use `gwt-discussion` to resolve them
+  before calling `gwt-register-issue`. Use `gwt-discussion` to resolve them
   first.
 - Using `**Functional Requirements**` or English-only section headings
   instead of the canonical Japanese names. The validator looks for exact

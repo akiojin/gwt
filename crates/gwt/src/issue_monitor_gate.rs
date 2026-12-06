@@ -802,7 +802,7 @@ mod tests {
         // The template used to lack `## 受け入れ基準`, so every template-shaped
         // SPEC fell to needs_human.
         let template =
-            include_str!("../../../.claude/skills/gwt-register-spec/references/body-template.md");
+            include_str!("../../../.claude/skills/gwt-register-issue/references/body-template.md");
         let c = classify_acceptance_criteria(template);
         assert!(
             c.machine_checkable,
