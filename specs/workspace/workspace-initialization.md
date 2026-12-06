@@ -3,7 +3,7 @@ id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -221,6 +221,16 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-053**: `PROTECTED_BRANCHES = ["main", "master", "develop"]` は branch ref レベルの保護として維持する。worktree レベルの保護とは分離する。worktree の作成・削除は user 自由とする。（2026-05-20 Update）
 - **FR-054**: 既存の local `main`／`master`／`develop` worktree が残置されている場合、gwt はそれを削除しない（FR-049 を再確認）。auto-select もしない（FR-052）。Workspace Overview から user が選択して開ける。（2026-05-20 Update）
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+#7007 のリポジトリ移行画面とプロジェクト追加フローの項目（131・204）を統合する。移行そのものの契約（Accept 必須モーダル、Skip 経路の廃止）は既存の US-6／US-7 と FR-032〜FR-035 が持ち、本統合は #7007 で確定した画面の形を重ねるものである。
+
+- **FR-055**: 通常の Git チェックアウト（Bare + Worktree 配置でないリポジトリ）を開いたときに検出し、移行の確認画面を出す。確認画面には、プロジェクトルート、現在のブランチ、未コミット変更の退避とサブモジュールの再初期化の注記、バックアップが `.gwt-migration-backup/` に保持される旨を出す。操作は「移行する」のみとし、Skip／Cancel は置かない（やめるときは画面を閉じる）。ワークツリーがロック中の場合は理由を出し、「移行する」を無効にする（#7007 項目131）
+- **FR-056**: 移行の実行中は、フェーズ（検証／バックアップ作成／Bare リポジトリ構築／ワークツリー設定／サブモジュール復元／上流追跡の復元／片付け）と進捗を出す（#7007 項目131）
+- **FR-057**: 移行の失敗時は、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）を示す。移行保留の状態は維持され、次に開いたときに再提示される（#7007 項目131）
+- **FR-058**: Git 管理されていないフォルダを開くときは、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面をプロジェクト追加フローに置く（#7007 項目204）
+- **FR-059**: 閉じたプロジェクトは、プロジェクト一覧の「閉じたプロジェクト」から一覧に戻せるようにする。閉じたプロジェクトの扱いは project-tab-management と相互参照する（#7007 項目204）
+
 ## 受け入れ基準
 
 - **AC-001**: 空ディレクトリで gwt を起動すると、空の Branches ではなく Initialization 画面が表示される。（検証方法：実機検証。原典 SC-001）
@@ -261,6 +271,14 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-036**: bare repo のみが存在し worktree が 0 件の workspace home を Open Project した場合、Workspace Overview の empty state が表示され、Start Work への誘導 UI が出る（US-8（2026-05-20）シナリオ 3）。（検証方法：実機検証。原典 SC-036）
 - **AC-037**: user が `develop/` worktree を削除した後に gwt を再起動しても、`develop/` は再生成されない（US-7（2026-05-20）シナリオ 2）。（検証方法：実機検証。原典 SC-037）
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **AC-038**: 通常の Git チェックアウトを開くと移行の確認画面が出て、プロジェクトルート・現在のブランチ・未コミット変更の退避とサブモジュールの再初期化の注記・バックアップの保持先（`.gwt-migration-backup/`）が表示され、操作は「移行する」だけで Skip／Cancel が無い。ワークツリーがロック中の場合は理由が表示され「移行する」が無効になる。（検証方法：実機検証）（#7007 項目131）
+- **AC-039**: 移行の実行中に、フェーズ（検証／バックアップ作成／Bare リポジトリ構築／ワークツリー設定／サブモジュール復元／上流追跡の復元／片付け）と進捗が表示される。（検証方法：実機検証）（#7007 項目131）
+- **AC-040**: 移行が失敗すると、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）が示され、移行保留のまま次に開いたときに確認画面が再提示される。（検証方法：実機検証）（#7007 項目131）
+- **AC-041**: Git 管理されていないフォルダを開くと、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面がプロジェクト追加フローに出る。（検証方法：実機検証）（#7007 項目204）
+- **AC-042**: 閉じたプロジェクトがプロジェクト一覧の「閉じたプロジェクト」から一覧に戻せる。（検証方法：実機検証）（#7007 項目204）
+
 ## 非機能要件
 
 - **NF-001**: クローンは進捗表示を行う。（測定条件：表示確認。原典 NFR-001）
@@ -298,3 +316,4 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 
 - v1 r1（2026-12-04）：Issue #1934 から転記。原典はコメント格納型（issuecomment-4240520373）で、2026-05-06（Workspace Home migration compatibility、FR-030・FR-031）・2026-05-13（Mandatory Migration：US-7、FR-032〜FR-035、AC-020〜AC-024／GitHub Repository Project Creation Revival：US-8、FR-036〜FR-045、AC-025〜AC-030）・2026-05-15（Branchless Clone Project：FR-046〜FR-049、AC-031〜AC-033）・2026-05-20（Open Project Auto-Select Retraction：US-7／US-8 の再定義、FR-050〜FR-054、AC-034〜AC-037、FR-004 改訂、FR-006・FR-018 廃止）の Update を含む。改訂・廃止の関係は各所に注記し、内容は原文どおりとした。番号の対応づけは転記注記と `specs/MIGRATION.md` の対応表に記録した。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1928（SPEC-10: プロジェクトワークスペース — 初期化・クローン・マイグレーション）の US-1（初回ワークスペースセットアップ）・US-2（Normal Clone）・US-3（既存リポジトリの検出）・US-4（レガシー bare リポジトリのマイグレーション案内）・US-5（develop ブランチのコミット保護）の CORE-TUI ドメイン分を本仕様へ束ねた。根拠は #1928 自身のドメイン分割コメントで、配分先として #1934 が明示されており、本仕様の転記注記にも「#1928（SPEC-10）の CORE-TUI 部分（workspace initialization）を分割したもの」と明記されている。#1928 の Phase 8（index lifecycle）は semantic-search-infrastructure（#1939）へ束ね済みであり、#1928 の範囲は全て後継が確定した。#1928 は COMPLETED クローズされたもので、不採用ではない。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目131・204 を統合し、FR-055〜FR-059・AC-038〜AC-042 を追記した。対応表は specs/MIGRATION.md を参照。

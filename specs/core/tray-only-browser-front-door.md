@@ -3,7 +3,7 @@ id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - gwt-cli
@@ -118,6 +118,10 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **FR-015**: SPEC-1942 US-14 / FR-093〜FR-101 を本 SPEC で supersede し、SPEC-1942 issue に Amendment ノートを追加しなければならない。SPEC-2077 には `gwt` 責務範囲拡張の cross-reference、SPEC-2785 には status strip URL UI retirement と tray menu URL copy の Amendment を追加する。
 - **FR-016**: tray menu に `Copy URL` を追加し、選択時に起動中 embedded server の root browser URL (`browser_url`) を OS clipboard へコピーしなければならない。menu order は `Open in browser` / `Copy URL` / `About GWT` / `Quit` とする。コピー成功時は追加 UI を表示せず、失敗時は `gwt_tray` target の warning log のみを残し tray-resident process を継続しなければならない。コピー対象は `#about` などの fragment を含まない root URL とし、`gwt open` / stderr / `GWT_BROWSER_URL_FILE` の既存 URL 契約は変更しない。
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **FR-017**: gwt のシステムトレイ（常駐アイコン）に、判断待ち（Decide）の件数を表示しなければならない（#7007 項目94）
+
 ## 受け入れ基準
 
 - **AC-001**: シナリオ 1（macOS Finder 起動）の期待結果を満たす。
@@ -148,6 +152,10 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **AC-026**: no-open、通常 tray/autostart、URL handoff と stable port の既存契約が通る（原典 AC-5219-2、Issue #5219）。
 - **AC-027**: exact-relaunch / gwt-core test_support / integration harness の所有 PID が cleanup 後に残らず、browser-check の trap が成功・失敗時に機能する（原典 AC-5219-3、Issue #5219）。
 - **AC-028**: checkout + fresh HOME による headed Chromium dark/light、console/page error ゼロ、所有 PID 消滅を確認する。User Verification Result は unattended 起動では n/a (autonomous)（原典 AC-5219-4、Issue #5219）。
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **AC-029**: システムトレイの常駐アイコンに判断待ち（Decide）の件数が表示され、判断待ちの増減に追随して件数が変わる。（検証方法：表示確認）（#7007 項目94）
 
 ## 非機能要件
 
@@ -180,3 +188,4 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2920 から転記。受け入れシナリオ（原典の番号重複 6 を文書順に一意化）・成功基準・Issue #5219 の受け入れ基準へ AC 番号を付番した。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目94 を統合し、FR-017・AC-029 を追記した。対応表は specs/MIGRATION.md を参照。

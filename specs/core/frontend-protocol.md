@@ -3,7 +3,7 @@ id: frontend-protocol
 title: フロントエンドプロトコル — WebSocket イベント契約・トランスポート・状態同期
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -333,6 +333,12 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 - **FR-084**: The fix must not change `FrontendEvent::TerminalInput`, `BackendEvent::TerminalOutput`, or the public WebSocket payload shape unless a later SPEC explicitly approves a protocol change.
 - **FR-085**: Manual smoke evidence must include both backend `gwt_input_trace` and frontend UI trace, or explicitly explain which trace channel is unavailable and why.
 
+### PM の操作権限と gwtd 経由の原則（2026-12-05、#7007 項目159 の統合）
+
+- **FR-086**: gwt の全ての操作は、gwtd の型つき操作として用意する。画面だけ・手作業だけの操作は残さない。PM はその全部を実行できる権限を持つ（#7007 項目159）
+- **FR-087**: ユーザーの固定指定の保護は残す。PM がユーザーの固定指定に触れる変更を行うときは、直接は変えず判断待ちへ回す（#7007 項目159）
+- **FR-088**: 例外として、プロジェクトの開始・停止は人の操作のみとし、PM は提案までとする（#7007 項目62(4)・Issue #7663）。起動・立て直しについては、PM の権限は型つき操作で Monitor へ依頼できる形で持つ（#7007 項目219の読み替え）（#7007 項目159）
+
 ## 受け入れ基準
 
 - **AC-001**: protocol.rs で定義された全 17 種の FrontendEvent と全 10 種の BackendEvent が本 SPEC に文書化されている（原典 SC-001）。
@@ -372,6 +378,7 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 - **AC-035**: Frontend unit/contract tests prove terminal output batching and WebSocket dispatch preserve input/echo observability and do not log payload text（原典 SC-035、2026-07-06 Amendment）。
 - **AC-036**: Manual smoke against a live checkout records backend and frontend trace evidence for an Agent window under output load（原典 SC-036、2026-07-06 Amendment）。
 - **AC-037**: Existing US-9 fast-path tests and attachment progress behavior remain green（原典 SC-037、2026-07-06 Amendment）。
+- **AC-038**: 画面から行える全ての操作に対応する gwtd の型つき操作が存在し、PM が型つき操作でそれらを実行できる。ユーザーの固定指定に触れる変更は PM から直接行われず判断待ちへ回り、プロジェクトの開始・停止は PM から実行できない（提案のみ）（検証方法：操作一覧と型つき操作の対応確認）（#7007 項目159）。
 
 ## 非機能要件
 
@@ -438,3 +445,4 @@ BackendEvent の例：
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2012 から転記。本体に US-10／US-11 と 2026-05-25／05-28（2件）／06-01／06-04／07-06 の各 Amendment を含む。`memo` preset の除去（#2016）を差異注記として記録し、原典 artifact の重複断片（SC-010 末尾）と US-2 のシナリオ番号の乱れを転記時に整理した。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目159（全ての操作は gwtd 経由とし、PM は全ての変更が可能とする）を統合し、FR-086〜FR-088・AC-038 を追記した。対応表は specs/MIGRATION.md を参照。
