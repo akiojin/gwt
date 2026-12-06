@@ -1302,7 +1302,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // A restarted backend has its own restore gate, even when this page survives.
         startupAutoResumeReadySent = false;
         setConnectionState(true, recoverSnapshots);
-        send({ kind: "frontend_ready" });
+        if (socket !== earlyReadySocket) send({ kind: "frontend_ready" });
+        earlyReadySocket = null;
         closeProjectController.reconnect();
         if (socketProjectKey) projectPageMetadata.reportAttention();
         let replayedReleaseNotesId = null;
@@ -1527,10 +1528,39 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (previousSocket && previousSocket !== hubSocket && socketProjectKey
           && previousSocket !== socketInputHandoff?.socket) previousSocket.close();
         socketProjectKey = projectKey;
-        socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;
+        const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
+        if (early) socket = early.socket;
+        else socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;
         setConnectionState(false);
         if (projectKey) installSocketEventHandlers(socket, force === true);
         else if (socket.readyState === WebSocket.OPEN) handleSocketOpen();
+        if (early) {
+          earlyReadySocket = socket;
+          if (socket.readyState === WebSocket.OPEN) {
+            // It opened before this module ran: deliver what it buffered, in order.
+            handleSocketOpen(force === true);
+            for (const event of early.events) {
+              if (socket === early.socket) handleSocketMessage(event);
+            }
+          }
+        }
+      }
+
+      // Issue #8106: index.html opens the Project connection before this module
+      // loads and asks for its snapshot. It serves the first connection of the
+      // page load, whose open handler therefore does not ask again.
+      let earlyReadySocket = null;
+      function takeEarlyProjectSocket(projectKey) {
+        const early = window.__gwtEarlyProjectSocket;
+        if (!early) return null;
+        window.__gwtEarlyProjectSocket = null;
+        const events = early.events;
+        early.events = null;
+        if (early.projectKey !== projectKey || early.socket.readyState > WebSocket.OPEN) {
+          try { early.socket.close(); } catch { /* already closed */ }
+          return null;
+        }
+        return { socket: early.socket, events };
       }
 
       function emptyWorkspace() {

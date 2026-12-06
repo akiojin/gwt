@@ -1,6 +1,6 @@
 use super::{
-    app_js, index_html, root_js_module_assets, root_js_module_response, static_asset_response,
-    static_asset_text, static_assets, AssetBody,
+    app_js, index_html, project_route_response, root_js_module_assets, root_js_module_response,
+    static_asset_response, static_asset_text, static_assets, AssetBody,
 };
 
 fn root_js_module_source(path: &str) -> &'static str {
@@ -167,7 +167,7 @@ fn embedded_web_registers_the_browser_favicon_as_a_binary_asset() {
         "favicon must embed the packaged application icon",
     );
 
-    let response = static_asset_response(asset);
+    let response = static_asset_response(asset, &axum::http::HeaderMap::new());
     assert_eq!(
         response
             .headers()
@@ -1162,7 +1162,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
     const JS: &str = "text/javascript; charset=utf-8";
     const CSS: &str = "text/css; charset=utf-8";
     const FONT: &str = "font/woff2";
-    const MUTABLE: Option<&str> = Some("no-store, max-age=0");
+    const MUTABLE: Option<&str> = Some("no-cache");
     const IMMUTABLE: Option<&str> = Some("public, max-age=31536000, immutable");
     let expected: &[(&str, &str, Option<&str>)] = &[
         ("/", "text/html; charset=utf-8", MUTABLE),
@@ -1210,7 +1210,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
             asset.route,
         );
 
-        let response = static_asset_response(asset);
+        let response = static_asset_response(asset, &axum::http::HeaderMap::new());
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             asset.content_type,
@@ -1233,14 +1233,95 @@ fn embedded_web_static_asset_manifest_is_complete() {
     }
 }
 
+/// Issue #8106: a Project switch is a page navigation, so every asset is
+/// requested again. Each one carries a validator and answers a matching
+/// conditional request without a body; a changed build changes the validator.
+#[test]
+fn embedded_web_assets_answer_a_matching_validator_without_a_body() {
+    use axum::http::{header, HeaderMap, StatusCode};
+
+    let app = static_assets()
+        .iter()
+        .find(|asset| asset.route == "/app.js")
+        .unwrap();
+    let module = root_js_module_assets()[0];
+    let responses: [(&str, Box<dyn Fn(&HeaderMap) -> axum::response::Response>); 3] = [
+        (
+            "/app.js",
+            Box::new(|headers| static_asset_response(app, headers)),
+        ),
+        (
+            module.path,
+            Box::new(move |headers| root_js_module_response(module, headers)),
+        ),
+        (
+            "/p/<key>",
+            Box::new(|headers| project_route_response("0123456789abcdef", headers)),
+        ),
+    ];
+    for (route, respond) in responses {
+        let fresh = respond(&HeaderMap::new());
+        assert_eq!(fresh.status(), StatusCode::OK, "{route}");
+        assert_eq!(
+            fresh.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache",
+            "{route}"
+        );
+        let etag = fresh
+            .headers()
+            .get(header::ETAG)
+            .expect("validator")
+            .clone();
+
+        let mut matching = HeaderMap::new();
+        matching.insert(header::IF_NONE_MATCH, etag.clone());
+        let not_modified = respond(&matching);
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED, "{route}");
+        assert_eq!(
+            not_modified.headers().get(header::ETAG).unwrap(),
+            &etag,
+            "{route}"
+        );
+        assert_eq!(
+            not_modified.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache",
+            "{route}"
+        );
+        assert!(
+            not_modified.headers().get(header::CONTENT_LENGTH).is_none(),
+            "{route}"
+        );
+
+        let mut stale = HeaderMap::new();
+        stale.insert(header::IF_NONE_MATCH, "\"another-build\"".parse().unwrap());
+        assert_eq!(respond(&stale).status(), StatusCode::OK, "{route}");
+    }
+    let etag = |route: &str| {
+        let asset = static_assets()
+            .iter()
+            .find(|asset| asset.route == route)
+            .unwrap();
+        static_asset_response(asset, &HeaderMap::new())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone()
+    };
+    assert_ne!(
+        etag("/app.js"),
+        etag("/styles/app.css"),
+        "the validator follows the content"
+    );
+}
+
 /// Root JS modules are first-party sources: always JavaScript content
-/// type and never served stale from the WebView cache.
+/// type and revalidated on every use, so a new build is never served stale.
 #[test]
 fn embedded_web_root_js_modules_use_js_content_type_and_mutable_cache() {
-    use axum::{http::header, response::IntoResponse};
+    use axum::http::header;
 
     for asset in root_js_module_assets() {
-        let response = root_js_module_response(*asset).into_response();
+        let response = root_js_module_response(*asset, &axum::http::HeaderMap::new());
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/javascript; charset=utf-8",
@@ -1249,7 +1330,7 @@ fn embedded_web_root_js_modules_use_js_content_type_and_mutable_cache() {
         );
         assert_eq!(
             response.headers().get(header::CACHE_CONTROL).unwrap(),
-            "no-store, max-age=0",
+            "no-cache",
             "expected {} to avoid stale WebView cache",
             asset.path,
         );
@@ -1732,7 +1813,7 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
     // Readiness and the ephemeral attention report precede queue replay, and
     // replay must match the immutable connection scope.
     let open_flow = regex::Regex::new(
-        r#"function handleSocketOpen\(recoverSnapshots = false\)\s*\{[\s\S]*?setConnectionState\(true, recoverSnapshots\);\s*send\(\{\s*kind:\s*"frontend_ready"\s*\}\);\s*closeProjectController\.reconnect\(\);\s*if \(socketProjectKey\) projectPageMetadata\.reportAttention\(\);\s*let replayedReleaseNotesId = null;\s*const replayedWorkAdvisoryIds = \[\];\s*for \(let index = 0; index < pendingMessages\.length;\) \{\s*const pending = pendingMessages\[index\];\s*if \(pending\.projectKey !== socketProjectKey\) \{\s*index \+= 1;\s*continue;\s*\}\s*pendingMessages\.splice\(index, 1\);\s*if \(recoverSnapshots === true && pending\.message\.kind === "load_knowledge_bridge"\) \{\s*const state = knowledgeBridgeStateMap\.get\(pending\.message\.id\);\s*if \(state\?\.loadQueued && state\.loadRequestId === pending\.message\.request_id\s*&& \(activeWorkspace\(\)\?\.windows \|\| \[\]\)\.some\(entry => entry\.id === pending\.message\.id\)\) continue;\s*\}\s*socket\.send\(JSON\.stringify\(pending\.message\)\);\s*if \(pending\.message\.kind === "open_release_notes"\) replayedReleaseNotesId = pending\.message\.id;\s*if \(pending\.message\.kind === "request_work_advisory"\) replayedWorkAdvisoryIds\.push\(pending\.message\.request_id\);\s*\}\s*resyncWorkAdvisory\(replayedWorkAdvisoryIds\);"#,
+        r#"function handleSocketOpen\(recoverSnapshots = false\)\s*\{[\s\S]*?setConnectionState\(true, recoverSnapshots\);\s*if \(socket !== earlyReadySocket\) send\(\{\s*kind:\s*"frontend_ready"\s*\}\);\s*earlyReadySocket = null;\s*closeProjectController\.reconnect\(\);\s*if \(socketProjectKey\) projectPageMetadata\.reportAttention\(\);\s*let replayedReleaseNotesId = null;\s*const replayedWorkAdvisoryIds = \[\];\s*for \(let index = 0; index < pendingMessages\.length;\) \{\s*const pending = pendingMessages\[index\];\s*if \(pending\.projectKey !== socketProjectKey\) \{\s*index \+= 1;\s*continue;\s*\}\s*pendingMessages\.splice\(index, 1\);\s*if \(recoverSnapshots === true && pending\.message\.kind === "load_knowledge_bridge"\) \{\s*const state = knowledgeBridgeStateMap\.get\(pending\.message\.id\);\s*if \(state\?\.loadQueued && state\.loadRequestId === pending\.message\.request_id\s*&& \(activeWorkspace\(\)\?\.windows \|\| \[\]\)\.some\(entry => entry\.id === pending\.message\.id\)\) continue;\s*\}\s*socket\.send\(JSON\.stringify\(pending\.message\)\);\s*if \(pending\.message\.kind === "open_release_notes"\) replayedReleaseNotesId = pending\.message\.id;\s*if \(pending\.message\.kind === "request_work_advisory"\) replayedWorkAdvisoryIds\.push\(pending\.message\.request_id\);\s*\}\s*resyncWorkAdvisory\(replayedWorkAdvisoryIds\);"#,
     )
     .expect("valid regex");
 
@@ -1749,6 +1830,22 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
     assert!(
         open_flow.is_match(html),
         "expected socket open flow to announce frontend readiness before replaying queued messages",
+    );
+    // Issue #8106: the page opens its Project connection and asks for the
+    // snapshot before app.js loads; app.js adopts it once and replays what it
+    // buffered through the same open and message handlers.
+    let index = index_html();
+    assert!(
+        index.contains("socket.send('{\"kind\":\"frontend_ready\"}');")
+            && index.contains("window.__gwtEarlyProjectSocket = early;"),
+        "expected the entrypoint to open the Project connection early",
+    );
+    assert!(
+        html.contains("const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;")
+            && html.contains("window.__gwtEarlyProjectSocket = null;")
+            && html.contains("handleSocketOpen(force === true);")
+            && html.contains("if (socket === early.socket) handleSocketMessage(event);"),
+        "expected the Project app to adopt the early connection exactly once",
     );
     // Phase C regression: when the WebSocket cycles, the dispatcher must
     // be recreated and old generations must be guarded so queued events

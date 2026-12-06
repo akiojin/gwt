@@ -23,6 +23,34 @@
         }
       })();
     </script>
+    <!-- Issue #8106: a Project route starts its module graph and its scoped
+         connection while the stylesheets load; app.js adopts the connection. -->
+    <link rel="modulepreload" href="/frontend-bootstrap.js" />
+    <script>
+      (function () {
+        var match = /^\/p\/([0-9a-f]{16})$/.exec(window.location.pathname);
+        if (!match) return;
+        var projectApp = document.createElement("link");
+        projectApp.rel = "modulepreload";
+        projectApp.href = "/app.js";
+        document.head.append(projectApp);
+        try {
+          var socket = new WebSocket(
+            (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host + "/ws?repo_hash=" + match[1]
+          );
+          var early = { projectKey: match[1], socket: socket, events: [] };
+          socket.addEventListener("open", function () {
+            socket.send('{"kind":"frontend_ready"}');
+          });
+          socket.addEventListener("message", function (event) {
+            if (early.events) early.events.push(event);
+          });
+          window.__gwtEarlyProjectSocket = early;
+        } catch (e) {
+          /* app.js opens the connection itself */
+        }
+      })();
+    </script>
     <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/MonaSans.woff2" crossorigin />
     <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/HubotSans-Bold.woff2" crossorigin />
     <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/JetBrainsMono.woff2" crossorigin />
