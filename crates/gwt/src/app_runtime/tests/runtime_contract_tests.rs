@@ -1269,7 +1269,7 @@ fn retained_diagnostic_contract(restart: bool) {
             source.exact_resume_session_id(),
             Some("retained-diagnostic-native")
         );
-        gui.restart_window_events(&gui_id);
+        gui.restart_window_events("client-1", &gui_id);
         assert!(
             gui.active_agent_sessions.contains_key(&gui_id),
             "routing must keep the old source reserved until the exact Closed ACK"

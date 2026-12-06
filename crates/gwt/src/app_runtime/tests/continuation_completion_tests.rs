@@ -1053,7 +1053,7 @@ fn launch_complete_manual_spawn_failure_keeps_session_for_restart() {
         Some(session_id.as_str()),
         "a retained manual error pane needs its Session for Restart"
     );
-    let events = runtime.restart_window_events(&window_id);
+    let events = runtime.restart_window_events("client-1", &window_id);
     assert!(!events.is_empty());
     assert!(runtime
         .pending_auto_resume_sources

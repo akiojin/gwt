@@ -2760,7 +2760,7 @@ fn restart_window_events_relaunches_stopped_process_window_in_place() {
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
 
-    let mut events = runtime.restart_window_events(&window_id);
+    let mut events = runtime.restart_window_events("client-1", &window_id);
     events.extend(drain_owner_launch_fixtures(&mut runtime, &tasks));
 
     // Same window id, freshly-running runtime + PTY writer registered.
@@ -2860,7 +2860,7 @@ fn natural_process_exit_keeps_terminal_status_available_to_restart_guard() {
         "natural teardown must leave the stored terminal status readable"
     );
 
-    let mut events = runtime.restart_window_events(&window_id);
+    let mut events = runtime.restart_window_events("client-1", &window_id);
     events.extend(drain_owner_launch_fixtures(&mut runtime, &tasks));
 
     assert!(
@@ -2903,7 +2903,7 @@ fn restart_window_events_is_noop_when_window_already_running() {
         .insert(window_id.clone(), WindowProcessStatus::Running);
     let original_pane = Arc::as_ptr(&owner_runtime_probe(&runtime, &window_id).pane) as usize;
 
-    let events = runtime.restart_window_events(&window_id);
+    let events = runtime.restart_window_events("client-1", &window_id);
 
     assert!(events.is_empty(), "restarting a running window is a no-op");
     let after_pane = Arc::as_ptr(&owner_runtime_probe(&runtime, &window_id).pane) as usize;
@@ -2913,6 +2913,80 @@ fn restart_window_events_is_noop_when_window_already_running() {
     );
 
     runtime.stop_window_runtime(&window_id);
+}
+
+// SPEC #3340 FR-012 / AS-08: a refused Restart is never silent. Each refusal
+// reaches only the requesting client with the concrete reason, and leaves the
+// stopped window as it was.
+#[test]
+fn restart_window_events_reports_each_refusal_to_the_requesting_client() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo,
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = combined_window_id("tab-1", "agent-1");
+    runtime.register_window("tab-1", "agent-1");
+    let refusal = |runtime: &mut AppRuntime| {
+        let events = runtime.restart_window_events("client-1", &window_id);
+        assert_eq!(events.len(), 1, "one refusal per refused Restart");
+        match (&events[0].target, &events[0].event) {
+            (
+                DispatchTarget::Client(client),
+                BackendEvent::WindowCommandError {
+                    id,
+                    operation,
+                    message,
+                },
+            ) if client == "client-1" && id == &window_id && operation == "restart" => {
+                message.clone()
+            }
+            other => panic!("expected an origin-scoped restart refusal, got {other:?}"),
+        }
+    };
+
+    assert_eq!(
+        refusal(&mut runtime),
+        "This window has no saved agent session to restart."
+    );
+
+    assert!(runtime.tabs[0]
+        .workspace
+        .set_session_id("agent-1", Some("missing-session".into())));
+    assert_eq!(
+        refusal(&mut runtime),
+        "The saved agent session could not be read."
+    );
+
+    let mut session = gwt_agent::Session::new(
+        temp.path().join("removed-worktree"),
+        "feature/demo",
+        gwt_agent::AgentId::Codex,
+    );
+    session.id = "session-1".into();
+    session
+        .save(&runtime.sessions_dir)
+        .expect("save the stopped Session");
+    assert!(runtime.tabs[0]
+        .workspace
+        .set_session_id("agent-1", Some("session-1".into())));
+    assert_eq!(
+        refusal(&mut runtime),
+        "The agent worktree no longer exists."
+    );
+
+    assert_eq!(
+        runtime.window_status(&window_id),
+        Some(WindowProcessStatus::Stopped)
+    );
+    assert!(runtime.pending_auto_resume_sources.is_empty());
 }
 
 #[test]
