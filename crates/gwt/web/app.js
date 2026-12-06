@@ -2903,6 +2903,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (!worksSurface.isVisible(windowId)) worksSurface.reveal(windowId);
         }
         splitSurfaces?.focusWindow(windowId);
+        openDeferredTerminal(windowId);
         const targetElement = windowMap.get(windowId);
         if (focusedId === windowId && targetElement?.classList.contains("focused")) {
           return;
@@ -3513,6 +3514,56 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (replacedSession) requestSocketSnapshots();
 
         return runtime;
+      }
+
+      // Issue #8106: opening a terminal costs about a millisecond of main
+      // thread time. The first workspace render of a page opens only the
+      // frontmost window's terminal; the others open once that frame has been
+      // presented. Their output and snapshots wait in the queues that already
+      // cover a window without a runtime, so nothing is lost. Later renders
+      // and windows created afterwards open their terminal at once.
+      const deferredTerminalMounts = new Map();
+      let initialTerminalMounts = "pending";
+      function mountWindowTerminal(windowData, terminalRoot) {
+        const id = windowData.id;
+        if (initialTerminalMounts !== "pending" || id === focusedId || id === frontmostTerminalWindowId()) {
+          deferredTerminalMounts.delete(id);
+          return frontendUnits.terminalHost.createRuntime(id, terminalRoot);
+        }
+        if (deferredTerminalMounts.size === 0) {
+          // After the frame that presents the workspace (and its report).
+          requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(drainDeferredTerminalMounts, 0)));
+        }
+        deferredTerminalMounts.set(id, terminalRoot);
+        return null;
+      }
+      function frontmostTerminalWindowId() {
+        let front = null;
+        for (const data of activeWorkspace().windows || []) {
+          if (surfaceForWindow(data) !== "terminal" || isContainedPlacement(data)) continue;
+          if (!front || (data.z_index ?? 0) >= (front.z_index ?? 0)) front = data;
+        }
+        return front?.id ?? null;
+      }
+      function openDeferredTerminal(id) {
+        const terminalRoot = deferredTerminalMounts.get(id);
+        if (!terminalRoot) return;
+        deferredTerminalMounts.delete(id);
+        const data = workspaceWindowById(id);
+        // A window that left this body in the meantime is mounted by its new host.
+        if (!data || !terminalRoot.isConnected || isContainedPlacement(data) || worksHost
+            || terminalMap.get(id)?.terminalContainer === terminalRoot) return;
+        frontendUnits.terminalHost.createRuntime(id, terminalRoot);
+      }
+      function drainDeferredTerminalMounts() {
+        initialTerminalMounts = "draining";
+        const started = performance.now();
+        for (const id of [...deferredTerminalMounts.keys()]) {
+          openDeferredTerminal(id);
+          if (performance.now() - started > 8) break;
+        }
+        if (deferredTerminalMounts.size) requestAnimationFrame(drainDeferredTerminalMounts);
+        else initialTerminalMounts = "done";
       }
 
       // SPEC-2008 Phase 26.A / FR-057: run the initial fit + replay
@@ -4489,7 +4540,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           // this inactive surface body. Mounting it here would steal the live terminal
           // away from the visible host.
           if (!isContainedPlacement(windowData)) {
-            frontendUnits.terminalHost.createRuntime(windowData.id, terminalRoot);
+            mountWindowTerminal(windowData, terminalRoot);
           }
           // SPEC #3885 FR-011: an Issue-bound agent gets its Issue header above the
           // terminal it already owns; the terminal itself stays interactive.
@@ -4729,9 +4780,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const terminalRoot = element.querySelector(".window-body .terminal-root");
           if (
             terminalRoot &&
-            terminalMap.get(windowData.id)?.terminalContainer !== terminalRoot
+            terminalMap.get(windowData.id)?.terminalContainer !== terminalRoot &&
+            deferredTerminalMounts.get(windowData.id) !== terminalRoot
           ) {
-            frontendUnits.terminalHost.createRuntime(windowData.id, terminalRoot);
+            mountWindowTerminal(windowData, terminalRoot);
           }
         }
         // SPEC #3885 FR-011: the Issue header follows the same live state the row's
@@ -5230,6 +5282,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectViewReadiness.rendered();
         sendStartupAutoResumeReady();
         startupMetrics.onWorkspaceRendered();
+        // Only the first workspace render of the page defers terminals.
+        if (initialTerminalMounts === "pending" && deferredTerminalMounts.size === 0) initialTerminalMounts = "done";
       });
 
       function receive(event) {

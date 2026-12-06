@@ -169,8 +169,9 @@ test.describe("SPEC #3820 route budget gate", () => {
       // the #3700 budget on a loaded host, so the route is reported here, not
       // judged. What made it slow is judged: a switch revalidates its assets
       // instead of downloading them again, and the page opens the Project
-      // connection while the document is still parsing, before any module runs.
-      // Half of the switches land on the 20 Shells.
+      // connection while the document is still parsing, before any module runs,
+      // and the frame that presents the workspace opens at most the frontmost
+      // terminal. Half of the switches land on the 20 Shells.
       await readLiveHubCatalog(page, fixture.url, {
         send: { kind: "reopen_recent_project", path: other.root },
         until: (catalog, expected) => catalog.projects.some(project => project.project_key === expected), arg: other.key,
@@ -183,9 +184,23 @@ test.describe("SPEC #3820 route budget gate", () => {
           }
           return new Target(...args as ConstructorParameters<typeof WebSocket>);
         } });
+        // Terminals that xterm opened before the app reported its first frame.
+        const send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (data) {
+          if (typeof data === "string" && data.includes('"startup_first_frame"')) (window as any).__gwtFirstFrameReported = true;
+          return send.call(this, data);
+        };
+        (window as any).__gwtTerminalsBeforeFirstFrame = 0;
+        new MutationObserver(records => {
+          if ((window as any).__gwtFirstFrameReported) return;
+          for (const record of records) for (const node of record.addedNodes) {
+            if (node instanceof Element && node.classList.contains("xterm")) (window as any).__gwtTerminalsBeforeFirstFrame += 1;
+          }
+        }).observe(document, { childList: true, subtree: true });
       });
       const switchesFrom = new Date();
-      const switches: Array<{ transferred_bytes: number; socket_ms: number; socket_while_parsing: boolean; app_js_ms: number }> = [];
+      const switches: Array<{ transferred_bytes: number; socket_ms: number; socket_while_parsing: boolean;
+        terminals_before_first_frame: number; first_frame_reported: boolean; app_js_ms: number }> = [];
       for (let index = 0; index < GATE_SAMPLES; index += 1) {
         await page.goto(liveGwtProjectUrl(fixture.url, index % 2 === 0 ? other.key : projectKey), { referer: page.url() });
         await page.waitForLoadState("load");
@@ -196,6 +211,8 @@ test.describe("SPEC #3820 route budget gate", () => {
           return { transferred_bytes: assets.reduce((sum, entry) => sum + entry.transferSize, 0),
             socket_ms: (window as any).__gwtProjectSocketAt,
             socket_while_parsing: (window as any).__gwtProjectSocketWhileParsing === true,
+            terminals_before_first_frame: (window as any).__gwtTerminalsBeforeFirstFrame,
+            first_frame_reported: (window as any).__gwtFirstFrameReported === true,
             app_js_ms: assets.find(entry => entry.name.endsWith("/app.js"))!.responseEnd };
         }));
       }
@@ -232,7 +249,10 @@ test.describe("SPEC #3820 route budget gate", () => {
       const observed = { path: "P03", target: "route:project.switch", judged: false, switches,
         ...await routeSamples(fixture.home, "route:project.switch", switchesFrom, GATE_SAMPLES) };
       // The attachment is retained only for a failed run; the log always has the time.
-      console.log(`P03 route:project.switch ${theme} (observed, not judged): n ${observed.n} p50 ${observed.p50_ms}ms p95 ${observed.p95_ms}ms max ${observed.max_ms}ms`);
+      // Even samples land on the empty Project, odd ones on the 20 Shells.
+      const worst = (rest: number) => Math.max(0, ...(observed.samples_ms as number[]).filter((_, index) => index % 2 === rest));
+      console.log(`P03 route:project.switch ${theme} (observed, not judged): n ${observed.n} p50 ${observed.p50_ms}ms p95 ${observed.p95_ms}ms max ${observed.max_ms}ms`
+        + ` (max to the empty Project ${worst(0)}ms, to the 20 Shells ${worst(1)}ms)`);
       const evidence = JSON.stringify([...gated, observed], null, 2);
       await info.attach(`route-budget-gate-${theme}`, { body: evidence, contentType: "application/json" });
       const out = process.env.GWT_PERF_INVENTORY_OUT;
@@ -245,6 +265,8 @@ test.describe("SPEC #3820 route budget gate", () => {
       expect(switches.filter(sample => !(sample.transferred_bytes < 256 * 1024)), "switches that downloaded their assets again").toEqual([]);
       // Not socket_ms < app_js_ms: a revalidated app.js can arrive within 0.1 ms of the connection.
       expect(switches.filter(sample => !sample.socket_while_parsing), "switches that connected only after the document was parsed").toEqual([]);
+      expect(switches.filter(sample => !sample.first_frame_reported || sample.terminals_before_first_frame > 1),
+        "switches that opened more than the frontmost terminal before their first frame").toEqual([]);
       // One list, so a single run names every route that left its budget.
       expect(gated.filter(route => route.over_budget !== false)
         .map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
