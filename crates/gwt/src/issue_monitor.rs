@@ -1249,8 +1249,10 @@ pub struct IssueMonitorPrefs {
         deserialize_with = "deserialize_launching_issues"
     )]
     pub launching_issues: Vec<IssueMonitorLaunchingIssue>,
-    /// SPEC #3200 FR-052: launch deliveries remain durable until the GUI
-    /// returns the matching delivery id in a Launched/LaunchFailed ACK.
+    /// SPEC #3200 FR-052: replayable deliveries survive until the GUI returns
+    /// the matching Launched/LaunchFailed ACK. Expiry also retires a delivery
+    /// after the windowless deadline (Issue #5140) or with terminal pane
+    /// evidence after the claim TTL (SPEC #3590 AC-3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_launch_deliveries: Vec<PendingIssueMonitorLaunchDelivery>,
     /// SPEC #3165 FR-100/FR-101: one-shot strategy for an issue's next launch.
