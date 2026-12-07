@@ -899,6 +899,17 @@ impl Drop for IssueMonitorScanTiming {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static EXECUTION_OBSERVATION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Execution observations this thread has started.
+#[cfg(test)]
+pub(crate) fn execution_observation_reads() -> usize {
+    EXECUTION_OBSERVATION_READS.with(std::cell::Cell::get)
+}
+
 /// Issue #4084: read the execution record state of every launched Issue so the
 /// idle classifier can tell a settled implementation window from a live one.
 ///
@@ -917,6 +928,8 @@ pub fn read_execution_observations(
     if issue_numbers.is_empty() {
         return BTreeMap::new();
     }
+    #[cfg(test)]
+    EXECUTION_OBSERVATION_READS.with(|reads| reads.set(reads.get() + 1));
     let deadline = gwt_core::operation_deadline::current();
     let span = tracing::Span::current();
     #[cfg(test)]
