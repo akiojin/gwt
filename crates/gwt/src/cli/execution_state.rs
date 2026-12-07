@@ -643,14 +643,15 @@ struct GenerationTransactionContext {
 impl GenerationTransactionContext {
     fn resolve(worktree: &Path, owner: ExecutionOwnerKey) -> io::Result<Self> {
         validate_owner(owner)?;
-        let worktree = dunce::canonicalize(worktree).map_err(|error| {
-            io::Error::new(
-                ErrorKind::InvalidInput,
-                format!("execution generation worktree cannot be canonicalized: {error}"),
-            )
-        })?;
+        let worktree =
+            crate::cli::trusted_store::canonical_worktree(worktree).map_err(|error| {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("execution generation worktree cannot be canonicalized: {error}"),
+                )
+            })?;
         let Some(worktree_trusted_dir) =
-            crate::cli::trusted_store::trusted_dir_for_worktree(&worktree)
+            crate::cli::trusted_store::trusted_dir_for_canonical_worktree(&worktree)
         else {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -666,7 +667,7 @@ impl GenerationTransactionContext {
             .join("execution-owners")
             .join(owner.storage_key());
         Ok(Self {
-            worktree_binding_hash: worktree_binding_hash(&worktree),
+            worktree_binding_hash: canonical_worktree_binding_hash(&worktree),
             worktree,
             worktree_trusted_dir,
             owner_dir,
@@ -3643,7 +3644,12 @@ fn read_legacy_projection_from_context(
 }
 
 fn worktree_binding_hash(worktree: &Path) -> String {
-    let canonical = dunce::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    let canonical = crate::cli::trusted_store::canonical_worktree(worktree)
+        .unwrap_or_else(|_| worktree.to_path_buf());
+    canonical_worktree_binding_hash(&canonical)
+}
+
+fn canonical_worktree_binding_hash(canonical: &Path) -> String {
     let normalized = canonical
         .to_string_lossy()
         .replace('\\', "/")
@@ -7086,6 +7092,7 @@ struct ProjectionOwnerLedgerMemo {
     observed: RefCell<HashMap<PathBuf, io::Result<OwnerLedgerFileStamp>>>,
     runtime_stops: RefCell<ProjectionRuntimeStopMemo>,
     work_event_scans: RefCell<crate::cli::verification_record::ProjectionWorkEventScans>,
+    canonical_worktrees: Rc<crate::cli::trusted_store::CanonicalWorktreeMemo>,
 }
 
 struct ProjectionMissingWorktreeDiagnosis {
@@ -7152,6 +7159,8 @@ impl ProjectionOwnerLedgerCache {
             }
         }
         let _restore = Restore(PROJECTION_OWNER_LEDGERS.replace(Some(Rc::clone(&self.memo))));
+        let _worktrees =
+            crate::cli::trusted_store::share_canonical_worktrees(&self.memo.canonical_worktrees);
         diagnose()
     }
 
@@ -32463,21 +32472,56 @@ exit 1
             // owner ledger store across its rows. Every row must diagnose
             // exactly as a per-row read does.
             let owner_ledgers = ProjectionOwnerLedgerCache::default();
+            let diagnose_with =
+                |build: &ProjectionOwnerLedgerCache, worktree: &Path, session_id: &str| {
+                    let session = gwt_agent::Session::load(
+                        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+                    )
+                    .ok();
+                    diagnose_for_projection_with_owner_ledgers(
+                        worktree,
+                        Some(session_id),
+                        session.as_ref(),
+                        Some(build),
+                    )
+                };
             let diagnose_in_build = |worktree: &Path, session_id: &str| {
-                let session = gwt_agent::Session::load(
-                    &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
-                )
-                .ok();
-                diagnose_for_projection_with_owner_ledgers(
-                    worktree,
-                    Some(session_id),
-                    session.as_ref(),
-                    Some(&owner_ledgers),
-                )
+                diagnose_with(&owner_ledgers, worktree, session_id)
             };
             assert_eq!(
                 diagnose_in_build(active_repo.path(), "projection-active"),
                 active
+            );
+            // Issue #8121: one build resolves a worktree path once, whichever
+            // reader asks. Nothing is carried to a later build or to a read
+            // outside a build.
+            let resolutions = crate::cli::trusted_store::canonical_worktree_resolutions;
+            let resolved = resolutions();
+            assert_eq!(
+                diagnose_in_build(active_repo.path(), "projection-active"),
+                active
+            );
+            assert_eq!(
+                resolutions(),
+                resolved,
+                "a projection build must not resolve the same worktree path again"
+            );
+            let later_build = ProjectionOwnerLedgerCache::default();
+            assert_eq!(
+                diagnose_with(&later_build, active_repo.path(), "projection-active"),
+                active
+            );
+            assert!(
+                resolutions() > resolved,
+                "a later build must resolve the worktree path itself"
+            );
+            let resolved = resolutions();
+            GenerationTransactionContext::resolve(active_repo.path(), owner)
+                .expect("active fixture generation context");
+            assert_eq!(
+                resolutions(),
+                resolved + 1,
+                "outside a build each read resolves again, once per generation context"
             );
             GENERATION_LEDGER_VALIDATION_COUNT.with(|count| count.set(0));
             assert_eq!(
