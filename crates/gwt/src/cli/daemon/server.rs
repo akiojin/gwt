@@ -8773,6 +8773,7 @@ fn spawn_issue_monitor_effect(
         ) {
             let _ = fs::write(started, b"started");
             while !Path::new(&release).exists() && Instant::now() < deadline {
+                // test-hygiene: allow-short-duration Polling interval while the test holds the effect; the release file decides.
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -12952,6 +12953,7 @@ mod tests {
         let task = tokio::spawn(super::heal_endpoint_descriptor_loop(
             Arc::new(endpoint.clone()),
             endpoint_path.clone(),
+            // test-hygiene: allow-short-duration Heal period the loop under test consumes; the restored descriptor decides.
             Duration::from_millis(20),
             Arc::clone(&shutdown),
             projection,
@@ -12970,7 +12972,7 @@ mod tests {
                         }
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -13612,6 +13614,12 @@ exit 0
     /// test deliberately exhausts).
     const HANG_GUARD: Duration = Duration::from_secs(60);
 
+    /// How often a fixture re-reads a condition that has no notification: a
+    /// file another process writes, a pid's liveness, durable prefs. The loop
+    /// around it carries its own hang bound; no verdict depends on this value.
+    // test-hygiene: allow-short-duration Polling interval inside hang-guard loops; the observed condition decides.
+    const POLL: Duration = Duration::from_millis(10);
+
     /// Issue #4096: commit an executor result the way every effect-commit test
     /// must. Each test owns its `prefs_path`, but the production 250 ms prefs
     /// budget still decided their verdict on a loaded runner: a durable write
@@ -13698,7 +13706,7 @@ exit 0
                         "{what}: still refused as busy after {HANG_GUARD:?}; \
                          a writer that outlives a fork window is a leak, not a race"
                     );
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(POLL);
                 }
                 Err(error) => panic!("{what}: {error}"),
             }
@@ -13708,7 +13716,7 @@ exit 0
     async fn wait_for_path(path: &Path) -> bool {
         tokio::time::timeout(HANG_GUARD, async {
             while !path.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -13781,7 +13789,7 @@ exit 0
                      last observation: {last_observation}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -13941,7 +13949,7 @@ exit 0
                      without publishing its markers",
                     self.markers.name
                 );
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         }
 
@@ -14167,7 +14175,7 @@ exit 0
                 started.elapsed() < HANG_GUARD,
                 "killed fake gh must remain unreaped for the test"
             );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -14594,7 +14602,7 @@ exit 0
 
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while alive(accepted.pid) && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(POLL).await;
         }
         assert!(
             !alive(accepted.pid),
@@ -22195,7 +22203,7 @@ exit 0
                 if fs::read_to_string(path).unwrap_or_default().lines().count() >= expected {
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -23272,7 +23280,7 @@ exit 0
         let reaped = match ready_pid.as_ref() {
             Ok(pid) => tokio::time::timeout(HANG_GUARD, async {
                 while process_exists(*pid) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::time::sleep(POLL).await;
                 }
             })
             .await
@@ -23484,7 +23492,7 @@ exit 1
                 {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -23502,7 +23510,7 @@ exit 1
                 if prefs.pending_effects.is_empty() {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -24455,6 +24463,10 @@ exit 1
                 }
             });
 
+            // A control that stays unacknowledged emits no event to wait for.
+            // Load can only keep the publisher pending, so this window never
+            // fails a correct worker.
+            // test-hygiene: allow-short-duration Settle window for a negative assertion; load cannot turn it into a failure.
             tokio::time::sleep(Duration::from_millis(75)).await;
             assert!(
                 !publisher.is_finished(),
@@ -24571,11 +24583,18 @@ exit 1
             .expect("hold GUI fallback authority");
         let hub = BroadcastHub::new();
         let shutdown = Arc::new(DaemonShutdown::new());
-        let worker = super::spawn_issue_monitor_worker_with_config(
+        let retry_started = Arc::new(tokio::sync::Notify::new());
+        let worker = super::spawn_issue_monitor_worker_with_config_timeout_and_hooks(
             scope,
             hub,
             Arc::clone(&shutdown),
             crate::IssueMonitorConfig::default(),
+            super::ISSUE_MONITOR_SCAN_TIMEOUT,
+            super::IssueMonitorWorkerTestHooks {
+                startup_timeout: Some(HANG_GUARD),
+                startup_retry_started: Some(Arc::clone(&retry_started)),
+                ..Default::default()
+            },
         );
         let prefs_lock = fs::OpenOptions::new()
             .create(true)
@@ -24588,12 +24607,19 @@ exit 1
             .lock_exclusive()
             .expect("hold prefs lock across retry");
 
-        let timer_started_at = Instant::now();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // This runtime has one async thread, the one running this test. A
+        // retry load on it would wait for the prefs lock this task holds,
+        // under the budget pinned here and the startup deadline above, so
+        // this task would not be polled again for `HANG_GUARD`. Half of that
+        // separates the two cases by far more than any scheduling delay.
+        let _load_budget = pin_prefs_hang_guard();
+        let lock_held_at = Instant::now();
+        retry_started.notified().await;
         assert!(
-            timer_started_at.elapsed() < Duration::from_millis(200),
-            "blocking retry load starved the async timer for {:?}",
-            timer_started_at.elapsed()
+            // test-hygiene: allow-wall-clock-deadline Half of what an on-thread load would block for; scheduling delay cannot reach it.
+            lock_held_at.elapsed() < HANG_GUARD / 2,
+            "the retry load held the async thread for {:?}",
+            lock_held_at.elapsed()
         );
 
         prefs_lock.unlock().expect("release prefs lock");
@@ -25508,6 +25534,7 @@ exit 1
         started_rx
             .recv_timeout(HANG_GUARD)
             .expect("scan entered blocking pool");
+        // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorScan {
             revision: 7,
@@ -25670,6 +25697,7 @@ exit 1
                 },
             ))
         );
+        // test-hygiene: allow-short-duration Real expiry; the lock is released only after this deadline has passed.
         let deadline = Instant::now() + Duration::from_millis(30);
         let thread_prefs_path = prefs_path.clone();
         let (started_tx, started_rx) = mpsc::channel();
@@ -25690,7 +25718,9 @@ exit 1
         started_rx
             .recv_timeout(HANG_GUARD)
             .expect("accept thread started");
-        std::thread::sleep(Duration::from_millis(80));
+        // Hold the lock until the scan deadline has passed, however late this
+        // thread is scheduled.
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         FileExt::unlock(&lock).expect("release prefs lock after scan deadline");
         let (accepted, canonical) = join.join().expect("accept thread joins");
 
@@ -25787,6 +25817,7 @@ exit 1
         started_rx
             .recv_timeout(HANG_GUARD)
             .expect("effect entered blocking pool");
+        // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorEffect {
             effect: effect.clone(),
@@ -30763,7 +30794,7 @@ exit 1
                 {
                     break prefs;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -30916,7 +30947,7 @@ exit 1
                 if prefs.enabled && prefs.effect_authority_epoch == 11 {
                     break prefs;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await

@@ -242,7 +242,6 @@ crates/gwt/src/cli/daemon/server.rs|a_disconnected_caller_reclaims_its_verificat
 crates/gwt/src/cli/daemon/server.rs|a_disconnected_caller_reclaims_its_verification_child_immediately|whilealive(accepted.pid)&&std::time::Instant::now()<deadline|1
 crates/gwt/src/cli/daemon/server.rs|assert_merge_reconciliation_failure_preserves_slots_and_launches|let_scan_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+Duration::from_secs(20),)|1
 crates/gwt/src/cli/daemon/server.rs|authority_owning_worker_rejects_a_malformed_control|tokio::time::timeout(HANG_GUARD,worker).await.expect().expect()|1
-crates/gwt/src/cli/daemon/server.rs|authority_retry_state_load_does_not_block_the_tokio_worker|assert!(timer_started_at.elapsed()<Duration::from_millis(200),,timer_started_at.elapsed())|1
 crates/gwt/src/cli/daemon/server.rs|authority_retry_state_load_does_not_block_the_tokio_worker|tokio::time::timeout(HANG_GUARD,worker).await.expect().expect()|1
 crates/gwt/src/cli/daemon/server.rs|completed_scan_cannot_wait_past_deadline_for_prefs_lock_then_commit|letdeadline=Instant::now()+Duration::from_millis(30)|1
 crates/gwt/src/cli/daemon/server.rs|completed_scan_cannot_wait_past_deadline_for_prefs_lock_then_commit|started_rx.recv_timeout(HANG_GUARD).expect()|1
