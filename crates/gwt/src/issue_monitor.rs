@@ -3142,6 +3142,70 @@ struct IssueMonitorDependencyFacts {
     source_hash: String,
 }
 
+impl IssueMonitorDependencyFacts {
+    fn read(issue: &IssueMonitorIssue) -> Self {
+        Self {
+            declarations: parse_issue_monitor_dependencies(
+                issue.body.as_deref().unwrap_or(""),
+                issue.number,
+            ),
+            is_spec: has_gwt_spec_label(&issue.labels),
+            state: issue.state,
+            updated_at: issue.updated_at.clone(),
+            source_hash: IssueMonitorDependencyObservation::new(issue, None).source_hash,
+        }
+    }
+}
+
+/// Every input the dependency facts of one Issue are derived from, as the last
+/// bulk observation read them, kept beside the facts they produced.
+#[derive(Debug)]
+struct IssueMonitorDependencySource {
+    state: IssueMonitorIssueState,
+    body: Option<String>,
+    labels: Vec<String>,
+    readiness: IssueMonitorReadiness,
+    updated_at: Option<String>,
+    facts: IssueMonitorDependencyFacts,
+}
+
+impl IssueMonitorDependencySource {
+    fn read(issue: &IssueMonitorIssue) -> Self {
+        Self {
+            state: issue.state,
+            body: issue.body.clone(),
+            labels: issue.labels.clone(),
+            readiness: issue.readiness,
+            updated_at: issue.updated_at.clone(),
+            facts: IssueMonitorDependencyFacts::read(issue),
+        }
+    }
+
+    /// Whether `issue` carries exactly the inputs these facts were derived from.
+    fn matches(&self, issue: &IssueMonitorIssue) -> bool {
+        self.state == issue.state
+            && self.readiness == issue.readiness
+            && self.updated_at == issue.updated_at
+            && self.labels == issue.labels
+            && self.body == issue.body
+    }
+}
+
+/// The sources of the last bulk observation. They only spare an identical
+/// input its re-derivation, so two states never differ by them.
+#[derive(Debug, Clone, Default)]
+struct IssueMonitorDependencySources(
+    std::sync::Arc<BTreeMap<u64, std::sync::Arc<IssueMonitorDependencySource>>>,
+);
+
+impl PartialEq for IssueMonitorDependencySources {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for IssueMonitorDependencySources {}
+
 /// An observation is bound to the source the probe actually read. A pending
 /// delivery may retain it without turning an inconclusive answer into Done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5812,6 +5876,8 @@ pub struct IssueMonitorState {
     /// read from its candidate list; any later single observation removes them.
     #[serde(skip)]
     scan_observed_dependency_facts: BTreeSet<u64>,
+    #[serde(skip)]
+    dependency_sources: IssueMonitorDependencySources,
     legacy_git_launch_failure_migration_version: u32,
     /// Exact failure fingerprints removed by an in-memory migration that has
     /// not necessarily committed yet. An older concurrent snapshot may merge
@@ -9352,6 +9418,7 @@ impl IssueMonitorState {
             dependency_facts: BTreeMap::new(),
             dependency_completions: BTreeMap::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
+            dependency_sources: IssueMonitorDependencySources::default(),
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
             legacy_git_launch_failure_migration_tombstones: BTreeMap::new(),
@@ -15711,16 +15778,27 @@ impl IssueMonitorState {
         self.dependency_facts.clear();
         self.scan_observed_dependency_facts.clear();
         self.dependency_completions.clear();
+        // An Issue whose inputs equal the ones read last time has the same
+        // facts; only a changed or new Issue is parsed and hashed again.
+        let previous = std::mem::take(&mut self.dependency_sources).0;
+        let mut sources = BTreeMap::new();
         let mut repeated = BTreeSet::new();
         for issue in issues {
             if !self.scan_observed_dependency_facts.insert(issue.number) {
                 repeated.insert(issue.number);
             }
-            self.observe_dependency_facts(issue);
+            let source = previous
+                .get(&issue.number)
+                .filter(|source| source.matches(issue))
+                .cloned()
+                .unwrap_or_else(|| std::sync::Arc::new(IssueMonitorDependencySource::read(issue)));
+            self.set_dependency_facts(issue.number, source.facts.clone());
+            sources.insert(issue.number, source);
         }
         // A number listed twice keeps the facts of its last entry only.
         self.scan_observed_dependency_facts
             .retain(|number| !repeated.contains(number));
+        self.dependency_sources = IssueMonitorDependencySources(std::sync::Arc::new(sources));
     }
 
     fn observe_dependency_candidate(&mut self, issue: &IssueMonitorIssue) {
@@ -15729,20 +15807,14 @@ impl IssueMonitorState {
     }
 
     fn observe_dependency_facts(&mut self, issue: &IssueMonitorIssue) {
-        let facts = IssueMonitorDependencyFacts {
-            declarations: parse_issue_monitor_dependencies(
-                issue.body.as_deref().unwrap_or(""),
-                issue.number,
-            ),
-            is_spec: has_gwt_spec_label(&issue.labels),
-            state: issue.state,
-            updated_at: issue.updated_at.clone(),
-            source_hash: IssueMonitorDependencyObservation::new(issue, None).source_hash,
-        };
-        if self.dependency_facts.get(&issue.number) != Some(&facts) {
-            self.dependency_completions.remove(&issue.number);
+        self.set_dependency_facts(issue.number, IssueMonitorDependencyFacts::read(issue));
+    }
+
+    fn set_dependency_facts(&mut self, number: u64, facts: IssueMonitorDependencyFacts) {
+        if self.dependency_facts.get(&number) != Some(&facts) {
+            self.dependency_completions.remove(&number);
         }
-        self.dependency_facts.insert(issue.number, facts);
+        self.dependency_facts.insert(number, facts);
     }
 
     /// These answers apply only to the current facts. `None` disables the
@@ -31131,6 +31203,39 @@ mod tests {
             DEPENDENCY_SOURCE_HASHES.with(std::cell::Cell::get),
             candidates.len()
         );
+    }
+
+    #[test]
+    fn a_later_scan_rehashes_only_the_candidates_whose_inputs_changed() {
+        let hashes = || DEPENDENCY_SOURCE_HASHES.with(|count| count.replace(0));
+        let mut candidates = [41, 42, 43, 44, 45, 46].map(issue);
+        candidates[0].body = Some("Blocked-by: #46".into());
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), candidates.len());
+
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), 0);
+
+        // Each input the facts are derived from, changed on its own Issue.
+        candidates[0].body = Some("Blocked-by: #45".into());
+        candidates[1].labels = vec!["gwt-spec".into()];
+        candidates[2].state = IssueMonitorIssueState::Closed;
+        candidates[3].readiness = IssueMonitorReadiness::Ready;
+        candidates[4].updated_at = Some("2026-08-02T00:00:00Z".into());
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), 5);
+
+        // Reused or not, the facts are the ones a first observation derives.
+        let mut fresh = test_monitor(IssueMonitorConfig::default());
+        fresh.observe_dependency_candidates(&candidates);
+        assert_eq!(monitor.dependency_facts, fresh.dependency_facts);
+
+        // An Issue that left the list and returns unchanged is read again.
+        monitor.observe_dependency_candidates(&candidates[1..]);
+        hashes();
+        monitor.observe_dependency_candidates(&candidates);
+        assert_eq!(hashes(), 1);
     }
 
     #[test]
