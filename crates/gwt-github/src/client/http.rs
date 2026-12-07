@@ -2888,6 +2888,7 @@ mod transport_tests {
                         if error.kind() == std::io::ErrorKind::WouldBlock
                             && Instant::now() < accept_deadline =>
                     {
+                        // test-hygiene: allow-short-duration polling interval inside the accept deadline loop; no assertion reads it
                         thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("loopback request failed: {error}"),
@@ -3029,7 +3030,8 @@ mod transport_tests {
     #[test]
     fn corpus_generation_rejects_an_expired_absolute_deadline() {
         let deadline = ResolutionDeadline::at(
-            std::time::Instant::now() - Duration::from_millis(1),
+            // test-hygiene: allow-wall-clock-deadline An already-expired instant exercises the real expiry comparison; nothing waits on it.
+            std::time::Instant::now() - Duration::from_secs(1),
             Duration::from_secs(1),
         );
 

@@ -1025,7 +1025,7 @@ fn allows_read_only_newline_compound_without_owner() {
 
 #[test]
 fn allows_jq_to_gwtd_pipeline_without_owner() {
-    // gwt-register-spec builds the envelope with jq and pipes it into gwtd;
+    // gwt-register-issue builds the envelope with jq and pipes it into gwtd;
     // the pipe is transport, equivalent to the sanctioned heredoc envelope.
     let event = event(
         "Bash",

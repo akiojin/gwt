@@ -109,9 +109,9 @@ fn intake_materialize_keeps_full_skill_set() {
     assert!(
         intake
             .path()
-            .join(".claude/skills/gwt-build-spec/SKILL.md")
+            .join(".claude/skills/gwt-execute/SKILL.md")
             .exists(),
-        "intake must keep the implementation skill gwt-build-spec (full set)"
+        "intake must keep the implementation skill gwt-execute (full set)"
     );
     assert!(
         intake
@@ -120,19 +120,12 @@ fn intake_materialize_keeps_full_skill_set() {
             .exists(),
         "intake must keep registration skills"
     );
-    assert!(
-        intake
-            .path()
-            .join(".claude/skills/gwt-register-spec/SKILL.md")
-            .exists(),
-        "intake must keep the register-spec alias too (FR-005)"
-    );
 
     let execution = materialize(false);
     assert!(
         execution
             .path()
-            .join(".claude/skills/gwt-build-spec/SKILL.md")
+            .join(".claude/skills/gwt-execute/SKILL.md")
             .exists(),
         "execution must keep the full skill set"
     );
@@ -155,7 +148,7 @@ fn envless_rematerialize_keeps_full_skill_set_for_intake_lane_file() {
 
     assert!(
         dir.path()
-            .join(".claude/skills/gwt-build-spec/SKILL.md")
+            .join(".claude/skills/gwt-execute/SKILL.md")
             .exists(),
         "an intake lane file must not reduce the distributed skill set"
     );
@@ -240,15 +233,12 @@ fn refresh_managed_gwt_assets_materializes_skills_commands_hooks_and_excludes() 
 
     assert!(dir
         .path()
-        .join(".claude/skills/gwt-build-spec/SKILL.md")
+        .join(".claude/skills/gwt-execute/SKILL.md")
         .exists());
+    assert!(dir.path().join(".claude/commands/gwt-execute.md").exists());
     assert!(dir
         .path()
-        .join(".claude/commands/gwt-build-spec.md")
-        .exists());
-    assert!(dir
-        .path()
-        .join(".codex/skills/gwt-build-spec/SKILL.md")
+        .join(".codex/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(dir.path().join(".claude/settings.local.json").exists());
     assert!(dir.path().join(".codex/hooks.json").exists());
@@ -621,12 +611,12 @@ fn refresh_managed_assets_for_codex_only_materializes_codex_assets() {
 
     assert!(dir
         .path()
-        .join(".codex/skills/gwt-build-spec/SKILL.md")
+        .join(".codex/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(dir.path().join(".codex/hooks.json").exists());
     assert!(!dir
         .path()
-        .join(".claude/skills/gwt-build-spec/SKILL.md")
+        .join(".claude/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(!dir.path().join(".claude/settings.local.json").exists());
     assert!(!dir.path().join(".gwt/hermes/config.yaml").exists());
@@ -732,15 +722,15 @@ fn refresh_managed_assets_for_hermes_materializes_hermes_home_skills_only() {
     assert!(dir.path().join(".gwt/hermes/config.yaml").exists());
     assert!(dir
         .path()
-        .join(".gwt/hermes/skills/gwt-build-spec/SKILL.md")
+        .join(".gwt/hermes/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(!dir
         .path()
-        .join(".claude/skills/gwt-build-spec/SKILL.md")
+        .join(".claude/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(!dir
         .path()
-        .join(".codex/skills/gwt-build-spec/SKILL.md")
+        .join(".codex/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(!dir.path().join(".codex/hooks.json").exists());
 
@@ -770,12 +760,12 @@ fn refresh_existing_managed_assets_refreshes_only_present_provider_surfaces() {
 
     assert!(dir
         .path()
-        .join(".codex/skills/gwt-build-spec/SKILL.md")
+        .join(".codex/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(dir.path().join(".codex/hooks.json").exists());
     assert!(!dir
         .path()
-        .join(".claude/skills/gwt-build-spec/SKILL.md")
+        .join(".claude/skills/gwt-execute/SKILL.md")
         .exists());
     assert!(!dir.path().join(".gwt/hermes/config.yaml").exists());
 
@@ -932,7 +922,6 @@ fn pm_runtime_receives_only_role_skills_and_their_command_aliases() {
         "gwt-plan-spec",
         "gwt-pm",
         "gwt-register-issue",
-        "gwt-register-spec",
         "gwt-search",
     ];
     for (agent, provider) in [
@@ -1240,16 +1229,13 @@ fn non_pm_worktree_never_receives_gwt_pm_guidance() {
             [
                 "gwt-agent",
                 "gwt-arch-review",
-                "gwt-build-spec",
                 "gwt-coordination",
                 "gwt-discussion",
                 "gwt-execute",
                 "gwt-feedback",
-                "gwt-fix-issue",
                 "gwt-manage-pr",
                 "gwt-plan-spec",
                 "gwt-register-issue",
-                "gwt-register-spec",
                 "gwt-search",
                 "gwt-verify",
             ]

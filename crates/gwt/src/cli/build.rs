@@ -1,6 +1,6 @@
 //! `build.*` JSON lifecycle operations.
 //!
-//! Exit CLI for the `gwt-build-spec` skill (SPEC-1935 FR-014r). Writes
+//! Exit CLI for the `gwt-execute` skill (SPEC-1935 FR-014r). Writes
 //! `.gwt/skill-state/build-spec.json` via [`gwt_core::skill_state`].
 
 use gwt_github::SpecOpsError;
@@ -9,7 +9,7 @@ use super::skill_state_runtime;
 use crate::cli::{CliEnv, SkillStateAction};
 
 pub const SKILL_NAME: &str = "build-spec";
-pub const SKILL_DISPLAY: &str = "gwt-build-spec";
+pub const SKILL_DISPLAY: &str = "gwt-execute";
 pub const VERB: &str = "build";
 
 pub(super) fn run<E: CliEnv>(

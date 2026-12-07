@@ -6,7 +6,7 @@ project type gwt opens. It defines a **Generic Verification Contract** — what 
 how to report, and how to involve the user — without hard-coding any particular test
 runner or build tool.
 
-This skill owns "verification time" for the active project. `gwt-build-spec` Phase 3
+This skill owns "verification time" for the active project. `gwt-execute` Phase 3
 delegates to `gwt-verify --mode full`; `gwt-manage-pr` requires `gwt-verify --mode pre-pr`
 before opening or updating a PR; users may also invoke it directly through
 `/gwt:gwt-verify`.
@@ -62,7 +62,7 @@ the generic matrix in this skill. The matrix here is the fallback frame.
 
 | Mode | When to use | Scope |
 |---|---|---|
-| `--mode full` (default) | gwt-build-spec Phase 3, standalone completion gate | Full matched matrix per changed surface, including integration / E2E / visual when a UI surface is in scope — by the diff, or by acceptance-aware escalation ([references/surface-taxonomy.md](surface-taxonomy.md)). A human handoff is required only on explicit owner request (see below). |
+| `--mode full` (default) | gwt-execute Phase 3, standalone completion gate | Full matched matrix per changed surface, including integration / E2E / visual when a UI surface is in scope — by the diff, or by acceptance-aware escalation ([references/surface-taxonomy.md](surface-taxonomy.md)). A human handoff is required only on explicit owner request (see below). |
 | `--mode pre-pr` | gwt-manage-pr before PR create / update | Use the approved CI-backed local subset when the project supports it; otherwise use the `full` matrix. Keep acceptance tests, checks absent from required CI, and all existing automated visual gates plus explicitly requested human checks. |
 | `--headed` (flag) | Manual UI / design verification | When supplied alongside any mode that runs a browser-based test runner (Playwright / Cypress / Selenium / WinAppDriver / Unity Editor headed), launch the runner in headed mode so the user can watch. Default is headless to match CI. |
 
