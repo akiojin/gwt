@@ -10306,6 +10306,9 @@ fn publish_issue_monitor_daemon_payloads(
         .issue_monitor_status()
         .and_then(|status| status.get("verification_capacity").cloned());
     for mut payload in payloads {
+        if payload.event == "inbox" && !hub.issue_monitor_inbox_is_due(&payload.payload) {
+            continue;
+        }
         if payload.event == "status" {
             if let Some(capacity) = &verification_capacity {
                 payload.payload["verification_capacity"] = capacity.clone();
@@ -14218,6 +14221,35 @@ exit 0
         .await
         .ok()
         .flatten()
+    }
+
+    /// A monitor at rest produces the same inbox on every tick; it is
+    /// published once and again for a receiver that subscribed afterwards.
+    #[tokio::test]
+    async fn an_unchanged_inbox_is_published_once_until_a_receiver_subscribes() {
+        let project = TempDir::new().expect("project tempdir");
+        let scope = RuntimeScope::from_project_root(project.path(), RuntimeTarget::Host)
+            .expect("worker scope");
+        let project_store =
+            crate::runtime_daemon_events::ProjectStoreIdentity::from_runtime_scope(&scope);
+        let hub = BroadcastHub::new();
+        let mut first = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        let mut monitor = test_monitor(crate::IssueMonitorConfig::default());
+        let events = |receiver: &mut tokio::sync::broadcast::Receiver<DaemonFrame>| {
+            let mut events = Vec::new();
+            while let Ok(DaemonFrame::Event { payload, .. }) = receiver.try_recv() {
+                events.push(payload["event"].as_str().unwrap_or_default().to_owned());
+            }
+            events
+        };
+
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        assert_eq!(events(&mut first), ["status", "inbox", "status"]);
+
+        let mut late = hub.subscribe(crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL);
+        super::publish_issue_monitor_payloads(&hub, &mut monitor, &project_store);
+        assert_eq!(events(&mut late), ["status", "inbox"]);
     }
 
     /// Issue #3921: the retry barrier publishes faster than a waiting test
