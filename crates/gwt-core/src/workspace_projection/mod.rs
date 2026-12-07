@@ -34,7 +34,7 @@ pub(crate) use persistence::{
 pub use persistence::ScopedWorkItemsDecodeObserver;
 
 pub use agents::{WorkKind, WorkspaceAgentSummary, SHELL_WORK_AGENT_ID};
-pub use close_log_fingerprint::close_log_fingerprint;
+pub use close_log_fingerprint::{close_log_fingerprint, verified_close_log_fingerprint};
 pub(crate) use close_log_fingerprint::{
     read_close_log, record_close_log_validated, recorded_close_log_fingerprint,
     validated_close_log_prefix,
