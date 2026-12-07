@@ -10710,6 +10710,90 @@ fn rejected_pause_rejects_the_entire_board_reference_batch() {
     );
 }
 
+/// Issue #8121: a Pause used to rewrite every Board ref the Work ever had, so
+/// the close log grew by the whole list on each stop.
+#[test]
+fn pause_records_only_board_refs_the_work_does_not_hold_yet() {
+    use super::work_items::MAX_WORK_BOARD_REFS;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work_items_path = temp.path().join("local/works.json");
+    let close_events_path = temp.path().join("local/work-events-closed.jsonl");
+    let at = |hour: u8| {
+        format!("2026-12-07T{hour:02}:00:00Z")
+            .parse::<UtcTimestamp>()
+            .unwrap()
+    };
+    let refs = (0..MAX_WORK_BOARD_REFS + 10)
+        .map(|index| format!("board-{index:03}"))
+        .collect::<Vec<_>>();
+    let pause = |board_refs: &[String], updated_at| {
+        record_workspace_work_paused_event_paths(
+            &work_items_path,
+            &close_events_path,
+            "work-paused",
+            Some("Paused"),
+            None,
+            None,
+            board_refs,
+            None,
+            Some("session-paused"),
+            updated_at,
+        )
+        .expect("record paused event");
+    };
+    let recorded = || {
+        let events =
+            read_machine_local_workspace_work_events_from_path_read_only(&close_events_path)
+                .expect("close log");
+        let pauses = events
+            .iter()
+            .filter(|event| event.kind == WorkEventKind::Pause)
+            .count();
+        let refs = events
+            .into_iter()
+            .filter_map(|event| event.board_entry_id)
+            .collect::<Vec<_>>();
+        (pauses, refs)
+    };
+
+    pause(&refs, at(1));
+    assert_eq!(
+        recorded(),
+        (1, refs[10..].to_vec()),
+        "only the window a Work retains is recorded"
+    );
+
+    pause(&refs, at(2));
+    assert_eq!(
+        recorded(),
+        (2, refs[10..].to_vec()),
+        "an unchanged list adds the Pause alone"
+    );
+
+    let mut grown = refs.clone();
+    grown.push("board-new".to_string());
+    pause(&grown, at(3));
+    let (pauses, rows) = recorded();
+    assert_eq!(pauses, 3);
+    assert_eq!(rows.len(), MAX_WORK_BOARD_REFS + 1);
+    assert_eq!(rows.last().map(String::as_str), Some("board-new"));
+
+    let projection = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load work items")
+        .expect("work items present");
+    let item = projection
+        .work_items
+        .iter()
+        .find(|item| item.id == "work-paused")
+        .expect("paused work item");
+    assert_eq!(
+        item.board_refs.last().map(String::as_str),
+        Some("board-new")
+    );
+    assert!(item.board_refs.iter().any(|value| value == "board-059"));
+}
+
 #[test]
 fn auto_done_emit_helper_appends_once_after_explicit_reopen() {
     let temp = tempfile::tempdir().expect("tempdir");

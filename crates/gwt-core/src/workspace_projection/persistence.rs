@@ -8229,16 +8229,43 @@ pub fn record_workspace_work_paused_event_paths(
     event.execution_container = execution_container;
     // Pause must not regress a terminal Work, so leave status_category implicit;
     // record the board refs (if any) so the retained row keeps its provenance.
-    let mut events = Vec::with_capacity(board_refs.len() + 1);
-    for board_ref in board_refs {
-        if let Some(board_ref) = non_empty_clone(Some(board_ref.as_str())) {
-            let mut ref_event = WorkEvent::new(WorkEventKind::Update, work_item_id, updated_at);
-            ref_event.board_entry_id = Some(board_ref);
-            events.push(ref_event);
-        }
-    }
-    events.push(event);
-    record_workspace_work_events_paths(work_items_path, events_path, events)
+    // A Work retains only its newest refs, and those it already holds were
+    // recorded by an earlier event: rewriting the whole list on every stop
+    // grew the close log by hundreds of rows per Pause (Issue #8121).
+    let board_refs = board_refs
+        .iter()
+        .filter_map(|board_ref| non_empty_clone(Some(board_ref.as_str())))
+        .collect::<Vec<_>>();
+    let retained_from = board_refs
+        .len()
+        .saturating_sub(super::work_items::MAX_WORK_BOARD_REFS);
+    with_workspace_work_items_lock(work_items_path, || {
+        let mut projection = load_workspace_work_items_from_path(work_items_path)?
+            .unwrap_or_else(|| WorkItemsProjection::empty(updated_at));
+        let held = projection
+            .work_items
+            .iter()
+            .find(|item| item.id == work_item_id)
+            .map(|item| item.board_refs.as_slice())
+            .unwrap_or_default();
+        let mut events = board_refs[retained_from..]
+            .iter()
+            .filter(|board_ref| !held.contains(board_ref))
+            .map(|board_ref| {
+                let mut ref_event = WorkEvent::new(WorkEventKind::Update, work_item_id, updated_at);
+                ref_event.board_entry_id = Some(board_ref.clone());
+                ref_event
+            })
+            .collect::<Vec<_>>();
+        events.push(event);
+        persist_workspace_work_events_locked(
+            work_items_path,
+            events_path,
+            &mut projection,
+            events,
+        )?;
+        Ok(())
+    })
 }
 
 /// SPEC-2359 Phase W-12 Slice 5a (FR-350): convenience wrapper resolving the
