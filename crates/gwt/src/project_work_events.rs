@@ -99,12 +99,72 @@ pub struct WorkEventsIngestSummary {
     pub state_bytes: u64,
     /// Bytes this pass wrote to the intake state.
     pub state_bytes_written: u64,
+    /// Why this pass demanded a full rebuild, whether or not it then ran.
+    pub rebuild_trigger: Option<WorkEventsRebuildTrigger>,
 }
 
 impl WorkEventsIngestSummary {
     pub fn changed(&self) -> bool {
         self.events_applied > 0 || self.projection_rebuilt
     }
+
+    /// Keep the first condition: later ones are found while already rebuilding.
+    fn note_rebuild_trigger(&mut self, cause: WorkEventsRebuildCause, group: Option<&str>) {
+        if self.rebuild_trigger.is_some() {
+            return;
+        }
+        tracing::info!(
+            cause = cause.as_str(),
+            group = group.unwrap_or(""),
+            "work events ingest: full rebuild required"
+        );
+        self.rebuild_trigger = Some(WorkEventsRebuildTrigger {
+            cause,
+            group: group.map(str::to_owned),
+        });
+    }
+}
+
+/// The condition that turned an incremental ingest into a full rebuild.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkEventsRebuildCause {
+    ExplicitRepair,
+    ProjectionMissing,
+    ProjectionUnreadable,
+    CloseProofMismatch,
+    ProjectionVersion,
+    /// A held source of a present worktree changed or disappeared.
+    WorktreeSourceChanged,
+    /// A worktree that held sources is gone.
+    WorktreeVanished,
+    /// An origin ref that held sources is gone.
+    RefVanished,
+    /// A held source of a present origin ref changed or disappeared.
+    RefSourceChanged,
+}
+
+impl WorkEventsRebuildCause {
+    /// Stable name used in the log line and the perf metric target.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExplicitRepair => "explicit_repair",
+            Self::ProjectionMissing => "projection_missing",
+            Self::ProjectionUnreadable => "projection_unreadable",
+            Self::CloseProofMismatch => "close_proof_mismatch",
+            Self::ProjectionVersion => "projection_version",
+            Self::WorktreeSourceChanged => "worktree_source_changed",
+            Self::WorktreeVanished => "worktree_vanished",
+            Self::RefVanished => "ref_vanished",
+            Self::RefSourceChanged => "ref_source_changed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEventsRebuildTrigger {
+    pub cause: WorkEventsRebuildCause,
+    /// The worktree or ref source group that changed, when one did.
+    pub group: Option<String>,
 }
 
 #[derive(Debug)]
@@ -712,6 +772,14 @@ fn record_ingest_perf(summary: &WorkEventsIngestSummary, elapsed: std::time::Dur
     ] {
         global::record_route_metric(PerfRoute::WorkEventsIngest, metric, value, unit);
     }
+    if let Some(trigger) = summary.rebuild_trigger.as_ref() {
+        global::record_route_metric(
+            PerfRoute::WorkEventsIngest,
+            &format!("rebuild_trigger.{}", trigger.cause.as_str()),
+            1.0,
+            PerfUnit::Count,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -784,6 +852,9 @@ where
     summary.state_sources = store.source_count();
     summary.state_bytes = store.stored_bytes();
     phases.mark("state_load");
+    if repair.is_some() {
+        summary.note_rebuild_trigger(WorkEventsRebuildCause::ExplicitRepair, None);
+    }
     let projection_requires_rebuild =
         match gwt_core::workspace_projection::load_workspace_work_items_from_path(work_items_path) {
             Ok(Some(_)) => {
@@ -801,6 +872,8 @@ where
                                 "close projection proof requires a complete Work event rebuild"
                                     .into(),
                         });
+                        summary
+                            .note_rebuild_trigger(WorkEventsRebuildCause::CloseProofMismatch, None);
                         true
                     }
                     Err(error) => {
@@ -809,7 +882,10 @@ where
                     }
                 }
             }
-            Ok(None) => true,
+            Ok(None) => {
+                summary.note_rebuild_trigger(WorkEventsRebuildCause::ProjectionMissing, None);
+                true
+            }
             Err(error) => {
                 let error = workspace_state_load_error(project_root, error);
                 let recoverable = error.kind == gwt_core::WorkspaceStateLoadErrorKind::Malformed;
@@ -818,12 +894,16 @@ where
                 if !recoverable {
                     return summary;
                 }
+                summary.note_rebuild_trigger(WorkEventsRebuildCause::ProjectionUnreadable, None);
                 true
             }
         };
-    let mut rebuild_required = repair.is_some()
-        || projection_requires_rebuild
-        || !store.projection_is_current(SOURCE_CONTEXT_FINGERPRINT_VERSION);
+    let projection_is_current = store.projection_is_current(SOURCE_CONTEXT_FINGERPRINT_VERSION);
+    if !projection_is_current {
+        summary.note_rebuild_trigger(WorkEventsRebuildCause::ProjectionVersion, None);
+    }
+    let mut rebuild_required =
+        repair.is_some() || projection_requires_rebuild || !projection_is_current;
     // A healthy, up-to-date projection may replace groups incrementally using
     // previously validated local inputs. Missing/corrupt projections, version
     // rebuilds and explicit proof repair always demand the full live sources.
@@ -947,6 +1027,10 @@ where
                 }
                 None => {
                     rebuild_required = true;
+                    summary.note_rebuild_trigger(
+                        WorkEventsRebuildCause::WorktreeSourceChanged,
+                        Some(&group.name),
+                    );
                     verified_lookup.set(corpus().map(VerifiedGroupLookup::Payloads));
                 }
             }
@@ -1013,7 +1097,10 @@ where
         if !source_discovery_failed {
             let _ = std::fs::remove_file(shard_snapshot_path(&shard_snapshots_dir, &name));
         }
-        rebuild_required |= store.group(&name).is_some_and(|group| group.sources > 0);
+        if store.group(&name).is_some_and(|group| group.sources > 0) {
+            rebuild_required = true;
+            summary.note_rebuild_trigger(WorkEventsRebuildCause::WorktreeVanished, Some(&name));
+        }
         vanished_groups.push(name);
     }
     drop(shared_local_content);
@@ -1046,7 +1133,10 @@ where
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             for name in vanished_refs {
-                rebuild_required |= store.group(&name).is_some_and(|group| group.sources > 0);
+                if store.group(&name).is_some_and(|group| group.sources > 0) {
+                    rebuild_required = true;
+                    summary.note_rebuild_trigger(WorkEventsRebuildCause::RefVanished, Some(&name));
+                }
                 vanished_groups.push(name);
             }
 
@@ -1065,6 +1155,10 @@ where
             if let Some(Ok(read)) = &result {
                 if read.requires_rebuild {
                     rebuild_required = true;
+                    summary.note_rebuild_trigger(
+                        WorkEventsRebuildCause::RefSourceChanged,
+                        read.rebuild_group.as_deref(),
+                    );
                     if batch.len() < ref_scans.len() {
                         // The unchanged refs' payloads are needed as well.
                         drop(result.take());
@@ -1668,6 +1762,8 @@ struct RefBatch {
     /// Sources the store did not hold yet.
     new_keys: HashSet<String>,
     requires_rebuild: bool,
+    /// The first ref group whose held source changed or disappeared.
+    rebuild_group: Option<String>,
 }
 
 /// Read the event trees of `batch` in one `cat-file --batch` pass and select
@@ -1687,6 +1783,7 @@ fn read_ref_batch(
     let mut discovered = Vec::with_capacity(batch.len());
     let mut new_keys = HashSet::new();
     let mut requires_rebuild = false;
+    let mut rebuild_group = None;
     let blobs_by_ref = gwt_git::blob::work_event_blobs_batch(
         project_root,
         &commits,
@@ -1728,7 +1825,10 @@ fn read_ref_batch(
                             new_keys.insert(key.to_string());
                         }
                     }
-                    None => requires_rebuild = true,
+                    None => {
+                        requires_rebuild = true;
+                        rebuild_group = Some(scan.group.to_string());
+                    }
                 }
                 discovered.push(SourceSetFingerprint::capture(&sources));
             }
@@ -1744,6 +1844,7 @@ fn read_ref_batch(
         discovered,
         new_keys,
         requires_rebuild,
+        rebuild_group,
     })
 }
 
@@ -4285,6 +4386,15 @@ mod tests {
             summary.projection_rebuilt,
             "deletion changes source snapshot: {summary:?}"
         );
+        let trigger = summary.rebuild_trigger.as_ref().expect("recorded trigger");
+        assert_eq!(trigger.cause, WorkEventsRebuildCause::WorktreeSourceChanged);
+        assert!(
+            trigger
+                .group
+                .as_deref()
+                .is_some_and(|group| group.starts_with(SOURCE_WORKTREE)),
+            "the changed worktree group is named: {trigger:?}"
+        );
         let projection =
             gwt_core::workspace_projection::load_workspace_work_items_from_path(&work_items_path)
                 .unwrap()
@@ -4406,6 +4516,14 @@ mod tests {
         assert!(
             summary.projection_rebuilt,
             "ref deletion changes source list: {summary:?}"
+        );
+        let trigger = summary.rebuild_trigger.as_ref().expect("recorded trigger");
+        assert_eq!(trigger.cause, WorkEventsRebuildCause::RefVanished);
+        assert!(
+            trigger.group.as_deref().is_some_and(|group| {
+                group.starts_with(SOURCE_REF) && group.contains("work/deleted-origin-legacy")
+            }),
+            "the vanished ref group is named: {trigger:?}"
         );
         let projection =
             gwt_core::workspace_projection::load_workspace_work_items_from_path(&work_items_path)
@@ -5398,6 +5516,14 @@ mod tests {
         std::fs::rename(&events, &saved_events).unwrap();
         let refused = ingest_project_work_events_paths(&repo, &works, &state);
         assert!(!refused.projection_rebuilt, "{refused:?}");
+        assert_eq!(
+            refused
+                .rebuild_trigger
+                .as_ref()
+                .map(|trigger| trigger.cause),
+            Some(WorkEventsRebuildCause::CloseProofMismatch),
+            "a refused rebuild still records why it was demanded"
+        );
         assert!(refused.load_error.is_some(), "{refused:?}");
         assert_eq!(std::fs::read(&works).unwrap(), works_before);
         assert_eq!(intake_state_files(&state), state_before);
@@ -5548,11 +5674,19 @@ mod tests {
         let state_path = state_dir.join("work-events-intake.json");
         let initial = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
         assert!(initial.projection_rebuilt);
+        assert_eq!(
+            initial.rebuild_trigger.map(|trigger| trigger.cause),
+            Some(WorkEventsRebuildCause::ProjectionMissing)
+        );
 
         let state = load_work_events_intake_state(&state_path);
         assert!(state.projection_is_current(SOURCE_CONTEXT_FINGERPRINT_VERSION));
         let current = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
         assert!(!current.projection_rebuilt);
+        assert_eq!(
+            current.rebuild_trigger, None,
+            "incremental pass: {current:?}"
+        );
         assert_eq!(current.sources_ingested, 0);
         assert!(
             current.sources_skipped >= 1,
@@ -5567,6 +5701,13 @@ mod tests {
         assert!(
             recovered.projection_rebuilt,
             "projection parse failure must override current cache state: {recovered:?}"
+        );
+        assert_eq!(
+            recovered
+                .rebuild_trigger
+                .as_ref()
+                .map(|trigger| trigger.cause),
+            Some(WorkEventsRebuildCause::ProjectionUnreadable)
         );
         assert_eq!(recovered.sources_ingested, 1);
         let projection =
