@@ -13,6 +13,7 @@ use gwt_core::{
     repo_hash::compute_repo_hash,
 };
 
+#[cfg(unix)]
 // test-hygiene: allow-short-duration Polling interval inside deadline loops; the observed condition decides.
 const POLL: Duration = Duration::from_millis(25);
 
