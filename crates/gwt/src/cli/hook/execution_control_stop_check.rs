@@ -2,11 +2,9 @@
 //!
 //! When an Execution launch materialized an active Execution Control Record
 //! for the current session, Stop stays blocked until the session settles the
-//! execution — `execution.complete`, `execution.blocked`, or (for build-spec
-//! flows) `build.complete`. The gate keys off the launch-written record, not
-//! skill state, so a plain-Issue `$gwt-fix-issue` session that never called
-//! `build.start` is covered by the same lifecycle as `$gwt-build-spec`
-//! (FR-034).
+//! execution through `execution.complete`, `execution.blocked`, or
+//! `build.complete`. The gate reads the launch-written record and covers
+//! executions that never called `build.start` (FR-034).
 //! A current Monitor wait permits idle without settling the active execution;
 //! the admission watchdog can then resume the same Session.
 //!
@@ -104,7 +102,7 @@ pub fn handle_with_input(
     HookOutput::stop_block(format!(
         "Execution for {owner} is still active (execution control record, entrypoint {entrypoint}).\n\
          Continue the execution workflow until the owner's scope is implemented, verified, and handed off. Settle the execution before stopping:\n\
-         - done and verified: run JSON operation `execution.complete` (a successful `build.complete` with `params.spec:<n>` also settles it for gwt-build-spec flows), or\n\
+         - done and verified: run JSON operation `execution.complete` (a successful `build.complete` with `params.spec:<n>` also settles it for gwt-execute flows), or\n\
          - blocked by the environment or missing verification: run JSON operation `execution.blocked` with a non-empty `params.reason` and optional `params.missing_verification`. Blocked is not done — report the blocker.\n\
          - already delivered with nothing to produce: run JSON operation `execution.no_action` with a non-empty `params.reason`. It succeeds only when the base already contains this worktree's whole source state, and it is not Blocked — a delivered owner is not a blocker.\n\
          Do not settle as complete without the verification evidence the owner requires.",

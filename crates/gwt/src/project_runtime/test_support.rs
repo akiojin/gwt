@@ -448,6 +448,10 @@ impl ProjectOwnerHarness {
             &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
             control_budget,
         );
+        let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+            wake_budget,
+        );
         // A physical owner can attach to its controller's accepted view.
         // Other owner fixtures model an already opened Project; policy
         // rejection tests remove that receipt rather than bypassing admission.
@@ -801,8 +805,14 @@ impl OwnerRuntimeProbe {
     }
 
     /// Run the real CLI forwarding path with this runtime's captured bearer.
-    /// Callers hold the process environment test lock for the whole fixture.
+    /// The scope serializes its own process environment writes (Issue #8238):
+    /// an unlocked caller let a sibling fixture replace the hook target, so
+    /// the notification reached another owner. The lock is reentrant, so a
+    /// caller that already holds it for its whole fixture is unaffected.
     pub fn with_agent_environment<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = self.session.as_ref().expect("captured agent Session");
         let token = self
             .capability_token

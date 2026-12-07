@@ -10,7 +10,7 @@ the artifact set (spec.md, plan.md, tasks.md, and supporting artifacts) is compl
 consistent, and actionable.
 
 This gate does NOT certify that implementation is complete. Post-implementation
-reconciliation happens in `gwt-build-spec`.
+reconciliation happens in `gwt-execute`.
 
 ## Five Mandatory Checks
 
@@ -75,7 +75,7 @@ After running all five checks, issue exactly one verdict:
 
 All checks pass. The artifact set is ready for implementation.
 
-**Next action:** suggest proceeding to `gwt-build-spec`.
+**Next action:** suggest proceeding to `gwt-execute`.
 
 ### AUTO-FIXABLE
 
@@ -131,7 +131,7 @@ Status: CLEAR | AUTO-FIXABLE | NEEDS-DECISION
 
 ### Next
 
-- gwt-build-spec (on CLEAR)
+- gwt-execute (on CLEAR)
 - self-repair and rerun (on AUTO-FIXABLE)
 - ask user for decision (on NEEDS-DECISION)
 ```

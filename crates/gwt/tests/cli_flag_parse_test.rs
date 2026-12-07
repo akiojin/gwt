@@ -68,3 +68,57 @@ fn parse_tray_argv_surfaces_invalid_input_as_typed_errors() {
         "unexpected error: {err:?}"
     );
 }
+
+/// Issue #2791: run the real `gwt` front door with one info flag.
+fn run_gwt_front_door(flag: &str) -> std::process::Output {
+    gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwt"))
+        .arg(flag)
+        .output()
+        .expect("gwt binary runs")
+}
+
+#[test]
+fn gwt_help_flags_print_usage_to_stdout_and_exit_zero() {
+    for flag in ["--help", "-h"] {
+        let output = run_gwt_front_door(flag);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "`gwt {flag}` must exit 0; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for expected in [
+            "usage: gwt",
+            "--bind",
+            "--port",
+            "--no-tray",
+            "--no-open",
+            "gwt open",
+            "gwtd",
+        ] {
+            assert!(
+                stdout.contains(expected),
+                "`gwt {flag}` help must mention `{expected}`; stdout: {stdout}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gwt_version_flags_print_version_to_stdout_and_exit_zero() {
+    for flag in ["--version", "-V"] {
+        let output = run_gwt_front_door(flag);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "`gwt {flag}` must exit 0; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            format!("gwt {}", env!("CARGO_PKG_VERSION")),
+            "`gwt {flag}` must print `gwt <version>`"
+        );
+    }
+}

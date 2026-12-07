@@ -2167,26 +2167,28 @@ impl AppRuntime {
     /// startup window restore uses ([`Self::spawn_restored_agent_session`]),
     /// which removes the paused placeholder and re-spawns the agent into the
     /// reused window id, preserving the window and appending to its prior
-    /// output. Returns an empty event list when the window has no resumable
-    /// Session (e.g. a never-launched placeholder) so the kill-switch UI can
-    /// surface "nothing to restart" instead of spawning a blank agent.
+    /// output. A window that cannot be restarted returns the reason instead
+    /// of spawning a blank agent (SPEC #3340 FR-012).
     pub(crate) fn restart_agent_window_in_place(
         &mut self,
         tab_id: &str,
         raw_id: &str,
-    ) -> Vec<OutboundEvent> {
+    ) -> Result<Vec<OutboundEvent>, &'static str> {
         let Some(session_id) = self
             .tab(tab_id)
             .and_then(|tab| tab.workspace.window(raw_id))
             .and_then(|window| window.session_id.clone())
         else {
-            return Vec::new();
+            return Err("This window has no saved agent session to restart.");
         };
         let Some(session) =
             gwt_agent::session_ledger::load_session_candidate(&self.sessions_dir, &session_id)
         else {
-            return Vec::new();
+            return Err("The saved agent session could not be read.");
         };
+        if !session.worktree_path.is_dir() {
+            return Err("The agent worktree no longer exists.");
+        }
         let project_state_root = session
             .project_state_root
             .as_deref()
@@ -2201,13 +2203,23 @@ impl AppRuntime {
             .map(|context| self.workspace_state_broadcast(&context))
             .into_iter()
             .collect::<Vec<_>>();
-        events.append(&mut self.spawn_restored_agent_session(
+        let spawned = self.spawn_restored_agent_session(
             tab_id,
             session,
             workspace_resume_context,
             RestoreOrigin::UserRequested,
-        ));
-        events
+        );
+        // An admitted restart reserves this window for the Session, and a
+        // failed launch reports its own Error status. Neither means the
+        // Session is being restored somewhere else.
+        let window_id = combined_window_id(tab_id, raw_id);
+        if spawned.is_empty()
+            && self.pending_auto_resume_sources.get(&window_id) != Some(&session_id)
+        {
+            return Err("The agent session is already being restored.");
+        }
+        events.extend(spawned);
+        Ok(events)
     }
 
     /// Restore every process window the user did not explicitly close in a

@@ -23,6 +23,54 @@
         }
       })();
     </script>
+    <!-- Issue #8106: a Project route starts its module graph and its Hub and
+         Project connections while the stylesheets load; app.js adopts both. -->
+    <link rel="modulepreload" href="/frontend-bootstrap.js" />
+    <script>
+      (function () {
+        var match = /^\/p\/([0-9a-f]{16})$/.exec(window.location.pathname);
+        if (!match) return;
+        var projectApp = document.createElement("link");
+        projectApp.rel = "modulepreload";
+        projectApp.href = "/app.js";
+        document.head.append(projectApp);
+        try {
+          var origin = (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host;
+          // Held only until app.js adopts them. If it never does (a module
+          // failed to load), nothing may keep buffering: close both, and a
+          // later app.js opens its own connections and fresh snapshots.
+          var held = [];
+          var abandon = function () {
+            held.forEach(function (entry) {
+              if (!entry.early.events) return;
+              entry.early.events = null;
+              if (window[entry.name] === entry.early) window[entry.name] = null;
+              try { entry.early.socket.close(); } catch (e) { /* already closed */ }
+            });
+          };
+          var hold = function (name, url, projectKey) {
+            var socket = new WebSocket(url);
+            var early = { projectKey: projectKey, socket: socket, events: [] };
+            socket.addEventListener("open", function () {
+              socket.send('{"kind":"frontend_ready"}');
+            });
+            socket.addEventListener("message", function (event) {
+              if (!early.events) return;
+              early.events.push(event);
+              if (early.events.length > 2048) abandon();
+            });
+            held.push({ name: name, early: early });
+            window[name] = early;
+          };
+          // The Hub connection is created first, as app.js creates them.
+          hold("__gwtEarlyHubSocket", origin + "/ws", null);
+          hold("__gwtEarlyProjectSocket", origin + "/ws?repo_hash=" + match[1], match[1]);
+          window.setTimeout(abandon, 30000);
+        } catch (e) {
+          /* app.js opens the connection itself */
+        }
+      })();
+    </script>
     <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/MonaSans.woff2" crossorigin />
     <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/HubotSans-Bold.woff2" crossorigin />
     <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/JetBrainsMono.woff2" crossorigin />

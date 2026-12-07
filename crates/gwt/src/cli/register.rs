@@ -1,16 +1,16 @@
 //! `register.*` JSON lifecycle operations.
 //!
-//! Exit CLI for the `gwt-register-spec` skill (SPEC-2784). Writes
+//! Exit CLI for the `gwt-register-issue` skill (SPEC-2784). Writes
 //! `.gwt/skill-state/register-spec.json` via [`gwt_core::skill_state`].
 //!
-//! The lifecycle mirrors `gwt-plan-spec` and `gwt-build-spec`: `start` is
+//! The lifecycle mirrors `gwt-plan-spec` and `gwt-execute`: `start` is
 //! called when the skill begins materializing a SPEC, `phase` records each
 //! milestone (`validation`, `create`, `edit`, `roundtrip`), and
 //! `complete` / `abort` flip `active: false` so the Stop-block handler stops
 //! forcing continuation.
 //!
 //! Because the SPEC id is not known until `issue.spec.create` returns,
-//! `gwt-register-spec` may legitimately call `register.start` with
+//! `gwt-register-issue` may legitimately call `register.start` with
 //! `params.spec:0` and then re-emit `register.phase` with the real SPEC id once
 //! the Issue is created.
 
@@ -25,7 +25,7 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, CliParseError> {
 }
 
 pub const SKILL_NAME: &str = "register-spec";
-pub const SKILL_DISPLAY: &str = "gwt-register-spec";
+pub const SKILL_DISPLAY: &str = "gwt-register-issue";
 pub const VERB: &str = "register";
 
 pub(super) fn run<E: CliEnv>(
@@ -53,7 +53,7 @@ mod tests {
         }
     }
 
-    /// Issue #7342 / #6448: the documented gwt-register-spec handoff starts
+    /// Issue #7342 / #6448: the documented gwt-register-issue handoff starts
     /// on placeholder SPEC-0 and binds the created Issue number at
     /// `register.phase` `create`.
     #[test]

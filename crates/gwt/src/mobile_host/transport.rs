@@ -342,28 +342,34 @@ mod tests {
             let host_deadline = match output {
                 Output::Transmit(packet) => {
                     browser.handle_input(receive(now, &packet)).unwrap();
-                    continue;
+                    None
                 }
-                Output::Event(_) => continue,
-                Output::Timeout(deadline) => deadline,
+                Output::Event(_) => None,
+                Output::Timeout(deadline) => Some(deadline),
             };
-            match browser.poll_output().unwrap() {
-                Output::Transmit(packet) => host.handle_input(receive(now, &packet))?,
+            let browser_deadline = match browser.poll_output().unwrap() {
+                Output::Transmit(packet) => {
+                    host.handle_input(receive(now, &packet))?;
+                    None
+                }
                 Output::Event(event) => {
                     if let Some(result) = observe_browser(event) {
                         return Ok(Some(result));
                     }
+                    None
                 }
-                Output::Timeout(browser_deadline) => {
-                    now = now.max(host_deadline.min(browser_deadline));
-                    if now > observation_end {
-                        return Ok(None);
-                    }
-                    if host_deadline <= browser_deadline {
-                        host.handle_input(Input::Timeout(now))?;
-                    } else {
-                        browser.handle_input(Input::Timeout(now)).unwrap();
-                    }
+                Output::Timeout(deadline) => Some(deadline),
+            };
+            if let (Some(host_deadline), Some(browser_deadline)) = (host_deadline, browser_deadline)
+            {
+                now = now.max(host_deadline.min(browser_deadline));
+                if now > observation_end {
+                    return Ok(None);
+                }
+                if host_deadline <= browser_deadline {
+                    host.handle_input(Input::Timeout(now))?;
+                } else {
+                    browser.handle_input(Input::Timeout(now)).unwrap();
                 }
             }
         }
@@ -501,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn sends_snapshot_frames_only_while_the_read_scope_is_current() {
+    fn sends_frames_only_while_the_read_scope_is_current() {
         use std::{
             cell::Cell,
             sync::{Arc, RwLock},
@@ -516,7 +522,11 @@ mod tests {
 
         use crate::{
             mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
-            mobile_transport::{MobileSnapshotDelivery, MobileSnapshotError, SnapshotSendError},
+            mobile_transport::{
+                MobileReadDelivery, MobileReadError, MobileSnapshotDelivery, MobileSnapshotError,
+                SnapshotSendError,
+            },
+            pane_runtime::OUTPUT_BATCH_MAX_BYTES,
             persistence::{default_workspace_state, ProjectKind},
             project_transport::{ClientHub, ClientScope},
             protocol::{BackendEvent, ProjectTabView, WorkspaceView},
@@ -598,6 +608,69 @@ mod tests {
             Err(MobileSnapshotError::NotAllowed)
         ));
 
+        let output_bytes: Vec<_> = (0..OUTPUT_BATCH_MAX_BYTES)
+            .map(|index| (index ^ (index >> 8)) as u8)
+            .collect();
+        let output_event = BackendEvent::TerminalOutput {
+            id: "claude-1".into(),
+            data_base64: STANDARD.encode(&output_bytes),
+        };
+        let prepare_output = |event, source, allows: fn(&str) -> bool| {
+            MobileReadDelivery::from_terminal_output(event, &project, source, allows)
+        };
+        let output = prepare_output(&output_event, &project, allows_pane).unwrap();
+        assert!(output.frame_count() > 1);
+        assert!(matches!(
+            prepare_output(&output_event, &foreign_project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_output(&output_event, &project, |_| false),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_output(&terminal_event, &project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        let oversized_output = BackendEvent::TerminalOutput {
+            id: "claude-1".into(),
+            data_base64: STANDARD.encode(vec![0; OUTPUT_BATCH_MAX_BYTES + 1]),
+        };
+        assert!(matches!(
+            prepare_output(&oversized_output, &project, allows_pane),
+            Err(MobileReadError::TooLarge)
+        ));
+
+        let preview_event = BackendEvent::TerminalPreview {
+            id: "claude-1".into(),
+            text: "端末\nready".into(),
+        };
+        let prepare_preview = |event, source, allows: fn(&str) -> bool| {
+            MobileReadDelivery::from_terminal_preview(event, &project, source, allows)
+        };
+        let preview = prepare_preview(&preview_event, &project, allows_pane).unwrap();
+        assert_eq!(preview.frame_count(), 1);
+        assert!(matches!(
+            prepare_preview(&preview_event, &foreign_project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_preview(&preview_event, &project, |_| false),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_preview(&output_event, &project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        let oversized_preview = BackendEvent::TerminalPreview {
+            id: "claude-1".into(),
+            text: "\\".repeat(MAX_FRAME_BYTES / 2),
+        };
+        assert!(matches!(
+            prepare_preview(&oversized_preview, &project, allows_pane),
+            Err(MobileReadError::TooLarge)
+        ));
+
         let clients = ClientHub::default();
         clients.register_scoped("phone".into(), ClientScope::Project(project.clone()));
         let client = clients.capture_project_binding("phone").unwrap();
@@ -641,8 +714,8 @@ mod tests {
             &mut host,
             &mut browser,
             now,
-            |host, _, output| {
-                if matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+            |host, _, host_output| {
+                if matches!(host_output, Output::Event(Event::ChannelOpen(_, _))) {
                     let peer = host.peer_binding().unwrap();
                     let connection = authenticate(&peer, host.connection_id);
                     let foreign_id = Uuid::new_v4();
@@ -665,6 +738,39 @@ mod tests {
                     assert_eq!(send_terminal(1), Err(SnapshotSendError::Scope));
                     pane_allowed.set(true);
                     assert_eq!(send_terminal(1), Ok(true));
+
+                    let mut send_output = |index| {
+                        output.try_send_frame(
+                            index,
+                            host,
+                            &connection,
+                            &client,
+                            || NOW,
+                            |id| pane_allowed.get() && allows_pane(id),
+                        )
+                    };
+                    assert_eq!(send_output(0), Ok(true));
+                    pane_allowed.set(false);
+                    assert_eq!(send_output(1), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    for index in 1..output.frame_count() {
+                        assert_eq!(send_output(index), Ok(true));
+                    }
+
+                    let mut send_preview = || {
+                        preview.try_send_frame(
+                            0,
+                            host,
+                            &connection,
+                            &client,
+                            || NOW,
+                            |id| pane_allowed.get() && allows_pane(id),
+                        )
+                    };
+                    pane_allowed.set(false);
+                    assert_eq!(send_preview(), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    assert_eq!(send_preview(), Ok(true));
 
                     pane_allowed.set(false);
                     let mut send = |index, connection: &MobileConnection, client| {
@@ -713,7 +819,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(received.len(), 3);
+        assert_eq!(received.len(), 4 + output.frame_count());
         let mut terminal_bytes = Vec::new();
         for (index, frame) in received[..2].iter().enumerate() {
             assert_eq!(frame["type"], "snapshot_chunk");
@@ -725,10 +831,22 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(terminal_bytes, serde_json::to_vec(&terminal_event).unwrap());
-        assert_eq!(received[2]["type"], "snapshot_chunk");
-        assert_eq!(received[2]["snapshot_id"], "snapshot-1");
-        assert_eq!(received[2]["index"], 0);
-        assert_eq!(received[2]["count"], 2);
+        let (workspace_frame, terminal_frames) = received[2..].split_last().unwrap();
+        let (preview_frame, output_frames) = terminal_frames.split_last().unwrap();
+        assert_eq!(*preview_frame, serde_json::to_value(preview_event).unwrap());
+        assert_eq!(workspace_frame["type"], "snapshot_chunk");
+        assert_eq!(workspace_frame["snapshot_id"], "snapshot-1");
+        assert_eq!(workspace_frame["index"], 0);
+        assert_eq!(workspace_frame["count"], 2);
+        let mut restored_output = Vec::new();
+        for frame in output_frames {
+            assert_eq!(frame["kind"], "terminal_output");
+            assert_eq!(frame["id"], "claude-1");
+            STANDARD
+                .decode_vec(frame["data_base64"].as_str().unwrap(), &mut restored_output)
+                .unwrap();
+        }
+        assert_eq!(restored_output, output_bytes);
     }
 
     // A browser that heeds the Host answer cannot send an oversized frame, so

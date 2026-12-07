@@ -12606,7 +12606,7 @@ impl AppRuntime {
                 self.agent_switch_events(context, &client_id, action)
             }
             FrontendEvent::RefreshUsage => self.request_usage_refresh_events(),
-            FrontendEvent::StartupAutoResumeReady {} => {
+            FrontendEvent::StartupAutoResumeReady { .. } => {
                 if self.agent_maintenance.busy {
                     self.agent_maintenance.deferred_startup_ready = true;
                     Vec::new()
@@ -12752,7 +12752,7 @@ impl AppRuntime {
                 },
             )],
             FrontendEvent::StopWindow { id } => self.stop_window_events(&id),
-            FrontendEvent::RestartWindow { id } => self.restart_window_events(&id),
+            FrontendEvent::RestartWindow { id } => self.restart_window_events(&client_id, &id),
             FrontendEvent::TerminalInput { id, data } => self.terminal_input_events(&id, &data),
             FrontendEvent::LoadPmConversation { id } => {
                 self.load_pm_conversation_events(context, client_id, &id)

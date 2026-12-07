@@ -96,7 +96,7 @@ Rules:
   detail block is captured verbatim.
 - If the user rejects, `Overall: FAIL` and the reason is preserved.
 - `failed: tooling-missing` remains a hard completion blocker — callers
-  (`gwt-build-spec`, `gwt-manage-pr`) treat it as such.
+  (`gwt-execute`, `gwt-manage-pr`) treat it as such.
 
 ## Surface → User-Check Matrix (abstract)
 

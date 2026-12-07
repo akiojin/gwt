@@ -362,6 +362,8 @@ gwt                                 # トレイ常駐 + 埋込サーバー起動
 gwt --bind 0.0.0.0 --port 60745     # 埋込サーバーを LAN / VPN 到達可能な IP/Port に bind
 gwt open                            # 起動中の tray インスタンスの Hub URL を既定ブラウザで開く
 gwt open ~/src/my-repo              # そのプロジェクトを (必要なら開いてから) /p/<hash> URL で開く
+gwt --help                          # usage を表示して終了
+gwt --version                       # バージョンを表示して終了
 ```
 
 `--bind <ip>` の既定値は `127.0.0.1` です。`--port` を省略し、保存値がまだ
@@ -1862,7 +1864,6 @@ Bundled workflow skills は active worktree の `.claude/skills`、
   `gwt-spec` Issue を作成する
 - `gwt-plan-spec` — 承認済み SPEC の implementation planning
 - `gwt-execute` — `#N` または承認済み task からの TDD-oriented implementation
-- `gwt-build-spec` / `gwt-fix-issue` — `gwt-execute` へ転送する alias
 - `gwt-manage-pr` — PR create/check/fix lifecycle
 - `gwt-arch-review` — architecture review と改善 routing
 - `gwt-search` — unified semantic search

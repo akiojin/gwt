@@ -1382,7 +1382,8 @@ mod owner_repository_tests {
         );
 
         let expired = ResolutionDeadline::at(
-            Instant::now() - Duration::from_millis(1),
+            // test-hygiene: allow-wall-clock-deadline An already-expired instant exercises the real expiry comparison; nothing waits on it.
+            Instant::now() - Duration::from_secs(1),
             Duration::from_secs(3),
         );
         assert!(matches!(

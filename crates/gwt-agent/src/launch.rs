@@ -3113,7 +3113,7 @@ mod tests {
             .model("anthropic/claude-sonnet-4")
             .profile("work")
             .toolsets("fs,web")
-            .skills("gwt-build-spec")
+            .skills("gwt-execute")
             .max_turns(40)
             .safe_mode(true)
             .build();
@@ -3124,7 +3124,7 @@ mod tests {
         assert!(has_pair("--model", "anthropic/claude-sonnet-4"));
         assert!(has_pair("--profile", "work"));
         assert!(has_pair("--toolsets", "fs,web"));
-        assert!(has_pair("--skills", "gwt-build-spec"));
+        assert!(has_pair("--skills", "gwt-execute"));
         assert!(has_pair("--max-turns", "40"));
         assert!(config.args.contains(&"--safe-mode".to_string()));
     }

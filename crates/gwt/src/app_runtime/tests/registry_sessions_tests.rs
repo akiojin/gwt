@@ -926,7 +926,7 @@ fn derive_work_summary_falls_back_to_journal_then_recorded_title() {
         super::super::derive_work_summary(
             None,
             Some("journal recorded purpose"),
-            Some("gwt-build-spec"),
+            Some("gwt-execute"),
             Some("work/x"),
         )
         .as_deref(),
@@ -1116,7 +1116,7 @@ fn is_summary_noise_flags_merge_and_release_commits() {
 #[test]
 fn is_identifier_like_title_classifies_shapes() {
     assert!(super::super::is_identifier_like_title("gwt-manage-pr"));
-    assert!(super::super::is_identifier_like_title("gwt-build-spec"));
+    assert!(super::super::is_identifier_like_title("gwt-execute"));
     assert!(super::super::is_identifier_like_title(
         "work-work-20260601-0908-9ffe416f"
     ));
