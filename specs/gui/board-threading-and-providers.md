@@ -2,7 +2,7 @@
 id: board-threading-and-providers
 title: Board スレッド化 — Work単位レーン表示と Board provider 切替設定 (Local/Slack/Teams)
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -17,6 +17,14 @@ supersedes_issues:
 # Board スレッド化 — Work単位レーン表示と Board provider 切替設定 (Local/Slack/Teams)
 
 > 転記注記：出典は Issue #2959 の本文に格納された SPEC 本体（`artifact:spec`、本文格納型、ステータス completed）。原典に ID 付きの受け入れ基準はないため、受け入れシナリオ 1〜10 を AC-001〜AC-010 へ、成功基準の 7 項目を AC-011〜AC-017 へ対応づけた。FR-001〜FR-024 は原典 ID を保持する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する（オフライン動作は FR-024 が担う）。原典の tasks 節とコメント側の plan は転記対象外（plan の trait 契約・データモデルの要点は FR 群に含まれている）。
+>
+> 変更注記（v2、2026-12-07、変更要求ドラフト）：前提を「Local を canonical／offline に保つ」から次へ変える。掲示板（Board）の正本は GitHub Discussions とする（2026-12-04 決定）。ローカルは送信待ち（outbox）と読み取りキャッシュとして扱い、外部の障害時はローカルに貯めて復旧後に流す。根拠：再構築計画 §9.2（#8149 の作業指示に転記された文面）の 6 番。計画の本文と DECISIONS.md はこの起草の席から読めておらず、決定の文面は `docs/design/issue-7007/spec-coverage.md` の記述に依った。確定前に DECISIONS.md と突き合わせること。
+> 本ドラフトで変えた箇所：目的の末尾の前提と、依存仕様の #2963 の項。Work 単位レーンのスレッド表示（FR のうち表示に関する部分）はこの変更の影響を受けない。
+> 未整理の点（本ドラフトでは文面を変えていない）：
+> (1) provider の切替設定（FR-004・FR-006 と、Local／Slack／Teams の selector に関する要件・シナリオ 8〜10）。正本が Discussions に決まったことで、利用者が provider を選ぶ設定を残すのかが決まっていない。設計正本の項目 152（実体はプロジェクトごとに選ぶ）より 2026-12-04 の決定が優先すると記録されている。
+> (2) Slack／Teams の provider 実装を維持するか撤去するかは、#2963 に関するオーナー判断待ちである（MIGRATION.md の未判定）。
+> (3) `LocalProvider`（FR-002・FR-003・FR-005）は、正本ではなく送信待ちと読み取りキャッシュの実装として残ると読めるが、`BoardProvider` trait の契約をどう変えるかは決まっていない。
+> (4) オフライン動作（FR-024）は、送信待ちに貯める形で成り立つと読める。
 
 ## 目的と対象範囲
 
@@ -26,7 +34,7 @@ Board（Coordination ドメインの shared chat timeline）は現在フラッ�
 
 加えてユーザーは Board backend を設定で Local / Slack / Teams に切り替え可能にすることを望んでいる。現状 coordination は filesystem 直叩きの free function であり、SPEC-1974 が言及する "local provider abstraction" は概念のみで実体（trait）が存在しない。Board は hook 駆動のエージェント間 coordination 基盤でもあり、SPEC-1974 はオフライン動作を要件化している。
 
-本仕様は (1) Board を Work 単位レーンへスレッド化する GUI 表示、(2) provider 抽象（`BoardProvider` trait + `LocalProvider`）と設定切替の scaffold、を 1 つのゴールとして扱う。Slack / Teams の実 adapter は未知（API 能力・レート・hook 再配線・privacy）が多く、別途 investigation（後続 backlog + gwt-discussion）で扱う。本仕様は Local を canonical/offline に保ったまま将来の provider 切替に備える契約を確定する。
+本仕様は (1) Board を Work 単位レーンへスレッド化する GUI 表示、(2) provider 抽象（`BoardProvider` trait + `LocalProvider`）と設定切替の scaffold、を 1 つのゴールとして扱う。Slack / Teams の実 adapter は未知（API 能力・レート・hook 再配線・privacy）が多く、別途 investigation（後続 backlog + gwt-discussion）で扱う。本仕様は Local を canonical/offline に保ったまま将来の provider 切替に備える契約を確定する（v1 の前提。v2 では掲示板の正本は GitHub Discussions で、ローカルは送信待ちと読み取りキャッシュである。変更注記参照）。
 
 ## 対象外
 
@@ -147,8 +155,9 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 
 - Coordination ドメイン（`coordination-domain`、#1974）：Board のドメイン owner。`BoardProvider` 抽象が言及する "local provider abstraction" の出所であり、オフライン要件の owner。
 - Board ウィンドウ（`board-window`、#2018）：Board GUI の owner。本仕様のレーン表示はその上の表示変更である。
-- Board remote provider（#2963、未判定）：本仕様の scaffold の上に Slack/Teams を remote-sole の正本とする後続 SPEC。現行仕様 #4833 との方向の衝突により 2026-10-16 に not planned でクローズされており、本仕様の Local canonical 前提とは別方向である（#2963 の判定は未判定リストを参照）。
+- Board remote provider（#2963、未判定）：本仕様の scaffold の上に Slack/Teams を remote-sole の正本とする後続 SPEC。現行仕様 #4833 との方向の衝突により 2026-10-16 に not planned でクローズされており、本仕様の Local canonical 前提（v1）とは別方向である（#2963 の判定は未判定リストを参照）。v2 で Local canonical の前提は取り下げた。
 
 ## 変更履歴
 
+- v2 r1（2026-12-07、#8149）：掲示板の正本を GitHub Discussions とする決定（2026-12-04）を反映し、Local canonical の前提を取り下げた。provider 切替設定と `BoardProvider` 契約の読み替えは未整理（変更注記）。
 - v1（2026-12-04、#8148）：Issue #2959 から転記。受け入れシナリオと成功基準へ AC 番号を付番した。FR-011 は原典の一部文字が文字化けしていたため、文意（audience を持たない）から復元して転記した。
