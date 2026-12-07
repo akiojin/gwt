@@ -66,6 +66,25 @@ impl LocalPayloads {
             .map(|group| (group.snapshot.as_str(), group.payloads.len()))
     }
 
+    /// The file-identity digest and ordered payloads recorded for `name`
+    /// while its snapshot was `snapshot`.
+    pub(super) fn recorded<'a>(
+        &'a self,
+        name: &str,
+        snapshot: &str,
+    ) -> Option<(&'a [u8; 32], impl Iterator<Item = Arc<str>> + 'a)> {
+        let stored = self.groups.get(name)?;
+        (stored.snapshot == snapshot).then(|| {
+            (
+                &stored.identity,
+                stored
+                    .payloads
+                    .iter()
+                    .map(|id| Arc::clone(&self.payloads[*id as usize])),
+            )
+        })
+    }
+
     pub(super) fn matching<'a>(
         &'a self,
         group: &LocalGroupScan,

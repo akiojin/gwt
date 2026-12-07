@@ -2098,7 +2098,20 @@ impl WorkEventsIntakeStore {
 
     /// Drop every fingerprint (a rebuild establishes a new source snapshot).
     pub fn clear(&mut self) {
-        let groups = self.index.groups.keys().cloned().collect::<Vec<_>>();
+        self.clear_except(|_| false);
+    }
+
+    /// [`Self::clear`], except that the groups `retained` accepts keep their
+    /// snapshot and stored fingerprints untouched: a rebuild folded exactly
+    /// what they already record.
+    pub fn clear_except(&mut self, retained: impl Fn(&str) -> bool) {
+        let groups = self
+            .index
+            .groups
+            .keys()
+            .filter(|group| !retained(group))
+            .cloned()
+            .collect::<Vec<_>>();
         for group in groups {
             self.remove_group(&group);
         }
