@@ -651,7 +651,7 @@ impl Cache {
         fs::create_dir_all(&comments_dir)?;
 
         // Write body.md (tmp -> rename).
-        write_atomic(&dir.join("body.md"), snapshot.body.as_bytes())?;
+        write_snapshot_payload(&dir.join("body.md"), snapshot.body.as_bytes())?;
 
         // Collect the comment filenames that this snapshot asserts
         // should exist, write them, and then sweep any leftover
@@ -660,7 +660,7 @@ impl Cache {
         for comment in &snapshot.comments {
             let filename = format!("{}.md", comment.id.0);
             let path = comments_dir.join(&filename);
-            write_atomic(&path, comment.body.as_bytes())?;
+            write_snapshot_payload(&path, comment.body.as_bytes())?;
             desired_comments.insert(filename);
         }
         prune_unlisted_files(&comments_dir, &desired_comments)?;
@@ -680,7 +680,7 @@ impl Cache {
                 for (name, content) in &spec_body.sections {
                     let filename = section_filename(name);
                     let path = sections_dir.join(&filename);
-                    write_atomic(&path, content.as_bytes())?;
+                    write_snapshot_payload(&path, content.as_bytes())?;
                     desired_sections.insert(filename);
                 }
                 prune_unlisted_files(&sections_dir, &desired_sections)?;
@@ -1202,6 +1202,27 @@ pub fn write_atomic_with_durability(
     }
 }
 
+/// Publish one body, comment or section file of a snapshot.
+///
+/// A refresh rewrites the whole Issue, and almost all of it is text GitHub
+/// has not changed: comments are append-only and a SPEC edit touches one
+/// section. A file that already holds these bytes is left alone, so a
+/// repeated refresh costs a read instead of a device flush per file
+/// (Issue #8121: 569 files were flushed on every scan).
+fn write_snapshot_payload(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if fs::read(path).is_ok_and(|current| current == bytes) {
+        return Ok(());
+    }
+    #[cfg(test)]
+    SNAPSHOT_PAYLOAD_WRITES.with(|writes| writes.set(writes.get() + 1));
+    write_atomic(path, bytes)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static SNAPSHOT_PAYLOAD_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Remove every regular file under `dir` whose filename is not in
 /// `keep`. Subdirectories and tmp files (`.*.tmp-*`) are left alone.
 /// Errors encountered while reading the directory are propagated;
@@ -1247,6 +1268,55 @@ fn section_filename(name: &SectionName) -> String {
         sanitized
     } else {
         format!("{sanitized}.md")
+    }
+}
+
+#[cfg(test)]
+mod snapshot_payload_tests {
+    use super::*;
+
+    fn snapshot(second_comment: &str) -> IssueSnapshot {
+        IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(7),
+            title: "Issue 7".into(),
+            body: "plain body".into(),
+            labels: Vec::new(),
+            state: IssueState::Open,
+            updated_at: UpdatedAt::new("t1"),
+            comments: [(1, "first comment"), (2, second_comment)]
+                .into_iter()
+                .map(|(id, body)| CommentSnapshot {
+                    id: CommentId(id),
+                    body: body.into(),
+                    updated_at: UpdatedAt::new("t1"),
+                })
+                .collect(),
+        }
+    }
+
+    /// Issue #8121: refreshing an Issue again rewrites only what changed.
+    #[test]
+    fn a_repeated_snapshot_rewrites_only_the_changed_payload() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        cache.write_snapshot(&snapshot("second comment")).unwrap();
+        let comments = root.path().join("7").join("comments");
+
+        SNAPSHOT_PAYLOAD_WRITES.with(std::cell::Cell::take);
+        cache.write_snapshot(&snapshot("second comment")).unwrap();
+        assert_eq!(SNAPSHOT_PAYLOAD_WRITES.with(std::cell::Cell::take), 0);
+
+        cache.write_snapshot(&snapshot("edited comment")).unwrap();
+        assert_eq!(SNAPSHOT_PAYLOAD_WRITES.with(std::cell::Cell::take), 1);
+        assert_eq!(
+            fs::read_to_string(comments.join("2.md")).unwrap(),
+            "edited comment"
+        );
+        assert_eq!(
+            fs::read_to_string(comments.join("1.md")).unwrap(),
+            "first comment"
+        );
     }
 }
 
