@@ -328,6 +328,30 @@ run("CI workflows call direct verification scripts and skip npm publish", () => 
   }
 });
 
+run("CI runs every frontend test file", () => {
+  // Issue #3143: test files that no CI command names never run, so a rot in
+  // them stays green. Four were unwired in the 2026-07 audit and seven again
+  // by 2026-12, so the wiring is asserted instead of audited.
+  const root = path.join(__dirname, "..");
+  const ciCommands = [
+    "scripts/run-frontend-unit-tests.sh",
+    "scripts/run-frontend-smoke-tests.sh",
+    ".github/workflows/test.yml",
+    ".github/workflows/lint.yml",
+  ]
+    .map((file) => fs.readFileSync(path.join(root, file), "utf8"))
+    .join("\n");
+  const unwired = ["crates/gwt/web/__tests__", "crates/gwt/web-react/__tests__"]
+    .flatMap((dir) =>
+      fs
+        .readdirSync(path.join(root, dir))
+        .filter((name) => name.endsWith(".test.mjs"))
+        .map((name) => `${dir}/${name}`)
+    )
+    .filter((file) => !ciCommands.includes(file));
+  assert.deepEqual(unwired, []);
+});
+
 run("Nightly CI proves the Rust suites with default parallelism three times", () => {
   const testWorkflow = fs.readFileSync(
     path.join(__dirname, "..", ".github", "workflows", "test.yml"),
