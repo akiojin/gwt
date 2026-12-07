@@ -10061,7 +10061,7 @@ impl AppRuntime {
     }
 
     pub(crate) fn issue_monitor_daemon_status_events(
-        &self,
+        &mut self,
         project_root: &Path,
         mut status: Box<gwt::IssueMonitorStatusView>,
     ) -> Vec<OutboundEvent> {
@@ -10084,6 +10084,20 @@ impl AppRuntime {
             context.project_key.clone(),
             BackendEvent::IssueMonitorStatus { status },
         ));
+        // The daemon repeats an unchanged inbox only occasionally. Its status
+        // arrives on every tick and is the observation PM delivery retries on.
+        let inbox = self
+            .project_state_for_root(project_root)
+            .and_then(|state| state.issue_monitor_inbox_cache.take());
+        if let Some(inbox) = inbox {
+            events.extend(self.pm_wake_events(project_root, &inbox));
+            if let Some(state) = self.project_state_for_root(project_root) {
+                state
+                    .issue_monitor_inbox_cache
+                    .borrow_mut()
+                    .get_or_insert(inbox);
+            }
+        }
         events
     }
 
