@@ -1560,6 +1560,15 @@ fn dedupe_launch_profile_pool(
         .collect()
 }
 
+/// Lazily built [`IssueMonitorState::prefs`] shared by the rows of one pass.
+pub(crate) type SharedPrefs = std::cell::OnceCell<IssueMonitorPrefs>;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread built [`IssueMonitorState::prefs`].
+    static PREFS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl IssueMonitorPrefs {
     pub(crate) fn saved_switch_resume(&self, number: u64) -> Option<&AgentSwitchIntent> {
         saved_switch_resume(&self.agent_switch_intents, number)
@@ -9633,6 +9642,8 @@ impl IssueMonitorState {
     }
 
     pub fn prefs(&self) -> IssueMonitorPrefs {
+        #[cfg(test)]
+        PREFS_BUILDS.set(PREFS_BUILDS.get() + 1);
         let mut prefs = IssueMonitorPrefs {
             agent_registry_revision: self.agent_registry_revision,
             agent_registry_project_key: self.agent_registry_project_key.clone(),
@@ -9789,6 +9800,12 @@ impl IssueMonitorState {
         // Issue #7550: a holder of a retired entry must not publish it again.
         prefs.enforce_retention();
         prefs
+    }
+
+    /// The saved-configuration snapshot for one read-only pass. Building it
+    /// clones every ledger, so rows of the same pass share the first one.
+    fn shared_prefs<'a>(&self, shared: &'a SharedPrefs) -> &'a IssueMonitorPrefs {
+        shared.get_or_init(|| self.prefs())
     }
 
     /// Finalize a numerical cap change inside its existing prefs transaction.
@@ -10983,6 +11000,15 @@ impl IssueMonitorState {
     /// own, so a gate reading the bare floor would keep the Issue out for
     /// good after another candidate was released.
     pub(crate) fn retry_ready_for_saved_profile(&self, issue_number: u64, now: &str) -> bool {
+        self.retry_ready_for_saved_profile_in(&SharedPrefs::new(), issue_number, now)
+    }
+
+    fn retry_ready_for_saved_profile_in(
+        &self,
+        prefs: &SharedPrefs,
+        issue_number: u64,
+        now: &str,
+    ) -> bool {
         // Issue #6689: retry window creation one at a time. An already reserved
         // delivery must not veto itself (or another restored reservation).
         // Once a window exists, its implementation no longer holds this lane.
@@ -11021,7 +11047,7 @@ impl IssueMonitorState {
                     })
                 });
             if self
-                .prefs()
+                .shared_prefs(prefs)
                 .select_auto_launch_profile(issue_number, is_spec, None, |pool| {
                     select_launch_profile(pool, &holds, &[], None, now)
                 })
@@ -11031,7 +11057,7 @@ impl IssueMonitorState {
             }
         } else if !self.launch_profiles.is_empty() {
             let pool = self
-                .prefs()
+                .shared_prefs(prefs)
                 .registered_launch_profiles_for_issue(issue_number);
             if select_launch_profile(&pool, &self.provider_quota_holds, &[], None, now)
                 .selected
@@ -16374,6 +16400,10 @@ impl IssueMonitorState {
     /// planned at `now`, from the same predicates the claim planner and the
     /// runtime's profile/auth gates consult.
     pub fn stall_reason_at(&self, now: &str) -> Option<IssueMonitorStallReason> {
+        self.stall_reason_in(&SharedPrefs::new(), now)
+    }
+
+    fn stall_reason_in(&self, prefs: &SharedPrefs, now: &str) -> Option<IssueMonitorStallReason> {
         use IssueMonitorStallReason as Reason;
         if !self.config.enabled {
             return Some(Reason::Disabled);
@@ -16390,7 +16420,8 @@ impl IssueMonitorState {
         if let Some(hold) = self.launch_admission_hold_at(now) {
             return Some(hold);
         }
-        let (available, candidates) = self.claim_probe_plan(self.effective_max_active_agents());
+        let (available, candidates) =
+            self.claim_probe_plan_in(prefs, self.effective_max_active_agents());
         if available == 0 {
             return Some(Reason::MaxActiveSaturated);
         }
@@ -16410,7 +16441,7 @@ impl IssueMonitorState {
         }
         if !candidates
             .iter()
-            .any(|issue_number| self.retry_ready_for_saved_profile(*issue_number, now))
+            .any(|issue_number| self.retry_ready_for_saved_profile_in(prefs, *issue_number, now))
         {
             return Some(Reason::RetryBackoff);
         }
@@ -17097,12 +17128,19 @@ impl IssueMonitorState {
     }
 
     fn agent_status_without_scan_at(&self, now: &str) -> IssueMonitorAgentStatus {
+        // Row diagnostics read several Project stores; resolve the repository
+        // identity behind their paths once per projection, not once per read.
+        gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
+    }
+
+    fn agent_status_projection_at(&self, now: &str) -> IssueMonitorAgentStatus {
+        let prefs = SharedPrefs::new();
         let failure_surge = self.failure_surge();
         let needs_human = self.needs_human_issue_numbers(failure_surge.as_ref());
         let needs_human_count = self.needs_human_count(&needs_human);
         let status = self.status_view_with_needs_human_count(now, needs_human_count);
         let launch_failures = self.launch_failures_at(now);
-        let stall_reason = self.stall_reason_at(now);
+        let stall_reason = self.stall_reason_in(&prefs, now);
         IssueMonitorAgentStatus {
             verification_capacity: None,
             max_active_agents_scope: machine_max_active_scope(),
@@ -17191,13 +17229,18 @@ impl IssueMonitorState {
                         exclusion_reason: if item.state == MonitorInboxState::Queued {
                             let mut reasons =
                                 item.exclusion_reason.iter().cloned().collect::<Vec<_>>();
-                            reasons.extend(self.claim_candidate_exclusions(item.issue.number));
+                            reasons.extend(
+                                self.claim_candidate_exclusions_in(&prefs, item.issue.number),
+                            );
                             reasons.extend(self.claim_project_policy_hold(item.issue.number));
                             reasons.extend(self.orphaned_delivery_reason(item.issue.number));
                             // Issue #7266 AC-2 / AC-3: only the Issue whose own
                             // floor holds it reads `retry_backoff`, with when it lifts.
-                            if !self.retry_ready_for_saved_profile(item.issue.number, now)
-                                && !self.retry_ready(item.issue.number, now)
+                            if !self.retry_ready_for_saved_profile_in(
+                                &prefs,
+                                item.issue.number,
+                                now,
+                            ) && !self.retry_ready(item.issue.number, now)
                             {
                                 if let Some(floor) = self
                                     .autonomous_records
@@ -22154,7 +22197,12 @@ impl IssueMonitorState {
     /// Shared by the claim planner and its row diagnostics. Delivery
     /// annotations deliberately do not appear here: they are not holds.
     fn claim_candidate_exclusions(&self, issue_number: u64) -> Vec<String> {
-        let mut reasons = self.claim_candidate_exclusions_without_dependencies(issue_number);
+        self.claim_candidate_exclusions_in(&SharedPrefs::new(), issue_number)
+    }
+
+    fn claim_candidate_exclusions_in(&self, prefs: &SharedPrefs, issue_number: u64) -> Vec<String> {
+        let mut reasons =
+            self.claim_candidate_exclusions_without_dependencies_in(prefs, issue_number);
         if let Some(reason) = self.scan_dependency_exclusion(issue_number) {
             reasons.push(reason);
         }
@@ -22162,6 +22210,14 @@ impl IssueMonitorState {
     }
 
     fn claim_candidate_exclusions_without_dependencies(&self, issue_number: u64) -> Vec<String> {
+        self.claim_candidate_exclusions_without_dependencies_in(&SharedPrefs::new(), issue_number)
+    }
+
+    fn claim_candidate_exclusions_without_dependencies_in(
+        &self,
+        prefs: &SharedPrefs,
+        issue_number: u64,
+    ) -> Vec<String> {
         let mut reasons = Vec::new();
         if self.delivered_verification_launch_held(issue_number) {
             reasons.push("delivered Issue is awaiting PM or main verification".into());
@@ -22173,7 +22229,7 @@ impl IssueMonitorState {
                 "merged source is awaiting a passing independent evidence review".to_string(),
             );
         }
-        if let Some(reason) = self.agent_schedule_launch_exclusion(issue_number) {
+        if let Some(reason) = self.agent_schedule_launch_exclusion_in(prefs, issue_number) {
             reasons.push(reason);
         }
         if let Some(reason) = self.launch_source_exclusion(issue_number) {
@@ -22255,7 +22311,11 @@ impl IssueMonitorState {
     /// commit anything. The planner below only ever walks this list, so a scan
     /// only ever needs to probe this list.
     pub fn claim_probe_plan(&self, active_cap: usize) -> (usize, Vec<u64>) {
-        let (available, candidates) = self.claim_candidate_refresh_plan(active_cap);
+        self.claim_probe_plan_in(&SharedPrefs::new(), active_cap)
+    }
+
+    fn claim_probe_plan_in(&self, prefs: &SharedPrefs, active_cap: usize) -> (usize, Vec<u64>) {
+        let (available, candidates) = self.claim_candidate_refresh_plan_in(prefs, active_cap);
         (
             available,
             candidates
@@ -22268,6 +22328,14 @@ impl IssueMonitorState {
     /// Refresh blocked candidates before completion observation too, so a
     /// cache-fallback pass can confirm a candidate unblocked later in the pass.
     pub fn claim_candidate_refresh_plan(&self, active_cap: usize) -> (usize, Vec<u64>) {
+        self.claim_candidate_refresh_plan_in(&SharedPrefs::new(), active_cap)
+    }
+
+    fn claim_candidate_refresh_plan_in(
+        &self,
+        prefs: &SharedPrefs,
+        active_cap: usize,
+    ) -> (usize, Vec<u64>) {
         let max_active = self.effective_max_active_agents().min(active_cap);
         if !self.config.enabled || max_active == 0 {
             return (0, Vec::new());
@@ -22284,7 +22352,7 @@ impl IssueMonitorState {
             .iter()
             .copied()
             .filter(|issue_number| {
-                self.claim_candidate_exclusions_without_dependencies(*issue_number)
+                self.claim_candidate_exclusions_without_dependencies_in(prefs, *issue_number)
                     .is_empty()
             })
             .collect();
@@ -37429,6 +37497,44 @@ mod tests {
     /// Issue #4918 AC-4: `stall_reason: retry_backoff` answers the same for a
     /// paced retry and for a fleet whose every launch is aborting.
     ///
+    /// Issue #8121: the status projection runs every capacity tick. Each
+    /// queued row used to clone every ledger again just to read the launch
+    /// profiles, so the tick cost grew with the queue.
+    #[test]
+    fn status_projection_builds_the_prefs_snapshot_once_for_all_queued_rows() {
+        let now = "2026-11-14T04:00:00Z";
+        let builds_for = |numbers: &[u64]| {
+            let mut monitor = test_monitor_with_prefs(
+                IssueMonitorConfig {
+                    enabled: true,
+                    max_active: 8,
+                    ..IssueMonitorConfig::default()
+                },
+                IssueMonitorPrefs {
+                    enabled: true,
+                    max_active_agents: 8,
+                    max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
+                    launch_profile: Some(test_launch_profile("codex")),
+                    ..IssueMonitorPrefs::default()
+                },
+            );
+            monitor.set_gui_connected(true);
+            let issues = numbers.iter().copied().map(issue).collect::<Vec<_>>();
+            scan_queued_candidates(&mut monitor, &issues, now);
+            let before = PREFS_BUILDS.get();
+            let status = monitor.agent_status_at(now);
+            assert_eq!(status.inbox.len(), numbers.len());
+            PREFS_BUILDS.get() - before
+        };
+        let two_rows = builds_for(&[41, 42]);
+        let six_rows = builds_for(&[41, 42, 43, 44, 45, 46]);
+        assert!(two_rows > 0, "the fixture must consult the saved profiles");
+        assert_eq!(
+            six_rows, two_rows,
+            "the snapshot is built per projection, not per queued row"
+        );
+    }
+
     /// Four rows held by one byte-identical host fault took four operations to
     /// diagnose, and only `pane.read` named the cause. One read answers it now.
     #[test]
