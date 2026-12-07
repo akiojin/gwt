@@ -457,6 +457,12 @@ impl ProjectSessionCensus {
     }
 }
 
+/// Process snapshots this thread has taken.
+#[cfg(test)]
+pub(crate) fn process_snapshots_for_test() -> usize {
+    PROCESS_SNAPSHOTS.with(std::cell::Cell::get)
+}
+
 /// Observe one Session before cross-Session process deduplication. Recovery
 /// callers hold its Session lease and must also check every uncertainty.
 /// A live host without recorded identity remains uncertain for recovery.
@@ -469,6 +475,62 @@ pub fn observe_session(session: &Session, sessions_dir: &Path) -> SessionInvento
         sessions_dir,
         Some(&session.id),
     )
+}
+
+/// Observe each Session as `observe_session` does, against one process
+/// snapshot taken after every one of their sidecars has been read.
+pub(crate) fn observe_each_session(
+    sessions: &[&Session],
+    sessions_dir: &Path,
+) -> Vec<SessionInventory> {
+    let read = sessions
+        .iter()
+        .map(|session| {
+            let mut inventory = SessionInventory::default();
+            let candidates = read_candidates_scope_with_snapshot(
+                Some(
+                    session
+                        .project_state_root
+                        .as_deref()
+                        .unwrap_or(&session.worktree_path),
+                ),
+                sessions_dir,
+                Some(&session.id),
+                &mut inventory,
+                // A snapshot from before a later Session's sidecars answers
+                // only for this Session's liveness.
+                &mut None,
+            );
+            (inventory, candidates)
+        })
+        .collect::<Vec<_>>();
+    let mut snapshot = None;
+    read.into_iter()
+        .map(|(mut inventory, candidates)| {
+            if !inventory.check_deadline(Path::new("runtime")) {
+                return inventory;
+            }
+            let resources = if candidates.is_empty() && inventory.uncertainties.is_empty() {
+                MachineProcessResources::default()
+            } else {
+                match snapshot.get_or_insert_with(process_snapshot) {
+                    Ok(system) => capture_process_resources_with_system(
+                        &candidates,
+                        &inventory,
+                        false,
+                        system,
+                    ),
+                    Err(error) => MachineProcessResources {
+                        observation_error: Some(error.to_string()),
+                        ..MachineProcessResources::default()
+                    },
+                }
+            };
+            observe_candidate_resources(candidates, &mut inventory, &resources, true);
+            inventory.check_deadline(Path::new("runtime"));
+            inventory
+        })
+        .collect()
 }
 
 fn observe_sessions_filtered(
