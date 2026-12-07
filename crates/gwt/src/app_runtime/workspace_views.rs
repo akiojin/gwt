@@ -471,17 +471,29 @@ impl ActiveWorkProjectionFingerprint {
                     .filter_map(|container| container.worktree_path.as_deref()),
             )
             .collect::<HashSet<_>>();
-        let mut roots = root_paths
-            .iter()
-            .map(|root| {
-                let scope = if *root == input.project_root {
-                    project_scope.clone()
-                } else {
-                    gwt_core::paths::resolve_project_scope(root)
-                };
-                (root.to_path_buf(), scope)
-            })
-            .collect::<Vec<_>>();
+        // A root that does not exist has no repository to resolve and every
+        // path under it is absent, so its own stamp stands for all of them.
+        // The stamp moves when the root appears, and that capture resolves
+        // and stamps the root path by path again.
+        let mut absent_roots = HashSet::new();
+        let mut roots = Vec::with_capacity(root_paths.len());
+        for root in root_paths {
+            let absent = projection_dependency_stamp(root).ok()?.is_none();
+            let scope = if root == input.project_root {
+                project_scope.clone()
+            } else if absent {
+                gwt_core::paths::ProjectScope {
+                    hash: gwt_core::repo_hash::compute_path_hash(root),
+                    source: gwt_core::paths::ProjectScopeSource::PathFallback,
+                }
+            } else {
+                gwt_core::paths::resolve_project_scope(root)
+            };
+            if absent {
+                absent_roots.insert(root);
+            }
+            roots.push((root.to_path_buf(), scope));
+        }
         roots.sort_by(|left, right| left.0.cmp(&right.0));
         // The previous manifest is reusable only when everything that
         // decides the enumeration structure is unchanged: the fixed scan
@@ -509,6 +521,18 @@ impl ActiveWorkProjectionFingerprint {
             directories.extend(stamps);
         }
         for (root, scope) in &roots {
+            if absent_roots.contains(root.as_path()) {
+                directories.push((root.clone(), None));
+                paths.push(root.clone());
+                // Hook health also reads outside the worktree: the user
+                // home, the scope's work notes, an ancestor checkout.
+                paths.extend(
+                    gwt::cli::hook::health::managed_hook_health_dependency_paths(root, &scope.hash)
+                        .into_iter()
+                        .filter(|path| !path.starts_with(root)),
+                );
+                continue;
+            }
             let (files, stamps) = scan.scan(&root.join(".gwt/skill-state"), 2).ok()?;
             paths.extend(files);
             directories.extend(stamps);
@@ -8616,5 +8640,85 @@ mod projection_fingerprint_manifest_tests {
         if revision_stable {
             assert_eq!(enumerations(), 1, "only the sessions tree changed");
         }
+    }
+    /// Issue #8121: a worktree that no longer exists is one dependency, the
+    /// root itself, plus whatever it depends on outside the root. Creating
+    /// the worktree brings its own paths back.
+    #[test]
+    fn an_absent_worktree_root_is_stamped_once_until_it_appears() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let input = prepare_input(temp.path());
+        let gone = temp.path().join("gone-worktree");
+        let items: gwt_core::workspace_projection::WorkItemsProjection =
+            serde_json::from_value(serde_json::json!({
+                "updated_at": "2026-11-11T01:58:19.711197Z",
+                "work_items": [{
+                    "id": "work-1",
+                    "title": "Gone",
+                    "status_category": "done",
+                    "created_at": "2026-11-11T01:58:19.711197Z",
+                    "updated_at": "2026-11-11T01:58:19.711197Z",
+                    "execution_containers": [{
+                        "branch": "work/gone",
+                        "worktree_path": gone,
+                    }],
+                }],
+            }))
+            .expect("work items fixture");
+        let under_gone = |fingerprint: &ActiveWorkProjectionFingerprint| {
+            fingerprint
+                .files
+                .iter()
+                .filter(|(path, _)| path.starts_with(&gone))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let (absent, directories, manifest) =
+            ActiveWorkProjectionFingerprint::capture_with_manifest(&input, &items, None, None)
+                .expect("capture with an absent root");
+        assert_eq!(under_gone(&absent), vec![(gone.clone(), None)]);
+        assert!(directories.contains(&(gone.clone(), None)));
+        let scope_hash = gwt_core::repo_hash::compute_path_hash(&gone);
+        for outside in
+            gwt::cli::hook::health::managed_hook_health_dependency_paths(&gone, &scope_hash)
+                .into_iter()
+                .filter(|path| !path.starts_with(&gone))
+        {
+            assert!(
+                absent.files.iter().any(|(path, _)| *path == outside),
+                "a dependency outside the absent root stays stamped: {}",
+                outside.display()
+            );
+        }
+        assert_eq!(
+            manifest
+                .roots
+                .iter()
+                .find(|(root, _)| *root == gone)
+                .map(|(_, scope)| scope),
+            Some(&gwt_core::paths::resolve_project_scope(&gone)),
+            "the absent root keeps the scope a full resolution gives it"
+        );
+
+        std::fs::create_dir_all(gone.join(".claude")).unwrap();
+        let (present, _, _) = ActiveWorkProjectionFingerprint::capture_with_manifest(
+            &input,
+            &items,
+            None,
+            Some(&manifest),
+        )
+        .expect("capture once the root exists");
+        assert_ne!(
+            present, absent,
+            "the worktree appearing changes the fingerprint"
+        );
+        assert!(
+            under_gone(&present)
+                .iter()
+                .any(|(path, stamp)| *path == gone.join(".claude") && stamp.is_some()),
+            "an existing root is stamped path by path"
+        );
     }
 }
