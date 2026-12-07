@@ -1,6 +1,71 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.185.0] - 2026-12-07
+
+### Bug Fixes
+
+- **workspace:** Read managed runtime path through the env seam
+- **perf:** 起動 route から、ページを開くまでの放置時間を除く (#8105)
+- **runtime:** Restart 拒否を要求元へ理由付きで通知する (#3340)
+- **monitor:** 起動確認前に停止した窓の予約枠を返す
+- **skills:** Retire the three legacy workflow aliases (#3273)
+- **gui:** Hub 接続も先に開いて接続の生成順を保つ (#8106)
+- **gui:** 引き継がれない先行接続のバッファを打ち切り P03 サンプルの欠落を検出する (#8106)
+- **deps:** Serde_json を 1.0.157 に更新して RUSTSEC-2026-0649・0650 を解消する
+- **gwt:** Gwt --help / --version を stdout に出力して exit 0 で終了する (#2791)
+
+### Documentation
+
+- **perf:** SPEC #3820 inventory の P01 更新を証跡に記録する (#8105)
+- **monitor:** 起動確認前の予約回収契約を明記する
+- **perf:** P03 の判定データを r14〜r16 に更新する (#8106)
+- **readme:** Gwt --help と gwt --version の起動例を分けて記載する (#2791)
+
+### Features
+
+- **mobile:** Send authorized live terminal output
+- **mobile:** Send authorized terminal previews
+- **core:** Close proof の root proof から base store の identity を落とす (#8111)
+- **mobile:** 端末イベントの Project 出所をキューで保持する
+- **installer:** Show progress and results for Windows MSI
+
+### Miscellaneous Tasks
+
+- **work:** Record terminal Work events for the TERMINAL-CLOCK slice (#4740)
+- **work:** Record Host bridge fixture delivery
+- **perf:** 独立レビューを再開させるため head を更新する (#8105)
+- **work:** Record PR 8188 delivery and SPEC 3590 AC-1 acceptance
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record mobile preview delivery
+- **work:** Record #4072 slice delivery
+- **work:** Publish #4072 successor history
+- **work:** Record Work events for the GITHUB-GIT-CLOCK slice (#4740)
+- **work:** Settle the workspace owner fixture delivery
+
+### Performance
+
+- **gui:** プロジェクト切替でアセットを再検証し Project 接続を先に開く (#8106)
+- **gui:** 最初の描画では最前面の端末だけを開き残りを後から開く (#8106)
+
+### Testing
+
+- **agent:** Take the gwt-agent tests off the wall clock (#4740)
+- **workspace:** Scope Host bridge environment fixtures
+- **workspace:** Scope legacy work identity fixture
+- **gui:** アセット再検証テストの型を別名に切り出す (#8106)
+- **gui:** Project 接続の先行を文書の解析中かどうかで判定する (#8106)
+- **workspace:** Scope legacy owner canonicalization fixtures
+- **workspace:** Serialize Git fixture setup with PATH overrides
+- **github:** Take the gwt-github and gwt-git deadline tests off the wall clock (#4740)
+- **frontend:** CI 未実行のフロントエンドテスト 7 件を配線し再発を検出する (#3143)
+- **core:** Gwt-core のテストから短い実時間リテラルの台帳行を除く (#4740)
+- **core:** Issue_refresh の POLL を unix 限定にして Windows の未使用定数を解消する (#4740)
+- **workspace:** Isolate shared host bridge fixtures
+- **pm:** Propagate wake deadline through fixture binding
+- **gwt:** Agent 環境スコープの process env 書き込みを自身で直列化する (#8238)
+
 ## [9.184.0] - 2026-12-05
 
 ### Bug Fixes
