@@ -20,6 +20,7 @@ static RUNTIME_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedRuntime>>> = OnceLoc
 thread_local! {
     static RUNTIME_PATH_STAMP_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PROJECT_CENSUS_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROCESS_SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn cached_runtime_entry(
@@ -160,9 +161,16 @@ pub struct MachineSessionInventory {
 
 pub fn observe_machine_sessions(sessions_dir: &Path) -> MachineSessionInventory {
     let mut inventory = SessionInventory::default();
-    let candidates = read_candidates_scope(None, sessions_dir, None, &mut inventory);
+    let mut snapshot = None;
+    let candidates = read_candidates_scope_with_snapshot(
+        None,
+        sessions_dir,
+        None,
+        &mut inventory,
+        &mut snapshot,
+    );
     let attribution = candidate_attribution(&candidates);
-    let resources = observe_live_candidates(candidates, &mut inventory, true, false);
+    let resources = observe_live_candidates(candidates, &mut inventory, true, false, snapshot);
     finish_machine_inventory(inventory, attribution, &resources)
 }
 
@@ -469,8 +477,21 @@ fn observe_sessions_filtered(
     session_id: Option<&str>,
 ) -> SessionInventory {
     let mut inventory = SessionInventory::default();
-    let candidates = read_candidates(project_root, sessions_dir, session_id, &mut inventory);
-    observe_live_candidates(candidates, &mut inventory, false, session_id.is_some());
+    let mut snapshot = None;
+    let candidates = read_candidates_scope_with_snapshot(
+        Some(project_root),
+        sessions_dir,
+        session_id,
+        &mut inventory,
+        &mut snapshot,
+    );
+    observe_live_candidates(
+        candidates,
+        &mut inventory,
+        false,
+        session_id.is_some(),
+        snapshot,
+    );
     inventory
 }
 
@@ -479,11 +500,14 @@ fn observe_live_candidates(
     inventory: &mut SessionInventory,
     measure_resources: bool,
     require_host_absence: bool,
+    snapshot: Option<Result<sysinfo::System, sysinfo::Error>>,
 ) -> MachineProcessResources {
     if !inventory.check_deadline(Path::new("runtime")) {
         return MachineProcessResources::default();
     }
-    let resources = capture_process_resources(&candidates, inventory, measure_resources, None);
+    // The liveness snapshot was taken after every sidecar was read, which is
+    // all the resource capture asks of its own.
+    let resources = capture_process_resources(&candidates, inventory, measure_resources, snapshot);
     observe_candidate_resources(candidates, inventory, &resources, require_host_absence);
     inventory.check_deadline(Path::new("runtime"));
     resources
@@ -738,6 +762,8 @@ fn observe_candidate_resources(
 
 fn process_snapshot() -> Result<sysinfo::System, sysinfo::Error> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    #[cfg(test)]
+    PROCESS_SNAPSHOTS.with(|count| count.set(count.get() + 1));
     let mut system = System::new()?;
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     Ok(system)
@@ -917,15 +943,7 @@ fn runtime_from_previous_boot(
         .is_some_and(|started| started > 0 && started < boot)
 }
 
-fn read_candidates(
-    project_root: &Path,
-    sessions_dir: &Path,
-    session_id: Option<&str>,
-    inventory: &mut SessionInventory,
-) -> Vec<RuntimeCandidate> {
-    read_candidates_scope(Some(project_root), sessions_dir, session_id, inventory)
-}
-
+#[cfg(test)]
 fn read_candidates_scope(
     project_root: Option<&Path>,
     sessions_dir: &Path,
@@ -1817,6 +1835,39 @@ mod tests {
         );
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].session.id, "later");
+    }
+
+    /// A sidecar whose host is gone needs the process table to be told from a
+    /// live one. The live rows are then measured against that same table.
+    #[test]
+    fn one_observation_takes_one_process_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("sessions");
+        let child = std::process::id();
+        let started = crate::process::host_process_start_time(child).unwrap();
+        save_runtime(
+            &sessions,
+            temp.path(),
+            temp.path(),
+            "live",
+            Some((child, started)),
+        );
+        save_runtime(&sessions, temp.path(), temp.path(), "gone", None);
+        let gone = gwt_agent::runtime_state_path_for_pid(&sessions, 100, "gone");
+        let absent_host = gwt_agent::runtime_state_path_for_pid(&sessions, 3_999_999, "gone");
+        std::fs::create_dir_all(absent_host.parent().unwrap()).unwrap();
+        std::fs::rename(gone, absent_host).unwrap();
+        let snapshots = || PROCESS_SNAPSHOTS.with(std::cell::Cell::get);
+
+        let before = snapshots();
+        let project = observe_sessions(temp.path(), &sessions);
+        assert_eq!(snapshots() - before, 1);
+        assert_eq!(project.sessions.len(), 1, "{project:?}");
+
+        let before = snapshots();
+        let machine = observe_machine_sessions(&sessions);
+        assert_eq!(snapshots() - before, 1);
+        assert_eq!(machine.sessions.len(), 1, "{machine:?}");
     }
 
     #[test]
