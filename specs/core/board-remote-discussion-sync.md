@@ -2,7 +2,7 @@
 id: board-remote-discussion-sync
 title: Board をリモート間で共有する（GitHub Discussions 同期）
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -16,10 +16,17 @@ supersedes_issues:
 # Board をリモート間で共有する（GitHub Discussions 同期）
 
 > 転記注記: 原典は Issue #4833 の本文格納型 SPEC（spec=本文、plan=コメント ID 5910118233）。原典は FR を持たず、PM 既定裁定と AC-1〜AC-8、2026-10-16 改訂の AC-R1〜AC-R5 で構成されるため、転記時に FR-001〜FR-010 を付番した（MIGRATION.md の付番対応表に記録。内容・確定状態は変えない）。原典 AC-1〜AC-8 を AC-001〜AC-008、AC-R1〜AC-R5 を AC-009〜AC-013 へ対応づけた（原典のチェック欄は持ち越さない。原典では全件チェック済み）。状態注記: Issue は完了クローズ（基底は PR #5276、改訂分は PR #5659 で配送）。本仕様は未判定 #2963（Board remote provider）の束ね先候補であり、#2963 の引き継ぎ範囲の切り分けは本転記とは別に #2963 側で再判定する。
+>
+> 変更注記（v2、2026-12-07、変更要求ドラフト）：前提を「Local を正本に保ち Discussions へ同期する」から次へ変える。掲示板（Board）の正本は GitHub Discussions とする（2026-12-04 決定）。ローカルは送信待ち（outbox）と読み取りキャッシュとして扱い、外部の障害時はローカルに貯めて復旧後に流す。根拠：再構築計画 §9.2（#8149 の作業指示に転記された文面）の 6 番。計画の本文と DECISIONS.md はこの起草の席から読めておらず、決定の文面は `docs/design/issue-7007/spec-coverage.md` の記述に依った。確定前に DECISIONS.md と突き合わせること。
+> 本ドラフトで変えた箇所：目的の冒頭と、対象外の「remote-sole の正本にする設計」の項。
+> 未整理の点（本ドラフトでは文面を変えていない）：
+> (1) FR-001（共有するのは decision／blocked／handoff に限り、status と claim はローカルに留める）。正本が Discussions になったとき、status・claim を Discussions に置くのか、正本の対象外としてローカルだけに置くのかは決定の文面から読み取れていない。FR-010（GraphQL の予算、話題数 50）の前提にも関わる。
+> (2) FR-003・AC-004（同期の失敗をローカルの成否へ伝播させない）。送信待ちとして貯める形で引き続き成り立つと読めるが、正本に届いていない投稿を画面と agent にどう見せるかは coordination-domain（FR-066 の Recovery Center）側の契約による。
+> (3) 受信側の trusted author の境界（OWNER／MEMBER／COLLABORATOR）は、正本が Discussions になると「取り込みの条件」から「正本の読み取りの条件」に意味が変わる。
 
 ## 目的と対象範囲
 
-Board はリポジトリ／マシンローカルのイベントログであり、同じ端末の窓同士は読み書きできるが、別マシンのエージェントには届かない。本仕様は、Board の投稿のうちリモートへ届ける価値のある種別だけを GitHub Discussions 経由で端末間に共有し、ローカルの Board を外部依存にしないことを定める。設計の中心は「何を共有するか」であり、対象を絞ることで GraphQL のレートリミット（Discussions は GraphQL 専用で REST が無い）の懸念そのものを消す。
+（v2）掲示板の正本は GitHub Discussions であり、ローカルは送信待ちと読み取りキャッシュである。以下は v1 の記述で、「ローカルの Board」は v2 ではこのローカル側の保持を指す。Board はリポジトリ／マシンローカルのイベントログであり、同じ端末の窓同士は読み書きできるが、別マシンのエージェントには届かない。本仕様は、Board の投稿のうちリモートへ届ける価値のある種別だけを GitHub Discussions 経由で端末間に共有し、ローカルの Board を外部依存にしないことを定める。設計の中心は「何を共有するか」であり、対象を絞ることで GraphQL のレートリミット（Discussions は GraphQL 専用で REST が無い）の懸念そのものを消す。
 
 ## 対象外
 
@@ -27,7 +34,7 @@ Board はリポジトリ／マシンローカルのイベントログであり�
 - `status` 投稿の削減（ローカルの verbosity は別問題）
 - リモートエージェントの起動・認証（本仕様は Board の可視性に限る）
 - 同一端末内の Board 動作の変更（既存のローカル経路を壊さないこと）
-- Board を remote-sole の正本にする設計（#2963 で not planned として閉じられた。本仕様は Local を正本に保ち Discussions へ同期する方針である）
+- （v2 で取り下げ）v1 は「Board を remote-sole の正本にする設計」を対象外とし、Local を正本に保って Discussions へ同期する方針だった。2026-12-04 の決定で正本は Discussions になったため、この項は対象外から外す。#2963（Slack／Teams の provider）の扱いは別の判断事項である。
 
 ## 用語
 
@@ -88,4 +95,5 @@ Board はリポジトリ／マシンローカルのイベントログであり�
 
 ## 変更履歴
 
+- v2 r1（2026-12-07、#8149）：掲示板の正本を GitHub Discussions とする決定（2026-12-04）を反映し、前提を変更。対象外から「remote-sole の正本にする設計」を外した。FR-001・FR-003・FR-010 の読み替えは未整理（変更注記）。
 - v1 r1（2026-12-04）：初版。Issue #4833 から転記（#8148 第13弾）。転記時に FR-001〜FR-010 を付番。
