@@ -35,7 +35,10 @@ pub use persistence::ScopedWorkItemsDecodeObserver;
 
 pub use agents::{WorkKind, WorkspaceAgentSummary, SHELL_WORK_AGENT_ID};
 pub use close_log_fingerprint::close_log_fingerprint;
-pub(crate) use close_log_fingerprint::{read_close_log, recorded_close_log_fingerprint};
+pub(crate) use close_log_fingerprint::{
+    read_close_log, record_close_log_validated, recorded_close_log_fingerprint,
+    validated_close_log_prefix,
+};
 pub use identity::{
     can_upgrade_work_owner, canonical_work_id, successor_work_id, work_owner_for_branch,
     workspace_group_key_for_item,

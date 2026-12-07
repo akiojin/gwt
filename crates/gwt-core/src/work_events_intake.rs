@@ -29,11 +29,12 @@ use serde::{Deserialize, Serialize};
 use crate::error::{GwtError, Result, WorkspaceStateLoadError, WorkspaceStateLoadErrorKind};
 use crate::workspace_projection::{
     decode_workspace_work_event_line, load_workspace_work_items_from_path,
-    machine_local_close_event_matches_projected_lifecycle, recorded_close_log_fingerprint,
-    resolve_workspace_work_event_container, workspace_execution_container_same,
-    DecodedWorkspaceWorkEvent, DuplicateWorkEventProvenance, WorkEvent, WorkEventApplyOutcome,
-    WorkEventKind, WorkItem, WorkItemsIntakeSnapshot, WorkItemsProjection,
-    WorkspaceExecutionContainerRef, WorkspaceStatusCategory,
+    machine_local_close_event_matches_projected_lifecycle, record_close_log_validated,
+    recorded_close_log_fingerprint, resolve_workspace_work_event_container,
+    validated_close_log_prefix, workspace_execution_container_same, DecodedWorkspaceWorkEvent,
+    DuplicateWorkEventProvenance, WorkEvent, WorkEventApplyOutcome, WorkEventKind, WorkItem,
+    WorkItemsIntakeSnapshot, WorkItemsProjection, WorkspaceExecutionContainerRef,
+    WorkspaceStatusCategory,
 };
 
 /// Per-run accounting so callers (and tests) can see what happened.
@@ -483,8 +484,16 @@ pub fn ingest_work_event_sources_with_local_path(
             .and_then(|path| recorded_close_log_fingerprint(path, content.len()))
             .unwrap_or_else(|| content_fingerprint(content))
     });
+    let local_log = local_path.zip(local_content);
+    let validated = local_log.map_or(0, |(path, content)| {
+        validated_close_log_prefix(path, content.len())
+    });
     let (report, projection) =
-        prepare_ingested_work_events(&snapshot, shared_sources, local_content)?;
+        prepare_ingested_work_events(&snapshot, shared_sources, local_content, validated)?;
+    // Every row of this capture decoded strictly, now or in an earlier pass.
+    if let Some((path, content)) = local_log {
+        record_close_log_validated(path, content);
+    }
     let prepared = projection
         .map(|projection| snapshot.prepare(projection))
         .transpose()?;
@@ -496,6 +505,7 @@ fn prepare_ingested_work_events(
     snapshot: &WorkItemsIntakeSnapshot,
     sources: Vec<SharedWorkEventsSource>,
     local_content: Option<&str>,
+    validated_local_prefix: usize,
 ) -> Result<(WorkEventsIntakeReport, Option<WorkItemsProjection>)> {
     let mut report = WorkEventsIntakeReport::default();
     let previous = snapshot
@@ -512,9 +522,6 @@ fn prepare_ingested_work_events(
         .flat_map(|item| item.events.iter().map(|event| event.id.clone()))
         .collect();
     let mut incoming = collect_shared_work_event_sources(sources, &mut report)?;
-    if let Some(content) = local_content {
-        incoming.extend(collect_machine_local_work_events(content)?);
-    }
     // Issue #4508: an event dropped by inline-history compaction is already
     // folded into its Work item's authoritative state. Its source shard is
     // immutable and keeps offering it, so without this watermark every pass
@@ -534,6 +541,22 @@ fn prepare_ingested_work_events(
                 .map(|through| (item.id.clone(), (through, item)))
         })
         .collect::<HashMap<_, _>>();
+    if let Some(content) = local_content {
+        // Issue #8121: almost every local row is already folded. Rows an
+        // earlier pass decoded strictly are judged from the fields the filter
+        // below reads, and only the survivors are decoded in full.
+        incoming.extend(collect_unfolded_machine_local_work_events(
+            content,
+            validated_local_prefix,
+            |id, work_item_id, updated_at| {
+                !seen_event_ids.contains(id)
+                    && compacted_through
+                        .get(work_item_id)
+                        .is_some_and(|(through, _)| updated_at <= *through)
+            },
+            &mut report.skipped_duplicate,
+        )?);
+    }
     if !compacted_through.is_empty() {
         let detachments = snapshot.detachments()?;
         incoming.retain(|(event, _)| {
@@ -1362,10 +1385,53 @@ fn warn_containerless_event_once(
 }
 
 fn collect_machine_local_work_events(content: &str) -> Result<Vec<(WorkEvent, String)>> {
+    collect_unfolded_machine_local_work_events(content, 0, |_, _, _| false, &mut 0)
+}
+
+/// The fields that decide whether intake drops a non-close row as already
+/// folded (`prepare_ingested_work_events`).
+#[derive(Deserialize)]
+struct LocalFoldKey<'a> {
+    #[serde(borrow)]
+    id: std::borrow::Cow<'a, str>,
+    kind: WorkEventKind,
+    #[serde(borrow)]
+    work_item_id: std::borrow::Cow<'a, str>,
+    updated_at: UtcTimestamp,
+}
+
+/// [`collect_machine_local_work_events`] without the rows `already_folded`
+/// names, which are added to `skipped`. Only rows inside
+/// `content[..validated]`, which an earlier pass decoded strictly, are judged
+/// before their full decode; close kinds are never skipped.
+fn collect_unfolded_machine_local_work_events(
+    content: &str,
+    validated: usize,
+    already_folded: impl Fn(&str, &str, UtcTimestamp) -> bool,
+    skipped: &mut usize,
+) -> Result<Vec<(WorkEvent, String)>> {
+    let at_line_end = validated == 0 || content.as_bytes().get(validated - 1) == Some(&b'\n');
+    let validated = if at_line_end { validated } else { 0 };
+    let (prefix, rest) = content.split_at(validated);
     let mut incoming = Vec::new();
-    for line in content.lines() {
+    for (line, validated) in prefix
+        .lines()
+        .map(|line| (line, true))
+        .chain(rest.lines().map(|line| (line, false)))
+    {
         let line = line.trim();
         if line.is_empty() {
+            continue;
+        }
+        if validated
+            && serde_json::from_str::<LocalFoldKey<'_>>(line).is_ok_and(|key| {
+                !matches!(
+                    key.kind,
+                    WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
+                ) && already_folded(&key.id, &key.work_item_id, key.updated_at)
+            })
+        {
+            *skipped += 1;
             continue;
         }
         let event: WorkEvent = serde_json::from_str(line)
@@ -2133,6 +2199,62 @@ pub fn content_fingerprint(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #8121: judging validated rows before their full decode must keep
+    /// exactly the rows the full decode followed by the same filter keeps.
+    #[test]
+    fn validated_local_rows_are_filtered_before_their_full_decode() {
+        let at = |second: u8| {
+            format!("2026-12-07T00:00:{second:02}Z")
+                .parse::<UtcTimestamp>()
+                .unwrap()
+        };
+        let row = |kind, work: &str, second| {
+            let mut line = serde_json::to_string(&WorkEvent::new(kind, work, at(second))).unwrap();
+            line.push('\n');
+            line
+        };
+        let folded = [
+            row(WorkEventKind::Update, "folded", 1),
+            row(WorkEventKind::Pause, "folded", 2),
+            row(WorkEventKind::Update, "open", 3),
+            row(WorkEventKind::Discard, "folded", 4),
+            row(WorkEventKind::Update, "folded", 9),
+        ]
+        .concat();
+        let already_folded =
+            |_: &str, work: &str, updated_at: UtcTimestamp| work == "folded" && updated_at <= at(5);
+        let expected = collect_machine_local_work_events(&folded)
+            .unwrap()
+            .into_iter()
+            .filter(|(event, _)| {
+                is_close_kind(event)
+                    || !already_folded(&event.id, &event.work_item_id, event.updated_at)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 4);
+        let mut skipped = 0;
+        let kept = collect_unfolded_machine_local_work_events(
+            &folded,
+            folded.len(),
+            already_folded,
+            &mut skipped,
+        )
+        .unwrap();
+        assert_eq!(kept, expected);
+        assert_eq!(skipped, 1);
+
+        // A row an earlier pass never decoded is still decoded strictly.
+        let appended = row(WorkEventKind::Update, "folded", 1).replace('{', "{\"unknown\":1,");
+        let content = format!("{folded}{appended}");
+        let strict = |validated| {
+            collect_unfolded_machine_local_work_events(&content, validated, already_folded, &mut 0)
+        };
+        assert!(strict(folded.len()).is_err());
+        assert_eq!(strict(content.len()).unwrap(), expected);
+        // A position that is not a line end validates nothing.
+        assert!(strict(content.len() - 1).is_err());
+    }
     use crate::workspace_projection::save_workspace_work_items_projection_to_path;
     use crate::workspace_projection::{WorkItemsProjection, WorkspaceStatusCategory};
     use std::sync::Arc;

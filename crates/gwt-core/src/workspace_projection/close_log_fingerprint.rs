@@ -26,7 +26,7 @@ use std::{
 const MIN_BYTES: u64 = 1024 * 1024;
 /// A log modified this recently may change again within one timestamp tick.
 const SETTLE: Duration = Duration::from_secs(2);
-const TAG: &[u8] = b"gwt-close-log-fingerprint-v2";
+const TAG: &[u8] = b"gwt-close-log-fingerprint-v3";
 const BLOCK: usize = 64;
 
 /// SHA-256 state after the first `at` bytes, a whole number of blocks.
@@ -117,12 +117,15 @@ struct Record {
     stamp: Stamp,
     hash: [u8; 32],
     resume: Resume,
+    /// Bytes from the start, ending at a line end, whose rows the intake has
+    /// decoded strictly.
+    validated: u64,
 }
 
 impl Record {
     fn encode(&self, log: &Path) -> Option<Vec<u8>> {
         let modified = self.stamp.modified.duration_since(UNIX_EPOCH).ok()?;
-        let mut body = Vec::with_capacity(124);
+        let mut body = Vec::with_capacity(132);
         body.extend(self.stamp.len.to_le_bytes());
         body.extend(modified.as_secs().to_le_bytes());
         body.extend(modified.subsec_nanos().to_le_bytes());
@@ -131,6 +134,7 @@ impl Record {
         for word in self.resume.state {
             body.extend(word.to_le_bytes());
         }
+        body.extend(self.validated.to_le_bytes());
         let checksum = Sha256::new()
             .chain_update(TAG)
             .chain_update(log.as_os_str().as_encoded_bytes())
@@ -157,9 +161,11 @@ impl Record {
                 at: u64_at(52)?,
                 state,
             },
+            validated: u64_at(92)?,
         };
-        let usable =
-            record.resume.at.is_multiple_of(BLOCK as u64) && record.resume.at <= record.stamp.len;
+        let usable = record.validated <= record.stamp.len
+            && record.resume.at.is_multiple_of(BLOCK as u64)
+            && record.resume.at <= record.stamp.len;
         (usable && record.encode(log)? == stored).then_some(record)
     }
 }
@@ -230,8 +236,15 @@ impl Records {
 
     /// Hash the log whose bytes from `from.at` on are `rest`, recording the
     /// result when `stamp` describes exactly those bytes.
-    fn hash(&self, log: &Path, stamp: Option<Stamp>, from: Resume, rest: &[u8]) -> [u8; 32] {
-        let (hash, resume) = from.hash(rest);
+    fn hash(
+        &self,
+        log: &Path,
+        stamp: Option<Stamp>,
+        from: Option<Record>,
+        rest: &[u8],
+    ) -> [u8; 32] {
+        let resume = from.map_or(Resume::START, |record| record.resume);
+        let (hash, resume) = resume.hash(rest);
         if let Some(stamp) = stamp {
             self.record(
                 log,
@@ -239,10 +252,41 @@ impl Records {
                     stamp,
                     hash,
                     resume,
+                    // Appending leaves the rows decoded so far as they were.
+                    validated: from.map_or(0, |record| record.validated),
                 },
             );
         }
         hash
+    }
+
+    fn exact_record(&self, log: &Path, len: usize) -> Option<Record> {
+        let stamp = Stamp::of(log).filter(|stamp| stamp.len == len as u64)?;
+        self.lookup(log, stamp)
+            .filter(|record| record.stamp == stamp)
+    }
+
+    fn validated(&self, log: &Path, len: usize) -> usize {
+        self.exact_record(log, len)
+            .map_or(0, |record| record.validated as usize)
+    }
+
+    /// Note that every row of `content`, the log's current bytes, decoded.
+    fn record_validated(&self, log: &Path, content: &[u8]) {
+        let validated = content
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |newline| newline + 1) as u64;
+        let record = self.exact_record(log, content.len());
+        if let Some(record) = record.filter(|record| record.validated != validated) {
+            self.record(
+                log,
+                Record {
+                    validated,
+                    ..record
+                },
+            );
+        }
     }
 
     fn read(&self, log: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
@@ -257,10 +301,10 @@ impl Records {
             Some(record) => self.hash(
                 log,
                 stamp,
-                record.resume,
+                Some(record),
                 &bytes[record.resume.at as usize..],
             ),
-            None => self.hash(log, stamp, Resume::START, &bytes),
+            None => self.hash(log, stamp, None, &bytes),
         };
         Ok((bytes, hash))
     }
@@ -288,7 +332,7 @@ impl Records {
                         && Stamp::of(log).as_ref() == Some(stamp)
                 });
                 match stamp {
-                    Some(_) => Ok(Some(hex(self.hash(log, stamp, record.resume, &rest)))),
+                    Some(_) => Ok(Some(hex(self.hash(log, stamp, Some(record), &rest)))),
                     // The log changed while its tail was read.
                     None => self.read_text(log),
                 }
@@ -326,6 +370,19 @@ pub(crate) fn read_close_log(log: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
 pub(crate) fn recorded_close_log_fingerprint(log: &Path, len: usize) -> Option<String> {
     let stamp = Stamp::of(log).filter(|stamp| stamp.len == len as u64)?;
     Records::shared().exact(log, stamp).map(hex)
+}
+
+/// How many leading bytes of a `len`-byte capture of the close log hold rows
+/// the intake already decoded strictly; zero unless a record describes the
+/// log's current length and modification time.
+pub(crate) fn validated_close_log_prefix(log: &Path, len: usize) -> usize {
+    Records::shared().validated(log, len)
+}
+
+/// Record that every row of `content`, a capture of the close log, decoded
+/// strictly. Kept only while a record describes exactly that capture.
+pub(crate) fn record_close_log_validated(log: &Path, content: &str) {
+    Records::shared().record_validated(log, content.as_bytes());
 }
 
 #[cfg(test)]
@@ -443,6 +500,30 @@ mod tests {
             records.fingerprint(&tail_log).unwrap(),
             Some(content_fingerprint(&prefix[..prefix.len() / 2])),
             "a log shorter than its record is hashed in full"
+        );
+
+        // Decoded rows stay decoded across an append, and no further.
+        fs::write(&tail_log, &prefix).unwrap();
+        records.fingerprint(&tail_log).unwrap();
+        assert_eq!(records.validated(&tail_log, prefix.len()), 0);
+        records.record_validated(&tail_log, prefix.as_bytes());
+        assert_eq!(records.validated(&tail_log, prefix.len()), prefix.len());
+        assert_eq!(records.validated(&tail_log, prefix.len() - 1), 0);
+        let longer = format!("{prefix}{appended}");
+        fs::write(&tail_log, &longer).unwrap();
+        assert_eq!(
+            records.validated(&tail_log, longer.len()),
+            0,
+            "nothing is validated before the longer log has a record"
+        );
+        records.fingerprint(&tail_log).unwrap();
+        assert_eq!(records.validated(&tail_log, longer.len()), prefix.len());
+        fs::write(&tail_log, &prefix[..prefix.len() / 2]).unwrap();
+        records.fingerprint(&tail_log).unwrap();
+        assert_eq!(
+            records.validated(&tail_log, prefix.len() / 2),
+            0,
+            "a log hashed in full again has no decoded rows"
         );
 
         let unsettled = Records {
