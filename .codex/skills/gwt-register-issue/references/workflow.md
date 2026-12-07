@@ -36,7 +36,8 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 5. When the request is a narrow bug, docs, chore, or investigation item and the `Spec Status` allows a plain Issue, create it with JSON operation `issue.create`, applying the autonomous-eligibility defaults below (`"labels":["auto-merge"]` unless the registration opts out).
 6. When the request needs design first, stop plain-Issue creation and hand off to `gwt-discussion` until the design is complete.
 7. When `gwt-discussion` returns a Register Spec action bundle with a title and body file, create the design-required Work Item from this skill:
-   - validate the body against the canonical SPEC sections
+   - check the supplied body against the canonical sections in the
+     [SPEC body template](body-template.md)
    - call JSON operation `issue.spec.create`
    - inject the `spec` body with JSON operation `issue.spec.edit`
    - perform a roundtrip read with JSON operation `issue.spec.section`
@@ -91,7 +92,10 @@ plus the `auto-merge` label):
     sub-tasks outside the acceptance block.
   - Design-required (`gwt-spec`) Issues keep the block in the `spec`
     section; the classifier reads it wherever the storage layer placed that
-    section (body or comment), so no body rewrite is needed.
+    section (body or comment), so no body rewrite is needed. Never put the
+    block in the `tasks` section: it is not read as criteria, and readiness
+    rejects `AC-N:` items found only there with a reason naming the
+    misplacement.
   - When readiness fails, the `needs_human` reason names the missing
     element (no recognized heading, or a heading with no checklist items).
     Fix it with `issue.edit` / `issue.spec.edit`, then run

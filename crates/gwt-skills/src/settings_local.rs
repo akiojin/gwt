@@ -1,7 +1,6 @@
 //! Generate `.claude/settings.local.json` with gwt-managed Claude hooks.
 
 use std::{
-    cell::RefCell,
     fs, io,
     io::Write,
     path::{Path, PathBuf},
@@ -309,7 +308,9 @@ pub(crate) fn write_settings_atomically(path: &Path, value: &Value) -> io::Resul
 }
 
 pub(crate) fn write_text_atomically(path: &Path, content: &str) -> io::Result<()> {
+    crate::asset_io::ensure_safe_mutation(path, crate::asset_io::AssetRoute::Write)?;
     let tmp_path = atomic_staging_path(path, "gwt-managed")?;
+    crate::asset_io::ensure_safe_mutation(&tmp_path, crate::asset_io::AssetRoute::Write)?;
     // Only clean up a staging file this invocation successfully created.
     let staging_write = |source| {
         crate::asset_io::AssetIoError::new(crate::asset_io::AssetRoute::Write, &tmp_path, source)
@@ -362,6 +363,7 @@ fn commit_staged_file(staging_path: &Path, destination: &Path) -> io::Result<()>
 }
 
 pub(crate) fn set_executable(path: &Path) -> io::Result<()> {
+    crate::asset_io::ensure_safe_mutation(path, crate::asset_io::AssetRoute::Write)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -673,6 +675,11 @@ pub fn managed_hook_config_is_git_tracked(path: &Path) -> bool {
         return false;
     };
     gwt_core::process::hidden_command("git")
+        .envs(
+            gwt_config::env::override_for("GIT_TRACE2_EVENT")
+                .flatten()
+                .map(|path| ("GIT_TRACE2_EVENT", path)),
+        )
         .arg("-C")
         .arg(parent)
         .args(["ls-files", "--error-unmatch", "-z", "--"])
@@ -681,17 +688,18 @@ pub fn managed_hook_config_is_git_tracked(path: &Path) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-thread_local! {
-    static HOOK_BIN_OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
 /// The hook binary pinned for the current thread by [`ScopedHookBin`], if any.
 ///
 /// Public materialization and in-process tests use this per-thread seam to
 /// choose the binary generated hook commands embed without changing the
-/// process-global `GWT_HOOK_BIN` (#4057, #3839).
+/// process-global `GWT_HOOK_BIN` (#4057, #3839). It is the shared keyed
+/// override (SPEC #4072), not a seam of its own.
 pub fn hook_bin_override() -> Option<String> {
-    HOOK_BIN_OVERRIDE.with(|value| value.borrow().clone())
+    // An empty pin behaves like an empty `GWT_HOOK_BIN`: discovery decides.
+    gwt_config::env::override_for(GWT_HOOK_BIN_ENV)
+        .flatten()
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string_lossy().into_owned())
 }
 
 /// RAII guard that pins the hook binary for the current thread only.
@@ -699,26 +707,19 @@ pub fn hook_bin_override() -> Option<String> {
 /// Prefer this over setting `GWT_HOOK_BIN` in in-process tests. Environment
 /// variables are process-global, so one parallel test's pin leaks into every
 /// materialization running at the same time — and outlives the tempdir it
-/// pointed at (#4057). Mirrors `gwt_core::test_support::ScopedGwtHome`.
+/// pointed at (#4057). A thin alias of `gwt_config::env::ScopedEnvOverride`
+/// for `GWT_HOOK_BIN`, like `gwt_core::test_support::ScopedGwtHome` for HOME.
 /// Public materialization also holds this guard across its synchronous
 /// provider generators so they share one selected fallback (#3839).
 pub struct ScopedHookBin {
-    previous: Option<String>,
+    _bin: gwt_config::env::ScopedEnvOverride,
 }
 
 impl ScopedHookBin {
     pub fn set(bin: impl AsRef<std::ffi::OsStr>) -> Self {
-        let next = bin.as_ref().to_string_lossy().into_owned();
-        let previous = HOOK_BIN_OVERRIDE.with(|value| value.replace(Some(next)));
-        Self { previous }
-    }
-}
-
-impl Drop for ScopedHookBin {
-    fn drop(&mut self) {
-        HOOK_BIN_OVERRIDE.with(|value| {
-            value.replace(self.previous.take());
-        });
+        Self {
+            _bin: gwt_config::env::ScopedEnvOverride::set(GWT_HOOK_BIN_ENV, bin.as_ref()),
+        }
     }
 }
 
@@ -735,7 +736,7 @@ pub(crate) fn gwt_hook_bin_path() -> String {
     if let Some(bin) = hook_bin_override() {
         return bin;
     }
-    if let Ok(v) = std::env::var(GWT_HOOK_BIN_ENV) {
+    if let Ok(v) = gwt_config::env::var(GWT_HOOK_BIN_ENV) {
         if !v.is_empty() {
             return v;
         }
@@ -788,7 +789,7 @@ fn path_to_string(path: PathBuf) -> Option<String> {
 }
 
 fn path_lookup(command: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
+    let paths = gwt_config::env::var_os("PATH")?;
     std::env::split_paths(&paths)
         .map(|dir| dir.join(command))
         .find(|candidate| candidate.is_file())
@@ -1653,6 +1654,15 @@ mod tests {
         assert!(plugin_path.exists());
         let config = fs::read_to_string(config_path).unwrap();
         assert!(config.contains("gwt-hook-bridge"));
+        let value: Value = serde_json::from_str(&config).unwrap();
+        assert!(
+            value.pointer("/commands/ownerDisplay").is_none(),
+            "OpenClaw rejects unknown commands.ownerDisplay and then refuses to enable the hook bridge"
+        );
+        assert_eq!(
+            value.pointer("/plugins/entries/gwt-hook-bridge/enabled"),
+            Some(&Value::Bool(true))
+        );
         let plugin = fs::read_to_string(plugin_path).unwrap();
         assert!(plugin.contains("before_tool_call"));
         assert!(plugin.contains("after_tool_call"));
@@ -1764,9 +1774,9 @@ mod tests {
 
     #[test]
     fn managed_stop_chain_does_not_register_short_lived_skill_handlers() {
-        // Regression guard for FR-014s: gwt-register-issue / gwt-fix-issue /
-        // gwt-issue-search / gwt-search must never have a Stop-check handler
-        // registered. We assert those hook names are not emitted anywhere.
+        // Short-lived plain Issue registration and search have no dedicated
+        // Stop-check handlers. The build and SPEC registration lifecycles
+        // use their own state-based checks.
         let dir = tempfile::tempdir().unwrap();
         generate_settings_local(dir.path()).unwrap();
         let content = fs::read_to_string(dir.path().join(".claude/settings.local.json")).unwrap();
@@ -3203,6 +3213,31 @@ mod tests {
             .expect("join override probe thread");
         assert_eq!(seen_on_other_thread, None);
         assert_eq!(hook_bin_override().as_deref(), Some("/main/thread/gwtd"));
+    }
+
+    /// SPEC #4072 FR-002: ScopedHookBin is the generic keyed override for
+    /// `GWT_HOOK_BIN`, not a separate thread-local seam.
+    #[test]
+    fn scoped_hook_bin_rides_on_the_generic_env_override() {
+        let _override = ScopedHookBin::set("/generic/override/gwtd");
+        assert_eq!(
+            gwt_config::env::var(GWT_HOOK_BIN_ENV).as_deref(),
+            Ok("/generic/override/gwtd")
+        );
+        drop(_override);
+        let _generic =
+            gwt_config::env::ScopedEnvOverride::set(GWT_HOOK_BIN_ENV, "/via/generic/gwtd");
+        assert_eq!(hook_bin_override().as_deref(), Some("/via/generic/gwtd"));
+        assert_eq!(gwt_hook_bin_path(), "/via/generic/gwtd");
+    }
+
+    /// An empty pin behaves like an empty `GWT_HOOK_BIN`: it falls through to
+    /// executable discovery instead of embedding an empty binary.
+    #[test]
+    fn an_empty_hook_bin_override_falls_back_to_discovery() {
+        let _empty = gwt_config::env::ScopedEnvOverride::set(GWT_HOOK_BIN_ENV, "");
+        assert_eq!(hook_bin_override(), None);
+        assert!(!gwt_hook_bin_path().is_empty());
     }
 
     #[test]

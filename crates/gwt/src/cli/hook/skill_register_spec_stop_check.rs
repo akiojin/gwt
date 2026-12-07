@@ -1,5 +1,5 @@
 //! `gwtd hook skill-register-spec-stop-check` — Stop-block handler for the
-//! `gwt-register-spec` skill (SPEC-2784).
+//! `gwt-register-issue` skill (SPEC-2784).
 //!
 //! Identical decision body to `skill-plan-spec-stop-check` and
 //! `skill-build-spec-stop-check`: read `.gwt/skill-state/register-spec.json`,
@@ -17,7 +17,7 @@ use gwt_agent::GWT_SESSION_ID_ENV;
 use super::{HookError, HookOutput};
 
 pub const SKILL_NAME: &str = "register-spec";
-pub const SKILL_DISPLAY: &str = "gwt-register-spec";
+pub const SKILL_DISPLAY: &str = "gwt-register-issue";
 
 pub fn handle() -> Result<HookOutput, HookError> {
     let mut input = String::new();
@@ -44,7 +44,6 @@ pub fn handle_with_input(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use gwt_core::skill_state::{save, SkillState};
 
     fn active_state(session: &str, phase: &str) -> SkillState {
@@ -52,7 +51,7 @@ mod tests {
             start_evidence: None,
             active: true,
             owner_spec: Some(2784),
-            started_at: Utc.with_ymd_and_hms(2026, 5, 20, 9, 0, 0).unwrap(),
+            started_at: "2026-05-20T09:00:00Z".parse().unwrap(),
             phase: Some(phase.to_string()),
             session_id: session.to_string(),
         }
@@ -64,7 +63,7 @@ mod tests {
         save(dir.path(), SKILL_NAME, &active_state("sess-1", "create")).unwrap();
         match handle_with_input(dir.path(), "{}", Some("sess-1")) {
             HookOutput::StopBlock { reason } => {
-                assert!(reason.contains("gwt-register-spec"));
+                assert!(reason.contains("gwt-register-issue"));
                 assert!(reason.contains("create"));
             }
             other => panic!("expected StopBlock, got {other:?}"),

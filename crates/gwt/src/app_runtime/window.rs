@@ -246,6 +246,25 @@ impl AppRuntime {
         self.activate_tab_for_window_events(address.tab_id)
     }
 
+    pub(crate) fn control_pane_layout_place_events(
+        &mut self,
+        request: gwt::project_open_control::PaneLayoutPlaceRequest,
+    ) -> Vec<OutboundEvent> {
+        if self
+            .project_key_for_window(&request.id)
+            .map(|key| key.as_str())
+            != Some(request.project_key.as_str())
+        {
+            return Vec::new();
+        }
+        self.place_agent_window_in_kanban_events(
+            &request.id,
+            &request.board_id,
+            request.lane_id,
+            request.order,
+        )
+    }
+
     pub(crate) fn place_agent_window_in_kanban_events(
         &mut self,
         id: &str,
@@ -354,6 +373,7 @@ impl AppRuntime {
             return vec![OutboundEvent::project(
                 project_key,
                 BackendEvent::IssueMonitorToast {
+                    host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "warn".to_string(),
@@ -682,32 +702,6 @@ impl AppRuntime {
         self.queue_remote_runtime_command(id, command, super::RemoteRuntimeCommandKind::Stop)
     }
 
-    /// SPEC-2356 安心 Addendum (FR-042): stop every running agent window's
-    /// runtime, keeping all windows in its surface. Iterates the open windows
-    /// and applies the per-window [`Self::stop_window_events`] stop to each
-    /// window that currently has a live runtime, so the confirm-on-frontend
-    /// "stop all" button resolves to the same kept-but-stopped state as the
-    /// single-window kill switch.
-    pub(crate) fn stop_all_windows_events(
-        &mut self,
-        context: &super::ProjectContext,
-    ) -> Vec<OutboundEvent> {
-        if !self.project_context_is_current(context) {
-            return Vec::new();
-        }
-        let running_ids: Vec<String> = self
-            .runtimes
-            .keys()
-            .filter(|id| self.project_key_for_window(id) == Some(&context.project_key))
-            .cloned()
-            .collect();
-        let mut events = Vec::new();
-        for window_id in running_ids {
-            events.extend(self.stop_window_events(&window_id));
-        }
-        events
-    }
-
     /// SPEC-2356 安心 Addendum (FR-044): relaunch a window's agent in place. The
     /// window id and Issue association are preserved; the prior terminal
     /// output is appended to (never wiped) because the window record — and the
@@ -719,7 +713,11 @@ impl AppRuntime {
     /// existing [`Self::start_window`] primitive. `Agent` windows re-spawn
     /// through the persisted Session (the same resume path the Workspace /
     /// Board resume buttons use) bound to the existing window id.
-    pub(crate) fn restart_window_events(&mut self, id: &str) -> Vec<OutboundEvent> {
+    pub(crate) fn restart_window_events(
+        &mut self,
+        client_id: &str,
+        id: &str,
+    ) -> Vec<OutboundEvent> {
         let Some(address) = self.window_lookup.get(id).cloned() else {
             return Vec::new();
         };
@@ -745,7 +743,20 @@ impl AppRuntime {
         let preset = window.preset;
 
         if preset == WindowPreset::Agent {
-            return self.restart_agent_window_in_place(&address.tab_id, &address.raw_id);
+            // SPEC #3340 FR-012 / AS-08: a refused Restart answers the client
+            // that asked, with the reason, instead of doing nothing.
+            return self
+                .restart_agent_window_in_place(&address.tab_id, &address.raw_id)
+                .unwrap_or_else(|reason| {
+                    vec![OutboundEvent::reply(
+                        client_id,
+                        BackendEvent::WindowCommandError {
+                            id: id.to_string(),
+                            operation: "restart".into(),
+                            message: reason.into(),
+                        },
+                    )]
+                });
         }
 
         // Clear any stale "restored window is paused" detail before relaunching
@@ -756,6 +767,46 @@ impl AppRuntime {
         let mut all = vec![self.workspace_state_broadcast(&context)];
         all.extend(events);
         all
+    }
+
+    pub(crate) fn resume_with_next_account_events(&mut self, id: &str) -> Vec<OutboundEvent> {
+        self.switch_window_account(id, None)
+    }
+
+    pub(super) fn resume_after_account_deletion(&mut self, account_id: &str) -> Vec<OutboundEvent> {
+        let affected: Vec<_> = self
+            .active_agent_sessions
+            .iter()
+            .filter(|(_, active)| {
+                gwt_agent::session_ledger::load_session_candidate(
+                    &self.sessions_dir,
+                    &active.session_id,
+                )
+                .and_then(|session| session.execution_account)
+                .is_some_and(|account| account.account_id == account_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        affected
+            .into_iter()
+            .flat_map(|id| self.switch_window_account(&id, Some(account_id)))
+            .collect()
+    }
+
+    fn switch_window_account(&mut self, id: &str, deleted: Option<&str>) -> Vec<OutboundEvent> {
+        let Some(runtime) = self.runtimes.get(id) else {
+            return Vec::new();
+        };
+        let command = gwt::project_runtime::events::OwnerCommand::SwitchExecutionAccount {
+            id: runtime.owner_pane_id.clone(),
+            incarnation: runtime.incarnation,
+            deleted_account_id: deleted.map(str::to_owned),
+        };
+        self.queue_remote_runtime_command(
+            id,
+            command,
+            super::RemoteRuntimeCommandKind::SwitchExecutionAccount,
+        )
     }
 
     pub(crate) fn list_windows_event_for_project(

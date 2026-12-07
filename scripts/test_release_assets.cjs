@@ -62,6 +62,19 @@ run("windows installer definition includes the gwtd companion binary", () => {
   assert.match(wix, /gwtd\.exe/);
 });
 
+run("windows MSI packages the progress and result dialogs", () => {
+  const wix = fs.readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8");
+  const release = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "release.yml"),
+    "utf8"
+  );
+  assert.match(wix, /<DialogRef Id="ProgressDlg"\s*\/>/);
+  assert.match(wix, /<DialogRef Id="FatalError"\s*\/>/);
+  assert.match(wix, /<Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return"\s*\/>/);
+  assert.match(release, /wix extension add -g WixToolset\.UI\.wixext\/\$env:WIX_VERSION/);
+  assert.match(release, /wix build .* -ext WixToolset\.UI\.wixext\/\$env:WIX_VERSION .*wix\/main\.wxs/);
+});
+
 run("release workflow packages gwtd alongside gwt", () => {
   const workflow = fs.readFileSync(
     path.join(__dirname, "..", ".github", "workflows", "release.yml"),
@@ -315,6 +328,30 @@ run("CI workflows call direct verification scripts and skip npm publish", () => 
   }
 });
 
+run("CI runs every frontend test file", () => {
+  // Issue #3143: test files that no CI command names never run, so a rot in
+  // them stays green. Four were unwired in the 2026-07 audit and seven again
+  // by 2026-12, so the wiring is asserted instead of audited.
+  const root = path.join(__dirname, "..");
+  const ciCommands = [
+    "scripts/run-frontend-unit-tests.sh",
+    "scripts/run-frontend-smoke-tests.sh",
+    ".github/workflows/test.yml",
+    ".github/workflows/lint.yml",
+  ]
+    .map((file) => fs.readFileSync(path.join(root, file), "utf8"))
+    .join("\n");
+  const unwired = ["crates/gwt/web/__tests__", "crates/gwt/web-react/__tests__"]
+    .flatMap((dir) =>
+      fs
+        .readdirSync(path.join(root, dir))
+        .filter((name) => name.endsWith(".test.mjs"))
+        .map((name) => `${dir}/${name}`)
+    )
+    .filter((file) => !ciCommands.includes(file));
+  assert.deepEqual(unwired, []);
+});
+
 run("Nightly CI proves the Rust suites with default parallelism three times", () => {
   const testWorkflow = fs.readFileSync(
     path.join(__dirname, "..", ".github", "workflows", "test.yml"),
@@ -512,6 +549,73 @@ run("portable zip extraction installs the windows bundle", () => {
     binDir,
     platform: "win32",
   });
+
+  assert.equal(fs.readFileSync(path.join(binDir, "gwt.exe"), "utf8"), "windows-binary");
+  assert.equal(fs.readFileSync(path.join(binDir, "gwtd.exe"), "utf8"), "windows-daemon");
+});
+
+run("portable zip extraction survives a broken PowerShell Archive module", () => {
+  if (process.platform !== "win32") {
+    return;
+  }
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-release-test-"));
+  const sourceDir = path.join(root, "source");
+  const binDir = path.join(root, "bin");
+  const archivePath = path.join(root, "gwt-windows-x86_64.zip");
+  const sourceBinary = path.join(sourceDir, "gwt.exe");
+  const sourceDaemon = path.join(sourceDir, "gwtd.exe");
+  fs.mkdirSync(sourceDir, { recursive: true });
+  fs.writeFileSync(sourceBinary, "windows-binary");
+  fs.writeFileSync(sourceDaemon, "windows-daemon");
+
+  execFileSync("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `Compress-Archive -LiteralPath @('${sourceBinary.replace(/'/g, "''")}','${sourceDaemon.replace(/'/g, "''")}') -DestinationPath '${archivePath.replace(/'/g, "''")}' -Force`,
+  ]);
+
+  const moduleRoot = path.join(root, "modules");
+  const moduleDir = path.join(moduleRoot, "Microsoft.PowerShell.Archive");
+  fs.mkdirSync(moduleDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(moduleDir, "Microsoft.PowerShell.Archive.psd1"),
+    [
+      "@{",
+      "  ModuleVersion = '9.9.9'",
+      "  GUID = '11111111-1111-1111-1111-111111111111'",
+      "  RootModule = 'Microsoft.PowerShell.Archive.psm1'",
+      "  FunctionsToExport = @('Expand-Archive')",
+      "}",
+      "",
+    ].join("\n")
+  );
+  fs.writeFileSync(
+    path.join(moduleDir, "Microsoft.PowerShell.Archive.psm1"),
+    [
+      "function Expand-Archive { throw 'stub Expand-Archive should not run' }",
+      "Export-ModuleMember -Function Expand-Archive",
+      "",
+    ].join("\n")
+  );
+
+  const previousModulePath = process.env.PSModulePath;
+  process.env.PSModulePath = moduleRoot;
+  try {
+    installBundleFromArchive({
+      archivePath,
+      asset: path.basename(archivePath),
+      binDir,
+      platform: "win32",
+    });
+  } finally {
+    if (previousModulePath === undefined) {
+      delete process.env.PSModulePath;
+    } else {
+      process.env.PSModulePath = previousModulePath;
+    }
+  }
 
   assert.equal(fs.readFileSync(path.join(binDir, "gwt.exe"), "utf8"), "windows-binary");
   assert.equal(fs.readFileSync(path.join(binDir, "gwtd.exe"), "utf8"), "windows-daemon");

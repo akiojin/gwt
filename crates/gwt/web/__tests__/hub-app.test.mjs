@@ -1,5 +1,7 @@
-// Issue #4538 AC-3: the Hub at `/` is a picker only — Open Folder, Clone,
-// Recent, and open Projects — with path-free, new-tab Project links.
+// Issue #4538 AC-3: the picker at `/` — Open Folder, Clone, Recent, and open
+// Projects — with path-free, new-tab Project links. Since Issue #7639 it is
+// the Projects view of that page; Home (home-conversation.test.mjs) is the
+// other view.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -24,17 +26,25 @@ function fixture(action = "", popupBlocked = false) {
       sockets.push(this);
     }
     addEventListener(kind, handler) { this.handlers[kind] = handler; }
-    send(raw) { this.sent.push(JSON.parse(raw)); }
+    // Home's periodic decisions read is covered by home-conversation.test.mjs,
+    // the setup's read by first-run-setup.test.mjs.
+    send(raw) {
+      const message = JSON.parse(raw);
+      if (!["load_home_conversation", "get_first_run_setup"].includes(message.kind)) this.sent.push(message);
+    }
     open() { this.readyState = 1; this.handlers.open(); }
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const timers = [];
   const tabs = [];
+  const assigned = [];
   const win = Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545/${action}`, pathname: "/" },
+    location: { href: `http://127.0.0.1:4545/${action}`, pathname: "/", assign: url => assigned.push(url) },
     WebSocket: FakeSocket,
     setTimeout: (callback) => { timers.push(callback); return timers.length; },
     clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
     open(url, target) {
       assert.equal(url, "about:blank");
       assert.equal(target, "_blank");
@@ -45,16 +55,21 @@ function fixture(action = "", popupBlocked = false) {
     },
   });
   const app = mountHubApp({ window: win, document });
-  return { app, document, sockets, timers, tabs };
+  return { app, document, sockets, timers, tabs, assigned };
 }
 
 function hubState(projects, recent = []) {
   return { kind: "hub_state", hub: { app_version: "9.9.9", projects, recent_projects: recent } };
 }
 
-test("Hub replaces the Project workspace with a picker only", () => {
-  const { document, sockets } = fixture();
-  assert.equal(document.title, "gwt — Hub");
+test("the page at / never carries the Project workspace, and its Projects view is the picker", () => {
+  const { app, document, sockets } = fixture();
+  assert.equal(document.title, "gwt — Home");
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
+  assert.equal(document.querySelector("[data-hub-projects]").hidden, true, "the picker is not part of Home");
+  app.showView("projects");
+  assert.equal(document.querySelector("[data-hub-projects]").hidden, false);
+  assert.equal(document.querySelector("[data-hub] > .react-island").hidden, true);
   for (const selector of ["#app", "#project-tabs", ".project-tab", "#workspace", "#op-rail", "#project-switcher-button"]) {
     assert.equal(document.querySelector(selector), null, `${selector} must not exist on the Hub`);
   }
@@ -90,12 +105,117 @@ test("open and recent Projects are path-free links that open a new tab", () => {
   assert.equal(pending.getAttribute("href"), null, "an unresolved Recent entry is not a link");
 });
 
+test("Projects are found by name", () => {
+  const { document, sockets } = fixture();
+  sockets[0].open();
+  const many = Array.from({ length: 20 }, (_, index) => ({
+    id: `tab-${index}`, project_key: index.toString(16).padStart(16, "0"), title: `Project ${index + 1}`, kind: "git",
+  }));
+  sockets[0].deliver(hubState(many, [{ path: "/Users/me/keiba", title: "KeibaDB", kind: "git", project_key: projectB.project_key }]));
+  const open = () => [...document.querySelectorAll('[data-hub-list="open"] a')].map(link => link.textContent);
+  assert.equal(open().length, 20);
+  const search = document.querySelector("[data-hub-search]");
+  assert.equal(search.hidden, false, "many projects bring the search");
+  search.value = "project 2";
+  search.dispatchEvent(new document.defaultView.Event("input"));
+  assert.deepEqual(open(), ["Project 2", "Project 20"]);
+  assert.equal(document.querySelector('[data-hub-list="recent"]').textContent, "No project matches.");
+  search.value = "keiba";
+  search.dispatchEvent(new document.defaultView.Event("input"));
+  assert.deepEqual(open(), []);
+  assert.equal(document.querySelector('[data-hub-list="recent"] a').textContent, "KeibaDB");
+});
+
+test("an action link lands on the Projects view", () => {
+  for (const action of ["?action=clone", "?action=open-folder", "?view=projects"]) {
+    assert.equal(fixture(action).document.querySelector("[data-hub]").dataset.hubView, "projects", action);
+  }
+  assert.equal(fixture("?view=unknown").document.querySelector("[data-hub]").dataset.hubView, "home");
+});
+
 test("empty catalog states are explicit", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
   sockets[0].deliver(hubState([], []));
   assert.equal(document.querySelector('[data-hub-list="open"]').textContent, "No open projects");
-  assert.equal(document.querySelector('[data-hub-list="recent"]').textContent, "No recent projects");
+  assert.equal(document.querySelector('[data-hub-list="recent"]').textContent, "No closed projects");
+});
+
+// Issue #8079 AC-1: the list is the page; adding a project is one group below
+// it, and the search only appears once there are many projects.
+test("Issue #8079: Projects is a name-and-open list with one add group and a search only for many projects", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA], [{ path: "/Users/me/beta", title: "Beta", kind: "git", project_key: projectB.project_key }]));
+  const view = document.querySelector("[data-hub-projects]");
+  assert.equal(view.querySelector("[data-hub-search]").hidden, true, "a short list has no search");
+  const add = view.querySelector("[data-hub-add]");
+  assert.ok(add, "one add group");
+  for (const control of ['[data-hub-action="open-folder"]', '[data-hub-action="clone"]', "[data-open-project-path]"]) {
+    assert.equal(view.querySelectorAll(control).length, 1, control);
+    assert.ok(add.querySelector(control), `${control} lives in the add group`);
+  }
+  const order = [...view.children].map(child => child.dataset.hubList ?? child.querySelector("[data-hub-list]")?.dataset.hubList ?? (child.hasAttribute("data-hub-add") ? "add" : child.tagName.toLowerCase()));
+  assert.ok(order.indexOf("open") < order.indexOf("add") && order.indexOf("recent") < order.indexOf("add"), `the add group follows the lists: ${order}`);
+  const row = view.querySelector(`[data-hub-list="open"] [data-project-row="${projectA.project_key}"]`);
+  const link = row.querySelector("a");
+  assert.equal(link.textContent, "Alpha");
+  assert.equal(link.getAttribute("href"), `/p/${projectA.project_key}`);
+});
+
+// Issue #8079 AC-2: no internal state strings, no project listed twice, and
+// no shutdown section unless a project is actually still shutting down.
+test("Issue #8079: Projects shows no internal state, lists an open project once, and hides an empty shutdown section", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const execution = { project_key: projectA.project_key, generation: 2, revision: 4, choice: "continue",
+    effective_state: "waiting", start_reason: "user_continue", observed_at: "2026-11-03T10:00:00Z", degraded: false };
+  sockets[0].deliver(hubState([{ ...projectA, execution }], [
+    { ...projectA, path: "/fixture/alpha", execution },
+    { path: "/fixture/beta", title: "Beta", kind: "git", project_key: projectB.project_key },
+  ]));
+  const view = document.querySelector("[data-hub-projects]");
+  assert.doesNotMatch(view.textContent, /Saved choice|window open|user continue|2026-11-03|Selection pending|Observation unavailable/);
+  assert.equal(view.querySelectorAll(`a[data-project-key="${projectA.project_key}"]`).length, 1, "an open project is not repeated");
+  assert.deepEqual([...view.querySelectorAll('[data-hub-list="recent"] a')].map(link => link.textContent), ["Beta"]);
+  assert.equal(view.querySelector('[data-hub-list="orphans"]').closest("section").hidden, true);
+  assert.doesNotMatch(view.textContent, /awaiting shutdown/i);
+});
+
+// Issue #8079 AC-3: a project's states are separate, spaced items, never one
+// run-together word such as "ReadyRunning".
+test("Issue #8079: a project's states are separate items with space between them", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  sockets[0].deliver(hubState([{ ...projectA, owner_health: { project_key: projectA.project_key, state: "healthy", detail: null },
+    autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 0 } }]));
+  const status = document.querySelector(`[data-project-row="${projectA.project_key}"] [data-project-status]`);
+  assert.ok(status, "the row groups its states");
+  const items = [...status.children];
+  assert.equal(items.length, 2, "health and autonomy are two items");
+  assert.equal(items[0].textContent, "Ready");
+  assert.ok(items[1].hasAttribute("data-project-autonomy"));
+  const css = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
+  for (const selector of [".gwt-hub__row", ".gwt-hub__project-status"]) {
+    const rule = css.match(new RegExp(`\\${selector}\\s*\\{([^}]+)\\}`))?.[1] || "";
+    assert.match(rule, /display:\s*flex/, `${selector} lays its items out`);
+    assert.match(rule, /gap:\s*var\(--space-/, `${selector} spaces its items`);
+  }
+});
+
+// Issue #8079 AC-4: the footer's PM is the real name on the Projects view too.
+test("Issue #8079: the Projects view shows the PM by name", () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  sockets[0].deliver({ kind: "home_conversation", request_id: 1, pm: { name: "小澤 日乃" }, projects: [] });
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
+  const foot = document.querySelector(".app-foot").textContent;
+  assert.match(foot, /PM: 小澤 日乃/);
+  assert.doesNotMatch(foot, /PM: [—ー-]/);
 });
 
 test("Open Folder asks the runtime and then offers the new Project as a link", () => {
@@ -359,7 +479,7 @@ test("manual open and clone destination work without a native picker", () => {
   assert.deepEqual(sockets[0].sent.at(-1), { kind: 'clone_project_start', url: url.value, parent_path: parent.value });
 });
 
-test("Hub Close Project requires a choice and preserves the project execution row", () => {
+test("Hub Close Project requires a choice and keeps the project rows", () => {
   const { document, sockets } = fixture();
   sockets[0].open(); sockets[0].deliver(hubState([projectA, projectB]));
   document.querySelector(`[data-close-project="${projectA.project_key}"]`).click();
@@ -373,19 +493,6 @@ test("Hub Close Project requires a choice and preserves the project execution ro
   sockets[0].deliver({ kind: 'project_closed', project_key: projectA.project_key });
   assert.ok(document.querySelector(`[data-close-project="${projectA.project_key}"]`));
   assert.ok(document.querySelector(`[data-close-project="${projectB.project_key}"]`));
-});
-
-test("Hub shares project execution observations and marks a disconnect unknown", () => {
-  const { document, sockets } = fixture(); sockets[0].open();
-  sockets[0].deliver(hubState([{ ...projectA, execution: { project_key: projectA.project_key, generation: 2, revision: 4,
-    choice: 'continue', effective_state: 'waiting', start_reason: 'user_continue', observed_at: '2026-11-03T10:00:00Z', degraded: false } }, projectB], [{ ...projectA, path: '/fixture/alpha' }]));
-  const a = document.querySelector(`[data-project-execution="${projectA.project_key}"]`);
-  assert.match(a?.textContent || '', /Alpha.*Waiting.*Continue.*2026-11-03/);
-  assert.equal(a.querySelector('[data-project-execution-status]').dataset.state, 'waiting');
-  const b = document.querySelector(`[data-project-execution="${projectB.project_key}"]`);
-  assert.match(b?.textContent || '', /Unknown/);
-  sockets[0].handlers.close();
-  assert.match(a.textContent, /Unknown.*Last known: Waiting/);
 });
 
 test("Hub retries Close after its preview connection is lost", () => {
@@ -479,4 +586,47 @@ test("Hub retries an observed draining project with an opaque single-use token w
   assert.match(detailStyle, /font-size:\s*var\(--type-sm\)/);
   document.querySelector('[data-hub-action="refresh-orphans"]').click();
   assert.deepEqual(socket.sent.at(-1), { kind: "refresh_orphan_daemons" });
+});
+
+// Issue #7646 AC-7: the Hub's header leads to the agent ledger. The ledger
+// is served by a project page, so it opens on an open project; with none
+// open, the Projects view is where one is opened.
+test("the header's Agents opens the agent ledger from the Hub", async () => {
+  const { document, sockets, assigned } = fixture();
+  const agents = () => document.querySelector('header.app-head [data-destination="agents"]');
+  const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); };
+  await settle();
+  assert.notEqual(agents().getAttribute("aria-disabled"), "true", "Agents is available on the Hub");
+  agents().click(); await settle();
+  assert.deepEqual(assigned, [], "with no open project nothing is navigated");
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA, projectB]));
+  agents().click(); await settle();
+  assert.deepEqual(assigned, ["/p/0123456789abcdef?view=agents"]);
+});
+
+test("a project page opened with ?view=agents shows the agent ledger and drops the query", () => {
+  const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(appJs, /searchParams\.get\("view"\) === "agents"[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openAgents\("ledger"\)/);
+});
+
+// Issue #7648 AC-7: the page at `/` opens the execution environments screen
+// without a project, and reads the definitions the screen draws.
+test("the Hub opens the execution environments screen and asks for its definitions", () => {
+  const { app, document, sockets } = fixture("?view=environments");
+  const screen = document.querySelector("[data-hub] > .gwt-hub__environments");
+  assert.ok(screen, "the screen is part of the Hub");
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "environments");
+  assert.equal(screen.hidden, false);
+  assert.equal(document.querySelector("[data-hub-projects]").hidden, true);
+  sockets[0].open();
+  const kinds = sockets[0].sent.map(message => message.kind);
+  assert.ok(kinds.includes("get_execution_environments"), kinds.join(","));
+  assert.ok(kinds.includes("list_supported_agents"), kinds.join(","));
+  // Its answers and the broadcasts it is drawn from are taken by the screen.
+  sockets[0].deliver({ kind: "execution_environments", view: { accounts: [], environments: [], via_options: [] } });
+  sockets[0].deliver({ kind: "provider_usage", accounts: [], sessions: [], consumption: [] });
+  app.showView("home");
+  assert.equal(screen.hidden, true);
 });

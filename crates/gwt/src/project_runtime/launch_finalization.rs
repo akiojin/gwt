@@ -924,14 +924,20 @@ impl FinalizedAgentCapabilityLaunch<'_> {
                 else {
                     continue;
                 };
-                if matches!(
+                // SPEC #3590 AC-1: every holder that may still be producing
+                // (Live / Unknown) is left to the Active owner gate below.
+                // Any other runtime evidence — exited, stopped, absent,
+                // dead-Host or defunct — goes to the reaper, which is the
+                // single judge of whether it releases the generation and
+                // revalidates it under leases.
+                if !matches!(
                     crate::cli::execution_state::classify_exact_session_runtime(
                         sessions_dir,
                         &holder
                     )
                     .map_err(|error| error.to_string())?,
-                    crate::cli::execution_state::ExactSessionRuntimeDisposition::ChildExited
-                        | crate::cli::execution_state::ExactSessionRuntimeDisposition::Terminal(_)
+                    crate::cli::execution_state::ExactSessionRuntimeDisposition::Live
+                        | crate::cli::execution_state::ExactSessionRuntimeDisposition::Unknown
                 ) {
                     crate::cli::execution_state::reap_startup_defunct_active_generation(
                         &candidate,
@@ -946,16 +952,30 @@ impl FinalizedAgentCapabilityLaunch<'_> {
         // Issue #5478 AC-3: Monitor must not materialize another producer over
         // an Active owner. Manual concurrent launches retain SPEC #3590, and
         // the projection read also covers generation-less legacy executions.
-        if session.launch_route == gwt_agent::LaunchRoute::Autonomous
-            && crate::cli::execution_state::load(worktree)
-                .map_err(|error| error.to_string())?
-                .is_some_and(|record| {
-                    record.owner_kind == owner.kind
-                        && record.owner_number == owner.number
-                        && record.status
-                            == crate::cli::execution_state::ExecutionControlStatus::Active
-                })
+        if let Some(active) = (session.launch_route == gwt_agent::LaunchRoute::Autonomous)
+            .then(|| crate::cli::execution_state::load(worktree))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten()
+            .filter(|record| {
+                record.owner_kind == owner.kind
+                    && record.owner_number == owner.number
+                    && record.status == crate::cli::execution_state::ExecutionControlStatus::Active
+            })
         {
+            if gwt_agent::validate_session_id_path_component(&active.primary_session_id).is_ok()
+                && matches!(
+                    gwt_agent::inspect_session_path(
+                        &sessions_dir.join(format!("{}.toml", active.primary_session_id))
+                    ),
+                    gwt_agent::SessionPathState::Missing
+                )
+            {
+                return Err(crate::cli::execution_state::missing_monitor_holder_refusal(
+                    owner.number,
+                )
+                .into());
+            }
             return Err(format!(
                 "Issues owner {} #{} already has an Active execution; inspect execution.status and continue the existing holder; if stale, use its recommended recovery before requeueing",
                 owner.kind.as_str(),
@@ -1116,7 +1136,7 @@ impl FinalizedAgentCapabilityLaunch<'_> {
                 session_binding_id: uuid::Uuid::new_v4().to_string(),
                 initial_session_id: session.id.clone(),
                 entrypoint: execution_entrypoint.to_string(),
-                requested_at: chrono::Utc::now(),
+                requested_at: gwt_core::timestamp::UtcTimestamp::now(),
             };
             persist_durable_launch_recovery(
                 sessions_dir,
@@ -1506,9 +1526,12 @@ pub fn reject_continue_work_workspace_commit(
             gwt_core::workspace_projection::ExternalWorkspaceCommitResolution::Rejected
             | gwt_core::workspace_projection::ExternalWorkspaceCommitResolution::Missing,
         ) => Ok(()),
-        Ok(resolution) => Err(std::io::Error::other(format!(
-            "continuation Work rejection returned {resolution:?}"
-        ))),
+        Ok(resolution) => {
+            tracing::warn!(?resolution, "continuation Work rejection was not confirmed");
+            Err(std::io::Error::other(
+                "The continuation cleanup could not be confirmed. Further continuation is paused. Open Logs and review the continuation error before retrying.",
+            ))
+        }
         Err(error) => Err(std::io::Error::other(error.to_string())),
     }
 }
@@ -1682,11 +1705,9 @@ pub fn reconcile_unindexed_prepared_fresh_launches(
             || !crate::cli::execution_state::is_owner_launch_successor_attempt(attempt)
             || durable_launch_recovery_exists(sessions_dir, &attempt.request.initial_session_id)
                 .map_err(|error| {
-                    format!(
-                        "launch recovery probe failed for Session {} ({:?}): {error}",
-                        attempt.request.initial_session_id,
-                        error.kind()
-                    )
+                    tracing::warn!(session_id = %attempt.request.initial_session_id,
+                        error_kind = ?error.kind(), %error, "launch recovery probe failed");
+                    "The previous launch could not be checked. Launch recovery is paused. Open Logs and review the launch error before launching again.".to_string()
                 })?
         {
             continue;
@@ -2252,7 +2273,7 @@ pub fn compensate_genesis_workspace_projection(
                         == gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Assigned
                     && candidate.workspace_id.as_deref() == Some(item.id.as_str())
             });
-            let now = chrono::Utc::now();
+            let now = gwt_core::timestamp::UtcTimestamp::now();
             let event = if failed_genesis_work_is_new(item, session_id) && !another_assigned_agent {
                 let mut event = gwt_core::workspace_projection::WorkEvent::new(
                     gwt_core::workspace_projection::WorkEventKind::Discard,

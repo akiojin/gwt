@@ -5,6 +5,8 @@
 //! — keeps the perf log stable across protocol refactors and lets
 //! `perf.summary` report per-route budgets without re-deriving them.
 
+use std::time::Duration;
+
 use super::budget::PerfBudgets;
 
 /// Individual ceiling for process start to canvas-ready, in milliseconds.
@@ -13,6 +15,36 @@ use super::budget::PerfBudgets;
 /// for an individual ceiling instead. Startup pays for logging init, session
 /// restore, worktree enumeration and the embedded server bind.
 pub const DEFAULT_STARTUP_BUDGET_MS: f64 = 3_000.0;
+
+/// The startup route sample: how long a person waited on gwt between process
+/// entry and the first surfaces-ready report (Issue #8105).
+///
+/// gwt never opens a browser itself. It becomes openable (`openable`, measured
+/// from process entry) and then waits for a person to open a project page, so
+/// the wall time `elapsed` to the ready report includes however long they left
+/// it alone. `navigation_ms` is the reporting page's own time since its
+/// navigation started; the interval from `openable` to that navigation is the
+/// person's, and is excluded.
+///
+/// Anything that cannot be attributed to the person stays in the sample: a
+/// missing or malformed `navigation_ms`, a missing `openable`, and a page whose
+/// navigation started before gwt was openable (a tab that survived a restart
+/// waited through the whole startup).
+pub fn startup_route_wait(
+    elapsed: Duration,
+    openable: Option<Duration>,
+    navigation_ms: Option<f64>,
+) -> Duration {
+    let navigation_started = navigation_ms
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        .and_then(|ms| Duration::try_from_secs_f64(ms / 1_000.0).ok())
+        .and_then(|since_navigation| elapsed.checked_sub(since_navigation));
+    let left_alone = match (openable, navigation_started) {
+        (Some(openable), Some(navigation_started)) => navigation_started.saturating_sub(openable),
+        _ => Duration::ZERO,
+    };
+    elapsed.saturating_sub(left_alone)
+}
 
 /// Individual ceiling for opening a project, in milliseconds.
 ///
@@ -54,6 +86,15 @@ pub const DEFAULT_WORK_EVENTS_INGEST_BUDGET_MS: f64 = 5_000.0;
 /// projection build and covers every Work row, so it is held to a per-build
 /// ceiling rather than the interaction budget.
 pub const DEFAULT_WORK_HOOK_HEALTH_BUDGET_MS: f64 = 5_000.0;
+
+/// Phase of [`PerfRoute::WorkEventsIngest`] for one Work merge-status scan
+/// pass (SPEC #3820 P20): from the worker pass start to the merge status
+/// being published to the GUI.
+///
+/// The scan is only ever started as the ingest's event-loop continuation, so
+/// it is recorded beside that route. #3700 defines no budget for it, so it is
+/// an unbudgeted phase rather than a route of its own.
+pub const WORK_MERGE_STATUS_PHASE: &str = "merge_status";
 
 const TARGET_PREFIX: &str = "route:";
 /// Perf-log `target` prefix for one phase inside a route (Issue #4283 AC-5).
@@ -262,5 +303,15 @@ mod tests {
             DEFAULT_WORK_HOOK_HEALTH_BUDGET_MS
         );
         assert_eq!(DEFAULT_WORK_HOOK_HEALTH_BUDGET_MS, 5_000.0);
+    }
+
+    /// SPEC #3820 P20: the merge-status scan is the ingest's continuation and
+    /// has no #3700 budget, so it is an unbudgeted phase, never a route.
+    #[test]
+    fn work_merge_status_scan_is_an_unbudgeted_ingest_phase() {
+        let target = PerfRoute::WorkEventsIngest.phase_target(WORK_MERGE_STATUS_PHASE);
+
+        assert_eq!(target, "phase:work_events.ingest.merge_status");
+        assert_eq!(PerfRoute::from_target(&target), None);
     }
 }

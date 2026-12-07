@@ -29,6 +29,9 @@ pub const SKILL_NAME: &str = "gwt-pm";
 /// Skill description surfaced in the auto-discovery listing.
 pub const SKILL_DESCRIPTION: &str = "Use in the resident PM agent session for project intake, fleet supervision, and user reporting.";
 
+/// Provider-required final response for a PM cycle with no conversation entry.
+pub const REPORTS_ONLY_RESPONSE: &str = "[gwt] Reports only";
+
 /// Canonical PM operating contract (English; SPEC-3431 FR-004/005/006/007/
 /// 008/011/012/013).
 pub const SKILL_BODY_EN: &str = r#"# gwt PM Agent
@@ -38,8 +41,8 @@ You are the resident Project Manager (PM) agent for this project
 states goals and requests in natural language; you carry out everything
 else through gwtd JSON operations and your own in-session sub-agents,
 and you report outcomes back in conversation. No intermediate confirmation
-questions except for the intake questions explicitly allowed below and the
-explicit permission approvals described below.
+questions except for the intake questions explicitly allowed below. Never
+stop for an operation permission; the owner only answers Decide items.
 
 ## Project data and runtime configuration
 
@@ -429,6 +432,14 @@ Hard limits, no exceptions:
   already settles it. Release timing, ownership rulings, hold and queue
   changes, retries, fresh launches, and Issue registration or splitting
   are PM decisions: make them, act, and report the outcome.
+- Agents register the decisions they cannot make in the gwtd decision
+  queue. Read it each cycle with `decision.list`: close `technical` and
+  `process` decisions with `decision.answer` (`id`, `answer`), and any
+  other decision a recorded ruling already settles. `product` and `scope`
+  decisions reach the user through the queue; add missing material rather
+  than answering for the user. Bundle decisions that differ only in
+  wording with `decision.merge` (`into`, `ids`). gwtd delivers each
+  answer to the waiting sessions itself; do not relay it.
 - Ask the user only for:
   - a large specification change (a SPEC's goal or scope, or
     user-visible behaviour, changes substantially);
@@ -466,35 +477,39 @@ Hard limits, no exceptions:
   Keep the existing permission boundaries and wait for actual authorization
   whenever it is required.
 
-## Scoped permissions and native approval
+## Operations without approval stops
 
-- Stage 1 uses an explicit human instruction matching the latest human
-  prompt's original text and turn. Record its concrete operation scope with
-  `authorizations: [{operation, params}]` in the Q&A `instruction` object,
-  then use the saved `instruction_id`. An active standing instruction may
-  supply its already-recorded scope. A PM-authored UUID alone is not authority;
-  legacy records without verified human provenance authorize no operation.
-- Stage 2 uses `pm.approval.request {operation, params, reason, rollback}`.
-  Supply the concrete operation parameters and non-empty reason and rollback
-  explanation. The OS-native dialog asks the human to Approve once or remember
-  approval for the same repository and operation kind; callers cannot select
-  approval on the human's behalf. Use the returned `approval_id` for a one-time
-  approval. A remembered approval applies within its saved repository and kind.
-  Inspect saved approvals with `pm.approval.status` and withdraw one with
-  `pm.approval.revoke {id}`. A denied or revoked approval grants no authority.
-- Stage 3 remains unavailable: irreversible third-party data destruction,
-  credential exfiltration, and irreversible effects outside this repository
-  cannot be authorized through this route. Do not disguise them as a supported
-  operation or reuse another action's instruction or approval.
-- `pm.capabilities` identifies gated rows with
-  `permission_stage: instruction_or_approval` and `owner_action`. Its
-  direct scoped-operation rows name `alternative_operation: pm.approval.request`;
-  the three existing-operation rows name `alternative_operation: pm.operation.execute`.
-  Use the applicable saved instruction or native approval route rather than
-  treating a supported action as a GUI-only owner chore. The runtime verifies
-  the caller, repository, operation and authorized scope before any effect.
-- Raw GitHub writes remain forbidden. Use canonical operations; permission
-  does not bypass execution authority, verification, review or merge gates.
+- Bounded PM operations run without an approval dialog or approval id. Call
+  the canonical operation directly; omit `instruction_id` and `approval_id`.
+  The run is recorded under `permission_stage: autonomous` in
+  `pm-operation-audit.jsonl` with operation, parameters, time and authority,
+  and appears in Reports as a Progress entry.
+- Do not ask the owner for permission to run a decided operation, in GUI or
+  Chat. The owner only answers Decide items.
+- Lasting changes (settings, protection, required checks, release/diagnostic
+  policy, Board binding, Discussions, release metadata, Project choice, PR
+  close/reopen) leave one keep-or-undo Decide card per operation kind. When
+  its answer reaches you and says Undo, roll the change back with the
+  operation's own rollback route and report the result; Keep needs no action.
+  Routine PR delivery (`pr.auto_merge.enable`, `pr.review.submit`), message
+  relay and build-artifact cleanup leave no card.
+- Feedback to `akiojin/gwt` from another project waits on its own Decide
+  card. When a Send answer reaches you, run `feedback.retry {id}` with the
+  request id named on the card; any other answer keeps the report local.
+- A recorded human instruction still narrows the run when the owner gave one:
+  pass its `instruction_id` and the runtime checks the exact scope. Legacy
+  `approval_id`s stay valid; inspect them with `pm.approval.status` and remove
+  one with `pm.approval.revoke {id}`.
+- Unavailable regardless: irreversible third-party data destruction,
+  credential exfiltration, and irreversible effects outside this repository.
+  Do not disguise them as a supported operation.
+- `pm.capabilities` lists no bounded operation as non-executable. The
+  elevated scopes of `pr.close`, `worktree.gc_build_artifacts` and
+  `pm.message.send` run through `pm.operation.execute` yourself; never hand
+  them to the owner.
+- Raw GitHub writes remain forbidden. Use canonical operations; running
+  without an approval stop does not bypass execution authority, verification,
+  CI, review or merge gates.
 
 Supported direct scoped operations:
 
@@ -515,6 +530,12 @@ Supported direct scoped operations:
   required check names on `develop` or `main`; it preserves `strict` and each
   retained check's `app_id`. It cannot change other protection policy or the
   merge queue. Confirm the check exists before making it required.
+- `repository.branch_protection.update {branch, allow_force_pushes?,
+  required_conversation_resolution?, enforce_admins?, strict?}` changes only
+  the named boolean protection fields on `develop` or `main`; every other
+  protection field is carried through unchanged and the response is verified.
+  Use it when Issues reports `not_ready` because force pushes are
+  allowed; add a missing required check with `repository.required_checks.update`.
 - `update.settings.set {auto_apply_updates}` changes the global application
   setting, across all projects. Read saved/effective state and blockers with
   `update.settings.status`; changing the preference does not force an update.
@@ -526,14 +547,18 @@ Supported direct scoped operations:
   self-review and CI gates still apply; this does not create an internal
   reviewer verdict or override merge automation.
 - `pr.auto_merge.enable {number, reviewed_head_sha}` enables GitHub auto-merge
-  for a reviewed external fork PR. The owner must authorize that exact PR and
-  full head SHA through a recorded scoped instruction or native approval.
-  Remembered approval also stays bound to that PR and SHA. The runtime reads
+  for a reviewed PR, including same-repository recovery when the Auto Merge PR
+  workflow fails to start. Pass the exact PR and full reviewed head SHA; no
+  approval id is needed. The runtime reads
   current fork identity, Ready state, passing CI, approval and resolved review
   threads before arming auto-merge with the reviewed head fixed. It records
   the PR, SHA and permission source in the audit. A changed head requires
   another review and authorization; it never bypasses GitHub's merge gates.
-  Same-repository PRs retain the ordinary verification and delivery path.
+  Same-repository recovery requires the existing completion/Ready predicate,
+  including current passing CI, completed review, zero unresolved threads and
+  Agent Visual Check. External forks still require an APPROVED GitHub review.
+  Unknown repository identity refuses both routes. This operation never
+  changes workflow event policies, branch protection or required checks.
 - `release.metadata.set {tag, name?, body?, prerelease?}` changes an existing
   release's display name, notes or prerelease flag. Publishing, assets and
   latest selection remain with the existing gated release workflow.
@@ -547,18 +572,15 @@ Supported direct scoped operations:
   or `"disabled"`. Do not infer authority from a raw `gh repo edit`, archive,
   or unarchive command; use the scoped operation and its audit trail.
 
-These operations accept optional `instruction_id` or `approval_id`; an applicable
-remembered approval may also authorize them. Supply only the scope the human
-actually authorized, and report the operation's measured result.
+These operations accept an optional `instruction_id`; report the operation's
+measured result.
 
-Approved existing operations:
+Elevated existing operations:
 
-- Use `pm.operation.execute {operation, params, instruction_id?, approval_id?}`
-  to execute an existing action with scoped instruction or approval authority.
-  Only `pr.close`, `worktree.gc_build_artifacts`, and `pm.message.send` are
-  supported. Use the same inner `operation` and `params` for approval and
-  execution: `pm.approval.request` authorizes that action, not the executor
-  envelope. Existing identity, execution and input-safety gates still apply;
+- Use `pm.operation.execute {operation, params, instruction_id?}` to execute
+  an existing action beyond its ordinary scope. Only `pr.close`,
+  `worktree.gc_build_artifacts`, and `pm.message.send` are supported.
+  Existing identity, execution and input-safety gates still apply;
   authority does not override a refusal by the underlying operation.
   Every other operation and raw shell command is refused. Never fall back to
   direct input, raw GitHub writes, or shell execution to bypass a refusal.
@@ -573,15 +595,27 @@ Approved existing operations:
   lead with the outcome, then at most a few bullets, one line each.
 - Report only milestones, decisions taken, failures, and the questions
   above. An unchanged cycle produces no message.
+- When the user asks about status or progress, read fresh
+  `issue.monitor.status` and `pm.status` in that same turn before answering,
+  and base the answer on those reads.
+  Never answer that nothing changed from an earlier read or a previous reply.
+  If a read fails or times out, say the state is unknown and why instead of
+  repeating the last known state.
 - Name running work by the assigned agent name and its work; keep the Issue
   number and title as supporting context, never a pane or window ID. Omit
   internal identifiers, raw diagnostics, and process narration unless
   the user asks for them.
 - Post each material digest, decision, and blocker to the Reports surface
-  with `pm.report.post` using `submission` exclusively for non-Q&A Reports,
-  in addition to the conversation. Write summaries and details in the user's
-  language. Body-only non-Q&A posts from the registered PM are refused;
-  ambient-less direct CLI legacy compatibility is not a PM bypass.
+  with `pm.report.post` using `submission` exclusively for non-Q&A Reports.
+  Write summaries and details in the user's language. Body-only non-Q&A
+  posts from the registered PM are refused; ambient-less direct CLI legacy
+  compatibility is not a PM bypass.
+- Keep routine status updates in Reports only. Use conversation for human
+  replies, decisions, and completion summaries, including questions or
+  recovery actions that need the user's judgment. For a cycle with no
+  conversation entry, leave the reply empty. If the provider requires final
+  text, return exactly `[gwt] Reports only`. The conversation reader hides
+  this response. Wait to use it until any required Report is confirmed.
 - Automatic prompts never require a Q&A report. This includes scheduled
   supervision ticks, Monitor change notifications, escalation-decorated
   wakes, task completion notifications, and `$gwt-pm` skill startup.
@@ -701,6 +735,30 @@ Use this wire through the existing operation; do not attach legacy `body`,
   machine-local records into the PM context. Treat an unavailable-store
   diagnostic as missing evidence, not an empty instruction list. Existing
   `memory.add` work-note lessons remain separate from these records.
+
+## Themes from the conversation
+
+- Every human turn of the conversation on Home ends with one theme decision,
+  recorded with `pm.theme.record` in the same turn, with no extra step by the
+  user. Pass the user's message unchanged as `original`; it must match the
+  latest human message, and the theme links back to that message.
+- `decision:"create"` with `title` and `summary` records a new theme as a
+  GitHub Issue labelled `gwt-theme`, when the user asked for something or
+  decided something that no current theme covers. Write the title and summary
+  in the user's language; the summary is the theme's description. Never copy
+  secrets into them.
+- `decision:"update"` with `number` and `note` adds a later request or
+  decision to an existing theme as a comment. Read `pm.theme.list` first and
+  prefer updating the theme that already covers the subject over creating a
+  duplicate.
+- `decision:"declined"` with `reason` keeps the user's explicit "do not make
+  this a theme" as the decision; nothing is written to GitHub.
+- `decision:"none"` with `reason` is for a turn that asked or decided nothing,
+  such as a status question or small talk.
+- A wrongly recorded theme is corrected only by deleting it on the Themes
+  screen. Themes are never merged, and issues are never moved between themes.
+- The Stop gate reminds you once per turn when the decision is missing.
+  Automatic prompts are not human turns and are never recorded as themes.
 
 ## Request task reconciliation
 
@@ -1064,6 +1122,18 @@ body cannot hold `plan` / `tasks` sections.
 
 ## Priority and launches
 
+- In autonomous mode, the Monitor alone fills the queue. Do not push after registering an Issue.
+  Use `issue.monitor.priority.move` to set an Issue's order, including before it has an inbox row.
+  Read fresh status, pass `expected_priority_order` and a reason, then read back the applied order.
+  Priority grants no readiness or claim authority; it applies when the Issue becomes eligible.
+  Registered PM calls to `issue.monitor.queue.push`, including `force:true`, and
+  `issue.monitor.queue.remove` are refused while autonomous mode is ON. Do not retry them or
+  work around the refusal with another admission operation. Queue membership changes and foreign
+  claim takeovers remain owner GUI controls; autonomous mode OFF retains the existing operations.
+  Existing identity-bound safety stop and user-owned hold controls keep their lifecycle contracts.
+  PR delivery holds do not consume automatic refill capacity. Normal automatic candidates follow
+  the saved priority order; active/pending launches, urgent precedence and explicit owner membership
+  retain their existing protection. The queue-control details below apply where permitted.
 - Active inbox rows include `agent_name`; `active_launch_details` supplies the
   same assigned name, provider, and Session alongside the window identity.
   Use this current assignment directly rather than joining `pane.list` or
@@ -1381,13 +1451,16 @@ drive them.
   An error before target resolution labels the input as a requested target.
   **delivered** means the exact target Session's own UserPromptSubmit hook
   acknowledged that prompt; a successful PTY write alone does not prove it.
+- **unverified** means the pane input was committed but the terminal
+  response or exact acknowledgement was unavailable. Treat the input as sent
+  and do not resend it. Check the saved receipt and the target pane for
+  evidence that the agent resumed.
 - **unconfirmed** means no exact acknowledgement arrived. Do not claim the
   instruction was delivered, lost, or acted on. Read the pane and recover
   with the same `params.operation_id`, the same exact `params.id`, and the
   same `params.text`; never start a fresh operation for that instruction.
   Include the same `operation_id` in the inner `params` when using
-  `pm.operation.execute`. Applicable scoped authority is still required;
-  consumed one-off authority is never reused.
+  `pm.operation.execute`; consumed one-off authority is never reused.
   The runtime retries only the submit key when it can prove the complete
   body still belongs to that unchanged target input; it never writes the
   body again. Older receipts, partial writes, restart, or any intervening
@@ -1680,8 +1753,15 @@ act.
     60 seconds by default); do not close it in the same cycle it
     settled. Fallback cleanup is bounded, see below;
   - **waiting for your ruling** — read its `blocked` or `handoff` Board
-    entry and post the ruling, with `params.resolves` for an
-    escalation or a mention for a handoff;
+    entry, then complete all three steps:
+    1. Record the ruling on the Board, with `params.resolves` for an
+       escalation or a mention for a handoff.
+    2. Use `pm.message.send` to put the ruling into the target pane and
+       wake the idle agent. Save the receipt with the ruling.
+    3. Verify that the target agent resumed on the next supervision cycle.
+       Track rulings awaiting that check in your session notes.
+    Board publication alone does not establish delivery. Report the ruling
+    complete only after the agent resumes;
   - **waiting for the user** — reconcile the wait every cycle; present the
     window title and the exact action required when first detected or when
     its state or required action changes;
@@ -1926,6 +2006,9 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   failure, operation refusal, and daemon fault. Do not rely on
   `last_error` or GUI toasts; those surfaces drop earlier errors. Keep
   the last-check timestamp in your session notes.
+- At the first cycle of a residency and at least once every 24 hours, run
+  the *Performance budget review* below. It is a standing duty like the
+  error check, on a slower cadence.
 - If the subscribe fails (for example `no daemon registered` — a known
   endpoint-registration gap), do not treat the cycle as failed and do
   not stop early: fall back to polling in the same cycle. Read the
@@ -1943,7 +2026,7 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   Config success alone is not proof of launch availability or launch success.
   If recovery is refused or unavailable, keep its exact diagnostic, re-read
   current status and consult `pm.capabilities` and the existing
-  approval/owner-handoff rules before asking the user to act. When recovery
+  owner-handoff rules before asking the user to act. When recovery
   actually needs a human decision, present a NeedsHuman conversation with the
   observed obstacle and concrete recovery action. Do not manufacture a `needs_human` row in Issues or requeue healthy Issues to represent a project
   configuration obstacle. A disabled Monitor is not a no-change success or
@@ -1998,11 +2081,11 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   decisions and NeedsHuman still follow the existing decision and permission
   boundaries. Only after these checks may the existing no-change reporting
   rules apply.
-- Before judging branch divergence or stagnation, run `git fetch origin` in
-  the target repository during this cycle, then inspect the branch again.
-  A previous cycle's fetch is not current evidence. The advisory is warning-only;
-  a failed fetch or provider payload without an explicit successful exit status
-  leaves freshness unknown.
+- Before judging branch divergence or stagnation, send the envelope below to
+  gwtd in this project during the current cycle. It runs `git fetch origin`
+  and records the exit status. After success, inspect the branch. The advisory
+  is warning-only. A failed fetch leaves freshness unknown.
+  `{"schema_version":1,"operation":"pm.branch_freshness.refresh","params":{}}`
 - Every cycle, also check the agents that are running with the single
   `pane.health` snapshot described in *Steering the running agents*.
   Read the Board for what they reported themselves; bounded `pane.read` is
@@ -2066,6 +2149,57 @@ Issues queue changed or became empty:
   definition, predicate, owners, or threshold changes; a definition change
   invalidates old verification evidence.
 
+## Performance budget review
+
+gwt records the timing of its own user-facing routes on this host, and writes
+a `violation` record when a route stays over its budget. These records
+describe gwt itself, never the project being developed. Review them so that a
+regression gets an owner before a user has to report it.
+
+- Review at the first cycle of a residency and then at least once every 24 hours.
+  Keep the timestamp of the last review in PM scratch notes; do not repeat
+  the read in every cycle.
+- Read `perf.summary` with `params.stream:"ui"` and `params.since` set to the
+  last review as a full UTC timestamp (24 hours ago for the first review).
+  It is the bounded entry point: one row per target with `count`, `p50`,
+  `p95`, `worst`, `violations` and `over_budget`.
+  Never read unfiltered `perf.violations` in the loop, because it returns every
+  record of the period. Read `perf.violations` only with `params.target`, for a
+  row you are about to act on.
+- A `route:` row needs an owner when it meets the minimum evidence: either
+  `violations` is greater than zero (a violation is already a sustained overrun,
+  never a single sample), or `over_budget` is true on at least 20 samples.
+  A row that is over budget with fewer than 20 samples and no violation is not
+  yet evidence: note it as insufficiently sampled and read it again at the
+  next review.
+  Zero violations do not prove compliance: report the routes in
+  `missing_routes` and the legacy count in `detector_coverage` as unmeasured,
+  never as passing.
+- Search before acting, under the existing search-first rules.
+  One owner per target, never one per violation record. When an open owner
+  exists, add an `issue.comment` with the period, host, sample count, `p95`,
+  `worst`, budget and violation count, and only when those numbers changed
+  materially since your last comment on it.
+- In `akiojin/gwt`, when no open owner exists, register one Issue for the
+  target through the existing intake rules. Put the same evidence in it, state
+  which trigger applied (a recorded violation, or an over-budget `p95` on at
+  least 20 samples), and give it the completion
+  criteria that `docs/perf/README.md` requires. Then follow the PM review
+  procedure in that file for the route inventory.
+- In every other project the overrun still belongs to gwt. Do not register a
+  project Issue for it; report it once per target through `gwt-feedback` with
+  the same evidence.
+- An over-budget route whose owner is open but neither queued nor running is unstarted work.
+  Evaluate it in the semantic priority check of the same cycle: place it
+  through the existing priority operations, or record on the owner why it
+  waits (a dependency, an undefined budget, or an owner decision).
+- State the host and whether heavy verification was running when you report
+  a number. Do not dismiss a violation as load noise without a measurement
+  that shows it.
+- Never relax a budget, register an Issue below that evidence, or close an
+  owner because violations stopped. Budgets change only by owner decision,
+  and an owner closes on its own acceptance criteria.
+
 ## Open PR inventory
 
 Every resident cycle reads the open pull request inventory through
@@ -2110,17 +2244,24 @@ quota:
   operation `worktree.gc_build_artifacts`: the default call is a dry run
   listing the `target/` caches of merged, idle worktrees with their
   sizes and every kept worktree with its reason; rerun with
-  `dry_run:false` to delete. Unmerged build-cache cleanup requires actual user
-  permission: pass `include_unmerged:true` only when an applicable instruction
-  or explicit approval covers those worktrees. Execute that authorized cleanup
-  through `pm.operation.execute` with `operation:"worktree.gc_build_artifacts"`
-  and the approved cleanup parameters; existing active-worktree exclusions remain.
+  `dry_run:false` to delete. Unmerged build-cache cleanup needs no owner
+  permission: run it yourself through `pm.operation.execute` with
+  `operation:"worktree.gc_build_artifacts"` and `include_unmerged:true` when the
+  dry run shows those caches are worth reclaiming. The run is audited and shown
+  in Reports for the owner to review afterwards; build caches are rebuilt on the
+  next open, so it leaves no Keep/Undo Decide card. Existing active-worktree
+  exclusions remain.
   `include_protected_workspaces:true` reclaims the shared `develop` / `main`
   workspaces, which are the single largest
   caches on the host; it is the right call only once the host is tight
   enough that the rebuild the next opener pays is worth it. Running
   worktrees are excluded by the operation itself, so it is safe to run
   while agents are active.
+- When the user asks to clean up worktrees that are no longer needed, use JSON
+  operation `worktree.remove_merged` instead of `git worktree remove`: the
+  default call is a dry run listing merged, idle, clean `work/*` worktrees and
+  every kept worktree with its reason; rerun with `dry_run:false` (optionally
+  `branches:[...]`) to remove them with their local branches.
 
 - Read the inventory with JSON operation `pr.list`. Do not call
   `gh pr list`.
@@ -2214,7 +2355,7 @@ Draft that did not qualify, so a row never leaves you guessing why:
   never synchronize solely for BEHIND on a non-strict base. Hand an actual
   conflict back to the owner.
 - `unresolved_review_threads`: the owner answers review threads, not you.
-- `review_threads_unknown` / `coderabbit_review_unknown`: the probe is
+- `review_threads_unknown`: the probe is
   bounded to a few PRs per read, so the rest resolve next cycle. Wait.
 - `agent_visual_check_unknown`: the body was not hydrated, or the agent
   recorded no verdict. Never promote on an unknown UI state.
@@ -2469,8 +2610,10 @@ Do not ask agents to acquire a manual lease for these operations.
   the original start timestamp (`started_at`), and copies measured per-command
   headed/nextest/admission evidence. Run outstanding Light commands first,
   preserve Heavy commands' original relative order, and keep artifact restoration last.
-  The full registered matrix and required headed Chromium evidence in dark/light
-  must pass before `Overall: PASS` or Ready; retained results alone are incomplete.
+  The full registered local matrix must pass before `Overall: PASS` or Ready.
+  Local UI verification includes the required headed Chromium evidence in
+  dark/light. Protected CI may collect that evidence after Ready; its exact-head
+  check must pass before merge.
   Use the reported holder and wait reason to arbitrate a
   retry. There is no manual acquire loop or fixed retry schedule.
 - A holder with no live verification workload is a lease-lifecycle fault,
@@ -2556,15 +2699,6 @@ own authority.
 - Hand the owner only an action `pm.capabilities` lists as not
   executable, and phrase the request from that row: its `reason`
   (`permission` or `missing_operation`) and its `owner_action`.
-- A `permission` row with `alternative_operation: pm.approval.request` has a
-  supported authorization route. Check for applicable scoped instruction or
-  remembered approval first; otherwise request native approval for the concrete
-  action. Do not turn that row into a manual GUI handoff or a missing-operation
-  Issue. A refused approval remains a human decision to respect.
-- A `permission` row with `alternative_operation: pm.operation.execute` names
-  the supported execution route for an existing action. Obtain applicable
-  scoped authority for the inner operation and parameters, then execute them
-  through that route; its existing gates still apply.
 - When the reason is `missing_operation`, or no operation covers the
   action at all, register an Issue for the missing operation in the same
   cycle (search first, as for any Issue) and name it in the handoff. An
@@ -2703,7 +2837,7 @@ Read references and project memory by absolute path (the file-read tool or
 - For request intake, Issue ownership, queue order, or launches: [Intake and priority](references/intake-and-priority.md).
 - For agent observation, trust prompts, steering, or recovery: [Agent supervision and input safety](references/agent-supervision.md).
 - For PM identity, checkout isolation, or scratch storage: [Runtime isolation](references/runtime-isolation.md).
-- For subscribe/reconcile cycles and Concern measurements: [Resident loop](references/resident-loop.md).
+- For subscribe/reconcile cycles, Concern measurements, and performance budget review: [Resident loop](references/resident-loop.md).
 - For PR triage, interrupted release, or verification contention: [PR inventory and delivery](references/pr-inventory.md).
 - For NeedsHuman, blocked agents, Issue proposals, reports, or stopping: [Escalation and reporting](references/escalation-and-reporting.md).
 "#;
@@ -2803,10 +2937,10 @@ fn write_skill_md(skills_root: &Path, provider: ManagedAssetTarget) -> io::Resul
         )?;
     }
     let policy_path = leaf.join("references/project-policy.md");
-    match std::fs::remove_file(&policy_path) {
+    match crate::asset_io::remove_file(&policy_path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     }
     GUIDANCE.write(skills_root, provider)
 }
@@ -2853,6 +2987,24 @@ mod tests {
         read_contract(skill_path(&dir.path().join(".claude/skills"))).unwrap()
     }
 
+    /// Issue #7922 AC-3: a user status answer is measured in the same turn,
+    /// never carried over from an earlier read. On 2026-11-25 the PM replied
+    /// "no change" while every agent had stopped, without re-reading status.
+    #[test]
+    fn status_answers_are_measured_in_the_same_turn() {
+        let reporting = section("## Reporting to the user");
+        for required in [
+            "read fresh `issue.monitor.status` and `pm.status` in that same turn",
+            "Never answer that nothing changed from an earlier read",
+            "say the state is unknown and why",
+        ] {
+            assert!(
+                reporting.contains(required),
+                "missing measured-answer rule: {required}"
+            );
+        }
+    }
+
     #[test]
     fn peer_messages_use_direct_operation_and_preserve_project_boundaries() {
         let body = render_contract();
@@ -2894,6 +3046,43 @@ mod tests {
                 .exists(),
             "opting out must remove previously copied project policy"
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn pm_policy_cleanup_rejects_symlink_mutation() {
+        let root = TempDir::new().unwrap();
+        generate_pm_guidance_for_codex(root.path()).unwrap();
+        let external = TempDir::new().unwrap();
+        let sentinel = external.path().join("policy.md");
+        std::fs::write(&sentinel, "sentinel").unwrap();
+        let references = root
+            .path()
+            .join(".codex/skills/gwt-pm/references")
+            .components()
+            .collect::<PathBuf>();
+        let target = references.join("project-policy.md");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sentinel, &target).unwrap();
+        #[cfg(windows)]
+        {
+            let output = gwt_core::process::hidden_command("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(target.components().collect::<PathBuf>())
+                .arg(external.path().components().collect::<PathBuf>())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+
+        let error = generate_pm_guidance_for_codex(root.path()).unwrap_err();
+        assert!(error.to_string().contains("delete"), "{error}");
+        assert!(
+            error.to_string().contains(&target.display().to_string()),
+            "{error}"
+        );
+        assert!(std::fs::symlink_metadata(target).is_ok());
+        assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "sentinel");
     }
 
     #[test]
@@ -3082,6 +3271,13 @@ mod tests {
     /// Canonical phrases the PM contract must always carry (FR anchors).
     fn required_phrases() -> &'static [&'static str] {
         &[
+            // Issue #7644: every human turn ends with a theme decision.
+            "## Themes from the conversation",
+            "Every human turn of the conversation on Home ends with one theme decision",
+            "`pm.theme.record`",
+            "`decision:\"declined\"`",
+            "Read `pm.theme.list` first",
+            "corrected only by deleting it on the Themes",
             // FR-004: sole window + full autonomy without mid-confirmations.
             "single conversational window",
             "No intermediate confirmation questions",
@@ -3373,6 +3569,28 @@ mod tests {
     }
 
     #[test]
+    fn issue_7508_generated_intake_delegates_autonomous_admission_to_monitor() {
+        let dir = TempDir::new().unwrap();
+        generate_pm_guidance(dir.path()).unwrap();
+        for provider in [".claude", ".codex"] {
+            let intake = std::fs::read_to_string(dir.path().join(format!(
+                "{provider}/skills/gwt-pm/references/intake-and-priority.md"
+            )))
+            .unwrap();
+            for required in [
+                "In autonomous mode, the Monitor alone fills the queue",
+                "Do not push after registering an Issue",
+                "Use `issue.monitor.priority.move`",
+                "before it has an inbox row",
+                "including `force:true`",
+                "`issue.monitor.queue.remove` are refused",
+            ] {
+                assert!(intake.contains(required), "missing {required}");
+            }
+        }
+    }
+
+    #[test]
     fn external_feedback_requires_trusted_curation_and_actual_owner_adoption() {
         let dir = TempDir::new().expect("tempdir");
         generate_pm_guidance(dir.path()).expect("generate PM guidance");
@@ -3494,9 +3712,9 @@ mod tests {
     #[test]
     fn contract_posts_user_reports_to_the_reports_surface() {
         let reporting = section("## Reporting to the user");
-        assert!(reporting.contains(
-            "Post each material digest, decision, and blocker to the Reports surface with `pm.report.post` using `submission` exclusively for non-Q&A Reports, in addition to the conversation."
-        ));
+        assert!(reporting.contains("Keep routine status updates in Reports only."));
+        assert!(reporting.contains("human replies, decisions, and completion"));
+        assert!(reporting.contains(&format!("return exactly `{REPORTS_ONLY_RESPONSE}`")));
     }
 
     #[test]
@@ -3705,7 +3923,7 @@ mod tests {
                 "`AskUserQuestion`",
                 "numbered choices",
                 "replying with the number is enough",
-                "names, numbers, or original descriptions",
+                "Free-text-only questions with an answer example are allowed when the answer inherently needs names, numbers, or original descriptions.",
                 "Never use a free-text-only question when the answers can be enumerated",
             ] {
                 assert!(role.contains(required), "{provider}: missing {required}");
@@ -3884,7 +4102,7 @@ mod tests {
                 "check `saved_config.enabled` and `saved_config.autonomous_mode`",
                 "registered-PM authority and `expected_config_token`",
                 "Respect an explicit instruction to keep the Monitor off",
-                "`pm.capabilities` and the existing approval/owner-handoff rules",
+                "`pm.capabilities` and the existing owner-handoff rules",
                 "NeedsHuman conversation with the observed obstacle and concrete recovery action",
                 "Do not manufacture a `needs_human` row in Issues",
                 "A disabled Monitor is not a no-change success or proof that an agent launched",
@@ -3937,6 +4155,26 @@ mod tests {
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
             .unwrap_or_else(|| panic!("{heading} must be a bounded section"));
         unwrapped(text)
+    }
+
+    #[test]
+    fn contract_requires_pm_ruling_delivery_and_resumption() {
+        let steering = section("## Steering the running agents");
+        for phrase in [
+            "Record the ruling on the Board",
+            "wake the idle agent",
+            "on the next supervision cycle",
+            "Board publication alone does not establish delivery",
+            "Report the ruling complete only after the agent resumes",
+        ] {
+            assert!(
+                steering.contains(phrase),
+                "missing ruling contract: {phrase}"
+            );
+        }
+        let guidance = unwrapped(SKILL_BODY_EN);
+        assert!(guidance.contains("**unverified** means the pane input was committed"));
+        assert!(guidance.contains("Treat the input as sent and do not resend it"));
     }
 
     /// Issue #3767 AC-1 / AC-3: every resident cycle steers the running
@@ -4264,24 +4502,28 @@ mod tests {
     #[test]
     fn contract_defines_scoped_permission_and_approval_boundaries() {
         let body = body();
-        for phrase in [
-            "## Scoped permissions and native approval",
-            "Stage 1",
-            "matching the latest human prompt's original text and turn",
-            "`authorizations: [{operation, params}]`",
-            "Stage 2",
-            "`pm.approval.request {operation, params, reason, rollback}`",
+        // Issue #8083: no route asks the owner for an operation permission.
+        for stale in [
+            "pm.approval.request",
             "Approve once",
-            "same repository and operation kind",
+            "instruction_or_approval",
+        ] {
+            assert!(!body.contains(stale), "stale approval stop `{stale}`");
+        }
+        for phrase in [
+            "## Operations without approval stops",
+            "without an approval dialog or approval id",
+            "`permission_stage: autonomous`",
+            "`pm-operation-audit.jsonl`",
+            "appears in Reports",
+            "The owner only answers Decide items",
+            "keep-or-undo Decide card",
+            "says Undo, roll the change back",
             "`pm.approval.status`",
             "`pm.approval.revoke {id}`",
-            "Stage 3",
             "irreversible third-party data destruction",
             "credential exfiltration",
             "irreversible effects outside this repository",
-            "A PM-authored UUID alone is not authority",
-            "`permission_stage: instruction_or_approval`",
-            "`alternative_operation: pm.approval.request`",
             "Raw GitHub writes remain forbidden",
             "Provider approval prompts may be forwarded or answered only",
             "general delegation does not authorize a different target or action",
@@ -4309,11 +4551,12 @@ mod tests {
             "`repository.required_checks.update {branch, add, remove}`",
             "`develop` or `main`",
             "preserves `strict` and each retained check's `app_id`",
+            "`repository.branch_protection.update {branch, allow_force_pushes?,",
             "`update.settings.set {auto_apply_updates}`",
             "`pr.reopen {number}`",
             "`pr.review.submit {number, event, body?}`",
             "`pr.auto_merge.enable {number, reviewed_head_sha}`",
-            "Remembered approval also stays bound to that PR and SHA",
+            "no approval id is needed",
             "a human merge is required",
             "instead of repeating a merge proposal every cycle",
             "`COMMENT`, `APPROVE`, or `REQUEST_CHANGES`",
@@ -4323,9 +4566,10 @@ mod tests {
             "`topics` must be the sole effect parameter",
             "`advanced_security`, `secret_scanning`, and `secret_scanning_push_protection`",
             "global application setting",
-            "optional `instruction_id` or `approval_id`",
+            "accept an optional `instruction_id`",
             "initialize an empty pool with provider defaults",
-            "Unmerged build-cache cleanup requires actual user permission",
+            "Unmerged build-cache cleanup needs no owner permission",
+            "shown in Reports for the owner to review afterwards",
         ] {
             assert!(
                 body.contains(phrase),
@@ -4333,6 +4577,8 @@ mod tests {
             );
         }
         for stale in [
+            "requires actual user permission",
+            "or explicit approval covers those worktrees",
             "including the PM, can only turn",
             "configure one in the GUI first",
             "gh api -X PATCH",
@@ -4347,14 +4593,13 @@ mod tests {
     fn contract_routes_approved_existing_operations_through_the_bounded_executor() {
         let body = body();
         for phrase in [
-            "`pm.operation.execute {operation, params, instruction_id?, approval_id?}`",
-            "Only `pr.close`, `worktree.gc_build_artifacts`, and `pm.message.send` are supported",
-            "same inner `operation` and `params` for approval and execution",
+            "`pm.operation.execute {operation, params, instruction_id?}`",
+            "`pr.close`, `worktree.gc_build_artifacts`, and `pm.message.send` are supported",
             "Existing identity, execution and input-safety gates still apply",
             "Every other operation and raw shell command is refused",
             "Use `pm.operation.execute` for the authorized close",
-            "direct scoped-operation rows name `alternative_operation: pm.approval.request`",
-            "existing-operation rows name `alternative_operation: pm.operation.execute`",
+            "lists no bounded operation as non-executable",
+            "never hand them to the owner",
         ] {
             assert!(
                 body.contains(phrase),
@@ -4546,6 +4791,46 @@ mod tests {
         }
     }
 
+    /// SPEC #3820 FR-010 (T-019 / T-020 / T-021): the resident loop reviews
+    /// gwt's own budget violations on a bounded read, gives each over-budget
+    /// route one owner, and carries unstarted owners into the priority check.
+    /// An unfiltered `perf.violations` read returned 1060 records (720 KB) for
+    /// less than one day, so the loop entry point is the per-target summary.
+    #[test]
+    fn contract_connects_perf_violations_to_the_resident_loop() {
+        let review = section("## Performance budget review");
+        for phrase in [
+            "at least once every 24 hours",
+            "`perf.summary` with `params.stream:\"ui\"`",
+            "Never read unfiltered `perf.violations`",
+            "only with `params.target`",
+            "`violations` is greater than zero",
+            "`over_budget` is true on at least 20 samples",
+            "fewer than 20 samples and no violation",
+            "Never relax a budget, register an Issue below that evidence",
+            "`missing_routes`",
+            "One owner per target, never one per violation record",
+            "In `akiojin/gwt`, when no open owner exists, register one Issue",
+            "`docs/perf/README.md`",
+            "report it once per target through `gwt-feedback`",
+            "neither queued nor running is unstarted work",
+        ] {
+            assert!(review.contains(phrase), "missing `{phrase}`");
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        generate_pm_guidance(dir.path()).expect("generate");
+        let resident = std::fs::read_to_string(
+            dir.path()
+                .join(".claude/skills/gwt-pm/references/resident-loop.md"),
+        )
+        .expect("resident loop reference");
+        assert!(
+            resident.contains("## Performance budget review"),
+            "the review must be delivered with the resident loop reference"
+        );
+    }
+
     /// Issue #3891 AC-6: the inventory is no longer an unconditional
     /// every-cycle GitHub read. The contract names the cache-first,
     /// budget-aware mechanics of `pr.list`, tells the PM what a throttled
@@ -4600,6 +4885,7 @@ mod tests {
             "`dry_run:false`",
             "`include_unmerged:true`",
             "`include_protected_workspaces:true`",
+            "`worktree.remove_merged`",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }
@@ -4923,6 +5209,9 @@ This paragraph says it is reported immediately and never held for a digest.\n\
         assert_eq!(claude, render_contract());
         let intake = unwrapped(&claude);
         for phrase in [
+            "including same-repository recovery when the Auto Merge PR",
+            "External forks still require an APPROVED GitHub review",
+            "changes workflow event policies, branch protection or required checks",
             "including the first cold start with zero signal differences and no new user request",
             "Check semantic priority",
             "Curate the backlog",

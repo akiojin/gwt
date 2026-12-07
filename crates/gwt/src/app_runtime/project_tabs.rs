@@ -798,6 +798,12 @@ impl AppRuntime {
         prepared: PreparedProjectOpen,
         source: ProjectNavigationSource,
     ) -> Vec<OutboundEvent> {
+        if let Err(error) = gwt::profile_dispatch::register_environment_project(
+            &gwt_core::paths::gwt_config_path(),
+            &prepared.target.project_root,
+        ) {
+            return self.project_open_error_events(&source, error.to_string());
+        }
         self.remember_prepared_recent_project(&prepared);
         let existing_tab_id =
             self.project_tab_incarnations
@@ -1106,9 +1112,6 @@ impl AppRuntime {
 
     #[cfg(test)]
     pub(crate) fn select_project_tab_events(&mut self, tab_id: &str) -> Vec<OutboundEvent> {
-        // Issue #4145 AC-1: the whole user-visible switch runs synchronously on
-        // the GUI event loop here, so this guard is the switch route.
-        let _perf_route = gwt::perf::RouteTimer::start(gwt::perf::PerfRoute::ProjectSwitch);
         let Some(target_incarnation) = self.project_tab_incarnations.get(tab_id).cloned() else {
             return Vec::new();
         };

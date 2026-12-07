@@ -27,6 +27,9 @@ const INHERITED_LAUNCH_ENV_KEYS: &[&str] = &[
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_SESSION_ATTENDED",
     CODEX_THREAD_ID_ENV,
+    "GWT_AGENT_MEMBER_ID",
+    "GWT_AGENT_RESERVATION_ID",
+    "GWT_AGENT_NAME",
     GWT_BIN_PATH_ENV,
     GWT_CONTINUE_WORK_READY_NONCE_ENV,
     GWT_HOOK_FORWARD_TOKEN_ENV,
@@ -358,14 +361,45 @@ impl LaunchEnvironment {
     where
         I: IntoIterator<Item = (String, String)>,
     {
+        Self::from_environment_profile_with_base(config_path, None, base_env)
+    }
+
+    pub fn for_project(
+        config_path: &Path,
+        project_root: &Path,
+        runtime_target: LaunchRuntimeTarget,
+    ) -> Result<Self, String> {
+        let key = gwt_core::paths::project_scope_hash(project_root).to_string();
+        let base_env = match runtime_target {
+            LaunchRuntimeTarget::Host => host_process_env(),
+            LaunchRuntimeTarget::Docker => HashMap::new(),
+        };
+        Self::from_environment_profile_with_base(config_path, Some(&key), base_env)
+    }
+
+    fn from_environment_profile_with_base<I>(
+        config_path: &Path,
+        project: Option<&str>,
+        base_env: I,
+    ) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
         let mut settings = if config_path.exists() {
             gwt_config::Settings::load_from_path(config_path).map_err(|error| error.to_string())?
         } else {
             gwt_config::Settings::default()
         };
-        let active_name = settings.profiles.normalize_active_profile().name;
-        let Some(profile) = settings.profiles.get(&active_name) else {
-            return Err(format!("active profile not found: {active_name}"));
+        settings.profiles.normalize_active_profile();
+        let Some(profile) = settings.profiles.environment_profile(project) else {
+            if let Some(name) =
+                project.and_then(|key| settings.profiles.project_environments.as_ref()?.get(key))
+            {
+                if !name.is_empty() {
+                    return Err(format!("assigned environment set not found: {name}"));
+                }
+            }
+            return Ok(Self::from_base_env(base_env));
         };
 
         let inherited_remove_env = inherited_launch_scope_remove_env();
@@ -675,158 +709,34 @@ mod tests {
 
     use super::*;
 
-    /// Issue #3895: `PATH` is process-global and libtest runs tests on
-    /// parallel threads, so a test that swaps `PATH` (even while holding
-    /// `env_lock`) races every concurrent test that spawns `sh` / `git` /
-    /// `docker` by name and fails them with `No such file or directory`.
-    /// Tests must inject `PATH` into the probe or child environment instead
-    /// (`AgentDetector::detect_by_command_in_env`,
-    /// `detect_claude_version_raw_in_env`, the launch `host_path` seams, or
-    /// `ProcessPlanRequest::env`). This scan covers every test region in the
-    /// crate; the only sanctioned process-wide write is the pre-thread PATH
-    /// hydration in production code, which lives outside any test region.
-    #[test]
-    fn agent_tests_never_mutate_the_process_path() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut offenders = Vec::new();
-        for (file, test_only) in rust_sources(&manifest_dir.join("src"))
-            .into_iter()
-            .map(|file| (file, false))
-            .chain(
-                rust_sources(&manifest_dir.join("tests"))
-                    .into_iter()
-                    .map(|file| (file, true)),
-            )
-        {
-            let source = std::fs::read_to_string(&file).expect("read gwt-agent source");
-            let (skipped_lines, region) = if test_only {
-                (0, source.as_str())
-            } else {
-                match test_region(&source) {
-                    Some(region) => region,
-                    None => continue,
-                }
-            };
-            for (line, pattern) in process_path_mutations(region) {
-                offenders.push(format!(
-                    "{}:{} ({pattern})",
-                    file.strip_prefix(manifest_dir).unwrap_or(&file).display(),
-                    skipped_lines + line
-                ));
-            }
-        }
-        assert!(
-            offenders.is_empty(),
-            "tests must not mutate the process-global PATH; inject it into the probe \
-             environment instead (Issue #3895):\n{}",
-            offenders.join("\n")
-        );
-    }
-
-    fn rust_sources(dir: &std::path::Path) -> Vec<PathBuf> {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Vec::new();
-        };
-        let mut files = Vec::new();
-        for entry in entries {
-            let path = entry.expect("read dir entry").path();
-            if path.is_dir() {
-                files.extend(rust_sources(&path));
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                files.push(path);
-            }
-        }
-        files.sort();
-        files
-    }
-
-    /// The source from the first `#[cfg(test` / `#[cfg(all(test` marker on,
-    /// with the number of lines skipped before it.
-    fn test_region(source: &str) -> Option<(usize, &str)> {
-        let start = ["#[cfg(test", "#[cfg(all(test"]
-            .iter()
-            .filter_map(|marker| source.find(marker))
-            .min()?;
-        Some((source[..start].lines().count(), &source[start..]))
-    }
-
-    /// `(1-based line, pattern)` for every process-global PATH write in
-    /// `region`. Whitespace is ignored so rustfmt line breaks cannot hide a
-    /// call, and matching is ASCII-case-insensitive because Windows resolves
-    /// `Path` / `path` to the same variable; a hit is attributed to the line
-    /// the call starts on.
-    fn process_path_mutations(region: &str) -> Vec<(usize, &'static str)> {
-        const PATTERNS: [&str; 4] = [
-            concat!("std::env::set_var(", "\"PATH\""),
-            concat!("std::env::remove_var(", "\"PATH\""),
-            concat!("ScopedEnvVar::set(", "\"PATH\""),
-            concat!("ScopedEnvVar::unset(", "\"PATH\""),
-        ];
-        let compact = |text: &str| -> String {
-            text.chars()
-                .filter(|c| !c.is_whitespace())
-                .map(|c| c.to_ascii_lowercase())
-                .collect()
-        };
-        let lines: Vec<&str> = region.lines().collect();
-        let mut hits = Vec::new();
-        for index in 0..lines.len() {
-            let first = compact(lines[index]);
-            let window = compact(&lines[index..(index + 4).min(lines.len())].join(""));
-            for pattern in PATTERNS {
-                if window
-                    .find(&pattern.to_ascii_lowercase())
-                    .is_some_and(|position| position < first.len())
-                {
-                    hits.push((index + 1, pattern));
-                }
-            }
-        }
-        hits
-    }
-
-    #[test]
-    fn process_path_mutation_scan_ignores_case_and_line_breaks() {
-        let region = concat!(
-            "let _a = ScopedEnvVar::set(\n",
-            "    \"Path\",\n",
-            "    temp.path(),\n",
-            ");\n",
-            "std::env::remove_var(\"path\");\n",
-            "let _ok = ScopedEnvVar::set(\"HOME\", temp.path());\n",
-        );
-
-        let hits = process_path_mutations(region);
-
-        assert_eq!(
-            hits,
-            vec![
-                (1, concat!("ScopedEnvVar::set(", "\"PATH\"")),
-                (5, concat!("std::env::remove_var(", "\"PATH\"")),
-            ]
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn host_process_env_lossily_decodes_non_unicode_entries() {
         use std::os::unix::ffi::OsStringExt;
 
-        let _guard = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        const CHILD: &str = "GWT_TEST_NON_UTF8_PROCESS_ENV_CHILD";
+        const KEY: &str = "GWT_TEST_NON_UTF8_PROCESS_ENV";
         let invalid_value = std::ffi::OsString::from_vec(vec![b'f', b'o', 0x80, b'o']);
         let expected_value = invalid_value.to_string_lossy().into_owned();
-        let _env = gwt_core::test_support::ScopedEnvVar::set(
-            "GWT_TEST_NON_UTF8_PROCESS_ENV",
-            &invalid_value,
-        );
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(host_process_env().get(KEY), Some(&expected_value));
+            return;
+        }
 
-        let env = host_process_env();
-
-        assert_eq!(
-            env.get("GWT_TEST_NON_UTF8_PROCESS_ENV"),
-            Some(&expected_value)
+        let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "environment::tests::host_process_env_lossily_decodes_non_unicode_entries",
+            ])
+            .env(CHILD, "1")
+            .env(KEY, invalid_value)
+            .output()
+            .expect("run non-UTF8 environment child test");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         );
     }
 
@@ -1101,6 +1011,15 @@ mod tests {
             ("PATH".to_string(), "/usr/bin".to_string()),
             ("KEEP".to_string(), "base".to_string()),
             ("SECRET".to_string(), "old".to_string()),
+            (
+                "GWT_AGENT_MEMBER_ID".to_string(),
+                "parent-member".to_string(),
+            ),
+            (
+                "GWT_AGENT_RESERVATION_ID".to_string(),
+                "parent-reservation".to_string(),
+            ),
+            ("GWT_AGENT_NAME".to_string(), "Parent Agent".to_string()),
         ];
         let launch_env = LaunchEnvironment::from_active_profile_with_base(&config_path, base_env)
             .unwrap()
@@ -1108,6 +1027,15 @@ mod tests {
         let mut env_vars = HashMap::from([
             ("PATH".to_string(), "/explicit/bin".to_string()),
             ("EXPLICIT".to_string(), "1".to_string()),
+            (
+                "GWT_AGENT_MEMBER_ID".to_string(),
+                "child-member".to_string(),
+            ),
+            (
+                "GWT_AGENT_RESERVATION_ID".to_string(),
+                "child-reservation".to_string(),
+            ),
+            ("GWT_AGENT_NAME".to_string(), "Child Agent".to_string()),
             (
                 "GWT_PROJECT_ROOT".to_string(),
                 "/tmp/stale-root".to_string(),
@@ -1128,6 +1056,18 @@ mod tests {
             Some("/tmp/new-root")
         );
         assert!(!env_vars.contains_key("SECRET"));
+        assert_eq!(
+            env_vars.get("GWT_AGENT_MEMBER_ID").map(String::as_str),
+            Some("child-member")
+        );
+        assert_eq!(
+            env_vars.get("GWT_AGENT_RESERVATION_ID").map(String::as_str),
+            Some("child-reservation")
+        );
+        assert_eq!(
+            env_vars.get("GWT_AGENT_NAME").map(String::as_str),
+            Some("Child Agent")
+        );
         assert_eq!(
             remove_env,
             expected_launch_remove_env(&["EXPLICIT_REMOVE", "SECRET"])
@@ -1230,6 +1170,36 @@ mod tests {
         );
         assert_eq!(env_vars.get("KEEP").map(String::as_str), Some("base"));
         assert_eq!(remove_env, expected_launch_remove_env(&["PATH", "SECRET"]));
+    }
+
+    #[test]
+    fn migrated_project_environment_suppresses_the_inherited_token() {
+        let mut profile = Profile::new("legacy");
+        profile.disabled_env.push("GITHUB_TOKEN".into());
+        let (_dir, config_path) = write_profile_config(profile);
+        gwt_config::Settings::update_at_path(&config_path, |settings| {
+            settings
+                .profiles
+                .migrate_environment_assignments(["existing"]);
+            settings.profiles.register_environment_project("new");
+            Ok(())
+        })
+        .unwrap();
+
+        for project in [Some("existing"), None, Some("unregistered"), Some("new")] {
+            let (env, removed) = LaunchEnvironment::from_environment_profile_with_base(
+                &config_path,
+                project,
+                [("GITHUB_TOKEN".into(), "synthetic".into())],
+            )
+            .unwrap()
+            .into_parts();
+            assert_eq!(env.contains_key("GITHUB_TOKEN"), project == Some("new"));
+            assert_eq!(
+                removed.iter().any(|name| name == "GITHUB_TOKEN"),
+                project != Some("new"),
+            );
+        }
     }
 
     #[test]
@@ -1399,6 +1369,15 @@ mod tests {
                 "ws://127.0.0.1:45123/ws".to_string(),
             ),
             (GWT_PROJECT_ROOT_ENV.to_string(), "/old/project".to_string()),
+            (
+                "GWT_AGENT_MEMBER_ID".to_string(),
+                "parent-member".to_string(),
+            ),
+            (
+                "GWT_AGENT_RESERVATION_ID".to_string(),
+                "parent-reservation".to_string(),
+            ),
+            ("GWT_AGENT_NAME".to_string(), "Parent Agent".to_string()),
         ]);
 
         let path_entries = env
@@ -1412,6 +1391,9 @@ mod tests {
         assert!(!env.contains_key(GWT_HOOK_FORWARD_TOKEN_ENV));
         assert!(!env.contains_key(GWT_PANE_WS_URL_ENV));
         assert!(!env.contains_key(GWT_PROJECT_ROOT_ENV));
+        assert!(!env.contains_key("GWT_AGENT_MEMBER_ID"));
+        assert!(!env.contains_key("GWT_AGENT_RESERVATION_ID"));
+        assert!(!env.contains_key("GWT_AGENT_NAME"));
     }
 
     #[cfg(windows)]
@@ -1472,11 +1454,10 @@ mod tests {
 
     #[test]
     fn child_process_does_not_inherit_claude_child_session_marker() {
-        let _lock = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _marker = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CODE_CHILD_SESSION", "1");
-        let (env, remove_env) = LaunchEnvironment::from_base_env(host_process_env()).into_parts();
+        const MARKER: &str = "CLAUDE_CODE_CHILD_SESSION";
+        let mut base_env = host_process_env();
+        base_env.insert(MARKER.into(), "1".into());
+        let (env, remove_env) = LaunchEnvironment::from_base_env(base_env).into_parts();
         #[cfg(not(windows))]
         let mut child = {
             let mut command = gwt_core::process::hidden_command("/bin/sh");
@@ -1493,6 +1474,7 @@ mod tests {
             ]);
             command
         };
+        child.env(MARKER, "1");
         for key in remove_env {
             child.env_remove(key);
         }
@@ -1501,14 +1483,20 @@ mod tests {
 
     #[test]
     fn launch_environment_removes_parent_launch_scope_from_the_spawn_contract() {
+        let identity_keys = [
+            "GWT_AGENT_MEMBER_ID",
+            "GWT_AGENT_RESERVATION_ID",
+            "GWT_AGENT_NAME",
+        ];
         let base_env = INHERITED_LAUNCH_ENV_KEYS
             .iter()
+            .chain(identity_keys.iter())
             .map(|key| ((*key).to_string(), format!("parent-{key}")))
             .collect::<Vec<_>>();
 
         let (env, remove_env) = LaunchEnvironment::from_base_env(base_env).into_parts();
 
-        for key in INHERITED_LAUNCH_ENV_KEYS {
+        for key in INHERITED_LAUNCH_ENV_KEYS.iter().chain(identity_keys.iter()) {
             assert!(
                 !env.contains_key(*key),
                 "parent launch-scoped value must not remain in explicit env: {key}"

@@ -1,7 +1,7 @@
 //! Generic Stop-block decision for skills backed by a
 //! `.gwt/skill-state/<skill>.json` file (SPEC-3248 hooks v2 P2).
 //!
-//! `gwt-plan-spec`, `gwt-build-spec`, and `gwt-register-spec` all share the
+//! `gwt-plan-spec`, `gwt-execute`, and `gwt-register-issue` all share the
 //! same Stop-block semantics: while the skill state is `active: true` for the
 //! current agent session, block Stop so the skill keeps running; honour
 //! `stop_hook_active: true` to cap forced continuation at one per cycle
@@ -82,7 +82,6 @@ fn action_prefix_for(skill_name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use gwt_core::skill_state::{save, SkillState};
 
     fn active_state(session: &str, phase: &str) -> SkillState {
@@ -90,7 +89,7 @@ mod tests {
             start_evidence: None,
             active: true,
             owner_spec: Some(3248),
-            started_at: Utc.with_ymd_and_hms(2026, 7, 5, 9, 0, 0).unwrap(),
+            started_at: "2026-07-05T09:00:00Z".parse().unwrap(),
             phase: Some(phase.to_string()),
             session_id: session.to_string(),
         }
@@ -100,8 +99,8 @@ mod tests {
     fn decide_is_generic_across_skills_with_correct_action_prefix() {
         for (skill, display, prefix) in [
             ("plan-spec", "gwt-plan-spec", "plan.complete"),
-            ("build-spec", "gwt-build-spec", "build.complete"),
-            ("register-spec", "gwt-register-spec", "register.complete"),
+            ("build-spec", "gwt-execute", "build.complete"),
+            ("register-spec", "gwt-register-issue", "register.complete"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             save(dir.path(), skill, &active_state("sess-1", "phase-x")).unwrap();

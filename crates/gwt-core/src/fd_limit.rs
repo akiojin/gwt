@@ -101,6 +101,30 @@ pub fn describe_fd_budget() -> Option<String> {
     ))
 }
 
+/// Remove the trailing descriptor-budget annotation [`describe_fd_budget`]
+/// adds to a failure message, when present.
+///
+/// Issue #8121: the annotation embeds the live open-descriptor count, which
+/// changes between attempts while a descriptor leak drains the budget. Two
+/// `EMFILE` failures that differ only in that count are the same failure, so
+/// retry logic that compares failure messages for sameness must compare them
+/// with the annotation stripped.
+pub fn strip_fd_budget_suffix(message: &str) -> &str {
+    let Some(marker) = message.rfind(" [open fds ") else {
+        return message;
+    };
+    let tail = &message[marker + 2..];
+    let well_formed = tail.starts_with("open fds ")
+        && tail.contains(", soft RLIMIT_NOFILE ")
+        && tail.contains(", hard ")
+        && tail.ends_with(']');
+    if well_formed {
+        &message[..marker]
+    } else {
+        message
+    }
+}
+
 #[cfg(unix)]
 mod platform {
     use super::{FdLimit, FdLimitRaise, FD_PROBE_CEILING};
@@ -286,6 +310,36 @@ mod tests {
         assert!(ladder
             .iter()
             .all(|candidate| *candidate >= MIN_SOFT_FD_LIMIT));
+    }
+
+    #[test]
+    fn strip_fd_budget_suffix_removes_the_annotation() {
+        let message = "failed to openpty: Too many open files (os error 24) \
+                       [open fds 812, soft RLIMIT_NOFILE 8192, hard 65536]";
+        assert_eq!(
+            strip_fd_budget_suffix(message),
+            "failed to openpty: Too many open files (os error 24)"
+        );
+    }
+
+    #[test]
+    fn strip_fd_budget_suffix_removes_unknown_and_unlimited_variants() {
+        let message = "bind PTY start gate: Too many open files (os error 24) \
+                       [open fds unknown, soft RLIMIT_NOFILE 256, hard unlimited]";
+        assert_eq!(
+            strip_fd_budget_suffix(message),
+            "bind PTY start gate: Too many open files (os error 24)"
+        );
+    }
+
+    #[test]
+    fn strip_fd_budget_suffix_leaves_other_messages_untouched() {
+        let plain = "failed to openpty: Device not configured (os error 6)";
+        assert_eq!(strip_fd_budget_suffix(plain), plain);
+        let bracketed = "launch failed [attempt 3]";
+        assert_eq!(strip_fd_budget_suffix(bracketed), bracketed);
+        let malformed = "failed [open fds 12, something else]";
+        assert_eq!(strip_fd_budget_suffix(malformed), malformed);
     }
 
     #[cfg(unix)]

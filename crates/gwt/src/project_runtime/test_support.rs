@@ -2,13 +2,117 @@
 
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
+/// A process-preparation fixture that never starts an OS child. Its exact
+/// reservation and provisional runtime still use the production PM guards.
+pub struct PreparedPmLaunchFixture {
+    pub completion: super::launch_payload::AgentLaunchCompletion,
+    captured_runtime: Result<Option<Vec<u8>>, String>,
+    restore_prior: Option<(
+        gwt_agent::Session,
+        Option<crate::agent_names::AgentMemberAssignment>,
+    )>,
+}
+
+impl PreparedPmLaunchFixture {
+    pub fn prepare(
+        mut input: super::launch::AgentLaunchInput,
+        source: Option<&gwt_agent::Session>,
+    ) -> Result<Self, String> {
+        let root = std::path::Path::new(&input.project_root);
+        let reservation = uuid::Uuid::new_v4().to_string();
+        let prepared = match source {
+            Some(source) => crate::agent_registry::reserve_resume_pm_member(
+                root,
+                &input.sessions_dir,
+                source,
+                &reservation,
+                false,
+            ),
+            None => crate::agent_registry::reserve_new_pm_member(
+                root,
+                &input.sessions_dir,
+                input.config.working_dir.as_deref().ok_or("PM worktree")?,
+                &reservation,
+            ),
+        }
+        .map_err(|error| error.to_string())?;
+        let revision = prepared
+            .member
+            .assignment
+            .as_ref()
+            .and_then(|assignment| assignment.pm_profile_revision.clone())
+            .ok_or("captured PM profile revision")?;
+        input.config.env_vars.extend([
+            (
+                "GWT_AGENT_MEMBER_ID".into(),
+                prepared.member.agent_member_id,
+            ),
+            ("GWT_AGENT_RESERVATION_ID".into(), reservation),
+            ("GWT_AGENT_NAME".into(), prepared.member.name),
+            ("GWT_PM_PROFILE_REVISION".into(), revision),
+        ]);
+        input.pm_restore_prior = source.map(|source| (source.clone(), prepared.prior_assignment));
+        let restore_prior = input.pm_restore_prior.clone();
+        let sessions = input.sessions_dir.clone();
+        let completion =
+            super::launch::prepare_agent_launch(input, |_| {}).map_err(|error| error.detail)?;
+        let captured_runtime =
+            match std::fs::read(gwt_agent::runtime_state_path(&sessions, &completion.1)) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.to_string()),
+            };
+        Ok(Self {
+            completion,
+            captured_runtime,
+            restore_prior,
+        })
+    }
+
+    pub fn retire_unspawned(
+        &self,
+        root: &std::path::Path,
+        sessions: &std::path::Path,
+        expected: &gwt_agent::Session,
+    ) -> Result<gwt_agent::Session, String> {
+        if let Some(handshake) = self.completion.11.active_launch_handshake.as_ref() {
+            crate::cli::execution_state::finish_active_session_launch_handshake(
+                sessions, handshake,
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        let stopped = super::owner::retire_unspawned_launch_runtime(
+            sessions,
+            expected,
+            Some(&self.captured_runtime),
+        )?;
+        let env = &self.completion.0.env;
+        if !crate::agent_registry::cancel_unspawned_pm_member(
+            root,
+            sessions,
+            env.get("GWT_AGENT_MEMBER_ID").ok_or("PM member")?,
+            env.get("GWT_AGENT_RESERVATION_ID")
+                .ok_or("PM reservation")?,
+            Some(&stopped),
+            self.restore_prior
+                .as_ref()
+                .map(|(source, prior)| (source, prior.as_ref())),
+        )
+        .map_err(|error| error.to_string())?
+        {
+            return Err("exact unspawned PM fixture reservation changed".into());
+        }
+        Ok(stopped)
+    }
+}
+
 /// Model a visible Project accepted by the fixture's live controller process.
 /// This supplies only the actual-view prerequisite, never a Continue choice.
 #[doc(hidden)]
 pub fn seed_actual_project_view(root: &std::path::Path) -> Result<(), String> {
     let receipt = crate::project_execution_policy::ActualViewReceipt {
         receipt_id: uuid::Uuid::new_v4().to_string(),
-        accepted_at: chrono::Utc::now(),
+        accepted_at: gwt_core::timestamp::UtcTimestamp::now(),
         admitted_policy_revision: gwt_core::project_execution_policy::load(root)
             .map_or(0, |policy| policy.revision),
     };
@@ -31,7 +135,7 @@ pub fn seed_actual_project_view(root: &std::path::Path) -> Result<(), String> {
             )]),
             last_open_receipt: Some(receipt),
             close_intents: Default::default(),
-            observed_at: chrono::Utc::now(),
+            observed_at: gwt_core::timestamp::UtcTimestamp::now(),
         },
     )
     .map_err(|error| error.to_string())
@@ -241,6 +345,14 @@ impl ProjectOwnerHarness {
         self.owner.test_agent_dispatch_barrier(true).await
     }
 
+    /// Drain the current census writer and pause the next one until the guard
+    /// drops. Dispatch barriers alone do not synchronize this background worker.
+    pub async fn pause_runtime_reconciliation(
+        &self,
+    ) -> Result<crate::monitor_duplicate_runtime::RuntimeReconciliationPause, String> {
+        self.owner.test_pause_runtime_reconciliation().await
+    }
+
     pub fn commit_self_close(
         &self,
         ticket: crate::agent_capability::AgentSelfCloseCapabilityTicket,
@@ -290,11 +402,14 @@ impl ProjectOwnerHarness {
         let home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
+        let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+        let fixture_env = capture_owner_fixture_env();
         let mut fixture = tokio::task::spawn_blocking(move || {
             let _dispatch = tracing::dispatcher::set_default(&dispatch);
             let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
             let _clock = clock.map(gwt_core::operation_deadline::ScopedOperationClock::set);
-            Self::bind(&fixture_root, with_monitor, control_budget)
+            let _fixture_env = pin_owner_fixture_env(&fixture_env);
+            Self::bind(&fixture_root, with_monitor, control_budget, wake_budget)
         })
         .await
         .map_err(|error| error.to_string())??;
@@ -309,9 +424,13 @@ impl ProjectOwnerHarness {
                 "fixture Monitor startup did not complete its initial scan".to_string()
             })??;
         }
-        fixture.client = super::client::ProjectRuntimeClient::from_current_project(
+        // Fixture startup waits for the bound owner's real health reply. The
+        // production five-second budget would fail an outcome fixture on a
+        // loaded runner, so the deadline only guards a wedged owner.
+        fixture.client = super::client::ProjectRuntimeClient::from_current_project_within(
             &root,
             &gwt_core::paths::gwt_home(),
+            gwt_core::deadline_budget::HANG_GUARD,
         )
         .await?;
         Ok(fixture)
@@ -321,12 +440,17 @@ impl ProjectOwnerHarness {
         root: &std::path::Path,
         with_monitor: bool,
         control_budget: std::time::Duration,
+        wake_budget: std::time::Duration,
     ) -> Result<Self, String> {
         // Pin before spawning the actor so cleanup workers inherit the
         // fixture's explicit outcome or deadline-contract budget.
         let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
             &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
             control_budget,
+        );
+        let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+            wake_budget,
         );
         // A physical owner can attach to its controller's accepted view.
         // Other owner fixtures model an already opened Project; policy
@@ -343,25 +467,10 @@ impl ProjectOwnerHarness {
         if endpoint_path.exists() {
             return Err("fixture project already has an owner endpoint".into());
         }
-        let fixture_home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
-        let executor = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .on_thread_start(move || {
-                // The dedicated fixture executor owns these threads until
-                // shutdown; preserve its captured home across async callbacks.
-                // Initialize the override's TLS dependencies before the TLS
-                // slot owning its guard, so that guard drops before them.
-                let home = gwt_core::test_support::ScopedGwtHome::set(&fixture_home);
-                FIXTURE_HOME.with(|guard| *guard.borrow_mut() = Some(home));
-            })
-            .on_thread_stop(|| {
-                FIXTURE_HOME.with(|guard| {
-                    guard.borrow_mut().take();
-                });
-            })
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
+        let executor = build_fixture_runtime_with_wake_budget(
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2),
+            wake_budget,
+        )?;
         let mut endpoint = gwt_core::daemon::DaemonEndpoint::new(
             scope,
             std::process::id(),
@@ -465,7 +574,7 @@ impl ProjectOwnerHarness {
         &self,
         id: &str,
         incarnation: u64,
-        wall: chrono::DateTime<chrono::Utc>,
+        wall: gwt_core::timestamp::UtcTimestamp,
         now: std::time::Instant,
     ) -> Result<(), String> {
         self.owner
@@ -528,6 +637,15 @@ impl ProjectOwnerHarness {
         }
     }
 
+    /// Observe the same published projection served by the daemon's status RPC,
+    /// without coupling fixture ordering to the GUI client's latency budget.
+    pub fn monitor_status(&self) -> Result<Option<serde_json::Value>, String> {
+        match self.transport.as_ref() {
+            Some(OwnerHarnessTransport::Daemon(daemon)) => Ok(daemon.hub.issue_monitor_status()),
+            _ => Err("the canonical Monitor daemon fixture is required".into()),
+        }
+    }
+
     pub fn pause_next_monitor_scan(&self) -> Result<OwnerMonitorScanPauseGuard, String> {
         let Some(OwnerHarnessTransport::Daemon(daemon)) = self.transport.as_ref() else {
             return Err("fixture has no canonical Monitor driver".into());
@@ -569,8 +687,83 @@ impl ProjectOwnerHarness {
     }
 }
 
+/// Build a test executor whose worker and blocking threads resolve the fixture HOME.
+pub fn build_fixture_runtime(
+    builder: &mut tokio::runtime::Builder,
+) -> Result<tokio::runtime::Runtime, String> {
+    build_fixture_runtime_with_wake_budget(
+        builder,
+        super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve(),
+    )
+}
+
+fn build_fixture_runtime_with_wake_budget(
+    builder: &mut tokio::runtime::Builder,
+    wake_budget: std::time::Duration,
+) -> Result<tokio::runtime::Runtime, String> {
+    let fixture_home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
+    let fixture_env = capture_owner_fixture_env();
+    builder
+        .on_thread_start(move || {
+            // The dedicated fixture executor owns these threads until
+            // shutdown; preserve its captured home across async callbacks.
+            // Initialize the override's TLS dependencies before the TLS
+            // slot owning its guard, so that guard drops before them.
+            let home = gwt_core::test_support::ScopedGwtHome::set(&fixture_home);
+            let wake = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+                &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+                wake_budget,
+            );
+            let env = pin_owner_fixture_env(&fixture_env);
+            FIXTURE_THREAD_GUARDS.with(|guard| *guard.borrow_mut() = Some((home, wake, env)));
+        })
+        .on_thread_stop(|| {
+            FIXTURE_THREAD_GUARDS.with(|guard| {
+                guard.borrow_mut().take();
+            });
+        })
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+pub type OwnerFixtureEnv = Vec<(&'static str, Option<std::ffi::OsString>)>;
+
+pub fn capture_owner_fixture_env() -> OwnerFixtureEnv {
+    [
+        "CODEX_HOME",
+        "GROK_HOME",
+        "PATH",
+        gwt_agent::GWT_SESSION_ID_ENV,
+        gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+        gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
+    ]
+    .into_iter()
+    .filter_map(|key| gwt_core::env::override_for(key).map(|value| (key, value)))
+    .collect()
+}
+
+pub fn pin_owner_fixture_env(
+    env: &OwnerFixtureEnv,
+) -> Vec<gwt_core::test_support::ScopedEnvOverride> {
+    use gwt_core::test_support::ScopedEnvOverride;
+    env.iter()
+        .map(|(key, value)| match value {
+            Some(value) => ScopedEnvOverride::set(key, value),
+            None => ScopedEnvOverride::unset(key),
+        })
+        .collect()
+}
+
+type FixtureThreadGuards = (
+    gwt_core::test_support::ScopedGwtHome,
+    gwt_core::deadline_budget::ScopedDeadlineBudget,
+    Vec<gwt_core::test_support::ScopedEnvOverride>,
+);
+
 thread_local! {
-    static FIXTURE_HOME: std::cell::RefCell<Option<gwt_core::test_support::ScopedGwtHome>> = const { std::cell::RefCell::new(None) };
+    static FIXTURE_THREAD_GUARDS: std::cell::RefCell<Option<FixtureThreadGuards>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl Drop for ProjectOwnerHarness {
@@ -612,8 +805,14 @@ impl OwnerRuntimeProbe {
     }
 
     /// Run the real CLI forwarding path with this runtime's captured bearer.
-    /// Callers hold the process environment test lock for the whole fixture.
+    /// The scope serializes its own process environment writes (Issue #8238):
+    /// an unlocked caller let a sibling fixture replace the hook target, so
+    /// the notification reached another owner. The lock is reentrant, so a
+    /// caller that already holds it for its whole fixture is unaffected.
     pub fn with_agent_environment<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = self.session.as_ref().expect("captured agent Session");
         let token = self
             .capability_token

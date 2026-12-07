@@ -83,11 +83,31 @@ impl ProjectRuntimeClient {
         project_root: &std::path::Path,
         gwt_home: &std::path::Path,
     ) -> Result<Self, String> {
+        Self::from_current_project_within(
+            project_root,
+            gwt_home,
+            crate::daemon_subscriber::OWNER_REQUEST_TIMEOUT,
+        )
+        .await
+    }
+
+    /// As [`Self::from_current_project`], with the caller's health deadline.
+    pub(crate) async fn from_current_project_within(
+        project_root: &std::path::Path,
+        gwt_home: &std::path::Path,
+        health_deadline: std::time::Duration,
+    ) -> Result<Self, String> {
         let endpoint = Self::resolve_endpoint(project_root, gwt_home)?;
         let mut client = Self::new(&endpoint)?;
         client.gwt_home = gwt_home.to_path_buf();
-        client.identity =
-            Some(crate::daemon_subscriber::inspect_project_owner(&client, &endpoint).await?);
+        client.identity = Some(
+            crate::daemon_subscriber::inspect_project_owner_within(
+                &client,
+                &endpoint,
+                health_deadline,
+            )
+            .await?,
+        );
         Ok(client)
     }
 
@@ -147,11 +167,15 @@ impl ProjectRuntimeClient {
         let gwt_home = gwt_core::paths::gwt_home();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
+            if supervisor.update_in_progress() {
+                return Err("Project owner is preparing for a GWT update".into());
+            }
             let error = match Self::from_current_project(&project_root, &gwt_home).await {
-                Ok(client) => match client.gui_events().await {
+                Ok(client) if !supervisor.update_in_progress() => match client.gui_events().await {
                     Ok(presence) => return Ok((client, presence)),
                     Err(error) => error,
                 },
+                Ok(_) => return Err("Project owner is preparing for a GWT update".into()),
                 Err(error) => error,
             };
             if tokio::time::Instant::now() >= deadline {

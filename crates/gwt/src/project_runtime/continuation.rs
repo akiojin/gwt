@@ -185,10 +185,8 @@ pub fn prepare_manual_successor_before_pane(
             }
         };
         if attempt.status != gwt::cli::execution_state::ContinuationAttemptStatus::Prepared {
-            return Err(format!(
-                "Manual successor operation is {:?}; reconcile before retrying",
-                attempt.status
-            ));
+            tracing::warn!(status = ?attempt.status, "manual successor is not prepared");
+            return Err("The next agent launch is not ready. No new agent was launched. Open Logs and review the previous launch before retrying.".into());
         }
         let identity = gwt::cli::execution_state::prepared_successor_execution_binding(
             &worktree,
@@ -222,6 +220,85 @@ pub fn prepare_manual_successor_before_pane(
         }
     }
     result
+}
+
+/// Cancel only this worker's Prepared Manual launch before a Session exists.
+/// The execution API holds owner and Session leases across absence and abort.
+pub(super) fn abort_unmaterialized_manual_successor(
+    project_root: &Path,
+    sessions_dir: &Path,
+    worktree: &Path,
+    binding: &gwt_agent::SessionExecutionBinding,
+    operation_id: &str,
+) -> Result<bool, String> {
+    use crate::cli::execution_state as execution;
+    use crate::session_launch::recovery::{self, DurableLaunchRecoveryKind};
+
+    let path =
+        crate::session_launch::durable_launch_recovery_path(sessions_dir, &binding.session_id)?;
+    let receipt: recovery::DurableLaunchRecoveryRecord =
+        serde_json::from_slice(&std::fs::read(path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    let owner = receipt.owner()?;
+    if receipt.session_id != binding.session_id
+        || receipt.repo_hash != binding.repo_hash
+        || owner.kind.as_str() != binding.owner_kind
+        || owner.number != binding.owner_number
+        || !path_matches(&receipt.project_root, project_root)
+        || !path_matches(&receipt.worktree_path, worktree)
+        || receipt.expected_binding.is_some()
+        || !matches!(&receipt.kind, DurableLaunchRecoveryKind::FreshSuccessor { operation_id: id }
+            if id == operation_id)
+    {
+        return Ok(false);
+    }
+    let Some(attempt) =
+        execution::continuation_attempt_for_operation(worktree, owner, operation_id)
+            .map_err(|error| error.to_string())?
+    else {
+        return Ok(false);
+    };
+    if attempt.status != execution::ContinuationAttemptStatus::Prepared
+        || attempt.request.initial_session_id != binding.session_id
+        || !execution::continuation_attempt_execution_binding_matches(
+            worktree,
+            owner,
+            &attempt,
+            &binding.session_id,
+            &binding.identity,
+        )
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(gwt_agent::runtime_state_path(
+        sessions_dir,
+        &binding.session_id,
+    )) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    }
+    execution::abort_successor_if_session_missing_with(
+        worktree,
+        owner,
+        &attempt.request,
+        "Manual launch cancelled before Session materialization",
+        sessions_dir,
+        &binding.session_id,
+        || {
+            if recovery::clear_durable_launch_recovery_if_matches(sessions_dir, &receipt)
+                .map_err(std::io::Error::other)?
+            {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(
+                    "Manual launch recovery receipt changed before cleanup",
+                ))
+            }
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub fn manual_successor_stable_component(prefix: &str, operation_id: &str) -> String {
@@ -370,6 +447,34 @@ pub fn prepare_fresh_execution_launch_session_start(
     {
         return Err("the Prepared Host capability could not be promoted".to_string());
     }
+    let saved_switch_work = if let Some(feedback) =
+        pending.launch_feedback_context.as_ref().filter(|feedback| {
+            feedback.issue_monitor_launch_binding_issue_number() == Some(pending.owner.number)
+                && feedback.issue_monitor_delivery_id.is_some()
+        }) {
+        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            &pending.project_root,
+        ))
+        .map_err(|error| error.to_string())?;
+        prefs
+            .saved_switch_resume(pending.owner.number)
+            .map(|intent| {
+                if intent.stage != gwt::issue_monitor::AgentSwitchStage::Resuming
+                    || intent.resume_delivery_id != feedback.issue_monitor_delivery_id
+                    || intent.resume_delivery_id.is_none()
+                {
+                    return Err("Saved Work resume delivery changed before readiness");
+                }
+                intent
+                    .checkpoint
+                    .as_ref()
+                    .map(|checkpoint| checkpoint.work_id.clone())
+                    .ok_or("Saved Work resume checkpoint is unavailable")
+            })
+            .transpose()?
+    } else {
+        None
+    };
 
     #[cfg(any(test, feature = "test-gh-guard"))]
     super::agent_frontend::run_owner_fresh_work_commit_test_hook(
@@ -422,7 +527,26 @@ pub fn prepare_fresh_execution_launch_session_start(
                         &pending.worktree_path,
                         &pending.operation_id,
                         |projection, work_items, _| {
-                            let now = chrono::Utc::now();
+                            let now = gwt_core::timestamp::UtcTimestamp::now();
+                            if let Some(expected) = saved_switch_work.as_deref() {
+                                let owner = super::workspace::workspace_owner_label(pending.owner);
+                                let current = gwt_core::workspace_projection::current_work_id_for_launch(
+                                    work_items,
+                                    &pending.project_root,
+                                    Some(&active_session.branch_name),
+                                    Some(&active_session.worktree_path),
+                                    Some(&owner),
+                                )?;
+                                if current.as_deref() != Some(expected) || !work_items.work_items.iter().any(|work| {
+                                    work.id == expected
+                                        && !work.discarded
+                                        && work.status_category == gwt_core::workspace_projection::WorkspaceStatusCategory::Idle
+                                }) {
+                                    return Err(gwt_core::error::GwtError::Other(
+                                        "Saved Work changed before continue readiness".into(),
+                                    ));
+                                }
+                            }
                             let events = apply_workspace_launch_for_current_work(
                                 &pending.project_root,
                                 projection,
@@ -1401,7 +1525,7 @@ pub fn transact_pending_continue_work_with_activation(
                         created_by_start_work: active_session.branch_name.starts_with("work/"),
                     },
                     live_session_ids,
-                    now: chrono::Utc::now(),
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
                 },
             );
             Ok(((), vec![event]))
@@ -1421,48 +1545,30 @@ pub fn projection_only_continue_container(
     item: &gwt_core::workspace_projection::WorkItem,
     project_root: &Path,
 ) -> Result<(PathBuf, String), ContinueWorkFailure> {
+    let unavailable = || {
+        ContinueWorkFailure::failed(
+            "worktree_unavailable",
+            "This Work cannot be continued because its worktree is unavailable.",
+            false,
+        )
+    };
     let mut selected_path: Option<PathBuf> = None;
     let mut selected_branch: Option<String> = None;
+    let mut has_unavailable_path = false;
+    let mut has_local_branch_path = false;
     for container in item
         .events
         .iter()
         .filter_map(|event| event.execution_container.as_ref())
         .chain(item.execution_containers.iter())
     {
-        if let Some(path) = container.worktree_path.as_deref() {
-            let canonical = dunce::canonicalize(path).map_err(|_| {
-                ContinueWorkFailure::failed(
-                    "worktree_unavailable",
-                    "This Work cannot be continued because its worktree is unavailable.",
-                    false,
-                )
-            })?;
-            if selected_path
-                .as_deref()
-                .is_some_and(|selected| !path_matches(selected, &canonical))
-            {
-                return Err(ContinueWorkFailure::failed(
-                    "execution_container_ambiguous",
-                    "The Work has multiple execution containers and cannot be continued safely.",
-                    false,
-                ));
-            }
-            if !worktree_matches_project_state(&canonical, project_root) {
-                return Err(ContinueWorkFailure::failed(
-                    "execution_container_foreign",
-                    "The Work execution container does not belong to the active project.",
-                    false,
-                ));
-            }
-            selected_path.get_or_insert(canonical);
-        }
-
         let branch = container
             .branch
             .as_deref()
             .map(str::trim)
             .filter(|branch| !branch.is_empty())
             .map(crate::launch_runtime::normalize_branch_name);
+        let has_branch = branch.is_some();
         if let Some(branch) = branch {
             if selected_branch
                 .as_deref()
@@ -1476,6 +1582,45 @@ pub fn projection_only_continue_container(
             }
             selected_branch.get_or_insert(branch);
         }
+
+        let Some(path) = container.worktree_path.as_deref() else {
+            continue;
+        };
+        // A relative marker or an absolute path from another host cannot
+        // supply a local path. Its branch still constrains the selection.
+        let canonical = match path.is_absolute().then(|| dunce::canonicalize(path)) {
+            Some(Ok(canonical)) => canonical,
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(unavailable());
+            }
+            _ if has_branch => {
+                has_unavailable_path = true;
+                continue;
+            }
+            _ => return Err(unavailable()),
+        };
+        if selected_path
+            .as_deref()
+            .is_some_and(|selected| !path_matches(selected, &canonical))
+        {
+            return Err(ContinueWorkFailure::failed(
+                "execution_container_ambiguous",
+                "The Work has multiple execution containers and cannot be continued safely.",
+                false,
+            ));
+        }
+        if !worktree_matches_project_state(&canonical, project_root) {
+            return Err(ContinueWorkFailure::failed(
+                "execution_container_foreign",
+                "The Work execution container does not belong to the active project.",
+                false,
+            ));
+        }
+        selected_path.get_or_insert(canonical);
+        has_local_branch_path |= has_branch;
+    }
+    if has_unavailable_path && !has_local_branch_path {
+        return Err(unavailable());
     }
     let worktree_path = selected_path.ok_or_else(|| {
         ContinueWorkFailure::failed(
@@ -1953,7 +2098,7 @@ impl ContinueWorkCoordinator<'_> {
         let resume_context = WorkspaceResumeContext {
             title: non_empty_workspace_text(Some(&item.title)),
             owner: non_empty_workspace_text(item.owner.as_deref())
-                .or_else(|| Some(format!("Issue #{}", owner.number))),
+                .or_else(|| Some(owner.canonical_work_owner_label())),
             summary: non_empty_workspace_text(item.summary.as_deref())
                 .or_else(|| non_empty_workspace_text(item.intent.as_deref())),
             next_action: item.latest_next_action().map(str::to_string),
@@ -2739,9 +2884,10 @@ impl ContinueWorkCoordinator<'_> {
                         ));
                     }
                     Ok((resolution, _)) => {
-                        return Err(ContinueWorkFailure::conflict(format!(
-                            "The committed continuation has no matching Work transaction: {resolution:?}"
-                        )));
+                        tracing::warn!(?resolution, "committed continuation has no matching Work transaction");
+                        return Err(ContinueWorkFailure::conflict(
+                            "The continuation could not be confirmed in Work history. Further continuation is paused. Open Logs and review the continuation error before retrying."
+                        ));
                     }
                     Err(error) => {
                         return Err(ContinueWorkFailure::conflict(format!(
@@ -3629,7 +3775,7 @@ impl ContinueWorkCoordinator<'_> {
                 &predecessor_binding,
             ));
         }
-        let requested_at = chrono::Utc::now();
+        let requested_at = gwt_core::timestamp::UtcTimestamp::now();
         let replaces_active_generation = takeover_owner.is_some();
         let execution =
             PendingContinueWorkExecution::Successor(gwt::cli::execution_state::SuccessorRequest {
@@ -3864,8 +4010,9 @@ pub fn active_profile_grok_home_for_continuation(
     source_session: &gwt_agent::Session,
     launch_cwd: &Path,
 ) -> Option<PathBuf> {
-    let (effective_env, _) = gwt_agent::LaunchEnvironment::from_active_profile(
+    let (effective_env, _) = gwt_agent::LaunchEnvironment::for_project(
         profile_config_path,
+        launch_cwd,
         source_session.runtime_target,
     )
     .ok()?
@@ -5104,4 +5251,44 @@ pub fn classify_nonlocal_active_owner_liveness_at(
     classify_nonlocal_active_owner_liveness_batch_at(sessions_dir, [session_id])
         .remove(session_id)
         .unwrap_or(ActiveOwnerLiveness::Unknown)
+}
+
+#[cfg(test)]
+mod portable_container_tests {
+    use super::*;
+    use gwt_core::workspace_projection::{
+        WorkEvent, WorkEventKind, WorkItemsProjection, WorkspaceExecutionContainerRef,
+    };
+
+    #[test]
+    fn projection_only_continue_uses_local_anchor_with_legacy_host_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("local-checkout");
+        std::fs::create_dir(&local).unwrap();
+        let now = "2026-10-22T00:00:00Z".parse().unwrap();
+        let mut works = WorkItemsProjection::empty(now);
+        let mut legacy = WorkEvent::new(WorkEventKind::Start, "work-portable", now);
+        legacy.execution_container = Some(WorkspaceExecutionContainerRef {
+            branch: Some("work/issue-3788".to_string()),
+            worktree_path: Some(temp.path().join("other-host-checkout")),
+            pr_number: None,
+            pr_url: None,
+            pr_state: None,
+        });
+        let mut resolved = WorkEvent::new(WorkEventKind::Update, "work-portable", now);
+        resolved.execution_container = legacy.execution_container.clone();
+        resolved.execution_container.as_mut().unwrap().worktree_path = Some(local.clone());
+        works.apply_event(legacy);
+        assert_eq!(
+            projection_only_continue_container(&works.work_items[0], &local)
+                .unwrap_err()
+                .code,
+            "worktree_unavailable"
+        );
+        works.apply_event(resolved);
+        let (path, branch) =
+            projection_only_continue_container(&works.work_items[0], &local).unwrap();
+        assert_eq!(path, dunce::canonicalize(local).unwrap());
+        assert_eq!(branch, "work/issue-3788");
+    }
 }

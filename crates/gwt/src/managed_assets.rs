@@ -155,7 +155,10 @@ pub fn process_stable_codex_config_path_with(
             home.join(".codex")
         }
     };
-    Some(gwt_core::paths::normalize_windows_child_process_path(&codex_home).join("config.toml"))
+    Some(gwt_config::home::test_isolated_config_path(
+        gwt_core::paths::normalize_windows_child_process_path(&codex_home).join("config.toml"),
+        Path::new(".codex/config.toml"),
+    ))
 }
 
 /// Resolve the shared Host Codex config for one managed worktree.
@@ -248,7 +251,7 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
     let Some(config_path) = process_stable_codex_config_path_for_worktree_with(
         worktree,
         std::env::var_os("CODEX_HOME").as_deref(),
-        dirs::home_dir().as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
     ) else {
         return cleanup();
     };
@@ -274,7 +277,7 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
 pub fn garbage_collect_shared_codex_hook_trust() -> io::Result<usize> {
     let Some(config_path) = process_stable_codex_config_path_with(
         std::env::var_os("CODEX_HOME").as_deref(),
-        dirs::home_dir().as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
     ) else {
         return Ok(0);
     };
@@ -1517,37 +1520,8 @@ fn copy_pm_managed_asset_symlink(
     ))
 }
 
-#[cfg(windows)]
 fn reject_pm_managed_asset_indirection(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
-    use std::os::windows::fs::MetadataExt;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    if metadata.file_type().is_symlink()
-        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "indirect node is not allowed in PM managed asset transaction: {}",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn reject_pm_managed_asset_indirection(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
-    if metadata.file_type().is_symlink() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "symlink is not allowed in PM managed asset transaction: {}",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
+    gwt_skills::asset_io::reject_indirection(path, metadata)
 }
 
 /// What one managed-asset materialization committed to disk that a caller
@@ -1929,7 +1903,7 @@ pub fn managed_hook_bin() -> io::Result<String> {
     if let Some(hook_bin) = gwt_skills::settings_local::hook_bin_override() {
         return Ok(hook_bin);
     }
-    if let Some(hook_bin) = std::env::var_os("GWT_HOOK_BIN")
+    if let Some(hook_bin) = gwt_core::env::var_os("GWT_HOOK_BIN")
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string_lossy().into_owned())
     {
@@ -1952,7 +1926,7 @@ pub fn resolve_public_gwt_bin_path() -> io::Result<PathBuf> {
         .map_err(|error| io::Error::other(format!("current_exe: {error}")))?;
     Ok(resolve_public_gwt_bin_with_lookup(
         &current_exe,
-        |command| which::which(command).ok(),
+        crate::cli::gwtd_resolver::hook_binary_on_path,
     ))
 }
 

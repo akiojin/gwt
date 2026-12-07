@@ -1,0 +1,222 @@
+[
+  {
+    "path": "P02",
+    "target": "route:project.open",
+    "operations": 10,
+    "stream": "ui",
+    "unit": "ms",
+    "count": 11,
+    "p50": 35.642542,
+    "p95": 48.848583,
+    "worst": 48.848583,
+    "budget": 2000,
+    "budget_source": "route_specific",
+    "over_budget": false,
+    "violations": 0
+  },
+  {
+    "path": "P04",
+    "target": "route:pane.create",
+    "operations": 20,
+    "stream": "ui",
+    "unit": "ms",
+    "count": 20,
+    "p50": 29.020417,
+    "p95": 52.682167,
+    "worst": 55.015041,
+    "budget": 5000,
+    "budget_source": "route_specific",
+    "over_budget": false,
+    "violations": 0
+  },
+  {
+    "path": "P05",
+    "target": "route:pane.close",
+    "operations": 20,
+    "stream": "ui",
+    "unit": "ms",
+    "count": 20,
+    "p50": 1.17525,
+    "p95": 2.292459,
+    "worst": 2.394292,
+    "budget": 100,
+    "budget_source": "interaction_class_default",
+    "over_budget": false,
+    "violations": 0
+  },
+  {
+    "path": "P06",
+    "target": "route:prompt.send",
+    "operations": 20,
+    "stream": "ui",
+    "unit": "ms",
+    "count": 21,
+    "p50": 0.041665999999999995,
+    "p95": 0.05275,
+    "worst": 0.07275000000000001,
+    "budget": 100,
+    "budget_source": "interaction_class_default",
+    "over_budget": false,
+    "violations": 0
+  },
+  {
+    "path": "P13",
+    "target": "gwtd:board.post",
+    "operations": 20,
+    "stream": "op",
+    "unit": "ms",
+    "count": 20,
+    "p50": 20.893083,
+    "p95": 28.623459,
+    "worst": 36.223375,
+    "budget": 500,
+    "budget_source": "operation_class_default",
+    "over_budget": false,
+    "violations": 0
+  },
+  {
+    "path": "P18",
+    "target": "page:terminal.scroll",
+    "operations": 20,
+    "count": 20,
+    "p50": 13.700000017881393,
+    "p95": 16.399999976158142,
+    "max": 16.5,
+    "budget": 116,
+    "over_budget": false
+  },
+  {
+    "path": "P03",
+    "target": "route:project.switch",
+    "judged": false,
+    "switches": [
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.5,
+        "app_js_ms": 6.9000000059604645
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.5999999940395355,
+        "app_js_ms": 7.0999999940395355
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.300000011920929,
+        "app_js_ms": 7.300000011920929
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.600000023841858,
+        "app_js_ms": 7
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.4000000059604645,
+        "app_js_ms": 6.799999982118607
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6,
+        "app_js_ms": 6.399999976158142
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.0999999940395355,
+        "app_js_ms": 6.800000011920929
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.199999988079071,
+        "app_js_ms": 6.699999988079071
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.0999999940395355,
+        "app_js_ms": 6.800000011920929
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.200000017881393,
+        "app_js_ms": 6.600000023841858
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 5.800000011920929,
+        "app_js_ms": 6.0999999940395355
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.4000000059604645,
+        "app_js_ms": 6.799999982118607
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 5.699999988079071,
+        "app_js_ms": 6.199999988079071
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6,
+        "app_js_ms": 6.5
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 5.800000011920929,
+        "app_js_ms": 6.199999988079071
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.700000017881393,
+        "app_js_ms": 7.5
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 7.200000017881393,
+        "app_js_ms": 7.700000017881393
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 6.4000000059604645,
+        "app_js_ms": 6.5999999940395355
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 5.800000011920929,
+        "app_js_ms": 6.100000023841858
+      },
+      {
+        "transferred_bytes": 27600,
+        "socket_ms": 5.700000017881393,
+        "app_js_ms": 6
+      }
+    ],
+    "operations": 20,
+    "n": 20,
+    "p50_ms": 68.7,
+    "p95_ms": 88.3,
+    "max_ms": 89.30000000000001,
+    "samples_ms": [
+      68.7,
+      86.5,
+      66.3,
+      88.3,
+      65.69999999999999,
+      79.60000000000001,
+      60.199999999999996,
+      82.9,
+      59.2,
+      84.6,
+      58.5,
+      83.3,
+      60.3,
+      86.7,
+      58.8,
+      85.1,
+      60.6,
+      74.6,
+      62.300000000000004,
+      89.30000000000001
+    ]
+  }
+]

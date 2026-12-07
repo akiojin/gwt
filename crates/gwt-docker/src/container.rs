@@ -77,7 +77,7 @@ pub enum ComposeServiceStatus {
 }
 
 fn docker_binary() -> OsString {
-    std::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
+    gwt_core::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
 }
 
 // SPEC-2809 / SPEC-1924 Phase D-docker — per-spawn correlation id so the
@@ -164,7 +164,7 @@ where
 
 fn docker_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 5_000;
-    std::env::var("GWT_DOCKER_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -174,7 +174,7 @@ fn docker_timeout() -> Duration {
 
 fn docker_compose_up_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 300_000;
-    std::env::var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -184,7 +184,7 @@ fn docker_compose_up_timeout() -> Duration {
 
 fn docker_compose_exec_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-    std::env::var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -199,7 +199,7 @@ fn docker_compose_exec_timeout() -> Duration {
 /// saturated the CPU, aborting the whole agent launch).
 fn docker_status_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-    std::env::var("GWT_DOCKER_STATUS_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_STATUS_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -1103,51 +1103,17 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_dir, script_path) = write_fake_docker(script_body);
-        let prev = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", &script_path);
-        let result = f(&script_path);
-        match prev {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
-        result
+        let _docker_bin = gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_BIN", &script_path);
+        f(&script_path)
     }
 
+    /// The docker call under test returns only after the fake docker exited,
+    /// so its log is complete by the time a test reads it. Issue #2349's empty
+    /// reads were a stray probe truncating the log (fixed by appending), which
+    /// no amount of waiting repairs; a retry here only hid a missing record.
     fn read_invocation(path: &PathBuf) -> String {
-        // Issue #2349: `compose_restart_invokes_docker_with_expected_arguments`
-        // (and a few sibling compose_* tests using the same fake-docker
-        // pattern) flake intermittently. The leading hypothesis is FS
-        // flush latency between the fake docker shell script's `> file`
-        // close and the parent test's read — kernels generally make
-        // writes-via-closed-fd visible to a subsequent read on the same
-        // host, but slow CI runners or APFS / tmpfs eventual-consistency
-        // edge cases occasionally observe an empty file.
-        //
-        // Retry up to 50 times × 10 ms (= 500 ms total) before giving
-        // up. The healthy path returns on the first attempt; the retry
-        // tail is invisible during normal runs and only kicks in when
-        // the file genuinely needs the OS a moment longer to settle.
-        for attempt in 0..50 {
-            match fs::read_to_string(path) {
-                Ok(content) if !content.is_empty() => return content,
-                Ok(_) => {
-                    // File exists but empty — fake docker may not have
-                    // flushed yet. Wait and retry.
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    // File doesn't exist yet — same FS flush window.
-                }
-                Err(err) => panic!(
-                    "read invocation log {} (attempt {attempt}): {err}",
-                    path.display()
-                ),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!(
-            "read invocation log: file at {} still empty / missing after 500ms",
-            path.display()
-        );
+        fs::read_to_string(path)
+            .unwrap_or_else(|err| panic!("read invocation log {}: {err}", path.display()))
     }
 
     fn invocation_lines_recorded(content: &str, expected: &str) -> bool {
@@ -1175,17 +1141,10 @@ mod tests {
     /// and this assertion checks that the expected invocation block was
     /// recorded rather than requiring it to be the only one.
     fn assert_invocation_recorded(path: &Path, expected: &str) {
-        for _ in 0..50 {
-            if let Ok(content) = fs::read_to_string(path) {
-                if invocation_lines_recorded(&content, expected) {
-                    return;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
         let content = fs::read_to_string(path).unwrap_or_default();
-        panic!(
-            "expected invocation {expected:?} not recorded at {} within 500ms; log: {content:?}",
+        assert!(
+            invocation_lines_recorded(&content, expected),
+            "expected invocation {expected:?} not recorded at {}; log: {content:?}",
             path.display()
         );
     }
@@ -1347,15 +1306,10 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"ps\" ]; then\n  sleep 1\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "50");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "50");
 
             let result = list_containers();
-
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
 
             let err = result.expect_err("list_containers should time out");
             assert!(
@@ -1377,26 +1331,18 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"compose\" ] && [ \"$4\" = \"up\" ]; then\n  sleep 0.05\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            let previous_compose_up_timeout = std::env::var_os("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS");
             // Issue #3021: keep the fake command longer than the default
             // timeout, while leaving broad margin under the compose-up timeout.
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "1");
-            std::env::set_var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS", "30000");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "1");
+            let _docker_compose_up_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS", "30000");
 
             let default_timeout = docker_timeout();
             let compose_up_timeout = docker_compose_up_timeout();
             let result = compose_up(&compose_path, "app");
 
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
-            match previous_compose_up_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS"),
-            }
-
+            // test-hygiene: allow-short-duration parsed override under comparison; nothing waits on it
             assert_eq!(default_timeout, std::time::Duration::from_millis(1));
             assert_eq!(compose_up_timeout, std::time::Duration::from_secs(30));
             result.expect("compose up should use compose-up timeout");
@@ -1415,21 +1361,12 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"compose\" ] && [ \"$4\" = \"ps\" ]; then\n  sleep 0.2\n  printf 'app\\trunning\\n'\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            let previous_status_timeout = std::env::var_os("GWT_DOCKER_STATUS_TIMEOUT_MS");
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "50");
-            std::env::set_var("GWT_DOCKER_STATUS_TIMEOUT_MS", "5000");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "50");
+            let _docker_status_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_STATUS_TIMEOUT_MS", "5000");
 
             let result = compose_service_status(&compose_path, "app");
-
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
-            match previous_status_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_STATUS_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_STATUS_TIMEOUT_MS"),
-            }
 
             assert_eq!(
                 result.expect("compose ps should use status timeout"),
@@ -1841,27 +1778,21 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"compose\" ] && [ \"$4\" = \"exec\" ]; then\n  sleep 0.05\n  printf 'ok\\n'\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            let previous_exec_timeout = std::env::var_os("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS");
             // Keep the fake command longer than the generic timeout while
             // leaving broad scheduling margin under the compose-exec timeout.
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "1");
-            std::env::set_var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS", "30000");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "1");
+            let _docker_compose_exec_timeout_ms = gwt_core::env::ScopedEnvOverride::set(
+                "GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS",
+                "30000",
+            );
 
             let default_timeout = docker_timeout();
             let compose_exec_timeout = docker_compose_exec_timeout();
             let result =
                 compose_service_exec_capture(&compose_path, "app", None, &["true".to_string()]);
 
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
-            match previous_exec_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS"),
-            }
-
+            // test-hygiene: allow-short-duration parsed override under comparison; nothing waits on it
             assert_eq!(default_timeout, std::time::Duration::from_millis(1));
             assert_eq!(compose_exec_timeout, std::time::Duration::from_secs(30));
             result.expect("compose exec capture should use compose-exec timeout");

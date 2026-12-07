@@ -78,7 +78,17 @@ thread_local! {
 static SPAWN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(test, feature = "test-support"))]
-type SpawnReadyHook = (Duration, Box<dyn FnOnce() + Send>);
+type SpawnReadyHook = (ReadyBudget, Box<dyn FnOnce() + Send>);
+
+/// How a readiness hook places the deadline once the fixture is ready.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy)]
+enum ReadyBudget {
+    /// The production split: collection ends at the cleanup reserve.
+    Shared(Duration),
+    /// Collection expires at readiness; only cleanup gets this window.
+    StopAtReadiness { cleanup: Duration },
+}
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -94,6 +104,32 @@ pub fn with_spawn_ready_for_tests<T>(
     ready: impl FnOnce() + Send + 'static,
     run: impl FnOnce() -> T,
 ) -> T {
+    with_ready_hook(ReadyBudget::Shared(budget), Box::new(ready), run)
+}
+
+/// Expire the next synchronous deadline spawn as soon as the fixture signals
+/// readiness, giving only the real tree termination and reap `cleanup`.
+/// A reap verdict then reflects termination, not how much of a shared budget
+/// a loaded host left for cleanup.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_spawn_stopped_at_ready_for_tests<T>(
+    cleanup: Duration,
+    ready: impl FnOnce() + Send + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    with_ready_hook(
+        ReadyBudget::StopAtReadiness { cleanup },
+        Box::new(ready),
+        run,
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn with_ready_hook<T>(
+    budget: ReadyBudget,
+    ready: Box<dyn FnOnce() + Send>,
+    run: impl FnOnce() -> T,
+) -> T {
     struct Restore(Option<SpawnReadyHook>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -101,7 +137,7 @@ pub fn with_spawn_ready_for_tests<T>(
         }
     }
     let _restore =
-        Restore(TEST_SPAWN_READY.with(|slot| slot.borrow_mut().replace((budget, Box::new(ready)))));
+        Restore(TEST_SPAWN_READY.with(|slot| slot.borrow_mut().replace((budget, ready))));
     run()
 }
 
@@ -128,6 +164,8 @@ pub struct SpawnOptions {
     pub capture_stderr: bool,
     /// Whether captured output is forwarded to the Process Console hub.
     pub forward_output: bool,
+    /// Whether a descendant may leave the deadline-bounded process tree.
+    pub allow_resident_descendant: bool,
 }
 
 impl SpawnOptions {
@@ -142,6 +180,7 @@ impl SpawnOptions {
             capture_stdout: true,
             capture_stderr: true,
             forward_output: true,
+            allow_resident_descendant: false,
         }
     }
 
@@ -158,6 +197,27 @@ impl SpawnOptions {
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.envs.push((key.into(), value.into()));
         self
+    }
+
+    fn with_scoped_path(self) -> Self {
+        let names_path = |key: &OsString| {
+            if cfg!(windows) {
+                key.to_string_lossy().eq_ignore_ascii_case("PATH")
+            } else {
+                key.as_os_str() == "PATH"
+            }
+        };
+        if !self.inherit_env
+            || self.envs.iter().any(|(key, _)| names_path(key))
+            || self.remove_env.iter().any(names_path)
+        {
+            return self;
+        }
+        match crate::env::override_for("PATH") {
+            Some(Some(path)) => self.env("PATH", path),
+            Some(None) => self.env_remove("PATH"),
+            None => self,
+        }
     }
 
     pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
@@ -178,6 +238,17 @@ impl SpawnOptions {
 
     pub fn forward_output(mut self, forward: bool) -> Self {
         self.forward_output = forward;
+        self
+    }
+
+    /// Let the command start a resident process that survives its deadline.
+    ///
+    /// Deadline expiry still terminates the command and every ordinary
+    /// descendant. On Windows the Job additionally permits
+    /// `CREATE_BREAKAWAY_FROM_JOB`; on Unix a descendant leaves by starting
+    /// its own session, which needs no permission.
+    pub fn allow_resident_descendant(mut self, allow: bool) -> Self {
+        self.allow_resident_descendant = allow;
         self
     }
 }
@@ -215,7 +286,13 @@ pub fn spawn_logged_blocking(
     }
     let program = program.into();
     let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
-    block_on_spawn(spawn_logged(hub, kind, program, &args, options))
+    block_on_spawn(spawn_logged(
+        hub,
+        kind,
+        program,
+        &args,
+        options.with_scoped_path(),
+    ))
 }
 
 /// Capture a `gh` child whose quota accounting is owned by the caller.
@@ -254,7 +331,12 @@ pub fn spawn_logged_blocking_with_deadline(
     let program = program.into();
     let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
     block_on_spawn(spawn_logged_with_deadline(
-        hub, kind, program, &args, options, deadline,
+        hub,
+        kind,
+        program,
+        &args,
+        options.with_scoped_path(),
+        deadline,
     ))
 }
 
@@ -398,7 +480,7 @@ async fn spawn_logged_inner(
         (manage_gh_quota && matches!(kind, ProcessKind::Gh)).then(|| gh_arg_strings(args));
     if let Some(args) = &gh_quota {
         let ledger = crate::github_budget::BudgetLedger::global();
-        let now = chrono::Utc::now();
+        let now = crate::timestamp::UtcTimestamp::now();
         if let Some(detail) = crate::github_budget::suppressed_spawn_detail(
             crate::github_quota::global(),
             &ledger,
@@ -489,7 +571,11 @@ async fn spawn_logged_inner(
         Stdio::null()
     });
 
-    let mut process_tree = match ChildProcessTree::prepare(&mut command, deadline.is_some()) {
+    let mut process_tree = match ChildProcessTree::prepare(
+        &mut command,
+        deadline.is_some(),
+        options.allow_resident_descendant,
+    ) {
         Ok(process_tree) => process_tree,
         Err(error) => {
             finish_failed_launch(
@@ -547,17 +633,29 @@ async fn spawn_logged_inner(
     #[cfg(any(test, feature = "test-support"))]
     let ready_hook = deadline.and_then(|_| TEST_SPAWN_READY.with(|slot| slot.borrow_mut().take()));
     #[cfg(any(test, feature = "test-support"))]
+    let mut stopped_at_ready = None;
+    #[cfg(any(test, feature = "test-support"))]
     let deadline = match ready_hook {
-        Some((budget, ready)) => {
+        Some((ReadyBudget::Shared(budget), ready)) => {
             ready();
             Some(Instant::now() + budget)
         }
+        Some((ReadyBudget::StopAtReadiness { cleanup }, ready)) => {
+            ready();
+            let ready_at = Instant::now();
+            stopped_at_ready = Some(ready_at);
+            // test-hygiene: allow-wall-clock-deadline test seam: collection already expired at readiness; the caller's window bounds only real cleanup
+            Some(ready_at + cleanup)
+        }
         None => deadline,
     };
+    #[cfg(not(any(test, feature = "test-support")))]
+    let stopped_at_ready = None;
+    let collection_deadline =
+        stopped_at_ready.or_else(|| deadline.map(deadline_before_cleanup_reserve));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let forward_output = options.forward_output;
-    let collection_deadline = deadline.map(deadline_before_cleanup_reserve);
     let wait_started = Instant::now();
     let collected = {
         let collect = async {
@@ -777,7 +875,7 @@ async fn reconcile_github_quota(
         return stderr;
     }
 
-    let now = chrono::Utc::now();
+    let now = crate::timestamp::UtcTimestamp::now();
     let probe = probe_rate_limit(hub, program, options, quota, deadline).await;
     // Issue #3891: the refusal is also visible to the next process, which can
     // then throttle its non-essential reads instead of re-discovering it.
@@ -818,7 +916,7 @@ async fn probe_rate_limit(
     if !output.success() {
         return None;
     }
-    let now = chrono::Utc::now();
+    let now = crate::timestamp::UtcTimestamp::now();
     if let Some(snapshot) = crate::github_budget::parse_rate_limit_probe_all(&output.stdout, now) {
         crate::github_budget::BudgetLedger::global().record_probe(&snapshot);
     }
@@ -1175,7 +1273,12 @@ struct ChildProcessTree {
 }
 
 impl ChildProcessTree {
-    fn prepare(command: &mut TokioCommand, deadline_enabled: bool) -> std::io::Result<Self> {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn prepare(
+        command: &mut TokioCommand,
+        deadline_enabled: bool,
+        allow_resident_descendant: bool,
+    ) -> std::io::Result<Self> {
         if deadline_enabled {
             command.kill_on_drop(true);
         }
@@ -1189,8 +1292,12 @@ impl ChildProcessTree {
         #[cfg(windows)]
         {
             let job = if deadline_enabled {
-                let job =
-                    crate::process_tree::WindowsJobObject::new().map_err(windows_job_io_error)?;
+                let job = if allow_resident_descendant {
+                    crate::process_tree::WindowsJobObject::new_allowing_breakaway()
+                } else {
+                    crate::process_tree::WindowsJobObject::new()
+                }
+                .map_err(windows_job_io_error)?;
                 crate::process_tree::WindowsJobObject::configure_suspended(command.as_std_mut());
                 Some(job)
             } else {
@@ -1534,7 +1641,8 @@ mod tests {
                             program,
                             &["-c", "exit 0"],
                             SpawnOptions::new("readiness retry").forward_output(false),
-                            Instant::now() + QUICK_PROCESS_FIXTURE_BUDGET,
+                            // The readiness hook starts the budget after a child spawns.
+                            Instant::now(),
                         )
                     };
                     let error = spawn(directory.path().join("missing").as_os_str()).unwrap_err();
@@ -1603,14 +1711,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cleanup_future_is_abandoned_after_grace() {
-        let completed = tokio::time::timeout(
-            Duration::from_secs(2),
-            run_cleanup_with_grace(Duration::from_millis(20), std::future::pending()),
+        let completed = run_cleanup_with_grace(
+            Duration::from_millis(100),
+            tokio::time::sleep(Duration::from_secs(1)),
         )
-        .await
-        .expect("cleanup grace must bound a stalled cleanup future");
+        .await;
 
         assert!(!completed, "stalled cleanup must report incomplete");
     }
@@ -1635,16 +1742,15 @@ mod tests {
             .stderr(Stdio::null());
         let mut child = command.spawn().expect("spawn cleanup test child");
 
-        let completed = tokio::time::timeout(
-            Duration::from_secs(2),
-            cleanup_child_process_after_tree_termination(
-                Duration::from_millis(20),
-                std::future::pending(),
-                &mut child,
-            ),
+        // Keep the real child setup and reap outside the virtual cleanup window.
+        tokio::time::pause();
+        let completed = cleanup_child_process_after_tree_termination(
+            Duration::from_millis(100),
+            tokio::time::sleep(Duration::from_secs(1)),
+            &mut child,
         )
-        .await
-        .expect("tree termination must be inside the cleanup grace");
+        .await;
+        tokio::time::resume();
 
         assert!(
             !completed.completed,
@@ -1672,8 +1778,10 @@ mod tests {
             .kill_on_drop(true)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut tree = ChildProcessTree::prepare(&mut command, false).expect("empty process tree");
+        let mut tree =
+            ChildProcessTree::prepare(&mut command, false, false).expect("empty process tree");
         let mut child = command.spawn().expect("spawn cleanup fixture");
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only diagnoses a wedged echo fixture before virtual time starts; it never decides the verdict.
         tokio::time::timeout(crate::deadline_budget::HANG_GUARD, child.wait())
             .await
             .expect("cleanup fixture hung")
@@ -1695,6 +1803,7 @@ mod tests {
             "actual reap differs from cleanup completion"
         );
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Paused Tokio virtual clock: elapsed advances only by explicit advance/auto-advance, so host load cannot change this verdict.
             started.elapsed() < Duration::from_millis(900),
             "cleanup restarted its budget instead of using the remaining virtual time"
         );
@@ -2025,51 +2134,49 @@ mod tests {
             .join()
             .unwrap();
             assert!(trace.contents().is_empty());
-            runtime.block_on(async {
-                let (success_program, success_args) = echo_command();
-                spawn_logged(
+            let (success_program, success_args) = echo_command();
+            runtime
+                .block_on(spawn_logged(
                     &supplied_hub,
                     ProcessKind::IndexRunner,
                     success_program,
                     &success_args,
                     SpawnOptions::new("secret label ghp_abcdef0123456789").forward_output(false),
-                )
-                .await
+                ))
                 .expect("silent success");
 
-                let (timeout_program, timeout_args) = if cfg!(windows) {
-                    (
-                        "cmd".to_string(),
-                        vec!["/C".to_string(), "ping -n 4 127.0.0.1 >NUL".to_string()],
-                    )
-                } else {
-                    (
-                        "sh".to_string(),
-                        vec!["-c".to_string(), "sleep 3".to_string()],
-                    )
-                };
-                let timeout = spawn_logged_with_deadline(
-                    &supplied_hub,
-                    ProcessKind::IndexRunner,
-                    timeout_program,
-                    &timeout_args,
-                    SpawnOptions::new("private timeout path C:\\secret").forward_output(false),
-                    Instant::now() + Duration::from_millis(150),
-                )
-                .await
-                .expect_err("silent timeout");
-                assert_eq!(timeout.kind(), std::io::ErrorKind::TimedOut);
+            let (timeout_program, timeout_args): (&str, &[&str]) = if cfg!(windows) {
+                ("ping", &["-t", "127.0.0.1"])
+            } else {
+                ("sh", &["-c", "while :; do sleep 60; done"])
+            };
+            let timeout = with_spawn_stopped_at_ready_for_tests(
+                crate::deadline_budget::HANG_GUARD,
+                || {},
+                || {
+                    runtime.block_on(spawn_logged_with_deadline(
+                        &supplied_hub,
+                        ProcessKind::IndexRunner,
+                        timeout_program,
+                        timeout_args,
+                        SpawnOptions::new("private timeout path C:\\secret").forward_output(false),
+                        Instant::now(),
+                    ))
+                },
+            )
+            .expect_err("silent timeout");
+            assert_eq!(timeout.kind(), std::io::ErrorKind::TimedOut);
+            assert!(deadline_evidence(&timeout).interrupted_child_reaped());
 
-                spawn_logged(
+            runtime
+                .block_on(spawn_logged(
                     &supplied_hub,
                     ProcessKind::IndexRunner,
                     "this-binary-does-not-exist-silent-process-test",
                     &[] as &[&str],
                     SpawnOptions::new("private missing executable").forward_output(false),
-                )
-                .await
+                ))
                 .expect_err("silent spawn failure");
-            });
         });
 
         assert!(
@@ -2130,6 +2237,8 @@ mod tests {
             ("sleep", vec!["30"])
         };
         let _delay = PostReapDelayGuard::set(Duration::from_secs(2));
+        // The readiness hook replaces the caller deadline with a 1s budget
+        // started after spawn, so the passed instant is never consulted.
         let error = with_spawn_ready_for_tests(
             Duration::from_secs(1),
             || {},
@@ -2140,7 +2249,7 @@ mod tests {
                     program,
                     &args,
                     SpawnOptions::new("deadline cleanup incomplete"),
-                    Instant::now() + crate::deadline_budget::HANG_GUARD,
+                    Instant::now(),
                 )
             },
         )
@@ -2184,19 +2293,30 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn spawn_logged_deadline_succeeds_before_expiry() {
+    #[test]
+    fn spawn_logged_deadline_succeeds_before_expiry() {
         let hub = ProcessConsoleHub::new();
         let (cmd, args) = echo_command();
-        let out = spawn_logged_with_deadline(
-            &hub,
-            ProcessKind::Git,
-            cmd,
-            &args,
-            SpawnOptions::new("test deadline echo"),
-            std::time::Instant::now() + QUICK_PROCESS_FIXTURE_BUDGET,
+        // A current-thread runtime polls on this thread, so the readiness hook
+        // starts the budget after the child spawns instead of at test start.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = with_spawn_ready_for_tests(
+            QUICK_PROCESS_FIXTURE_BUDGET,
+            || {},
+            || {
+                runtime.block_on(spawn_logged_with_deadline(
+                    &hub,
+                    ProcessKind::Git,
+                    cmd,
+                    &args,
+                    SpawnOptions::new("test deadline echo"),
+                    Instant::now(),
+                ))
+            },
         )
-        .await
         .expect("command before deadline");
         assert!(out.success());
         assert!(out.stdout.contains("hello world"));
@@ -2254,7 +2374,7 @@ mod tests {
             "sh",
             &args,
             SpawnOptions::new("test expired deadline"),
-            std::time::Instant::now() - Duration::from_millis(1),
+            Instant::now(),
         )
         .await
         .expect_err("expired deadline must fail before spawn");
@@ -2264,8 +2384,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn deadline_terminates_and_reaps_child_process_tree() {
+    #[test]
+    fn deadline_terminates_and_reaps_child_process_tree() {
         let directory = tempfile::tempdir().expect("tempdir");
         let parent_file = directory.path().join("parent.pid");
         let descendant_file = directory.path().join("descendant.pid");
@@ -2276,20 +2396,45 @@ mod tests {
             parent_file.to_string_lossy().into_owned(),
             descendant_file.to_string_lossy().into_owned(),
         ];
-        let started = std::time::Instant::now();
-        let error = spawn_logged_with_deadline(
-            &ProcessConsoleHub::new(),
-            ProcessKind::Gh,
-            "sh",
-            &args,
-            SpawnOptions::new("test deadline tree"),
-            started + Duration::from_millis(500),
+        let ready_parent = parent_file.clone();
+        let ready_descendant = descendant_file.clone();
+        // A current-thread runtime polls on this thread, so the readiness hook
+        // expires collection once both pids are recorded and alive, instead of
+        // at a fixed offset from test start that a slow `sh` startup could
+        // outrun (#4740). Only termination and reap get the hang guard.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let error = with_spawn_stopped_at_ready_for_tests(
+            crate::deadline_budget::HANG_GUARD,
+            move || {
+                for pid in [
+                    wait_for_pid_file(&ready_parent),
+                    wait_for_pid_file(&ready_descendant),
+                ] {
+                    // SAFETY: signal 0 only probes the pid; nothing is delivered.
+                    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+                    assert!(
+                        alive,
+                        "fixture process {pid} must be alive before the deadline"
+                    );
+                }
+            },
+            || {
+                runtime.block_on(spawn_logged_with_deadline(
+                    &ProcessConsoleHub::new(),
+                    ProcessKind::Gh,
+                    "sh",
+                    &args,
+                    SpawnOptions::new("test deadline tree"),
+                    Instant::now(),
+                ))
+            },
         )
-        .await
         .expect_err("long-running process tree must time out");
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert!(deadline_evidence(&error).interrupted_child_reaped());
-        assert!(started.elapsed() < Duration::from_secs(3));
 
         let parent = read_pid(&parent_file);
         let descendant = read_pid(&descendant_file);
@@ -2298,8 +2443,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn deadline_covers_descendant_held_output_pipe_without_reader_task_leak() {
+    #[test]
+    fn deadline_covers_descendant_held_output_pipe_without_reader_task_leak() {
         let directory = tempfile::tempdir().expect("tempdir");
         let descendant_file = directory.path().join("descendant.pid");
         let args = vec![
@@ -2309,23 +2454,41 @@ mod tests {
             descendant_file.to_string_lossy().into_owned(),
         ];
         let hub = ProcessConsoleHub::new();
-        let started = std::time::Instant::now();
-        let error = spawn_logged_with_deadline(
-            &hub,
-            ProcessKind::Gh,
-            "sh",
-            &args,
-            SpawnOptions::new("test descendant pipe"),
-            started + Duration::from_millis(500),
+        let ready_descendant = descendant_file.clone();
+        // A current-thread runtime polls on this thread, so the readiness hook
+        // starts the budget once the pipe-holding descendant is recorded and
+        // alive, not at a fixed offset from test start that a slow `sh`
+        // startup could outrun (#4740). The descendant sleeps far past the
+        // budget, so only the deadline can end the wait for pipe EOF.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let error = with_spawn_ready_for_tests(
+            Duration::from_secs(2),
+            move || {
+                let pid = wait_for_pid_file(&ready_descendant);
+                // SAFETY: signal 0 only probes the pid; nothing is delivered.
+                let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+                assert!(alive, "pipe-holding descendant {pid} must be alive");
+            },
+            || {
+                runtime.block_on(spawn_logged_with_deadline(
+                    &hub,
+                    ProcessKind::Gh,
+                    "sh",
+                    &args,
+                    SpawnOptions::new("test descendant pipe"),
+                    Instant::now(),
+                ))
+            },
         )
-        .await
         .expect_err("descendant-held pipe must share the deadline");
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert!(!deadline_evidence(&error).interrupted_child_reaped());
-        assert!(started.elapsed() < Duration::from_secs(3));
         wait_for_process_exit(read_pid(&descendant_file));
         let line_count = hub.snapshot_kind(ProcessKind::Gh).len();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(100)).await });
         assert_eq!(hub.snapshot_kind(ProcessKind::Gh).len(), line_count);
     }
 
@@ -2350,13 +2513,14 @@ mod tests {
         let args = vec!["-NoProfile".to_string(), "-Command".to_string(), script];
         let ready_parent = parent_file.clone();
         let ready_descendant = descendant_file.clone();
-        let error = with_spawn_ready_for_tests(
-            // Reserve the full 1s cleanup grace for the positive reap case;
-            // a 1s fixture budget only leaves 250ms on a loaded Windows host.
-            Duration::from_secs(5),
+        // Expire at observed readiness and give termination and reap the hang
+        // guard: the shared budget's 1s cleanup reserve was not enough on a
+        // loaded Windows runner (#4740), and that reserve is not under test here.
+        let error = with_spawn_stopped_at_ready_for_tests(
+            crate::deadline_budget::HANG_GUARD,
             move || {
-                let parent = wait_for_pid_file_windows(&ready_parent);
-                let descendant = wait_for_pid_file_windows(&ready_descendant);
+                let parent = wait_for_pid_file(&ready_parent);
+                let descendant = wait_for_pid_file(&ready_descendant);
                 assert!(
                     process_is_alive_windows(parent),
                     "fixture root must be alive"
@@ -2385,8 +2549,8 @@ mod tests {
             deadline_evidence(&error)
         );
 
-        let parent = wait_for_pid_file_windows(&parent_file);
-        let descendant = wait_for_pid_file_windows(&descendant_file);
+        let parent = wait_for_pid_file(&parent_file);
+        let descendant = wait_for_pid_file(&descendant_file);
         wait_for_process_exit_windows(parent);
         wait_for_process_exit_windows(descendant);
     }
@@ -2411,8 +2575,8 @@ mod tests {
         let error = with_spawn_ready_for_tests(
             Duration::ZERO,
             move || {
-                let parent = wait_for_pid_file_windows(&ready_parent);
-                let descendant = wait_for_pid_file_windows(&ready_descendant);
+                let parent = wait_for_pid_file(&ready_parent);
+                let descendant = wait_for_pid_file(&ready_descendant);
                 wait_for_process_exit_windows(parent);
                 assert!(
                     process_is_alive_windows(descendant),
@@ -2436,13 +2600,13 @@ mod tests {
 
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert!(!deadline_evidence(&error).interrupted_child_reaped());
-        let descendant = wait_for_pid_file_windows(&descendant_file);
+        let descendant = wait_for_pid_file(&descendant_file);
         wait_for_process_exit_windows(descendant);
     }
 
     #[cfg(windows)]
-    #[tokio::test]
-    async fn successful_deadline_spawn_releases_job_without_killing_detached_descendant() {
+    #[test]
+    fn successful_deadline_spawn_releases_job_without_killing_detached_descendant() {
         let directory = tempfile::tempdir().expect("tempdir");
         let descendant_file = directory.path().join("detached.pid");
         let stdout_file = directory.path().join("detached.stdout");
@@ -2458,23 +2622,35 @@ mod tests {
         );
         let args = vec!["-NoProfile".to_string(), "-Command".to_string(), script];
 
-        let output = spawn_logged_with_deadline(
-            &ProcessConsoleHub::new(),
-            ProcessKind::IndexRunner,
-            "powershell",
-            &args,
-            SpawnOptions::new("windows detached success")
-                .capture(false, false)
-                .forward_output(false)
-                .current_dir(directory.path()),
-            // This tests Job release, not PowerShell cold-start speed.
-            Instant::now() + crate::deadline_budget::HANG_GUARD,
+        // This tests Job release, not PowerShell cold-start speed. A
+        // current-thread runtime polls on this thread, so the readiness hook
+        // starts the hang guard after the root spawns; the passed instant is
+        // never consulted.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let output = with_spawn_ready_for_tests(
+            crate::deadline_budget::HANG_GUARD,
+            || {},
+            || {
+                runtime.block_on(spawn_logged_with_deadline(
+                    &ProcessConsoleHub::new(),
+                    ProcessKind::IndexRunner,
+                    "powershell",
+                    &args,
+                    SpawnOptions::new("windows detached success")
+                        .capture(false, false)
+                        .forward_output(false)
+                        .current_dir(directory.path()),
+                    Instant::now(),
+                ))
+            },
         )
-        .await
         .expect("root process succeeds before deadline");
         assert!(output.success());
 
-        let descendant = wait_for_pid_file_windows(&descendant_file);
+        let descendant = wait_for_pid_file(&descendant_file);
         assert!(
             process_is_alive_windows(descendant),
             "successful Job release must preserve detached descendants"
@@ -2491,8 +2667,7 @@ mod tests {
 
     /// Observe fixture readiness before starting the deadline under test.
     /// The outer guard diagnoses a hung fixture, not a slow process startup.
-    #[cfg(windows)]
-    fn wait_for_pid_file_windows(path: &std::path::Path) -> u32 {
+    fn wait_for_pid_file(path: &std::path::Path) -> u32 {
         let deadline = Instant::now() + crate::deadline_budget::HANG_GUARD;
         while std::time::Instant::now() < deadline {
             if let Some(pid) = std::fs::read_to_string(path)
@@ -2548,7 +2723,8 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_for_process_exit(pid: u32) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
+        let deadline = std::time::Instant::now() + crate::deadline_budget::HANG_GUARD;
         while std::time::Instant::now() < deadline {
             let status = crate::process::hidden_command("kill")
                 .args(["-0", &pid.to_string()])
@@ -2559,7 +2735,7 @@ mod tests {
             if !status.success() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(100));
         }
         panic!("process {pid} remained alive after deadline cleanup");
     }

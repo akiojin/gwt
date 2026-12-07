@@ -446,9 +446,34 @@ pub struct HeavyLeaseStatus {
     /// exists, or it published a terminal job status. Such a ticket is
     /// residue, so `held` is false and no TTL is worth waiting out.
     pub holder_stale: bool,
+    /// Issue #7630 AC-2: the id of a held lock that no readable ticket
+    /// describes, so it has no lease_id, project, owner or TTL of its own.
+    /// [`IndexCoordinator::release_untracked_heavy_holder`] accepts it.
+    pub untracked_lease_id: Option<String>,
 }
 
+/// Prefix of [`HeavyLeaseStatus::untracked_lease_id`].
+pub const UNTRACKED_HEAVY_LEASE_PREFIX: &str = "untracked:";
+
 impl HeavyLeaseStatus {
+    /// What a claimant refused right now is waiting behind (Issue #8112
+    /// AC-1); `None` while nothing holds the lease.
+    pub fn wait_cause(&self) -> Option<HeavyWaitCause> {
+        if !self.held {
+            return None;
+        }
+        Some(match (&self.target, self.priority) {
+            (Some(target), Some(priority)) => HeavyWaitCause::of_holder(
+                target,
+                priority,
+                self.holder_context
+                    .as_ref()
+                    .map(|context| context.action.as_str()),
+            ),
+            _ => HeavyWaitCause::Other,
+        })
+    }
+
     /// Preserve an observed overrun before an external reclaim ends the holder.
     pub fn record_ttl_overrun(&self, holder_cpu_percent: Option<f64>) {
         if !self.held || !self.expired || self.holder_kind != Some(HeavyHolderKind::Verification) {
@@ -849,6 +874,68 @@ impl HeavyHolderKind {
             Some(_) => HeavyHolderKind::Index,
             None => HeavyHolderKind::Other,
         }
+    }
+}
+
+/// What a claimant of the index heavy lease waited behind (Issue #8112 AC-1).
+///
+/// Derived from the blocking holder's ticket: its priority and target are
+/// written with the grant itself, so the cause is known even before the
+/// holder publishes its runner context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeavyWaitCause {
+    /// A user-initiated rebuild, which never yields the lease.
+    ManualRebuild,
+    /// The background Issue index (`issues` scope or `index-issues` action).
+    BackgroundIssueIndex,
+    /// Any other background index build.
+    BackgroundIndex,
+    /// Another interactive search.
+    Search,
+    /// No readable ticket, a verification holder, or queue fairness alone.
+    Other,
+}
+
+impl HeavyWaitCause {
+    /// Stable perf-log phase suffix.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HeavyWaitCause::ManualRebuild => "manual_rebuild",
+            HeavyWaitCause::BackgroundIssueIndex => "background_issue_index",
+            HeavyWaitCause::BackgroundIndex => "background_index",
+            HeavyWaitCause::Search => "search",
+            HeavyWaitCause::Other => "other",
+        }
+    }
+
+    fn of_holder(target: &str, priority: JobPriority, action: Option<&str>) -> Self {
+        let scope = target.split("--").nth(1);
+        if scope == Some(VERIFICATION_SCOPE) {
+            return HeavyWaitCause::Other;
+        }
+        match priority {
+            JobPriority::InteractiveSearch => HeavyWaitCause::Search,
+            JobPriority::ManualRebuild => HeavyWaitCause::ManualRebuild,
+            JobPriority::Background
+                if scope == Some("issues") || action == Some("index-issues") =>
+            {
+                HeavyWaitCause::BackgroundIssueIndex
+            }
+            JobPriority::Background => HeavyWaitCause::BackgroundIndex,
+        }
+    }
+
+    fn of_ticket(ticket: Option<&Ticket>) -> Self {
+        ticket.map_or(HeavyWaitCause::Other, |ticket| {
+            Self::of_holder(
+                &ticket.target,
+                ticket.priority,
+                ticket
+                    .holder_context
+                    .as_ref()
+                    .map(|context| context.action.as_str()),
+            )
+        })
     }
 }
 
@@ -1335,6 +1422,7 @@ impl IndexCoordinator {
                 held: true,
                 pending,
                 queue,
+                untracked_lease_id: Some(self.untracked_heavy_lease_id(storage)),
                 ..HeavyLeaseStatus::default()
             });
         };
@@ -1380,6 +1468,7 @@ impl IndexCoordinator {
                 holder_alive,
                 holder_job_status,
                 holder_stale,
+                untracked_lease_id: None,
             });
         }
         let remaining_ms = ticket.expires_at_ms.map(|at| at.saturating_sub(now));
@@ -1440,6 +1529,7 @@ impl IndexCoordinator {
             holder_alive,
             holder_job_status,
             holder_stale,
+            untracked_lease_id: None,
         })
     }
 
@@ -1590,6 +1680,82 @@ impl IndexCoordinator {
 
     pub fn lease_event_log_path(&self) -> PathBuf {
         self.root.join(LEASE_EVENT_LOG_NAME)
+    }
+
+    fn untracked_heavy_lease_id(&self, storage: &Path) -> String {
+        match storage
+            .strip_prefix(self.root.join("slots"))
+            .ok()
+            .and_then(Path::to_str)
+        {
+            Some(slot) => format!("{UNTRACKED_HEAVY_LEASE_PREFIX}slot-{slot}"),
+            None => format!("{UNTRACKED_HEAVY_LEASE_PREFIX}root"),
+        }
+    }
+
+    fn untracked_heavy_storage(&self, lease_id: &str) -> Option<PathBuf> {
+        let slot = lease_id.strip_prefix(UNTRACKED_HEAVY_LEASE_PREFIX)?;
+        if slot == "root" {
+            return Some(self.root.clone());
+        }
+        let slot: usize = slot.strip_prefix("slot-")?.parse().ok()?;
+        Some(self.root.join("slots").join(slot.to_string()))
+    }
+
+    /// Whether `lease_id` still names a held lock that no ticket describes.
+    pub fn untracked_heavy_holder_present(&self, lease_id: &str) -> Result<bool, CoordinatorError> {
+        let Some(storage) = self.untracked_heavy_storage(lease_id) else {
+            return Ok(false);
+        };
+        if !storage.join("heavy.lock").exists() {
+            return Ok(false);
+        }
+        Ok(self
+            .heavy_storage_status(&storage)?
+            .untracked_lease_id
+            .as_deref()
+            == Some(lease_id))
+    }
+
+    /// Issue #7630 AC-2: detach a held lock that no ticket describes.
+    ///
+    /// Without a ticket there is no owner to observe or end, so the lock file
+    /// itself is moved aside under the allocator lock: the unknown holder
+    /// keeps its descriptor on the old file, and the next claimant locks a
+    /// fresh one. Returns `false` when the slot no longer holds an untracked
+    /// lock (it settled, or a ticketed holder took it). The release is
+    /// recorded in the lease ledger with `reason`.
+    pub fn release_untracked_heavy_holder(
+        &self,
+        lease_id: &str,
+        reason: &str,
+    ) -> Result<bool, CoordinatorError> {
+        let Some(storage) = self.untracked_heavy_storage(lease_id) else {
+            return Ok(false);
+        };
+        let allocator = open_lock_file(&self.root.join(VERIFICATION_ALLOCATOR_LOCK))?;
+        fs2::FileExt::lock_exclusive(&allocator)?;
+        let result = (|| {
+            if !self.untracked_heavy_holder_present(lease_id)? {
+                return Ok(false);
+            }
+            let lock = storage.join("heavy.lock");
+            let detached = storage.join(format!("heavy.lock.untracked-{}", now_ms()));
+            fs::rename(&lock, &detached)?;
+            let _ = fs::remove_file(&detached);
+            self.record_lease_reclaimed(
+                lease_id,
+                "unknown",
+                OwnerIdentity::current(),
+                &format!(
+                    "untracked holder detached by pid {}: {reason}",
+                    std::process::id()
+                ),
+            );
+            Ok(true)
+        })();
+        let _ = fs2::FileExt::unlock(&allocator);
+        result
     }
 
     /// Record that the lease `lease_id`, held by `owner` for `target`, was
@@ -1967,6 +2133,9 @@ fn acquire_heavy_at(
         let _ = fs::remove_file(path);
     };
 
+    // Issue #8112 AC-1: who held the index lease at the first refused probe.
+    // One ticket read per blocked acquisition, never one per poll.
+    let mut waited_behind: Option<HeavyWaitCause> = None;
     let result = (|| {
         loop {
             if attempt.is_some() {
@@ -2013,6 +2182,7 @@ fn acquire_heavy_at(
                     record_interactive_burst_grant(root, priority);
                     let lease = HeavyLease {
                         queue_wait_ms: acquired_at_ms.saturating_sub(queued_at_ms),
+                        waited_behind,
                         _lock_file: locks.lock_file.take().expect("acquired heavy lock"),
                         _compatibility_file: locks.compatibility_file.take(),
                         root: root.to_path_buf(),
@@ -2029,38 +2199,54 @@ fn acquire_heavy_at(
                     drop(locks);
                     return Ok(lease);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    if waited_behind.is_none() && !key.is_verification() {
+                        waited_behind = Some(HeavyWaitCause::of_ticket(
+                            read_ticket(&root.join("heavy.ticket.json")).as_ref(),
+                        ));
+                        #[cfg(test)]
+                        tests::after_first_blocked_probe();
+                    }
+                }
                 Err(err) => {
                     return Err(err);
                 }
             }
             if started.elapsed() >= timeout {
-                // A deferred retry resumes its existing place in the queue.
-                match enroll_in_heavy_queue_for_attempt(
-                    &pending_dir,
-                    &target,
-                    priority,
-                    mode,
-                    attempt,
-                ) {
+                let refreshed = if key.is_verification() {
+                    // The live waiter still owns its arrival even if its
+                    // durable entry expired while it was polling.
+                    let _queue_state = lock_heavy_queue_entries(&pending_dir)?;
+                    check_heavy_attempt_locked(&pending_dir, &target, attempt)?;
+                    let now = now_ms();
+                    let mut entry = registration;
+                    entry.registered_at_ms = now;
+                    entry.disk_budgets = None;
+                    entry.position_until_ms =
+                        Some(now.saturating_add(HEAVY_QUEUE_POSITION_TTL.as_millis() as u64));
+                    entry.reserved_until_ms =
+                        Some(now.saturating_add(VERIFICATION_RESERVATION_TTL.as_millis() as u64));
+                    let path = heavy_queue_entry_path(&pending_dir, &target);
+                    // A contended reservation may still belong to a live
+                    // claimant. Refresh it only after a successful read.
+                    read_registration(&path).and_then(|existing| {
+                        entry.reason = existing.and_then(|existing| existing.reason);
+                        write_json_atomic(&path, &entry).map_err(CoordinatorError::Io)
+                    })
+                } else {
+                    enroll_in_heavy_queue_for_attempt(
+                        &pending_dir,
+                        &target,
+                        priority,
+                        mode,
+                        attempt,
+                    )
+                    .map(|_| ())
+                };
+                match refreshed {
                     Err(CoordinatorError::Io(err)) if is_contended(&err) => {}
                     Err(err) if attempt.is_some() => return Err(err),
                     _ => {}
-                }
-                if key.is_verification() {
-                    // Preserve #4169's reservation before ending this poll so a
-                    // later claimant cannot overtake the deferred verification.
-                    let path = heavy_queue_entry_path(&pending_dir, &target);
-                    let _queue_state = lock_heavy_queue_entries(&pending_dir)?;
-                    check_heavy_attempt_locked(&pending_dir, &target, attempt)?;
-                    if let Ok(mut entry) = heavy_queue_entry(&pending_dir, &target, priority) {
-                        entry.attempt_id = attempt.map(|attempt| attempt.id.to_string());
-                        entry.reserved_until_ms = Some(
-                            now_ms()
-                                .saturating_add(VERIFICATION_RESERVATION_TTL.as_millis() as u64),
-                        );
-                        let _ = write_json_atomic(&path, &entry);
-                    }
                 }
                 return Err(CoordinatorError::Timeout {
                     waited_ms: started.elapsed().as_millis() as u64,
@@ -2416,6 +2602,7 @@ impl Drop for TargetJobGuard {
 /// (T-IDX-383 / SPEC #3576 T-006).
 pub struct HeavyLease {
     queue_wait_ms: u64,
+    waited_behind: Option<HeavyWaitCause>,
     _lock_file: File,
     _compatibility_file: Option<File>,
     root: PathBuf,
@@ -2430,6 +2617,12 @@ impl HeavyLease {
     /// Time since this target first enrolled, including deferred retries.
     pub fn queue_wait_ms(&self) -> u64 {
         self.queue_wait_ms
+    }
+
+    /// The holder this index claimant found at its first refused probe
+    /// (Issue #8112 AC-1); `None` when the lease was granted without waiting.
+    pub fn waited_behind(&self) -> Option<HeavyWaitCause> {
+        self.waited_behind
     }
 
     /// Lease identity carried in the ticket and in every recorded event.
@@ -3678,6 +3871,102 @@ mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
+    thread_local! {
+        static FIRST_BLOCKED_PROBE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_first_blocked_probe() {
+        let hook = FIRST_BLOCKED_PROBE_HOOK.with(|hook| hook.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[test]
+    fn a_blocked_index_claimant_reports_the_holder_it_waited_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let coordinator = open(tmp.path());
+        let search = TargetKey::search("repo-a", None);
+
+        let unblocked = coordinator
+            .acquire_interactive_search_heavy(&search, Duration::ZERO)
+            .unwrap();
+        assert_eq!(unblocked.waited_behind(), None);
+        unblocked.release().unwrap();
+        assert_eq!(coordinator.heavy_lease_status().unwrap().wait_cause(), None);
+
+        let rebuild_key = TargetKey::repo_shared("repo-a", "files");
+        let rebuild = own(&coordinator, &rebuild_key, JobPriority::ManualRebuild);
+        let held = rebuild.acquire_heavy(Duration::ZERO).unwrap();
+        // A refused claimant reads the same cause from the status.
+        assert!(matches!(
+            coordinator.acquire_interactive_search_heavy(&search, Duration::ZERO),
+            Err(CoordinatorError::Timeout { .. })
+        ));
+        assert_eq!(
+            coordinator.heavy_lease_status().unwrap().wait_cause(),
+            Some(HeavyWaitCause::ManualRebuild)
+        );
+
+        // The holder releases only after the waiter observed it, so the
+        // order does not depend on scheduling.
+        let (observed_tx, observed_rx) = std::sync::mpsc::channel();
+        let root = tmp.path().to_path_buf();
+        let waiter = std::thread::spawn(move || {
+            FIRST_BLOCKED_PROBE_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || observed_tx.send(()).unwrap()));
+            });
+            open(&root)
+                .acquire_interactive_search_heavy(&TargetKey::search("repo-a", None), HANG_GUARD)
+                .map(|lease| lease.waited_behind())
+        });
+        // A waiter that ends early drops the sender, so this cannot hang.
+        observed_rx.recv().unwrap();
+        drop(held);
+        assert_eq!(
+            waiter.join().unwrap().unwrap(),
+            Some(HeavyWaitCause::ManualRebuild)
+        );
+        rebuild.complete(JobOutcome::Completed).unwrap();
+    }
+
+    #[test]
+    fn heavy_wait_causes_separate_manual_rebuild_from_the_background_issue_index() {
+        use HeavyWaitCause::*;
+        let cause = HeavyWaitCause::of_holder;
+        assert_eq!(
+            cause("r--files--w", JobPriority::ManualRebuild, None),
+            ManualRebuild
+        );
+        assert_eq!(
+            cause("r--issues", JobPriority::ManualRebuild, None),
+            ManualRebuild
+        );
+        assert_eq!(
+            cause("r--issues", JobPriority::Background, None),
+            BackgroundIssueIndex
+        );
+        assert_eq!(
+            cause("r--search", JobPriority::Background, Some("index-issues")),
+            BackgroundIssueIndex
+        );
+        assert_eq!(
+            cause("r--files--w", JobPriority::Background, None),
+            BackgroundIndex
+        );
+        assert_eq!(
+            cause("r--search", JobPriority::InteractiveSearch, None),
+            Search
+        );
+        assert_eq!(
+            cause("r--verification--w", JobPriority::ManualRebuild, None),
+            Other
+        );
+        assert_eq!(HeavyWaitCause::of_ticket(None), Other);
+        assert_eq!(BackgroundIssueIndex.as_str(), "background_issue_index");
+    }
+
     pub(super) fn after_pool_root_status(allocator: &File, root_probe: &File) {
         let hook = POOL_ROOT_STATUS_HOOK.with(|hook| hook.borrow_mut().take());
         if let Some(hook) = hook {
@@ -4388,7 +4677,7 @@ mod tests {
         let key = TargetKey::verification("repo-a", "wt-1");
         let guard = own(&coordinator, &key, JobPriority::ManualRebuild);
         let mut lease = guard
-            .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_millis(50))
+            .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_secs(1))
             .unwrap();
         let first = lease.expires_at_ms().expect("ttl lease has an expiry");
 
@@ -5448,6 +5737,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
             assert!(Instant::now() < deadline, "{context}");
+            // test-hygiene: allow-short-duration Polling interval inside the hang-guard loop; the observed condition decides.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -5517,10 +5807,9 @@ mod tests {
             .unwrap();
 
         let root = coordinator.root().to_path_buf();
-        let release_waiter = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release_waiter, release_requested) = std::sync::mpsc::channel();
         let (granted_tx, granted_rx) = std::sync::mpsc::channel();
         let waiter = std::thread::spawn({
-            let release = std::sync::Arc::clone(&release_waiter);
             let waiter_key = waiter_key.clone();
             move || {
                 let coordinator = open(&root);
@@ -5529,9 +5818,8 @@ mod tests {
                     .acquire_heavy_with_ttl(Duration::from_secs(60), Duration::from_secs(60))
                     .expect("the queued waiter must be served once the lease frees");
                 granted_tx.send(()).expect("report the grant");
-                while !release.load(std::sync::atomic::Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                // Also release the lease if the test panics and drops the sender.
+                let _ = release_requested.recv();
                 lease.release().unwrap();
                 guard.complete(JobOutcome::Completed).unwrap();
             }
@@ -5559,7 +5847,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(30))
             .expect("the earliest waiter must be granted the freed lease");
 
-        release_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
+        release_waiter.send(()).expect("release the granted waiter");
         waiter.join().unwrap();
         newcomer.complete(JobOutcome::Completed).unwrap();
         holder.complete(JobOutcome::Completed).unwrap();
@@ -5830,12 +6118,14 @@ mod tests {
             .acquire_heavy_with_ttl(Duration::from_secs(5), Duration::from_secs(60))
             .unwrap();
 
-        // The first claimant runs out of budget and returns `deferred`.
+        // The first claimant runs out of budget and returns `deferred`. A zero
+        // budget is spent by the first probe of the held lease, so the refusal
+        // follows from the holder rather than from how long the claimant slept.
         let early_key = TargetKey::verification("repo", "early");
         let early = own(&coordinator, &early_key, JobPriority::ManualRebuild);
         assert!(
             matches!(
-                early.acquire_heavy_with_ttl(Duration::from_millis(80), Duration::from_secs(60)),
+                early.acquire_heavy_with_ttl(Duration::ZERO, Duration::from_secs(60)),
                 Err(CoordinatorError::Timeout { .. })
             ),
             "the held lease must defer the first claimant"
@@ -5932,6 +6222,61 @@ mod tests {
             .acquire_heavy_with_ttl(Duration::ZERO, Duration::from_secs(60))
             .expect("clearing the reservation lets the next claimant proceed");
         lease.release().unwrap();
+    }
+
+    #[test]
+    fn verification_waiter_keeps_fifo_when_its_reservation_expires() {
+        let tmp = tempfile::tempdir().unwrap();
+        let coordinator = IndexCoordinator::open_verification(tmp.path(), 1).unwrap();
+        let holder = own(
+            &coordinator,
+            &TargetKey::verification("holder-repo", "holder"),
+            JobPriority::ManualRebuild,
+        );
+        let lease = holder.acquire_heavy(Duration::ZERO).unwrap();
+        let early = TargetKey::verification("early-repo", "early");
+        let later = TargetKey::verification("later-repo", "later");
+        let waiter = own(&coordinator, &early, JobPriority::ManualRebuild);
+        let path = coordinator.heavy_reservation_path(&early);
+        enroll_in_heavy_queue(
+            &coordinator.heavy_pending_dir(),
+            &early.file_stem(),
+            JobPriority::ManualRebuild,
+        )
+        .unwrap();
+        let mut entry = read_registration(&path).unwrap().unwrap();
+        entry.queued_at_ms = Some(1);
+        write_json_atomic(&path, &entry).unwrap();
+        let arrival = (entry.queued_at(), entry.queue_seq);
+        coordinator
+            .reserve_heavy(&later, JobPriority::ManualRebuild, HANG_GUARD, None)
+            .unwrap();
+
+        // Simulate the durable position expiring after the live waiter joins.
+        REGISTRATION_SNAPSHOT_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| {
+                let mut entry = read_registration(&path).unwrap().unwrap();
+                entry.position_until_ms = Some(0);
+                write_json_atomic(&path, &entry).unwrap();
+            }));
+        });
+        assert!(matches!(
+            waiter.acquire_heavy_with_disk_budgets(Duration::ZERO, HANG_GUARD, &[]),
+            Err(CoordinatorError::Timeout { .. })
+        ));
+        let queue = coordinator.heavy_pool_status().unwrap().queue;
+        assert_eq!(queue[0].target.as_deref(), Some(early.file_stem().as_str()));
+        let reservation = read_registration(&coordinator.heavy_reservation_path(&early))
+            .unwrap()
+            .unwrap();
+        assert_eq!((reservation.queued_at(), reservation.queue_seq), arrival);
+        assert_eq!(queue[1].target.as_deref(), Some(later.file_stem().as_str()));
+        lease.release().unwrap();
+        waiter
+            .acquire_heavy_with_disk_budgets(Duration::ZERO, HANG_GUARD, &[])
+            .unwrap()
+            .release()
+            .unwrap();
     }
 
     #[test]

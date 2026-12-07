@@ -8,7 +8,7 @@ use std::{
 };
 
 use gwt_core::index_coordinator::{
-    IndexCoordinator, TargetKey, INTERACTIVE_SEARCH_ADMISSION_DEADLINE,
+    HeavyWaitCause, IndexCoordinator, TargetKey, INTERACTIVE_SEARCH_ADMISSION_DEADLINE,
 };
 use serde_json::Value;
 
@@ -28,6 +28,10 @@ const SEARCH_LEASE_CONTENTION_REASONS: [&str; 3] = [
     "search admission deadline expired",
     "search coordinator unavailable",
 ];
+/// Issue #7493: the attempt ended while the resident worker was still loading
+/// its model. The token is the one `index.status` reports for the same cause.
+const SEARCH_WORKER_WARMING_REASON: &str = "query_worker_warming";
+const SEARCH_UNAVAILABLE_WARMING_RECOVERY: &str = "The query worker is still loading its embedding model and keeps loading after this attempt (index.status reports query_worker_warming until it is ready); retry after the indicated delay instead of running index.repair.";
 const SEARCH_UNAVAILABLE_LEASE_RECOVERY: &str = "Another index job holds the host-wide heavy lease (see holder and index.status); a background holder yields at its next checkpoint, so retry after the indicated delay instead of starting index.rebuild.";
 const SEARCH_UNAVAILABLE_RUNNER_RECOVERY: &str = "The index runner failed to start or finish; check index.status for runtime health and run index.repair when a scope reports repair_required, then retry after the indicated delay.";
 const SEARCH_UNAVAILABLE_COMMON_RECOVERY: &str = "For a known, approved owner, code investigation and approved implementation may proceed while retrying. Before choosing or routing an owner or creating an Issue/SPEC, recover semantic search or use the index-independent GitHub search as the duplicate preflight: gh search issues --repo <owner>/<repo> '<query>'.";
@@ -91,7 +95,9 @@ pub(crate) struct IndexSearchUnavailable {
 impl IndexSearchUnavailable {
     /// Caller action for this reason, plus the shared start/fallback guidance.
     pub(crate) fn recovery(&self) -> String {
-        let specific = if SEARCH_LEASE_CONTENTION_REASONS.contains(&self.reason.as_str()) {
+        let specific = if self.reason == SEARCH_WORKER_WARMING_REASON {
+            SEARCH_UNAVAILABLE_WARMING_RECOVERY
+        } else if SEARCH_LEASE_CONTENTION_REASONS.contains(&self.reason.as_str()) {
             SEARCH_UNAVAILABLE_LEASE_RECOVERY
         } else {
             SEARCH_UNAVAILABLE_RUNNER_RECOVERY
@@ -367,6 +373,8 @@ pub(crate) fn search_project_index_attempt(
                 "query_encode",
                 "query",
                 "assemble",
+                // Issue #8112 AC-1: contained in index_read + query.
+                "verify_members",
             ] {
                 if let Some(elapsed) = timings
                     .get(phase)
@@ -1211,47 +1219,91 @@ fn search_unavailable_error(reason: impl Into<String>) -> IndexSearchAttemptErro
     })
 }
 
+/// A transport that ended without an answer. While the resident worker is
+/// still loading its model the cause is that load, not a broken runner, and
+/// `index.status` names it the same way (Issue #7493).
+fn search_transport_unavailable(worker_dir: &Path, fallback: &str) -> IndexSearchAttemptError {
+    let warming =
+        crate::index_resources::query_worker_status_at(worker_dir).model_state == "warming";
+    search_unavailable_error(if warming {
+        SEARCH_WORKER_WARMING_REASON
+    } else {
+        fallback
+    })
+}
+
 /// Claim the host-wide heavy lease for one query encode (FR-417).
 ///
 /// Admission shares the search attempt's absolute deadline. If the slot is
 /// unavailable, return the existing retryable error without starting model
 /// work alongside the current holder.
+///
+/// The second value is the holder this search waited behind (Issue #8112
+/// AC-1): `None` when the lease was free or was never requested.
 fn acquire_search_heavy_lease(
     project_root: &Path,
     repo_hash: &str,
     worktree_hash: Option<&str>,
-) -> Result<gwt_core::index_coordinator::HeavyLease, IndexSearchAttemptError> {
-    let deadline = gwt_core::operation_deadline::ensure_remaining("search heavy admission")
-        .map_err(|_| search_unavailable_error("search admission deadline expired"))?;
+) -> (
+    Result<gwt_core::index_coordinator::HeavyLease, IndexSearchAttemptError>,
+    Option<HeavyWaitCause>,
+) {
+    let deadline = match gwt_core::operation_deadline::ensure_remaining("search heavy admission") {
+        Ok(deadline) => deadline,
+        Err(_) => {
+            return (
+                Err(search_unavailable_error(
+                    "search admission deadline expired",
+                )),
+                None,
+            )
+        }
+    };
     let timeout = deadline.map_or(INTERACTIVE_SEARCH_ADMISSION_DEADLINE, |deadline| {
         INTERACTIVE_SEARCH_ADMISSION_DEADLINE
             .min(deadline.saturating_duration_since(Instant::now()))
     });
-    let coordinator = IndexCoordinator::open_default()
-        .map_err(|_| search_unavailable_error("search coordinator unavailable"))?;
+    let coordinator = match IndexCoordinator::open_default() {
+        Ok(coordinator) => coordinator,
+        Err(_) => {
+            return (
+                Err(search_unavailable_error("search coordinator unavailable")),
+                None,
+            )
+        }
+    };
     let key = TargetKey::search(repo_hash, worktree_hash);
-    coordinator
-        .acquire_interactive_search_heavy(&key, timeout)
-        .map(|mut heavy| {
+    match coordinator.acquire_interactive_search_heavy(&key, timeout) {
+        Ok(mut heavy) => {
             heavy.record_runner_context(project_root, "search-multi", "interactive");
-            heavy
-        })
-        .map_err(|error| {
+            let waited_behind = heavy.waited_behind();
+            (Ok(heavy), waited_behind)
+        }
+        Err(error) => {
             tracing::debug!(
                 target: "gwt::index",
                 %error,
                 "search heavy admission failed"
             );
-            IndexSearchAttemptError::Unavailable(IndexSearchUnavailable {
-                reason: "search heavy lease unavailable".to_string(),
-                retry_after_ms: SEARCH_RETRY_AFTER_MS,
-                holder: coordinator
-                    .heavy_lease_status()
-                    .ok()
-                    .and_then(|status| crate::index_resources::index_runner_holder(&status))
-                    .map(Box::new),
-            })
-        })
+            let status = coordinator.heavy_lease_status().ok();
+            let waited_behind = status
+                .as_ref()
+                .and_then(|status| status.wait_cause())
+                .or(Some(HeavyWaitCause::Other));
+            (
+                Err(IndexSearchAttemptError::Unavailable(
+                    IndexSearchUnavailable {
+                        reason: "search heavy lease unavailable".to_string(),
+                        retry_after_ms: SEARCH_RETRY_AFTER_MS,
+                        holder: status
+                            .and_then(|status| crate::index_resources::index_runner_holder(&status))
+                            .map(Box::new),
+                    },
+                )),
+                waited_behind,
+            )
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1279,12 +1331,18 @@ fn run_batch_scope_search(
     // pending interactive claimant is also what makes a running background
     // build hand the lease back at its next document checkpoint.
     let admission_started = Instant::now();
-    let heavy = acquire_search_heavy_lease(project_root, repo_hash, worktree_hash);
-    crate::perf::record_route_phase(
-        crate::perf::PerfRoute::Search,
-        "admission",
-        admission_started.elapsed(),
-    );
+    let (heavy, waited_behind) = acquire_search_heavy_lease(project_root, repo_hash, worktree_hash);
+    let admission = admission_started.elapsed();
+    crate::perf::record_route_phase(crate::perf::PerfRoute::Search, "admission", admission);
+    // Issue #8112 AC-1: the same wait again under the holder that caused it,
+    // only for a search that actually waited.
+    if let Some(cause) = waited_behind {
+        crate::perf::record_route_phase(
+            crate::perf::PerfRoute::Search,
+            &format!("admission.{}", cause.as_str()),
+            admission,
+        );
+    }
     let _heavy = heavy?;
     let worker_dir = search_worker_dir();
     let deadline = gwt_core::operation_deadline::current()
@@ -1318,15 +1376,20 @@ fn run_batch_scope_search(
         &args,
         gwt_core::process_console::SpawnOptions::new("project index search-multi")
             .current_dir(project_root)
-            .forward_output(false),
+            .forward_output(false)
+            // Issue #7493: the cold worker this starts must finish loading
+            // its model after the attempt deadline, or no retry ever finds
+            // it warm.
+            .allow_resident_descendant(true),
     );
     crate::perf::record_route_phase(
         crate::perf::PerfRoute::Search,
         "runner_transport",
         runner_started.elapsed(),
     );
-    let output =
-        output.map_err(|_| search_unavailable_error("project index runner unavailable"))?;
+    let output = output.map_err(|_| {
+        search_transport_unavailable(&worker_dir, "project index runner unavailable")
+    })?;
     if !output.success() {
         return Err(classify_failed_runner_output(&output));
     }
@@ -1443,7 +1506,10 @@ fn resident_search_request(
         Ok(frame) => serde_json::from_slice(&frame)
             .map_err(|_| search_unavailable_error("search worker transport failed"))
             .and_then(classify_search_payload),
-        Err(_) => Err(search_unavailable_error("search worker transport failed")),
+        Err(_) => Err(search_transport_unavailable(
+            worker_dir,
+            "search worker transport failed",
+        )),
     })
 }
 
@@ -2180,6 +2246,36 @@ mod tests {
             Instant::now() + Duration::from_secs(10)
         )
         .is_none());
+    }
+
+    #[test]
+    fn unanswered_transport_names_a_warming_worker_like_index_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let reason_and_recovery = |state: &str| {
+            std::fs::write(
+                directory.path().join("endpoint.json"),
+                json!({"pid": std::process::id(), "model_state": state}).to_string(),
+            )
+            .unwrap();
+            match search_transport_unavailable(directory.path(), "project index runner unavailable")
+            {
+                IndexSearchAttemptError::Unavailable(unavailable) => {
+                    (unavailable.reason.clone(), unavailable.recovery())
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+        };
+
+        let (reason, recovery) = reason_and_recovery("warming");
+        assert_eq!(reason, "query_worker_warming");
+        assert!(recovery.contains("index.status"), "{recovery}");
+        assert!(
+            recovery.contains("instead of running index.repair"),
+            "{recovery}"
+        );
+
+        let (reason, _) = reason_and_recovery("cold");
+        assert_eq!(reason, "project index runner unavailable");
     }
 
     #[test]
@@ -3318,14 +3414,17 @@ mod tests {
             Instant::now() + Duration::from_millis(100),
         );
 
-        let error = match acquire_search_heavy_lease(
-            &temp.path().join("request-project"),
-            "request-repo",
-            None,
-        ) {
+        let (admission, waited_behind) =
+            acquire_search_heavy_lease(&temp.path().join("request-project"), "request-repo", None);
+        let error = match admission {
             Ok(_) => panic!("foreign holder must block admission"),
             Err(error) => error,
         };
+        // Issue #8112 AC-1: the refused wait is attributed to its holder.
+        assert_eq!(
+            waited_behind,
+            Some(gwt_core::index_coordinator::HeavyWaitCause::BackgroundIssueIndex)
+        );
         assert_eq!(error.error_code(), Some("SEARCH_UNAVAILABLE"));
         let diagnostic = error.to_string();
         assert!(

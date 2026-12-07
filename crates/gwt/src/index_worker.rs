@@ -18,8 +18,8 @@ use gwt_core::{
         runtime::{reconcile_repo, PythonRunnerSpawner, ReconcileOptions, RunnerSpawner},
     },
     index_coordinator::{
-        HeavyHolderContext, IndexCoordinator, JobAdmission, JobOutcome, JobPriority, TargetKey,
-        INDEX_HEAVY_LEASE_TTL,
+        HeavyHolderContext, HeavyWaitCause, IndexCoordinator, JobAdmission, JobOutcome,
+        JobPriority, TargetKey, INDEX_HEAVY_LEASE_TTL,
     },
     repo_hash::RepoHash,
     worktree_hash::compute_worktree_hash,
@@ -284,7 +284,7 @@ pub struct ScopeHealthView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy_residue_detected: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_repair_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_repair_at: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
 impl ScopeHealthView {
@@ -387,7 +387,7 @@ pub struct ProjectIndexStatusView {
     pub state: ProjectIndexStatusState,
     pub detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub repair_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub repair_started_at: Option<gwt_core::timestamp::UtcTimestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<RebuildProgress>,
     #[serde(skip_serializing_if = "ProjectIndexScopes::is_empty", default)]
@@ -480,8 +480,7 @@ pub fn parse_scope_health(payload: &serde_json::Value) -> Option<ScopeHealthView
     let last_repair_at = obj
         .get("last_repair_at")
         .and_then(serde_json::Value::as_str)
-        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-        .map(|dt| dt.with_timezone(&chrono::Utc));
+        .and_then(|raw| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(raw).ok());
     Some(ScopeHealthView {
         healthy,
         repair_required,
@@ -1082,6 +1081,11 @@ pub trait IndexRebuildSpawner: Send + 'static {
 pub type IndexRebuildRunnerFn =
     dyn Fn(&Path, IndexRebuildScope, Option<&str>) -> Result<(), String> + Send + Sync;
 
+/// Perf-log operation the index build phases are recorded under (Issue
+/// #8112 AC-1): `<scope>.total` for one rebuild request end to end, and
+/// `<scope>.heavy_wait[.<cause>]` for each lease wait inside it.
+const INDEX_REBUILD_PERF_OPERATION: &str = "index.rebuild";
+
 /// How long a caller waits for job admission metadata operations.
 const INDEX_JOB_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a job owner waits for the host-wide heavy lease. Rebuilds queue
@@ -1181,9 +1185,35 @@ fn run_coordinated_index_job_with_coordinator<T>(
                     } else {
                         INDEX_HEAVY_LEASE_TTL
                     };
-                    let mut heavy = guard
-                        .acquire_heavy_with_ttl(heavy_timeout, lease_ttl)
-                        .map_err(|err| format!("index heavy lease failed: {err}"))?;
+                    // Issue #8112 AC-1: the lease wait of this build round,
+                    // and the same wait under the holder that caused it.
+                    let wait_started = Instant::now();
+                    let acquired = guard.acquire_heavy_with_ttl(heavy_timeout, lease_ttl);
+                    let waited = wait_started.elapsed();
+                    let waited_behind = match &acquired {
+                        Ok(heavy) => heavy.waited_behind(),
+                        Err(_) => Some(
+                            coordinator
+                                .heavy_lease_status()
+                                .ok()
+                                .and_then(|status| status.wait_cause())
+                                .unwrap_or(HeavyWaitCause::Other),
+                        ),
+                    };
+                    crate::perf::record_operation_phase(
+                        INDEX_REBUILD_PERF_OPERATION,
+                        &format!("{scope_label}.heavy_wait"),
+                        waited,
+                    );
+                    if let Some(cause) = waited_behind {
+                        crate::perf::record_operation_phase(
+                            INDEX_REBUILD_PERF_OPERATION,
+                            &format!("{scope_label}.heavy_wait.{}", cause.as_str()),
+                            waited,
+                        );
+                    }
+                    let mut heavy =
+                        acquired.map_err(|err| format!("index heavy lease failed: {err}"))?;
                     if let Some(context) = holder_context {
                         heavy.record_runner_context(
                             &context.project_root,
@@ -1571,6 +1601,7 @@ pub fn rebuild_index_target(
     let coordinator_worktree = action
         .needs_worktree_hash
         .then(|| ctx.worktree_hash.clone());
+    let request_started = Instant::now();
     let qos = match priority {
         JobPriority::Background => "background",
         JobPriority::ManualRebuild | JobPriority::InteractiveSearch => "interactive",
@@ -1636,7 +1667,14 @@ pub fn rebuild_index_target(
             );
             Ok(BuildStep::Done(()))
         },
-    )?;
+    );
+    // A failed or coalesced request waited too, so it is recorded as well.
+    crate::perf::record_operation_phase(
+        INDEX_REBUILD_PERF_OPERATION,
+        &format!("{}.total", action.label),
+        request_started.elapsed(),
+    );
+    let run = run?;
     if let CoordinatedRun::Coalesced = run {
         tracing::info!(
             target: "gwt::index",
@@ -1846,7 +1884,7 @@ where
         return None;
     }
     let total = targets.len() as u32;
-    let started_at = chrono::Utc::now();
+    let started_at = gwt_core::timestamp::UtcTimestamp::now();
     let initial_scopes = initial_status.scopes.clone();
     let initial_worktrees = initial_status.worktrees.clone();
 
@@ -3975,11 +4013,8 @@ mod tests {
 
     #[test]
     fn project_index_status_view_emits_repair_progress_when_present() {
-        let started = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-            chrono::NaiveDateTime::parse_from_str("2026-05-07T01:23:45", "%Y-%m-%dT%H:%M:%S")
-                .expect("parse fixed timestamp"),
-            chrono::Utc,
-        );
+        let started = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-05-07T01:23:45Z")
+            .expect("parse fixed timestamp");
         let view = ProjectIndexStatusView {
             state: ProjectIndexStatusState::Repairing,
             detail: "rebuilding 1/4: issues".to_string(),
@@ -5203,7 +5238,7 @@ mod tests {
         std::fs::write(
             cache_root.join("refresh-meta.json"),
             serde_json::json!({
-                "last_full_refresh": chrono::Utc::now().to_rfc3339(), "ttl_minutes": 15,
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(), "ttl_minutes": 15,
             })
             .to_string(),
         )
@@ -5266,7 +5301,7 @@ mod tests {
             issues_dir.join("meta.json"),
             serde_json::json!({
                 "schema_version": 1,
-                "last_full_refresh": chrono::Utc::now().to_rfc3339(),
+                "last_full_refresh": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 "ttl_minutes": 15,
                 "source_cache_fingerprint": "stale",
                 "source_document_count": 1,

@@ -5,6 +5,7 @@ use gwt_core::feedback::{
     FeedbackContext, FeedbackInput, FeedbackKind, FeedbackRecord, FeedbackState, FeedbackStore,
     PublicFeedback, StoredFeedback,
 };
+use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::client::{
     CreateRepositoryIssue, RepositoryIssue, RepositoryIssueKind, ResolutionDeadline,
 };
@@ -26,8 +27,123 @@ pub enum FeedbackCommand {
     Process { id: String },
 }
 
-#[path = "feedback_consent.rs"]
-mod consent;
+/// Options of the Decide card that holds a feedback send (Issue #8083).
+const FEEDBACK_SEND: &str = "Send — file it on akiojin/gwt";
+const FEEDBACK_KEEP_LOCAL: &str = "Keep it local — do not send";
+const WITHHELD_REFILE: &str = "Re-file it with Autonomous mode off to review the full text";
+const WITHHELD_DISCARD: &str = "Discard it";
+
+fn feedback_target(id: &str) -> String {
+    format!("feedback:{id}")
+}
+
+/// The complete masked preview — exactly what Send files — kept beside the
+/// receipt so a card whose text had to be shortened still points at all of it.
+fn preview_path(root: &Path, id: &str) -> std::path::PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(root)
+        .join("feedback")
+        .join(format!("{id}.preview.txt"))
+}
+
+fn feedback_decision(root: &Path, id: &str, prompt: &str) -> gwt_core::Result<()> {
+    const LIMIT: usize = 16 * 1024;
+    let path = preview_path(root, id);
+    std::fs::create_dir_all(path.parent().expect("feedback store"))?;
+    gwt_core::atomic_file::write_atomic(&path, prompt.as_bytes())?;
+    let footer = format!(
+        "\n\nFull masked preview (exactly what Send files): {}",
+        path.display()
+    );
+    let mut materials = prompt.to_string();
+    if materials.len() + footer.len() > LIMIT {
+        let mut end = LIMIT - footer.len() - "\n… [shortened]".len();
+        while !materials.is_char_boundary(end) {
+            end -= 1;
+        }
+        materials.truncate(end);
+        materials.push_str("\n… [shortened]");
+    }
+    materials.push_str(&footer);
+    gwt_core::decision_queue::register_owner_decision(
+        root,
+        &gwt_core::decision_queue::OwnerDecision {
+            target: &feedback_target(id),
+            question: "Send this feedback report to the public GitHub repository akiojin/gwt?",
+            materials: &materials,
+            options: &[FEEDBACK_SEND, FEEDBACK_KEEP_LOCAL],
+            reason: &format!("Nothing is sent until you answer. After Send, the PM runs feedback.retry with request_id {id}."),
+        },
+        false,
+    )
+    .map(|_| ())
+}
+
+/// Nothing leaves for akiojin/gwt until the user answers the feedback's
+/// Decide card (Issue #8083). `None`: the card is waiting and the report
+/// stays local. Any answer other than Send keeps it local.
+fn decide_consent(root: &Path, id: &str, prompt: &str) -> Result<Option<bool>, String> {
+    use gwt_core::decision_queue::{AnsweredBy, DecisionStatus};
+    let latest = gwt_core::decision_queue::latest_for_target(root, &feedback_target(id))
+        .map_err(|error| error.to_string())?;
+    match latest {
+        // Only the user's own answer decides; a PM answer is not consent and
+        // the report waits on a fresh card instead.
+        Some(item)
+            if item.status == DecisionStatus::Answered
+                && item
+                    .answer
+                    .as_ref()
+                    .is_some_and(|answer| answer.by == AnsweredBy::User) =>
+        {
+            Ok(Some(item.answer.is_some_and(|answer| {
+                answer.text.trim().starts_with("Send")
+            })))
+        }
+        Some(item) if item.status == DecisionStatus::Open => Ok(None),
+        _ => {
+            feedback_decision(root, id, prompt).map_err(|error| error.to_string())?;
+            Ok(None)
+        }
+    }
+}
+
+/// A withheld automatic report waits visibly in Decide instead of
+/// disappearing (Issue #8083). Only closed-vocabulary fields are shown.
+fn surface_withheld(root: &Path, record: &AutoFeedbackRecord) {
+    if record.state != FeedbackState::Withheld {
+        return;
+    }
+    let id = record.snapshot.id();
+    let target = feedback_target(&id);
+    if !matches!(
+        gwt_core::decision_queue::latest_for_target(root, &target),
+        Ok(None)
+    ) {
+        return;
+    }
+    let reason = record
+        .error
+        .and_then(|reason| serde_json::to_value(reason).ok())
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".into());
+    let materials = format!(
+        "Request: {id}\nSummary: {}\nWithheld because: {reason}\nNothing was sent to akiojin/gwt.",
+        record.snapshot.report().title()
+    );
+    if let Err(error) = gwt_core::decision_queue::register_owner_decision(
+        root,
+        &gwt_core::decision_queue::OwnerDecision {
+            target: &target,
+            question: "A gwt feedback report was withheld instead of sent. What should happen to it?",
+            materials: &materials,
+            options: &[WITHHELD_REFILE, WITHHELD_DISCARD],
+            reason: "Autonomous mode sends only a closed-vocabulary summary and drops free text; this report could not be sent.",
+        },
+        false,
+    ) {
+        tracing::warn!(request = %id, %error, "withheld feedback Decide card was not registered");
+    }
+}
 
 pub fn run<E: super::CliEnv>(
     env: &mut E,
@@ -59,15 +175,17 @@ pub fn run<E: super::CliEnv>(
     let result = (|| -> io::Result<FeedbackRecord> {
         match command {
             FeedbackCommand::Status { id } => store.read(&id),
-            FeedbackCommand::Process { id } => {
-                process_with(&store, &id, &root, consent::confirm, |record| {
-                    env.deliver_feedback(record)
-                })
-            }
+            FeedbackCommand::Process { id } => process_with(
+                &store,
+                &id,
+                &root,
+                |prompt| decide_consent(&root, &id, prompt),
+                |record| env.deliver_feedback(record),
+            ),
             FeedbackCommand::Create(mut input) => {
                 attach_error_record(&mut input, &root);
                 let context = context(&root);
-                let (record, fresh) = store.submit(*input, context, chrono::Utc::now())?;
+                let (record, fresh) = store.submit(*input, context, UtcTimestamp::now())?;
                 if fresh {
                     submit(env, &store, record, &root)
                 } else {
@@ -85,9 +203,19 @@ pub fn run<E: super::CliEnv>(
                     }
                     if !matches!(
                         record.state,
-                        FeedbackState::Failed | FeedbackState::Declined
+                        FeedbackState::Failed
+                            | FeedbackState::Declined
+                            | FeedbackState::PendingApproval
                     ) {
-                        return Err(io::Error::other("feedback.retry only accepts failed or declined reports; an uncertain send must be reconciled with akiojin/gwt before another submission"));
+                        return Err(io::Error::other("feedback.retry only accepts failed, declined or decision-pending reports; an uncertain send must be reconciled with akiojin/gwt before another submission"));
+                    }
+                    // A declined report asks again with a fresh Decide card.
+                    if record.state == FeedbackState::Declined
+                        && gwt_core::feedback::requires_approval(&root)
+                    {
+                        let public = record.public_snapshot();
+                        feedback_decision(&root, &id, &consent_prompt(&public))
+                            .map_err(io::Error::other)?;
                     }
                     record.state = if gwt_core::feedback::requires_approval(&root) {
                         FeedbackState::PendingApproval
@@ -184,7 +312,7 @@ fn run_auto_create<E: super::CliEnv>(
     report: SafeAutoReport,
     out: &mut String,
 ) -> Result<i32, gwt_github::SpecOpsError> {
-    let now = chrono::Utc::now();
+    let now = UtcTimestamp::now();
     #[cfg(windows)]
     let submitted = store.submit_owned_auto(report, now);
     #[cfg(not(windows))]
@@ -195,6 +323,7 @@ fn run_auto_create<E: super::CliEnv>(
     } else {
         record
     };
+    surface_withheld(env.repo_path(), &record);
     render_auto_result(store, &record, out)
 }
 
@@ -264,6 +393,7 @@ fn run_auto_existing<E: super::CliEnv>(
         }
         FeedbackCommand::Create(_) => unreachable!(),
     };
+    surface_withheld(&root, &record);
     render_auto_result(store, &record, out)
 }
 
@@ -479,7 +609,7 @@ fn attach_error_record(input: &mut FeedbackInput, root: &Path) {
         "{}: {}",
         input.operation, input.refusal
     ));
-    let since = chrono::Utc::now() - chrono::TimeDelta::hours(1);
+    let since = gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(1);
     input.error_record_id = gwt_core::error_ledger::list_since(Some(since))
         .unwrap_or_default()
         .into_iter()
@@ -577,7 +707,7 @@ fn process_with(
     store: &FeedbackStore,
     id: &str,
     root: &Path,
-    consent: impl FnOnce(&str) -> Result<bool, String>,
+    consent: impl FnOnce(&str) -> Result<Option<bool>, String>,
     mut send: impl FnMut(&PublicFeedback) -> Result<u64, OwnerMutationError>,
 ) -> io::Result<FeedbackRecord> {
     let _lock = match store.try_sender_lock(id) {
@@ -612,18 +742,23 @@ fn process_with(
     }
     let public = record.public_snapshot();
     if gwt_core::feedback::requires_approval(root) {
-        let prompt = format!("Send this report to the public GitHub repository akiojin/gwt?\nPrivacy masks are applied below; the complete original stays local.\nDeclining leaves it saved locally and your project work can continue.\n\n{}\n\nTitle: {}\n\n{}", public.privacy_summary(), public.input.title, public.render_issue());
-        match consent(&prompt) {
-            Ok(true) => {}
-            Ok(false) => {
+        match consent(&consent_prompt(&public)) {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => {
                 record.state = FeedbackState::Declined;
+                store.save(&record)?;
+                return Ok(record);
+            }
+            Ok(None) => {
+                record.state = FeedbackState::PendingApproval;
+                record.error = None;
                 store.save(&record)?;
                 return Ok(record);
             }
             Err(error) => {
                 record.state = FeedbackState::Failed;
                 record.error = Some(format!(
-                    "feedback to akiojin/gwt: approval unavailable: {error}"
+                    "feedback to akiojin/gwt: the send decision could not be recorded: {error}. The complete report remains saved locally; run feedback.retry with this request_id."
                 ));
                 store.save(&record)?;
                 return Ok(record);
@@ -653,6 +788,10 @@ fn process_with(
     Ok(record)
 }
 
+fn consent_prompt(public: &PublicFeedback) -> String {
+    format!("Send this report to the public GitHub repository akiojin/gwt?\nPrivacy masks are applied below; the complete original stays local.\nKeeping it local leaves it saved and your project work continues.\n\n{}\n\nTitle: {}\n\n{}", public.privacy_summary(), public.input.title, public.render_issue())
+}
+
 pub(super) fn send_to_upstream(
     client: &impl OwnerRepositoryClient,
     record: &PublicFeedback,
@@ -667,7 +806,7 @@ pub(super) fn send_to_upstream(
 fn auto_send_error(error: OwnerMutationError) -> AutoReason {
     match error {
         OwnerMutationError::PreSubmit(gwt_github::client::ApiError::Unauthorized) => {
-            AutoReason::AuthUnavailable
+            AutoReason::AuthRejected
         }
         OwnerMutationError::PreSubmit(_) => AutoReason::PreSubmitFailed,
         OwnerMutationError::RemoteOutcomeUnknown(_) => AutoReason::RemoteOutcomeUnknown,
@@ -700,7 +839,7 @@ fn send_auto_to_upstream_checked(
     let repository = RepositoryIdentity::gwt_upstream();
     let issues = client
         .list_issues(&repository, deadline)
-        .map_err(|_| AutoReason::PreSubmitFailed)?;
+        .map_err(|error| auto_send_error(OwnerMutationError::PreSubmit(error)))?;
     let marker = snapshot.marker();
     if let Some(issue) = issues
         .items()
@@ -719,7 +858,7 @@ fn send_auto_to_upstream_checked(
         before_read()?;
         let comments = client
             .list_comments(&repository, issue.number, deadline)
-            .map_err(|_| AutoReason::PreSubmitFailed)?;
+            .map_err(|error| auto_send_error(OwnerMutationError::PreSubmit(error)))?;
         if !comments
             .items()
             .iter()
@@ -930,6 +1069,64 @@ mod tests {
         FakeIssueClient, IssueNumber, IssueState, UpdatedAt,
     };
 
+    #[test]
+    fn auto_auth_failures_distinguish_missing_credentials_from_github_rejection() {
+        // Issue #7984: a 401 from GitHub is not the same as having no usable
+        // environment credential. Both stay closed enum values (no token/body).
+        assert_eq!(
+            auto_send_error(OwnerMutationError::PreSubmit(ApiError::Unauthorized)),
+            AutoReason::AuthRejected
+        );
+        assert_eq!(
+            serde_json::to_value(AutoReason::AuthRejected).unwrap(),
+            "auth_rejected"
+        );
+        assert_eq!(
+            serde_json::to_value(AutoReason::AuthUnavailable).unwrap(),
+            "auth_unavailable"
+        );
+        // The first GitHub request is discovery, so a rejected token surfaces
+        // there before any mutation.
+        for operation in [
+            OwnerRepositoryOperation::ListIssues,
+            OwnerRepositoryOperation::ListComments,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FeedbackStore::new(dir.path().join("feedback"));
+            let (record, _) = store
+                .submit_auto(
+                    SafeAutoReport::current(KnownOperation::VerifyRun),
+                    UtcTimestamp::now(),
+                )
+                .unwrap();
+            let client = FakeIssueClient::new();
+            client.seed_repository_issue(RepositoryIssue {
+                repository: RepositoryIdentity::gwt_upstream(),
+                number: IssueNumber(42),
+                title: record.snapshot.report().title(),
+                body: "\"safe_auto_v1\"".into(),
+                labels: vec![],
+                state: IssueState::Open,
+                kind: RepositoryIssueKind::Plain,
+                updated_at: UpdatedAt(UtcTimestamp::now().to_rfc3339()),
+            });
+            client.fail_next_owner_operation(
+                operation,
+                OwnerRepositoryFaultTiming::BeforeSubmit,
+                ApiError::Unauthorized,
+            );
+            let outcome = send_auto_to_upstream_checked(
+                &client,
+                &record.snapshot,
+                &ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30)),
+                &|| Ok(()),
+                &|| Ok(()),
+            );
+            assert_eq!(outcome, Err(AutoReason::AuthRejected), "{operation:?}");
+            assert_eq!(client.owner_mutation_count(), 0);
+        }
+    }
+
     // PM0393 component proof: this entry exists only in the test executable.
     // Production run_owned_sender still uses the fixed GitHub constructor.
     mod loopback {
@@ -1092,6 +1289,7 @@ mod tests {
                     Some(AutoReason::PolicyRevoked) => "policy_revoked",
                     Some(AutoReason::WorkerUnavailable) => "worker_unavailable",
                     Some(AutoReason::AuthUnavailable) => "auth_unavailable",
+                    Some(AutoReason::AuthRejected) => "auth_rejected",
                     Some(AutoReason::PreSubmitFailed) => "pre_submit_failed",
                     Some(AutoReason::RemoteOutcomeUnknown) => "remote_outcome_unknown",
                     Some(AutoReason::SenderInterrupted) => "sender_interrupted",
@@ -1256,7 +1454,7 @@ mod tests {
                     let (record, _) = store
                         .submit_owned_auto(
                             SafeAutoReport::current(KnownOperation::VerifyRun),
-                            chrono::Utc::now(),
+                            UtcTimestamp::now(),
                         )
                         .unwrap();
                     let id = record.snapshot.id();
@@ -1497,7 +1695,7 @@ mod tests {
         let (record, _) = store
             .submit_auto(
                 SafeAutoReport::current(KnownOperation::VerifyRun),
-                chrono::Utc::now(),
+                UtcTimestamp::now(),
             )
             .unwrap();
         let path = store.path(&record.snapshot.id()).unwrap();
@@ -1541,7 +1739,7 @@ mod tests {
             let (record, _) = store
                 .submit_auto(
                     SafeAutoReport::current(KnownOperation::VerifyRun),
-                    chrono::Utc::now(),
+                    UtcTimestamp::now(),
                 )
                 .unwrap();
             let client = FakeIssueClient::new();
@@ -1553,7 +1751,7 @@ mod tests {
                 labels: vec![],
                 state: IssueState::Open,
                 kind: RepositoryIssueKind::Plain,
-                updated_at: UpdatedAt(chrono::Utc::now().to_rfc3339()),
+                updated_at: UpdatedAt(UtcTimestamp::now().to_rfc3339()),
             };
             if comment {
                 client.seed_repository_issue(issue.clone());
@@ -1605,7 +1803,7 @@ mod tests {
             let (record, _) = store
                 .submit_owned_auto(
                     SafeAutoReport::current(KnownOperation::VerifyRun),
-                    chrono::Utc::now(),
+                    UtcTimestamp::now(),
                 )
                 .unwrap();
             let id = record.snapshot.id();
@@ -1679,7 +1877,7 @@ mod tests {
             let (record, _) = store
                 .submit_owned_auto(
                     SafeAutoReport::current(KnownOperation::VerifyPlan),
-                    chrono::Utc::now(),
+                    UtcTimestamp::now(),
                 )
                 .unwrap();
             let id = record.snapshot.id();
@@ -1696,7 +1894,7 @@ mod tests {
                     labels: vec![],
                     state: IssueState::Open,
                     kind: RepositoryIssueKind::Plain,
-                    updated_at: UpdatedAt(chrono::Utc::now().to_rfc3339()),
+                    updated_at: UpdatedAt(UtcTimestamp::now().to_rfc3339()),
                 });
             }
             client.fail_next_owner_operation(
@@ -1737,7 +1935,7 @@ mod tests {
             let (record, _) = store
                 .submit_auto(
                     SafeAutoReport::current(KnownOperation::VerifyRun),
-                    chrono::Utc::now(),
+                    UtcTimestamp::now(),
                 )
                 .unwrap();
             let result = process_auto_with(
@@ -1754,6 +1952,36 @@ mod tests {
             );
             assert_eq!(result.snapshot, record.snapshot);
         }
+    }
+
+    /// Issue #8083 AC-7: a withheld automatic report waits visibly in Decide.
+    #[test]
+    fn withheld_auto_feedback_is_visible_as_a_waiting_decision() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let store = FeedbackStore::new(dir.path().join("feedback"));
+        let (record, _) = store
+            .submit_auto(
+                SafeAutoReport::current(KnownOperation::VerifyRun),
+                UtcTimestamp::now(),
+            )
+            .unwrap();
+        let result = process_auto_with(
+            &store,
+            &record.snapshot.id(),
+            || Ok(false),
+            |_| panic!("withheld report cannot send"),
+        )
+        .unwrap();
+        surface_withheld(dir.path(), &result);
+        surface_withheld(dir.path(), &result);
+        let snapshot = gwt_core::decision_queue::snapshot(dir.path()).unwrap();
+        assert_eq!(snapshot.waiting_count, 1);
+        let card = &snapshot.items[0];
+        assert_eq!(card.target, feedback_target(&record.snapshot.id()));
+        assert!(card.materials.contains("Withheld because: policy_revoked"));
+        assert!(card.materials.contains("Nothing was sent"));
     }
 
     #[test]
@@ -1915,7 +2143,7 @@ mod tests {
             let (record, _) = store
                 .submit_auto(
                     SafeAutoReport::current(KnownOperation::HookHealth),
-                    chrono::Utc::now(),
+                    UtcTimestamp::now(),
                 )
                 .unwrap();
             let result = process_auto_with(
@@ -1949,7 +2177,7 @@ mod tests {
             .unwrap();
             assert_eq!(repeated, result);
             let (duplicate, fresh) = store
-                .submit_auto(record.snapshot.report().clone(), chrono::Utc::now())
+                .submit_auto(record.snapshot.report().clone(), UtcTimestamp::now())
                 .unwrap();
             assert!(!fresh);
             assert_eq!(duplicate, result);
@@ -1965,7 +2193,7 @@ mod tests {
         let (record, _) = store
             .submit_auto(
                 SafeAutoReport::current(KnownOperation::Search),
-                chrono::Utc::now(),
+                UtcTimestamp::now(),
             )
             .unwrap();
         let receipt_path = store.path(&record.snapshot.id()).unwrap();
@@ -2121,7 +2349,7 @@ mod tests {
         let (legacy, _) = store
             .submit_auto(
                 SafeAutoReport::current(KnownOperation::classify(&sample.input.operation)),
-                chrono::Utc::now(),
+                UtcTimestamp::now(),
             )
             .unwrap();
         let mut created = String::new();
@@ -2216,7 +2444,7 @@ mod tests {
             &store,
             receipt["request_id"].as_str().unwrap(),
             dir.path(),
-            |_| Ok(false),
+            |_| Ok(Some(false)),
             |_| panic!("legacy raw report requires consent"),
         )
         .unwrap();
@@ -2278,7 +2506,7 @@ mod tests {
         let (record, _) = store
             .submit_auto(
                 SafeAutoReport::current(KnownOperation::Search),
-                chrono::Utc::now(),
+                UtcTimestamp::now(),
             )
             .unwrap();
         let _sender = store.try_sender_lock(&record.snapshot.id()).unwrap();
@@ -2315,7 +2543,7 @@ mod tests {
         let (legacy, _) = legacy_store
             .submit_auto(
                 SafeAutoReport::current(KnownOperation::classify(&sample.input.operation)),
-                chrono::Utc::now(),
+                UtcTimestamp::now(),
             )
             .unwrap();
         let legacy = detach_auto(&mut env, &legacy_store, legacy).unwrap();
@@ -2492,7 +2720,7 @@ mod tests {
                     os: "test".into(),
                     active_agents: 2,
                 },
-                chrono::Utc::now(),
+                UtcTimestamp::now(),
             )
             .unwrap();
         (dir, store, record)
@@ -2554,7 +2782,7 @@ mod tests {
                 assert!(prompt.contains("  before\r\n"));
                 assert!(prompt.contains("  after  "));
                 *preview.borrow_mut() = prompt.to_owned();
-                Ok(true)
+                Ok(Some(true))
             },
             |published| send_to_upstream(&client, published),
         )
@@ -2704,7 +2932,12 @@ mod tests {
 
     #[test]
     fn foreign_feedback_requires_real_consent_and_preserves_declined_or_failed_reports() {
-        for consent in [Ok(false), Err("No desktop display".into()), Ok(true)] {
+        for consent in [
+            Ok(Some(false)),
+            Err("queue unavailable".into()),
+            Ok(None),
+            Ok(Some(true)),
+        ] {
             let (dir, store, record) = report("https://github.com/acme/app.git");
             let client = FakeIssueClient::new();
             let result = process_with(
@@ -2721,15 +2954,97 @@ mod tests {
             .unwrap();
             assert_eq!(
                 client.owner_mutation_count(),
-                usize::from(consent == Ok(true))
+                usize::from(consent == Ok(Some(true)))
             );
             assert_eq!(store.read(&record.id).unwrap().input, record.input);
+            if consent.is_err() {
+                let error = result.error.as_deref().unwrap();
+                assert!(error.contains("could not be recorded: queue unavailable"));
+                assert!(error.contains("feedback.retry"), "{error}");
+                assert!(error.contains("remains saved locally"), "{error}");
+            }
             assert_eq!(
                 result.state,
                 match consent {
-                    Ok(true) => FeedbackState::Sent,
-                    Ok(false) => FeedbackState::Declined,
+                    Ok(Some(true)) => FeedbackState::Sent,
+                    Ok(Some(false)) => FeedbackState::Declined,
+                    Ok(None) => FeedbackState::PendingApproval,
                     Err(_) => FeedbackState::Failed,
+                }
+            );
+        }
+    }
+
+    /// Issue #8083 AC-7: a report too long for the card still shows where its
+    /// complete masked preview is, and that file holds every byte Send files.
+    #[test]
+    fn oversized_feedback_card_points_at_the_complete_preview() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (dir, store, mut record) = report("https://github.com/acme/app.git");
+        record.input.refusal = format!("{}TAIL-REFUSAL-END", "x".repeat(20 * 1024));
+        store.save(&record).unwrap();
+        let prompt = consent_prompt(&store.read(&record.id).unwrap().public_snapshot());
+        assert!(prompt.len() > 16 * 1024 && prompt.contains("TAIL-REFUSAL-END"));
+        assert_eq!(decide_consent(dir.path(), &record.id, &prompt), Ok(None));
+        let card = &gwt_core::decision_queue::list(dir.path(), None, false).unwrap()[0];
+        assert!(card.materials.len() <= 16 * 1024);
+        assert!(card.materials.contains("[shortened]"));
+        let path = preview_path(dir.path(), &record.id);
+        assert!(card.materials.contains(&path.display().to_string()));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), prompt);
+    }
+
+    /// Issue #8083 AC-7: a foreign report waits in Decide and is sent only
+    /// after the user answers Send; Keep local never sends.
+    #[test]
+    fn foreign_feedback_waits_in_decide_until_the_user_answers() {
+        use gwt_core::decision_queue::{self, AnsweredBy, DecisionKind, Waiter};
+        for (answer, sends) in [(FEEDBACK_SEND, true), (FEEDBACK_KEEP_LOCAL, false)] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let (dir, store, record) = report("https://github.com/acme/app.git");
+            let client = FakeIssueClient::new();
+            let process = || {
+                process_with(
+                    &store,
+                    &record.id,
+                    dir.path(),
+                    |prompt| decide_consent(dir.path(), &record.id, prompt),
+                    |r| send_to_upstream(&client, r),
+                )
+                .unwrap()
+            };
+            assert_eq!(process().state, FeedbackState::PendingApproval);
+            assert_eq!(process().state, FeedbackState::PendingApproval);
+            assert_eq!(client.owner_mutation_count(), 0);
+            let open = decision_queue::list(dir.path(), None, false).unwrap();
+            assert_eq!(open.len(), 1, "one card per report");
+            assert_eq!(open[0].kind, DecisionKind::PmDecision);
+            assert_eq!(open[0].waiters, vec![Waiter::Pm]);
+            assert!(open[0].materials.contains(&record.input.title));
+            // A PM answering its own card is not consent: nothing is sent and
+            // a fresh card waits for the user.
+            // Neither a PM answer nor an unattributed CLI answer is consent.
+            decision_queue::answer(dir.path(), &open[0].id, FEEDBACK_SEND, AnsweredBy::Cli)
+                .unwrap();
+            assert_eq!(process().state, FeedbackState::PendingApproval);
+            assert_eq!(client.owner_mutation_count(), 0);
+            let open = decision_queue::list(dir.path(), None, false).unwrap();
+            decision_queue::answer(dir.path(), &open[0].id, FEEDBACK_SEND, AnsweredBy::Pm).unwrap();
+            assert_eq!(process().state, FeedbackState::PendingApproval);
+            assert_eq!(client.owner_mutation_count(), 0);
+            let open = decision_queue::list(dir.path(), None, false).unwrap();
+            assert_eq!(open.len(), 1, "a fresh card waits for the user");
+            decision_queue::answer(dir.path(), &open[0].id, answer, AnsweredBy::User).unwrap();
+            let result = process();
+            assert_eq!(client.owner_mutation_count(), usize::from(sends));
+            assert_eq!(
+                result.state,
+                if sends {
+                    FeedbackState::Sent
+                } else {
+                    FeedbackState::Declined
                 }
             );
         }
@@ -2797,7 +3112,10 @@ mod tests {
             .submit(
                 record.input.clone(),
                 environment.clone(),
-                record.created_at + chrono::TimeDelta::minutes(1),
+                record
+                    .created_at
+                    .checked_add(std::time::Duration::from_secs(60).try_into().unwrap())
+                    .unwrap(),
             )
             .unwrap();
         assert!(fresh, "new environment must retain a distinct receipt");

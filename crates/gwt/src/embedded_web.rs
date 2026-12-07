@@ -15,8 +15,14 @@
 //! the routing source of truth. A missing file fails the build at
 //! `include_str!` / `include_bytes!` time instead of 404ing in production.
 
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    sync::{Mutex, OnceLock},
+};
+
 use axum::{
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 
@@ -26,8 +32,9 @@ const CSS_CONTENT_TYPE: &str = "text/css; charset=utf-8";
 const FONT_CONTENT_TYPE: &str = "font/woff2";
 const ICON_CONTENT_TYPE: &str = "image/x-icon";
 
-/// First-party sources change on every build; never serve them stale.
-const MUTABLE_CACHE_CONTROL: &str = "no-store, max-age=0";
+/// First-party sources change on every build; never serve them stale. The
+/// browser keeps them but revalidates on every use (see [`revalidated`]).
+const MUTABLE_CACHE_CONTROL: &str = "no-cache";
 /// Fonts are immutable binaries; let the browser cache them aggressively.
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
@@ -79,6 +86,8 @@ root_js_modules! {
     // SPEC-2013 FR-012: close project tab confirm modal renderer.
     "close-project-confirm-modal.js" => "createCloseProjectController",
     "project-execution-policy-model.js" => "createProjectExecutionPolicyModel",
+    // Issue #7728: host of the one project stop/start (Hub list and Settings).
+    "project-autonomy.js" => "createProjectAutonomyControl",
     // SPEC-2013 2026-06-16 amendment: project switcher popover and
     // Shift+Cmd+Up/Down project tab cycling helpers.
     // SPEC-2013 2026-06-16 amendment: quiet long-running Agent completion
@@ -102,12 +111,14 @@ root_js_modules! {
     "hotkey.js" => "createHotkeyManager",
     "operator-shell.js" => "initOperatorShell",
     "focus-trap.js" => "createFocusTrap",
-    "recovery-center-modal.js" => "createRecoveryCenterController",
     // SPEC-1939 Phase 12 / T-IDX-106 — Settings.Index tab renderer.
     "index-settings-panel.js" => "renderIndexSettingsPanel",
     "hook-center-panel.js" => "renderHookCenterPanel",
     // SPEC-2008 Phase 24 — terminal viewport reflow primitives.
     "terminal-viewport-reflow.js" => "attachHostResizeReflow",
+    // Issue #7702: IME composition commit gate. app.js imports it at module
+    // top level, so a missing asset 404s and the splash never clears.
+    "terminal-input-commit.js" => "createTerminalInputCommitGate",
     // Issue #2694 Phase C — kind-coalesced, rAF-flushed WebSocket inbound
     // dispatcher.
     "socket-receive-dispatcher.js" => "createSocketReceiveDispatcher",
@@ -167,6 +178,7 @@ root_js_modules! {
     // SPEC-3064 Phase 3 (E2) — terminal attachments & clipboard surface
     // (image paste / file drop / upload progress) extracted from app.js.
     "terminal-attachments.js" => "createTerminalAttachments",
+    "attachment-upload.js" => "uploadAttachmentFile",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
     // map + search state/render + Index window mount) extracted from app.js.
     "project-index-search-surface.js" => "createProjectIndexSearchSurface",
@@ -192,6 +204,36 @@ root_js_modules! {
     // pm-chat.js imports this at module top level, so the asset MUST be
     // registered or the ES module load 404s and the splash hangs.
     "task-decisions.js" => "createTaskDecisions",
+    // SPEC #7007 — task-centered Progress island host for the PM chat surface.
+    // pm-chat.js imports this at module top level, so the asset MUST be
+    // registered or the ES module load 404s and the splash hangs.
+    "task-progress.js" => "createTaskProgress",
+    // Issue #7648 (SPEC #7007 T-030) — Execution environments island host.
+    // app.js and provider-usage-surface.js import this at module top level,
+    // so the asset MUST be registered or the ES module load 404s and the
+    // splash hangs.
+    "execution-environments.js" => "createExecutionEnvironments",
+    // Issue #7740 — the header and footer every page shares. app.js,
+    // hub-app.js and frontend-route.js import this at module top level, so
+    // the asset MUST be registered or the ES module load 404s.
+    "app-chrome.js" => "createAppChrome",
+    // Issue #7639 — host of the Home conversation with the Project Manager.
+    // hub-app.js imports this at module top level, so the asset MUST be
+    // registered or the ES module load 404s.
+    "home-conversation.js" => "createHomeConversation",
+    // Issue #7731 — host of the first-run setup. hub-app.js and
+    // settings-surface.js import this at module top level, so the asset
+    // MUST be registered or the ES module load 404s.
+    "first-run-setup.js" => "createFirstRunSetup",
+    // Issue #7741 — host of a project's available execution environments
+    // list. app.js imports this at module top level, so the asset
+    // MUST be registered or the ES module load 404s and the splash hangs.
+    "project-execution-environments.js" => "renderProjectExecutionEnvironments",
+    "project-themes.js" => "createProjectThemes",
+    // SPEC #7007 T-014 — typed window command error presentation.
+    // app.js imports this at module top level, so the asset MUST be
+    // registered or the ES module load 404s and the splash hangs.
+    "window-command-error.js" => "windowCommandErrorPresentation",
     // SPEC #3206 — shared floating-toast primitive behind the bottom-right
     // alerts stack and the notification-center history list.
     "toast-host.js" => "createToastStack",
@@ -223,6 +265,10 @@ root_js_modules! {
     // top level, so a missing entry would hang the splash.
     "surface-rail.js" => "installSurfaceRail",
     "split-surfaces.js" => "createSplitSurfaces",
+    // Issue #7635 — the avatar part every Agent display shares. app-chrome.js
+    // and agents-surface.js import it at module top level, so the asset MUST
+    // be registered or the ES module load 404s and the splash hangs.
+    "agent-avatar.js" => "agentAvatar",
     "agents-surface.js" => "createAgentsSurface",
     "works-surface.js" => "createWorksSurface",
     "terminal-text-preview.js" => "createTerminalTextPreview",
@@ -419,23 +465,68 @@ pub fn app_js() -> &'static str {
 }
 
 /// Builds the response for one [`StaticAsset`] manifest entry.
-pub fn static_asset_response(asset: &'static StaticAsset) -> Response {
-    let mut response = match asset.body {
-        AssetBody::Text(text) => text.into_response(),
-        AssetBody::Bytes(bytes) => bytes.into_response(),
+pub fn static_asset_response(asset: &'static StaticAsset, request: &HeaderMap) -> Response {
+    let bytes = match asset.body {
+        AssetBody::Text(text) => text.as_bytes(),
+        AssetBody::Bytes(bytes) => bytes,
+    };
+    revalidated(request, bytes, asset.content_type, asset.cache_control)
+}
+
+/// Issue #8106: a Project switch is a page navigation that requests every
+/// asset again. Each response carries a content validator, and a request that
+/// already holds that content gets `304` without the body, so the browser
+/// reuses its copy (and its compiled code) and a new build is still picked up
+/// on the next request.
+fn revalidated(
+    request: &HeaderMap,
+    body: &'static [u8],
+    content_type: &'static str,
+    cache_control: Option<&'static str>,
+) -> Response {
+    let etag = content_etag(body);
+    let current = request
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|candidate| candidate.trim().trim_start_matches("W/") == etag);
+    let mut response = if current {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut response = body.into_response();
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        response
     };
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(asset.content_type),
-    );
-    if let Some(cache_control) = asset.cache_control {
+    headers.insert(header::ETAG, etag);
+    if let Some(cache_control) = cache_control {
         headers.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static(cache_control),
         );
     }
     response
+}
+
+/// Validator of one embedded payload, hashed once per process.
+fn content_etag(body: &'static [u8]) -> HeaderValue {
+    static ETAGS: OnceLock<Mutex<HashMap<usize, HeaderValue>>> = OnceLock::new();
+    let mut etags = ETAGS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    etags
+        .entry(body.as_ptr() as usize)
+        .or_insert_with(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            body.hash(&mut hasher);
+            HeaderValue::from_str(&format!("\"{:x}-{:016x}\"", body.len(), hasher.finish()))
+                .expect("a hexadecimal validator is a valid header value")
+        })
+        .clone()
 }
 
 /// Issue #4538 AC-1: deterministic, path-free answer for a per-project URL
@@ -445,9 +536,9 @@ const PROJECT_NOT_FOUND_HTML: &str = include_str!("../web/project-not-found.html
 
 /// `GET /p/<repo_hash>`: the shared entrypoint for a canonical ProjectKey,
 /// otherwise the not-found page. Never touches the filesystem.
-pub fn project_route_response(repo_hash: &str) -> Response {
+pub fn project_route_response(repo_hash: &str, request: &HeaderMap) -> Response {
     if gwt_core::repo_hash::ProjectKey::parse(repo_hash).is_ok() {
-        static_asset_response(&STATIC_ASSETS[0])
+        static_asset_response(&STATIC_ASSETS[0], request)
     } else {
         project_not_found_response()
     }
@@ -468,14 +559,13 @@ pub fn project_not_found_response() -> Response {
 
 /// Builds the response for one [`RootJsModuleAsset`] manifest entry
 /// (JavaScript content type + mutable cache policy).
-pub fn root_js_module_response(asset: RootJsModuleAsset) -> impl IntoResponse {
+pub fn root_js_module_response(asset: RootJsModuleAsset, request: &HeaderMap) -> Response {
     debug_assert!(asset.source.contains(asset.marker));
-    (
-        [
-            (header::CONTENT_TYPE, JS_CONTENT_TYPE),
-            (header::CACHE_CONTROL, MUTABLE_CACHE_CONTROL),
-        ],
-        asset.source,
+    revalidated(
+        request,
+        asset.source.as_bytes(),
+        JS_CONTENT_TYPE,
+        Some(MUTABLE_CACHE_CONTROL),
     )
 }
 

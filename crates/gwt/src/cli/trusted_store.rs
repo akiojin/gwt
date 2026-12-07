@@ -41,12 +41,23 @@ pub fn trusted_dir_for_worktree(worktree: &Path) -> Option<PathBuf> {
     // `.git` / config files directly and returns `None` for those rows,
     // preserving the documented mirror-only degenerate mode.
     let repo_hash = gwt_core::repo_hash::detect_repo_hash(worktree)?;
-    Some(
-        gwt_core::paths::gwt_projects_dir()
-            .join(repo_hash.as_str())
-            .join("trusted")
-            .join(worktree_key(worktree)),
-    )
+    Some(trusted_dir_for_worktree_with_repo_hash(
+        worktree, &repo_hash,
+    ))
+}
+
+/// [`trusted_dir_for_worktree`] for a caller that already holds the hash
+/// [`gwt_core::repo_hash::detect_repo_hash`] returns for `worktree`, so the
+/// repository identity is not resolved again.
+#[must_use]
+pub fn trusted_dir_for_worktree_with_repo_hash(
+    worktree: &Path,
+    repo_hash: &gwt_core::repo_hash::RepoHash,
+) -> PathBuf {
+    gwt_core::paths::gwt_projects_dir()
+        .join(repo_hash.as_str())
+        .join("trusted")
+        .join(worktree_key(worktree))
 }
 
 /// Stable key for one worktree: sha256 of the canonicalized, normalized
@@ -472,9 +483,27 @@ pub(crate) fn init_git_repo_with_origin(dir: &Path) {
         ],
         vec!["commit", "--allow-empty", "-qm", "init"],
     ] {
-        let status = gwt_core::process::hidden_command("git")
+        let status = gwt_core::test_support::fixture_git_command(dir)
             .args(&args)
-            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
+/// [`init_git_repo_with_origin`] for a Cargo workspace: the initial commit
+/// also tracks a root `Cargo.toml`, which `verify.plan` derivation requires
+/// before it proposes the Rust matrix (#7304).
+#[cfg(test)]
+pub(crate) fn init_cargo_repo_with_origin(dir: &Path) {
+    init_git_repo_with_origin(dir);
+    std::fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+    for args in [
+        vec!["add", "Cargo.toml"],
+        vec!["commit", "-qm", "chore: cargo workspace"],
+    ] {
+        let status = gwt_core::test_support::fixture_git_command(dir)
+            .args(&args)
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");

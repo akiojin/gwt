@@ -112,7 +112,7 @@ mod docker_session_persistence_tests {
 #[cfg(test)]
 mod agent_endpoint_env_tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::{fixture_git_command, ScopedGwtHome};
 
     fn init_execution_repo(repo: &Path, branch: &str) {
         std::fs::create_dir_all(repo).expect("create execution repository");
@@ -125,9 +125,8 @@ mod agent_endpoint_env_tests {
                 "https://github.com/example/launch-binding.git",
             ],
         ] {
-            let output = gwt_core::process::hidden_command("git")
+            let output = fixture_git_command(repo)
                 .args(&args)
-                .current_dir(repo)
                 .output()
                 .expect("run git");
             assert!(
@@ -244,8 +243,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let (launch, _, _) = rebound_relaunch_fixture(home.path());
         let identity = gwt_agent::SessionExecutionIdentity::from_session(&launch.session)
             .expect("identity")
@@ -273,8 +271,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
         launch.session.launch_route = gwt_agent::LaunchRoute::Autonomous;
         crate::cli::execution_state::materialize_at_launch(
@@ -372,8 +369,7 @@ mod agent_endpoint_env_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for state in ["legacy", "unknown", "live", "corrupt"] {
             let home = tempfile::tempdir().expect("home tempdir");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let mut launch = persisted_execution_launch(home.path());
             let issuer = AgentCapabilityIssuer::for_test(
                 "http://127.0.0.1:45123/internal/hook-live",
@@ -525,16 +521,22 @@ mod agent_endpoint_env_tests {
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for recovery in ["exited-child", "stopped-holder", "interrupted-reaper"] {
+        // SPEC #3590 AC-1: "absent-runtime" is a vanished holder — durably
+        // Running, but no Host anywhere publishes a runtime for it.
+        for recovery in [
+            "exited-child",
+            "stopped-holder",
+            "interrupted-reaper",
+            "absent-runtime",
+        ] {
             let home = tempfile::tempdir().expect("home tempdir");
-            let _home = ScopedEnvVar::set("HOME", home.path());
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+            let _home = ScopedGwtHome::set(home.path());
             let (launch, issuer, _) = rebound_relaunch_fixture(home.path());
             let holder_path = launch
                 .sessions_dir
                 .join(format!("{}.toml", launch.session.id));
             let mut holder = gwt_agent::Session::load(&holder_path).expect("reload holder");
-            let holder_status = if recovery == "exited-child" {
+            let holder_status = if matches!(recovery, "exited-child" | "absent-runtime") {
                 gwt_agent::AgentStatus::Running
             } else {
                 gwt_agent::AgentStatus::Stopped
@@ -547,21 +549,26 @@ mod agent_endpoint_env_tests {
             let identity = gwt_agent::SessionExecutionIdentity::from_session(&holder)
                 .expect("holder identity")
                 .expect("bound holder");
-            let host_started_at = crate::process::host_process_start_time(std::process::id())
-                .expect("test Host process identity");
-            gwt_agent::SessionRuntimeState::for_execution_process(
-                holder_status,
-                &identity,
-                1,
-                host_started_at,
-                i32::MAX as u32,
-                1,
-            )
-            .save(&gwt_agent::runtime_state_path(
-                &launch.sessions_dir,
-                &holder.id,
-            ))
-            .expect("persist exited child under a live Host");
+            if recovery == "absent-runtime" {
+                std::fs::remove_dir_all(launch.sessions_dir.join("runtime"))
+                    .expect("remove every runtime sidecar of the vanished holder");
+            } else {
+                let host_started_at = crate::process::host_process_start_time(std::process::id())
+                    .expect("test Host process identity");
+                gwt_agent::SessionRuntimeState::for_execution_process(
+                    holder_status,
+                    &identity,
+                    1,
+                    host_started_at,
+                    i32::MAX as u32,
+                    1,
+                )
+                .save(&gwt_agent::runtime_state_path(
+                    &launch.sessions_dir,
+                    &holder.id,
+                ))
+                .expect("persist exited child under a live Host");
+            }
             let runtime = crate::cli::execution_state::classify_exact_session_runtime(
                 &launch.sessions_dir,
                 &identity,
@@ -569,6 +576,8 @@ mod agent_endpoint_env_tests {
             .expect("classify holder");
             assert!(if recovery == "exited-child" {
                 runtime == crate::cli::execution_state::ExactSessionRuntimeDisposition::ChildExited
+            } else if recovery == "absent-runtime" {
+                runtime == crate::cli::execution_state::ExactSessionRuntimeDisposition::Absent
             } else {
                 matches!(
                     runtime,
@@ -702,8 +711,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
         let issuer = AgentCapabilityIssuer::for_test(
             "http://127.0.0.1:45123/internal/hook-live",
@@ -844,8 +852,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         let issuer = AgentCapabilityIssuer::for_test(
@@ -934,8 +941,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
         let issuer = AgentCapabilityIssuer::for_test(
             "http://127.0.0.1:45123/internal/hook-live",
@@ -1080,8 +1086,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         let issuer = AgentCapabilityIssuer::for_test(
@@ -1213,8 +1218,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
         let issuer = AgentCapabilityIssuer::for_test(
             "http://127.0.0.1:45123/internal/hook-live",
@@ -1371,8 +1375,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         let issuer = AgentCapabilityIssuer::for_test(
@@ -1493,8 +1496,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
 
         let durable_predecessor = gwt_agent::Session::load(
@@ -1688,8 +1690,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let (launch, issuer, binding) = successor_created_relaunch_fixture(home.path());
 
         assert_eq!(
@@ -1760,8 +1761,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
 
         let mut stale = binding.clone();
@@ -1813,8 +1813,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
         let expected = gwt_agent::SessionExecutionIdentity::for_binding(&launch.session, &binding)
             .expect("exact rebound Session identity");
@@ -1888,8 +1887,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
         let mut replacement = launch.session.clone();
         replacement.agent_id = gwt_agent::AgentId::Custom("replacement".to_string());
@@ -1931,8 +1929,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let (launch, issuer, binding) = rebound_relaunch_fixture(home.path());
 
         let mut resumed = gwt_agent::Session::new(
@@ -1972,8 +1969,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut predecessor = persisted_execution_launch(home.path());
         let issuer = AgentCapabilityIssuer::for_test(
             "http://127.0.0.1:45123/internal/hook-live",
@@ -2012,7 +2008,7 @@ mod agent_endpoint_env_tests {
             session_binding_id: uuid::Uuid::new_v4().to_string(),
             initial_session_id: continuation_session_id.clone(),
             entrypoint: "resume".to_string(),
-            requested_at: chrono::Utc::now(),
+            requested_at: gwt_core::timestamp::UtcTimestamp::now(),
         };
         crate::cli::execution_state::prepare_successor(
             &predecessor.project,
@@ -2102,8 +2098,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let project = home.path().join("project");
         init_execution_repo(&project, "work/issue-1974");
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
@@ -2241,8 +2236,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut predecessor = persisted_execution_launch(home.path());
         let issuer = AgentCapabilityIssuer::for_test(
             "http://127.0.0.1:45123/internal/hook-live",
@@ -2367,8 +2361,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         let issuer = AgentCapabilityIssuer::for_test(
@@ -2430,8 +2423,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         let mut env = HashMap::new();
@@ -2477,8 +2469,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         let issuer = AgentCapabilityIssuer::for_test(
@@ -2536,8 +2527,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         let issuer = AgentCapabilityIssuer::for_test(
@@ -2655,8 +2645,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
 
         persist_durable_launch_recovery(
@@ -2772,8 +2761,7 @@ mod agent_endpoint_env_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let mut launch = persisted_execution_launch(home.path());
         crate::cli::execution_state::materialize_at_launch(
             &launch.project,

@@ -32,7 +32,7 @@ use crate::app_runtime::ClientScope;
 #[cfg(test)]
 use crate::DispatchTarget;
 use axum::{
-    extract::{ws::WebSocketUpgrade, Query, Request, State},
+    extract::{ws::WebSocketUpgrade, DefaultBodyLimit, FromRequest, Query, Request, State},
     http::{
         header::{AUTHORIZATION, HOST, ORIGIN},
         HeaderMap, StatusCode,
@@ -104,6 +104,9 @@ impl ServerState {
                 TransportEvent::RuntimeHook(event) => {
                     state.proxy.send(UserEvent::RuntimeHook(event))
                 }
+                TransportEvent::AuthenticatedRuntimeHook { grant, event } => state
+                    .proxy
+                    .send(UserEvent::AuthenticatedRuntimeHook { grant, event }),
                 TransportEvent::WorkspaceProjectionChanged { project_root } => state
                     .proxy
                     .send(UserEvent::WorkspaceProjectionChanged { project_root }),
@@ -339,8 +342,9 @@ impl EmbeddedServer {
             .route(
                 "/p/{repo_hash}",
                 get(
-                    |axum::extract::Path(repo_hash): axum::extract::Path<String>| async move {
-                        embedded_web::project_route_response(&repo_hash)
+                    |axum::extract::Path(repo_hash): axum::extract::Path<String>,
+                     headers: HeaderMap| async move {
+                        embedded_web::project_route_response(&repo_hash, &headers)
                     },
                 ),
             )
@@ -351,6 +355,12 @@ impl EmbeddedServer {
             .route(
                 gwt::project_open_control::PROJECT_OPEN_CONTROL_PATH,
                 post(project_open_control_handler),
+            )
+            .route(
+                gwt::project_open_control::PANE_LAYOUT_PLACE_CONTROL_PATH,
+                post(pane_layout_place_control_handler).layer(DefaultBodyLimit::max(
+                    gwt::project_open_control::PROJECT_OPEN_CONTROL_MAX_BODY_BYTES,
+                )),
             )
             .route(
                 gwt::update_control::UPDATE_APPLY_CONTROL_PATH,
@@ -481,7 +491,9 @@ fn route_root_js_modules(mut router: Router<ServerState>) -> Router<ServerState>
         let asset = *asset;
         router = router.route(
             asset.path,
-            get(move || async move { embedded_web::root_js_module_response(asset) }),
+            get(move |headers: HeaderMap| async move {
+                embedded_web::root_js_module_response(asset, &headers)
+            }),
         );
     }
     router
@@ -493,7 +505,9 @@ fn route_static_assets(mut router: Router<ServerState>) -> Router<ServerState> {
     for asset in embedded_web::static_assets() {
         router = router.route(
             asset.route,
-            get(move || async move { embedded_web::static_asset_response(asset) }),
+            get(move |headers: HeaderMap| async move {
+                embedded_web::static_asset_response(asset, &headers)
+            }),
         );
     }
     router
@@ -548,7 +562,7 @@ async fn oauth_callback_handler(
             &oauth_state,
             &poster,
             &gwt::board_remote::token_store::default_dir(),
-            chrono::Utc::now(),
+            gwt_core::timestamp::UtcTimestamp::now(),
         )
     })
     .await;
@@ -780,6 +794,59 @@ async fn project_open_control_handler(
     }
 }
 
+async fn pane_layout_place_control_handler(
+    State(state): State<ServerState>,
+    request: Request,
+) -> Response {
+    let refuse = |status, message: &str| {
+        (status, Json(serde_json::json!({ "error": message }))).into_response()
+    };
+    if gwt::project_open_control::authorize_control_request(
+        request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        state.control_token.as_deref(),
+    )
+    .is_err()
+    {
+        return refuse(StatusCode::UNAUTHORIZED, "missing or invalid control token");
+    }
+    let body =
+        Json::<gwt::project_open_control::PaneLayoutPlaceRequest>::from_request(request, &state);
+    let Json(request) = match tokio::time::timeout(Duration::from_secs(5), body).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(error)) => return refuse(error.status(), "invalid pane placement request"),
+        Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT, "pane placement body timed out"),
+    };
+    let (reply, mut result) = tokio::sync::mpsc::channel(1);
+    if state
+        .proxy
+        .send_event(UserEvent::ControlPaneLayoutPlace { request, reply })
+        .is_err()
+    {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gwt is not accepting project requests",
+        );
+    }
+    match tokio::time::timeout(Duration::from_secs(10), result.recv()).await {
+        Ok(Some(true)) => Json(serde_json::json!({"placed": true})).into_response(),
+        Ok(Some(false)) => refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected an agent pane and a Kanban board in the current project",
+        ),
+        Ok(None) => refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gwt is not accepting project requests",
+        ),
+        Err(_) => refuse(
+            StatusCode::GATEWAY_TIMEOUT,
+            "pane placement acknowledgement timed out",
+        ),
+    }
+}
+
 /// An explicit CLI apply belongs to the resident GUI, which owns the panes,
 /// resume marker and helper parent PID. Acknowledgement only means queued.
 async fn update_apply_control_handler(
@@ -852,7 +919,7 @@ async fn update_apply_control_handler(
         latest: manifest.version.clone(),
         release_url: manifest.asset_url.clone(),
         asset_url: Some(manifest.asset_url),
-        checked_at: chrono::Utc::now(),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
     };
     if state
         .proxy
@@ -941,14 +1008,27 @@ fn handle_frontend_message(
 ) {
     let (id, data) = match event {
         FrontendEvent::TerminalInput { id, data } => (id, data),
-        FrontendEvent::StartupFirstFrame { navigation_ms } => {
+        FrontendEvent::StartupFirstFrame {
+            navigation_ms,
+            project_switch,
+        } => {
+            let scope = state.clients.scope(client_id);
+            if project_switch && matches!(scope, Some(ClientScope::Project(_))) {
+                if let Ok(elapsed) = std::time::Duration::try_from_secs_f64(navigation_ms / 1_000.0)
+                {
+                    gwt::perf::record_route(gwt::perf::PerfRoute::ProjectSwitch, elapsed);
+                }
+            }
             gwt::perf::startup::first_frame(navigation_ms);
             // Keep the shell/event-loop readiness acknowledgement separate
             // from the paint observation when restore is still draining.
             state.proxy.send(UserEvent::Frontend {
                 client_id: client_id.to_string(),
-                client_scope: state.clients.scope(client_id),
-                event: FrontendEvent::StartupFirstFrame { navigation_ms },
+                client_scope: scope,
+                event: FrontendEvent::StartupFirstFrame {
+                    navigation_ms,
+                    project_switch,
+                },
                 received_at,
             });
             return;
@@ -2347,7 +2427,11 @@ mod tests {
         let recorded = events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let [UserEvent::RuntimeHook(recorded_event)] = recorded.as_slice() else {
+        let [UserEvent::AuthenticatedRuntimeHook {
+            event: recorded_event,
+            ..
+        }] = recorded.as_slice()
+        else {
             panic!("only the current matching capability should dispatch: {recorded:?}");
         };
         let canonical_project = dunce::canonicalize(project.path())
@@ -2567,10 +2651,12 @@ mod tests {
             .issue(project.path(), "session-reopen")
             .expect("agent capability");
         let mut url = reqwest::Url::parse(&target.url).expect("agent URL");
-        url.set_path("/internal/workspace-reopen");
-        let response = reqwest::blocking::Client::new()
-            .post(url)
-            .json(&serde_json::json!({
+        for endpoint in [
+            "/internal/workspace-reopen",
+            "/internal/workspace-close-proof-repair",
+        ] {
+            url.set_path(endpoint);
+            let mut request = serde_json::json!({
                 "schema_version": 1,
                 "claimed_session_id": "session-reopen",
                 "observation": {
@@ -2578,14 +2664,20 @@ mod tests {
                     "repo_hash": "repo", "branch": "work/reopen"
                 },
                 "primary_provider_session_id": "private-primary-id",
-                "reason": "continue after premature completion",
-                "observed_done_event_id": "done-event"
-            }))
-            .send()
-            .expect("reopen request without bearer");
-        assert_eq!(response.status(), HttpStatusCode::UNAUTHORIZED);
-        let body = response.text().expect("rejection body");
-        assert!(!body.contains("private-primary-id"));
+                "reason": "restore unfinished work"
+            });
+            if endpoint == "/internal/workspace-reopen" {
+                request["observed_done_event_id"] = serde_json::json!("done-event");
+            }
+            let response = reqwest::blocking::Client::new()
+                .post(url.clone())
+                .json(&request)
+                .send()
+                .expect("protected recovery request without bearer");
+            assert_eq!(response.status(), HttpStatusCode::UNAUTHORIZED);
+            let body = response.text().expect("rejection body");
+            assert!(!body.contains("private-primary-id"));
+        }
         server.shutdown();
     }
 
@@ -2668,7 +2760,7 @@ mod tests {
             kind: gwt::cli::execution_state::ExecutionOwnerKind::Issue,
             number: 2359,
         };
-        let completed_at = chrono::Utc::now();
+        let completed_at = gwt_core::timestamp::UtcTimestamp::now();
         gwt::cli::execution_state::save(
             &repo,
             &gwt::cli::execution_state::ExecutionControlRecord {
@@ -2705,7 +2797,7 @@ mod tests {
             session_binding_id: "binding-prepared-probe".to_string(),
             initial_session_id: continuation_session_id.to_string(),
             entrypoint: "resume".to_string(),
-            requested_at: chrono::Utc::now(),
+            requested_at: gwt_core::timestamp::UtcTimestamp::now(),
         };
         gwt::cli::execution_state::prepare_successor(&repo, owner, &request)
             .expect("prepare successor");
@@ -3251,7 +3343,7 @@ mod tests {
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("persist initial execution binding");
         let work_id = "work-materialization-probe-route";
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let mut projection =
             gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&repo);
         projection.agents = vec![gwt_core::workspace_projection::WorkspaceAgentSummary {
@@ -3274,8 +3366,9 @@ mod tests {
         }];
         gwt_core::workspace_projection::save_workspace_projection(&repo, &projection)
             .expect("save materialization probe assignment");
-        let mut work_items =
-            gwt_core::workspace_projection::WorkItemsProjection::empty(chrono::Utc::now());
+        let mut work_items = gwt_core::workspace_projection::WorkItemsProjection::empty(
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
         let mut work_event = gwt_core::workspace_projection::WorkEvent::new(
             gwt_core::workspace_projection::WorkEventKind::Start,
             work_id,
@@ -3573,8 +3666,9 @@ mod tests {
             work_items_before,
             "materialization route must not mutate WorkItems"
         );
-        let missing_work_items =
-            gwt_core::workspace_projection::WorkItemsProjection::empty(chrono::Utc::now());
+        let missing_work_items = gwt_core::workspace_projection::WorkItemsProjection::empty(
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
         gwt_core::workspace_projection::save_workspace_work_items_projection_to_path(
             &work_items_path,
             &missing_work_items,
@@ -3879,7 +3973,7 @@ mod tests {
             .expect("save bound Session");
 
         let work_id = "work-blocked-build-abort-http";
-        let now = chrono::Utc::now();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         let mut current =
             gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&repo);
         current
@@ -4109,6 +4203,58 @@ mod tests {
         server.shutdown();
     }
 
+    // Issue #7346 (#6492): a client-requested normal close must complete the
+    // closing handshake. Dropping the socket without echoing the Close frame
+    // surfaces as abnormal 1006 on the client.
+    #[test]
+    fn websocket_client_normal_close_receives_close_handshake_reply() {
+        let runtime = Runtime::new().unwrap();
+        let (proxy, _events) = AppEventProxy::stub();
+        let clients = ClientHub::default();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            clients.clone(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .unwrap();
+        let url = server
+            .agent_capability_issuer()
+            .pane_websocket_url()
+            .to_string();
+        runtime.block_on(async {
+            let scoped_url = format!("{url}?repo_hash={}", project_a());
+            let (mut socket, _) = connect_async(scoped_url).await.unwrap();
+            socket
+                .send(WebSocketMessage::Text(
+                    r#"{"kind":"frontend_ready"}"#.into(),
+                ))
+                .await
+                .unwrap();
+            socket
+                .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                    code:
+                        tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+                    reason: "observation complete".into(),
+                }))
+                .await
+                .unwrap();
+            // No wall-clock deadline: a server that drops the socket ends the
+            // stream with an error or None, so this loop always terminates.
+            let reply = loop {
+                match socket.next().await {
+                    Some(Ok(WebSocketMessage::Close(frame))) => break Ok(frame),
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => break Err(error.to_string()),
+                    None => break Err("stream ended without Close reply".to_string()),
+                }
+            };
+            let frame = reply.expect("server must complete the closing handshake");
+            assert_eq!(frame.map(|frame| u16::from(frame.code)), Some(1000));
+        });
+        server.shutdown();
+    }
+
     // AC-5 inventory: host process/log streams, provider usage (including
     // its session rows), runtime health, and Board sign-in are global host
     // views. Uploads are host staging addressed by opaque upload_id and reply
@@ -4159,7 +4305,7 @@ mod tests {
             .split("async fn workspace_update_handler(")
             .next()
             .unwrap();
-        assert!(hook.contains("TransportEvent::RuntimeHook(event)"));
+        assert!(hook.contains("TransportEvent::AuthenticatedRuntimeHook { grant, event }"));
         assert!(
             !hook.contains(".dispatch("),
             "hook events require project routing in the runtime"
@@ -4168,6 +4314,18 @@ mod tests {
             .rsplit_once("fn main() ->")
             .expect("the final main signature follows test fixture strings")
             .1;
+        let accepted_hook = main
+            .split("Event::UserEvent(UserEvent::AuthenticatedRuntimeHook { grant, event })")
+            .nth(1)
+            .expect("GUI transport retains the authenticated grant")
+            .split("event => event,")
+            .next()
+            .unwrap();
+        assert!(
+            accepted_hook.find("hook_grant_is_current(&grant)").unwrap()
+                < accepted_hook.find("UserEvent::RuntimeHook(event)").unwrap(),
+            "GUI dispatch checks the captured grant before normalizing the hook"
+        );
         for (arm, policy) in [
             (
                 "ActiveWorkProjectionPrepared(prepared)",
@@ -4206,10 +4364,7 @@ mod tests {
             .map(|tail| tail.split('{').next().unwrap())
             .collect();
         // Explicit CLI apply uses the same host-wide update state as the GUI.
-        assert_eq!(
-            direct_globals,
-            ["UpdateProgress", "UpdateReady", "UpdateAutoApply"]
-        );
+        assert_eq!(direct_globals, ["UpdateAutoApply"]);
         let health = include_str!("runtime_health_poller.rs")
             .split("#[cfg(test)]")
             .next()
@@ -4512,7 +4667,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn handle_frontend_message_flushes_held_pm_wake_after_composer_submit() {
-        let _env_lock = gwt_core::test_support::env_lock();
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Issue #7204: the verdict must not depend on the 2 s wake budget. A
+        // loaded runner spent it inside a file lock after the reservation, and
+        // the retry reserved a second transaction. The provider ACK below ends
+        // the delivery instead of an expiry into the Unconfirmed replay path.
+        let _wake_budget = ScopedEnvVar::set(
+            "GWT_TEST_BUDGET_PM_WAKE_DELIVERY_MS",
+            gwt_core::deadline_budget::HANG_GUARD
+                .as_millis()
+                .to_string(),
+        );
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let (mut runtime, probe, id) =
@@ -4574,7 +4741,34 @@ mod tests {
             Instant::now(),
         );
         forward_browser_inputs(&events, &mut runtime);
+        // Acknowledge the protected wake as its provider prompt hook would,
+        // once the owner has prepared its durable receipt.
+        let receipts = gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(
+            &runtime.project_context("browser-tab").unwrap().project_root,
+        );
+        let provider_ack = std::thread::spawn(move || loop {
+            let prepared = gwt::pm_registry::load_pm_delivery_receipts(&receipts)
+                .unwrap()
+                .into_iter()
+                .find(|receipt| {
+                    receipt.status == gwt::pm_registry::PmDeliveryReceiptStatus::Prepared
+                });
+            if let Some(receipt) = prepared {
+                gwt::pm_registry::finish_pm_delivery_receipt(
+                    &receipts,
+                    &receipt.operation_id,
+                    &receipt.target_session_id,
+                    &receipt.body_sha256,
+                    gwt::pm_registry::PmDeliveryReceiptStatus::Verified,
+                    None,
+                )
+                .unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        });
         crate::app_runtime::tests::drain_pm_wake_delivery_tasks(&mut runtime);
+        provider_ack.join().unwrap();
         assert!(crate::app_runtime::tests::drain_browser_owner_input(&mut runtime).is_empty());
         assert!(!probe.pty.has_unsent_user_input());
         assert!(!runtime.pane_has_unsent_user_input(&id));
@@ -4755,7 +4949,7 @@ mod tests {
         assert!(recorded.iter().any(|user_event| {
             matches!(
                 user_event,
-                UserEvent::RuntimeHook(recorded_event)
+                UserEvent::AuthenticatedRuntimeHook { event: recorded_event, .. }
                     if recorded_event.kind == RuntimeHookEventKind::RuntimeState
                         && recorded_event.source_event.as_deref() == Some("PreToolUse")
                         && recorded_event.agent_session_id.as_deref() == Some("agent-1")
@@ -5436,7 +5630,7 @@ mod tests {
                 version: "99.1.0".into(),
                 asset_url: "https://example.invalid/gwt.zip".into(),
                 payload: gwt_core::update::PreparedPayload::PortableBinary { path: payload },
-                downloaded_at: chrono::Utc::now().to_rfc3339(),
+                downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: false,
             },

@@ -318,6 +318,7 @@ fn native_final_permission_guard_rechecks_materialized_skip_after_an_allowed_aud
                 prepared_manual_launch_claim: None,
                 issue_monitor_trust_candidate: None,
                 issue_monitor_launch: false,
+                pm_restore_prior: None,
             },
             |_| {},
         )
@@ -379,6 +380,7 @@ pub(super) fn managed_owner_fixture(
         ],
     );
     seed_owner_fixture_roster(&repo, 8);
+    configure_owner_fixture_tools(&repo, &["pane-contract-fixture"]);
     let owner = Arc::new(
         owner_fixture_block_on(async {
             if with_monitor {
@@ -471,11 +473,10 @@ fn assert_registered_pm_successor_recovery(occupied_owner: &str, terminal: bool)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, owner, pm, ordinary) = managed_owner_fixture(temp.path(), false);
     run_git(&repo, &["checkout", "-b", "work/issue-42"]);
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let predecessor_id = work::canonical_work_id(&repo, Some("work/issue-42"), None).unwrap();
     let occupied_id = work::successor_work_id(&predecessor_id);
     let mut start = work::WorkEvent::new(work::WorkEventKind::Start, &predecessor_id, now);
@@ -579,7 +580,7 @@ fn assert_registered_pm_successor_recovery(occupied_owner: &str, terminal: bool)
             resume_context: None,
             kind: WorkspaceLaunchProjectionKind::StartWork,
             live_session_ids: &HashSet::new(),
-            now: Utc::now(),
+            now: gwt_core::timestamp::UtcTimestamp::now(),
         },
         true,
     )
@@ -630,7 +631,7 @@ fn pm_successor_recovery_resolves_branch_only_history_to_the_local_owner_checkou
             checkout.to_str().unwrap(),
         ],
     );
-    let now = Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let predecessor_id = work::canonical_work_id(&repo, Some("work/issue-42"), None).unwrap();
     let occupied_id = work::successor_work_id(&predecessor_id);
     let branch_only = work::WorkspaceExecutionContainerRef {
@@ -694,7 +695,7 @@ fn registered_pm_workspace_close_uses_canonical_eligibility_and_current_membersh
             },
         ),
         Some("stopped"),
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     )
     .unwrap();
 
@@ -759,7 +760,7 @@ fn registered_pm_workspace_close_uses_canonical_eligibility_and_current_membersh
             },
         ),
         None,
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     )
     .unwrap();
     let remote = managed_close_work(&owner, &pm, "remote-work", "done");
@@ -780,7 +781,7 @@ fn registered_pm_workspace_close_uses_canonical_eligibility_and_current_membersh
         &[],
         None,
         Some(&member_session_id),
-        chrono::Utc::now(),
+        gwt_core::timestamp::UtcTimestamp::now(),
     )
     .unwrap();
     let live = managed_close_work(&owner, &pm, work_id, "done");
@@ -839,6 +840,7 @@ fn managed_owner_session_at(
     gwt::project_runtime::test_support::OwnerRuntimeProbe,
 ) {
     seed_owner_fixture_roster(repo, 8);
+    configure_owner_fixture_tools(repo, &["pane-contract-fixture"]);
     let owner = owner_fixture_block_on(
         gwt::project_runtime::test_support::ProjectOwnerHarness::start(repo),
     )
@@ -930,6 +932,7 @@ pub(super) fn managed_exit_fixture(
         fs::create_dir_all(&repo).unwrap();
         init_repo_with_initial_commit(&repo);
         seed_owner_fixture_roster(&repo, 4);
+        configure_owner_fixture_tools(&repo, &["pane-contract-fixture"]);
         let owner = owner_fixture_block_on(production_owner_fixture(&repo));
         let config = managed_owner_config_at(&repo, &repo, "main");
         (repo, owner, config)
@@ -1328,8 +1331,6 @@ fn branch_worktree_named_intake_is_not_treated_as_ephemeral() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1372,8 +1373,6 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
 
@@ -1408,7 +1407,7 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
         .expect("save projection");
 
     // The session's own Work item with its own identity.
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     let work_id =
         gwt_core::workspace_projection::canonical_work_id(&repo, Some("work/paused"), None)
             .expect("canonical id");
@@ -1462,8 +1461,6 @@ fn app_runtime_close_work_done_removes_paused_work_from_active_surface() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let _gwt_home = ScopedGwtHome::set(temp.path());
@@ -1536,8 +1533,6 @@ fn app_runtime_close_work_discarded_marks_terminal_and_removes_from_surface() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let _gwt_home = ScopedGwtHome::set(temp.path());
@@ -1611,6 +1606,7 @@ fn app_runtime_close_work_blocks_when_owning_agent_is_live() {
         .create_from_base("HEAD", "work/live", &worktree_path)
         .unwrap();
     seed_owner_fixture_roster(&repo, 4);
+    configure_owner_fixture_tools(&repo, &["pane-contract-fixture"]);
     let owner = owner_fixture_block_on(production_owner_fixture(&repo));
     let id = owner.pane_id("live-work");
     let launched = owner_fixture_block_on(owner.command(
@@ -1696,16 +1692,13 @@ fn app_runtime_close_work_retains_worktree_and_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
 
     // Initialize a real git repo with an initial commit.
     let run_git = |args: &[&str], cwd: &Path| {
-        let output = gwt_core::process::hidden_command("git")
+        let output = fixture_git_command(cwd)
             .args(args)
-            .current_dir(cwd)
             .output()
             .expect("git command");
         assert!(
@@ -1720,16 +1713,17 @@ fn app_runtime_close_work_retains_worktree_and_branch() {
     run_git(&["commit", "--allow-empty", "-m", "init"], &repo);
 
     // Create a real worktree on a dedicated branch.
-    let manager = gwt_git::WorktreeManager::new(&repo);
-    let base = if crate::runtime_support::local_branch_exists(&repo, "main").unwrap_or(false) {
-        "main"
-    } else {
-        "master"
-    };
     let worktree_path = temp.path().join("work-cleanup");
-    manager
-        .create_from_base(base, "work/cleanup", &worktree_path)
-        .expect("create worktree");
+    run_git(
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "work/cleanup",
+            worktree_path.to_str().unwrap(),
+        ],
+        &repo,
+    );
     assert!(worktree_path.exists());
 
     let _gwt_home = ScopedGwtHome::set(temp.path());
@@ -1746,7 +1740,7 @@ fn app_runtime_close_work_retains_worktree_and_branch() {
         .expect("save projection");
 
     // Persist a Paused Work whose execution container points at the worktree.
-    let now = chrono::Utc::now();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
     gwt_core::workspace_projection::record_workspace_work_paused_event(
         &repo,
         "work-session-session-cleanup",
@@ -1809,8 +1803,7 @@ fn app_runtime_active_work_projection_resumed_paused_work_is_single_active_row()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let worktree = repo.join("work/resume");
@@ -1845,8 +1838,12 @@ fn app_runtime_active_work_projection_resumed_paused_work_is_single_active_row()
         .active_agent_sessions
         .remove("tab-1::agent-resume")
         .unwrap();
-    gwt::project_runtime::workspace::paused_work_record_task(&repo, &stopped, Utc::now())
-        .expect("canonical domain Paused Work record")();
+    gwt::project_runtime::workspace::paused_work_record_task(
+        &repo,
+        &stopped,
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
+    .expect("canonical domain Paused Work record")();
     let paused_view = runtime
         .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
         .expect("paused projection view");
@@ -2518,7 +2515,7 @@ fn app_runtime_resumed_work_dedupes_missing_lexically_equivalent_worktree_paths(
     assert_eq!(view.active_works[0].owner.as_deref(), Some("SPEC-2359"));
     assert_eq!(view.active_works[0].pr_number, Some(2359));
     assert_eq!(
-        view.active_works[0].board_refs,
+        view.active_works[0].board_refs.as_ref(),
         vec!["resumed-board-ref".to_string()]
     );
 }
@@ -2665,8 +2662,7 @@ fn app_runtime_active_work_projection_resolves_branch_known_unassigned_agents_as
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -2779,8 +2775,7 @@ fn app_runtime_active_work_projection_promotes_branch_known_unassigned_agents_to
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let mut projection =
@@ -3532,6 +3527,9 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
         &repo,
         &runtime.sessions_dir,
         gwt::agent_names::AgentRosterAction::Add {
+            model: None,
+            reasoning: None,
+            pm_eligible: false,
             name: None,
             agent_id: Some("claude".into()),
         },
@@ -3558,7 +3556,7 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     let _ = runtime.launch_wizard_cache.agent_preferences();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    runtime.restart_window_events(&codex_id);
+    runtime.restart_window_events("client-1", &codex_id);
     runtime.create_window_events(&runtime.test_context(), WindowPreset::Claude, None);
     let pending = runtime
         .pending_launch_completions
@@ -3895,8 +3893,7 @@ fn app_runtime_runtime_status_stopped_keeps_active_agent_window_for_diagnostics(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (owner, probe, mut runtime, mut observed) =
         managed_exit_fixture(temp.path(), 7, "provider failed", false);
     let window_id = combined_window_id("tab-1", "exit-agent");
@@ -3962,8 +3959,7 @@ fn current_incarnation_confirmed_runtime_exit_auto_closes_active_agent_window() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (owner, probe, mut runtime, mut observed) =
         managed_exit_fixture(temp.path(), 0, "provider finished", false);
     let raw_id = probe.id.split_once("::").unwrap().1;
@@ -4025,8 +4021,7 @@ fn app_runtime_clean_agent_exit_persists_the_pty_exit_receipt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (owner, probe, mut runtime, mut events) =
         managed_exit_fixture(temp.path(), 0, "provider finished", false);
     let _ = finish_managed_exit(&owner, &probe, &mut runtime, &mut events);
@@ -4060,8 +4055,7 @@ fn app_runtime_agent_error_exit_persists_the_real_exit_code() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (owner, probe, mut runtime, mut events) =
         managed_exit_fixture(temp.path(), 7, "provider finished", false);
     let _ = finish_managed_exit(&owner, &probe, &mut runtime, &mut events);
@@ -4081,8 +4075,7 @@ fn app_runtime_unconfirmed_agent_error_records_no_exit_receipt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -4212,8 +4205,7 @@ fn app_runtime_agent_error_exit_keeps_last_output_in_window_detail() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (owner, agent, _, _) = managed_exit_fixture(
         temp.path(),
         1,
@@ -4313,8 +4305,7 @@ fn app_runtime_runtime_hook_running_recovers_active_agent_after_pty_error() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -4382,8 +4373,7 @@ fn app_runtime_unconfirmed_status_error_without_live_hook_keeps_active_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -4423,8 +4413,7 @@ fn app_runtime_duplicate_pty_error_after_live_hook_keeps_active_agent_for_recove
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -4499,8 +4488,7 @@ fn agent_hook_arrival_refreshes_the_issue_monitor_activity_clock() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (repo, owner, probe, mut runtime, mut observed) =
         managed_monitor_exit_fixture(temp.path(), 4975, 0, "provider finished", false);
     assert!(probe.policy.last_heartbeat.is_none());
@@ -4510,7 +4498,8 @@ fn agent_hook_arrival_refreshes_the_issue_monitor_activity_clock() {
     hook.branch = Some(probe.session.as_ref().unwrap().branch.clone());
     // A logical provider timestamp, so the durable comparison does not wait
     // for the wall clock to advance beyond the launch's heartbeat.
-    hook.occurred_at = (Utc::now() + chrono::Duration::seconds(1)).to_rfc3339();
+    hook.occurred_at =
+        (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(1)).to_rfc3339();
     assert!(owner_fixture_block_on(probe.runtime_hook(&hook))
         .unwrap()
         .is_success());
@@ -4587,10 +4576,9 @@ fn issue_monitor_heartbeat_throttle_counts_from_the_last_publication() {
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
     let window_id = "tab-1::agent-1";
     let at = |secs: i64| {
-        chrono::DateTime::parse_from_rfc3339("2026-09-22T07:58:46Z")
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-09-22T07:58:46Z")
             .expect("timestamp")
-            .with_timezone(&chrono::Utc)
-            + chrono::Duration::seconds(secs)
+            + time::Duration::seconds(secs)
     };
 
     let due = [0, 30, 59, 61, 90, 121]
@@ -4632,13 +4620,12 @@ fn issue_monitor_window_observation_carries_the_last_pane_output_time() {
     };
     assert_eq!(observed(&runtime), None, "no output seen yet is unknown");
 
-    let before = chrono::Utc::now() - chrono::Duration::seconds(1);
+    let before = gwt_core::timestamp::UtcTimestamp::now() - time::Duration::seconds(1);
     runtime.handle_runtime_output(window_id.clone(), b"Working (3s)".to_vec());
 
     let last_output_at = observed(&runtime).expect("output time recorded");
-    let last_output_at = chrono::DateTime::parse_from_rfc3339(&last_output_at)
-        .expect("rfc3339")
-        .with_timezone(&chrono::Utc);
+    let last_output_at =
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&last_output_at).expect("rfc3339");
     assert!(last_output_at >= before, "{last_output_at} < {before}");
 }
 
@@ -4679,8 +4666,7 @@ fn agent_clean_exit_frees_the_monitor_slot_like_an_error_does() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let run = |exit_code| {
         let (repo, owner, probe, mut runtime, mut observed) = managed_monitor_exit_fixture(
             &temp.path().join(format!("exit-{exit_code}")),
@@ -4740,8 +4726,7 @@ fn agent_error_frees_the_monitor_slot_even_when_the_pane_is_kept_for_diagnosis()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let run = |live_hook| {
         use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
         let (repo, owner, probe, mut runtime, mut observed) = managed_monitor_exit_fixture(
@@ -4753,10 +4738,9 @@ fn agent_error_frees_the_monitor_slot_even_when_the_pane_is_kept_for_diagnosis()
             "You've hit your usage limit.",
             false,
         );
-        if !live_hook {
-            let _ = finish_managed_exit(&owner, &probe, &mut runtime, &mut observed);
-            return owner_fixture_block_on(async {
-                // test-hygiene: allow-wall-clock-deadline Bounds actual Monitor/census convergence after the confirmed control exit; observed state controls progress.
+        let wait_for_notification = || {
+            owner_fixture_block_on(async {
+                // test-hygiene: allow-wall-clock-deadline Bounds the canonical Monitor completion for either actual provider exit.
                 tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
                     loop {
                         owner.wait_monitor_idle().await.unwrap();
@@ -4769,14 +4753,18 @@ fn agent_error_frees_the_monitor_slot_even_when_the_pane_is_kept_for_diagnosis()
                     }
                 })
                 .await
-                .expect("the control exit must release and notify its Monitor slot")
-            });
+                .expect("the actual exit must release and notify its Monitor slot")
+            })
+        };
+        if !live_hook {
+            let _ = finish_managed_exit(&owner, &probe, &mut runtime, &mut observed);
+            return wait_for_notification();
         }
         let mut hook =
             runtime_hook_state_for_event("Idle", "Stop", &probe.session.as_ref().unwrap().id);
         hook.project_root = Some(repo.display().to_string());
         hook.branch = Some(probe.session.as_ref().unwrap().branch.clone());
-        hook.occurred_at = Utc::now().to_rfc3339();
+        hook.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         assert!(owner_fixture_block_on(probe.runtime_hook(&hook))
             .unwrap()
             .is_success());
@@ -4817,21 +4805,7 @@ fn agent_error_frees_the_monitor_slot_even_when_the_pane_is_kept_for_diagnosis()
         assert_eq!(retained.pty.process_id(), probe.pty.process_id());
         assert_eq!(probe.pane.lock().unwrap().last_exit().unwrap().exit_code, 7);
         assert!(runtime.window_lookup.contains_key("tab-1::monitor-agent"));
-        let notified = owner_fixture_block_on(async {
-            // test-hygiene: allow-wall-clock-deadline Bounds the actual Monitor commit while the exact diagnostic runtime remains installed.
-            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
-                loop {
-                    owner.wait_monitor_idle().await.unwrap();
-                    let monitor = owner_monitor_read(&repo, 42);
-                    if monitor.active_count() == 0 && !monitor.prefs().failed_issues.is_empty() {
-                        break monitor;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("the retained pane must still release and notify its Monitor slot")
-        });
+        let notified = wait_for_notification();
         assert!(
             owner_fixture_block_on(owner.probe(&probe.id, probe.incarnation)).is_ok(),
             "Monitor notification cannot depend on removing the diagnostic pane"
@@ -4871,8 +4845,7 @@ fn provider_usage_limit_exit_is_typed_as_a_quota_hold() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -4941,8 +4914,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "claude-1",
@@ -4994,8 +4966,11 @@ fn provider_usage_limit_keeps_the_pane_out_of_the_done_state() {
     };
     use tracing_subscriber::layer::SubscriberExt as _;
 
-    // Park the real reader outside the Pane mutex, before it can read the
-    // final refusal. Arm only after READY so ConPTY startup queries proceed.
+    // ConPTY handles cursor queries internally. On macOS the child may stay
+    // in "trying to exit" until the PTY reader drains its final output.
+    let park_reader = !cfg!(any(windows, target_os = "macos"));
+
+    // Park the reader outside the Pane mutex before it can read the refusal.
     struct ReaderGate {
         armed: Arc<AtomicBool>,
         entered: mpsc::Sender<()>,
@@ -5047,6 +5022,20 @@ fn provider_usage_limit_keeps_the_pane_out_of_the_done_state() {
     } else {
         "quota-codex"
     });
+    let cursor_gate = if park_reader {
+        "printf '\\033[6n'; read finish; "
+    } else {
+        ""
+    };
+    let posix_runner = format!(
+        concat!(
+            "#!/bin/sh\n",
+            "case \"$*\" in *--version*) printf '1.2.3\\n'; exit 0;; *'features list'*) exit 0;; esac\n",
+            "stty -echo; printf 'GWT_MANAGED_EXIT_READY\\n'; read ready; ",
+            "{}printf '%s\\n' \"$GWT_EXIT_FIXTURE_OUTPUT\"; exit 0\n",
+        ),
+        cursor_gate,
+    );
     write_executable_test_file(
         &runner,
         if cfg!(windows) {
@@ -5063,7 +5052,7 @@ fn provider_usage_limit_keeps_the_pane_out_of_the_done_state() {
             "powershell -NoProfile -Command \"[Console]::WriteLine('GWT_MANAGED_EXIT_READY'); $null = [Console]::ReadLine(); [Console]::WriteLine($env:GWT_EXIT_FIXTURE_OUTPUT); exit 0\"\r\n",
         )
         } else {
-            "#!/bin/sh\ncase \"$*\" in *--version*) printf '1.2.3\\n'; exit 0;; *'features list'*) exit 0;; esac\nstty -echo; printf 'GWT_MANAGED_EXIT_READY\\n'; read ready; printf '\\033[6n'; read finish; printf '%s\\n' \"$GWT_EXIT_FIXTURE_OUTPUT\"; exit 0\n"
+            &posix_runner
         },
     );
     let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
@@ -5124,16 +5113,14 @@ fn provider_usage_limit_keeps_the_pane_out_of_the_done_state() {
     ))
     .unwrap();
     let mut observed = owner.subscribe();
-    if cfg!(windows) {
-        // ConPTY consumes a Console-written cursor query internally. Keep
-        // the original native Windows acceptance; POSIX controls the race.
+    if !park_reader {
         let _ = finish_managed_exit(&owner, &probe, &mut runtime, &mut observed);
     } else {
         armed.store(true, Ordering::Release);
         let input = || gwt::project_runtime::events::OwnerCommand::Input {
             id: probe.id.clone(),
             incarnation: probe.incarnation,
-            data: if cfg!(windows) { b"exit\r" } else { b"exit\n" }.to_vec(),
+            data: b"exit\n".to_vec(),
         };
         owner_fixture_block_on(owner.command(input())).unwrap();
         query

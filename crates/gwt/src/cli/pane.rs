@@ -436,7 +436,7 @@ fn read_pane_health(project_root: &Path, requested_id: Option<&str>) -> Result<S
         })
         .collect();
     serde_json::to_string(
-        &json!({"schema_version":1,"observed_at":chrono::Utc::now().to_rfc3339(),"panes":panes}),
+        &json!({"schema_version":1,"observed_at":gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),"panes":panes}),
     )
     .map(|value| format!("{value}\n"))
     .map_err(|error| error.to_string())
@@ -512,7 +512,7 @@ pub(super) fn notify_verification_resume(
     text: &str,
     still_current: impl Fn() -> bool,
 ) -> Result<bool, String> {
-    if std::env::var(GWT_SESSION_ID_ENV).ok().as_deref() != Some(session) {
+    if gwt_core::env::var(GWT_SESSION_ID_ENV).ok().as_deref() != Some(session) {
         return Err("verification resume Session changed".to_string());
     }
     let ws_url = pane_websocket_url_from_env()?;
@@ -619,6 +619,13 @@ async fn send_pm_pane_input(
     let operation_id = requested_operation_id
         .map(str::to_string)
         .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string());
+    // PM delivery uses CR as its transport terminator. A trailing LF belongs
+    // to the prompt body, just like any other embedded line break.
+    let payload = if text.ends_with('\r') {
+        text.to_string()
+    } else {
+        format!("{text}\r")
+    };
     let mut expected_window_id = None::<String>;
     let result = tokio::time::timeout(PM_MESSAGE_SEND_DEADLINE, async {
         let mut response_loss = None::<String>;
@@ -655,7 +662,7 @@ async fn send_pm_pane_input(
                     "kind": "pm_pane_send_input",
                     "operation_id": operation_id,
                     "window_id": window_id,
-                    "text": ensure_trailing_submit(text),
+                    "text": payload,
                 }),
             )
             .await
@@ -761,7 +768,7 @@ async fn send_pane_input_guarded(
     text: &str,
     can_send: &dyn Fn(&PersistedWindowState) -> bool,
 ) -> Result<Option<String>, String> {
-    let session_id = std::env::var(GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
@@ -841,9 +848,15 @@ pub(super) fn fleet_windows(project_root: &str) -> Result<Vec<Value>, String> {
                         .ok_or_else(|| {
                             "fleet pane snapshot omitted its project scope".to_string()
                         })?;
+                    // Issue #7350: the backend reports its principal root (a
+                    // workspace home) while the caller resolves the bare main
+                    // root; both are one project when their scope hashes match.
                     let expected_root =
                         gwt_core::paths::resolve_main_worktree_root(Path::new(project_root));
-                    if !same_pane_scope_path(Path::new(observed_root), &expected_root) {
+                    if !same_pane_scope_path(Path::new(observed_root), &expected_root)
+                        && gwt_core::paths::project_scope_hash(Path::new(observed_root))
+                            != gwt_core::paths::project_scope_hash(&expected_root)
+                    {
                         return Err("fleet pane snapshot belongs to a different project".into());
                     }
                     return value["panes"]
@@ -1066,7 +1079,7 @@ async fn read_pane_snapshot_with_timeout(
 
 pub(super) fn parse_recovery_bounds(after: &str, before: &str) -> Result<(i64, i64), String> {
     let parse = |value: &str| {
-        chrono::DateTime::parse_from_rfc3339(value)
+        gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(value)
             .map(|time| time.timestamp())
             .map_err(|_| {
                 "pane.recover requires RFC3339 started_after and started_before".to_string()
@@ -1113,7 +1126,7 @@ fn plan_pane_recovery(
                     .filter(|window| window.session_id.as_deref() == Some(&session.session_id))
                     .count()
                     != 1
-                || chrono::DateTime::parse_from_rfc3339(&session.started_at)
+                || gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&session.started_at)
                     .ok()
                     .map(|started| started.timestamp())
                     .is_none_or(|started| started < after || started > before)
@@ -1157,7 +1170,7 @@ async fn recover_panes(
         Path::new(project_root),
         &gwt_core::paths::gwt_sessions_dir(),
     );
-    let caller = std::env::var(GWT_SESSION_ID_ENV).ok();
+    let caller = gwt_core::env::var(GWT_SESSION_ID_ENV).ok();
     let candidates = plan_pane_recovery(
         &windows,
         &inventory.sessions,
@@ -1236,7 +1249,7 @@ async fn close_pane(
             "pane close: pane {requested_id} left the authenticated project scope"
         ));
     }
-    let ambient_session_id = std::env::var(GWT_SESSION_ID_ENV).ok();
+    let ambient_session_id = gwt_core::env::var(GWT_SESSION_ID_ENV).ok();
     let ambient_session_id = ambient_session_id
         .as_deref()
         .map(str::trim)
@@ -1273,7 +1286,9 @@ async fn close_pane(
             &mut socket,
             request_id,
             &resolved_id,
-            Duration::from_secs(2),
+            // Allow the host's two-second acceptance wait and terminal frame
+            // send to finish before the CLI applies its own fallback deadline.
+            Duration::from_secs(5),
         )
         .await?;
         return Ok(format!("close requested {requested_id}\n{lease_note}"));
@@ -1417,7 +1432,7 @@ fn pane_websocket_request(
         return Err("pane WebSocket URL must use the exact /internal/pane-ws path".to_string());
     }
 
-    let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
+    let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
         .ok()
         .map(|token| token.trim().to_string())
         .filter(|token| !token.is_empty())
@@ -1856,7 +1871,7 @@ fn ensure_no_args(args: &[String]) -> Result<(), CliParseError> {
 }
 
 fn pane_websocket_url_from_env() -> Result<String, String> {
-    let url = std::env::var(GWT_PANE_WS_URL_ENV)
+    let url = gwt_core::env::var(GWT_PANE_WS_URL_ENV)
         .ok()
         .map(|url| url.trim().to_string())
         .filter(|url| !url.is_empty())
@@ -1888,7 +1903,7 @@ fn validate_pane_endpoint_home_scope(url: &str) -> Result<(), String> {
         ));
     }
 
-    let runtime_path = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let runtime_path = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .ok_or_else(|| {
@@ -2336,7 +2351,7 @@ fn config_error(message: String) -> SpecOpsError {
 #[cfg(test)]
 mod tests {
     use crate::cli::TestEnv;
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     use super::*;
 
@@ -2372,6 +2387,7 @@ mod tests {
             runtime_started_at_ms: None,
             surface_owner: None,
             is_pm: false,
+            pm_activity: None,
         }
     }
 
@@ -2449,9 +2465,7 @@ mod tests {
         runtime.host_started_at = Some(started);
         runtime.child_pid = Some(pid);
         runtime.child_started_at = Some(started);
-        runtime.last_activity_at = chrono::DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        runtime.last_activity_at = "2000-01-01T00:00:00Z".parse().unwrap();
         runtime.save(&runtime_path).unwrap();
         let mut workspace = crate::persistence::empty_workspace_state();
         let mut pane = window("agent-health", WindowPreset::Codex, Some("codex"));
@@ -2589,7 +2603,8 @@ mod tests {
     fn recovery_plan_selects_only_the_restore_burst_and_prioritizes_missing_worktrees() {
         use crate::session_inventory::SessionObservation;
         use gwt_agent::SessionLaunchOrigin;
-        let after = chrono::DateTime::parse_from_rfc3339("2026-09-14T05:00:00Z").unwrap();
+        let after =
+            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-09-14T05:00:00Z").unwrap();
         let mut windows = Vec::new();
         let sessions = [
             ("restored", SessionLaunchOrigin::AutomaticRestore, true, 10),
@@ -2615,7 +2630,7 @@ mod tests {
                 host_pid: 1,
                 child_pid: 2,
                 child_started_at: (after.timestamp() + offset) as u64,
-                started_at: (after + chrono::Duration::seconds(offset)).to_rfc3339(),
+                started_at: (after + time::Duration::seconds(offset)).to_rfc3339(),
                 launch_origin: origin,
                 launch_entrypoint: None,
                 restore_source_session_id: Some("source".to_string()),
@@ -2672,7 +2687,7 @@ mod tests {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2934,11 +2949,11 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
         let runtime_path = persist_runtime_evidence(home.path());
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/ws");
-        let _hook_url = ScopedEnvVar::set(
+        let _home = ScopedGwtHome::set(home.path());
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _pane_url = ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/ws");
+        let _hook_url = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:45123/internal/hook-live",
         );
@@ -2949,7 +2964,7 @@ mod tests {
         );
 
         let ipv6_url = "ws://[::1]:46234/internal/pane-ws";
-        let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, ipv6_url);
+        let _pane_url = ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, ipv6_url);
         assert_eq!(
             pane_websocket_url_from_env().expect("IPv6 loopback pane endpoint"),
             ipv6_url
@@ -2964,12 +2979,11 @@ mod tests {
         let isolated_home = tempfile::tempdir().expect("isolated home");
         let production_home = tempfile::tempdir().expect("production home");
         let production_runtime = persist_runtime_evidence(production_home.path());
-        let _home = ScopedEnvVar::set("HOME", isolated_home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", isolated_home.path());
+        let _home = ScopedGwtHome::set(isolated_home.path());
         let _runtime =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &production_runtime);
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &production_runtime);
         let _pane_url =
-            ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
+            ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
 
         let error = pane_websocket_url_from_env()
             .expect_err("foreign-HOME Host pane authority must fail closed");
@@ -3010,12 +3024,11 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let _pane_url =
-            ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
+            ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:46234/internal/pane-ws");
 
-        let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let missing = pane_websocket_url_from_env()
             .expect_err("Host pane authority without runtime evidence must fail closed");
         assert!(missing.contains(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV));
@@ -3028,7 +3041,7 @@ mod tests {
             .expect("malformed runtime directory");
         std::fs::write(&malformed_runtime, "{}").expect("malformed runtime evidence");
         let _runtime =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &malformed_runtime);
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &malformed_runtime);
         let malformed = pane_websocket_url_from_env()
             .expect_err("malformed Host runtime evidence must fail closed");
         assert!(malformed.contains("malformed"), "{malformed}");
@@ -3037,7 +3050,7 @@ mod tests {
         let runtime_directory = home.path().join(".gwt/sessions/runtime/123/session.json");
         std::fs::create_dir_all(&runtime_directory).expect("runtime path directory");
         let _runtime =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_directory);
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_directory);
         let non_file = pane_websocket_url_from_env()
             .expect_err("Host runtime evidence must be a regular file");
         assert!(non_file.contains("malformed"), "{non_file}");
@@ -3049,20 +3062,19 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("container home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime = ScopedEnvVar::set(
+        let _home = ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             "/Users/host/.gwt/sessions/runtime/123/session.json",
         );
 
         for bridge in ["host.docker.internal", "host.containers.internal"] {
             let url = format!("ws://{bridge}:46234/internal/pane-ws");
-            let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, &url);
+            let _pane_url = ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, &url);
             assert_eq!(pane_websocket_url_from_env().unwrap(), url);
         }
 
-        let _pane_url = ScopedEnvVar::set(
+        let _pane_url = ScopedEnvOverride::set(
             GWT_PANE_WS_URL_ENV,
             "ws://example.test:46234/internal/pane-ws",
         );
@@ -3079,14 +3091,15 @@ mod tests {
         let isolated_home = tempfile::tempdir().expect("isolated home");
         let production_home = tempfile::tempdir().expect("production home");
         let repo = tempfile::tempdir().expect("repo");
-        let _home = ScopedEnvVar::set("HOME", isolated_home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", isolated_home.path());
-        let _runtime = ScopedEnvVar::set(
+        let _home = ScopedGwtHome::set(isolated_home.path());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             persist_runtime_evidence(production_home.path()),
         );
-        let _pane_url = ScopedEnvVar::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:9/internal/pane-ws");
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "foreign-capability");
+        let _pane_url =
+            ScopedEnvOverride::set(GWT_PANE_WS_URL_ENV, "ws://127.0.0.1:9/internal/pane-ws");
+        let _token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "foreign-capability");
         let commands = [
             PaneCommand::List,
             PaneCommand::Read {
@@ -3115,8 +3128,8 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _pane_url = ScopedEnvVar::unset(GWT_PANE_WS_URL_ENV);
-        let _hook_url = ScopedEnvVar::set(
+        let _pane_url = ScopedEnvOverride::unset(GWT_PANE_WS_URL_ENV);
+        let _hook_url = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             "http://127.0.0.1:61234/internal/hook-live",
         );
@@ -3132,7 +3145,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "agent-capability-secret-sentinel",
         );
@@ -3155,7 +3168,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "agent-capability-secret-sentinel",
         );
@@ -3534,7 +3547,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-read-capability",
         );
@@ -3602,7 +3615,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-read-capability",
         );
@@ -3669,7 +3682,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-read-capability",
         );
@@ -3734,7 +3747,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-read-capability",
         );
@@ -3805,7 +3818,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-read-capability",
         );
@@ -3953,7 +3966,8 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pane-list-token");
+        let _token =
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pane-list-token");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3987,7 +4001,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-list-capability",
         );
@@ -4016,7 +4030,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-list-capability",
         );
@@ -4100,7 +4114,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-list-capability",
         );
@@ -4170,7 +4184,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "pane-list-capability",
         );
@@ -4233,7 +4247,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "agent-capability-secret-sentinel",
         );
@@ -4298,7 +4312,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "agent-capability-secret-sentinel",
         );
@@ -4522,8 +4536,8 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _token =
-            ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-close-capability");
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "pm-session");
+            ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-close-capability");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "pm-session");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4595,28 +4609,10 @@ mod tests {
             .is_ok());
     }
 
-    #[test]
-    fn fleet_windows_rejects_foreign_empty_snapshot() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _runtime = ScopedEnvVar::set(
-            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
-            persist_runtime_evidence(home.path()),
-        );
-        let _token = ScopedEnvVar::set(
-            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
-            "fleet-scope-capability",
-        );
-        let project = tempfile::tempdir().unwrap();
-        let foreign = tempfile::tempdir().unwrap();
-        let snapshots = [
-            json!({"kind":"fleet_pane_list","project_root":foreign.path(),"panes":[]}),
-            json!({"kind":"fleet_pane_list","project_root":project.path(),"panes":[]}),
-        ];
+    /// Serve one scripted `fleet_pane_list` reply per connection.
+    fn serve_fleet_snapshots(
+        snapshots: Vec<Value>,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -4643,7 +4639,39 @@ mod tests {
                 }
             });
         });
-        let _url = ScopedEnvVar::set(
+        (address, server)
+    }
+
+    fn fleet_scope_env(home: &Path) -> (ScopedGwtHome, [ScopedEnvOverride; 2]) {
+        (
+            ScopedGwtHome::set(home),
+            [
+                ScopedEnvOverride::set(
+                    gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+                    persist_runtime_evidence(home),
+                ),
+                ScopedEnvOverride::set(
+                    gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+                    "fleet-scope-capability",
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn fleet_windows_rejects_foreign_empty_snapshot() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _env = fleet_scope_env(home.path());
+        let project = tempfile::tempdir().unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        let (address, server) = serve_fleet_snapshots(vec![
+            json!({"kind":"fleet_pane_list","project_root":foreign.path(),"panes":[]}),
+            json!({"kind":"fleet_pane_list","project_root":project.path(),"panes":[]}),
+        ]);
+        let _url = ScopedEnvOverride::set(
             GWT_PANE_WS_URL_ENV,
             format!("ws://{address}/internal/pane-ws"),
         );
@@ -4657,16 +4685,82 @@ mod tests {
         assert!(own_project.unwrap().is_empty());
     }
 
+    /// Issue #7350: in the workspace-home layout (`<home>/<repo>.git` bare plus
+    /// worktrees), the caller resolves the bare repository as its main root
+    /// while the backend principal reports the workspace home. Both name the
+    /// same project, so the snapshot must be accepted.
+    #[test]
+    fn fleet_windows_accepts_workspace_home_snapshot_for_bare_main_root() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _env = fleet_scope_env(home.path());
+        let workspace = tempfile::tempdir().unwrap();
+        let seed = workspace.path().join("seed");
+        let bare = workspace.path().join("repo.git");
+        let worktree = workspace.path().join("work/issue-1");
+        let git = |args: &[&str]| {
+            let args = [
+                &["-c", "user.name=t", "-c", "user.email=t@example.com"],
+                args,
+            ]
+            .concat();
+            let output = gwt_core::process::run_git_logged(&args, None).expect("git");
+            assert!(output.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", seed.to_str().unwrap()]);
+        git(&[
+            "-C",
+            seed.to_str().unwrap(),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        git(&[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ]);
+        std::fs::remove_dir_all(&seed).unwrap();
+        git(&[
+            "-C",
+            bare.to_str().unwrap(),
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "work/issue-1",
+            worktree.to_str().unwrap(),
+        ]);
+        let (address, server) = serve_fleet_snapshots(vec![json!({
+            "kind":"fleet_pane_list",
+            "project_root":workspace.path(),
+            "panes":[],
+        })]);
+        let _url = ScopedEnvOverride::set(
+            GWT_PANE_WS_URL_ENV,
+            format!("ws://{address}/internal/pane-ws"),
+        );
+        let observed = fleet_windows(&worktree.to_string_lossy());
+        server.join().unwrap();
+        assert_eq!(observed, Ok(Vec::new()));
+    }
+
     #[test]
     fn non_self_pane_close_consumes_backend_close_result() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "peer-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4707,11 +4801,11 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "peer-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4751,11 +4845,11 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "self-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4798,11 +4892,11 @@ mod tests {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "self-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4835,11 +4929,11 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "self-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5115,7 +5209,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5168,11 +5262,12 @@ mod tests {
                 &format!("ws://{address}/internal/pane-ws"),
                 None,
                 "codex-1",
-                "same operation body",
+                "same operation\nbody\n",
                 None,
             )
             .await;
             let mutations = server.await.expect("PM replay mock task");
+            assert_eq!(mutations[0]["text"], "same operation\nbody\n\r");
 
             let output = result.expect("replayed delivery succeeds");
             assert!(output.contains("pm message delivered to tab::codex-1"));
@@ -5193,7 +5288,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5304,7 +5399,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5364,7 +5459,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5422,7 +5517,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "self-close-capability",
         );
@@ -5434,8 +5529,8 @@ mod tests {
         runtime.block_on(async {
             for ambient_session in [None, Some("different-session")] {
                 let _session = match ambient_session {
-                    Some(session_id) => ScopedEnvVar::set(GWT_SESSION_ID_ENV, session_id),
-                    None => ScopedEnvVar::unset(GWT_SESSION_ID_ENV),
+                    Some(session_id) => ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id),
+                    None => ScopedEnvOverride::unset(GWT_SESSION_ID_ENV),
                 };
                 let project_root = "/repo/self";
                 let mut own = window("tab-self::agent-self", WindowPreset::Codex, Some("codex"));
@@ -5471,11 +5566,11 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "self-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5511,11 +5606,11 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "self-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5543,11 +5638,11 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set(
+        let _token = ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "peer-close-capability",
         );
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-self");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-self");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
