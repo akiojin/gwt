@@ -1239,7 +1239,32 @@ pub fn install_agent_launch(
     // entirely within the physical spawn, never across a GUI event handoff.
     let phase = super::launch::LaunchPhaseTimer::start("pty_spawn");
     let spawn = if monitor_admission {
-        crate::machine_agent_admission::with_admission(&input.sessions_dir, spawn_pane)
+        // A claimed implementation delivery can wait for capacity without
+        // spending an attempt. Review and answer delivery use their own retry
+        // identities and need to preserve their original requests.
+        let recheck_auto = input
+            .launch_feedback_context
+            .as_ref()
+            .filter(|feedback| {
+                feedback
+                    .issue_monitor_launch_binding_issue_number()
+                    .is_some()
+                    && feedback.issue_monitor_delivery_id.is_some()
+                    && feedback.issue_monitor_autonomous_handoff.is_none()
+            })
+            .is_some_and(|feedback| {
+                let root = feedback
+                    .issue_monitor_project_root
+                    .as_deref()
+                    .unwrap_or(&input.project_root);
+                let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+                crate::load_issue_monitor_prefs(&path).is_ok_and(|prefs| prefs.autonomous_mode)
+            });
+        crate::machine_agent_admission::with_admission(
+            &input.sessions_dir,
+            recheck_auto,
+            spawn_pane,
+        )
     } else {
         spawn_pane()
     };

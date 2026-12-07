@@ -497,21 +497,35 @@ fn read_snapshot(path: &Path) -> io::Result<MachineCapacitySnapshot> {
     serde_json::from_slice(&std::fs::read(path)?).map_err(io::Error::other)
 }
 
-/// Reuse the sampler's exact identities while the registry serializes new slots.
-/// This performs no process scan and takes no machine-policy writer lock.
-pub(crate) fn registry_assignment_census(
-) -> io::Result<Option<(Option<usize>, MachineSessionInventory)>> {
+fn read_current_machine_snapshot() -> io::Result<Option<MachineCapacitySnapshot>> {
     let snapshot = match read_snapshot(&snapshot_path()) {
         Ok(snapshot) => snapshot,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let now = epoch_seconds();
-    if !fresh(snapshot.observed_at, snapshot.expires_at, now)
-        || now.saturating_sub(snapshot.observed_at) >= SNAPSHOT_TTL_SECS
-    {
+    let current = fresh(snapshot.observed_at, snapshot.expires_at, now)
+        && now.saturating_sub(snapshot.observed_at) < SNAPSHOT_TTL_SECS;
+    Ok(current.then_some(snapshot))
+}
+
+/// Get the measured machine ceiling. Admission checks current live identities
+/// under the spawn lock because processes may have started since this sample.
+pub(crate) fn fresh_machine_budget() -> Option<usize> {
+    read_current_machine_snapshot()
+        .ok()
+        .flatten()
+        .filter(|snapshot| snapshot.inventory.uncertainties.is_empty())
+        .and_then(|snapshot| snapshot.machine_budget)
+}
+
+/// Reuse the sampler's exact identities while the registry serializes new slots.
+/// This performs no process scan and takes no machine-policy writer lock.
+pub(crate) fn registry_assignment_census(
+) -> io::Result<Option<(Option<usize>, MachineSessionInventory)>> {
+    let Some(snapshot) = read_current_machine_snapshot()? else {
         return Ok(None);
-    }
+    };
     if !snapshot.inventory.uncertainties.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,

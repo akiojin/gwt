@@ -9,19 +9,24 @@ use crate::{
     session_inventory::{MachineSessionInventory, MachineSessionRole},
 };
 
+pub(crate) const AUTO_CAPACITY_HOLD_PREFIX: &str = "Machine Agent Auto capacity hold:";
+
 /// Call from a blocking worker. The callback must publish the child's durable
 /// runtime identity before returning success; no reservation survives this call.
 pub fn with_admission<T>(
     sessions_dir: &Path,
+    unattended: bool,
     spawn: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     with_inventory(
+        unattended,
         || crate::session_inventory::observe_machine_sessions(sessions_dir),
         spawn,
     )
 }
 
 fn with_inventory<T>(
+    unattended: bool,
     observe: impl FnOnce() -> MachineSessionInventory,
     spawn: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -38,31 +43,55 @@ fn with_inventory<T>(
     // authoritative setting only after obtaining the machine-wide spawn fence.
     let policy = crate::machine_agent_settings::ensure_migrated()
         .map_err(|error| format!("Machine agent admission cannot read its policy: {error}; repair machine agent settings before retrying"))?;
-    if policy.mode == IssueMonitorMaxActiveMode::Manual {
-        let limit = policy
-            .manual_limit
-            .ok_or("Machine agent Manual limit is unavailable")?;
-        let inventory = observe();
-        if !inventory.uncertainties.is_empty() {
-            let reasons = inventory
-                .uncertainties
-                .iter()
-                .map(|uncertainty| uncertainty.reason.as_str())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(format!("Machine agent Manual admission cannot verify live workers ({reasons}). Wait for a fresh live observation or switch to Auto."));
-        }
-        let workers = inventory
-            .sessions
+    let manual = policy.mode == IssueMonitorMaxActiveMode::Manual;
+    let limit = if manual {
+        Some(
+            policy
+                .manual_limit
+                .ok_or("Machine agent Manual limit is unavailable")?,
+        )
+    } else if unattended {
+        crate::agent_capacity::fresh_machine_budget()
+    } else {
+        None
+    };
+    let Some(limit) = limit else {
+        // The Monitor's accepted limit still applies when its Auto sample is
+        // incomplete or has expired (Issue #5399).
+        return spawn();
+    };
+
+    let inventory = observe();
+    if !inventory.uncertainties.is_empty() {
+        let reasons = inventory
+            .uncertainties
             .iter()
-            .filter(|session| session.role != MachineSessionRole::Pm)
-            .count();
-        if workers >= limit {
-            return Err(format!("Machine agent Manual limit reached: {workers}/{limit} live non-PM workers across projects. Wait for a worker to finish, raise the Manual limit, or switch to Auto."));
-        }
+            .map(|uncertainty| uncertainty.reason.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = if manual {
+            format!("Machine agent Manual admission cannot verify live workers ({reasons}). Wait for a fresh live observation or switch to Auto.")
+        } else {
+            format!("{AUTO_CAPACITY_HOLD_PREFIX} cannot verify live processes ({reasons}). Wait for a fresh live observation.")
+        };
+        return Err(message);
     }
+    let live = inventory
+        .sessions
+        .iter()
+        .filter(|session| !manual || session.role != MachineSessionRole::Pm)
+        .count();
+    if live >= limit {
+        let message = if manual {
+            format!("Machine agent Manual limit reached: {live}/{limit} live non-PM workers across projects. Wait for a worker to finish, raise the Manual limit, or switch to Auto.")
+        } else {
+            format!("{AUTO_CAPACITY_HOLD_PREFIX} {live}/{limit} live processes across projects. Wait for a process to exit.")
+        };
+        return Err(message);
+    }
+
     spawn()
 }
 
@@ -134,6 +163,64 @@ mod tests {
     }
 
     #[test]
+    fn auto_counts_live_processes_after_the_measured_snapshot() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let capacity_path = gwt_core::paths::gwt_home().join("machine-state/agent-capacity.json");
+        fs::create_dir_all(capacity_path.parent().unwrap()).unwrap();
+        fs::write(
+            capacity_path,
+            serde_json::json!({
+                "observed_at": now,
+                "expires_at": now + 30,
+                "machine_budget": 3
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(crate::agent_capacity::fresh_machine_budget(), Some(3));
+
+        let mut implementation = worker("project-a", MachineSessionRole::Implementation);
+        implementation.session.issue_number = Some(3200);
+        let mut review = worker("project-a-review", MachineSessionRole::Review);
+        review.project_root = implementation.project_root.clone();
+        review.session.issue_number = implementation.session.issue_number;
+        review.session.child_pid = 3;
+        let mut other_project = worker("project-b", MachineSessionRole::Implementation);
+        other_project.session.child_pid = 4;
+        let sessions = [implementation, review, other_project];
+        let observe = |count| MachineSessionInventory {
+            sessions: sessions[..count].to_vec(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            with_inventory(false, || observe(3), || Ok("attended spawn")),
+            Ok("attended spawn")
+        );
+        let refusal = with_inventory(true, || observe(3), || Ok("unexpected spawn")).unwrap_err();
+        assert!(refusal.contains("3/3"), "{refusal}");
+        assert_eq!(
+            with_inventory(
+                true,
+                || observe(2),
+                || {
+                    assert_admission_locked();
+                    Ok("replacement admitted")
+                }
+            ),
+            Ok("replacement admitted")
+        );
+    }
+
+    #[test]
     fn projects_compete_for_the_final_manual_slot_under_the_shared_file_lock() {
         let _env = crate::env_test_lock()
             .lock()
@@ -153,6 +240,7 @@ mod tests {
                     let _home = ScopedGwtHome::set(home);
                     start.wait();
                     with_inventory(
+                        true,
                         || {
                             assert_admission_locked();
                             MachineSessionInventory {
@@ -201,7 +289,7 @@ mod tests {
         };
         manual(3);
         assert_eq!(
-            with_inventory(inventory, || {
+            with_inventory(true, inventory, || {
                 assert_admission_locked();
                 Err::<(), _>("spawn failed".into())
             }),
@@ -215,11 +303,11 @@ mod tests {
             .expect("a failed callback releases the shared lock"),
         );
         assert_eq!(
-            with_inventory(inventory, || Ok("recovered")).unwrap(),
+            with_inventory(true, inventory, || Ok("recovered")).unwrap(),
             "recovered"
         );
         manual(2);
-        let refusal = with_inventory(inventory, || -> Result<(), String> {
+        let refusal = with_inventory(true, inventory, || -> Result<(), String> {
             panic!("full cap must refuse before spawn")
         })
         .unwrap_err();
@@ -256,6 +344,7 @@ mod tests {
             );
             assert!(observed.sessions.is_empty());
             let result = with_inventory(
+                true,
                 || MachineSessionInventory {
                     uncertainties: observed.uncertainties,
                     ..Default::default()
@@ -279,6 +368,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         manual(4);
         let refusal = with_inventory(
+            true,
             || MachineSessionInventory {
                 uncertainties: vec![SessionObservationUncertainty {
                     runtime_path: PathBuf::from("unknown.json"),
@@ -298,6 +388,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             with_inventory(
+                true,
                 || panic!("Auto keeps measured admission upstream"),
                 || Ok("allowed")
             )
@@ -333,7 +424,7 @@ mod tests {
         );
         manual(8);
         assert_eq!(
-            with_admission(&sessions, || Ok("launched")).unwrap(),
+            with_admission(&sessions, true, || Ok("launched")).unwrap(),
             "launched"
         );
 
@@ -341,7 +432,7 @@ mod tests {
         runtime.child_started_at = Some(started);
         runtime.save(&path).unwrap();
         manual(1);
-        let refusal = with_admission(&sessions, || -> Result<(), String> {
+        let refusal = with_admission(&sessions, true, || -> Result<(), String> {
             panic!("the live worker already occupies the Manual slot")
         })
         .unwrap_err();
