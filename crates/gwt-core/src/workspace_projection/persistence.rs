@@ -5116,11 +5116,7 @@ impl WorkItemsIntakeSnapshot {
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
         // A valid snapshot may intentionally omit a close rejected by the fold.
         // Only a missing or unusable snapshot calls for complete-source repair.
-        if matching_close_projection_snapshot(previous, proofs)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        if has_matching_close_projection_snapshot(previous, proofs) {
             return Ok(false);
         }
         has_compacted_machine_local_closes(projection, close_content)
@@ -9939,11 +9935,7 @@ pub fn workspace_close_projection_needs_rebuild(
     validate_workspace_local_close_path(&proofs_path)?;
     let previous = read_intake_snapshot_file(works_path)?;
     let proofs = read_intake_snapshot_file(&proofs_path)?;
-    if matching_close_projection_snapshot(previous.as_deref(), proofs.as_deref())
-        .ok()
-        .flatten()
-        .is_some()
-    {
+    if has_matching_close_projection_snapshot(previous.as_deref(), proofs.as_deref()) {
         return Ok(false);
     }
     let (Some(previous), Some(closes)) = (previous, read_intake_snapshot_file(close_path)?) else {
@@ -10076,6 +10068,46 @@ fn close_projection_snapshot_for_hash(
         return Err(GwtError::Other("ambiguous close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
     Ok(found)
+}
+
+/// Whether exactly one proof snapshot is bound to these Works bytes.
+///
+/// Callers that only ask this question do not need the snapshots' events,
+/// which are most of a proof file that reaches hundreds of megabytes; reading
+/// just each snapshot's hash keeps the version, count and ambiguity checks of
+/// [`close_projection_snapshot_for_hash`] (Issue #8121).
+fn has_matching_close_projection_snapshot(
+    projection: Option<&[u8]>,
+    proofs: Option<&[u8]>,
+) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Snapshot {
+        projection_hash: String,
+        #[serde(rename = "events")]
+        _events: serde::de::IgnoredAny,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Proofs {
+        version: u32,
+        snapshots: Vec<Snapshot>,
+    }
+    let (Some(projection), Some(proofs)) = (projection, proofs) else {
+        return false;
+    };
+    let Ok(proofs) = serde_json::from_slice::<Proofs>(proofs) else {
+        return false;
+    };
+    let hash = close_projection_hash(projection);
+    proofs.version == 1
+        && proofs.snapshots.len() <= 2
+        && proofs
+            .snapshots
+            .iter()
+            .filter(|snapshot| snapshot.projection_hash == hash)
+            .count()
+            == 1
 }
 
 fn load_matching_close_projection_snapshot(
