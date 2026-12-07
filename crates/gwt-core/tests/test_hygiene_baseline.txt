@@ -10,21 +10,6 @@
 # Entries are keyed by enclosing function rather than by line number, so
 # unrelated edits above a violation do not churn this file. Once a listed
 # context stops violating, its row must be deleted or the gate fails.
-short-wall-clock|crates/gwt-core/src/index_coordinator.rs|wait_until
-short-wall-clock|crates/gwt-core/src/operation_deadline.rs|contended_file_lock_stops_at_the_shared_deadline
-short-wall-clock|crates/gwt-core/src/process_console/spawn.rs|wait_for_process_exit
-short-wall-clock|crates/gwt-core/src/test_support.rs|write_executable_script_is_immediately_executable_under_concurrent_forks
-short-wall-clock|crates/gwt-core/src/update.rs|wait_for_pid_exit_times_out_while_process_runs
-short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|<module>
-short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|refresh_broker_coalesces_one_thousand_quiet_events_to_latest_snapshot_and_deadline
-short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|run_helper_role
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_coalesces_into_a_running_issue_job
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_publishes_failure_when_spawn_is_impossible
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_runs_issue_index_through_the_coordinator
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure
-short-wall-clock|crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log
-short-wall-clock|crates/gwt-core/tests/process_console_filter.rs|process_line_events_are_excluded_from_canonical_log_file
 short-wall-clock|crates/gwt/src/app_runtime/persist_dispatcher.rs|suppresses_identical_snapshot_while_pending
 short-wall-clock|crates/gwt/src/app_runtime/persist_dispatcher.rs|worker_waits_full_coalesce_window_before_writing
 short-wall-clock|crates/gwt/src/app_runtime/tests.rs|wait_for_active_work_prepare_completions

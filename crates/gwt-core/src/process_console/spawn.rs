@@ -2723,7 +2723,8 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_for_process_exit(pid: u32) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
+        let deadline = std::time::Instant::now() + crate::deadline_budget::HANG_GUARD;
         while std::time::Instant::now() < deadline {
             let status = crate::process::hidden_command("kill")
                 .args(["-0", &pid.to_string()])
@@ -2734,7 +2735,7 @@ mod tests {
             if !status.success() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(100));
         }
         panic!("process {pid} remained alive after deadline cleanup");
     }

@@ -55,6 +55,7 @@ fn process_line_events_are_excluded_from_canonical_log_file() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut content = std::fs::read_to_string(&log_path).unwrap_or_default();
     while !content.contains("summary should appear on disk") && Instant::now() < deadline {
+        // test-hygiene: allow-short-duration Polling interval while the flushed log becomes visible; the content decides.
         std::thread::sleep(Duration::from_millis(20));
         content = std::fs::read_to_string(&log_path).unwrap_or_default();
     }

@@ -1374,6 +1374,7 @@ mod tests {
                         // forked child only sleeps before it execs.
                         unsafe {
                             command.pre_exec(|| {
+                                // test-hygiene: allow-short-duration Widens the child's fork-to-exec window; no assertion reads it.
                                 std::thread::sleep(std::time::Duration::from_millis(2));
                                 Ok(())
                             });

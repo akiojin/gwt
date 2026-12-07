@@ -26,6 +26,7 @@ use gwt_core::index_coordinator::{
     INTERACTIVE_SEARCH_ADMISSION_DEADLINE, MAX_CONSECUTIVE_INTERACTIVE_HEAVY_GRANTS,
 };
 
+// test-hygiene: allow-short-duration Polling interval inside deadline loops; the observed condition decides.
 const POLL: Duration = Duration::from_millis(25);
 
 // ---------------------------------------------------------------------------
@@ -260,7 +261,7 @@ fn run_helper_role(role: &str) {
                 .acquire_heavy_with_ttl(Duration::from_secs(20), ttl)
                 .expect("helper: acquire issues index heavy lease");
             publish_marker(&ready, b"ready").expect("helper: write ready marker");
-            let yielded = heavy.hold_while(Duration::from_millis(25), || !stop.exists());
+            let yielded = heavy.hold_while(POLL, || !stop.exists());
             // Best-effort: a parent that already failed takes its arena with
             // it, and a helper that panics on the missing file would bury the
             // parent's diagnosis under its own.
@@ -389,12 +390,14 @@ fn run_helper_role(role: &str) {
                 let guard = expect_owner(admission);
                 if let Ok(lease) = guard.acquire_heavy(Duration::from_millis(500)) {
                     locked_counter_add(&ledger, 1);
+                    // test-hygiene: allow-short-duration Simulated lease hold of the background worker; only the tally is asserted.
                     std::thread::sleep(Duration::from_millis(20));
                     lease.release().expect("helper: release background lease");
                 }
                 guard
                     .complete(JobOutcome::Completed)
                     .expect("helper: complete background job");
+                // test-hygiene: allow-short-duration Pause between background requests; only the tally is asserted.
                 std::thread::sleep(Duration::from_millis(5));
             }
             write_result("done");
@@ -2751,13 +2754,15 @@ fn refresh_broker_coalesces_one_thousand_quiet_events_to_latest_snapshot_and_dea
     let arena = TestArena::new();
     let (broker, clock) = open_refresh_broker(&arena);
     let target = overlay_refresh_target("repo-a", "wt-1");
+    // test-hygiene: allow-short-duration One tick of the injected broker clock; no real time passes.
+    let tick = Duration::from_millis(1);
 
     for epoch in 1..=1_000 {
         broker
             .submit(dirty_refresh_intent(target.clone(), epoch))
             .expect("submit dirty refresh intent");
         if epoch < 1_000 {
-            clock.advance(Duration::from_millis(1));
+            clock.advance(tick);
         }
     }
     let last_event_at = clock.now_millis();
@@ -2788,7 +2793,7 @@ fn refresh_broker_coalesces_one_thousand_quiet_events_to_latest_snapshot_and_dea
         "quiet deadline is measured from the latest epoch and is not reset by a delayed old event"
     );
 
-    clock.advance(REFRESH_QUIET_PERIOD - stale_delay - Duration::from_millis(1));
+    clock.advance(REFRESH_QUIET_PERIOD - stale_delay - tick);
     assert!(
         broker
             .claim_next()
@@ -2796,7 +2801,7 @@ fn refresh_broker_coalesces_one_thousand_quiet_events_to_latest_snapshot_and_dea
             .is_none(),
         "the one thousand events must start no work before the quiet deadline"
     );
-    clock.advance(Duration::from_millis(1));
+    clock.advance(tick);
     let claim = broker
         .claim_next()
         .expect("claim at deadline")

@@ -4393,7 +4393,7 @@ mod tests {
         let mock = MockProcessExecutor::new();
         mock.set_default_response(ProcessOutput::succeeded());
 
-        let err = wait_for_pid_exit(4242, Duration::from_millis(0), &mock).unwrap_err();
+        let err = wait_for_pid_exit(4242, Duration::ZERO, &mock).unwrap_err();
         assert!(
             err.contains("Timed out waiting for process 4242"),
             "got: {err}"
