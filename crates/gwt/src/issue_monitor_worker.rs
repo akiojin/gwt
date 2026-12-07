@@ -4423,11 +4423,47 @@ pub fn load_cached_issue_monitor_candidate(
 /// Resolve continuity from the existing cached owner contract without a fetch.
 pub fn cached_agent_member_spec_owner(project_root: &Path, issue_number: u64) -> Option<u64> {
     let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)?;
-    let cache = Cache::new(root);
+    spec_owner_in_cache(&root, issue_number)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SPEC_OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type SpecOwners = HashMap<(std::path::PathBuf, u64), (gwt_github::IssueSummaryStamp, Option<u64>)>;
+
+fn spec_owner_in_cache(root: &Path, issue_number: u64) -> Option<u64> {
+    static OWNERS: OnceLock<Mutex<SpecOwners>> = OnceLock::new();
+    let owners = OWNERS.get_or_init(Mutex::default);
+    let cache = Cache::new(root.to_path_buf());
     let number = IssueNumber(issue_number);
+    let key = (root.to_path_buf(), issue_number);
+    // Stamp before reading: a write in between leaves the older stamp, which
+    // the next lookup rejects.
+    let stamp = cache.summary_stamp(number);
+    if let Some(stamp) = &stamp {
+        let owners = owners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, owner)) = owners.get(&key).filter(|(seen, _)| seen == stamp) {
+            return *owner;
+        }
+    }
+    #[cfg(test)]
+    SPEC_OWNER_READS.with(|reads| reads.set(reads.get() + 1));
     let summary = cache.load_summary(number)?;
+    let remember = |owner: Option<u64>| {
+        if let Some(stamp) = stamp {
+            owners
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(key, (stamp, owner));
+        }
+        owner
+    };
     if summary.labels.iter().any(|label| label == "gwt-spec") {
-        return Some(issue_number);
+        return remember(Some(issue_number));
     }
     // A legacy, differently cased SPEC label assembled its comment-backed
     // sections before looking for Related SPECs. Preserve that rare fallback.
@@ -4443,7 +4479,9 @@ pub fn cached_agent_member_spec_owner(project_root: &Path, issue_number: u64) ->
             .as_deref()
             .and_then(crate::knowledge_bridge::parent_spec_from_body);
     }
-    crate::knowledge_bridge::parent_spec_from_body(&summary.body)
+    remember(crate::knowledge_bridge::parent_spec_from_body(
+        &summary.body,
+    ))
 }
 
 /// Read only the target's cached dependency evidence, recording each source
@@ -6255,6 +6293,32 @@ pub(crate) mod tests {
         assert_eq!(issues[0].state, IssueMonitorIssueState::Closed);
         assert_eq!(issues[0].labels, vec!["bug"]);
         assert_eq!(issues[0].readiness, IssueMonitorReadiness::NotApplicable);
+    }
+
+    /// The schedule asks for the owner of every Issue a Session ever worked on,
+    /// on every scan.
+    #[test]
+    fn the_spec_owner_of_an_unchanged_cached_issue_is_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        let mut issue = structured_spec(42, "2026-11-08T15:39:00Z", "Plan", "");
+        issue.labels = vec!["bug".to_string()];
+        issue.body = "## Related SPECs\n\n#3671\n".to_string();
+        cache.write_snapshot(&issue).unwrap();
+        let reads = || SPEC_OWNER_READS.with(std::cell::Cell::get);
+        let before = reads();
+
+        assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(3671));
+        assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(3671));
+        assert_eq!(reads() - before, 1);
+        assert_eq!(spec_owner_in_cache(dir.path(), 43), None, "not cached");
+
+        issue.body = "## Related SPECs\n\nSPEC-2805 (moved)\n".to_string();
+        cache.write_snapshot(&issue).unwrap();
+        assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(2805));
+        issue.labels = vec!["gwt-spec".to_string()];
+        cache.write_snapshot(&issue).unwrap();
+        assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(42));
     }
 
     #[test]

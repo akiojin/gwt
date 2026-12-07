@@ -166,6 +166,14 @@ impl SummaryFileStamp {
     }
 }
 
+/// The files `Cache::load_summary` reads, without reading them. An equal
+/// stamp means an equal summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueSummaryStamp {
+    meta: SummaryFileStamp,
+    body: SummaryFileStamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SummaryCacheKey {
     root: SummaryFileStamp,
@@ -938,6 +946,15 @@ impl Cache {
     }
 
     /// Read the same Issue fields as the list view without opening comments.
+    /// `None` when `load_summary` has nothing complete to read.
+    pub fn summary_stamp(&self, number: IssueNumber) -> Option<IssueSummaryStamp> {
+        let directory = self.issue_dir(number);
+        Some(IssueSummaryStamp {
+            meta: SummaryFileStamp::read(&directory.join("meta.json")).ok()??,
+            body: SummaryFileStamp::read(&directory.join("body.md")).ok()??,
+        })
+    }
+
     pub fn load_summary(&self, number: IssueNumber) -> Option<IssueSummary> {
         let directory = self.issue_dir(number);
         if !directory.is_dir() {
