@@ -8760,15 +8760,28 @@ impl<'a> LocalCloseRecoveryFilter<'a> {
             )
     }
 
+    #[cfg(test)]
     fn select(
         &self,
         works_path: &Path,
         events_path: &Path,
         bytes: &[u8],
         cache: &Mutex<Option<LocalCloseCandidateOffsets>>,
+        decode: impl FnMut(&[u8]) -> Result<WorkEvent>,
+    ) -> Result<Vec<WorkEvent>> {
+        let ledger_hash = Sha256::digest(bytes).into();
+        self.select_hashed(works_path, events_path, (bytes, ledger_hash), cache, decode)
+    }
+
+    /// [`Self::select`] for a ledger whose SHA-256 the caller already holds.
+    fn select_hashed(
+        &self,
+        works_path: &Path,
+        events_path: &Path,
+        (bytes, ledger_hash): (&[u8], [u8; 32]),
+        cache: &Mutex<Option<LocalCloseCandidateOffsets>>,
         mut decode: impl FnMut(&[u8]) -> Result<WorkEvent>,
     ) -> Result<Vec<WorkEvent>> {
-        let ledger_hash: [u8; 32] = Sha256::digest(bytes).into();
         let hit = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -8828,17 +8841,17 @@ fn recover_unprojected_workspace_work_events_locked(
 ) -> Result<bool> {
     static LAST_SELECTION: Mutex<Option<LocalCloseCandidateOffsets>> = Mutex::new(None);
     repair_jsonl_tail(events_path)?;
-    let bytes = match fs::read(events_path) {
-        Ok(bytes) if !bytes.is_empty() => bytes,
+    let (bytes, ledger_hash) = match super::read_close_log(events_path) {
+        Ok((bytes, hash)) if !bytes.is_empty() => (bytes, hash),
         Ok(_) => return Ok(false),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
     let filter = LocalCloseRecoveryFilter::new(projection)?;
-    let durable_events = filter.select(
+    let durable_events = filter.select_hashed(
         work_items_path,
         events_path,
-        &bytes,
+        (&bytes, ledger_hash),
         &LAST_SELECTION,
         decode_machine_local_close_event,
     )?;

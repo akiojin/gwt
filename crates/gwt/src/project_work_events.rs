@@ -1161,16 +1161,27 @@ where
     let close_path = work_items_path
         .parent()
         .map(|parent| parent.join("work-events-closed.jsonl"));
-    let mut pending_local_lifecycle = match close_path.as_ref().map(std::fs::read_to_string) {
-        Some(Ok(content)) if !content.is_empty() => {
+    // Explicit repair and a full rebuild verify the log itself; every other
+    // pass may reuse the fingerprint recorded for its unchanged length and
+    // modification time instead of reading it (Issue #8121).
+    let verify_close_log = repair.is_some() || rebuild_required;
+    let close_fingerprint = close_path.as_ref().map(|path| {
+        if verify_close_log {
+            std::fs::read_to_string(path)
+                .map(|content| (!content.is_empty()).then(|| content_fingerprint(&content)))
+        } else {
+            gwt_core::workspace_projection::close_log_fingerprint(path)
+        }
+    });
+    let mut pending_local_lifecycle = match close_fingerprint {
+        Some(Ok(Some(fingerprint))) => {
             let key = format!(
                 "{SOURCE_LOCAL_LIFECYCLE}{}",
                 close_path.as_ref().unwrap().display()
             );
-            let fingerprint = content_fingerprint(&content);
             Some((key, fingerprint))
         }
-        Some(Ok(_)) | None => None,
+        Some(Ok(None)) | None => None,
         Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
         Some(Err(error)) => {
             tracing::warn!(%error, "work events ingest: local lifecycle log read failed");

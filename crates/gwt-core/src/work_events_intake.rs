@@ -29,10 +29,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::{GwtError, Result, WorkspaceStateLoadError, WorkspaceStateLoadErrorKind};
 use crate::workspace_projection::{
     decode_workspace_work_event_line, load_workspace_work_items_from_path,
-    machine_local_close_event_matches_projected_lifecycle, resolve_workspace_work_event_container,
-    workspace_execution_container_same, DecodedWorkspaceWorkEvent, DuplicateWorkEventProvenance,
-    WorkEvent, WorkEventApplyOutcome, WorkEventKind, WorkItem, WorkItemsIntakeSnapshot,
-    WorkItemsProjection, WorkspaceExecutionContainerRef, WorkspaceStatusCategory,
+    machine_local_close_event_matches_projected_lifecycle, recorded_close_log_fingerprint,
+    resolve_workspace_work_event_container, workspace_execution_container_same,
+    DecodedWorkspaceWorkEvent, DuplicateWorkEventProvenance, WorkEvent, WorkEventApplyOutcome,
+    WorkEventKind, WorkItem, WorkItemsIntakeSnapshot, WorkItemsProjection,
+    WorkspaceExecutionContainerRef, WorkspaceStatusCategory,
 };
 
 /// Per-run accounting so callers (and tests) can see what happened.
@@ -476,7 +477,12 @@ pub fn ingest_work_event_sources_with_local_path(
     let snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, local_path)?;
     let shared_sources = shared_sources.into_iter().collect::<Vec<_>>();
     let local_content = snapshot.local_content()?;
-    let local_fingerprint = local_content.map(content_fingerprint);
+    // The commit below publishes only while the log still holds these bytes.
+    let local_fingerprint = local_content.map(|content| {
+        local_path
+            .and_then(|path| recorded_close_log_fingerprint(path, content.len()))
+            .unwrap_or_else(|| content_fingerprint(content))
+    });
     let (report, projection) =
         prepare_ingested_work_events(&snapshot, shared_sources, local_content)?;
     let prepared = projection
