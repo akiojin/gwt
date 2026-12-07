@@ -578,7 +578,6 @@ process-env-write|crates/gwt/src/cli/verification_record.rs|verify_run_strips_li
 process-env-write|crates/gwt/src/cli/verification_record.rs|work_event_diagnosis_scan_reuses_result_until_the_store_changes
 process-env-write|crates/gwt/src/cli/verification_record.rs|work_event_dirty_paths_reads_ignored_shards_with_one_git_process
 process-env-write|crates/gwt/src/cli/verification_record/driver.rs|configured_and_command_output_drivers_require_pinning
-process-env-write|crates/gwt/src/cli/workspace.rs|env_guard
 process-env-write|crates/gwt/src/daemon_runtime.rs|execution_continuation_never_follows_redirects_or_forwards_its_bearer
 process-env-write|crates/gwt/src/daemon_runtime.rs|execution_continuation_preserves_bounded_safe_rejection_diagnostics
 process-env-write|crates/gwt/src/daemon_runtime.rs|forward_hook_ignores_corrupt_session_metadata

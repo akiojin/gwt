@@ -1676,7 +1676,7 @@ pub(super) fn run<E: CliEnv>(
                     Err(error) => return emit_workspace_bridge_error(out, &error),
                 }
             } else {
-                if std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
+                if gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
                     return Err(string_error(
                         "managed workspace.reopen requires its Host bridge capability".to_string(),
                     ));
@@ -1727,7 +1727,7 @@ pub(super) fn run<E: CliEnv>(
                     Err(error) => return emit_workspace_bridge_error(out, &error),
                 }
             } else {
-                if std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
+                if gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_some() {
                     return Err(string_error(
                         "managed workspace.repair_close_proof requires its Host bridge capability"
                             .to_string(),
@@ -5004,11 +5004,10 @@ pub(crate) mod tests {
     }
 
     struct WorkspaceTestEnvGuard {
-        _forward_url: gwt_core::test_support::ScopedEnvVar,
-        _forward_token: gwt_core::test_support::ScopedEnvVar,
-        _runtime_path: gwt_core::test_support::ScopedEnvVar,
-        // Declared last so environment guards restore their values before the
-        // process-global environment lock is released.
+        _forward_url: gwt_core::test_support::ScopedEnvOverride,
+        _forward_token: gwt_core::test_support::ScopedEnvOverride,
+        _runtime_path: gwt_core::test_support::ScopedEnvOverride,
+        // Git subprocesses still inherit the process environment.
         _lock: gwt_core::test_support::EnvLockGuard,
     }
 
@@ -5017,13 +5016,13 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         WorkspaceTestEnvGuard {
-            _forward_url: gwt_core::test_support::ScopedEnvVar::unset(
+            _forward_url: gwt_core::test_support::ScopedEnvOverride::unset(
                 gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             ),
-            _forward_token: gwt_core::test_support::ScopedEnvVar::unset(
+            _forward_token: gwt_core::test_support::ScopedEnvOverride::unset(
                 gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             ),
-            _runtime_path: gwt_core::test_support::ScopedEnvVar::unset(
+            _runtime_path: gwt_core::test_support::ScopedEnvOverride::unset(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             ),
             _lock: lock,
