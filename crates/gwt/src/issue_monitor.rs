@@ -3151,6 +3151,11 @@ pub struct IssueMonitorDependencyObservation {
     pub completed: Option<bool>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static DEPENDENCY_SOURCE_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl IssueMonitorDependencyObservation {
     pub fn new(issue: &IssueMonitorIssue, completed: Option<bool>) -> Self {
         let mut labels = issue
@@ -3160,6 +3165,8 @@ impl IssueMonitorDependencyObservation {
             .collect::<Vec<_>>();
         labels.sort();
         labels.dedup();
+        #[cfg(test)]
+        DEPENDENCY_SOURCE_HASHES.with(|count| count.set(count.get() + 1));
         // URL is live-only; title is presentation. The remaining inputs are
         // shared by live/cache dependency and completion classification.
         let source = serde_json::json!([
@@ -5801,6 +5808,10 @@ pub struct IssueMonitorState {
     dependency_facts: BTreeMap<u64, IssueMonitorDependencyFacts>,
     #[serde(skip)]
     dependency_completions: BTreeMap<u64, IssueMonitorDependencyObservation>,
+    /// Issues whose current facts are exactly what this scan's bulk observation
+    /// read from its candidate list; any later single observation removes them.
+    #[serde(skip)]
+    scan_observed_dependency_facts: BTreeSet<u64>,
     legacy_git_launch_failure_migration_version: u32,
     /// Exact failure fingerprints removed by an in-memory migration that has
     /// not necessarily committed yet. An older concurrent snapshot may merge
@@ -9340,6 +9351,7 @@ impl IssueMonitorState {
             inbox: Vec::new(),
             dependency_facts: BTreeMap::new(),
             dependency_completions: BTreeMap::new(),
+            scan_observed_dependency_facts: BTreeSet::new(),
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
             legacy_git_launch_failure_migration_tombstones: BTreeMap::new(),
@@ -15697,13 +15709,26 @@ impl IssueMonitorState {
     /// never inherits positive or inconclusive completion observations.
     pub fn observe_dependency_candidates(&mut self, issues: &[IssueMonitorIssue]) {
         self.dependency_facts.clear();
+        self.scan_observed_dependency_facts.clear();
         self.dependency_completions.clear();
+        let mut repeated = BTreeSet::new();
         for issue in issues {
-            self.observe_dependency_candidate(issue);
+            if !self.scan_observed_dependency_facts.insert(issue.number) {
+                repeated.insert(issue.number);
+            }
+            self.observe_dependency_facts(issue);
         }
+        // A number listed twice keeps the facts of its last entry only.
+        self.scan_observed_dependency_facts
+            .retain(|number| !repeated.contains(number));
     }
 
     fn observe_dependency_candidate(&mut self, issue: &IssueMonitorIssue) {
+        self.scan_observed_dependency_facts.remove(&issue.number);
+        self.observe_dependency_facts(issue);
+    }
+
+    fn observe_dependency_facts(&mut self, issue: &IssueMonitorIssue) {
         let facts = IssueMonitorDependencyFacts {
             declarations: parse_issue_monitor_dependencies(
                 issue.body.as_deref().unwrap_or(""),
@@ -20823,6 +20848,19 @@ impl IssueMonitorState {
 
     pub fn record_candidate(&mut self, issue: IssueMonitorIssue) {
         self.observe_dependency_candidate(&issue);
+        self.record_observed_candidate(issue);
+    }
+
+    /// Record an entry of the list this scan's bulk observation just read. Its
+    /// facts are reused unless something observed the Issue again since then.
+    fn record_scanned_candidate(&mut self, issue: IssueMonitorIssue) {
+        if !self.scan_observed_dependency_facts.contains(&issue.number) {
+            self.observe_dependency_candidate(&issue);
+        }
+        self.record_observed_candidate(issue);
+    }
+
+    fn record_observed_candidate(&mut self, issue: IssueMonitorIssue) {
         let issue_number = issue.number;
         let allowed = self.allows_issue_labels(&issue);
         if !allowed {
@@ -29708,7 +29746,7 @@ pub fn scan_issue_monitor_candidates(
             // this shared scan loop.
             monitor.closure_held.insert(issue.number);
             if has_queue_label(issue) {
-                monitor.record_candidate(issue.clone());
+                monitor.record_scanned_candidate(issue.clone());
                 if let Some(item) = monitor
                     .inbox
                     .iter_mut()
@@ -29741,7 +29779,7 @@ pub fn scan_issue_monitor_candidates(
             summary.skipped += 1;
             continue;
         }
-        monitor.record_candidate(issue.clone());
+        monitor.record_scanned_candidate(issue.clone());
         if monitor.inbox_item(issue.number).is_some_and(|item| {
             matches!(
                 item.state,
@@ -31074,6 +31112,49 @@ mod tests {
             readiness: IssueMonitorReadiness::NotApplicable,
             updated_at: Some("2026-08-01T00:00:00Z".to_string()),
         }
+    }
+
+    #[test]
+    fn one_scan_hashes_each_candidate_once() {
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        let candidates = [41, 42, 43].map(|number| {
+            let mut candidate = issue(number);
+            candidate.labels = vec![gwt_github::issue_auto_claim::QUEUED_LABEL.into()];
+            candidate
+        });
+        DEPENDENCY_SOURCE_HASHES.with(|count| count.set(0));
+        scan_issue_monitor_candidates(&mut monitor, &candidates, IDLE_NOW);
+        for candidate in &candidates {
+            assert!(monitor.inbox_item(candidate.number).is_some());
+        }
+        assert_eq!(
+            DEPENDENCY_SOURCE_HASHES.with(std::cell::Cell::get),
+            candidates.len()
+        );
+    }
+
+    #[test]
+    fn a_scanned_candidate_observed_again_since_the_scan_read_it_is_rehashed() {
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        let current = issue(42);
+        let mut stale = current.clone();
+        stale.body = Some("Blocked-by: #7".into());
+        let fact = |monitor: &IssueMonitorState| monitor.dependency_observation(42, None);
+
+        monitor.observe_dependency_candidates(std::slice::from_ref(&current));
+        let observed = fact(&monitor);
+        monitor.record_candidate(stale);
+        assert_ne!(fact(&monitor), observed);
+        monitor.record_scanned_candidate(current.clone());
+        assert_eq!(fact(&monitor), observed);
+
+        // The same number listed twice keeps only its last entry's facts.
+        let mut newer = current.clone();
+        newer.body = Some("Blocked-by: #8".into());
+        monitor.observe_dependency_candidates(&[current.clone(), newer]);
+        assert_ne!(fact(&monitor), observed);
+        monitor.record_scanned_candidate(current);
+        assert_eq!(fact(&monitor), observed);
     }
 
     #[test]
