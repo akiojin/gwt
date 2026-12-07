@@ -3657,6 +3657,7 @@ fn worktree_binding_hash(worktree: &Path) -> String {
 #[cfg(test)]
 std::thread_local! {
     static GENERATION_LEDGER_VALIDATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GENERATION_LEDGER_INTEGRITY_CHECK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GENERATION_SNAPSHOT_DECODE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -4358,6 +4359,8 @@ fn validate_generation_ledger(
 
 #[must_use]
 pub fn generation_ledger_integrity_ok(ledger: &ExecutionGenerationLedger) -> bool {
+    #[cfg(test)]
+    GENERATION_LEDGER_INTEGRITY_CHECK_COUNT.with(|count| count.set(count.get() + 1));
     validate_generation_ledger(ledger, ledger.owner).is_ok()
 }
 
@@ -32415,7 +32418,13 @@ exit 1
             let git_log = home.path().join("projection-git.log");
             let _git_log = ScopedEnvVar::set("GWT_FAKE_GIT_LOG", &git_log);
 
+            GENERATION_LEDGER_INTEGRITY_CHECK_COUNT.with(|count| count.set(0));
             let active = diagnose_for_projection(active_repo.path(), Some("projection-active"));
+            assert_eq!(
+                GENERATION_LEDGER_INTEGRITY_CHECK_COUNT.with(std::cell::Cell::get),
+                0,
+                "projection caller authorization must use the strict loader's ledger validation"
+            );
             assert_eq!(active.ecr_status, ExecutionDiagnosisState::Active);
             assert_eq!(active.binding_state, ExecutionBindingState::Bound);
             assert_eq!(active.owner_number, Some(owner.number));

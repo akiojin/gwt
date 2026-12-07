@@ -6664,8 +6664,10 @@ fn snapshot_verification_caller_authority_with_session_loader(
         .map_err(|_| verification_caller_authority_error())?
         .ok_or_else(verification_caller_authority_error)?;
 
+    // The strict load has already validated this ledger and the current
+    // worktree publication. Rechecking the same immutable ledger adds no
+    // fresh authority evidence.
     if !execution_state::integrity_ok(&execution)
-        || !execution_state::generation_ledger_integrity_ok(&ledger)
         || ledger.current_effective_status() != Some(execution.status)
         || !matches!(
             execution.status,
