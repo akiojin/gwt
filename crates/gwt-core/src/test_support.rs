@@ -169,6 +169,12 @@ impl EnvLock {
     pub fn is_poisoned(&self) -> bool {
         self.inner.is_poisoned()
     }
+
+    /// Whether the current thread holds this lock. Fixtures that write the
+    /// process environment assert it instead of trusting a caller convention.
+    pub fn held_by_current_thread(&self) -> bool {
+        ENV_LOCK_DEPTH.with(Cell::get) > 0
+    }
 }
 
 /// Guard returned by [`EnvLock::lock`]. Releasing the outermost one releases
