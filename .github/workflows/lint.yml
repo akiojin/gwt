@@ -134,6 +134,13 @@ jobs:
             CHANGELOG.md
       - name: Validate SKILL.md frontmatter
         run: bash scripts/validate-skill-frontmatter.sh
+      # specs/core/spec-management.md AC-001 / AC-002: the format and
+      # consistency checks for specs/<area>/<id>.md. It runs in this required
+      # job so a spec pull request cannot merge with a malformed file.
+      - name: Test spec validation
+        run: node --test scripts/validate-specs.test.mjs
+      - name: Validate specs (spec-validate)
+        run: node scripts/validate-specs.mjs
 
   lint-windows:
     name: Clippy (Windows)
