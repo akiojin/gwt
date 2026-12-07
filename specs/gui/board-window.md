@@ -2,7 +2,7 @@
 id: board-window
 title: Board ウィンドウ — chat timeline・投稿・Board 優先スクロール
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -17,10 +17,16 @@ supersedes_issues:
 # Board ウィンドウ — chat timeline・投稿・Board 優先スクロール
 
 > 転記注記：出典は Issue #2018 のコメントに格納された SPEC 本体（2026-05-06 の `artifact:spec`、issuecomment-4390787994）。本体に 2026-05-01／05-04／05-07（2件）／05-09／05-11 の各更新を含む。原典の成功基準 SC-001〜SC-016 は AC-001〜AC-016 へ、NFR-001〜NFR-005 は NF-001〜NF-005 へ対応づけた。FR-001〜FR-032 は原典 ID を保持する。原典の plan 成果物は転記対象外。
+>
+> 変更注記（v2、2026-12-07、変更要求ドラフト）：前提を次へ変える。掲示板（Board）の正本は GitHub Discussions とする（2026-12-04 決定）。ローカルは送信待ち（outbox）と読み取りキャッシュとして扱い、外部の障害時はローカルに貯めて復旧後に流す。本仕様は画面の振る舞いだけを所有するので、変えたのは目的の前提と依存仕様の記述である。根拠：再構築計画 §9.2（#8149 の作業指示に転記された文面）の 6 番。計画の本文と DECISIONS.md はこの起草の席から読めておらず、決定の文面は `docs/design/issue-7007/spec-coverage.md` の記述に依った。確定前に DECISIONS.md と突き合わせること。
+> 未整理の点（本ドラフトでは文面を変えていない）：
+> (1) 送信待ちの投稿の見せ方。正本に届いていない投稿を timeline にどう表示するか（送信待ち・競合の区別、送信済みの投稿への移動）は本仕様に要件が無い。coordination-domain の FR-066（Recovery Center）との分担を決めたうえで、必要なら FR／AC を追加する。
+> (2) NF-005（リアルタイム更新は backend の file watcher と WebSocket broadcast を使う）。正本が Discussions のとき、他の端末の投稿が届く経路は file watcher ではなく取得側になる。数値・方式の見直しが要るかは未確認。
+> (3) 本仕様は canvas 上の Board ウィンドウとして書かれている。新 GUI での掲示板の画面は gui-full-refresh（#7007）の設計正本が定める。
 
 ## 目的と対象範囲
 
-本仕様は、GUI canvas workspace 上の Board ウィンドウ（shared board chat の閲覧・投稿、chat timeline 表示・投稿操作・スクロール/入力 UX）を定義する。ドメインロジック（Shared Board モデル・投稿・provider 管理）は Coordination ドメイン（#1974）が所有し、本仕様は GUI ウィンドウとしての振る舞いのみを責務とする。backend の Board cache / API を再利用し、frontend 側に独自の永続データモデルを作らない。
+本仕様は、GUI canvas workspace 上の Board ウィンドウ（shared board chat の閲覧・投稿、chat timeline 表示・投稿操作・スクロール/入力 UX）を定義する。ドメインロジック（Shared Board モデル・投稿・provider 管理）は Coordination ドメイン（#1974）が所有し、本仕様は GUI ウィンドウとしての振る舞いのみを責務とする。backend の Board cache / API を再利用し、frontend 側に独自の永続データモデルを作らない。（v2）掲示板の正本は GitHub Discussions で、backend のローカル保持は送信待ちと読み取りキャッシュである（変更注記参照）。
 
 Board は operations dashboard ではなく chat timeline を主役にし、metadata や agent activity の常設 sidebar は v1 の必須表示から外す。
 
@@ -172,5 +178,6 @@ Board timeline の Agent 投稿から投稿元 Agent を特定し、live window 
 
 ## 変更履歴
 
+- v2 r1（2026-12-07、#8149）：掲示板の正本を GitHub Discussions とする決定（2026-12-04）を反映し、目的の前提を変更。送信待ちの表示と NF-005 の見直しは未整理（変更注記）。
 - v1（2026-12-04、#8148）：Issue #2018 から転記。本体（2026-05-06）に 2026-05-01／05-04／05-07（2件）／05-09／05-11 の各更新を含む。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と logs-window（#2019）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Board ウィンドウ分（ドメイン所有 #1974）は本仕様が引き継ぎ、ドメイン所有の対応は本仕様の depends_on（coordination-domain）に残る。
