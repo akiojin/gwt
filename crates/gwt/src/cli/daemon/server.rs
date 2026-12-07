@@ -9975,6 +9975,7 @@ fn scan_issue_monitor_with_runtime_reconciliation(
     // recovery. Both are no-ops unless autonomous mode is on (default OFF keeps
     // the SPEC #3165 human-gated flow unchanged).
     timing.next("autonomous-eligibility");
+    let default_base_branch = crate::issue_monitor_worker::ScanDefaultBaseBranch::new();
     if loaded.authorizes_remote_effects() {
         for degradation in crate::issue_monitor_worker::try_apply_autonomous_eligibility(
             &mut monitor,
@@ -9982,6 +9983,7 @@ fn scan_issue_monitor_with_runtime_reconciliation(
             &format!("{owner}/{repo}"),
             &scope.project_root,
             &now,
+            &default_base_branch,
         )? {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);
         }
@@ -10056,6 +10058,7 @@ fn scan_issue_monitor_with_runtime_reconciliation(
                 daemon_run_secret(),
                 &now,
                 open_pr_inventory.as_ref(),
+                &default_base_branch,
             )?
         {
             push_scan_degradation(&mut degradations, &scope.project_root, degradation);

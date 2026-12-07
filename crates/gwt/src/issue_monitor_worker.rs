@@ -3553,6 +3553,23 @@ pub fn try_resolve_default_base_branch(
     }
 }
 
+/// The default base branch of one scan: resolved by the first stage that needs
+/// it and reused by the later ones, so a scan spawns `git` for it only once.
+pub(crate) type ScanDefaultBaseBranch = std::cell::OnceCell<String>;
+
+fn scan_default_base_branch<'a>(
+    resolved: &'a ScanDefaultBaseBranch,
+    repo_path: &Path,
+) -> Result<&'a str, IssueMonitorScanFailure> {
+    if let Some(branch) = resolved.get() {
+        // Reuse skips the spawn, never the stage's deadline check.
+        ensure_scan_deadline(IssueMonitorScanStage::DefaultBaseBranch)?;
+        return Ok(branch);
+    }
+    let branch = try_resolve_default_base_branch(repo_path)?;
+    Ok(resolved.get_or_init(|| branch))
+}
+
 /// SPEC #3200 T-041: apply the pre-launch autonomous eligibility gate to every
 /// two-stage candidate before the scan claims/launches them. For each candidate
 /// it fetches the base-branch protection and runs
@@ -3567,8 +3584,14 @@ pub fn apply_autonomous_eligibility(
     repo_path: &Path,
     now: &str,
 ) {
-    if let Err(error) = try_apply_autonomous_eligibility(monitor, issues, repo_slug, repo_path, now)
-    {
+    if let Err(error) = try_apply_autonomous_eligibility(
+        monitor,
+        issues,
+        repo_slug,
+        repo_path,
+        now,
+        &ScanDefaultBaseBranch::new(),
+    ) {
         tracing::warn!(error = %error, "Issues autonomous eligibility scan failed");
     }
 }
@@ -3579,6 +3602,7 @@ pub fn try_apply_autonomous_eligibility(
     repo_slug: &str,
     repo_path: &Path,
     now: &str,
+    default_base_branch: &ScanDefaultBaseBranch,
 ) -> Result<Vec<IssueMonitorScanDegradation>, IssueMonitorScanFailure> {
     if !monitor.config.enabled || !monitor.autonomous_mode() {
         return Ok(Vec::new());
@@ -3590,7 +3614,7 @@ pub fn try_apply_autonomous_eligibility(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let base_branch = try_resolve_default_base_branch(repo_path)?;
+    let base_branch = scan_default_base_branch(default_base_branch, repo_path)?.to_string();
     // Issue #3933 AC-2: an unreadable protection snapshot is not a reason to
     // throw the pass away. Every candidate keeps the eligibility decision the
     // last successful scan gave it, and the launch stage still runs — inventing
@@ -3680,9 +3704,11 @@ pub fn try_advance_autonomous_in_flight(
         daemon_secret,
         now,
         None,
+        &ScanDefaultBaseBranch::new(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
     monitor: &mut IssueMonitorState,
     issues: &[IssueMonitorIssue],
@@ -3691,11 +3717,12 @@ pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
     daemon_secret: &[u8],
     now: &str,
     previously_read: Option<&OpenPrInventoryReadback>,
+    default_base_branch: &ScanDefaultBaseBranch,
 ) -> Result<Vec<IssueMonitorScanDegradation>, IssueMonitorScanFailure> {
     if !monitor.config.enabled || !monitor.autonomous_mode() {
         return Ok(Vec::new());
     }
-    let base_branch = try_resolve_default_base_branch(repo_path)?;
+    let base_branch = scan_default_base_branch(default_base_branch, repo_path)?.to_string();
     let mut degradations = Vec::new();
     let in_flight = monitor.autonomous_in_flight_issues();
     // Issue #3963 AC-2: the open-PR readback is ONE inventory per scan. The
@@ -10599,6 +10626,78 @@ exit 1
         );
 
         assert_eq!(resolve_default_base_branch(tmp.path()), "develop");
+    }
+
+    /// Issue #8121: the eligibility and progress stages of one scan each
+    /// spawned `git symbolic-ref` for the same answer. A scan resolves it once;
+    /// the next scan starts from an empty cell and reads the repository again.
+    #[test]
+    fn one_scan_resolves_the_default_base_branch_once() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bare_repo = tmp.path().join("repo.git");
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+                .expect("run git");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let bare = bare_repo.to_str().expect("bare repo path");
+        let point_origin_head_at = |branch: &str| {
+            git(&[
+                "--git-dir",
+                bare,
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                &format!("refs/remotes/origin/{branch}"),
+            ]);
+        };
+        git(&["init", "--bare", bare]);
+        point_origin_head_at("develop");
+
+        let scan = ScanDefaultBaseBranch::new();
+        assert_eq!(
+            scan_default_base_branch(&scan, tmp.path()).expect("first stage"),
+            "develop"
+        );
+        point_origin_head_at("release");
+        assert_eq!(
+            scan_default_base_branch(&scan, tmp.path()).expect("later stage"),
+            "develop",
+            "a later stage of the same scan reuses the first answer"
+        );
+        assert_eq!(
+            scan_default_base_branch(&ScanDefaultBaseBranch::new(), tmp.path()).expect("next scan"),
+            "release",
+            "the next scan reads the repository again"
+        );
+    }
+
+    /// Issue #8121: reusing the answer never skips the stage's deadline check.
+    #[test]
+    fn expired_scan_deadline_fails_a_reused_default_base_branch() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let scan = ScanDefaultBaseBranch::new();
+        scan_default_base_branch(&scan, tmp.path()).expect("resolved before the deadline");
+        let expiry = std::time::Instant::now();
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(expiry);
+        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(expiry);
+
+        let failure = scan_default_base_branch(&scan, tmp.path())
+            .expect_err("an expired deadline must abort the stage");
+
+        assert_eq!(failure.stage, IssueMonitorScanStage::DefaultBaseBranch);
     }
 
     /// Issue #3348: a repository that never configured `origin/HEAD` is a
