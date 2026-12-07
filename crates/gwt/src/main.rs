@@ -10657,6 +10657,20 @@ fn main() -> std::io::Result<()> {
         attach_parent_console_for_cli();
     }
 
+    // Issue #2791: help / version print to stdout and exit 0 before any GUI
+    // bootstrap.
+    match route {
+        runtime_support::FrontDoorRoute::Help => {
+            print!("{}", gwt::cli::tray::TRAY_HELP_TEXT);
+            std::process::exit(0);
+        }
+        runtime_support::FrontDoorRoute::Version => {
+            println!("gwt {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        _ => {}
+    }
+
     // SPEC #2920 Q9: `gwt serve` / `gwt --headless` have been removed.
     // Emit the canonical usage hint and exit before any GUI bootstrap so
     // legacy callers fail fast and visibly instead of silently bringing
