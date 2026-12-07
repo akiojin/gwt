@@ -805,8 +805,14 @@ impl OwnerRuntimeProbe {
     }
 
     /// Run the real CLI forwarding path with this runtime's captured bearer.
-    /// Callers hold the process environment test lock for the whole fixture.
+    /// The scope serializes its own process environment writes (Issue #8238):
+    /// an unlocked caller let a sibling fixture replace the hook target, so
+    /// the notification reached another owner. The lock is reentrant, so a
+    /// caller that already holds it for its whole fixture is unaffected.
     pub fn with_agent_environment<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = self.session.as_ref().expect("captured agent Session");
         let token = self
             .capability_token

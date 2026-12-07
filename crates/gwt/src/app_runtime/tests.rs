@@ -12471,6 +12471,13 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
     // the real isolated HOME namespace, including this Host's runtime PID.
     runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
     let runtime_path = probe.with_agent_environment(|| {
+        // Issue #8238: this scope writes the process environment. Unserialized,
+        // a sibling fixture's hook target replaces this one and the readiness
+        // notification below reaches the wrong owner.
+        assert!(
+            env_test_lock().held_by_current_thread(),
+            "the agent environment scope must serialize its process environment writes"
+        );
         PathBuf::from(
             std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
                 .expect("captured native PM runtime path"),
