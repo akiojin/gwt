@@ -1992,6 +1992,7 @@ pub(crate) const MONITOR_DELIVERY_CLAIM_REFUSAL: &str =
 pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
     message.starts_with("Issues max_active reached (")
         || message.starts_with(MONITOR_SPAWN_HOLD_PREFIX)
+        || message.starts_with(crate::machine_agent_admission::AUTO_CAPACITY_HOLD_PREFIX)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
 }
 
@@ -48182,19 +48183,40 @@ mod tests {
             |_| false,
         ));
 
-        assert!(monitor.record_launch_failed_delivery(
-            42,
-            "exact autonomous launch failure",
-            Some("launch:effect-42"),
-            Some("gui-a"),
-        ));
-
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued)
+        let capacity_hold = format!(
+            "{} 3/3 live processes across projects. Wait for a process to exit.",
+            crate::machine_agent_admission::AUTO_CAPACITY_HOLD_PREFIX
         );
-        assert!(monitor.queue.contains(&42));
-        assert!(monitor.prefs().pending_launch_deliveries.is_empty());
+        for (message, attempts) in [
+            ("exact autonomous launch failure", 1),
+            (capacity_hold.as_str(), 0),
+        ] {
+            let mut monitor = monitor.clone();
+            assert!(monitor.record_launch_failed_delivery_at(
+                42,
+                message,
+                Some("launch:effect-42"),
+                Some("gui-a"),
+                true,
+                "2026-07-28T00:00:05Z",
+            ));
+
+            assert_eq!(
+                monitor.inbox_item(42).map(|item| item.state),
+                Some(MonitorInboxState::Queued)
+            );
+            assert!(monitor.queue.contains(&42));
+            assert!(monitor.prefs().pending_launch_deliveries.is_empty());
+            assert_eq!(monitor.attempt_count(42), attempts);
+            if attempts == 0 {
+                assert!(monitor.pending_effects().iter().any(|effect| matches!(
+                    &effect.payload,
+                    IssueMonitorEffectPayload::ReleaseClaim {
+                        issue_number: 42, claim_id, owner
+                    } if claim_id == "claim-42" && owner == "host/session"
+                )));
+            }
+        }
     }
 
     #[test]
