@@ -246,6 +246,33 @@ fn tracked_legacy_dotgwt_index_directory_is_preserved() {
     );
 }
 
+/// A tracked-state probe that cannot run within the refresh deadline must
+/// not authorize deletion.
+#[test]
+fn legacy_dotgwt_index_directory_survives_an_expired_probe_deadline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let worktree = tmp.path().join("wt");
+    let legacy = worktree.join(".gwt").join("index");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("dummy"), "data").unwrap();
+
+    let opts = ReconcileOptions {
+        index_root: tmp.path().join("index"),
+        repo_hash: compute_repo_hash("https://github.com/akiojin/gwt.git"),
+        active_worktree_paths: vec![worktree.clone()],
+        legacy_worktree_dirs: vec![worktree],
+    };
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now(),
+    );
+    reconcile_repo(&opts).unwrap();
+
+    assert!(
+        legacy.exists(),
+        "an unproven tracked state must preserve the legacy index"
+    );
+}
+
 #[test]
 fn reconcile_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();

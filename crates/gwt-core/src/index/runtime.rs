@@ -125,18 +125,29 @@ pub fn reconcile_repo(opts: &ReconcileOptions) -> Result<()> {
 /// Whether the worktree's repository tracks anything under `.gwt/index/`.
 ///
 /// Deleting tracked files would dirty the target repository (Issue #2790), so
-/// removing them is left to an explicit migration by its owner. A git that
-/// cannot be run counts as tracked; a directory outside any repository has
-/// nothing tracked.
+/// removing them is left to an explicit migration by its owner. The probe
+/// observes the ambient operation deadline; one that cannot start or finish
+/// counts as tracked. A directory outside any repository has nothing tracked.
 fn legacy_index_is_tracked(worktree: &Path) -> bool {
-    match crate::process::hidden_command("git")
-        .arg("-C")
-        .arg(worktree)
-        .args(["ls-files", "-z", "--", ".gwt/index"])
-        .output()
-    {
-        Ok(output) if output.status.success() => !output.stdout.is_empty(),
-        Ok(_) => false,
+    use crate::process_console::{
+        spawn_logged_blocking, ProcessConsoleHub, ProcessKind, SpawnOptions,
+    };
+
+    let args = ["ls-files", "--", ".gwt/index"];
+    match spawn_logged_blocking(
+        &ProcessConsoleHub::new(),
+        ProcessKind::Git,
+        "git",
+        &args,
+        SpawnOptions::new("git ls-files -- .gwt/index")
+            .current_dir(worktree)
+            .forward_output(false),
+    ) {
+        Ok(output) => match output.exit_code {
+            Some(0) => !output.stdout.is_empty(),
+            Some(_) => false,
+            None => true,
+        },
         Err(_) => true,
     }
 }

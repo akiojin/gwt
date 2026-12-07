@@ -199,6 +199,11 @@ fn replace_managed_block_with_patterns(content: &str, patterns: &[String]) -> io
 
 fn exclude_patterns_for_targets(targets: &[ManagedAssetTarget]) -> Vec<String> {
     let mut patterns = Vec::new();
+    // Gemini is retired, but older gwt versions materialized assets under
+    // `.gemini/` that still sit untracked in existing worktrees, whichever
+    // targets remain there (Issue #2790).
+    push_unique(&mut patterns, ".gemini/skills/gwt-*");
+    push_unique(&mut patterns, ".gemini/commands/gwt-*");
     if targets.is_empty() {
         return patterns;
     }
@@ -238,10 +243,6 @@ fn exclude_patterns_for_targets(targets: &[ManagedAssetTarget]) -> Vec<String> {
     if targets.contains(&ManagedAssetTarget::Codex) {
         push_unique(&mut patterns, ".codex/skills/gwt-*");
     }
-    // Gemini is retired, but older gwt versions materialized assets under
-    // `.gemini/` that still sit untracked in existing worktrees (Issue #2790).
-    push_unique(&mut patterns, ".gemini/skills/gwt-*");
-    push_unique(&mut patterns, ".gemini/commands/gwt-*");
     // OpenCode / OpenClaw / Hermes need no additional pattern: their agent
     // homes (`.gwt/opencode/`, `.gwt/openclaw/`, `.gwt/hermes/`) are
     // subsumed by the broad `.gwt/` pattern above.
@@ -331,6 +332,7 @@ mod tests {
         for result in [
             replace_managed_block("").unwrap(),
             replace_managed_block_for_targets("", &[ManagedAssetTarget::Hermes]).unwrap(),
+            replace_managed_block_for_targets("", &[]).unwrap(),
         ] {
             for pattern in [".gemini/skills/gwt-*", ".gemini/commands/gwt-*"] {
                 assert!(
