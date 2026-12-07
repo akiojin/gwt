@@ -1383,8 +1383,7 @@ where
     let verify_close_log = repair.is_some() || rebuild_required;
     let close_fingerprint = close_path.as_ref().map(|path| {
         if verify_close_log {
-            std::fs::read_to_string(path)
-                .map(|content| (!content.is_empty()).then(|| content_fingerprint(&content)))
+            gwt_core::workspace_projection::verified_close_log_fingerprint(path)
         } else {
             gwt_core::workspace_projection::close_log_fingerprint(path)
         }
@@ -1565,10 +1564,10 @@ where
                 if let (Some(path), Some((_, expected))) =
                     (close_path.as_ref(), pending_local_lifecycle.as_ref())
                 {
-                    let actual = std::fs::read_to_string(path)
-                        .map(|content| content_fingerprint(&content))
-                        .map_err(|cause| gwt_core::WorkspaceStateLoadError::io(path, cause))?;
-                    if &actual != expected {
+                    let actual =
+                        gwt_core::workspace_projection::verified_close_log_fingerprint(path)
+                            .map_err(|cause| gwt_core::WorkspaceStateLoadError::io(path, cause))?;
+                    if actual.as_ref() != Some(expected) {
                         return Err(recovery_error(
                             "recovery refused: local lifecycle history changed before intake",
                         ));
