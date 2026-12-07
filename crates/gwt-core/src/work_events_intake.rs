@@ -44,6 +44,10 @@ pub struct WorkEventsIntakeReport {
     pub skipped_opaque: usize,
     pub skipped_invalid: usize,
     pub skipped_terminal: usize,
+    /// Times a loader-based rebuild re-captured Works after a concurrent
+    /// writer and published the same loaded sources again. Events written
+    /// after those sources were read are absent until the next intake pass.
+    pub publication_retries: usize,
 }
 
 impl WorkEventsIntakeReport {
@@ -808,10 +812,19 @@ pub fn rebuild_work_events_paths<'a>(
     .map(|(report, _, _)| report)
 }
 
+/// Publications a healthy loader-based rebuild repeats after a concurrent Works
+/// writer before it gives up and leaves discovery to the caller's next pass.
+pub const REBUILD_PUBLICATION_RETRIES: usize = 3;
+
 /// Capture authoritative state before loading mutable shared sources, then run
 /// the loader and heavy preparation without the Work lock. Byte comparison at
-/// publication rejects concurrent writers; callers must not advance fingerprints
-/// on that error and should retry discovery on their next poll.
+/// publication rejects concurrent writers. A healthy rebuild then captures the
+/// winning state and publishes the same loaded sources again, at most
+/// [`REBUILD_PUBLICATION_RETRIES`] times; the report counts those retries and
+/// the caller must run another intake pass, because an event written after its
+/// source was read is missing from that publication. Past the bound, and for
+/// recovery, the error stands: callers must not advance fingerprints on it and
+/// should retry discovery on their next poll.
 /// Proof recovery must be admitted against the caller's complete source inventory;
 /// otherwise proof loss discovered after the earlier decision is refused.
 pub fn rebuild_work_events_with_shared_loader<F, T>(
@@ -823,12 +836,35 @@ pub fn rebuild_work_events_with_shared_loader<F, T>(
 where
     F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
 {
+    rebuild_work_events_with_publication_retries(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        allow_close_proof_recovery,
+        REBUILD_PUBLICATION_RETRIES,
+    )
+}
+
+/// [`rebuild_work_events_with_shared_loader`] with an explicit bound on how
+/// often the loaded sources are published again after a concurrent writer.
+/// Zero keeps the first conflict fatal.
+pub fn rebuild_work_events_with_publication_retries<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+    allow_close_proof_recovery: bool,
+    publication_retries: usize,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
     rebuild_work_events_with_admission(
         work_items_path,
         load_shared_contents,
         close_path,
         allow_close_proof_recovery,
         false,
+        publication_retries,
     )
 }
 
@@ -843,12 +879,33 @@ pub fn replace_healthy_work_events_with_shared_loader<F, T>(
 where
     F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
 {
+    replace_healthy_work_events_with_publication_retries(
+        work_items_path,
+        load_shared_contents,
+        close_path,
+        REBUILD_PUBLICATION_RETRIES,
+    )
+}
+
+/// [`replace_healthy_work_events_with_shared_loader`] with an explicit bound on
+/// how often the loaded sources are published again after a concurrent writer.
+/// Zero keeps the first conflict fatal.
+pub fn replace_healthy_work_events_with_publication_retries<F, T>(
+    work_items_path: &Path,
+    load_shared_contents: F,
+    close_path: Option<&Path>,
+    publication_retries: usize,
+) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
+where
+    F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
+{
     rebuild_work_events_with_admission(
         work_items_path,
         load_shared_contents,
         close_path,
         false,
         true,
+        publication_retries,
     )
 }
 
@@ -858,12 +915,13 @@ fn rebuild_work_events_with_admission<F, T>(
     close_path: Option<&Path>,
     allow_close_proof_recovery: bool,
     require_healthy: bool,
+    publication_retries: usize,
 ) -> Result<(WorkEventsIntakeReport, T, Option<String>)>
 where
     F: FnOnce() -> Result<(Vec<SharedWorkEventsSource>, T)>,
 {
-    let snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, close_path)?;
-    let previous = snapshot.projection();
+    let mut snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, close_path)?;
+    let mut previous = snapshot.projection();
     if require_healthy && !matches!(&previous, Ok(Some(_))) {
         return Err(GwtError::Other(
             "work events replacement requires a healthy Works projection; retry full discovery"
@@ -871,8 +929,50 @@ where
         ));
     }
     let (shared_contents, loaded_metadata) = load_shared_contents()?;
-    // A healthy replacement can spend minutes validating independent sources.
-    // If a writer already superseded it, folding the stale ledger buys nothing.
+    let mut retries = 0;
+    loop {
+        match publish_rebuild_attempt(
+            &snapshot,
+            previous,
+            &shared_contents,
+            allow_close_proof_recovery,
+        ) {
+            Ok((mut report, close_fingerprint)) => {
+                report.publication_retries = retries;
+                return Ok((report, loaded_metadata, close_fingerprint));
+            }
+            // The sources took minutes to validate and a writer superseded only
+            // the Works state. Capture that winner and fold the same validated
+            // sources onto it instead of discarding them. Recovery is excluded:
+            // it was admitted against the first snapshot's complete inventory.
+            Err(GwtError::WorkEventsIntakeSnapshotChanged)
+                if !allow_close_proof_recovery && retries < publication_retries =>
+            {
+                retries += 1;
+                snapshot = WorkItemsIntakeSnapshot::capture(work_items_path, close_path)?;
+                previous = snapshot.projection();
+                if !matches!(&previous, Ok(Some(_))) {
+                    return Err(GwtError::WorkEventsIntakeSnapshotChanged);
+                }
+                tracing::info!(
+                    retries,
+                    "work events rebuild: Works changed while sources loaded; republishing onto the new snapshot"
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// One publication of already loaded sources against one captured snapshot.
+fn publish_rebuild_attempt(
+    snapshot: &WorkItemsIntakeSnapshot,
+    previous: Result<Option<WorkItemsProjection>>,
+    shared_contents: &[SharedWorkEventsSource],
+    allow_close_proof_recovery: bool,
+) -> Result<(WorkEventsIntakeReport, Option<String>)> {
+    // If a writer already superseded the snapshot, folding the stale ledger
+    // buys nothing.
     if !allow_close_proof_recovery
         && matches!(&previous, Ok(Some(_)))
         && snapshot.input_length_changed()
@@ -881,14 +981,27 @@ where
     }
     let close_content = snapshot.local_content()?;
     let close_fingerprint = close_content.map(content_fingerprint);
+    #[cfg(test)]
+    BEFORE_REBUILD_PUBLICATION.with(|slot| {
+        if let Some(writer) = slot.borrow_mut().as_mut() {
+            writer();
+        }
+    });
     let report = publish_rebuilt_work_events(
-        &snapshot,
+        snapshot,
         previous,
-        shared_contents,
+        shared_contents.iter().cloned(),
         close_content,
         allow_close_proof_recovery,
     )?;
-    Ok((report, loaded_metadata, close_fingerprint))
+    Ok((report, close_fingerprint))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs before every publication attempt of a loader-based rebuild.
+    static BEFORE_REBUILD_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Explicit proof-only repair from the caller's complete shared-source inventory.
@@ -1004,7 +1117,7 @@ fn unique_close_proof_repair_target<'a>(
 fn publish_rebuilt_work_events(
     snapshot: &WorkItemsIntakeSnapshot,
     previous: Result<Option<WorkItemsProjection>>,
-    shared_sources: Vec<SharedWorkEventsSource>,
+    shared_sources: impl IntoIterator<Item = SharedWorkEventsSource>,
     close_content: Option<&str>,
     allow_close_proof_recovery: bool,
 ) -> Result<WorkEventsIntakeReport> {
@@ -1093,7 +1206,7 @@ fn rebuild_work_event_sources_locked_with_legacy(
 
 fn prepare_rebuilt_work_events(
     previous: Result<Option<WorkItemsProjection>>,
-    shared_sources: Vec<SharedWorkEventsSource>,
+    shared_sources: impl IntoIterator<Item = SharedWorkEventsSource>,
     close_content: Option<&str>,
     extra_legacy_items: Vec<WorkItem>,
 ) -> Result<(
@@ -3705,7 +3818,9 @@ mod tests {
         std::fs::write(&works, &original).unwrap();
         std::fs::write(&ledger, b"invalid row\n").unwrap();
 
-        let error = replace_healthy_work_events_with_shared_loader(
+        // The captured ledger is unreadable. Decoding it would fail the pass
+        // for a reason the superseding writer already removed.
+        let (report, (), _) = replace_healthy_work_events_with_shared_loader(
             &works,
             || {
                 std::fs::write(&ledger, b"")?;
@@ -3713,10 +3828,141 @@ mod tests {
             },
             Some(&ledger),
         )
+        .expect("the superseding ledger is captured and published");
+        assert_eq!(report.publication_retries, 1);
+        assert!(std::fs::read(&ledger).unwrap().is_empty());
+
+        std::fs::write(&works, &original).unwrap();
+        std::fs::write(&ledger, b"invalid row\n").unwrap();
+        let error = replace_healthy_work_events_with_publication_retries(
+            &works,
+            || {
+                std::fs::write(&ledger, b"")?;
+                Ok((Vec::new(), ()))
+            },
+            Some(&ledger),
+            0,
+        )
         .unwrap_err();
         assert!(matches!(error, GwtError::WorkEventsIntakeSnapshotChanged));
         assert_eq!(std::fs::read(&works).unwrap(), original);
         assert!(std::fs::read(&ledger).unwrap().is_empty());
+    }
+
+    /// Clears the per-attempt writer even when an assertion unwinds.
+    struct PublicationWriter;
+
+    impl PublicationWriter {
+        fn install(writer: impl FnMut() + 'static) -> Self {
+            BEFORE_REBUILD_PUBLICATION.with(|slot| slot.replace(Some(Box::new(writer))));
+            Self
+        }
+    }
+
+    impl Drop for PublicationWriter {
+        fn drop(&mut self) {
+            BEFORE_REBUILD_PUBLICATION.with(|slot| slot.replace(None));
+        }
+    }
+
+    fn append_newline(path: &Path) {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn healthy_empty_works(dir: &Path) -> PathBuf {
+        let works = dir.join("works.json");
+        std::fs::write(
+            &works,
+            serde_json::to_vec(&WorkItemsProjection::empty(UtcTimestamp::now())).unwrap(),
+        )
+        .unwrap();
+        works
+    }
+
+    /// Finding 60 option 1: a Works writer that lands while the sources load
+    /// must not cost the pass its validated sources.
+    #[test]
+    fn healthy_rebuild_republishes_loaded_sources_over_a_concurrent_works_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = healthy_empty_works(temp.path());
+        let sources = sources_from_refs(&event_with_own_container(), 1);
+
+        let (report, (), _) = replace_healthy_work_events_with_shared_loader(
+            &works,
+            || {
+                append_newline(&works);
+                Ok((sources, ()))
+            },
+            None,
+        )
+        .expect("the loaded sources are folded onto the writer's state");
+
+        assert_eq!(report.publication_retries, 1);
+        assert_eq!(report.applied, 1);
+        let projection = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        assert!(projection
+            .work_items
+            .iter()
+            .any(|item| item.id == "work-owned"));
+    }
+
+    #[test]
+    fn healthy_rebuild_gives_up_after_the_publication_retry_bound() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = healthy_empty_works(temp.path());
+        let sources = sources_from_refs(&event_with_own_container(), 1);
+        let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _writer = PublicationWriter::install({
+            let (attempts, works) = (std::rc::Rc::clone(&attempts), works.clone());
+            move || {
+                attempts.set(attempts.get() + 1);
+                append_newline(&works);
+            }
+        });
+
+        let error =
+            replace_healthy_work_events_with_shared_loader(&works, || Ok((sources, ())), None)
+                .unwrap_err();
+
+        assert!(matches!(error, GwtError::WorkEventsIntakeSnapshotChanged));
+        assert_eq!(attempts.get(), REBUILD_PUBLICATION_RETRIES + 1);
+        let projection = load_workspace_work_items_from_path(&works)
+            .unwrap()
+            .unwrap();
+        assert!(
+            projection.work_items.is_empty(),
+            "a pass that never won the lock must not publish"
+        );
+    }
+
+    #[test]
+    fn recovery_rebuild_is_not_republished_after_a_concurrent_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let works = healthy_empty_works(temp.path());
+        let sources = sources_from_refs(&event_with_own_container(), 1);
+        let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _writer = PublicationWriter::install({
+            let attempts = std::rc::Rc::clone(&attempts);
+            move || attempts.set(attempts.get() + 1)
+        });
+
+        let error = rebuild_work_events_with_shared_loader(
+            &works,
+            || {
+                append_newline(&works);
+                Ok((sources, ()))
+            },
+            None,
+            true,
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, GwtError::WorkEventsIntakeSnapshotChanged));
+        assert_eq!(attempts.get(), 1, "recovery keeps its first snapshot");
     }
 
     #[test]

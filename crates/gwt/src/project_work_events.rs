@@ -32,8 +32,8 @@ use std::{
 
 use gwt_core::work_events_intake::{
     content_fingerprint, ingest_work_event_sources_with_local_path,
-    rebuild_work_events_with_shared_loader, work_events_intake_group_of, SharedWorkEventsSource,
-    WorkEventsIntakeStore,
+    rebuild_work_events_with_publication_retries, work_events_intake_group_of,
+    SharedWorkEventsSource, WorkEventsIntakeStore,
 };
 
 #[cfg(test)]
@@ -99,6 +99,9 @@ pub struct WorkEventsIngestSummary {
     pub state_bytes: u64,
     /// Bytes this pass wrote to the intake state.
     pub state_bytes_written: u64,
+    /// A rebuild published its loaded sources onto Works state that a
+    /// concurrent writer produced while they loaded.
+    pub republished_after_conflict: bool,
 }
 
 impl WorkEventsIngestSummary {
@@ -192,6 +195,8 @@ type ReloadedWorkEventsSources = (Vec<SharedWorkEventsSource>, SourceFingerprint
 thread_local! {
     static AFTER_REBUILD_SOURCES_LOADED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static REBUILD_PUBLICATION_RETRIES_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
     /// Issue #5208: every payload read of a work event source on this thread,
     /// so a test can prove a rebuild does not re-read unchanged sources.
     static WORK_EVENT_SOURCE_READS: std::cell::RefCell<Vec<PathBuf>> =
@@ -603,6 +608,14 @@ fn recorded_close_prefix_matches(store: &WorkEventsIntakeStore, key: &str, path:
     false
 }
 
+fn rebuild_publication_retries() -> usize {
+    #[cfg(test)]
+    if let Some(retries) = REBUILD_PUBLICATION_RETRIES_OVERRIDE.with(std::cell::Cell::get) {
+        return retries;
+    }
+    gwt_core::work_events_intake::REBUILD_PUBLICATION_RETRIES
+}
+
 /// Paths-injected ingest (#3022): all writes go to `work_items_path` /
 /// `state_path`. Source discovery/read failures are logged and skipped during
 /// incremental intake. An authoritative rebuild is deferred unless every
@@ -625,7 +638,7 @@ pub fn ingest_project_work_events_paths_with_inventory(
     inventory: Option<&[crate::worktree_inventory::WorktreeEntry]>,
 ) -> WorkEventsIngestSummary {
     let started = std::time::Instant::now();
-    let summary = ingest_project_work_events_paths_inner(
+    let mut summary = ingest_project_work_events_paths_inner(
         project_root,
         work_items_path,
         state_path,
@@ -634,6 +647,34 @@ pub fn ingest_project_work_events_paths_with_inventory(
         |_| {},
         None,
     );
+    if summary.republished_after_conflict {
+        // The republished sources were read before the winning writer. An
+        // event it stored after its source was read is absent from Works now,
+        // and nothing schedules another pass, so read what was added here. The
+        // rebuild recorded exactly the snapshots it folded, which makes this
+        // pass incremental. A fresh listing covers a worktree created meanwhile.
+        let follow_up = ingest_project_work_events_paths_inner(
+            project_root,
+            work_items_path,
+            state_path,
+            None,
+            || {},
+            |_| {},
+            None,
+        );
+        summary = WorkEventsIngestSummary {
+            load_error: follow_up.load_error,
+            sources_ingested: summary.sources_ingested + follow_up.sources_ingested,
+            sources_skipped: summary.sources_skipped + follow_up.sources_skipped,
+            events_applied: summary.events_applied + follow_up.events_applied,
+            projection_rebuilt: true,
+            sources_rederived: summary.sources_rederived + follow_up.sources_rederived,
+            state_sources: follow_up.state_sources,
+            state_bytes: follow_up.state_bytes,
+            state_bytes_written: summary.state_bytes_written + follow_up.state_bytes_written,
+            republished_after_conflict: true,
+        };
+    }
     record_ingest_perf(&summary, started.elapsed());
     summary
 }
@@ -1362,17 +1403,19 @@ where
                 repair.before_publication,
             )
         } else if corpus().is_some() {
-            gwt_core::work_events_intake::replace_healthy_work_events_with_shared_loader(
+            gwt_core::work_events_intake::replace_healthy_work_events_with_publication_retries(
                 work_items_path,
                 load_shared_contents,
                 close_path.as_deref(),
+                rebuild_publication_retries(),
             )
         } else {
-            rebuild_work_events_with_shared_loader(
+            rebuild_work_events_with_publication_retries(
                 work_items_path,
                 load_shared_contents,
                 close_path.as_deref(),
                 recovery_required,
+                rebuild_publication_retries(),
             )
         }
     } else {
@@ -1414,6 +1457,7 @@ where
                 shared_fingerprints.len() + usize::from(local_fingerprint.is_some());
             summary.events_applied = report.applied;
             summary.projection_rebuilt = rebuild_required;
+            summary.republished_after_conflict = report.publication_retries > 0;
             if rebuild_required {
                 // A semantics rebuild establishes a new source snapshot. A
                 // fingerprint retained for a source that was not actually
@@ -4833,7 +4877,10 @@ mod tests {
             })))
         });
         WORK_EVENT_SOURCE_READS.with(|r| r.borrow_mut().clear());
+        // A conflict that outlasts the publication retries ends the pass.
+        REBUILD_PUBLICATION_RETRIES_OVERRIDE.with(|retries| retries.set(Some(0)));
         let conflicted = ingest_project_work_events_paths(&repo, &works, &state);
+        REBUILD_PUBLICATION_RETRIES_OVERRIDE.with(|retries| retries.set(None));
         assert!(
             !conflicted.projection_rebuilt && conflicted.state_bytes_written == 0,
             "{conflicted:?}"
@@ -4872,6 +4919,51 @@ mod tests {
             cached_before_restart,
             "the conflicting pass must publish its validated inputs"
         );
+    }
+
+    /// Finding 60 option 1: a Works writer during the source reload no longer
+    /// discards the reload, and an event stored after its source was read is
+    /// back before the same ingest call returns.
+    #[test]
+    fn rebuild_conflict_republishes_and_reads_the_event_written_while_sources_loaded() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        std::fs::remove_file(&removed).unwrap();
+        let mut winning_bytes = std::fs::read(&works).unwrap();
+        winning_bytes.push(b'\n');
+        let writer_path = works.clone();
+        AFTER_REBUILD_SOURCES_LOADED.with(|slot| {
+            slot.replace(Some(Box::new(move || {
+                write_shard(&linked, "evt-late", "work-late");
+                gwt_core::atomic_file::write_atomic(&writer_path, &winning_bytes).unwrap();
+            })))
+        });
+
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(
+            summary.projection_rebuilt && summary.republished_after_conflict,
+            "{summary:?}"
+        );
+        assert!(summary.load_error.is_none(), "{summary:?}");
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                .unwrap()
+                .unwrap();
+        let has = |id: &str| projection.work_items.iter().any(|item| item.id == id);
+        assert!(has("work-group-main") && has("work-group-linked"));
+        assert!(!has("work-gone"), "the deleted source sheds its Work");
+        assert!(
+            has("work-late"),
+            "the event stored after its source was read must be ingested by the follow-up pass"
+        );
+        let settled = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!settled.changed(), "{settled:?}");
     }
 
     #[test]
