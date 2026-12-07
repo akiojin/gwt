@@ -85,7 +85,7 @@ pub fn reconcile_repo(opts: &ReconcileOptions) -> Result<()> {
     // 3. Remove legacy $WORKTREE/.gwt/index/ directories.
     for wt in &opts.legacy_worktree_dirs {
         let legacy = wt.join(".gwt").join("index");
-        if legacy.exists() {
+        if legacy.exists() && !legacy_index_is_tracked(wt) {
             let _ = std::fs::remove_dir_all(&legacy);
         }
     }
@@ -120,6 +120,25 @@ pub fn reconcile_repo(opts: &ReconcileOptions) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Whether the worktree's repository tracks anything under `.gwt/index/`.
+///
+/// Deleting tracked files would dirty the target repository (Issue #2790), so
+/// removing them is left to an explicit migration by its owner. A git that
+/// cannot be run counts as tracked; a directory outside any repository has
+/// nothing tracked.
+fn legacy_index_is_tracked(worktree: &Path) -> bool {
+    match crate::process::hidden_command("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["ls-files", "-z", "--", ".gwt/index"])
+        .output()
+    {
+        Ok(output) if output.status.success() => !output.stdout.is_empty(),
+        Ok(_) => false,
+        Err(_) => true,
+    }
 }
 
 fn remove_legacy_worktree_specs_artifacts(

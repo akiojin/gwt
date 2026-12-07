@@ -205,6 +205,47 @@ fn legacy_dotgwt_index_directory_is_removed() {
     );
 }
 
+/// Issue #2790: a target repository that committed its legacy
+/// `.gwt/index/` must not be dirtied (` D .gwt/index/...`) by cleanup.
+#[test]
+fn tracked_legacy_dotgwt_index_directory_is_preserved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let worktree = tmp.path().join("wt");
+    fs::create_dir(&worktree).unwrap();
+    let git = |args: &[&str]| {
+        let output = gwt_core::process::hidden_command("git")
+            .arg("-C")
+            .arg(&worktree)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    git(&["init", "-q"]);
+    let legacy = worktree.join(".gwt").join("index");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("chroma.sqlite3"), "data").unwrap();
+    git(&["add", "-f", ".gwt/index/chroma.sqlite3"]);
+
+    let opts = ReconcileOptions {
+        index_root: tmp.path().join("index"),
+        repo_hash: compute_repo_hash("https://github.com/akiojin/gwt.git"),
+        active_worktree_paths: vec![worktree.clone()],
+        legacy_worktree_dirs: vec![worktree.clone()],
+    };
+    reconcile_repo(&opts).unwrap();
+
+    assert!(
+        legacy.join("chroma.sqlite3").exists(),
+        "tracked legacy index files must not be deleted"
+    );
+    assert_eq!(
+        git(&["status", "--short", "--", ".gwt/index"]),
+        "A  .gwt/index/chroma.sqlite3\n"
+    );
+}
+
 #[test]
 fn reconcile_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();
