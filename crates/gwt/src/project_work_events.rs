@@ -460,6 +460,19 @@ fn work_event_source_kind_for_ref_path(path: &str) -> gwt_core::Result<WorkEvent
     Ok(WorkEventsSourceKind::Shard)
 }
 
+/// The local side of one rebuild's post-capture scan.
+struct LocalRebuildFold<'a> {
+    /// The snapshot the intake store holds per group. A group is replayed only
+    /// while the store, the payload file and the live directory stamps agree
+    /// on it.
+    stored_snapshots: &'a HashMap<String, String>,
+    /// The snapshot of every worktree group the scan folded.
+    snapshots: BTreeMap<String, String>,
+    /// Groups folded from their stored payloads, with their source counts.
+    /// Their stored fingerprints already describe what was folded.
+    replayed: BTreeMap<String, usize>,
+}
+
 fn load_pending_sources_for_rebuild(
     pending_sources: Vec<PendingWorkEventsSource>,
     worktree_entries: &[crate::worktree_inventory::WorktreeEntry],
@@ -467,7 +480,7 @@ fn load_pending_sources_for_rebuild(
     source_key_parts: &mut HashSet<Arc<str>>,
     corpus: Option<&LocalPayloads>,
     mut new_corpus: Option<&mut LocalPayloadBuilder>,
-    folded_local_snapshots: &mut BTreeMap<String, String>,
+    local: &mut LocalRebuildFold<'_>,
 ) -> gwt_core::Result<ReloadedWorkEventsSources> {
     let mut contents = Vec::with_capacity(pending_sources.len());
     let mut fingerprints = Vec::with_capacity(pending_sources.len());
@@ -506,8 +519,72 @@ fn load_pending_sources_for_rebuild(
     // snapshot is captured. This catches an immutable shard published between
     // the initial source scan and intake without paying for a second
     // `git worktree list` process.
-    for group in worktree_group_scans(worktree_entries, shard_snapshots_dir, None) {
-        let group = group?;
+    //
+    // Finding 60 option 2 (#8121): one changed or vanished group used to make
+    // this scan list and stat every shard of every other worktree (6 million
+    // on a fleet checkout, minutes of the rebuild). A group nobody touched is
+    // now folded from its stored payloads on the evidence an incremental pass
+    // already accepts to skip it: the store, the payload file and the sidecar
+    // record name one snapshot, and every directory stamp behind that record
+    // stands still. Its file-identity digest is carried over unchanged, so the
+    // next scan that does list the group still authenticates every file.
+    let replayable = corpus.filter(|_| new_corpus.is_some()).map(|corpus| {
+        local
+            .stored_snapshots
+            .iter()
+            .filter(|(name, snapshot)| corpus.recorded(name, snapshot).is_some())
+            .map(|(name, snapshot)| (name.clone(), snapshot.clone()))
+            .collect::<HashMap<_, _>>()
+    });
+    let replay_lookup = std::cell::Cell::new(replayable.as_ref().map(VerifiedGroupLookup::Intake));
+    for entry in worktree_entries {
+        let Some(group) =
+            scan_worktree_entry(entry, shard_snapshots_dir, Some(&replay_lookup))?.into_group()
+        else {
+            continue;
+        };
+        if group.verified_snapshot {
+            let replay = corpus.and_then(|corpus| corpus.recorded(&group.name, &group.snapshot));
+            let (Some((identity, payloads)), Some(builder)) = (replay, new_corpus.as_deref_mut())
+            else {
+                return Err(gwt_core::GwtError::Other(format!(
+                    "work event group replay lost its stored payloads: {}",
+                    group.name
+                )));
+            };
+            let container = worktree_container(entry);
+            let mut ordinals = Some(Vec::with_capacity(group.source_count));
+            let before = contents.len();
+            for content in payloads {
+                if let Some(ids) = ordinals.as_mut() {
+                    match builder.ordinal(&content) {
+                        Some(id) => ids.push(id),
+                        None => ordinals = None,
+                    }
+                }
+                contents.push(SharedWorkEventsSource::with_shared_container(
+                    content,
+                    container.clone(),
+                ));
+            }
+            if contents.len() - before != group.source_count {
+                return Err(gwt_core::GwtError::Other(format!(
+                    "work event group replay does not match its recorded source count: {}",
+                    group.name
+                )));
+            }
+            if let Some(ordinals) = ordinals {
+                builder.record(
+                    group.name.clone(),
+                    group.snapshot.clone(),
+                    *identity,
+                    ordinals,
+                );
+            }
+            local.snapshots.insert(group.name.clone(), group.snapshot);
+            local.replayed.insert(group.name, group.source_count);
+            continue;
+        }
         let identities = new_corpus
             .as_ref()
             .and_then(|_| FileIdentities::capture(&group));
@@ -571,7 +648,9 @@ fn load_pending_sources_for_rebuild(
         }
         // Only a complete second scan reaches this point. Its snapshot
         // describes precisely the local sources returned for publication.
-        folded_local_snapshots.insert(group.name.clone(), group.snapshot.clone());
+        local
+            .snapshots
+            .insert(group.name.clone(), group.snapshot.clone());
         if let (Some(builder), Some(ordinals), Some(identities)) =
             (new_corpus.as_deref_mut(), ordinals, identities)
         {
@@ -1271,7 +1350,11 @@ where
 
     let mut new_corpus = (rebuild_required && repair.is_none() && summary.load_error.is_none())
         .then(LocalPayloadBuilder::default);
-    let mut folded_local_snapshots = BTreeMap::new();
+    let mut local_fold = LocalRebuildFold {
+        stored_snapshots: &stored_group_snapshots,
+        snapshots: BTreeMap::new(),
+        replayed: BTreeMap::new(),
+    };
     before_intake();
     let intake = if rebuild_required {
         let recovery_required = summary.load_error.is_some() || repair.is_some();
@@ -1311,7 +1394,7 @@ where
                 &mut source_key_parts,
                 corpus(),
                 new_corpus.as_mut(),
-                &mut folded_local_snapshots,
+                &mut local_fold,
             )?;
             if let Some(expected_sources) = expected_sources.as_ref() {
                 // Discovery preceded the authoritative snapshot. Refuse
@@ -1410,8 +1493,9 @@ where
     match intake {
         Ok((report, shared_fingerprints, local_fingerprint)) => {
             summary.load_error = None;
-            summary.sources_ingested =
-                shared_fingerprints.len() + usize::from(local_fingerprint.is_some());
+            summary.sources_ingested = shared_fingerprints.len()
+                + local_fold.replayed.values().sum::<usize>()
+                + usize::from(local_fingerprint.is_some());
             summary.events_applied = report.applied;
             summary.projection_rebuilt = rebuild_required;
             if rebuild_required {
@@ -1423,7 +1507,8 @@ where
                     &mut store,
                     &discovered_groups,
                     &scanned_groups,
-                    folded_local_snapshots,
+                    local_fold.snapshots,
+                    &local_fold.replayed,
                     shared_fingerprints,
                 );
                 store.record_projection_version(SOURCE_CONTEXT_FINGERPRINT_VERSION);
@@ -1598,9 +1683,12 @@ fn record_rebuilt_groups(
     discovered_groups: &BTreeMap<String, (String, bool)>,
     scanned_groups: &BTreeMap<String, ScannedGroup>,
     mut folded_local_snapshots: BTreeMap<String, String>,
+    replayed: &BTreeMap<String, usize>,
     ingested: SourceFingerprints,
 ) {
-    store.clear();
+    // A replayed group folded exactly the sources its stored fingerprints and
+    // snapshot record, so neither is loaded or written again.
+    store.clear_except(|group| replayed.contains_key(group));
     let mut groups = BTreeMap::<String, BTreeMap<String, String>>::new();
     for (key, fingerprint) in ingested {
         groups
@@ -1609,7 +1697,9 @@ fn record_rebuilt_groups(
             .insert(key.restore(), restore_source_fingerprint(&fingerprint));
     }
     for name in discovered_groups.keys() {
-        groups.entry(name.clone()).or_default();
+        if !replayed.contains_key(name) {
+            groups.entry(name.clone()).or_default();
+        }
     }
     for (name, sources) in groups {
         let snapshot = if name.starts_with(SOURCE_WORKTREE) {
@@ -2067,18 +2157,25 @@ fn worktree_event_sources(
     Ok(sources)
 }
 
-fn scan_worktree_entry(
+/// The execution container every source of one worktree's event store carries.
+fn worktree_container(
     entry: &crate::worktree_inventory::WorktreeEntry,
-    shard_snapshots_dir: Option<&Path>,
-    verified: Option<&GroupDiscoveryLookup<'_>>,
-) -> gwt_core::Result<WorktreeEventScan> {
-    let container = Some(Arc::new(WorkspaceExecutionContainerRef {
+) -> Option<Arc<WorkspaceExecutionContainerRef>> {
+    Some(Arc::new(WorkspaceExecutionContainerRef {
         branch: entry.branch.clone(),
         worktree_path: Some(entry.path.clone()),
         pr_number: None,
         pr_url: None,
         pr_state: None,
-    }));
+    }))
+}
+
+fn scan_worktree_entry(
+    entry: &crate::worktree_inventory::WorktreeEntry,
+    shard_snapshots_dir: Option<&Path>,
+    verified: Option<&GroupDiscoveryLookup<'_>>,
+) -> gwt_core::Result<WorktreeEventScan> {
+    let container = worktree_container(entry);
     let context = container_context(container.as_deref());
     let legacy_path = entry.path.join(EVENTS_TREE_PATH);
     let events_dir = entry.path.join(EVENTS_TREE_DIR);
@@ -2800,7 +2897,11 @@ mod tests {
             &mut parts,
             None,
             None,
-            &mut BTreeMap::new(),
+            &mut LocalRebuildFold {
+                stored_snapshots: &HashMap::new(),
+                snapshots: BTreeMap::new(),
+                replayed: BTreeMap::new(),
+            },
         )
         .unwrap();
 
@@ -4652,6 +4753,140 @@ mod tests {
         assert!(actual.iter().any(|item| item.id == "work-variant-b"));
         assert!(!actual.iter().any(|item| item.id == "work-variant-a"));
         assert_eq!(actual, items(&fresh));
+    }
+
+    /// Backdates an event store's directories past the settle window, as a
+    /// store that nobody wrote to for a while looks.
+    #[cfg(unix)]
+    fn settle_event_store(worktree: &Path) {
+        let events_dir = worktree.join(EVENTS_TREE_DIR);
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let buckets = std::fs::read_dir(&events_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        for directory in std::iter::once(events_dir).chain(buckets) {
+            std::fs::File::open(directory)
+                .unwrap()
+                .set_modified(settled)
+                .unwrap();
+        }
+    }
+
+    /// Finding 60 option 2: one changed group must not make the rebuild list
+    /// and stat every shard of the groups nobody touched.
+    #[cfg(unix)]
+    #[test]
+    fn healthy_rebuild_replays_a_settled_untouched_group_from_its_stored_payloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        write_shard(&linked, "evt-stable", "work-stable");
+        settle_event_store(&linked);
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        let stored_group = |state: &Path| {
+            let store = WorkEventsIntakeStore::open(state);
+            let name = store
+                .group_names()
+                .find(|name| name.starts_with(SOURCE_WORKTREE) && name.ends_with("/linked"))
+                .expect("linked group")
+                .to_owned();
+            let file = state
+                .with_extension("")
+                .join("groups")
+                .join(format!("{}.json", content_fingerprint(&name)));
+            (
+                store.group(&name).unwrap().clone(),
+                std::fs::metadata(file).unwrap().modified().unwrap(),
+            )
+        };
+        let before = stored_group(&state);
+        std::fs::remove_file(&removed).unwrap();
+
+        MATERIALIZED_LOCAL_SOURCES.with(|count| count.set(0));
+        let updated = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(updated.projection_rebuilt, "{updated:?}");
+        assert_eq!(
+            MATERIALIZED_LOCAL_SOURCES.with(std::cell::Cell::get),
+            2,
+            "only the changed group is listed: once at discovery, once after capture"
+        );
+        assert_eq!(updated.sources_ingested, 3, "{updated:?}");
+        assert_eq!(
+            stored_group(&state),
+            before,
+            "the replayed group's stored fingerprints stay as they were"
+        );
+        let fresh = temp.path().join("oracle/works.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &fresh, &fresh.with_file_name("state.json"))
+                .projection_rebuilt
+        );
+        let items = |path: &Path| {
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(path)
+                .unwrap()
+                .unwrap()
+                .work_items
+        };
+        let actual = items(&works);
+        assert!(!actual.iter().any(|item| item.id == "work-gone"));
+        assert!(actual.iter().any(|item| item.id == "work-stable"));
+        assert_eq!(actual, items(&fresh));
+        let restart = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!restart.changed(), "{restart:?}");
+        assert_eq!(restart.sources_rederived, 0, "{restart:?}");
+
+        // The next change replays the group again: its payloads survived.
+        let removed_again = write_shard(&repo, "evt-gone-again", "work-gone-again");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).changed());
+        std::fs::remove_file(removed_again).unwrap();
+        MATERIALIZED_LOCAL_SOURCES.with(|count| count.set(0));
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        assert_eq!(MATERIALIZED_LOCAL_SOURCES.with(std::cell::Cell::get), 2);
+        assert!(items(&works).iter().any(|item| item.id == "work-stable"));
+    }
+
+    /// A replaced shard moves its bucket's stamp, so the group is listed and
+    /// identity-checked again even when size and mtime were preserved.
+    #[cfg(unix)]
+    #[test]
+    fn settled_group_with_a_replaced_shard_is_reread_instead_of_replayed() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, linked) = two_worktree_fixture(temp.path());
+        let removed = write_shard(&repo, "evt-gone", "work-gone");
+        let original = write_shard(&linked, "evt-external-edit", "work-before");
+        settle_event_store(&linked);
+        let works = temp.path().join("state/works.json");
+        let state = works.with_file_name("work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        std::fs::remove_file(removed).unwrap();
+        let original_mtime = std::fs::metadata(&original).unwrap().modified().unwrap();
+        let edited = std::fs::read_to_string(&original)
+            .unwrap()
+            .replace("work-before", "work-edited");
+        let staged = original.with_extension("tmp");
+        std::fs::write(&staged, edited).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&staged)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
+        std::fs::rename(staged, &original).unwrap();
+
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(&works)
+                .unwrap()
+                .unwrap();
+        let has = |id: &str| projection.work_items.iter().any(|item| item.id == id);
+        assert!(has("work-edited") && !has("work-before"));
     }
 
     #[cfg(unix)]
