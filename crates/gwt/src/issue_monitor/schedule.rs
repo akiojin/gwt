@@ -476,22 +476,26 @@ fn context(
     prefs: &IssueMonitorPrefs,
     sessions: &Path,
 ) -> (BTreeMap<u64, u64>, BTreeMap<u64, String>) {
-    let specs: BTreeMap<_, _> = prefs
-        .terminal_queues
-        .values()
-        .flat_map(|queue| &queue.entries)
-        .filter_map(|entry| {
-            crate::issue_monitor_worker::cached_agent_member_spec_owner(root, entry.number)
-                .map(|owner| (entry.number, owner))
-        })
-        .collect();
-    // Observe the Session ledger once for the queue, rather than once per SPEC.
-    let historical = crate::agent_names::previous_spec_members(
-        root,
-        sessions,
-        &specs.values().copied().collect(),
-    );
-    (specs, historical)
+    // Every owner lookup below resolves this project's Issue cache from the
+    // repository identity. Resolve it once per call, not once per Issue.
+    gwt_core::repo_hash::with_repo_identity_memo(|_| {
+        let specs: BTreeMap<_, _> = prefs
+            .terminal_queues
+            .values()
+            .flat_map(|queue| &queue.entries)
+            .filter_map(|entry| {
+                crate::issue_monitor_worker::cached_agent_member_spec_owner(root, entry.number)
+                    .map(|owner| (entry.number, owner))
+            })
+            .collect();
+        // Observe the Session ledger once for the queue, rather than once per SPEC.
+        let historical = crate::agent_names::previous_spec_members(
+            root,
+            sessions,
+            &specs.values().copied().collect(),
+        );
+        (specs, historical)
+    })
 }
 
 pub fn mutate_project_agent_schedule(
