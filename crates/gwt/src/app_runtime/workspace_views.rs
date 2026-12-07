@@ -645,7 +645,13 @@ struct ActiveWorkProjectionProjectRefresh {
     close_cache_current: bool,
     local_activity_refresh: Arc<Mutex<LocalAgentActivityRefresh>>,
     dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
+    /// The PM status file state the last PM-driven rebuild was requested for
+    /// (#8121). `None` until the first PM notification of this project.
+    pm_status_stamp: Option<PmStatusFileStamp>,
 }
+
+/// Length and modification time of `pm-status.jsonl`; `None` while absent.
+type PmStatusFileStamp = Option<(u64, Option<std::time::SystemTime>)>;
 
 #[derive(Default)]
 pub(crate) struct ActiveWorkProjectionRefreshBroker {
@@ -5744,6 +5750,52 @@ impl AppRuntime {
         };
         if let Some((generation, input)) = next {
             self.spawn_active_work_projection_prepare(generation, input);
+        }
+    }
+
+    /// Issue #8121: whether the PM status file holds a write no PM-driven
+    /// rebuild was requested for yet, recording it as requested.
+    ///
+    /// A PM notification carries no payload. It follows both a PM status write
+    /// and every PM title-activity record, but Active Work shows only the
+    /// status file's current task; the title activity reaches the window list
+    /// through the owner census. The status watcher reports the same write a
+    /// second time. Only the first report of a write rebuilds the projection.
+    pub(crate) fn pm_status_write_needs_active_work_refresh(&self, project_root: &Path) -> bool {
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| projection_worktree_paths_match(&tab.project_root, project_root))
+        else {
+            return false;
+        };
+        let stamp: PmStatusFileStamp =
+            std::fs::metadata(gwt::pm_current::status_path(&tab.project_root))
+                .ok()
+                .map(|metadata| (metadata.len(), metadata.modified().ok()));
+        let mut broker = self.active_work_projection_refresh.borrow_mut();
+        let project = broker.projects.entry(tab.project_root.clone()).or_default();
+        if project.pm_status_stamp == Some(stamp) {
+            return false;
+        }
+        project.pm_status_stamp = Some(stamp);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_work_projection_requested_generation(&self, project_root: &Path) -> u64 {
+        self.active_work_projection_refresh
+            .borrow()
+            .projects
+            .get(project_root)
+            .map_or(0, |project| project.latest_generation)
+    }
+
+    /// The PM status watcher's entry point: rebuild unless the PM's own
+    /// notification already requested this write.
+    pub(crate) fn refresh_active_work_projection_for_pm_status_file(&self, project_root: &Path) {
+        if self.pm_status_write_needs_active_work_refresh(project_root) {
+            self.schedule_active_work_projection_refresh(project_root, None);
         }
     }
 
