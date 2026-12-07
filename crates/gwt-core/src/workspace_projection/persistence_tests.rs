@@ -18131,3 +18131,57 @@ fn watcher_admission_reuses_only_valid_work_bytes_and_checks_detachments() {
     fs::write(&path, corrupt).unwrap();
     assert!(validate_watcher_work_items_from_path(&path, &accepted).is_err());
 }
+
+/// Issue #8121: the hash-only proof check must answer exactly as the full
+/// lookup does wherever that lookup can decode the proof.
+#[test]
+fn hash_only_close_proof_check_agrees_with_the_full_lookup() {
+    let works = b"{\"works\":1}".as_slice();
+    let hash = close_projection_hash(works);
+    let snapshot = |hash: &str| {
+        serde_json::json!({
+            "projection_hash": hash,
+            "events": { "work-1": { "event-1": "digest" } },
+        })
+    };
+    let proofs = |version: u32, hashes: &[&str]| {
+        serde_json::to_vec(&serde_json::json!({
+            "version": version,
+            "snapshots": hashes.iter().map(|hash| snapshot(hash)).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    };
+    for (label, bytes) in [
+        ("current", proofs(1, &[&hash])),
+        ("current and previous", proofs(1, &["other", &hash])),
+        ("stale", proofs(1, &["other"])),
+        ("empty", proofs(1, &[])),
+        ("ambiguous", proofs(1, &[&hash, &hash])),
+        ("too many", proofs(1, &["a", "b", &hash])),
+        ("unsupported version", proofs(2, &[&hash])),
+        ("malformed", b"{broken".to_vec()),
+        (
+            "unknown field",
+            br#"{"version":1,"snapshots":[],"extra":0}"#.to_vec(),
+        ),
+    ] {
+        let full = matching_close_projection_snapshot(Some(works), Some(&bytes))
+            .ok()
+            .flatten()
+            .is_some();
+        assert_eq!(
+            has_matching_close_projection_snapshot(Some(works), Some(&bytes)),
+            full,
+            "{label}"
+        );
+    }
+    assert!(has_matching_close_projection_snapshot(
+        Some(works),
+        Some(&proofs(1, &[&hash]))
+    ));
+    assert!(!has_matching_close_projection_snapshot(
+        None,
+        Some(&proofs(1, &[&hash]))
+    ));
+    assert!(!has_matching_close_projection_snapshot(Some(works), None));
+}
