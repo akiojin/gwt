@@ -382,6 +382,7 @@ gwt                                 # install tray + start embedded server (loop
 gwt --bind 0.0.0.0 --port 60745     # bind the embedded server to a LAN/VPN-reachable address
 gwt open                            # open the running tray's Hub URL in the OS default browser
 gwt open ~/src/my-repo              # open that project (opening it first if needed) at its /p/<hash> URL
+gwt --help                          # print usage / version and exit (`gwt --version`)
 ```
 
 `--bind <ip>` defaults to `127.0.0.1`. When `--port` is omitted and no port has
