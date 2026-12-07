@@ -766,6 +766,14 @@ impl IssueMonitorState {
     }
 
     pub fn agent_schedule_launch_exclusion(&self, number: u64) -> Option<String> {
+        self.agent_schedule_launch_exclusion_in(&SharedPrefs::new(), number)
+    }
+
+    pub(super) fn agent_schedule_launch_exclusion_in(
+        &self,
+        prefs: &SharedPrefs,
+        number: u64,
+    ) -> Option<String> {
         if self
             .agent_roster
             .as_ref()
@@ -826,7 +834,7 @@ impl IssueMonitorState {
                 && !self.agent_has_other_pending_claim(number, member_id)
                 && !self.agent_schedule_ineligible.contains_key(member_id)
                 && !self
-                    .prefs()
+                    .shared_prefs(prefs)
                     .registered_launch_profiles_for_issue(number)
                     .is_empty();
             return (!available)
@@ -873,7 +881,7 @@ impl IssueMonitorState {
                 .first()
                 .is_none_or(|profile| profile.agent_member_id.is_none()))
             || self
-                .prefs()
+                .shared_prefs(prefs)
                 .registered_launch_profiles_for_issue(number)
                 .iter()
                 .any(|profile| profile.agent_member_id.as_deref() == Some(id));
