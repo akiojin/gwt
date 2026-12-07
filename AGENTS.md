@@ -238,6 +238,7 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 
 - `gwt-discussion` を使って investigation-first で議論し、必要なら DDD ベースで SPEC 設計まで進める（調査 → ドメイン分析 → SPEC 登録/更新 → 仕様明確化）
 - SPEC 登録は **`gwt-register-issue` の design-required 登録モード**で行う。gwt-discussion の Action Bundle で `Register Spec` を選択し、title + body file を渡せば、validation → JSON operation `issue.spec.create` → `issue.spec.edit` → roundtrip 検証を安全に実行する。legacy create-body transport を直接使うと section マーカー漏れで空 SPEC が作成される（SPEC #2780 で発生、work-notes memory 参照）
+- **この gwt リポジトリの仕様の正本は `specs/<領域>/<仕様ID>.md`（`specs/core/spec-management.md`）である。** 新しい仕様は `gwt-register-issue` の `references/spec-file.md` の手順で仕様ファイルを起草し、登録時チェックを通してから仕様 PR として出す。`specs/` に触る PR は auto-merge の対象にせず、作成者とは別の身元の承認を受ける。`gwt-spec` Issue を併せて作らない。以下の Issue 方式の記述は、移行が済むまでの既存 SPEC Issue の更新と、Issue 方式を使う他プロジェクトの説明として残す。
 - GitHub Issue (`gwt-spec` label) として作成する `spec` section には最低限以下を含める（design-required 登録 validation が強制する 8 セクション）:
   - 背景 / ユビキタス言語
   - ユーザーシナリオと受け入れシナリオ

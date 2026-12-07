@@ -6,6 +6,11 @@ For a new SPEC owner, include `Register Spec` in the Action Bundle and
 pass the title and body to the design-required mode of `gwt-register-issue`.
 Use this reference for recovery or updates to an existing SPEC.
 
+When the repository keeps its specs as files (`specs/<area>/<id>.md`), the
+bundle is registered as a spec file through a pull request and the
+`issue.spec.*` commands below do not apply. See `SPEC store` and
+`references/spec-file.md` in `gwt-register-issue`.
+
 ## Prerequisites
 
 Phase 3 runs only when Phase 1 routing produced `NEW-SPEC` and Phase 2 domain
