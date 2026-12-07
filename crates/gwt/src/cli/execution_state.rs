@@ -4544,6 +4544,27 @@ fn load_generation_ledger_shared(
     worktree: &Path,
     owner: ExecutionOwnerKey,
 ) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+    let Some(memo) = PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone) else {
+        return read_strict_ledger(worktree, owner);
+    };
+    let key = (worktree.to_path_buf(), owner.storage_key());
+    if let Some(ledger) = memo.row_reads.borrow().strict_ledgers.get(&key) {
+        return Ok(ledger.clone());
+    }
+    let ledger = read_strict_ledger(worktree, owner)?;
+    memo.row_reads
+        .borrow_mut()
+        .strict_ledgers
+        .insert(key, ledger.clone());
+    Ok(ledger)
+}
+
+fn read_strict_ledger(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+) -> io::Result<Option<Rc<ExecutionGenerationLedger>>> {
+    #[cfg(test)]
+    STRICT_LEDGER_READ_COUNT.with(|count| count.set(count.get() + 1));
     let context = match GenerationTransactionContext::resolve(worktree, owner) {
         Ok(context) => context,
         Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
@@ -7086,6 +7107,9 @@ type OwnerLedgerFileStamp = Option<(SystemTime, u64)>;
 
 #[derive(Default)]
 struct ProjectionOwnerLedgerMemo {
+    /// What the diagnosis in progress has read for its worktree. Emptied when
+    /// the next diagnosis starts, so every row reads its own files.
+    row_reads: RefCell<ProjectionRowReads>,
     owners: RefCell<HashMap<PathBuf, SharedOwnerLedgers>>,
     decoded: RefCell<HashMap<PathBuf, Rc<ExecutionGenerationLedger>>>,
     validated: RefCell<HashMap<PathBuf, ExecutionOwnerKey>>,
@@ -7093,6 +7117,12 @@ struct ProjectionOwnerLedgerMemo {
     runtime_stops: RefCell<ProjectionRuntimeStopMemo>,
     work_event_scans: RefCell<crate::cli::verification_record::ProjectionWorkEventScans>,
     canonical_worktrees: Rc<crate::cli::trusted_store::CanonicalWorktreeMemo>,
+}
+
+#[derive(Default)]
+struct ProjectionRowReads {
+    records: HashMap<PathBuf, Option<ExecutionControlRecord>>,
+    strict_ledgers: HashMap<(PathBuf, String), Option<Rc<ExecutionGenerationLedger>>>,
 }
 
 struct ProjectionMissingWorktreeDiagnosis {
@@ -7152,6 +7182,7 @@ impl ProjectionOwnerLedgerCache {
     }
 
     fn scope<T>(&self, diagnose: impl FnOnce() -> T) -> T {
+        self.memo.row_reads.take();
         struct Restore(Option<Rc<ProjectionOwnerLedgerMemo>>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -7509,6 +7540,31 @@ fn invalid_generation_authority_record(hint: &GenerationAuthorityHint) -> Execut
 }
 
 pub fn load(worktree: &Path) -> io::Result<Option<ExecutionControlRecord>> {
+    // Issue #8121: the readers of one projection diagnosis all ask for the
+    // same worktree's record. Outside a diagnosis every call reads the files.
+    let Some(memo) = PROJECTION_OWNER_LEDGERS.with_borrow(Clone::clone) else {
+        return read_record(worktree);
+    };
+    if let Some(record) = memo.row_reads.borrow().records.get(worktree) {
+        return Ok(record.clone());
+    }
+    let record = read_record(worktree)?;
+    memo.row_reads
+        .borrow_mut()
+        .records
+        .insert(worktree.to_path_buf(), record.clone());
+    Ok(record)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static EXECUTION_RECORD_READ_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static STRICT_LEDGER_READ_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn read_record(worktree: &Path) -> io::Result<Option<ExecutionControlRecord>> {
+    #[cfg(test)]
+    EXECUTION_RECORD_READ_COUNT.with(|count| count.set(count.get() + 1));
     let authority = generation_authority_hint(worktree)?;
     let contents = match read_record_contents(worktree) {
         Ok(Some(contents)) => contents,
@@ -32536,6 +32592,37 @@ exit 1
             assert_eq!(
                 diagnose_in_build(corrupt_repo.path(), "projection-corrupt"),
                 corrupt
+            );
+            // Issue #8121: one diagnosis reads its worktree's record and
+            // strict ledger once per spelling of the path, whichever reader
+            // asks. The fixture session names the canonical spelling, so the
+            // ledger is read twice. The next diagnosis reads them again, in
+            // the same build too.
+            let reads = || {
+                (
+                    EXECUTION_RECORD_READ_COUNT.with(std::cell::Cell::get),
+                    STRICT_LEDGER_READ_COUNT.with(std::cell::Cell::get),
+                )
+            };
+            let before = reads();
+            assert_eq!(
+                diagnose_in_build(active_repo.path(), "projection-active"),
+                active
+            );
+            let first = reads();
+            assert_eq!(
+                (first.0 - before.0, first.1 - before.1),
+                (1, 2),
+                "one diagnosis must not read the same record or strict ledger again"
+            );
+            assert_eq!(
+                diagnose_in_build(active_repo.path(), "projection-active"),
+                active
+            );
+            assert_eq!(
+                reads(),
+                (first.0 + 1, first.1 + 2),
+                "each diagnosis reads its own worktree's record and strict ledger"
             );
             // With its pointer and flat record gone, only the authority
             // fallback can still name this worktree's owner.
