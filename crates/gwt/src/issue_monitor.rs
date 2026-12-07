@@ -7665,6 +7665,12 @@ fn load_issue_monitor_prefs_unlocked(path: &Path) -> io::Result<IssueMonitorPref
     finish_issue_monitor_prefs_load(path, prefs)
 }
 
+/// What a write transaction would load, when it would do nothing else before
+/// its mutation. See `agent_registry::read_settled_project`.
+pub(crate) fn load_settled_issue_monitor_prefs(path: &Path) -> Option<IssueMonitorPrefs> {
+    finish_issue_monitor_prefs_load(path, crate::agent_registry::read_settled_project(path)?).ok()
+}
+
 fn finish_issue_monitor_prefs_load(
     path: &Path,
     mut prefs: IssueMonitorPrefs,
