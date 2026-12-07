@@ -448,6 +448,10 @@ impl ProjectOwnerHarness {
             &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
             control_budget,
         );
+        let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET,
+            wake_budget,
+        );
         // A physical owner can attach to its controller's accepted view.
         // Other owner fixtures model an already opened Project; policy
         // rejection tests remove that receipt rather than bypassing admission.
