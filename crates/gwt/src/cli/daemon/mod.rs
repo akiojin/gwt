@@ -533,6 +533,7 @@ mod tests {
                             if Instant::now() >= deadline {
                                 return connection_count;
                             }
+                            // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the command exit decides.
                             thread::sleep(Duration::from_millis(10));
                         }
                         Err(err) => panic!("accept subscriber: {err}"),
