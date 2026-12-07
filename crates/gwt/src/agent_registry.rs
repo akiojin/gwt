@@ -4049,11 +4049,24 @@ pub(crate) fn set_unlocked_read_observer_for_test(observer: Option<std::rc::Rc<d
     READ_PROJECT_UNLOCKED_ATTEMPT.with(|slot| *slot.borrow_mut() = observer);
 }
 
+static LAST_READ: Mutex<Option<Arc<ProvenProjectRead>>> = Mutex::new(None);
+
 /// Read one stable registry/raw/registry generation, lock-free unless a commit
 /// tears the first attempt (Issue #7851).
 pub(crate) fn read_project(path: &Path) -> io::Result<Option<IssueMonitorPrefs>> {
-    static LAST_READ: Mutex<Option<Arc<ProvenProjectRead>>> = Mutex::new(None);
     read_project_with_cache(path, &LAST_READ)
+}
+
+/// The project's committed preferences, only while a write transaction would
+/// find nothing to do before its mutation: the mirror and recovery floor are
+/// the committed generation and no write awaits its durability confirmation.
+/// Anything else, including an error, is left to that transaction.
+pub(crate) fn read_settled_project(path: &Path) -> Option<IssueMonitorPrefs> {
+    let key = source_key(path)?;
+    let (prefs, settled) = read_project_generation(path, &LAST_READ).ok()??;
+    let confirmed = |marker: PathBuf| matches!(marker.try_exists(), Ok(false));
+    (settled && confirmed(unconfirmed_path()) && confirmed(record_unconfirmed_path(&key)))
+        .then_some(prefs)
 }
 
 // Only the last, fully published project is retained. The read fence still runs
@@ -4069,6 +4082,14 @@ fn read_project_with_cache(
     path: &Path,
     cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
 ) -> io::Result<Option<IssueMonitorPrefs>> {
+    Ok(read_project_generation(path, cache)?.map(|(prefs, _)| prefs))
+}
+
+/// The preferences, and whether the mirror and floor are that generation.
+fn read_project_generation(
+    path: &Path,
+    cache: &Mutex<Option<Arc<ProvenProjectRead>>>,
+) -> io::Result<Option<(IssueMonitorPrefs, bool)>> {
     let Some(key) = source_key(path) else {
         return Ok(None);
     };
@@ -4140,7 +4161,7 @@ fn read_project_with_cache(
                 && observed.as_ref() == Some(&previous.mirror)
                 && floor.as_ref() == Some(&previous.mirror)
         }) {
-            return Ok(Some(previous.prefs.clone()));
+            return Ok(Some((previous.prefs.clone(), true)));
         }
         let (core, record) = after;
         let (after, mut proven) =
@@ -4165,9 +4186,10 @@ fn read_project_with_cache(
                 Some(committed) => project_decoded(&after, &key, committed),
                 None => project(&after, &key, Some(&source.after_json)),
             }?;
-            if let Some(mirror) = observed
-                .filter(|mirror| mirror == &source.after_json && floor.as_ref() == Some(mirror))
-            {
+            let mirror = observed
+                .filter(|mirror| mirror == &source.after_json && floor.as_ref() == Some(mirror));
+            let settled = mirror.is_some();
+            if let Some(mirror) = mirror {
                 *cache
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -4178,7 +4200,7 @@ fn read_project_with_cache(
                         prefs: prefs.clone(),
                     }));
             }
-            return Ok(Some(prefs));
+            return Ok(Some((prefs, settled)));
         }
         let prefs = decode(observed.as_deref())?;
         if prefs.schema_version != 1 || prefs.agent_roster.is_some() {
@@ -4188,7 +4210,7 @@ fn read_project_with_cache(
         }
         // A new rosterless project can read the shared snapshot before its first
         // mutation enrolls its execution mirror under source -> registry locks.
-        return project(&after, &key, observed.as_deref()).map(Some);
+        return Ok(Some((project(&after, &key, observed.as_deref())?, false)));
     }
 }
 
