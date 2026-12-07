@@ -130,6 +130,31 @@ struct LocalAgentActivityRefresh {
     running: bool,
     pending: Option<LocalAgentActivityRequest>,
     latest: Option<gwt::LocalAgentActivityView>,
+    /// Signalled when the observer has no request left (#8121).
+    settled: Arc<std::sync::Condvar>,
+}
+
+// A census takes tens of milliseconds. Past this bound the build proceeds with
+// the census it has; its completion still rejects a superseded one.
+const LOCAL_AGENT_ACTIVITY_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Issue #8121: the census a Work build embeds. Every refresh requests a
+/// census and then a build; a build that read the latest census immediately
+/// embedded the previous one, was rejected as superseded when the requested
+/// census differed, and ran a second time. Waiting for the observer keeps it
+/// the only writer of `latest`.
+fn settled_local_agent_activity(
+    refresh: &Mutex<LocalAgentActivityRefresh>,
+    timeout: Duration,
+) -> Option<gwt::LocalAgentActivityView> {
+    let state = lock_recover(refresh);
+    let settled = Arc::clone(&state.settled);
+    let (state, _) = settled
+        .wait_timeout_while(state, timeout, |state| {
+            state.running || state.pending.is_some()
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.latest.clone()
 }
 
 /// Called only by the blocking projection workers. The inventory supplies
@@ -5580,6 +5605,7 @@ impl AppRuntime {
                 let mut state = lock_recover(&worker_refresh);
                 let Some(request) = state.pending.take() else {
                     state.running = false;
+                    state.settled.notify_all();
                     return;
                 };
                 request
@@ -5600,7 +5626,10 @@ impl AppRuntime {
                 });
             }
         }) {
-            lock_recover(&refresh).running = false;
+            let mut state = lock_recover(&refresh);
+            state.running = false;
+            state.settled.notify_all();
+            drop(state);
             tracing::warn!(%error, "local agent activity observer could not be scheduled");
         }
     }
@@ -5627,7 +5656,10 @@ impl AppRuntime {
             })
             .unwrap_or_default();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            let local_activity = lock_recover(&input.local_activity_refresh).latest.clone();
+            let local_activity = settled_local_agent_activity(
+                &input.local_activity_refresh,
+                LOCAL_AGENT_ACTIVITY_SETTLE_TIMEOUT,
+            );
             let mut load_error = None;
             let result =
                 prepare_active_work_projection(input, local_activity.clone()).map_err(|error| {
@@ -7628,6 +7660,46 @@ mod bounded_cache_merge_tests {
             Some(known),
             "unchanged membership stays usable without redating its measurement"
         );
+    }
+
+    #[test]
+    fn a_work_build_embeds_the_census_requested_with_it() {
+        fn activity(observed_at: &str) -> gwt::LocalAgentActivityView {
+            gwt::LocalAgentActivityView {
+                project_key: "project".into(),
+                host_id: "1:1".into(),
+                observed_at: observed_at.into(),
+                agents: Some(Vec::new()),
+            }
+        }
+        let refresh = Arc::new(Mutex::new(LocalAgentActivityRefresh {
+            running: true,
+            latest: Some(activity("previous")),
+            ..LocalAgentActivityRefresh::default()
+        }));
+        // The observer still owns a request: a bounded wait keeps the census
+        // the build already has.
+        assert_eq!(
+            settled_local_agent_activity(&refresh, Duration::from_millis(100)),
+            Some(activity("previous"))
+        );
+        let (reading, build_is_reading) = std::sync::mpsc::channel::<()>();
+        let observer = {
+            let refresh = Arc::clone(&refresh);
+            std::thread::spawn(move || {
+                let _ = build_is_reading.recv();
+                let mut state = lock_recover(&refresh);
+                state.latest = Some(activity("requested"));
+                state.running = false;
+                state.settled.notify_all();
+            })
+        };
+        let build = std::thread::spawn(move || {
+            let _ = reading.send(());
+            settled_local_agent_activity(&refresh, Duration::from_secs(120))
+        });
+        observer.join().unwrap();
+        assert_eq!(build.join().unwrap(), Some(activity("requested")));
     }
 
     #[test]
