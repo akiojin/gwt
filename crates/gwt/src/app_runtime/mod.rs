@@ -16184,11 +16184,15 @@ impl AppRuntime {
                         )
                     })
                 {
-                    self.schedule_runtime_hook_active_work_projection_refresh(
-                        &context.project_root,
-                        "pm_status_changed",
-                        "unchanged",
-                    );
+                    // The census below carries the PM title activity. Active
+                    // Work depends only on the PM status file (#8121).
+                    if self.pm_status_write_needs_active_work_refresh(&context.project_root) {
+                        self.schedule_runtime_hook_active_work_projection_refresh(
+                            &context.project_root,
+                            "pm_status_changed",
+                            "unchanged",
+                        );
+                    }
                     return self.queue_owner_inventory(context, Some(connection_id), None, None);
                 }
                 Vec::new()

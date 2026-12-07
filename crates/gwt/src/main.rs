@@ -1612,7 +1612,7 @@ fn workspace_projection_watch_events(project_root: &Path, paths: &[PathBuf]) -> 
             .is_some_and(|name| name == "pm-status.jsonl")
             && same_worktree_path(path, &pm_status_path)
     }) {
-        events.push(UserEvent::ActiveWorkProjectionChanged {
+        events.push(UserEvent::PmStatusFileChanged {
             project_root: project_root.to_path_buf(),
         });
     }
@@ -2402,6 +2402,11 @@ enum UserEvent {
     /// home works.json, every session ledger TOML and one execution diagnosis
     /// per row, so it runs off the GUI event loop.
     ActiveWorkProjectionChanged {
+        project_root: PathBuf,
+    },
+    /// Issue #8121: the PM status file changed. The PM's own notification
+    /// reports the same write, so only the first of the two rebuilds.
+    PmStatusFileChanged {
         project_root: PathBuf,
     },
     AgentRosterChanged {
@@ -4185,7 +4190,7 @@ mod tests {
             assert!(
                 matches!(
                     events.as_slice(),
-                    [UserEvent::ActiveWorkProjectionChanged { project_root }] if project_root == watched_root
+                    [UserEvent::PmStatusFileChanged { project_root }] if project_root == watched_root
                 ),
                 "a canonical PM status write must remeasure local activity"
             );
@@ -4205,7 +4210,7 @@ mod tests {
             matches!(
                 events.as_slice(),
                 [UserEvent::WorkspaceProjectionLoaded { projection: Some(actual), .. },
-                 UserEvent::ActiveWorkProjectionChanged { project_root }]
+                 UserEvent::PmStatusFileChanged { project_root }]
                  if actual.as_ref() == &projection && project_root == &root
             ),
             "a mixed batch must retain both the current snapshot and PM refresh"
@@ -4216,7 +4221,7 @@ mod tests {
             matches!(
                 events.as_slice(),
                 [UserEvent::WorkspaceStateLoadFailed { .. },
-                 UserEvent::ActiveWorkProjectionChanged { project_root }]
+                 UserEvent::PmStatusFileChanged { project_root }]
                  if project_root == &root
             ),
             "a current snapshot load failure must not discard the PM refresh"
@@ -11818,6 +11823,9 @@ fn main() -> std::io::Result<()> {
                 // memoized latest-wins broker instead of a second worker/GUI
                 // clone pipeline for this notification (Issue #5404).
                 clients.dispatch(app.refresh_active_work_projection_for_project_root(&project_root));
+            }
+            Event::UserEvent(UserEvent::PmStatusFileChanged { project_root }) => {
+                app.refresh_active_work_projection_for_pm_status_file(&project_root);
             }
             Event::UserEvent(UserEvent::AgentRosterChanged { project_root }) => {
                 match agent_roster_refresh_pacer.admit(&project_root, std::time::Instant::now()) {
