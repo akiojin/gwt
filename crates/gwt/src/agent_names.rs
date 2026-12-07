@@ -1154,94 +1154,153 @@ pub(crate) fn apply_roster_action(
     Ok(())
 }
 
+/// What `assignment_is_busy` knows before it observes the Session's processes.
+enum AssignmentBusyProbe {
+    Decided(bool),
+    Observe(Box<gwt_agent::Session>),
+}
+
+fn assignment_busy_probe(
+    root: &Path,
+    assignment: &AgentMemberAssignment,
+    sessions_dir: &Path,
+) -> AssignmentBusyProbe {
+    use AssignmentBusyProbe::{Decided, Observe};
+    if !assignment_belongs_to(root, assignment) {
+        return Decided(true);
+    }
+    if !assignment.host_id.is_empty() && assignment.host_id != crate::process::current_hostname() {
+        return Decided(true);
+    }
+    let Some(session_id) = &assignment.session_id else {
+        return Decided(
+            crate::process::is_host_process_alive(assignment.host_pid)
+                && assignment.host_started_at.is_none_or(|started| {
+                    crate::process::host_process_start_time(assignment.host_pid)
+                        .is_none_or(|current| current == started)
+                }),
+        );
+    };
+    match gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))) {
+        Ok(session) if session.id == *session_id => {
+            if gwt_core::paths::project_scope_hash(
+                session
+                    .project_state_root
+                    .as_deref()
+                    .unwrap_or(&session.worktree_path),
+            ) != gwt_core::paths::project_scope_hash(root)
+            {
+                return Decided(true);
+            }
+            Observe(Box::new(session))
+        }
+        _ => Decided(true),
+    }
+}
+
 /// A reservation becomes reusable only after exact physical absence is known.
 pub(crate) fn assignment_is_busy(
     root: &Path,
     assignment: &AgentMemberAssignment,
     sessions_dir: &Path,
 ) -> bool {
-    if !assignment_belongs_to(root, assignment) {
-        return true;
-    }
-    if !assignment.host_id.is_empty() && assignment.host_id != crate::process::current_hostname() {
-        return true;
-    }
-    if let Some(session_id) = &assignment.session_id {
-        let sessions = sessions_dir;
-        match gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))) {
-            Ok(session) if session.id == *session_id => {
-                if gwt_core::paths::project_scope_hash(
-                    session
-                        .project_state_root
-                        .as_deref()
-                        .unwrap_or(&session.worktree_path),
-                ) != gwt_core::paths::project_scope_hash(root)
-                {
-                    return true;
-                }
-                let observed = crate::session_inventory::observe_session(&session, sessions);
-                if !observed.sessions.is_empty() || !observed.uncertainties.is_empty() {
-                    return true;
-                }
-                // Recoverable PTY errors deliberately retain the Session's last
-                // hook status. An exact, exited child is stronger evidence than
-                // that status, while an unpublished/preparing launch stays busy.
-                let runtime_path = gwt_agent::runtime_state_path_for_pid(
-                    sessions,
-                    assignment.host_pid,
-                    session_id,
-                );
-                if let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&runtime_path) {
-                    let exact_owner = assignment.host_started_at.is_some_and(|started| {
-                        started > 0 && runtime.host_started_at == Some(started)
-                    });
-                    let exact_session = gwt_agent::SessionExecutionIdentity::from_session(&session)
-                        .is_ok_and(|identity| runtime.execution_identity == identity);
-                    let exited_child = runtime
-                        .child_pid
-                        .filter(|pid| *pid > 0)
-                        .zip(runtime.child_started_at.filter(|started| *started > 0))
-                        .is_some_and(|(pid, started)| {
-                            !crate::process::exact_pty_process_tree_is_alive(pid, started)
-                                && !crate::process::is_host_process_alive(pid)
-                        });
-                    let no_launch_in_progress = matches!(
-                        std::fs::symlink_metadata(gwt_agent::active_launch_handshake_path(
-                            sessions, session_id
-                        )),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-                    );
-                    if exact_owner
-                        && exact_session
-                        && runtime.runtime_incarnation.is_some_and(|value| value > 0)
-                        && exited_child
-                        && no_launch_in_progress
-                    {
-                        return false;
-                    }
-                }
-                // A Running Session without child proof can still be preparing.
-                if !matches!(
-                    session.status,
-                    gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
-                ) {
-                    return crate::process::is_host_process_alive(assignment.host_pid)
-                        && assignment.host_started_at.is_none_or(|started| {
-                            crate::process::host_process_start_time(assignment.host_pid)
-                                .is_none_or(|current| current == started)
-                        });
-                }
-                false
-            }
-            _ => true,
+    match assignment_busy_probe(root, assignment, sessions_dir) {
+        AssignmentBusyProbe::Decided(busy) => busy,
+        AssignmentBusyProbe::Observe(session) => {
+            let observed = crate::session_inventory::observe_session(&session, sessions_dir);
+            observed_assignment_is_busy(assignment, &session, &observed, sessions_dir)
         }
-    } else {
-        crate::process::is_host_process_alive(assignment.host_pid)
+    }
+}
+
+/// `assignment_is_busy` for each assignment, judged against one process
+/// snapshot taken after every Session's sidecars were read.
+fn assignments_are_busy(
+    root: &Path,
+    assignments: &[AgentMemberAssignment],
+    sessions_dir: &Path,
+) -> Vec<bool> {
+    let probes = assignments
+        .iter()
+        .map(|assignment| assignment_busy_probe(root, assignment, sessions_dir))
+        .collect::<Vec<_>>();
+    let sessions = probes
+        .iter()
+        .filter_map(|probe| match probe {
+            AssignmentBusyProbe::Observe(session) => Some(&**session),
+            AssignmentBusyProbe::Decided(_) => None,
+        })
+        .collect::<Vec<_>>();
+    let mut observed =
+        crate::session_inventory::observe_each_session(&sessions, sessions_dir).into_iter();
+    probes
+        .iter()
+        .zip(assignments)
+        .map(|(probe, assignment)| match probe {
+            AssignmentBusyProbe::Decided(busy) => *busy,
+            AssignmentBusyProbe::Observe(session) => observed.next().is_none_or(|observed| {
+                observed_assignment_is_busy(assignment, session, &observed, sessions_dir)
+            }),
+        })
+        .collect()
+}
+
+fn observed_assignment_is_busy(
+    assignment: &AgentMemberAssignment,
+    session: &gwt_agent::Session,
+    observed: &crate::session_inventory::SessionInventory,
+    sessions_dir: &Path,
+) -> bool {
+    let (sessions, session_id) = (sessions_dir, &session.id);
+    if !observed.sessions.is_empty() || !observed.uncertainties.is_empty() {
+        return true;
+    }
+    // Recoverable PTY errors deliberately retain the Session's last
+    // hook status. An exact, exited child is stronger evidence than
+    // that status, while an unpublished/preparing launch stays busy.
+    let runtime_path =
+        gwt_agent::runtime_state_path_for_pid(sessions, assignment.host_pid, session_id);
+    if let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&runtime_path) {
+        let exact_owner = assignment
+            .host_started_at
+            .is_some_and(|started| started > 0 && runtime.host_started_at == Some(started));
+        let exact_session = gwt_agent::SessionExecutionIdentity::from_session(session)
+            .is_ok_and(|identity| runtime.execution_identity == identity);
+        let exited_child = runtime
+            .child_pid
+            .filter(|pid| *pid > 0)
+            .zip(runtime.child_started_at.filter(|started| *started > 0))
+            .is_some_and(|(pid, started)| {
+                !crate::process::exact_pty_process_tree_is_alive(pid, started)
+                    && !crate::process::is_host_process_alive(pid)
+            });
+        let no_launch_in_progress = matches!(
+            std::fs::symlink_metadata(gwt_agent::active_launch_handshake_path(
+                sessions, session_id
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        if exact_owner
+            && exact_session
+            && runtime.runtime_incarnation.is_some_and(|value| value > 0)
+            && exited_child
+            && no_launch_in_progress
+        {
+            return false;
+        }
+    }
+    // A Running Session without child proof can still be preparing.
+    if !matches!(
+        session.status,
+        gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
+    ) {
+        return crate::process::is_host_process_alive(assignment.host_pid)
             && assignment.host_started_at.is_none_or(|started| {
                 crate::process::host_process_start_time(assignment.host_pid)
                     .is_none_or(|current| current == started)
-            })
+            });
     }
+    false
 }
 
 struct DeadProjectAssignments {
@@ -1337,16 +1396,19 @@ fn dead_project_assignments(
         &ids.iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .map_err(|error| error.to_string())?;
+    let busy = assignments_are_busy(root, &assignments, sessions_dir);
     let assignments = assignments
         .into_iter()
-        .filter(|assignment| {
-            !assignment_is_busy(root, assignment, sessions_dir)
+        .zip(busy)
+        .filter(|(assignment, busy)| {
+            !busy
                 || local(assignment)
                     && assignment.session_id.as_ref().is_some_and(|id| {
                         ids.contains(id)
                             && missing_session_is_absent(sessions_dir, id).unwrap_or(false)
                     })
         })
+        .map(|(assignment, _)| assignment)
         .collect();
     Ok(DeadProjectAssignments {
         assignments,
@@ -2921,6 +2983,50 @@ mod tests {
         let legacy = serde_json::from_value(serde_json::json!({"kind": "add"})).unwrap();
         let legacy = mutate_project_roster(&root, &sessions, legacy, Some(added.revision)).unwrap();
         assert_ne!(legacy.members.last().unwrap().name.to_lowercase(), "maple");
+    }
+
+    /// Every roster transaction asks whether each assignment is still held.
+    #[test]
+    fn dead_assignments_are_judged_against_one_process_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 2 },
+            None,
+        )
+        .unwrap();
+        let pid = std::process::id();
+        for token in ["held-a", "held-b"] {
+            let member =
+                reserve_project_member(&root, &sessions, token, None, None, None, None).unwrap();
+            let session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
+            session.save(&sessions).unwrap();
+            bind_project_member_session(&root, &member.agent_member_id, token, &session.id)
+                .unwrap();
+            // This process stands in for the Session's live PTY child.
+            let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+            runtime.child_pid = Some(pid);
+            runtime.child_started_at = crate::process::host_process_start_time(pid);
+            runtime
+                .save(&gwt_agent::runtime_state_path_for_pid(
+                    &sessions,
+                    pid,
+                    &session.id,
+                ))
+                .unwrap();
+        }
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let snapshots = crate::session_inventory::process_snapshots_for_test;
+
+        let before = snapshots();
+        let dead = dead_project_assignments(&root, &path, &sessions).unwrap();
+        assert!(dead.assignments.is_empty(), "both Sessions are live");
+        assert_eq!(snapshots() - before, 1);
     }
 
     #[test]
