@@ -285,6 +285,7 @@ jobs:
     runs-on: windows-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
+      WIX_VERSION: "6.0.2"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -296,13 +297,15 @@ jobs:
         continue-on-error: true
       - name: Install WiX Toolset
         run: |
-          dotnet tool install --global wix --version 6.0.2
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          wix extension add -g WixToolset.UI.wixext/$env:WIX_VERSION
       - name: Build gwt bundle binaries
         run: cargo build --release -p gwt --target x86_64-pc-windows-msvc --bin gwt --bin gwtd
       - name: Build MSI
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          wix build -arch x64 -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$env:RELEASE_VERSION -bindpath gwt=target/x86_64-pc-windows-msvc/release
+          wix build -arch x64 -ext WixToolset.UI.wixext/$env:WIX_VERSION -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$env:RELEASE_VERSION -bindpath gwt=target/x86_64-pc-windows-msvc/release
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:

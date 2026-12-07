@@ -62,6 +62,19 @@ run("windows installer definition includes the gwtd companion binary", () => {
   assert.match(wix, /gwtd\.exe/);
 });
 
+run("windows MSI packages the progress and result dialogs", () => {
+  const wix = fs.readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8");
+  const release = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "release.yml"),
+    "utf8"
+  );
+  assert.match(wix, /<DialogRef Id="ProgressDlg"\s*\/>/);
+  assert.match(wix, /<DialogRef Id="FatalError"\s*\/>/);
+  assert.match(wix, /<Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return"\s*\/>/);
+  assert.match(release, /wix extension add -g WixToolset\.UI\.wixext\/\$env:WIX_VERSION/);
+  assert.match(release, /wix build .* -ext WixToolset\.UI\.wixext\/\$env:WIX_VERSION .*wix\/main\.wxs/);
+});
+
 run("release workflow packages gwtd alongside gwt", () => {
   const workflow = fs.readFileSync(
     path.join(__dirname, "..", ".github", "workflows", "release.yml"),
