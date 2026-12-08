@@ -2,8 +2,8 @@
 id: issue-spec-store
 title: GitHub Issue ベース SPEC ストア — issue.spec 操作と Issue キャッシュ
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -21,7 +21,7 @@ supersedes_issues:
 
 # GitHub Issue ベース SPEC ストア — issue.spec 操作と Issue キャッシュ
 
-> 転記注記：出典は Issue #1930（SPEC-12）のコメントに格納された SPEC 本体（`artifact:spec`、issuecomment-4203589085）であり、2026-04-15 Frontend Migration Note、2026-05-10 owner reconciliation、2026-08-13 Addendum（Per-resource Issue Cache Freshness）を含む。原典の受け入れシナリオ（US-1〜US-9 の 34 件）は AC-001〜AC-034 へ、成功基準 SC-001〜SC-011 は AC-035〜AC-045 へ、Addendum の AS-012-1〜AS-012-10 は AC-046〜AC-055 へ、SC-012〜SC-014 は AC-056〜AC-058 へ対応づけた（各行に原典番号を併記）。FR は原典 ID を保持する（原典で FR-009・FR-027・FR-028・FR-038・FR-039・FR-046〜FR-049 は欠番。FR-019a〜c・FR-022a〜k は原典の枝番）。内容は原文どおり転記し、現行との食い違いは差異注記に留めた。
+> 転記注記：出典は Issue #1930（SPEC-12）のコメントに格納された SPEC 本体（`artifact:spec`、issuecomment-4203589085）であり、2026-04-15 Frontend Migration Note、2026-05-10 owner reconciliation、2026-08-13 Addendum（Per-resource Issue Cache Freshness）を含む。原典の受け入れシナリオ（US-1〜US-9 の 34 件）は AC-001〜AC-034 へ、成功基準 SC-001〜SC-011 は AC-035〜AC-045 へ、Addendum の AS-012-1〜AS-012-10 は AC-046〜AC-055 へ、SC-012〜SC-014 は AC-056〜AC-058 へ対応づけた（各行に原典番号を併記）。FR は原典 ID を保持する（原典で FR-009・FR-027・FR-028・FR-038・FR-039・FR-046〜FR-049 は欠番。FR-019a〜c・FR-022a〜k は原典の枝番）。内容は原文どおり転記し、現行との食い違いは差異注記に留めた。 追記（v2 r1、2026-12-08）: 原典（コメント 4203589085）と 1 行ずつ照合し、原典の語句が落ちていた 3 件を原典の全文に差し替えた：FR-029（「普遍化のため」「SPEC ファイル本文」）、AC-010（原典の When「キャッシュを確認」）、AC-016（原典の Given「dry-run で問題なし」）。この 2 件の受け入れ基準は原典の Given／When／Then の形のまま書いた。ほかの受け入れ基準は、原典の Given／When／Then を文につないだ形（語句の欠落なし）のままである。2026-08-13 Addendum（FR-022a〜k、AC-046〜AC-058）は原典が英語で、本ファイルは日本語訳である（欠落なし）。
 >
 > 位置づけ（2026-12-07、#8149）：#1930 は未判定リストで「統治面の後継は仕様のファイル管理（spec-management、#8148）」とされ、振る舞い面の置き場が決まっていなかった。現行コードとの照合で、`issue.spec.*` の操作群と Issue キャッシュは製品機能として残っており、所有する仕様ファイルが specs/ に無いことを確認した（`crates/gwt/src/cli/operation_catalog.rs:558-598` に 11 operation、`crates/gwt-github/src/`、`crates/gwt/src/cli/issue_spec/`）。本ファイルはその振る舞い面を所有する。「SPEC の正本をどこに置くか」は spec-management が所有し、本ファイルは定めない。
 >
@@ -197,7 +197,7 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 
 ### FR 群 D: スキルとワークフロー統合・ユーザー言語（差異注記 (6) 参照）
 
-- **FR-029**: 本スキル（`gwt-spec-design`／`gwt-spec-plan`／`gwt-spec-build`／`gwt issue migrate-specs`）は、Issue タイトル・本文・コメント・自動挿入テキストを実行時のユーザー言語（LLM とユーザーが対話している言語）で生成する。スキル本体（SKILL.md・スクリプト・コード・コメント）は英語で記述してよいが、出力（ユーザー目線の成果物）はハードコードせずユーザー言語に従う。SPEC 本文の翻訳が必要な場合も同原則に従う。
+- **FR-029**: 本スキル（`gwt-spec-design` / `gwt-spec-plan` / `gwt-spec-build` / `gwt issue migrate-specs`）は、Issue タイトル・本文・コメント・自動挿入テキストを **実行時のユーザー言語**（LLM とユーザーが対話している言語）で生成する。スキル本体（SKILL.md・スクリプト・コード・コメント）は普遍化のため英語で記述してよいが、出力（ユーザー目線の成果物）はハードコードせずユーザー言語に従う。SPEC ファイル本文の翻訳が必要な場合も同原則に従う。
 - **FR-030**: `gwt-spec-design` は `gwt issue spec create` を呼び出して新規 SPEC を作成し、ローカルファイルを作成しない。
 - **FR-031**: `gwt-spec-plan` は `gwt issue spec <n> --section spec` で読み取り、`--edit plan/tasks/research/data-model/quickstart/contract/*` で書き込む。
 - **FR-032**: `gwt-spec-build` は tasks のチェックを `gwt issue spec <n> --edit tasks` で反映する。
@@ -279,7 +279,7 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 - **AC-007**: `gwt issue spec 2001 --edit tasks -f new_tasks.md` を実行すると、その他セクション（spec／plan／research ほか）は 1 バイトも変更されず、tasks のセクションだけが GitHub 上で更新される（原典 US-3 シナリオ 1）。
 - **AC-008**: tasks がハイブリッド配置の本文側にあるとき `--edit tasks` を実行すると、REST PATCH `/repos/:o/:r/issues/:n` が 1 回だけ呼ばれる（原典 US-3 シナリオ 2）。
 - **AC-009**: plan がコメント側にあるとき `--edit plan` を実行すると、対応するコメント ID に対して REST PATCH `/repos/:o/:r/issues/comments/:cid` が 1 回だけ呼ばれ、本文側は触らない（原典 US-3 シナリオ 3）。
-- **AC-010**: 書き込み後、ローカルのセクション分割ファイルと index マップが atomic に更新されている（原典 US-3 シナリオ 4）。
+- **AC-010**: Given 書き込み後、When キャッシュを確認、Then ローカルのセクション分割ファイルと index マップが atomic に更新されている。（原典 US-3 シナリオ 4）。
 
 ### US-4
 
@@ -291,7 +291,7 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 ### US-5（差異注記 (1)・(5) 参照）
 
 - **AC-015**: `specs/SPEC-*/` が存在する状態で `gwt issue migrate-specs --dry-run` を実行すると、作成予定の Issue 件数・本文／コメント配分・推定 API コール数を出力し、何も変更しない（原典 US-5 シナリオ 1）。
-- **AC-016**: `gwt issue migrate-specs --execute` を実行すると、各 SPEC を順次 Issue 化し、1 SPEC あたり 6 API call 以下（create ＋必要コメント数）を守る（原典 US-5 シナリオ 2）。
+- **AC-016**: Given dry-run で問題なし、When `gwt issue migrate-specs --execute` を実行、Then 各 SPEC を順次 Issue 化し、1 SPEC ≤ 6 API call（create + 必要コメント数）を守る。（原典 US-5 シナリオ 2）。
 - **AC-017**: 全 SPEC の Issue 化に成功してマイグレーションが完了すると、`specs/` ディレクトリが `git rm -rf` され、`migration-report.json` に旧 SPEC-N と新 Issue 番号のマッピングが残る（原典 US-5 シナリオ 3）。
 - **AC-018**: マイグレーション途中で失敗した後に次回 `--execute` を実行すると、作成済み Issue をスキップし、未作成の SPEC のみ再試行する（冪等性）（原典 US-5 シナリオ 4）。
 - **AC-019**: マイグレーション完了後、README.md／CLAUDE.md／AGENTS.md／tasks.md 内の `specs/SPEC-N` 参照がすべて `#<issue-number>` に自動置換されている（原典 US-5 シナリオ 5）。
@@ -403,3 +403,4 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 - v1 r1（2026-12-07、#8149）：Issue #1930 から転記。原典はコメント格納型（`artifact:spec`）で、2026-08-13 Addendum を含む。未判定リストの再判定（現行コードとの照合）で、振る舞い面を所有する仕様ファイルとして新設した。現行との食い違い 7 件を差異注記として記録し、内容は原文どおりとした。#4250・#4390・#4613・#4838・#7825・#1327・#1714（キャッシュ同期部分）の束ねは未実施。
 - v1 r2（2026-12-08、#8149）：未判定リストの再判定で本ファイルへ束ねるとされた Issue #4250・#4390・#4613・#4838・#7825・#1327・#1714（キャッシュ部分）を束ねた。FR 群 G（FR-054〜FR-070）と受け入れ基準 AC-059〜AC-076 を追記し、原典の記述のうち後続の Issue と逆になるものを差異注記 (8) に記録した（原典の文面は変えていない）。現行コードで確かめられなかった受け入れ基準は転記せず、冒頭の注記に列挙した。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1930 の spec コメント 4203589085）と 1 行ずつ照合し、原典の語句が落ちていた 3 件（FR-029、AC-010、AC-016）を原典の全文に差し替えた。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 3 件）
