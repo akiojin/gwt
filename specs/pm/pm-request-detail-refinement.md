@@ -2,7 +2,7 @@
 id: pm-request-detail-refinement
 title: PM が要求を受けたら「詳細を詰めますか？」を 1 回だけ聞く
 area: pm
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -40,21 +40,21 @@ supersedes_issues:
 
 ## 機能要件
 
-- **FR-001**: PM は、新しい仕事の要求を受けるたびに「詳細を詰めますか？」を 1 回だけ提示する（元は ID なし、転記時に付番。原典 AC-1 の規範内容）。
+- **FR-001**: PM は、新規の要求を受け取ったとき、起票の前に「詳細を詰めるか」をユーザーが選べるようにする。選択肢の提示は 1 回で済み、ユーザーが答えなければ既定側（即起票）へ進む（元は ID なし、転記時に付番。原典 AC-1 の規範内容）。
 - **FR-002**: 詰める場合は既存の `gwt-discussion`／`gwt-plan-spec` の段取りを使い、PM 専用の新しいフローを作らない（元は ID なし、転記時に付番。原典 AC-2 の規範内容）。
-- **FR-003**: 詰めた結果は、検証可能な受入基準として同じ Issue に入る（元は ID なし、転記時に付番。原典 AC-3 の規範内容）。
-- **FR-004**: 「いいえ」または無言のときは現行どおり即起票し、判断は `PM default ruling (override available)` として記録される（元は ID なし、転記時に付番。原典 AC-4 の規範内容）。
-- **FR-005**: 提示と分岐は provider に依存しない（Claude Code / Codex のどちらでも同じに動く）（元は ID なし、転記時に付番。原典 AC-5 の規範内容）。
-- **FR-006**: 提示するかどうかの判定基準は明文で持ち、別の担当が同じ要求を見て同じ判定を再現できる（元は ID なし、転記時に付番。原典 AC-6 の規範内容）。
+- **FR-003**: 詰めた結果は、受入基準が検証可能な形で Issue に入る。詰めずに進めた場合と同じ場所（spec セクション / 受け入れ基準）に入る（元は ID なし、転記時に付番。原典 AC-3 の規範内容）。
+- **FR-004**: 「詰めない」を選んだときの動作は現行と変わらない。既定を適用した分岐が `PM default ruling (override available)` として Issue に残る（元は ID なし、転記時に付番。原典 AC-4 の規範内容）。
+- **FR-005**: PM を動かす provider が変わっても同じ結果になる。Claude Code / Codex / その他、PM が起動しうるどの provider でも原典 AC-1〜AC-4 が成立する。provider 固有のコマンドやモード（例: 特定 CLI の plan mode）に依存した実装は受理しない（元は ID なし、転記時に付番。原典 AC-5 の規範内容）。
+- **FR-006**: 要求の種類で導線が変わってよいが、その判定基準を Issue / skill に明文で書き、PM が毎回同じ判定を再現できるようにする（例: ユーザーに見える契約を変える要求は詰める側を既定に）（元は ID なし、転記時に付番。原典 AC-6 の規範内容）。
 
 ## 受け入れ基準
 
-- **AC-001**: ユーザーが PM に新しい仕事を頼むと、PM は起票の前に「詳細を詰めますか？」を 1 回だけ提示する（検証方法：原典 AC-1）。
+- **AC-001**: PM が新規の要求を受け取ったとき、起票の前に「詳細を詰めるか」をユーザーが選べる。選択肢の提示は 1 回で済み、ユーザーが答えなければ既定側（即起票）へ進む（検証方法：原典 AC-1）。
 - **AC-002**: ユーザーが「はい」と答えると、PM は既存の `gwt-discussion` の段取りで要求を詰める。PM 専用の新しいフローを作らない（検証方法：原典 AC-2）。
-- **AC-003**: 詰めた結果は、検証可能な受入基準として同じ Issue に入る（検証方法：原典 AC-3）。
-- **AC-004**: ユーザーが「いいえ」と答えるか無言のときは、現行どおり即起票し、判断は PM の裁定（`PM default ruling (override available)`）として記録される（検証方法：原典 AC-4）。
-- **AC-005**: provider に依存しない。Claude Code / Codex のどちらでも同じに動く（検証方法：原典 AC-5）。
-- **AC-006**: 提示するかどうかの判定基準が明文で書かれていて、別の担当が同じ要求を見て同じ判定を再現できる。原典の提示条件文は次のとおり: "Offer once for each new user work request. Do not offer for status questions, reports, instructions about already registered work, or follow-ups in an ongoing thread."（検証方法：原典 AC-6）。
+- **AC-003**: 詰めた結果は、受入基準が検証可能な形で Issue に入る。詰めずに進めた場合と同じ場所（spec セクション / 受け入れ基準）に入る（検証方法：原典 AC-3）。
+- **AC-004**: 「詰めない」を選んだときの動作が現行と変わらない。既定を適用した分岐が `PM default ruling (override available)` として Issue に残る（検証方法：原典 AC-4）。
+- **AC-005**: **PM を動かす provider が変わっても同じ結果になる。** Claude Code / Codex / その他、PM が起動しうるどの provider でも AC-1〜AC-4 が成立する。provider 固有のコマンドやモード（例: 特定 CLI の plan mode）に依存した実装は受理しない（検証方法：原典 AC-5）。
+- **AC-006**: 要求の種類で導線が変わってよいが、その判定基準が Issue / skill に明文で書かれ、PM が毎回同じ判定を再現できる（例: ユーザーに見える契約を変える要求は詰める側を既定に）。原典の「提示の判定基準（AC-6）」の文は次のとおり: "Offer once for each new user work request that may require Issue registration or update. Do not repeat the offer for status queries, monitor events, or replies within the same intake. Immediate registration remains the default for every request type unless the user opts into refinement."（検証方法：原典 AC-6）。
 
 ## 非機能要件
 
@@ -71,3 +71,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4931 から転記（#8148 第13弾）。転記時に FR-001〜FR-006 を付番。
+- v2 r1（2026-12-08、#8149）：機能要件 FR-001・FR-003〜FR-006 と受け入れ基準 AC-001・AC-003〜AC-006 を原典（Issue #4931 の本文）の文面へ戻した。v1 の AC-006 が「原典の提示条件文」として引用していた英文は、Issue #4931 にも `crates/gwt-skills/src/pm_guidance.rs` にも無く、原典の「提示の判定基準（AC-6）」の文へ差し替えた。ほかは、v1 の言い換えで落ちていた原典の条件（答えなければ既定側へ進む、詰めずに進めた場合と同じ場所に入る、Issue に残る、provider 固有のコマンドやモードに依存した実装は受理しない、要求の種類で導線が変わってよい・PM が毎回同じ判定を再現できる）を戻した。FR-002・AC-002 とほかの節は変えていない。
