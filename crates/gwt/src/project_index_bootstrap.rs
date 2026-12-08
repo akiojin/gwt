@@ -1376,6 +1376,34 @@ mod tests {
 
     use super::IndexRebuildScope;
 
+    /// How often a fixture re-reads a condition that has no notification. The
+    /// loop around it is bounded by the hang guard; no verdict depends on this
+    /// value.
+    // test-hygiene: allow-short-duration Polling interval inside hang-guard loops; the observed condition decides.
+    const POLL: Duration = Duration::from_millis(10);
+
+    /// Retry delay handed to the service under test. It only sets how soon the
+    /// service looks again; the released in-flight slot decides the outcome.
+    // test-hygiene: allow-short-duration Retry delay the service under test consumes; the released slot decides.
+    const RETRY_DELAY: Duration = Duration::from_millis(5);
+
+    /// Wait for `observe` to yield a value. A value that never arrives is a
+    /// hang, not a slow run, so the only bound is the hang guard.
+    fn wait_for<T>(what: &str, mut observe: impl FnMut() -> Option<T>) -> T {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(value) = observe() {
+                return value;
+            }
+            assert!(
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed condition decides the verdict.
+                started.elapsed() < gwt_core::deadline_budget::HANG_GUARD,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
     #[test]
     fn auto_repair_backs_off_and_stops_three_unchanged_results() {
         let service = super::ProjectIndexBootstrapService::new_for_test_with_bootstrap_cooldown(
@@ -1536,9 +1564,9 @@ mod tests {
         expected_project_root: &str,
         expected_state: gwt::ProjectIndexStatusState,
     ) -> gwt::ProjectIndexStatusView {
-        for _ in 0..100 {
+        wait_for("project index status", || {
             let recorded = events.lock().expect("events");
-            if let Some(status) = recorded.iter().find_map(|event| match event {
+            recorded.iter().find_map(|event| match event {
                 UserEvent::ProjectIndexStatus {
                     project_root,
                     status,
@@ -1546,13 +1574,8 @@ mod tests {
                     Some((**status).clone())
                 }
                 _ => None,
-            }) {
-                return status;
-            }
-            drop(recorded);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("timed out waiting for project index status");
+            })
+        })
     }
 
     fn wait_for_project_status_detail(
@@ -1560,23 +1583,23 @@ mod tests {
         expected_project_root: &str,
         expected_detail: &str,
     ) -> gwt::ProjectIndexStatusView {
-        for _ in 0..100 {
-            let recorded = events.lock().expect("events");
-            if let Some(status) = recorded.iter().find_map(|event| match event {
-                UserEvent::ProjectIndexStatus {
-                    project_root,
-                    status,
-                } if project_root == expected_project_root && status.detail == expected_detail => {
-                    Some((**status).clone())
-                }
-                _ => None,
-            }) {
-                return status;
-            }
-            drop(recorded);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("timed out waiting for project index status detail {expected_detail}");
+        wait_for(
+            &format!("project index status detail {expected_detail}"),
+            || {
+                let recorded = events.lock().expect("events");
+                recorded.iter().find_map(|event| match event {
+                    UserEvent::ProjectIndexStatus {
+                        project_root,
+                        status,
+                    } if project_root == expected_project_root
+                        && status.detail == expected_detail =>
+                    {
+                        Some((**status).clone())
+                    }
+                    _ => None,
+                })
+            },
+        )
     }
 
     #[test]
@@ -1845,11 +1868,12 @@ mod tests {
                 full_probe_tx.send(()).expect("signal full probe");
                 gwt::ProjectIndexStatusView::new(gwt::ProjectIndexStatusState::Ready, "full table")
             }),
-            Duration::from_millis(5),
+            RETRY_DELAY,
         );
         assert_eq!(full, super::ProjectIndexBootstrapRequest::AlreadyRunning);
         assert!(
             full_probe_rx
+                // test-hygiene: allow-short-duration Settle window for a negative assertion; load cannot turn it into a failure.
                 .recv_timeout(Duration::from_millis(50))
                 .is_err(),
             "full status probe must not run until the startup bootstrap releases"
@@ -1903,7 +1927,7 @@ mod tests {
                 first_probe_calls.fetch_add(1, Ordering::SeqCst);
                 gwt::ProjectIndexStatusView::new(gwt::ProjectIndexStatusState::Ready, "full table")
             }),
-            Duration::from_millis(5),
+            RETRY_DELAY,
         );
         assert_eq!(first, super::ProjectIndexBootstrapRequest::Spawned);
         full_started_rx
@@ -1922,7 +1946,7 @@ mod tests {
                     "duplicate full table",
                 )
             }),
-            Duration::from_millis(5),
+            RETRY_DELAY,
         );
         assert_eq!(
             duplicate,
@@ -1933,6 +1957,10 @@ mod tests {
         let full_status =
             wait_for_project_status_detail(&events, &expected_project_root, "full table");
         assert_eq!(full_status.state, gwt::ProjectIndexStatusState::Ready);
+        // A collapsed duplicate emits nothing to wait for. Load can only delay
+        // a wrongly queued second probe, so this window never fails a correct
+        // service.
+        // test-hygiene: allow-short-duration Settle window for a negative assertion; load cannot turn it into a failure.
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(
             full_probe_calls.load(Ordering::SeqCst),
@@ -1973,16 +2001,15 @@ mod tests {
                         "unchanged full table",
                     )
                 }),
-                Duration::from_millis(5),
+                RETRY_DELAY,
             );
             assert_eq!(request, expected_request);
             wait_for_project_status_detail(&events, &expected_project_root, "unchanged full table");
-            for _ in 0..100 {
-                if service.full_status_is_idle_for_test(temp.path()) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_for("full status refresh to go idle", || {
+                service
+                    .full_status_is_idle_for_test(temp.path())
+                    .then_some(())
+            });
         }
 
         assert_eq!(
@@ -2037,16 +2064,15 @@ mod tests {
                         &detail_for_probe,
                     )
                 }),
-                Duration::from_millis(5),
+                RETRY_DELAY,
             );
             assert_eq!(request, super::ProjectIndexBootstrapRequest::Spawned);
             wait_for_project_status_detail(&events, &expected_project_root, &detail);
-            for _ in 0..100 {
-                if service.full_status_is_idle_for_test(temp.path()) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_for("full status refresh to go idle", || {
+                service
+                    .full_status_is_idle_for_test(temp.path())
+                    .then_some(())
+            });
             service.invalidate_full_status_for_test(temp.path());
         }
 
@@ -2083,9 +2109,8 @@ mod tests {
         );
         assert!(status.detail.contains("synthetic bootstrap failure"));
 
-        let mut retry = super::ProjectIndexBootstrapRequest::AlreadyRunning;
-        for _ in 0..100 {
-            retry = service.spawn_with(
+        wait_for("the failed bootstrap to release its in-flight slot", || {
+            let retry = service.spawn_with(
                 proxy.clone(),
                 temp.path().to_path_buf(),
                 |_project_root: &Path| Ok(()),
@@ -2096,12 +2121,8 @@ mod tests {
                     )
                 },
             );
-            if retry == super::ProjectIndexBootstrapRequest::Spawned {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert_eq!(retry, super::ProjectIndexBootstrapRequest::Spawned);
+            (retry == super::ProjectIndexBootstrapRequest::Spawned).then_some(())
+        });
         let status = wait_for_project_status(
             &events,
             &expected_project_root,
@@ -2390,7 +2411,7 @@ mod tests {
             if retry == super::ProjectIndexBootstrapRequest::Spawned {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(POLL);
         }
         assert_eq!(retry, super::ProjectIndexBootstrapRequest::Spawned);
         assert_eq!(files_calls.load(Ordering::SeqCst), 1);

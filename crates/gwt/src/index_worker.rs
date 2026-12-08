@@ -4976,14 +4976,14 @@ mod tests {
 
     #[test]
     fn aggregated_status_cache_recomputes_after_ttl_expires() {
-        let cache = AggregatedStatusCache::new(Duration::from_millis(0));
+        // An entry is fresh only while `elapsed < ttl`, which no elapsed time
+        // satisfies for a zero ttl: the entry is expired the moment it lands.
+        let cache = AggregatedStatusCache::new(Duration::ZERO);
         let temp = tempfile::tempdir().expect("tempdir");
 
         let _initial = cache.get_or_compute(temp.path(), |_| {
             ProjectIndexStatusView::new(ProjectIndexStatusState::Ready, "initial")
         });
-        // Sleep 1ms to ensure elapsed > ttl=0 in all environments.
-        std::thread::sleep(Duration::from_millis(1));
         let next = cache.get_or_compute(temp.path(), |_| {
             ProjectIndexStatusView::new(ProjectIndexStatusState::Ready, "next")
         });
@@ -5585,6 +5585,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(20);
             while guard.waiter_count().expect("waiter count") == 0 {
                 assert!(Instant::now() < deadline, "joiner never registered");
+                // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the registered joiner decides.
                 std::thread::sleep(Duration::from_millis(10));
             }
             guard.complete(JobOutcome::Completed).expect("complete");
@@ -5593,6 +5594,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !started.exists() {
             assert!(Instant::now() < deadline, "owner never started");
+            // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the start marker decides.
             std::thread::sleep(Duration::from_millis(10));
         }
         let run = run_coordinated_index_job_with_coordinator::<()>(
