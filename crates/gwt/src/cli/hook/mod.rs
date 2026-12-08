@@ -1192,16 +1192,16 @@ mod tests {
 
     // -------------------------------------------------------------------
     // SPEC-1942 SC-025 follow-up: hook-family helper tests relocated
-    // from cli.rs. Shared test infrastructure (ScopedEnvVar,
-    // commands_for_event) lives in cli/test_support.rs.
+    // from cli.rs. Use the shared commands_for_event helper.
     // -------------------------------------------------------------------
 
     use std::fs;
 
+    use gwt_skills::settings_local::ScopedHookBin;
     use tempfile::tempdir;
 
     use crate::cli::env::{InternalCommandOutput, TestEnv};
-    use crate::cli::test_support::{commands_for_event, ScopedEnvVar};
+    use crate::cli::test_support::commands_for_event;
 
     use super::*;
 
@@ -1483,7 +1483,7 @@ mod tests {
         let hook_bin = temp.path().join("bin/gwtd");
         fs::create_dir_all(hook_bin.parent().unwrap()).expect("create bin dir");
         fs::write(&hook_bin, "#!/bin/sh\n").expect("write hook bin");
-        let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &hook_bin);
+        let _hook_bin = ScopedHookBin::set(&hook_bin);
 
         let settings_path = temp.path().join(".claude/settings.local.json");
         fs::create_dir_all(settings_path.parent().unwrap()).expect("create .claude");
