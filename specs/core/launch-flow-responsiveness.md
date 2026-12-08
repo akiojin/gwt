@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # Launch フロー open/switch のメインスレッドブロック解消
 
-> 転記注記: 原典は Issue #3170 のコメント格納型 SPEC（2026-10-02 再投稿の 2 分割コメント、コメント ID issuecomment-5946767761／5946767980。本文＋多数の Addendum／Correction を内包）。原典の FR-001〜FR-079・FR-096〜FR-103 を転記し（FR-080〜FR-095 は原典に定義が存在しない番号欠落）、受け入れシナリオ AS-1〜AS-17.7 の各ファミリーを AC-001〜AC-059 へ、成功基準を AC-060〜AC-062 へ対応付けた（対応表は specs/MIGRATION.md）。**状態注記**: 2026-08-07 Current Baseline により、過去の index、Work projection、semantic search、hook latency、terminal／resume の各補正は delivery evidence であり active backlog ではない。現行 scope は `OpenProjectDialog`、`open_project_path_events`、`SelectProjectTab` に残る同期処理を bounded asynchronous な prepare → generation-checked commit に分離することのみであり、native project picker の完了形は #4816（2026-10-01）／#4846（2026-10-02）が execution owner として確定した。index/search は #1939、Work projection は #2359、Resume は #1921、hook/gate performance は #3393／#3248 が owner であり本 SPEC に再吸収しない。Issue は完了として close された。
+> 転記注記: 原典は Issue #3170 のコメント格納型 SPEC（2026-10-02 再投稿の 2 分割コメント、コメント ID issuecomment-5946767761／5946767980。本文＋多数の Addendum／Correction を内包）。原典の FR-001〜FR-079・FR-096〜FR-103 を転記し（FR-080〜FR-095 は原典に定義が存在しない番号欠落）、受け入れシナリオは原典の AS 番号順に 1 件ずつ対応づけた：AS-1〜AS-5 → AC-001〜AC-005、AS-6.1〜AS-6.4 → AC-006〜AC-009、AS-7.1・AS-7.2 → AC-010・AC-011、AS-8.1・AS-8.2 → AC-012・AC-013、AS-9.1〜AS-9.3 → AC-014〜AC-016、AS-10.1〜AS-10.4 → AC-017〜AC-020、AS-11.1〜AS-11.3 → AC-021〜AC-023、AS-12.1〜AS-12.15 → AC-024〜AC-038、AS-13.1〜AS-13.3 → AC-039〜AC-041、AS-14.1〜AS-14.3 → AC-042〜AC-044、AS-15.1〜AS-15.4 → AC-045〜AC-048、AS-16.1〜AS-16.4 → AC-049〜AC-052、AS-17.1〜AS-17.7 → AC-053〜AC-059。AC-006〜AC-059 は原典の文面のまま転記した（原典が英語のものは英語のまま。原典で複数行に折り返された文は 1 行につないだ）。2026-07-19 Addendum の AS-6.1a〜AS-6.1i（AS-6.1 の細分 9 件）は AC-006 の下に原典の ID つきで並べた。2026-07-15 更新（#3290 Safe Claude Capability Probe）の「受け入れシナリオ 9」は原典で AS の ID を持たず、受け入れ基準には対応づけていない（FR-017・FR-018 が同じ主題を持つ）。原典の受け入れシナリオはチェック欄を持たない。成功基準は AC-060〜AC-062 へ対応付けた（対応表は specs/MIGRATION.md）。**状態注記**: 2026-08-07 Current Baseline により、過去の index、Work projection、semantic search、hook latency、terminal／resume の各補正は delivery evidence であり active backlog ではない。現行 scope は `OpenProjectDialog`、`open_project_path_events`、`SelectProjectTab` に残る同期処理を bounded asynchronous な prepare → generation-checked commit に分離することのみであり、native project picker の完了形は #4816（2026-10-01）／#4846（2026-10-02）が execution owner として確定した。index/search は #1939、Work projection は #2359、Resume は #1921、hook/gate performance は #3393／#3248 が owner であり本 SPEC に再吸収しない。Issue は完了として close された。
 
 ## 目的と対象範囲
 
@@ -183,60 +183,69 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-003:（原典 AS-3）プロジェクト切り替えで workspace projection／work intake／restore 系処理がメインイベントループを長時間占有しない
 - AC-004:（原典 AS-4）上記操作の再現で `gwt.frontend.timing` に `blocked the GUI event loop`（30ms 以上）warn が出ない
 - AC-005:（原典 AS-5 系）Launch submit の materialization 中に pending state が表示され、重複 submit が発生せず、成功時は window 作成・focus、失敗時は具体的な失敗表示が行われる
-- AC-006:（原典 AS-6.1〜AS-6.4）2026-07-07 Addendum の hot path 応答性シナリオ群（CloseWindow／FrontendReady／Knowledge Bridge load の分離）が成立する
-- AC-007:（原典 AS-6.1〜AS-6.4 と同系）hot path regression gate として対象 event の timing 計測が維持される
-- AC-008:（原典 AS-6.1〜AS-6.4 と同系）terminal input 症状が #2012 trace と接続され、event-loop 解消だけで完了扱いにならない
-- AC-009:（原典 AS-6.1〜AS-6.4 と同系）repo-scale work が同期 hot path で無制限に実行されない
-- AC-010:（原典 AS-7.1〜AS-7.2）Launch-to-input latency の短縮と PTY readiness gate の明示が成立する
-- AC-011:（原典 AS-7.1〜AS-7.2 と同系）window 数スケーリングの budget assertion が成立する
-- AC-012:（原典 AS-8.1〜AS-8.2）#3290 Safe Claude Capability Probe の安全な実行と conservative fallback が成立する
-- AC-013:（原典 AS-8.1〜AS-8.2 と同系）probe 失敗時も wizard open が継続する
-- AC-014:（原典 AS-9.1〜AS-9.3）CloseWindow の可視応答（即時 render 除外）が成立する
-- AC-015:（原典 AS-9.1〜AS-9.3 と同系）authoritative delta（`window_closed` の ordering barrier と outcome 区別）が成立する
-- AC-016:（原典 AS-9.1〜AS-9.3 と同系）cleanup 分離（cleanup job の非同期実行と stale completion の drop）が成立する
-- AC-017:（原典 AS-10.1〜AS-10.4）terminal input/visible echo の即時応答が成立する
-- AC-018:（原典 AS-10.1〜AS-10.4 と同系）navigation_result による switching の確定応答が成立する
-- AC-019:（原典 AS-10.1〜AS-10.4 と同系）local-first な tab 切替が成立する
-- AC-020:（原典 AS-10.1〜AS-10.4 と同系）process-free な RepoActivitySnapshot 契約が成立する
-- AC-021:（原典 AS-11.1〜AS-11.3）安定した Issue selection（巻き戻しなし）が成立する
-- AC-022:（原典 AS-11.1〜AS-11.3 と同系）bounded semantic search の latest-only 挙動が成立する
-- AC-023:（原典 AS-11.1〜AS-11.3 と同系）revision-aware coalescing が成立する
-- AC-024:（原典 AS-12.1〜AS-12.15）UserPromptSubmit latency integration の各シナリオが成立する
-- AC-025:（原典 AS-12.1〜AS-12.15 と同系）Board diff の single-pass 取得が成立する
-- AC-026:（原典 AS-12.1〜AS-12.15 と同系）no-delta turn で Board policy が再注入されない
-- AC-027:（原典 AS-12.1〜AS-12.15 と同系）aggregate budget 内 fail-open が成立する
-- AC-028:（原典 AS-12.1〜AS-12.15 と同系）content-free diagnostics が成立する
-- AC-029:（原典 AS-12.1〜AS-12.15 と同系）hot path へ semantic/index 処理が導入されない
-- AC-030:（原典 AS-12.1〜AS-12.15 と同系）hook-live の不要 event が送られない
-- AC-031:（原典 AS-12.1〜AS-12.15 と同系）audience/canonical projection の invocation 内共有が成立する
-- AC-032:（原典 AS-12.1〜AS-12.15 と同系）migration 済み local read が成立する
-- AC-033:（原典 AS-12.1〜AS-12.15 と同系）Action-Critical Nudge の独立契約が維持される
-- AC-034:（原典 AS-12.1〜AS-12.15 と同系）legacy Git discovery が行われない
-- AC-035:（原典 AS-12.1〜AS-12.15 と同系）recent own status の取得が single-pass である
-- AC-036:（原典 AS-12.1〜AS-12.15 と同系）policy 導入後の再注入抑止が成立する
-- AC-037:（原典 AS-12.1〜AS-12.15 と同系）budget 超過時の挙動が fail-open である
-- AC-038:（原典 AS-12.1〜AS-12.15 と同系）diagnostics に content が含まれない
-- AC-039:（原典 AS-13.1〜AS-13.3）Session resumability projection regression の修正シナリオが成立する
-- AC-040:（原典 AS-13.1〜AS-13.3 と同系）snapshot fail-closed と再 broadcast が成立する
-- AC-041:（原典 AS-13.1〜AS-13.3 と同系）force refresh の edge-triggered 収束が成立する
-- AC-042:（原典 AS-14.1〜AS-14.3）Automatic background indexing の emergency opt-out が成立する
-- AC-043:（原典 AS-14.1〜AS-14.3 と同系）daemon front-door の bypass 範囲が bootstrap のみに限定される
-- AC-044:（原典 AS-14.1〜AS-14.3 と同系）opt-out が explicit search 等に適用されない
-- AC-045:（原典 AS-15.1〜AS-15.4）Process-free dirty-worktree projection が成立する
-- AC-046:（原典 AS-15.1〜AS-15.4 と同系）process-free path identity と liveness projection が成立する
-- AC-047:（原典 AS-15.1〜AS-15.4 と同系）bounded post-ingest repository classification が成立する
-- AC-048:（原典 AS-15.1〜AS-15.4 と同系）linear-time Work-event derived summaries が成立する
-- AC-049:（原典 AS-16.1〜AS-16.4）Single-decode Work-event source intake が成立する
-- AC-050:（原典 AS-16.1〜AS-16.4 と同系）decode 再利用が 1 rebuild 内で identity ごとに効く
-- AC-051:（原典 AS-16.1〜AS-16.4 と同系）source container が既存 event 値を上書きしない
-- AC-052:（原典 AS-16.1〜AS-16.4 と同系）mutable worktree log の再読込が projection lock 取得後に行われる
-- AC-053:（原典 AS-17.1〜AS-17.7）Silent semantic recovery（typed outcomes と indefinite retry）が成立する
-- AC-054:（原典 AS-17.1〜AS-17.7 と同系）immediate Issue/SPEC selection（selection generation の fence）が成立する
-- AC-055:（原典 AS-17.1〜AS-17.7 と同系）semantic degradation が silent である
-- AC-056:（原典 AS-17.1〜AS-17.7 と同系）retry delay sequence が固定どおりである
-- AC-057:（原典 AS-17.1〜AS-17.7 と同系）stale work の cancel が generation 変更等で成立する
-- AC-058:（原典 AS-17.1〜AS-17.7 と同系）detail-only background path が成立する
-- AC-059:（原典 AS-17.1〜AS-17.7 と同系）semantic subprocess の lifecycle 境界（30 秒 deadline・tree termination）が成立する
+- AC-006:（原典 AS-6.1／US-6）Given Agent / Shell / Knowledge Bridge を含む複数 window が開いている、When ユーザーが window を閉じる、Then canvas 上の window removal は即時に反映され、PTY/process stop・thread join・projection/Issue Monitor follow-up は GUI event loop を秒単位で占有しない。
+  - AS-6.1a（US-6）: Given close confirmation modal が開いている、When ユーザーが Close Window を確定する、Then 対象 id は全 tab を含む frontend app state、canvas、window list、telemetry から次の browser paint までに消え、backend cleanup の完了を待たない。
+  - AS-6.1b（US-6）: Given optimistic close 後に同じ connection generation の古い `workspace_state` が queue 済み、When authoritative `window_closed` が到着する、Then socket dispatcher は barrier 前の coalesced state を先に適用してから target-instance delta を適用し、対象 `(id, instance_token)` は再表示されない。barrier 後の新しい state は通常どおり適用され、同じ id で別 token の将来の再openを隠さない。
+  - AS-6.1c（US-6）: Given pending close 中に WebSocket が切断する、When 新しい connection が open する、Then frontend は先に `frontend_ready` を送り、最初の authoritative `workspace_state.window_instances` で同じ `(id, instance_token)` が存在する tombstone だけを同じ `request_id` でgenerationごとに最大1回直接再送し、その後 generic pending messagesをflushする。対象が不在または別tokenならtombstoneを解決して再送しない。`close_window` は generic `pendingMessages` に入らない。
+  - AS-6.1d（US-6）: Given backend が close を受理した、When PTY/process/session cleanup が遅延または失敗する、Then backend は in-memory authoritative state mutation と `window_closed` broadcast を先に返し、windowを復元せず、kill/join/session/projection/Issue Monitor workをevent loop外で実行する。processが残存し得る失敗はexactly oneのsticky alertとstructured logになる。
+  - AS-6.1e（US-6）: Given 10以上のwindowとinjected slow cleanup/projection/Issue Monitor、When `CloseWindow` をdispatchする、Then first outbound eventは`window_closed`であり、full `app_state_view`、pane lock/kill、thread join、session/disk/git I/O、projection/Issue Monitor scanはreturn前に呼ばれず、controlled real-machine timingで30ms slow-warning threshold未満になる。
+  - AS-6.1f（US-6）: Given 同じbackendへ2 clientが接続しactive tabが異なる、When 一方がwindowを閉じる、Then broadcast `window_closed` により両clientが全tabから同じidを除去する。eventを失ったclientは次の`frontend_ready` full stateで自己修復する。
+  - AS-6.1g（US-6）: Given 同一projectで2windowを連続closeしworker completion順が逆転する、When completionをapplyする、Then operation idは高々1回だけ完了し、projection/Issue Monitor resultは最新project epochだけが適用され、active tab切替・tab close・同じidの再openを上書きしない。
+  - AS-6.1h（US-6）: Given close Aをbackendが受理した後にACKが消失し、同じstring idのwindow Bが再作成される、When Aのrequestが再送または遅延到着する、Then backendはAの`instance_token`とBのcurrent tokenの不一致を`superseded`として解決し、Bのworkspace/runtime/sessionを停止・削除しない。backend process restart後の新tokenに対しても同じ。
+  - AS-6.1i（US-6）: Given AのPTY reader/status/snapshot・event-loop eventがclose acceptance後に遅延し、same-id/different-tokenのBが存在する、When Aのeventがbackendまたはfrontendに到着する、Then producer-captured `instance_token` がcurrent tokenと一致しないたeventはstatus/map mutationとterminal writeの前にdropされ、Bのoutput/status/detailを変更しない。identityを証明できないdaemon/legacy eventをcurrent tokenで後付けしない。
+- AC-007:（原典 AS-6.2／US-6）Given 複数 window と terminal snapshots が存在する、When browser reconnect / reload が `FrontendReady` を送る、Then client-scoped initial sync は bounded work だけを行い、snapshot/projection/improvement/migration の重い補完は background follow-up または既存 cache から返る。
+- AC-008:（原典 AS-6.3／US-6）Given Knowledge Bridge window が存在する、When `LoadKnowledgeBridge` / `SelectKnowledgeBridgeEntry` が発生する、Then cached view または lightweight placeholder が即時に返り、cache refresh / work augmentation / issue-link lookup は background task へ分離される。
+- AC-009:（原典 AS-6.4／US-6）Given 実機操作または browser-check smoke、When close / reconnect / project switch / Knowledge Bridge load / Launch Wizard open を連続実行する、Then `gwt.frontend.timing` の slow-dispatch warn が対象 event で再発しない。
+- AC-010:（原典 AS-7.1／US-7）Given Start Work / Launch Agent の submit、When materialization が進行する、Then PTY spawn を gate する工程は worktree materialization など必然のものに限定され、PTY readiness に不要な工程（例: 事後で成立する asset refresh）は spawn 後へ分離または並列化される。
+- AC-011:（原典 AS-7.2／US-7）Given agent 起動直後、When background index bootstrap が走る、Then GUI 入力・描画の応答が体感悪化しない（CPU 収支の実装は Issue #3264、応答性の受け入れ確認は本 SPEC）。
+- AC-012:（原典 AS-8.1／US-8）Given 10 以上の window が開いている状態、When `FrontendReady` / `CloseWindow` / `SelectProjectTab` が発生する、Then dispatch 時間が window 数に対して非有界に伸びず、`gwt.frontend.timing` warn を出さない。
+- AC-013:（原典 AS-8.2／US-8）Given 多数の window、When workspace state が変化する、Then 全クライアント broadcast の serialize/送信コストが有界であり、不要な全量再送を繰り返さない。
+- AC-014:（原典 AS-9.1／US-9）Given 8 windowが継続backlogを持ち9th active windowへechoが到着する、When browser flushを進める、Then active echoは最大2 frame以内かつcontrolled run p95 50ms未満でxtermへwriteされる。
+- AC-015:（原典 AS-9.2／US-9）Given N pending windows、When 各windowが継続出力する、Then 各windowはceil(N / maxWindowsPerFlush) frame以内に少なくとも1回処理され、window内byte orderとaggregate frame budgetを維持する。
+- AC-016:（原典 AS-9.3／US-9）Given input latency traceを有効にする、When 通常input/echoを行う、Then WebSocket receive、PTY fast-path write、output queue、xterm write completion、next paintをcontent-free markerで分類でき、typed text/base64/output bytesをlogへ保存しない。
+- AC-017:（原典 AS-10.1／US-10）Given 複数project tabs、When click/switcher/keyboardで切り替える、Then active marker、workspace visibility、入力routingを次のpaintまでに変更し、30 sampleのp95を50ms未満にする。
+- AC-018:（原典 AS-10.2／US-10）Given grouped Agent windows、When Agent/window tabを選ぶ、Then stable xterm DOMを維持したままactive/aria-current/visibility/input targetを次のpaintまでに変更し、hidden output revealとPTY fit契約を維持する。
+- AC-019:（原典 AS-10.3／US-10）Given canvas click/cycle/Windows list/minimap、When windowを選ぶ、Then local focus、z-order、入力routing、必要なcamera repositionを次のpaintまでに確定し、switchingに180ms固定animationを使わない。remote stateは別viewerのcameraを動かさない。
+- AC-020:（原典 AS-10.4／US-10）Given 別clientのworkspace update、cross-project Windows selection、hidden grouped member、When stateをapply/selectする、Then viewer-local focus/inputを奪わず、targetを可視化してlocal-first activateし、fixed 180ms tweenと全window max-z scanを使わない。
+- AC-021:（原典 AS-11.1／US-11）Given A→B→Aのrapid switchと遅延result/full state、When 順序が入れ替わって到着する、Then stale revisionはauthoritative baseを巻き戻さず、pending reducersをinteraction順に再適用して最新local intentを保つ。
+- AC-022:（原典 AS-11.2／US-11）Given 複数client、target removal/reject、disconnect/reconnect、When navigation resultsが到着する、Then 各clientはcamera localityを保ち、accepted canonical deltaへ収束し、reject/target missingでは該当pendingだけを解消し、reconnectではpendingを破棄してfresh FrontendReadyを正本化する。
+- AC-023:（原典 AS-11.3／US-11）Given backend restart/reconnect、legacy unversioned state、newer authoritative target removal、duplicate/late result、When pending navigationをreconcileする、Then connection epochでrevision/pendingをresetし、offline intentを再送せず、matching pendingのないresultをapplyしない。
+- AC-024:（原典 AS-12.1／US-12）Given 10+ windowsと複数worktrees、When FrontendReadyまたはnavigation handlerを実行する、Then 同期区間でrepo subprocess、全process scan、unbounded pane snapshotを実行せず、対象backend handlerはcontrolled runで30ms未満かつslow warning 0件となる。
+- AC-025:（原典 AS-12.2／US-12）Given background hydration/projectionが進行中、When 同じclientの新generation、tab switch、window close/reopenが起きる、Then 古いcompletionをdropし、新しいinstance/tabへ適用しない。
+- AC-026:（原典 AS-12.3／US-12）Given 64 Work items whose agent references resolve to Session ledger entries with conversation history, missing worktree paths, and recorded branches, When Active Work projection, FrontendReady hydration, or a project-switch follow-up renders Session resume controls, Then the synchronous projection interval performs zero repository subprocesses and zero per-Session repository discovery calls.
+- AC-027:（原典 AS-12.4／US-12）Given repository activity is not cached, When Session history is rendered, Then resume availability is conservatively unavailable without probing the repository. Given a fresh repository activity snapshot containing the Session worktree or its local/remote branch, When the projection is rebroadcast, Then the same structurally resumable conversation becomes available.
+- AC-028:（原典 AS-12.5／US-12）Given a repository activity scan is in flight, When a force refresh arrives, Then that refresh is remembered as a newer required generation; the old completion may update only its own generation and a replacement scan runs to convergence without dropping the force request.
+- AC-029:（原典 AS-12.6／US-12）Given a fresh repository snapshot exists, When launch materialization creates or changes a branch/worktree topology, Then the snapshot is invalidated and a forced refresh runs even inside the 10-second freshness window.
+- AC-030:（原典 AS-12.7／US-12）Given FrontendReady hydration captured an earlier tab/window topology, When topology changes before completion, Then the stale completion is discarded and current-topology hydration is rescheduled so the client converges without another reconnect.
+- AC-031:（原典 AS-12.8／US-12）Given a background Knowledge related-Work load captured repository generation N, When cleanup invalidates repository-derived state before it completes, Then generation-N output cannot dispatch or refill the cache; a current-generation refresh provides the eventual projection.
+- AC-032:（原典 AS-12.9／US-12）Given a repository scan completes for an inactive project, Then it updates only that project cache and does not rebroadcast the unrelated active tab. Activating the project later consumes the cached result.
+- AC-033:（原典 AS-12.10／US-12）Given a browser WebSocket disconnects while hydration is pending, Then all per-client hydration generation/task bookkeeping is removed, late completions are ignored, and repeated connect/disconnect cycles do not grow runtime state.
+- AC-034:（原典 AS-12.11／US-12）Given 64 or more Workspace rows with materialized worktree paths, when Active Work projection is rendered or rebroadcast by PR-title, Board, FrontendReady, project-switch, or merge-scan completion, then the event-loop interval executes zero `git status`, zero `git rev-parse --show-toplevel`, and zero per-Workspace repository probes. A missing dirty-worktree cache is fail-closed for PR-derived merged/cleanup eligibility until the background scan completes.
+- AC-035:（原典 AS-12.12／US-12）Given 64 or more Workspace rows and repeated FrontendReady/Board/PR-title rebroadcasts, when Active Work projection compares recorded/session worktree identities and applies live-process cleanup protection, then the event-loop interval performs zero filesystem canonicalization and zero all-OS-process enumeration. Lexically equivalent absolute paths still collapse to one Work, and missing liveness evidence remains fail-closed for cleanup until the background scan completes. A controlled real-WebSocket FrontendReady does not emit a `gwt.frontend.timing` slow warning.
+- AC-036:（原典 AS-12.13／US-12）Given hundreds of historical Work branches and worktrees, when Work ingest completes, then background cleanup classification runs squash-aware history and dirty-worktree Git probes only for the project-root/current Workspace target. Every unscanned local worktree remains fail-closed for cleanup, one-pass process-liveness evidence is still published, and exact destructive action-time validation remains authoritative.
+- AC-037:（原典 AS-12.14／US-12）Given thousands of globally ordered Work events, when shared sources are rebuilt or incrementally refolded, then derived progress summaries and per-item/projection ordering are finalized once at the batch boundary rather than after every event. Public single-event writes still expose fully refreshed/sorted state immediately, and the resulting persisted projection is byte-semantically equivalent for Work fields and event order.
+- AC-038:（原典 AS-12.15／US-12）Given 多数の origin ref が共通の events blob を参照し、ローカル worktree log も含む初回 projection rebuild、When shared Work events を収集する、Then 各 unique raw content は一度だけ typed decode され、source container は decode 後に欠損 event へ補完され、同じ内容の source ごとの JSON 再書き換えを行わない。既存の duplicate provenance、lenient malformed/opaque handling、fingerprint、transaction-lock reread semantics は維持する。
+- AC-039:（原典 AS-13.1／US-13）Given initial loadのdetail #7をhold中、When #42を選択してdetail #42を先に受信し、その後旧load detail #7/errorが届く、Then selection/detailは#42のままで、旧応答はcurrent loading/errorを変更しない。
+- AC-040:（原典 AS-13.2／US-13）Given A→B→A rapid selectionとsearch/refresh、When responseが任意順で届く、Then current generationだけがselection/detail/error/loadingを確定し、entry cache補完は新しいlocal intentを巻き戻さない。
+- AC-041:（原典 AS-13.3／US-13）Given request IDを返さないlegacy backend、When current selected numberとresponse detail numberが一致する、Then 安全にapplyする。一致しないかnewer numbered requestがpendingならcache dataだけを受理し、selection/detailを変更しない。
+- AC-042:（原典 AS-14.1／US-14）Given real E5 NumPy query vectorとhealthy 2-scope index、When `search-multi`を実行する、Then native floatへ正規化して1 query encodeで結果を返し、`corrupt`/repair waitへ入らない。
+- AC-043:（原典 AS-14.2／US-14）Given search AをholdしてqueryをA→B→Cへ変更する、When Aが完了する、Then backend sendはA/Cだけで同時in-flightは1、late A/BはCのresult/lifecycleを変更しない。
+- AC-044:（原典 AS-14.3／US-14）Given healthy store上のquery/runtime failure、When 検索する、Then bounded typed errorを即時返し、実healthがmissing/corruptの場合だけ既存repair contractへ入る。
+- AC-045:（原典 AS-15.1／US-15）Given 4MB以上のlocal Board active segmentとmigration済みproject、When UserPromptSubmitを30回実行する、Then handler p95 100ms未満、CLI wall p95 150ms未満で、provider/history readはturnごとに最大1、legacy Git discoveryは0になる。
+- AC-046:（原典 AS-15.2／US-15）Given SessionStartまたは初回policy導入後にBoard差分が無い、When 100回promptを送る、Then Board policy additional contextは0 bytesで、title/progress/pending goalなど状態上必要なnudgeだけが残る。
+- AC-047:（原典 AS-15.3／US-15）Given remote Boardまたはhook-liveが停止している、When promptを送る、Then 全体max 250ms以内でfail-openし、remote history最大1、Forward live event 0、RuntimeState live event最大1となる。
+- AC-048:（原典 AS-15.4／US-15）Given UserPromptSubmitを実行する、When process/call traceを監査する、Then semantic search、Chroma/Python、GitHub API、index repair、repository-wide scanを開始しない。
+- AC-049:（原典 AS-16.1／US-16）Given `GWT_DISABLE_BACKGROUND_INDEX=1`, when gwt starts, the active project changes, or an Agent launch succeeds, then no automatic bootstrap thread, semantic index runner, status sweep, or automatic repair is started for that request, and the request returns a typed disabled outcome immediately.
+- AC-050:（原典 AS-16.2／US-16）Given the opt-out is enabled, when the user explicitly performs Project Index search, Settings.Index refresh, or manual rebuild, then those explicit paths remain unchanged and usable.
+- AC-051:（原典 AS-16.3／US-16）Given the variable is unset or not exactly `1`, when an automatic trigger occurs, then the existing bootstrap, cooldown, status, and repair behavior is unchanged.
+- AC-052:（原典 AS-16.4／US-16）Given `GWT_DISABLE_BACKGROUND_INDEX=1`, when GUI or managed-hook daemon front-door preparation runs, then managed assets and daemon start/reuse continue, but its direct synchronous project-index bootstrap is skipped before runtime setup, worktree enumeration, runner spawn, status sweep, or repair.
+- AC-053:（原典 AS-17.1／US-17）Given a non-empty Issue or SPEC query and a typed transient semantic failure, when the search attempt completes, then no error banner, neutral degradation label, retry icon, or raw runner diagnostic is shown; locally filtered/cache-backed rows and the current detail remain usable; exactly one retry is scheduled at 5, 10, 20, then 30 seconds, followed by 30-second retries without a retry-count limit until recovery.
+- AC-054:（原典 AS-17.2／US-17）Given an active retry window, when a retry succeeds, the query changes or clears, the knowledge kind changes, the window is destroyed, or the connection is lost, then the old timer and generation are invalidated. On reconnect, the same still-open window/query begins a new sequence at 5 seconds. Selecting a row does not cancel or reset the semantic retry window.
+- AC-055:（原典 AS-17.3／US-17）Given a typed non-retryable semantic failure such as `SEARCH_FAILED`, when it completes, then semantic degradation remains invisible and no automatic retry is scheduled. Cache, detail, window, phase-write, and other non-semantic failures retain their existing visible error behavior.
+- AC-056:（原典 AS-17.4／US-17）Given Issue or SPEC row B is clicked while detail A is visible, when the click handler runs, then the selected row and right pane number, title, state, labels, and Launch Agent action synchronously become B; A's body and related-work content are removed; the body shows the English text `Loading detail` until B's authoritative detail arrives. Re-selecting the already-authoritative row preserves its body while refreshing it.
+- AC-057:（原典 AS-17.5／US-17）Given initial load A or an earlier A/B selection is still in flight, when the user selects B or performs A→B→A and responses arrive in reverse order, then only the response matching the latest selection generation may change selected identity, detail, detail-loading, or selection error. Search/list refresh responses may update their own row snapshot but cannot move the explicit selection.
+- AC-058:（原典 AS-17.6／US-17）Given the Issue/SPEC window closes while a semantic attempt is in flight, when its result eventually arrives, then it is ignored and no retry is created. The interactive runner attempt has a hard 30-second deadline and its complete process tree is terminated and reaped by that deadline.
+- AC-059:（原典 AS-17.7／US-17）Given semantic search is unavailable but an Issue/SPEC number, title, metadata, or label matches locally, when the user types the query, then local filtering is visible immediately and remains available across transient and non-retryable semantic failures.
 - AC-060:（原典成功基準）大容量リポジトリで wizard open／project open／project switch の各 dispatch が `blocked the GUI event loop` warn を出さない（または閾値内）
 - AC-061:（原典成功基準）`cargo test -p gwt-core -p gwt --all-features`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo fmt --check` が PASS する
 - AC-062:（原典成功基準）ユーザー視覚検証で open/switch の固まりが解消されたことが confirmed される
@@ -266,3 +275,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 ## 変更履歴
 
 - 2026-12-04: Issue #3170 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：受け入れ基準 AC-006〜AC-059 を原典（Issue #3170 のコメント 5946767761＋5946767980）から転記し直した。v1 の文面は、番号と件数は同じだが内容が原典と異なっていた（AC-012〜AC-052 は Addendum の題名から書いた一般的な文で、付記した原典 AS 番号の指す先が実際の原典とずれていた。AC-006〜AC-011・AC-053〜AC-059 は番号は合っていたがファミリー単位の一般的な文だった）。機能要件と AC-001〜AC-005・AC-060〜AC-062 は変えていない。
