@@ -1935,7 +1935,7 @@ pub(super) mod browser_preflight_tests {
     };
     use gwt_core::{
         error_ledger::{ErrorKind, ErrorRecord, ErrorTarget},
-        test_support::{ScopedEnvVar, ScopedGwtHome},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
 
     pub(crate) fn with_source(
@@ -2013,8 +2013,8 @@ pub(super) mod browser_preflight_tests {
         runtime.last_completed_hook_outcome = Some(Normal);
         let path = gwt_agent::runtime_state_path(&sessions, &session.id);
         runtime.save(&path).unwrap();
-        let _sid = ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-        let _runtime = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &path);
+        let _sid = ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
+        let _runtime = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &path);
         let bin = std::env::current_exe().unwrap();
         let _bin = gwt_skills::settings_local::ScopedHookBin::set(&bin);
         gwt_skills::generate_settings_local(&worktree).unwrap();
@@ -2293,7 +2293,7 @@ pub(super) mod browser_preflight_tests {
             let arbitrary = input.worktree_root.join("arbitrary-runtime.json");
             runtime.save(&arbitrary).unwrap();
             {
-                let _path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &arbitrary);
+                let _path = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &arbitrary);
                 assert_eq!(
                     read_managed_browser_preflight(input).context,
                     PreflightContext::Foreign
@@ -2472,7 +2472,7 @@ pub(super) mod browser_preflight_tests {
                 PreflightConvergence::Blocked
             );
             let codex = tempfile::tempdir().unwrap();
-            let _codex = ScopedEnvVar::set("CODEX_HOME", codex.path());
+            let _codex = ScopedEnvOverride::set("CODEX_HOME", codex.path());
             gwt_skills::generate_codex_hooks(&input.worktree_root).unwrap();
             assert_eq!(
                 read_managed_browser_preflight(input).convergence,

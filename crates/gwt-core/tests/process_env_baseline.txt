@@ -425,9 +425,6 @@ process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_keeps_board_context_when_runtime_writer_deadline_expires
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_live_notification_observes_verified_delivery
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|warm_hook_p95
-process-env-write|crates/gwt/src/cli/hook/health.rs|missing_unreadable_foreign_and_old_schema_source_fail_closed
-process-env-write|crates/gwt/src/cli/hook/health.rs|target_config_binary_and_trust_must_converge_and_repair_does_not_stamp_source
-process-env-write|crates/gwt/src/cli/hook/health.rs|with_source
 process-env-write|crates/gwt/src/cli/hook/mod.rs|hook_front_door_refresh_migrates_stale_multi_hook_settings
 process-env-write|crates/gwt/src/cli/hook/mod.rs|with_delivery_source
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|exact_target_user_prompt_submit_verifies_the_delivery_receipt
