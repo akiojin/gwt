@@ -13388,6 +13388,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             fixture.git_ok(&["config", "user.email", "settlement@example.com"]);
             fixture.git_ok(&["config", "user.name", "Settlement Test"]);
             fixture.git_ok(&["config", "commit.gpgsign", "false"]);
+            // Settlement reads back this temporary file remote using normal Git.
+            fixture.git_ok(&["config", "--local", "protocol.file.allow", "always"]);
             fixture.git_ok(&[
                 "remote",
                 "add",
