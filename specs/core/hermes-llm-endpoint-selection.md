@@ -3,7 +3,7 @@ id: hermes-llm-endpoint-selection
 title: "Hermes の接続先 LLM（Z.ai GLM / ローカル LLM 等）をエージェント設定と Monitor 起動プロファイルで選択・切替できるようにする"
 area: core
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -43,9 +43,9 @@ Hermes Agent は接続する LLM（Provider / Model）によって性質が変�
 
 ### Scope (要設計)
 
-1. Monitor / PM 起動プロファイルとエージェント設定に Hermes の Provider（＋その Provider に属する Model）を持たせ、同じ `agent_id: hermes` でも Provider 違いを別候補としてプールに並べられるようにする。
-2. 設定 UI で Hermes の Provider 定義（例: Z.ai GLM、OpenAI 互換のローカル LLM エンドポイント）を参照・追加・編集できるようにする。`~/.hermes/config.yaml` を直接書くか、Hermes の公式設定経路を使うかは設計で決める。秘密情報（API キー）の保存先と表示を明示する。
-3. 起動時に選択 Provider が config に無い／到達不可の場合の検出とエラー表示。
+- **FR-001**: Monitor / PM 起動プロファイルとエージェント設定に Hermes の Provider（＋その Provider に属する Model）を持たせ、同じ `agent_id: hermes` でも Provider 違いを別候補としてプールに並べられるようにする。
+- **FR-002**: 設定 UI で Hermes の Provider 定義（例: Z.ai GLM、OpenAI 互換のローカル LLM エンドポイント）を参照・追加・編集できるようにする。`~/.hermes/config.yaml` を直接書くか、Hermes の公式設定経路を使うかは設計で決める。秘密情報（API キー）の保存先と表示を明示する。
+- **FR-003**: 起動時に選択 Provider が config に無い／到達不可の場合の検出とエラー表示。
 
 ## 受け入れ基準
 
@@ -68,4 +68,5 @@ Hermes Agent は接続する LLM（Provider / Model）によって性質が変�
 
 ## 変更履歴
 
+- v1 r4（2026-12-08、#8149）：機能要件の節の番号つきの箇条に FR-001〜FR-003 を付番した（元は ID なし。文面は変えていない）。
 - v1 r1（2026-12-03）：Issue #7025 から移行（初版）
