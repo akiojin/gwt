@@ -746,6 +746,7 @@ async fn monitor_fixture_idle_waits_for_initial_scan() {
 #[cfg(test)]
 #[tokio::test]
 async fn disabled_empty_monitor_skips_periodic_scans_but_keeps_explicit_scan_now() {
+    let _prefs_budget = pin_prefs_hang_guard();
     let temp = tempfile::tempdir().unwrap();
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let root = temp.path().join("project");
@@ -1235,6 +1236,10 @@ fn periodic_scan_guard_ignores_ledger_residue_on_a_disabled_monitor() {
 #[cfg(test)]
 #[test]
 fn periodic_read_max_age_defaults_to_the_production_budget_and_zero_means_fresh() {
+    // SPEC #4740: this reads the production default itself, so load mode's
+    // spent budget is not the value under test.
+    let _load_mode =
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_core::deadline_budget::LOAD_MODE_ENV);
     assert_eq!(
         issue_monitor_periodic_read_max_age(),
         Some(crate::issue_monitor_worker::ISSUE_MONITOR_PERIODIC_READ_MAX_AGE)
@@ -11178,6 +11183,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn issue_closed_control_retires_live_and_durable_membership_without_resurrection() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let prefs_path = temp.path().join("monitor.json");
@@ -11269,6 +11275,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn agent_failed_from_launch_rejects_durable_same_window_successor() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11314,6 +11321,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn agent_failed_from_launch_rejects_unbound_source_that_became_bound_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11488,6 +11496,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn consumed_delivery_launched_receipt_replay_converges_stale_volatile_state() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11561,6 +11570,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn off_receipt_replay_clears_stale_launch_tracking_without_masking_mixed_intent() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         for config_set in [true, false] {
             let temp = TempDir::new().unwrap();
             let _home = ScopedGwtHome::set(temp.path());
@@ -11659,6 +11669,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn terminal_delivery_receipt_replays_a_source_first_seen_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11741,6 +11752,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn quota_clear_receipt_preserves_the_reset_first_seen_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -23722,6 +23734,9 @@ exit 1
 
     #[test]
     fn startup_marker_epoch_exhaustion_is_recovery_blocked_and_retained() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -24651,6 +24666,9 @@ exit 1
 
     #[test]
     fn startup_lifetime_lease_blocks_overlap_and_recovers_after_owner_drop() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -24982,6 +25000,9 @@ exit 1
 
     #[test]
     fn live_lifetime_authority_fence_blocks_overlapping_ready() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -25134,6 +25155,11 @@ exit 1
             ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
             ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+        // SPEC #4740: the retry runs on a blocking-pool thread, where the test
+        // thread's pin cannot reach. Its attempt budget is not the subject:
+        // the retry must reach the verdict once the lock is released.
+        let _worker_attempt_budget =
+            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_STARTUP_ATTEMPT_MS", "60000");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         let _home = ScopedGwtHome::set(&home);

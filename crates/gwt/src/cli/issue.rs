@@ -16829,6 +16829,11 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn issue_4804_recovery_blocked_pm_can_disable_and_set_capacity() {
+        // SPEC #4740: the subject is the committed config, not how fast the
+        // control is published.
+        let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        );
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
