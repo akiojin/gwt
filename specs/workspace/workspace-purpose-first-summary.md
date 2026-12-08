@@ -2,7 +2,7 @@
 id: workspace-purpose-first-summary
 title: Work サマリーを PR タイトルから目的優先で表示する
 area: workspace
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -14,73 +14,76 @@ supersedes_issues:
 
 # Work サマリーを PR タイトルから目的優先で表示する
 
-> 転記注記：出典は Issue #3075 の本文に格納された SPEC 本体（`artifact:spec`、本文格納型、ステータス completed。2026-06-17 Follow-up 3 件を含む）。原典に ID 付きの受け入れ基準はないため、ユーザーストーリー 1〜4 の受け入れを AC-001〜AC-004 へ、成功基準を AC-005〜AC-008 へ対応づけた。FR-001〜FR-006 は原典 ID を保持する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の plan / tasks 節は転記対象外。本 SPEC は PR #3082・#3086 で配信され、2026-06-17 に Done クローズされた。as-built の purpose 解決優先順と 2026-07-28 の継承メモは差異注記として記録し、本文は原文どおり転記した。
+> 転記注記: 原典は Issue #3075 の本文格納型 SPEC（spec=本文、tasks=本文、plan=コメント ID 4697340393。Issue 作成 2026-06-13、本文の最終更新 2026-07-28 時点の内容）。原典の題は「SPEC: Workspace 要約の目的第一化 — purpose（owner 由来・不変）と status（可変）の分離表示」。FR-001〜FR-006 は原典 ID を保持し、原典の文面で転記した。原典に ID 付きの受け入れ基準はないため、ユーザーシナリオ US-1〜US-4 の「受け入れ」を AC-001〜AC-004 へ、成功基準 4 項目を出現順に AC-005〜AC-008 へ対応づけた（原典の spec 節にチェック欄はない）。原典に非機能要件の節はないため「なし」と明記する。原典の tasks 節と plan は転記対象外とし、tasks 節の Delivery Status・Follow-up と 2026-07-28 のコメントが記す、spec 節の文面に現れない事項だけを差異注記として記録する。状態注記: PR #3082（FR-001〜FR-005）と PR #3086（FR-006）で develop へ配信され、Issue は 2026-06-20 に completed で close された。
 
 ## 目的と対象範囲
 
-gwt の Work 表示サマリー（`summary` / `detail_summary`）は現在、「現在の実装状態」を優先して組み立てられている。特に、実装・レビュー・検証が進んだ Work では先頭に「実装完了・全テスト通過・レビュー準備完了」のような状態文が来て、Work そのものの目的が見えなくなる。さらに、サマリー更新ロジックは直近の `ProgressEvent` に寄りやすく、ブランチ名やブランチの tip コミット件名がそのまま表示されるケースがあり、同じ Work を見ても「これは何のための作業なのか」が伝わらない。
+gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作業か」を即座に判別できる必要がある。しかし現状の Work `summary` は Board 投稿本文がそのまま last-write で入るため（`crates/gwt-core/src/workspace_projection/persistence.rs:1878` 付近、`crates/gwt-core/src/workspace_projection/work_items.rs:299` 付近）、要約が「ある時点の状態報告」（例: 「PR #3007 をマージ完了」）になり、「何のための作業か」を答えない。結果として一覧を見てもどの Workspace で何をしていたか分からない。
 
-本変更の目的は、Work サマリーを「目的優先」に組み替え、各 Work が何を達成するために存在するのかを一目で示すことである。主情報源として PR タイトルを優先し、Work が PR を持たない場合も Issue 由来の目的をフォールバックとして使う。状態・進捗・検証結果は目的の下位に置き、目的が欠落する Work は branch 名や tip コミットにフォールバックする。
-
-2026-06-17 Follow-up（同日、owner 指示）で、Board の Work 行と Start Work タブの Work リストのタイトルにも同じ目的優先ルールが適用された（タイトルの主文は Board body の1行目→PR タイトル→Issue タイトル→tip コミット件名の優先順）。同日さらに、進捗ログ（progress_summary）の表示形式として「これまで何をしていたか」の累積詳細が追加された。
+本 SPEC は、この情報設計を「目的第一」に再定義する。手段（AI 要約か否か）ではなく、要約が答えるべき問いの構造を定める。
 
 ## 対象外
 
-原典の Out of Scope (v1) をそのまま保持する：
-
-- Work に PR が存在しない／未解決の場合の PR 作成や PR メタデータ同期。
-- 進捗イベントの発行・保存そのもの（本仕様は表示組み立てのみを変更する）。
-- 状態（LifecycleStage / StatusCategory）の意味論の変更。
+- Issue #3065 のデータ汚染修正（resume の owner/title 複製）。既に commit 80d363549 で修正済み・develop 取込済みで、次リリース配信で解消する。本 SPEC は情報設計の再定義に限定する。
+- session transcript を入力にした要約。
+- 状態のリアルタイム増分 AI 更新。
 
 ## 用語
 
-- **purpose**: Work が何を達成するために存在するかを表す 1 行の目的文。PR タイトルが主情報源。
-- **summary**: Work リスト・詳細に表示される 1 行サマリー。
-- **detail_summary**: Work 詳細に表示される詳細サマリー。
-- **progress_summary**: 「これまで何をしていたか」の累積詳細（2026-06-17 Follow-up）。最新の進捗イベントから導出される。
-- **Board body summary**: Board エントリ本文由来のサマリー。progress_summary の正本ではなく、進捗ログが無い場合のフォールバック。
+- **Work purpose（目的）**: その Work が「何のための作業か」を表す identity。owner（SPEC/Issue）のゴール由来で、作業中ほぼ不変。一覧で Work を見分ける第一の軸。
+- **Work status（状態）**: 「今どこまで進み、次に何をするか」を表す可変情報。既存の `current_focus`（現在地）と `next_action`（次の一手）に対応する。
+- **owner**: Work を所有する SPEC または Issue。purpose の決定的な源泉。
+- **rail**: Workspace 一覧サイドバー。**detail**: 個別 Workspace を開いた詳細ペイン。
 
 ## 振る舞い
 
-gwt を使う開発者として、各 Work が何のために存在するのかをリスト表示で即座に把握したい。状態文やブランチ名ではなく目的を先頭で読めることで、複数 Work の優先順位付けとレビュー対象の選択が速くなる。
+- **US-1: 一覧で目的が分かる**: 作業者として、Workspace 一覧を見たとき、各 Work が「何の作業か（目的）」で見分けられたい。状態文や skill 名ではなく目的が一覧の主ラベルであってほしい。
+- **US-2: owner と食い違わない**: 作業者として、表示される目的が owner と食い違わないでほしい（owner=SPEC-2359 なのに本文=SPEC-1942 のような混線が起きない）。
+- **US-3: 開くと現在地と次が分離して読める**: 作業者として、Workspace を開いたとき、目的（不変）を見出しに、その下に「現在地」と「次の一手」が分離して読めることで、再開・把握ができてほしい。
+- **US-4: AI 未設定でも目的が出る**: 作業者として、AI provider 未設定でも目的（owner 由来）が表示されてほしい。
 
-1. **US-1 目的優先サマリー（P1）**: Given PR タイトルを持つ Work、When Work リスト／詳細が表示される、Then サマリー先頭は PR タイトル由来の目的文になり、状態文は目的の後に付随する。
-2. **US-2 目的欠落時のフォールバック（P1）**: Given PR タイトルを持たない Work、When 表示される、Then Issue 由来の目的、なければ branch 名／tip コミット件名の順でフォールバックし、空欄にはならない。
-3. **US-3 進捗の扱い（P2）**: Given 進捗イベントを持つ Work、When 表示される、Then 進捗は目的の下位（detail_summary 側）に置かれ、目的を上書きしない。
-4. **US-4 タイトルへの同ルール適用（P2、2026-06-17 Follow-up）**: Given Board の Work 行／Start Work タブの Work リスト、When タイトルが表示される、Then Board body の1行目→PR タイトル→Issue タイトル→tip コミット件名の優先順でタイトルが決まる。
+各ユーザーシナリオの「受け入れ」は、受け入れ基準 AC-001〜AC-004 に転記した。
 
 ## 機能要件
 
-- **FR-001**: Work サマリー（summary / detail_summary）の組み立ては purpose 優先とし、解決順序は PR タイトル → Issue 由来の目的 → branch 名／tip コミット件名とする。解決はバックグラウンドで非同期に行い、解決済み purpose はキャッシュして表示をブロックしない。
-- **FR-002**: 状態・進捗・検証結果は purpose の下位に置き、purpose が存在する Work のサマリー先頭を状態文で置き換えてはならない。
-- **FR-003**: 進捗由来の情報は detail_summary 側に配置し、summary の purpose を上書きしない。
-- **FR-004**（2026-06-17 Follow-up）: Board の Work 行と Start Work タブの Work リストのタイトルは、Board body の1行目 → PR タイトル → Issue タイトル → tip コミット件名の優先順で決定する。
-- **FR-005**（2026-06-17 Follow-up）: progress_summary は「これまで何をしていたか」の累積詳細を正本とし、最新の進捗イベントから導出する。Board body 由来の summary で progress_summary を上書きしてはならない（Board body summary は進捗ログが無い場合のフォールバックに留める）。
-- **FR-006**（2026-06-17 Follow-up）: 本仕様の目的優先契約（FR-001〜FR-006）は Work 表示の正本であり、後続の表示再編 SPEC は本仕様を明示的に継承しなければならない（2026-07-28 継承メモ。下記の差異注記を参照）。
+- **FR-001**: 一覧（rail）と detail の**主見出し**は Work purpose（「何の作業が動いていたか」）とし、ブランチ名はサブ表示に降格する。purpose の源泉は次の優先順で解決する: **PR title（認証時のみ・`gh pr list` を background で 1 呼び出しし branch→title を一括解決）→ title-summary（live agent → journal の agent_title_summary → 記録された非 identifier title）→ tip commit subject（`for-each-ref %(contents:subject)` を background で 1 spawn）→ branch**。状態文・skill 名・work-id・UUID・ブランチ名そのものは purpose 扱いしない（identifier 抑制）。owner は主見出しに使わず meta チップとして残す。git / network は hot path に載せず background-resolve + cache で解決し、offline / 未認証時は自動で次の源泉へフォールバックする（#2725 準拠）。
+- **FR-002**: detail は purpose を**大見出し**に置き（FR-001）、その下に Status（current_focus=現在地 / next_action=次）と、降格した Latest update（Board body スナップショット）を**別レイヤー**で表示する。purpose を body の重複セクションとして再掲しない。`summary` 1 フィールドに目的と状態を混在させない。
+- **FR-003**: データモデルで purpose（identity・安定）と status（current_focus/next_action・可変）を分離し、Board body の last-write が purpose を汚染しない構造にする。
+- **FR-004**: purpose は per-work に owner から解決し、他 Work の owner/title が混入しない（#3065 の汚染と独立して、設計として食い違いを防ぐ）。
+- **FR-005**: coordination_guidance / board_reminder を改定し、agent に「summary に状態を手書きする」のではなく purpose と status を分けて更新するよう誘導する。
+- **FR-006**: （任意・補助 / follow-up）AI が有効な場合に限り、構造化メタ（commit subject + PR(cache) + Board 履歴 + owner title + branch/commit）から purpose 要約を 1 行へ磨いて差し替えてよい。入力は構造化メタのみとし session transcript は外部送信しない。生成は background、`summary_enabled` & `is_enabled()` の二重ガード、AI 無効/エラー時は FR-001 の commit/PR ベースにフォールバックする（フォールバック常時）。本 FR は別 PR に分離してよく、merge/release commit 等のノイズ改善はこの磨きで吸収する。
 
-差異注記（as-built の解決優先順、原典 tasks の Delivery Status と PR #3082 / #3086 による）：配信時点の purpose 解決優先順は PR title → title-summary → **AI 磨き（polish）** → tip commit subject → branch である。原典 FR-001 の列挙（PR タイトル → Issue 由来 → branch／tip コミット）との差異は、Issue 由来が title-summary として具体化され、その後に AI 磨きの段が挿入された点にある。機能契約（目的優先・状態文の後置・フォールバックで空欄にしない）は維持されている。
+差異注記（FR-006 配信後の優先順。原典 tasks 節の Delivery Status）: FR-006 の AI 磨き（PR #3086）の配信後、優先順は「PR title → title-summary → **AI 磨き** → raw commit subject → branch」。AI 無効が既定で回帰なし。
 
-差異注記（2026-07-28 継承メモ）：#3214 の Execution サーフェス再編（FR-037）が Board のタイトル表示を変更する場合、本仕様の FR-001 / FR-006 と 2026-06-17 Follow-up の契約（タイトル優先順・progress_summary の正本性）を明示的に引き継ぐ必要がある。監査時点の corpus 内で、この契約の唯一の正本は本仕様である。
+差異注記（2026-06-17 Follow-up。原典 tasks 節と plan の Follow-up。spec 節の FR には反映されていない）: (1) External fallback noise suppression — external source lookup に既存 `is_summary_noise` を適用し、declared purpose は保持しつつ Merge/release/deps 系候補を `work_summary` に入れない（T-FU-007）。(2) Workspace detail progress summary — Workspace detail が目的だけでなく「これまで何をしていたか」の累積詳細を読めるようにする。表示時 AI 生成ではなく、作業中 Agent が `workspace.update` で保存した `progress_summary` を正本にする。既存 `summary` は Latest update/status snapshot として後方互換維持し、Board body 由来 `summary` で上書きされない（T-FU-009／T-FU-010）。
+
+差異注記（2026-07-28 仕様継承メモ。Issue #3075 のコメント ID 5100941053）: 「FR-001 / FR-006 と 2026-06-17 Follow-up が定める work purpose の解決規則は、現時点でも corpus 内で唯一の正本」であり、SPEC #3214 FR-037 の Execution サーフェス再編にあたり、purpose の解決優先順・identifier 抑制・noise 抑制・非機能（git / network を hot path に載せず background-resolve + cache。offline / 未認証時は自動フォールバック）・`progress_summary` の正本性を、Execution サーフェス側の要件として明示的に引き継ぐよう求めている。
 
 ## 受け入れ基準
 
-- **AC-001**: ユーザーストーリー 1（US-1 目的優先サマリー）の受け入れを満たす。
-- **AC-002**: ユーザーストーリー 2（US-2 目的欠落時のフォールバック）の受け入れを満たす。
-- **AC-003**: ユーザーストーリー 3（US-3 進捗の扱い）の受け入れを満たす。
-- **AC-004**: ユーザーストーリー 4（US-4 タイトルへの同ルール適用、2026-06-17 Follow-up）の受け入れを満たす。
-- **AC-005**: PR タイトルを持つ Work のサマリー先頭が目的文になることを示す自動テストが GREEN（原典 成功基準）。
-- **AC-006**: PR タイトルを持たない Work のフォールバック順序を示す自動テストが GREEN（原典 成功基準）。
-- **AC-007**: 進捗イベントが summary の purpose を上書きしないことを示す自動テストが GREEN（原典 成功基準）。
-- **AC-008**: `cargo test --workspace --all-features` / `cargo clippy --workspace --all-targets --all-features -- -D warnings` / `cargo fmt --all -- --check` が通過する（原典 成功基準）。
+- **AC-001**: Given owner=SPEC/Issue を持つ Work、When 一覧を表示、Then 行の主ラベルは owner のゴール由来の目的であり、「gwt-manage-pr」のような skill 名や「PR をマージ完了」のような状態文ではない。（検証方法：原典 US-1 の受け入れ）
+- **AC-002**: Given owner を持つ Work、When 目的を表示、Then 目的は当該 Work の owner から per-work に解決され、他 Work の identity が混入しない。（検証方法：原典 US-2 の受け入れ）
+- **AC-003**: Given 進行中の Work、When detail を開く、Then 目的が見出し、`current_focus` が現在地、`next_action` が次として別レイヤーで表示され、1 つの要約文に混ざっていない。（検証方法：原典 US-3 の受け入れ）
+- **AC-004**: Given AI 無効（`AISettings.is_enabled()==false`）、When 一覧/detail を表示、Then 目的は owner title から表示され、owner が無い Work は作業者が宣言した purpose を表示する。（検証方法：原典 US-4 の受け入れ）
+- **AC-005**: 一覧（rail）の全 Workspace で「何の作業が動いていたか」が主見出しで即座に分かる（purpose 未記録の historical Workspace でも PR title / tip commit subject で作業内容が出る）。（検証方法：原典 成功基準 1 項目め）
+- **AC-006**: Workspace をクリックした detail でも主見出しが目的になり、ブランチ名はサブ表示で、rail と一貫する。（検証方法：原典 成功基準 2 項目め）
+- **AC-007**: AI 設定の有無に関わらず目的が表示される（PR title / commit subject ベース。AI は任意の磨きに限定）。（検証方法：原典 成功基準 3 項目め）
+- **AC-008**: 表示される目的が状態文・skill 名・work-id・branch そのものにならない。（検証方法：原典 成功基準 4 項目め）
 
 ## 非機能要件
 
-なし（原典に非機能要件の節はない。バックグラウンド解決とキャッシュの契約は FR-001 に含まれる）。
+なし（原典に非機能要件の節はない。hot path に git / network を載せない契約は FR-001 に含まれる）。
 
 ## 依存仕様
 
-なし。その他の参照（front matter の depends_on には入れない）：#2359 Workspace / Start Work（未判定。Start Work タブの利用元）、workspace-projection-split（#3063、summary フィールドの保持元）、#3214 Execution サーフェス再編（未転記。FR-037 が本仕様の契約を引き継ぐ）。
+なし。原典の Related Artifacts（front matter の depends_on には入れない）:
+
+- SPEC-2359（Workspace / Start Work — 現在作業 Projection）: purpose/status の表示はこの Projection 上に乗る。
+- Issue #3065（resume の owner/title 複製バグ、修正済み・未配信）: 画像の食い違いの原因 1。
+- SPEC-3063（workspace_projection の責務分割と Workspace 語彙整理）: データモデル分離と実装面で重なる可能性。
+- 参考実装: `crates/gwt-config/src/ai_settings.rs`（`summary_enabled` 予約・未実装）、`crates/gwt-ai/src/branch_suggest.rs`（AI 補助生成の手本）、`crates/gwt/web/workspace-kanban-surface.js`（rail/detail 表示）。
 
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3075 から転記。ユーザーストーリーの受け入れ・成功基準へ AC 番号を付番した。
+- v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3075 の本文）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-006、AC-001〜AC-008、目的と対象範囲・対象外・用語・振る舞い・依存仕様。FR-004〜FR-006 には原典の FR ではなく Follow-up 風の内容が入っていた）。
