@@ -41,7 +41,9 @@ impl RuntimeGcReport {
 }
 
 /// Collect only flat, readable, old namespaces with a decisively absent Host.
-/// Durable Session metadata and recovery receipts are never removed. The PID
+/// Durable Session metadata and recovery receipts are never removed. A
+/// sidecar's bridge receipt and lock describe that sidecar's launch only, and
+/// are collected with it. The PID
 /// probe returns `None` for uncertainty, which always retains the namespace.
 pub fn collect_stale_runtime_namespaces(
     sessions_dir: &Path,
@@ -120,7 +122,7 @@ pub fn collect_stale_runtime_namespaces(
                         .try_lock_exclusive()
                         .map_err(|_| "publication_busy")?;
                     namespace_still_safe(&root, &path, pid, &process_alive)?;
-                    sidecar_is_disposable(file, sessions_dir, now, min_age, &process_alive)?;
+                    runtime_file_is_disposable(file, sessions_dir, now, min_age, &process_alive)?;
                     fs::remove_file(file).map_err(|_| "remove_failed")
                 })();
                 Ok(result)
@@ -180,7 +182,7 @@ fn eligible_files(
     let mut files = Vec::new();
     for entry in fs::read_dir(path).map_err(|_| "unreadable")? {
         let file = entry.map_err(|_| "unreadable")?.path();
-        sidecar_is_disposable(&file, sessions_dir, now, min_age, process_alive)?;
+        runtime_file_is_disposable(&file, sessions_dir, now, min_age, process_alive)?;
         let id = file
             .file_stem()
             .and_then(|id| id.to_str())
@@ -203,6 +205,35 @@ fn session_is_disposable(state: SessionPathState) -> Result<(), &'static str> {
         SessionPathState::Present(_) => Err("session_recovery"),
         SessionPathState::Error(_) => Err("session_unavailable"),
     }
+}
+
+/// A bridge receipt or its lock (`session_bridge`): diagnostics bound to the
+/// launch its sidecar names. Callers have already found the Session disposable.
+fn is_bridge_companion(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "bridge-receipt" || extension == "bridge-lock")
+}
+
+fn runtime_file_is_disposable(
+    path: &Path,
+    sessions_dir: &Path,
+    now: SystemTime,
+    min_age: Duration,
+    process_alive: &impl Fn(u32) -> Option<bool>,
+) -> Result<(), &'static str> {
+    if !is_bridge_companion(path) {
+        return sidecar_is_disposable(path, sessions_dir, now, min_age, process_alive);
+    }
+    let metadata = fs::symlink_metadata(path).map_err(|_| "unreadable")?;
+    if !metadata.is_file() || linked(&metadata) {
+        return Err("unknown_file");
+    }
+    old_enough(&metadata, now, min_age)?;
+    let id = path
+        .file_stem()
+        .and_then(|id| id.to_str())
+        .ok_or("unknown_file")?;
+    crate::validate_session_id_path_component(id).map_err(|_| "unknown_file")
 }
 
 fn sidecar_is_disposable(
