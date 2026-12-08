@@ -5418,6 +5418,7 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_old_host_records_verified_local_probe() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5507,6 +5508,7 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_old_host_never_bypasses_invalid_work_or_other_http_errors() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5567,6 +5569,14 @@ format_version: Some(1),
             assert_eq!(std::fs::read(&works_path).ok(), before);
             server.receive();
         }
+    }
+
+    /// SPEC #4740: pin for a test that asserts what the Host's probe reply
+    /// means, not how fast it arrives. The deadline only guards a wedged Host.
+    fn probe_outcome_budget() -> gwt_core::deadline_budget::ScopedDeadlineBudget {
+        gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_runtime::WORK_MATERIALIZATION_PROBE_BUDGET,
+        )
     }
 
     fn run_start_action(
@@ -5648,6 +5658,7 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_requires_materialized_work_before_creating_state() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5851,6 +5862,7 @@ format_version: Some(1),
 
     #[test]
     fn managed_build_start_rejects_invalid_probe_receipts_without_creating_state() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5902,6 +5914,7 @@ format_version: Some(1),
 
     #[test]
     fn fresh_session_start_inherits_build_of_gone_session() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6008,6 +6021,7 @@ format_version: Some(1),
 
     #[test]
     fn build_start_and_phase_inherit_lifecycle_of_blocked_predecessor_session() {
+        let _probe_budget = probe_outcome_budget();
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

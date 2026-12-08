@@ -481,6 +481,21 @@ pub(crate) struct OwnerDaemonFixture {
 
 #[cfg(any(test, feature = "test-gh-guard"))]
 impl OwnerDaemonFixture {
+    /// SPEC #4740: an outcome fixture is not about how fast the prefs lock is
+    /// granted, so that deadline only guards a wedged lock. It is read on the
+    /// fixture owner's threads, where a test thread's pin cannot reach, so
+    /// each of those threads takes this pin. A test that is about the
+    /// deadline sets the process-wide override, which is left to win.
+    pub(crate) fn prefs_budget_pin() -> Option<gwt_core::deadline_budget::ScopedDeadlineBudget> {
+        gwt_core::env::var_os(&ISSUE_MONITOR_PREFS_BUDGET.env_var())
+            .is_none()
+            .then(|| {
+                gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+                    &ISSUE_MONITOR_PREFS_BUDGET,
+                )
+            })
+    }
+
     pub(crate) fn bind(root: &Path, endpoint_path: &Path) -> Result<Self, String> {
         let scope = RuntimeScope::from_project_root(root, gwt_core::daemon::RuntimeTarget::Host)
             .map_err(|error| error.to_string())?;
@@ -496,6 +511,9 @@ impl OwnerDaemonFixture {
             uuid::Uuid::new_v4().to_string(),
             env!("CARGO_PKG_VERSION").into(),
         );
+        // The startup lease and the first authority attempt read the prefs
+        // budget on this thread, before the fixture owner's threads exist.
+        let _prefs_budget = Self::prefs_budget_pin();
         let lease =
             acquire_daemon_startup_lease(&endpoint.scope).map_err(|error| error.to_string())?;
         let bound = bind_daemon(&endpoint, &socket_path, endpoint_path, lease)
