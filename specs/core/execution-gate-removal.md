@@ -2,7 +2,7 @@
 id: execution-gate-removal
 title: 作業を止める実行ゲートの全廃（多重起動抑制の全廃から拡大）
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -104,7 +104,7 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - **FR-024**: 存在しない導線を案内してはならない（FR-008 の一般化）。案内する recovery が UI / CLI に実在することを、案内の生成時点で検証する。
 - **FR-025**: agent の Stop を、記帳が閉じていないことを理由に恒久的にブロックしてはならない。記帳が閉じられない場合でも session は終了できる。
 - **FR-026**: 配信（PR が作成・マージされ、成果が upstream に存在する）と記帳（Work event receipt、settlement、obligation の記録）を独立に判定する。**記帳の失敗は、配信済み作業の終了（`execution.complete` / `build.complete` / Stop）を拒否する理由にしない。** 記帳が閉じられない場合は warning として残し、終了は通す。（設計原則「配信と記帳を分ける」。PM Board `115670b3` の提起を採用。採用理由: 2026-09-14 の 5 件と 2026-09-22 の 5 件は、いずれも配信は成立しており記帳だけが閉じなかった。そのたびに PM が同じ裁定「記帳の失敗は追わない」を出している。この裁定を仕様に置けば、PM の常駐を終了の前提にしなくて済む。）
-- **FR-027**: 拒否文言が案内する復旧手順は、そのゲート自身が次に評価する条件以外を変えてはならない。特に記帳ゲートは、HEAD 全体の push を要求せず **event commit の到達性だけ**を判定する。
+- **FR-027**: 拒否文言が案内する復旧手順は、そのゲート自身が次に評価する条件以外を変えてはならない。特に記帳ゲートは、HEAD 全体の push を要求せず **event commit の到達性だけ**を判定する（事実 1）。
 - **FR-028**: `CommitNotPushed` / `RemoteDiverged` の拒否文言は、比較した 2 つの ref と SHA を示す（2026-09-14 #1974、HEAD が upstream と同一なのに拒否された事例の観測性）。
 - **FR-3590-T1**（2026-10-13 追補、takeover 後の settlement 残留）: 正規の takeover/reopen（ledger に監査記録された単一 writer、#3393 FR-012）を経た現 Session の terminal receipt は、現 generation の完了を認可する対象に含める。foreign/tampered/未監査 takeover は従来どおり拒否する。観測: takeover 後の現 Session が build.complete を正常終了したのに、同じ generation の Work receipt の Session/ledger binding が現 takeover を認可しない旨の warning が出て、`settlement_obligation_open=true` も残った。根拠: #5216 追補は「別 Session/後継 generation の receipt と action obligation は変更しない」と定めており、takeover は「別 Session」側に落ちる。`work_event_receipt_authorizes_current_generation` も takeovers を unauthorized と明記している。
 - **FR-3590-T2**（2026-10-13 追補、Stop ゲートは in_force の monitor wait 宣言を参照する）: wait 宣言が in_force の間、Stop の 4 経路（build lifecycle、ECR、prompt-to-action P11、PR 再通知）は決済要求ではなく「待機継続」を返す。wait が満了・解除されたら従来の評価に戻る。観測: `issue.monitor.wait`（他 Issue の着地待ち）を登録した窓に、ターン終了のたびに build lifecycle の継続要求が返った（#5342、2026-10-13）。根拠: Stop 判定は stop_hook_active、skill-state active、session だけを見ており、wait を参照していなかった。
@@ -171,3 +171,4 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 ## 変更履歴
 
 - 2026-12-04: Issue #3590 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：機能要件 1 行・受け入れ基準 0 行（計 1 行）の文面を、原典（Issue #3590 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
