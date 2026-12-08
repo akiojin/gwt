@@ -234,7 +234,7 @@ enum BeforeResponseMutation {
 }
 
 struct CaptureServer {
-    runtime: Runtime,
+    _runtime: Runtime,
     shutdown_tx: Option<oneshot::Sender<()>>,
     rx: mpsc::Receiver<CapturedWorkspaceUpdate>,
     /// Existing launch plumbing exports the hook-live URL. The workspace
@@ -385,7 +385,7 @@ impl CaptureServer {
         });
 
         Self {
-            runtime,
+            _runtime: runtime,
             shutdown_tx: Some(shutdown_tx),
             rx,
             forward_url: format!("http://127.0.0.1:{}/internal/hook-live", addr.port()),
@@ -418,8 +418,6 @@ impl Drop for CaptureServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.runtime
-            .block_on(async { tokio::time::sleep(Duration::from_millis(25)).await });
     }
 }
 
@@ -465,6 +463,7 @@ impl DisconnectServer {
                                 .expect("record disconnected bridge request count");
                             return;
                         }
+                        // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the shutdown signal decides.
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     Err(error) => panic!("disconnect server accept: {error}"),
@@ -617,6 +616,7 @@ impl ApplyThenDisconnectServer {
                             .expect("record apply-then-disconnect observation");
                             return;
                         }
+                        // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the shutdown signal decides.
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     Err(error) => panic!("apply-then-disconnect server accept: {error}"),
@@ -707,7 +707,7 @@ fn read_http_json_request(stream: &mut std::net::TcpStream) -> (String, String, 
 }
 
 struct RedirectServer {
-    runtime: Runtime,
+    _runtime: Runtime,
     shutdown_tx: Option<oneshot::Sender<()>>,
     source_rx: mpsc::Receiver<CapturedWorkspaceUpdate>,
     redirect_rx: mpsc::Receiver<CapturedWorkspaceUpdate>,
@@ -776,7 +776,7 @@ impl RedirectServer {
         });
 
         Self {
-            runtime,
+            _runtime: runtime,
             shutdown_tx: Some(shutdown_tx),
             source_rx,
             redirect_rx,
@@ -805,8 +805,6 @@ impl Drop for RedirectServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.runtime
-            .block_on(async { tokio::time::sleep(Duration::from_millis(25)).await });
     }
 }
 
