@@ -7136,6 +7136,14 @@ impl OwnerState {
             let mut restore_cleanup_complete = true;
             if let (Err(error), Some(restore)) = (&result, restore.as_mut()) {
                 if input.failed_launch.is_none() {
+                    if !input.physical_spawn_started
+                        && unspawned_runtime_retired
+                        && input.current.load(Ordering::Acquire)
+                        && restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
+                        && crate::machine_agent_admission::is_auto_capacity_hold(&error.detail)
+                    {
+                        restore.refuse("auto_capacity_hold", &error.detail, true);
+                    }
                     if let Err(cleanup) = super::installation::finish_owner_restore_failure(
                         &root,
                         &sessions_dir,
