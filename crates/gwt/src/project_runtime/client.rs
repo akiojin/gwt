@@ -327,6 +327,19 @@ impl ProjectRuntimeClient {
             .await
     }
 
+    /// [`Self::command`], decoding the reply straight into `T` (Issue #8121).
+    ///
+    /// A pane snapshot carries its screen as one JSON number per byte. Read
+    /// as a generic value first, every byte becomes its own node, which the
+    /// caller then copies again into the bytes it wanted.
+    pub async fn command_as<T>(&self, command: OwnerCommand) -> Result<T, String>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+    {
+        self.command_with_timeout(command, std::time::Duration::from_secs(120))
+            .await
+    }
+
     /// Private transaction frames have bounded observation calls. A timeout
     /// never cancels a frame and is never evidence that physical input stopped.
     #[doc(hidden)]
@@ -345,11 +358,14 @@ impl ProjectRuntimeClient {
             .await
     }
 
-    async fn command_with_timeout(
+    async fn command_with_timeout<T>(
         &self,
         command: OwnerCommand,
         timeout: std::time::Duration,
-    ) -> OwnerReply {
+    ) -> Result<T, String>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+    {
         // Recovery shares the original observation budget, including the
         // two-second private input frames. It never extends their deadline.
         let outcome =
@@ -371,11 +387,14 @@ impl ProjectRuntimeClient {
         }
     }
 
-    async fn command_with_recovery(
+    async fn command_with_recovery<T>(
         &self,
         mut command: OwnerCommand,
         timeout: std::time::Duration,
-    ) -> OwnerReply {
+    ) -> Result<T, String>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+    {
         // Old owners round-trip commands through their own enum before comparing
         // exact cancellation proof. Send the identical legacy envelope for both.
         if !self.supports_terminal_window_only {
@@ -448,7 +467,8 @@ impl ProjectRuntimeClient {
                     project_key: self.project_key.clone(),
                     command: OwnerCommand::Health,
                 }).map_err(|error| error.to_string())?;
-                let health = self.send_command(&next, health, std::time::Duration::from_secs(5))
+                let health: serde_json::Value = self
+                    .send_command(&next, health, std::time::Duration::from_secs(5))
                     .await.map_err(|error| error.message)?;
                 let actual = crate::daemon_subscriber::validate_project_owner_health(health, &next)?;
                 if &actual != expected {
@@ -515,12 +535,15 @@ impl ProjectRuntimeClient {
         diagnostic
     }
 
-    async fn send_command(
+    async fn send_command<T>(
         &self,
         endpoint: &gwt_core::daemon::DaemonEndpoint,
         payload: Vec<u8>,
         timeout: std::time::Duration,
-    ) -> Result<serde_json::Value, CommandFailure> {
+    ) -> Result<T, CommandFailure>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+    {
         let request = self
             .transport
             .http
@@ -546,14 +569,19 @@ impl ProjectRuntimeClient {
                     message: error.to_string(),
                 })?;
                 let status = response.status();
-                let reply: serde_json::Value =
-                    response.json().await.map_err(|error| CommandFailure {
-                        connect: false,
-                        message: error.to_string(),
-                    })?;
+                let failure = |message: String| CommandFailure {
+                    connect: false,
+                    message,
+                };
+                let body = response
+                    .bytes()
+                    .await
+                    .map_err(|error| failure(error.to_string()))?;
                 if status.is_success() {
-                    Ok(reply)
+                    serde_json::from_slice(&body).map_err(|error| failure(error.to_string()))
                 } else {
+                    let reply: serde_json::Value = serde_json::from_slice(&body)
+                        .map_err(|error| failure(error.to_string()))?;
                     Err(CommandFailure {
                         connect: false,
                         message: reply["error"]
@@ -675,6 +703,35 @@ mod tests {
             host_instance_id: "same-owner".into(),
         });
         client
+    }
+
+    #[test]
+    fn a_typed_reply_is_decoded_without_the_generic_value() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            #[derive(serde::Deserialize)]
+            struct Accepted {
+                accepted: bool,
+            }
+            let (endpoint, served, _) = recovery_endpoint(temp.path(), "same-owner", None).await;
+            let client = ProjectRuntimeClient::new(&endpoint).unwrap();
+            let command = || OwnerCommand::ProviderUsageSnapshot { accounts: vec![] };
+            let typed: Accepted = client.command_as(command()).await.unwrap();
+            assert!(typed.accepted);
+            assert_eq!(client.command(command()).await.unwrap()["accepted"], true);
+            // A reply of another shape is an error for this caller only.
+            assert!(client.command_as::<Vec<u8>>(command()).await.is_err());
+            served.abort();
+            assert!(served.await.unwrap_err().is_cancelled());
+        });
     }
 
     #[test]
@@ -863,7 +920,7 @@ mod tests {
                 .unwrap();
                 assert!(
                     client
-                        .command_with_timeout(
+                        .command_with_timeout::<serde_json::Value>(
                             OwnerCommand::ProviderUsageSnapshot { accounts: vec![] },
                             if failure == "timeout" {
                                 std::time::Duration::from_millis(100)

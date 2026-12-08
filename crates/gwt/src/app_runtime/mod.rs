@@ -15537,16 +15537,17 @@ impl AppRuntime {
                 .map_err(|error| error.to_string())
                 .and_then(|runtime| {
                     runtime.block_on(async {
-                        let value = tokio::time::timeout(
+                        tokio::time::timeout(
                             Duration::from_secs(5),
-                            client.command(gwt::project_runtime::events::OwnerCommand::Snapshot {
-                                id: owner_pane_id,
-                                incarnation,
-                            }),
+                            client.command_as(
+                                gwt::project_runtime::events::OwnerCommand::Snapshot {
+                                    id: owner_pane_id,
+                                    incarnation,
+                                },
+                            ),
                         )
                         .await
-                        .map_err(|_| "project snapshot timed out".to_string())??;
-                        serde_json::from_value(value).map_err(|error| error.to_string())
+                        .map_err(|_| "project snapshot timed out".to_string())?
                     })
                 });
             proxy.send(UserEvent::ProjectOwnerSnapshot(Box::new(
@@ -17916,22 +17917,26 @@ impl AppRuntime {
                                 })
                                 .await?;
                         }
-                        let inventory = client
-                            .command(gwt::project_runtime::events::OwnerCommand::ListPanes)
+                        // Issue #8121: each pane carries its screen; read the
+                        // reply straight into the panes instead of copying
+                        // every pane out of a generic value.
+                        #[derive(serde::Deserialize)]
+                        struct OwnerPaneInventory {
+                            #[serde(default)]
+                            panes: Option<Vec<RemoteRuntimeSnapshot>>,
+                        }
+                        let inventory: OwnerPaneInventory = client
+                            .command_as(gwt::project_runtime::events::OwnerCommand::ListPanes)
                             .await?;
-                        let panes = inventory["panes"]
-                            .as_array()
-                            .ok_or("owner pane inventory is unavailable")?;
-                        panes
-                            .iter()
-                            .map(|value| {
-                                let snapshot: RemoteRuntimeSnapshot =
-                                    serde_json::from_value(value.clone())
-                                        .map_err(|error| error.to_string())?;
+                        Ok(inventory
+                            .panes
+                            .ok_or("owner pane inventory is unavailable")?
+                            .into_iter()
+                            .map(|snapshot| {
                                 let session = read_owner_session(&snapshot, &sessions_dir);
-                                Ok((snapshot, session))
+                                (snapshot, session)
                             })
-                            .collect::<Result<Vec<_>, String>>()
+                            .collect::<Vec<_>>())
                     })
                 });
             let pm_prefs = result
