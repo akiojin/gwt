@@ -924,6 +924,9 @@ fn default_codex_config_path() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use gwt_agent::{GWT_SESSION_ID_ENV, GWT_SESSION_RUNTIME_PATH_ENV};
+    use gwt_core::test_support::ScopedEnvOverride;
+
     fn with_delivery_source(test: impl FnOnce(&std::path::Path, &std::path::Path)) {
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -939,9 +942,8 @@ mod tests {
         gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running)
             .save(&runtime)
             .unwrap();
-        let _sid = gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-        let _runtime =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &runtime);
+        let _sid = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime);
         test(&worktree, &runtime);
     }
 
@@ -950,7 +952,7 @@ mod tests {
         with_delivery_source(|worktree, runtime| {
             std::fs::remove_file(runtime).unwrap();
             let sessions = gwt_agent::sessions_dir_from_runtime_path(runtime).unwrap();
-            let id = std::env::var("GWT_SESSION_ID").unwrap();
+            let id = gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap();
             let metadata = sessions.join(format!("{id}.toml"));
             let before = std::fs::read(&metadata).unwrap();
             let (ready_tx, ready_rx) = std::sync::mpsc::channel();
