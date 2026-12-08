@@ -228,7 +228,6 @@ process-env-write|crates/gwt/src/cli/action_obligation.rs|completed_handoff_clas
 process-env-write|crates/gwt/src/cli/action_obligation.rs|completed_handoff_reclassifies_same_digest_open_implementation
 process-env-write|crates/gwt/src/cli/action_obligation.rs|prompt_classification_respects_completed_handoff_context
 process-env-write|crates/gwt/src/cli/actions/release_policy.rs|pm
-process-env-write|crates/gwt/src/cli/artifact_operability.rs|record_write_accumulates_per_owner_ledger
 process-env-write|crates/gwt/src/cli/build.rs|abandoned_build_abort_checks_runtime_and_preserves_execution_and_work
 process-env-write|crates/gwt/src/cli/build.rs|active_execution_record_keeps_missing_bridge_in_managed_preflight
 process-env-write|crates/gwt/src/cli/build.rs|blocked_build_abort_transport_failure_never_falls_back_locally
