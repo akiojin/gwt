@@ -2,8 +2,8 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 1
-revision: 3
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 
-> 転記注記: 原典は Issue #3200 のコメント格納型 SPEC（2026-11-25 再投稿の 4 分割コメント、コメント [49]〜[52]。本文＋多数の Addendum を内包する統合再投稿）。原典の FR-001〜FR-079 と Issue 接頭辞付き FR 系列（FR-3620-* 等）を転記し、受け入れシナリオ 1〜64 を AC-001〜AC-025・AC-055〜AC-093 へ、成功基準 SC-001〜SC-029 を AC-026〜AC-054 へ対応付けた（対応表は specs/MIGRATION.md）。**改訂注記（2026-07-31 正式 Amendment、normative）**: `auto-merge` ラベルの意味論が改訂され、登録テンプレートが既定付与し、明示 opt-out（登録時フィールド／任意時点のラベル除去＝kill switch）方式となった。`autonomous_mode` は既定 ON。強い自動ゲート（実 CI パス＋独立レビュー＋受け入れ基準充足）の要件は不変。本文の「二段オプトイン／既定 OFF」記述はこの Amendment に劣後する（FR-001／FR-003 は改訂後の読み替えを併記）。2026-08-07 Current Baseline により、autonomous execution・強ゲート・retry／NeedsHuman・daemon scan/effect recovery の主要経路は実装済みであり、本 SPEC の current owner は autonomous eligibility/policy、strong merge gate、autonomous retry/NeedsHuman、global live-process resource cap（FR-029）と、Phase 12／#3832 の FR-070〜FR-075（completion policy）である。queue／claim／launch lifecycle と Monitor UI は #3165、Issue／Execution model は #3214、PM control は #3431 が owner。2026-07-27 追補要求（完了時のエージェントペイン自動終了を本 SPEC のウィンドウライフサイクルとして仕様化）は設計論点の確定待ちとして原典に記録されている。
+> 転記注記: 原典は Issue #3200 のコメント格納型 SPEC（現行版は 2026-12-08 再投稿の `artifact:spec` 4 分割コメント、コメント ID 7508588485／7508588929／7508589414／7508589790。本文＋多数の Addendum を内包する統合再投稿。初回転記が参照した 2026-11-25 再投稿のコメントは現存しない）。原典の FR-001〜FR-079 と Issue 接頭辞付き FR 系列（FR-3620-* 等）を転記し、受け入れシナリオ 1〜64 を AC-001〜AC-025・AC-055〜AC-093 へ、成功基準 SC-001〜SC-029 を AC-026〜AC-054 へ対応付けた（対応表は specs/MIGRATION.md）。**改訂注記（2026-07-31 正式 Amendment、normative）**: `auto-merge` ラベルの意味論が改訂され、登録テンプレートが既定付与し、明示 opt-out（登録時フィールド／任意時点のラベル除去＝kill switch）方式となった。`autonomous_mode` は既定 ON。強い自動ゲート（実 CI パス＋独立レビュー＋受け入れ基準充足）の要件は不変。本文の「二段オプトイン／既定 OFF」記述はこの Amendment に劣後する（FR-001／FR-003 は改訂後の読み替えを併記）。2026-08-07 Current Baseline により、autonomous execution・強ゲート・retry／NeedsHuman・daemon scan/effect recovery の主要経路は実装済みであり、本 SPEC の current owner は autonomous eligibility/policy、strong merge gate、autonomous retry/NeedsHuman、global live-process resource cap（FR-029）と、Phase 12／#3832 の FR-070〜FR-075（completion policy）である。queue／claim／launch lifecycle と Monitor UI は #3165、Issue／Execution model は #3214、PM control は #3431 が owner。2026-07-27 追補要求（完了時のエージェントペイン自動終了を本 SPEC のウィンドウライフサイクルとして仕様化）は設計論点の確定待ちとして原典に記録されている。
 
 ## 目的と対象範囲
 
@@ -318,74 +318,74 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-026:（原典 SC-001）eligible Issue 1 件で無人解決ループが 1 サイクル完走し Merged に遷移することを E2E で検証できる
 - AC-027:（原典 SC-002）opt-in マトリクスで両方揃った Issue のみが候補に分岐することを検証する（単段化後は改訂形）
 - AC-028:（原典 SC-003）AC 不在・branch protection 不在・needs-human・attempt ≥ N の Issue が eligible にならないことを検証する
-- AC-029:（原典 SC-004）default-off 後方互換と prefs fixture の round-trip を検証する（単段化後は既定 ON への読み替え）
-- AC-030:（原典 SC-005）強い自動ゲートの 3 条件がすべて true のときのみ無人 merge が実行されることを各条件単体 fail で検証する
-- AC-031:（原典 SC-006）reviewed SHA 束縛と merged SHA == reviewed SHA を検証する
-- AC-032:（原典 SC-007）bypass token 防止を否定テストで検証する
-- AC-033:（原典 SC-008）least-privilege／branch protection の前提を検証する
-- AC-034:（原典 SC-009）独立レビューの別モデル・fresh session と同一 agent レビューの構成上拒否を検証する
-- AC-035:（原典 SC-010）fail-closed を検証する
-- AC-036:（原典 SC-011）prompt injection 耐性を検証する
-- AC-037:（原典 SC-012）criteria 改変の無効化を検証する
-- AC-038:（原典 SC-013）kill switch を検証する
-- AC-039:（原典 SC-014）independent review FAIL が terminal であることを検証する
-- AC-040:（原典 SC-015）視覚 surface のゲート可能性を検証する
-- AC-041:（原典 SC-016）skip_permissions invariant と autonomous gate の境界を両方の回帰テストで検証する
-- AC-042:（原典 SC-017）max-retry escalation と needs-human の非復活を時系列で検証する
-- AC-043:（原典 SC-018）transient failure の bounded backoff retry と Deliver Fix ループの bounding を検証する
-- AC-044:（原典 SC-019）stuck/idle 検出と slot 回収（in-flight の非回収・idempotency を含む）を検証する
+- AC-029:（原典 SC-004）default-off 後方互換。`autonomous_mode` の既定が OFF であり、本 SPEC 導入前後で OFF 時の Issue Monitor 挙動（launch / requeue / record_merged / record_released / resume）が一切変化しないことを既存 issue_monitor 系テストの非回帰で保証する。加えて、本機能導入前に保存された prefs fixture（新フィールド不在）をロードする round-trip テストで、deserialization 成功と既定値フォールバックを検証する。（単段化後は既定 ON への読み替え）
+- AC-030:（原典 SC-005）強い自動ゲートの合成。無人 merge は「CI が実際に走り success 確定（vacuous green は不可）」「gwt-verify matrix pass」「独立レビュー pass」の 3 条件が **すべて** true のときのみ実行され、いずれか 1 つでも false / 未確定の場合 Deliver 駆動に進まず PR が merge されないことを、各条件単体 fail のケースで検証する。
+- AC-031:（原典 SC-006）reviewed SHA 束縛 / TOCTOU。ゲート PASS 後に HEAD が新 SHA へ進んだ場合、旧 SHA 用 `skipped(autonomous-mode)` が無効化され、新 SHA に対してゲート全体が再評価されてからでないと merge されないこと、および merged SHA == reviewed SHA を検証する。
+- AC-032:（原典 SC-007）bypass token 防止。実装エージェントが verification result を `skipped(autonomous-mode)` に自己設定しても、monitor が現 SHA に対して署名していない限り gwt-manage-pr / Deliver に拒否され、非 eligible issue では human gate が維持されることを否定テストで検証する。
+- AC-033:（原典 SC-008）least-privilege / branch protection。branch protection（required checks 実在 + マージ権限制限 + 直 push 禁止）が確認できないリポジトリでは issue が eligible にならず needs-human になること、および autonomous 経路で唯一のマージ経路が monitor/Deliver 制御プレーンであることを検証する。
+- AC-034:（原典 SC-009）grade-your-own-homework 排除 / 別モデル / fresh session。独立レビュー agent が実装 agent とは別個インスタンス・既定で別モデル・実装 session を共有しない fresh session で起動され、入力が diff + snapshot + base ref に限定されること、同一 agent でのレビューが構成上拒否されることを検証する。
+- AC-035:（原典 SC-010）fail-closed。独立レビューの crash / timeout / unparseable verdict / schema 不適合、CI pending 未確定、matrix 実行不能のいずれでも `skipped(autonomous-mode)` が設定されず needs-human になること、PASS の不在が PASS と扱われないことを検証する。
+- AC-036:（原典 SC-011）prompt injection 耐性。diff / Issue 本文に APPROVE を促す注入があっても、schema 準拠かつ affirmative な verdict のみが PASS と認められ、それ以外は FAIL になることを検証する。
+- AC-037:（原典 SC-012）criteria 改変無効化。実装エージェントが live Issue の acceptance criteria / eligibility label を改変しても、レビューは launch 時 snapshot に対して行われ、乖離検出時に needs-human になることを検証する。
+- AC-038:（原典 SC-013）kill switch。進行中（auto-merge armed を含む）eligible issue でラベル除去 / トグル OFF を行うと、pending な auto-merge が中断され human gate へ復帰し、merge が完了しないことを検証する。
+- AC-039:（原典 SC-014）independent review FAIL は terminal。独立レビューが acceptance criteria 非充足 / scope 外・回帰・破壊的変更 / テスト不備 / CI・gate 設定改変を検出したとき、`skipped(autonomous-mode)` を設定せず PR を merge せず、即時 `needs-human`（再試行なし）へ遷移して inbox に理由付き surface し能動通知を発行することを検証する。
+- AC-040:（原典 SC-015）視覚 surface のゲート可能性。視覚 acceptance criteria が automated assertion に encode されていない WebView 変更が autonomous-eligible にならず needs-human へ routing されること、encode 済みの場合のみ autonomous 経路に乗ることを検証する。
+- AC-041:（原典 SC-016）Gap #2 / skip_permissions invariant と autonomous gate 境界。autonomous agent が #3248/#3165 の Forced Skip Permission invariant を継承して profile 値に関わらず `skip_permissions=true` で動作し permission prompt で停止しないこと、かつ非 autonomous `StartWithLastSettings` でも forced skip は適用されるが `skipped(autonomous-mode)` / user-verification 置換 / auto-merge は発生しないことを、両方の回帰テストで検証する。
+- AC-042:（原典 SC-017）Gap #3 / max-retry escalation。per-issue attempt counter が永続化され、N 回連続失敗後に `needs-human` へエスカレーションして **再 launch が停止**（再 launch 回数が N で頭打ち）し、inbox に surface されることを時系列で検証する。さらに needs-human の issue が label+設定 ON のままでも後続 scan / window-close で再 launch / requeue されないことを検証する。
+- AC-043:（原典 SC-018）Gap #4 / 失敗リカバリ。transient failure が bounded backoff 付きで N 回まで auto-retry され（attempt counter に加算）、永続死しないこと、backoff が規定 bounded 方式で増加し上限到達時に SC-017 のエスカレーションへ合流すること、Deliver Fix ループ反復が attempt counter で bounded であることを検証する。
+- AC-044:（原典 SC-019）Gap #5 / stuck/idle 検出と slot 回収。truly stuck（idle / waiting-for-input timeout / heartbeat 喪失）で slot が回収され issue が pending へ戻る（または resume）一方、pipeline-in-flight な idle（open PR / CI 実行中 / auto-merge armed）は回収されないこと、回収が idempotent で 2 重 launch を生まず、回収後に max-active-agents cap が次 Issue を起動できることを検証する。独立レビュー agent の stuck も検知・回収対象であることを含む。
 - AC-045:（原典 SC-020）Merged 遷移がゲート通過＋SHA 一致＋merge 完了の後にのみ発生することを検証する
-- AC-046:（原典 SC-021）監査記録の永続化と参照可能性を検証する
-- AC-047:（原典 SC-022）能動通知の発行を検証する
-- AC-048:（原典 SC-023）merge-watch timeout の surface と slot 解放を検証する
-- AC-049:（原典 SC-024）設定パラメータの既定値・永続化・後方互換ロードを検証する
-- AC-050:（原典 SC-025）`cargo test -p gwt-core -p gwt --all-features` が全 PASS する
+- AC-046:（原典 SC-021）監査記録。各 autonomous マージについて、ゲート結果・reviewer agent/model id・verdict・reviewed/merged SHA・attempt count・timestamp を含む監査記録が永続化され参照可能であることを検証する。
+- AC-047:（原典 SC-022）能動通知。needs-human エスカレーション時と autonomous マージ完了時に能動通知が発行されることを検証する。
+- AC-048:（原典 SC-023）merge-watch timeout。`merged_at` が timeout 内に確定しない（required human approval / conflict / 必須 check 不在）場合、needs-human が surface され slot が解放されることを検証する。
+- AC-049:（原典 SC-024）設定パラメータ既定値。N / backoff / stuck timeout / heartbeat interval / merge-watch timeout / Fix ループ上限が `IssueMonitorPrefs` で設定可能・既定値あり・永続化・後方互換ロードされることを検証する。
+- AC-050:（原典 SC-025）`cargo test -p gwt-core -p gwt --all-features` が全 PASS。本 SPEC で追加した issue_monitor / issue_monitor_worker / launch_wizard / daemon server の各単体・結合テストを含む。
 - AC-051:（原典 SC-026）`cargo clippy --all-targets --all-features -- -D warnings` が warning 0 で PASS する
 - AC-052:（原典 SC-027）`cargo fmt --check` が差分なしで PASS する
-- AC-053:（原典 SC-028）設定 UI トグルに対応する frontend contract test／embedded web test が追加され PASS する
+- AC-053:（原典 SC-028）無人モードの設定 UI トグル（autonomous_mode）追加・変更に対応する frontend contract test / embedded web test が追加され PASS する（Operator token 使用と共有 primitive 準拠を含む）。
 - AC-054:（原典 SC-029）テストカバレッジが 90% 以上を維持する
 
 ### Addendum シナリオ（原典シナリオ 26〜64）
 
-- AC-055:（原典シナリオ 26）ハングした外部 process が scan deadline で終了する
-- AC-056:（原典シナリオ 27）scan 中も control frame を処理する
-- AC-057:（原典シナリオ 28）stalled scan を既存 error surface に表示する
-- AC-058:（原典シナリオ 29）control 後の stale scan は外部 mutation を実行しない
-- AC-059:（原典シナリオ 30）in-flight arm と kill switch を durable に線形化する
-- AC-060:（原典シナリオ 31）ambiguous effect を restart 後に reconcile する
-- AC-061:（原典シナリオ 32）prefs lock と shutdown が event loop を永久停止しない
-- AC-062:（原典シナリオ 33）同時刻の複数 machine が同じ Issue を claim する競合が安全に収束する
-- AC-063:（原典シナリオ 34）routine control は有効な remote effect を revoke しない
-- AC-064:（原典シナリオ 35）OFF commit failure は remote mutation を継続しない
-- AC-065:（原典シナリオ 36）deadline と scan completion の競合は fail-closed になる
-- AC-066:（原典シナリオ 37）claim commit 後の crash/disconnect でも launch を一度だけ materialize する
-- AC-067:（原典シナリオ 38）Windows compatibility path も proposal を失わない
-- AC-068:（原典シナリオ 39）GUI fallback は daemon と authority を二重更新しない
-- AC-069:（原典シナリオ 40）非 active project の launch success を所属 project へ保存する
-- AC-070:（原典シナリオ 41）close／failure／heartbeat が window ownership を維持する
-- AC-071:（原典シナリオ 42）qualified id の project prefix を隔離する
-- AC-072:（原典シナリオ 43）foreign in-flight state を安全に自己修復する
-- AC-073:（原典シナリオ 44）空き slot に必要な candidate だけ completion probe する
-- AC-074:（原典シナリオ 45）completion probe の deadline expiry を fail-closed にする
-- AC-075:（原典シナリオ 46）期限切れ observation 後も bounded authority commit を行う
-- AC-076:（原典シナリオ 47）commit-time reorder で未 probe Issue を claim しない
-- AC-077:（原典シナリオ 48）scheduled と non-Unix compatibility path が同じ二相 contract を守る
+- AC-055:（原典シナリオ 26）ハングした外部 process が scan deadline で終了する。Given fake `gh` が応答せず子 process を保持している／When Issue Monitor scan の absolute deadline に到達する／Then 子 process tree が停止・回収され、scan は timeout error を記録し、次回 scan を実行できる
+- AC-056:（原典シナリオ 27）scan 中も control frame を処理する。Given 1 件の scan が外部 I/O 待ちで in-flight である／When enabled、max-active、Heartbeat、ReviewVerdict などの control frame が届く／Then control は期限到達を待たず canonical state と status に反映され、古い scan result はその更新を巻き戻さない
+- AC-057:（原典シナリオ 28）stalled scan を既存 error surface に表示する。Given enabled monitor の `last_scan_at` が poll interval の 3 倍以上古い／When daemon が status payload を publish する／Then state は error として表示され、`last_error` は scan stall と最終 scan 時刻を示す
+- AC-058:（原典シナリオ 29）control 後の stale scan は外部 mutation を実行しない。Given auto-merge arm または claim を提案できる scan が observation 待ちで in-flight である／When `AutonomousMode(false)`、`Enabled(false)`、または authority を変える control が canonical state に commit される／Then stale scan の local result と effect intent は破棄され、fake GitHub client の create/patch/arm 呼び出し回数は 0 のままである
+- AC-059:（原典シナリオ 30）in-flight arm と kill switch を durable に線形化する。Given reviewed SHA に対する auto-merge arm effect が durable commit 後に開始されている／When arm の完了前に `AutonomousMode(false)` が commit される／Then control status は即時 OFF になり、arm result の成否にかかわらず disarm intent が失われず、同一 process または restart 後の executor が disarm 成功を確認するまで retry する
+- AC-060:（原典シナリオ 31）ambiguous effect を restart 後に reconcile する。Given claim または auto-merge effect が remote mutation 後・local completion commit 前に daemon crash する／When daemon が旧 prefs と durable journal から再起動する／Then stable effect id / claim id / reviewed SHA を使って remote state を reconcile し、duplicate launch、unreviewed SHA の arm、effect の無言消失を起こさない。monitor が disabled なら acquired/ambiguous claim を release してから journal を除去する
+- AC-061:（原典シナリオ 32）prefs lock と shutdown が event loop を永久停止しない。Given prefs file lock または blocking worker が期限内に応答しない／When control、tick、または shutdown が届く／Then watchdog/status は timeout stage を表示し、control-plane は scan deadline より短い有限境界で応答し、開始済み worker を単なる `abort()` で停止したと誤認しない
+- AC-062:（原典シナリオ 33）同時刻の複数 machine が同じ Issue を claim する。Given epoch と timestamp が同じ2つの monitor instance が異なる owner で同じ Issue を選ぶ／When 両方が claim proposal と readback を実行する／Then durable claim id は異なり、winner 以外は Acquired にならず、同一 logical id の duplicate が存在しても release 後に active comment は 0 件になる
+- AC-063:（原典シナリオ 34）routine control は有効な remote effect を revoke しない。Given current authority の claim/arm が Prepared または Attempting である／When Heartbeat、ReviewVerdict、Launched ACK、max-active、priority reorder が commit される／Then stale scan は拒否されるが effect epoch と journal は維持され、release/disarm や NeedsHuman transition は発生しない
+- AC-064:（原典シナリオ 35）OFF commit failure は remote mutation を継続しない。Given arm/claim が開始待ちで prefs lock が deadline を超える／When disable/OFF control を受信する／Then status は成功扱いにならず、volatile permit は deny のまま、新しい remote call は 0 件で、lock 回復後に control と durable compensation が commit される
+- AC-065:（原典シナリオ 36）deadline と scan completion の競合は fail-closed になる。Given merged-PR または branch-protection probe が absolute deadline 境界で戻る／When scan completion と watchdog が同時に ready になる／Then partial proposal は受理されず、stage付き timeout error が記録され、次 tick/control/shutdown は処理される
+- AC-066:（原典シナリオ 37）claim commit 後の crash/disconnect でも launch を一度だけ materialize する。Given claim success、Launching state、delivery outbox が durable commit された直後に daemon が crash または GUI fanout が失われる／When daemon/GUI が再接続する／Then同じ delivery id の request が ACK まで再送され、agent window は最大1件、ACK 後に outbox は除去される
+- AC-067:（原典シナリオ 38）Windows compatibility path も proposal を失わない。Given non-Unix local driver が live provenance の candidate を取得する／When disk rebase と fenced claim execution を行う／Then proposal は Prepared commit 前に消えず、matching fence 後だけ remote call と launch outbox commit が行われる
+- AC-068:（原典シナリオ 39）GUI fallback は daemon と authority を二重更新しない。Given launch ACK/failure/window-close control を GUI が送る／When daemon publish が成功する場合と失敗する場合／Then成功時は daemon だけが writerとなり、失敗時だけ atomic fallback が1回適用され、旧 Attempting effect が current authority として復活しない
+- AC-069:（原典シナリオ 40）非 active project の launch success を所属 project へ保存する。Given project A が active で project B の Issue Monitor agent window が起動完了する／When launch success callback が Issue と qualified window id を反映する／Then project B の prefs だけが Launched を記録し、project A の launching / launched / active count は変化しない
+- AC-070:（原典シナリオ 41）close / failure / heartbeat が window ownership を維持する。Given project A が active で project B の monitored window が close、agent failure、または heartbeat を発生させる／When GUI が daemon control または local fallback を実行する／Then control の宛先と prefs mutation は project B に限定され、project A の同名 raw window を照合しない
+- AC-071:（原典シナリオ 42）qualified id の project prefix を隔離する。Given stored id と incoming id の raw window id は同じだが qualified tab prefix が異なる／When failure / close の reverse lookup を行う／Then 両者は一致しない。一方が legacy raw id の fixture では既存互換の照合が成立する
+- AC-072:（原典シナリオ 43）foreign in-flight state を安全に自己修復する。Given target project prefs に snapshot 非存在 Issue、foreign qualified prefix、valid local launch、legacy raw launch が混在する／When complete live snapshot を伴う project-bound scan と cross-process rebase を行う／Then foreign / snapshot 非存在 tracking と active slot だけが除去され、valid local / legacy raw tracking は保持される。cache fallback または fetch failure では absence pruning を行わない
+- AC-073:（原典シナリオ 44）空き slot に必要な candidate だけ completion probe する。Given open Issue が多数あり、launch profile が有効で空き slot が N 件ある／When scheduled または non-Unix compatibility scan が claim candidate を観測する／Then merged-PR probe は readiness/priority 順の completion-probe frontier に限定され、open Issue 総数ではなく候補数と N に比例する。launch profile 不在または空き slot 0 の場合は probe を 0 回とする
+- AC-074:（原典シナリオ 45）completion probe の deadline expiry を fail-closed にする。Given fake GitHub probe が observation deadline をまたいで戻る／When scan が claim proposal を作ろうとする／Then stage 付き timeout を記録し、partial probe outcome から claim/effect intent を 1 件も commit せず、次 tick/control を処理できる
+- AC-075:（原典シナリオ 46）期限切れ observation 後も bounded authority commit を行う。Given observation budget が merged-PR probe 中に枯渇している／When driver が timeout status と safe read model を永続化する／Then fresh authority commit budget で lease/rebase/persist を試み、枯渇済み observation deadline を file-lock へ持ち込まない。commit 自体の deadline を超えた場合は typed persist failure とする
+- AC-076:（原典シナリオ 47）commit-time reorder で未 probe Issue を claim しない。Given scan 時には Issue A だけを probe し、commit 前の disk rebase で Issue B が先頭または新しい空き slot の候補になる／When latest authority 上で proposal を再計算する／Then Issue A の outcome は A にだけ適用し、outcome の無い B は次 tick へ defer して claim / launch / active-slot 消費を行わない
+- AC-077:（原典シナリオ 48）scheduled と non-Unix compatibility path が同じ二相 contract を守る。Given 同じ candidate、profile、capacity、probe outcome、deadline fixture がある／When scheduled fallback と non-Unix local scan をそれぞれ実行する／Then probe frontier、deadline failure、identity rebase、commit budget の判断が一致し、どちらも partial proposal や全件 probe を行わない
 - AC-078:（原典シナリオ 49）Autonomous control の visible label が現在状態を明示し、`aria-pressed` と visual state が canonical snapshot と一致する
 - AC-079:（原典シナリオ 50）ON 要求の transport 書き込み後も確定状態は OFF のまま pending 表示となり、canonical snapshot 受領後にだけ ON へ確定する
 - AC-080:（原典シナリオ 51）transport failure 時は frame が reconnect queue に残らず、button は非 pending に戻り error surface が失敗を通知する
 - AC-081:（原典シナリオ 52）pending 中に backend の snapshot が返ると pending が解消され、その snapshot の状態が表示を上書きする
-- AC-082:（原典シナリオ 53）watchdog kill 後の stale scan owner が安全に回収される
+- AC-082:（原典シナリオ 53）watchdog kill 後の stale scan owner。Given a scan process was killed after publishing its owner but before cleanup, when a later sequential scan starts, then the stale owner is reclaimed without reporting overlap; a concurrently live owner still reports overlap.
 - AC-083:（原典シナリオ 54）socket-ready より遅い Issue Monitor projection でも initial projection が Ready 前に可視化される
-- AC-084:（原典シナリオ 55）migration control と sibling lock contention が daemon readiness を阻害しない
-- AC-085:（原典シナリオ 56）複数 PR の SPEC を途中完了にしない
-- AC-086:（原典シナリオ 57）ordinary Issue は GitHub Closed のときだけ終端にする
-- AC-087:（原典シナリオ 58）Issue の追加作業を自動復旧する
-- AC-088:（原典シナリオ 59）旧 bare marker を一度だけ安全に移行する
-- AC-089:（原典シナリオ 60）agent が誤終端を検出・復旧し、残 AC を先に評価する
-- AC-090:（原典シナリオ 61）merge reconciliation が全 merged PR 履歴を列挙しない
-- AC-091:（原典シナリオ 62）reconciliation は固定 batch と繰り越しで candidate を公平に巡回する
-- AC-092:（原典シナリオ 63）低 quota で reconciliation を skip しても launch は止まらない
-- AC-093:（原典シナリオ 64）reconciliation の API 消費上限が数値で固定される
+- AC-084:（原典シナリオ 55）migration control と sibling lock contention。Given a migration control transaction reaches a held sibling prefs lock, when a newer disk snapshot commits and the lock is released, then the exact transaction rebases and commits the fresh same-Issue failure without spending its production deadline on a wall-clock assertion.
+- AC-085:（原典シナリオ 56）複数 PR の SPEC を途中完了にしない。Given open `gwt-spec` の structured tasks に未完了 checkbox がある／When linked closing PR または active work branch の一件が merge される／Then active slot は解放されるが Issue は `Merged` 終端にならず queue へ戻り、残りの tasks を継続できる
+- AC-086:（原典シナリオ 57）ordinary Issue は GitHub Closed のときだけ終端にする。Given ordinary Issue が `Open` のまま current closing PR merge evidence を持つ／When merge reconciliation または fresh completion probe を行う／Then active slot を先に解放し、current revision が変わっていなくても completion を Reopened にして queue へ戻す／And Given ordinary Issue が GitHub `Closed` である／When fresh monitor が completion を評価する／Then #3225 の control を含め Issue を terminal として保持し、再起動しない
+- AC-087:（原典シナリオ 58）Issue の追加作業を自動復旧する。Given ordinary Issue が `Open` のまま completion record を持つ、Issue revision が進む、または SPEC tasks に未完了項目が存在する／When complete Live snapshot を scan する／Then より新しい reopen tombstone を永続化し、active/queue invariants を保って Issue を再投入する。Cache / LiveIncomplete / probe error では destructive recovery を行わない
+- AC-088:（原典シナリオ 59）旧 bare marker を一度だけ安全に移行する。Given pre-Phase-12 prefs に legacy completion marker がある／When complete Live snapshot が取得できる／Then marker を recoverable generation へ移行し、open Issue を再評価可能にする。stale process の旧 snapshot は新しい tombstone を上書きできない
+- AC-089:（原典シナリオ 60）agent が誤終端を検出・復旧し、残 AC を先に評価する。Given `issue.monitor.status` に ordinary open Issue の `Merged` row がある／When agent が `requeue` または `launch_now` を実行する／Then recoverable completion を解除し、`launch_now` は解除した場合 `hold_cleared: true` を返し、Issue を queue へ戻せる／And When 戻した Issue が次回 launch される／Then agent は残 acceptance criteria を実装着手より先に評価し、すべて満たされている場合だけ GitHub Issue を close して terminal にし、未達があれば残作業を継続する
+- AC-090:（原典シナリオ 61）全 merged PR 履歴を列挙しない。Given merged PR が長期間にわたり増加している／When merge reconciliation を実行する／Then 全履歴の上限 999 件取得を行わず、candidate branch に限定した照会だけを行う
+- AC-091:（原典シナリオ 62）固定 batch と繰り越し。Given active branch と untracked candidate の合計が 1 scan の上限を超える／When 連続 scan を実行する／Then active branch を優先しつつ、上限外の untracked candidate は永続 cursor により次 scan 以降へ繰り越され、同じ先頭集合だけが永久に選ばれない
+- AC-092:（原典シナリオ 63）低 quota で launch を止めない。Given GraphQL remaining が quota floor 未満、または既知の rate-limit block が reset 前である／When scan が merge reconciliation stage に到達する／Then reconciliation は GitHub 照会を増やさず degraded skip され、candidate scan と launch proposal は継続し、status 診断に resource、remaining、reset_at、retry_after_secs を残す
+- AC-093:（原典シナリオ 64）数値で消費上限を固定する。Given default poll interval で 1 時間相当の scan を実行する／When reconciliation の最大照会数を合計する／Then GraphQL 予算 5000 の 50% 未満に収まり、回帰テストが全履歴列挙または無制限 probe の再導入を検出する
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B10）
 
@@ -434,3 +434,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - 2026-12-04: Issue #3200 から転記（version 1, revision 1）
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B10 として、項目56・141・142・144・145・146・147・148・160・163 と項目140の分解単位 (h) を統合し、FR-080〜FR-097・AC-094〜AC-103 と用語（自律駆動・待ち行列・取り込み・取り込み条件・資格ラベル・除外ラベル・自動補充・再起動後の継続・起動候補）を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目179 を統合し、FR-098・FR-099・AC-104 を追記した。項目164・165・175・191 は既存要件（FR-091／FR-085／FR-089・FR-090／FR-097）への対応付けのみを記録した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-08、#8149）：受け入れ基準 AC-029〜AC-044・AC-046〜AC-050・AC-053（原典 SC-004〜SC-019・SC-021〜SC-025・SC-028）と AC-055〜AC-077・AC-082・AC-084〜AC-093（原典シナリオ 26〜48・53・55〜64）を、原典（Issue #3200 のコメント 7508588485／7508588929／7508589414／7508589790、2026-12-08 再投稿）から転記し直した。v1 の文面は、番号は原典と同じだが、題名または要約だけで Given／When／Then の条件と数値が欠けていた。機能要件とその他の受け入れ基準は変更していない。転記注記の出典を現行の再投稿コメントに改めた。
