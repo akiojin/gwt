@@ -2,7 +2,7 @@
 id: agent-tier-auto-selection
 title: エージェントと推論レベルの自動選択（段の自動昇降）
 area: monitor
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -70,11 +70,21 @@ supersedes_issues:
 - **AC-008**: 段の中の全 provider が hold または上限のとき、待たずに次の段へ落ちることをテストで固定する（検証方法：原典 AC-8）。
 - **AC-009**: 最上段で失敗した Issue が、それ以上段を上げず `needs_human` へ渡ることをテストで固定する（検証方法：原典 AC-9）。
 - **AC-010**: 起動時の段と着地時の段が `issue.monitor.status` の inbox row から読める（検証方法：原典 AC-10）。
-- **AC-011**: 最下段での着地率が集計できる。集計手段（operation でも CLI でも可）を用意し、実データで 1 回出す（検証方法：原典 AC-11）。着地とは exact Work done（owner / session の一致を確認したもの）であり、その時点の段を保存する（2026-09-29 裁定）。`closed` 単独・`cancelled`・owner / session が一致しない Work done は計上しない。PR merged の照合は必須にしない。ただし Work done は「PR が通った」を意味しないので、着地率は楽観側へ偏る点に留意する。
+- **AC-011**: 最下段での着地率が集計できる。集計手段（operation でも CLI でも可）を用意し、実データで 1 回出す。2026-09-29 裁定 — 着地とは exact Work done（owner / session の一致を確認したもの）であり、その時点の段を保存する。`closed` 単独・`cancelled`・owner / session が一致しない Work done は計上しない。PR merged の照合は必須にしない。知りたいのは「その段で仕事を終えられたか」であって配信が成立したかではなく、merge は CI / auto-merge / base 競合 / PM の操作に依存して濁るためである。実装面でも、merged 照合を必須にすると計測のために `CompleteLiveAbsence` の候補削除を遅らせることになる。`CompleteLiveAbsence` には手を入れない。但し書き（本文にも残すこと）: Work done は「PR が通った」を意味しないので、着地率は楽観側へ偏る。実態と合わないと判断したときの次の手は merged PR との突き合わせだが、それは scan 候補からではなく GitHub 側から事後に取る。いまは配線しない（検証方法：原典 AC-11）。
 - **AC-012**: Issue 単位の段の上書きができ、次回の起動にも残ることをテストで固定する（検証方法：原典 AC-12）。
 - **AC-013**: `cargo test -p gwt --all-features` と `cargo clippy --workspace --all-targets --all-features -- -D warnings` が PASS する（検証方法：原典 AC-13）。
-- **AC-014**: 2 回目の起動が実際に起きることを実 Monitor で示す。失敗した launch の binding が失効し、死んだ window が再採用されないこと（検証方法：原典 AC-14）。
-- **AC-015**: インフラ起因の終了で段を上げない（2026-09-29 裁定）。`tier_for` は純関数のまま、入力だけ成果由来 attempts に補正する。retry 予算（backoff / `max_attempts`）は total attempts のままにする。`issue.monitor.status` に `attempts`（総試行）、`non_agent_attempts`（段に数えなかった分）、`tier_input`（`tier_for` へ渡した値）の 3 つとも出す。分類は同一 launch の終了証跡だけで決める（exit receipt あり + 同 launch の bridge 診断なし＝成果由来で段を上げる／exit receipt あり + bridge 診断あり＝infra で上げない／exit receipt が無い＝判定不能で上げない）。証拠が無いときは安い側へ倒す。判定不能の発生数を FR-010 の集計に出す（検証方法：原典 AC-15）。
+- **AC-014**: 2 回目の起動が実際に起きることを実 Monitor で示す。失敗した launch の binding が失効し、死んだ window が再採用されないこと。段の実装が正しくても 2 回目が来なければ段は永久に上がらないため、これは本 SPEC の中身である。（2026-09-29 の T-402 実測で `record_autonomous_failure` が `launch_bindings` を失効させず、`reconcile_own_claim_binding` が dead window を再採用する欠陥を検出した）（検証方法：原典 AC-14）。
+- **AC-015**: インフラ起因の終了で段を上げない。2026-09-29 の裁定で境界を確定した（検証方法：原典 AC-15）。
+  - `tier_for` は純関数のまま。入力だけ成果由来 attempts に補正する。retry 予算（backoff / `max_attempts`）は total attempts のままにする。
+  - `issue.monitor.status` に 3 つとも出す: `attempts`（総試行）、`non_agent_attempts`（段に数えなかった分）、`tier_input`（`tier_for` へ渡した値）。結果だけでは誤分類が観測できないため、内訳を必ず見せる。
+  - 分類は同一 launch の終了証跡だけで決める。画面末尾の文字列から推定しない。
+    - exit receipt あり + 同 launch の bridge 診断なし   成果由来。段を上げる
+    - exit receipt あり + 同 launch の bridge 診断あり   infra。上げない
+    - exit receipt が無い（窓が消えた等）   判定不能。上げない
+  - 証拠が無いときは安い側へ倒す。上げると理由を名指しできないまま高い provider を使うが、上げなければ安い段でもう 1 回試すだけである。
+  - 判定不能の発生数を FR-010 の集計に出す。既定が誤っていたらそこにしか現れない。
+  - 診断の持ち方は既存 runtime sidecar の隣に 1 launch 分だけ。identity / incarnation 付きで atomic 記録し、同 bridge の成功で clear、exit / close 時に同一 launch のものだけ読む。全 hook writer の排他改修・汎用の障害管理サブシステム・ECR / Work 権限の迂回はしない。
+  - 配線がこの範囲を超えるなら、そこで止めて本 AC を別 Issue へ切り出す（PM が行う）。
 
 ## 非機能要件
 
@@ -97,3 +107,4 @@ T-402 実測で発見した再試行前提の修復（2026-09-29 PM 裁定）: �
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4774 から転記（#8148 第12弾）。
+- v2 r1（2026-12-08、#8149）：原典（Issue #4774 のコメント 5890585198）と箇条単位で照合し、切り詰められていた受け入れ基準 3 件（AC-011・AC-014・AC-015）の文面を原典の全文へ差し替えた（AC-011 は merged 照合を必須にしない理由・`CompleteLiveAbsence` に手を入れない旨・但し書きの後半、AC-014 は本仕様の中身である理由と T-402 実測の欠陥、AC-015 は「画面末尾の文字列から推定しない」・診断の持ち方・範囲超過時の切り出しなどが落ちていた）。追加 0 件。
