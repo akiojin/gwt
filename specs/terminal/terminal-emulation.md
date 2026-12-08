@@ -3,7 +3,7 @@ id: terminal-emulation
 title: ターミナルエミュレーション — vt100 レンダリング、scrollback、選択
 area: terminal
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -152,6 +152,7 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 ## 機能要件
 
 - **FR-001**: `vt100::Parser` は生の PTY バイトを、セルレベルの色および属性データを持つ画面バッファに処理する。
+- **FR-001a**: backend が frontend へ送る `TerminalSnapshot` payload は vt100 SGR を保持した形式 (vt100 `Screen::contents_formatted()` 相当) でシリアライズしなければならない。`Screen::contents()` 等の plain-text API を使った serialize は禁止する。これにより xterm.js 側で `terminal.write` するだけで色 / 装飾を含む元のセル状態が再現できる。
 - **FR-002**: `renderer.rs` は vt100 セルを ratatui `Buffer` に変換し、色マッピングは Named を Named、Indexed を Indexed、RGB を Rgb とする。
 - **FR-003**: scrollback バッファはペインあたり最大 10,000 行を保持し、設定で変更可能である。
 - **FR-003a**: ペインの可視画面が vt100 行 scrollback を露出しない場合、gwt はそのペインの生存期間中、直近の可視ビューポート状態をペインローカルなメモリ内リングバッファに保持する。
@@ -163,6 +164,12 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - **FR-003g**: エージェントペインの行 scrollback 容量は標準のターミナル行履歴制限よりも大きく、同時にそのペインの生存期間中メモリ内にエフェメラルのままである。
 - **FR-003h**: エージェントペインが閉じられた、または gwt が再起動した場合、過去の scrollback は破棄され、永続化されたセッションアーティファクトから再構築されない。
 - **FR-003i**: Codex の起動は CLI のインライン scrollback 保持モード（`--no-alt-screen`）を要求しなければならない。これにより gwt は fullscreen alternate-screen の再描画のみの出力ではなく通常の PTY 行 scrollback を受け取る。
+- **FR-003j**: scrollback ring buffer (`scrollback.rs` 等) は行を「plain text + wrap flag」だけで保持してはならず、SGR 属性を含む cell 表現として保持し、scrollback replay 時に元の色 / 装飾を再構成できなければならない。FR-003d (エージェントペインの色保持) は gwt-tui だけでなく GUI xterm.js の scrollback replay 経路にも適用する。
+- **FR-003k**: `TerminalSnapshot` は vt100 parser が解析済みの cell、cursor、wrap、attribute、mode state から生成しなければならない。raw PTY fragment を newline 単位で保存・再送し、CSI final byte の allowlist で意味を推測する方式を snapshot の正本にしてはならない。
+- **FR-003l**: semantic snapshot は bounded normal-screen scrollback と current primary screen を重複なく直列化し、cursor movement、erase、soft-wrap、wide character、SGR を replay 後の同一 cell state として再構築しなければならない。
+- **FR-003m**: alternate screen が active な場合、snapshot は normal-screen state と alternate-screen activation / current frame を区別して再構築し、replay 後の active screen と cursor を維持しなければならない。
+- **FR-003n**: frontend の snapshot replacement は live output の streaming `TextDecoder` state を破棄し、snapshot を独立 stream として decode した後、後続 live output 用 decoder を fresh state から再開しなければならない。
+- **FR-003o**: wire event と base64 byte payload schema は維持する。既存 consumer に新しい snapshot protocol version の解釈を要求してはならない。
 - **FR-003p**: semantic snapshot の current visible cell、current cursor、pending-wrap、active attributes、active screen、interaction mode は saved cursor state より優先しなければならない。distinct saved cursor／attributes と blank-cell pending-wrap が同時に存在し標準 byte stream で双方を表現できない場合に限り saved state を best-effort とし、current blank cell を literal space へ変換してはならない。（#3350 追補）
 - **FR-003q**: frontend snapshot replacement は xterm parser の既発行 asynchronous write が完了する ordering boundary を設け、その境界後に reset と latest snapshot replay を実行しなければならない。（2026-07-27 追補、#3350）
 - **FR-003r**: snapshot replay 中の追加 snapshot は latest-wins とし、境界後 live output は latest snapshot replay 完了まで deferred にしてから順序どおり再開しなければならない。empty snapshot と runtime teardown も同じ ordering contract に従う。（2026-07-27 追補、#3350）
@@ -296,6 +303,17 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - **AC-054**: ターミナル表示で入力ができ、権限「通常（都度確認）」の確認にツール自身の確認プロンプトへターミナルの中で答えられ、gwt 側の別の確認 UI が出ない。サインイン用シェル・ツールのセットアップ・セッションの再開も入力できるターミナルとして扱われる。（検証方法：実機検証）（#7007 項目192）
 - **AC-055**: ターミナル表示に出る推論レベル・速度が共通語彙（低め／標準／高め／最大、通常／速め／最速）で表示され、ツール側の実際の段階の表記が出ない。（検証方法：表示確認）（#7007 項目140の是正単位 (e)）
 
+### 2026-05-10 追記: GUI snapshot replay と scrollback の SGR 保持（原典）
+
+- **SC-005a**: snapshot replay contract test が、色付き PTY output を backend snapshot にシリアライズ → frontend xterm.js write でラウンドトリップしたとき、SGR 属性 (前景色、背景色、bold、italic、underline、inverse) が抜け落ちないことを assert する。
+- **SC-005b**: scrollback storage の unit test が、色付き行を push → scroll up replay で同じ SGR 属性付き cell を再構成できることを assert する。
+
+### 2026-07-27 Amendment: Semantic terminal snapshot fidelity (Issue #3350) ＞ 成功基準（追加）（原典）
+
+- **SC-005c**: Rust round-trip tests が cursor movement / erase / scrollback overlap / soft-wrap / wide character を semantic snapshot replay して最終 cell state の一致を検証する。
+- **SC-005d**: Rust round-trip tests が normal history と alternate-screen current frame / active mode / cursor を同時に保持することを検証する。
+- **SC-005e**: frontend unit test が incomplete live UTF-8 chunk 後の snapshot replacement と後続 live output を独立 decoder state で正しく表示することを検証する。
+
 ## 非機能要件
 
 - **NF-001**: 60fps の視覚的滑らかさを維持するため、1 フレームあたりのレンダリング遅延は 16ms 未満とする。（測定条件：レンダリングパス計測。原典 NFR-001）
@@ -319,3 +337,4 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 
 - v1 r1（2026-12-04）：Issue #1919 から転記。原典はコメント格納型（issuecomment-6858689951／6858690364 の統合版）で、後続 Issue #3350・#4104・#6693・#6730・#6860・#7221 の追補を含む。番号の付け替え（冒頭節 FR→FR-013〜FR-015、SC→AC、本体 NFR→NF）は転記注記と `specs/MIGRATION.md` の対応表に記録した。内容の変更はしていない。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目58・185・192 と項目140の是正単位 (e) を統合し、FR-016〜FR-019・AC-052〜AC-055 を追記した。対応表は specs/MIGRATION.md を参照。
+- v1 r3（2026-12-08、#8149）：原典（Issue #1919 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 7 行・受け入れ基準 5 行（計 12 行：FR-001 系 1、FR-003 系 6、SC-005 系 5）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。SC-005a〜SC-005e は原典の ID のまま収録し、AC への付け替えはしていない。
