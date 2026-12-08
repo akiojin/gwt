@@ -292,7 +292,7 @@ fn snapshot_from_inventory(
     };
     // Reuse pr.list's budget/TTL read, without advancing its escalation history.
     // A failed refresh can still expose the previous observation and its time.
-    let _ = gwt_git::pr_status::fetch_pr_inventory_cached(repo, &cache_path, &options);
+    let _ = gwt_git::pr_status::refresh_pr_inventory_cache(repo, &cache_path, &options);
     let cache = gwt_git::pr_status::PrInventoryCache::load(&cache_path);
     (facts.release, facts.release_observed_at) = release_from_cache(&cache);
     facts.review_attention = review_attention_from_cache(&cache);
