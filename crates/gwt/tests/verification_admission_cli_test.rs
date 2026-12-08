@@ -184,6 +184,7 @@ impl Arena {
                 kill(child);
                 panic!("development test command did not become ready");
             }
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             std::thread::sleep(Duration::from_millis(10));
         }
         child
@@ -344,6 +345,7 @@ fn canonical_command_parks() {
             Instant::now() < deadline,
             "canonical test command was not released"
         );
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         std::thread::sleep(Duration::from_millis(10));
     }
 }
