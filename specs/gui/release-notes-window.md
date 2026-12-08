@@ -3,7 +3,7 @@ id: release-notes-window
 title: リリースノートウィンドウ — CHANGELOG バンドル閲覧・任意バージョンへの更新／ダウングレード
 area: gui
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - release-flow
@@ -87,7 +87,21 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 
 ## 受け入れ基準
 
-- **AC-001〜AC-013**: 原典の受け入れシナリオ 1〜13（v1 の閲覧シナリオ、v2 の更新／ダウングレードシナリオ、2026-06-24 Amendment のフォールバック／バッジ／ノイズ抑制シナリオ）をすべて満たす。各シナリオの Given/When/Then は原典 artifact に保持される。
+原典の受け入れシナリオ 1〜13 を、原典の文書の順で書き出した（原典は Issue #2780 のコメント 4786399996。シナリオは見出し語と叙述の形で、Given/When/Then の形ではない）。
+
+- **AC-001**: 現バージョン閲覧 — gwt GUI 起動後、画面上の `#app-version` バージョンラベルをクリックすると、Release Notes ウィンドウが開き、右ペインに現バージョンの notes が表示される（原典シナリオ 1、v1）
+- **AC-002**: 過去バージョン切替 — ウィンドウ内 sidebar で別バージョンを選択すると、右ペインの内容が選択バージョンに即座に切り替わる（原典シナリオ 2、v1）
+- **AC-003**: 更新通知連動 — `#update-modal`（新バージョン通知）内の "View release notes" リンクをクリックすると、最新版の notes を事前確認できる（原典シナリオ 3、v1）
+- **AC-004**: オフライン動作 — ネットワーク非接続でも、バンドルされた CHANGELOG.md からすべてのバージョン履歴を閲覧できる（原典シナリオ 4、v1）
+- **AC-005**: エラー時挙動 — CHANGELOG.md のパースに想定外の失敗があっても、UI は panic / クラッシュせず、エラー pane と repo URL を案内する（原典シナリオ 5、v1）
+- **AC-006**: 現バージョン選択時の disabled 状態 — Release Notes window で現在インストール中のバージョンを選択すると、コンテンツペイン右上のアクションボタンは "Current version" ラベルで disabled になり、クリックできない（原典シナリオ 6、v2）
+- **AC-007**: 新バージョンへの update — より新しいバージョンを選択して "Update to v{x}" をクリックすると、Release Notes window が閉じ、既存の update modal が downloading 状態で起動して進捗を表示する。Ready 後は既存の Restart now / Later フローに合流する（原典シナリオ 7、v2）
+- **AC-008**: 古いバージョンへの downgrade — より古いバージョンを選択して "Downgrade to v{x}" をクリックすると、データ互換性警告つきの確認 modal が表示される。Confirm で update flow に進み、Cancel で何も起きない（原典シナリオ 8、v2）
+- **AC-009**: GitHub tag fetch 失敗時 — 選択バージョンの tag が GitHub Releases に存在しない、または platform 用 asset が無い場合、update modal の failed 状態でエラーメッセージが表示され、Release Notes window は閉じない（原典シナリオ 9、v2）
+- **AC-010**: 未更新バイナリから最新版ノートを閲覧 — v9.61.0 実行中に更新状態が `v9.62.0` を通知している場合、上部バージョンラベル `v9.61.0 -> v9.62.0` をクリックすると Release Notes window は v9.62.0 を選択し、GitHub Release body 由来の v9.62.0 notes を表示する（原典シナリオ 10、Amendment）
+- **AC-011**: Sidebar current badge — Release Notes window の左 sidebar では、現在実行中バージョンの行に `Current` badge が表示され、選択中の row styling と混同しない（原典シナリオ 11、Amendment）
+- **AC-012**: Release note noise suppression — Release Notes window と今後生成される `CHANGELOG.md` / GitHub Release body には、merge commit と develop 同期だけを目的にした chore commit を利用者向け item として表示しない（原典シナリオ 12、Amendment）
+- **AC-013**: Remote fallback failure — focus version が同梱履歴になく GitHub Release body 取得にも失敗した場合、window はクラッシュせずエラー pane と GitHub Releases / CHANGELOG 導線を表示する（原典シナリオ 13、Amendment）
 
 ## 非機能要件
 
@@ -108,4 +122,5 @@ focus version が bundled entries に無い場合、GitHub Releases から該当
 
 ## 変更履歴
 
+- v1 r2（2026-12-08、#8149）：受け入れ基準のまとめ書き（AC-001〜AC-013）を、原典（Issue #2780 のコメント 4786399996）のシナリオ 1〜13 の原文で書き出した。意味の変更はない。
 - v1（2026-12-04、#8148）：Issue #2780 から転記。v1 本体（FR-001〜010）、2026-05-28 Amendment（v2、FR-011〜019）、2026-06-24 Amendment（FR-020〜025）を帰属つきで取り込んだ。Quiet Work UI（#2356）からの cross-link（Release Notes window は Quiet Work の対象面の 1 つ）は operator-design-system 側にも記録がある。

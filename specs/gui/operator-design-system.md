@@ -3,7 +3,7 @@ id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on:
   - agent-color-coding
@@ -171,7 +171,48 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 
 ## 受け入れ基準
 
-- **AC-001〜AC-040**: 原典 US-1〜US-7 の受け入れシナリオ群（US-1: 2 件、US-2: 4 件、US-3: 10 件、US-4: 14 件、US-5: 4 件、US-6: 3 件、US-7: 3 件）。
+原典 US-1〜US-7 の受け入れシナリオ群（US-1: 2 件、US-2: 4 件、US-3: 10 件、US-4: 14 件、US-5: 4 件、US-6: 3 件、US-7: 3 件）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-001〜AC-040）。
+
+- **AC-001**: Dark テーマで gwt を立ち上げると、Mission Briefing intro が表示され、OPERATOR ONLINE 表示後 canvas に fade-in 着地する（原典 US-1 シナリオ 1）。
+- **AC-002**: prefers-reduced-motion: reduce の環境で起動すると、intro は静止 splash に縮退する（原典 US-1 シナリオ 2）。
+- **AC-003**: agent ウィンドウが open の状態で agent 状態が in-progress に遷移すると、window が agent 色 (SPEC-2133) の pulse rim を獲得する（原典 US-2 シナリオ 1）。
+- **AC-004**: gwt の起動中に Status Strip を観察すると、ライブセクションクロックが秒単位で更新され、active / idle / blocked カウンタが状態変化に同期する（原典 US-2 シナリオ 2）。
+- **AC-005**: prefers-reduced-motion: reduce の環境で Living Telemetry が描画されると、pulse / ticking は静的表現 (color tint + 数値表示) に縮退する（原典 US-2 シナリオ 3）。
+- **AC-006**: window が idle に遷移すると、pulse rim が消失し dim 表現に置換される（原典 US-2 シナリオ 4）。
+- **AC-007**: 初回起動でテーマ設定が未保存のとき、prefers-color-scheme に従って初期テーマが決定される（原典 US-3 シナリオ 1）。
+- **AC-008**: ユーザーが手動でテーマを切り替えた後に gwt を再起動すると、前回の手動選択が維持される（原典 US-3 シナリオ 2）。
+- **AC-009**: 全コンポーネント (Project Bar / Status Strip / Sidebar Layers / 各サーフェス / モーダル / Drawer / Command Palette / Hotkey Overlay) は、Dark / Light どちらで描画しても WCAG 2.1 AA contrast を満たす（原典 US-3 シナリオ 3）。
+- **AC-010**: forced-colors: active 環境で描画すると、system colors にフォールバックし可読性を維持する（原典 US-3 シナリオ 4）。
+- **AC-011**: xterm.js terminal pane で overall theme を切り替えても、xterm の foreground/background/ANSI palette は Dark Operator のまま維持され、terminal window のタイトルバー・タブ strip・操作部のみが overall theme に追従する。terminal window の body 領域（`.window-body` と `.terminal-root` padding）は xterm と連続させるため両テーマで Dark Operator background に固定する（原典 US-3 シナリオ 5）。
+- **AC-012**: Project Bar のテーマ切替 UI を表示すると、AUTO / DARK / LIGHT の 3 ボタンが並列表示され、現在の preference に対応するボタンだけが `aria-pressed="true"` でアクティブ状態を示す（原典 US-3 シナリオ 6）。
+- **AC-013**: Project Bar のテーマ切替 UI で AUTO 以外を選択中に、任意の操作経路（クリック / 矢印キー + Enter）で AUTO ボタンを押すと、preference が AUTO に戻り、ローカルストレージから手動 override が削除される（原典 US-3 シナリオ 7）。
+- **AC-014**: Light テーマで Project Bar / Sidebar / floating windows / dialogs を描画し、canvas / surface / surface-elevated / border / active tint が隣接するとき、白背景同士が平板に溶けず、surface 階層・chrome 境界・active/hover 状態が unit test で固定された視覚分離を満たす（原典 US-3 シナリオ 8）。
+- **AC-015**: Light テーマで `.surface-terminal` ウィンドウを描画し、xterm を内包する `.window-body` 領域を観察すると、`--color-canvas` 由来の light background は出ず、xterm の Dark Operator background と連続する Dark 背景として描画され、xterm の周辺に light gray の「外枠」が見えない（原典 US-3 シナリオ 9）。
+- **AC-016**: tabbed window で `.surface-terminal` 以外のサーフェス（Board / Logs / File Tree など）が選択されているとき、そのサーフェスの `.window-body` は通常のテーマ色（`--color-surface`）を保ち、terminal 専用の Dark 固定挙動は適用されない（原典 US-3 シナリオ 10）。
+- **AC-017**: gwt の起動中に ⌘P を押すと、プロジェクト切替 Command Palette が overlay として開く（原典 US-4 シナリオ 1）。
+- **AC-018**: gwt の起動中に ⌘B を押すと、Board サーフェスがフォーカスされる（原典 US-4 シナリオ 2）。
+- **AC-019**: gwt の起動中に ⌘G を押すと、Git ビューがフォーカスされる（原典 US-4 シナリオ 3）。
+- **AC-020**: gwt の起動中に ⌘L を押すと、Logs ビューがフォーカスされる（原典 US-4 シナリオ 4）。
+- **AC-021**: Branch Cleanup / Migration の従来モーダルは、起動条件を満たすと Drawer pattern (slide-over) として描画される（原典 US-4 シナリオ 5）。
+- **AC-022**: gwt の起動中に ⌘? を押すと、Hotkey overlay が表示される（原典 US-4 シナリオ 6）。
+- **AC-023**: Sidebar Layers で agents / git / hooks の各レイヤーをトグルすると、該当レイヤーの表示が切り替わる（原典 US-4 シナリオ 7）。
+- **AC-024**: Sidebar peek 帯（画面左端 4〜8px の細い帯）に pointer hover / keyboard focus / pointer tap のいずれかを行うと、`op-sidebar` が canvas の上に overlay として 240px 展開し（canvas は reflow しない）、Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納される。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない（原典 US-4 シナリオ 8）。
+- **AC-025**: Bottom Window controls peek 帯（canvas 内 bottom-right の細い帯）に pointer hover / keyboard focus / pointer tap のいずれかを行うと、Tile / Stack / Windows / Add window が canvas の上に overlay として展開して連続した hover 維持対象として扱われ、Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納される。Palette と Zoom controls は元位置で常時表示されるが、その間を通らないと Add window に到達できない配置にはせず、クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` の永続化機構は提供しない（原典 US-4 シナリオ 9）。
+- **AC-026**: Sidebar Layers で Active Work に複数 agent cards が表示されるとき、Quick セクションは Active Work より前に表示され、Start Work / Board / Git / Logs の導線が agent 一覧に押し下げられない（原典 US-4 シナリオ 10）。
+- **AC-027**: Sidebar Layers の各操作ボタン (`.op-layer`) を WebView2 / Chromium / WebKit のいずれかで描画しても、UA `<button>` の border / background chrome は出現せず、状態（hover / aria-pressed=true / focus-visible）は indicator dot と label 色および token 駆動の focus ring のみで表現される（原典 US-4 シナリオ 11）。
+- **AC-028**: Sidebar / Window controls の peek 帯を keyboard の Tab focus または touch tap、`@media (hover: none)` 環境で操作すると、hover と同等の reveal 動作が走り、focus を外すか tap-away または focus-out で 200〜400ms 後に収納される。これはクリック型 chip と hotkey に依存しない代替トリガとして必ず提供される（原典 US-4 シナリオ 12）。
+- **AC-029**: Sidebar / Window controls の peek 帯と展開アニメーションを `prefers-reduced-motion: reduce` 環境で描画すると、slide-in / slide-out は instant snap (transition: none) に縮退する（原典 US-4 シナリオ 13）。
+- **AC-030**: Bottom Window controls が reveal されている状態で peek 帯から Add window の `+` へ pointer を移動するとき、`+` へ到達するまでに Palette / Zoom controls や空白を横断したことを理由に window controls は収納されず、Add window をクリックできる（原典 US-4 シナリオ 14）。
+- **AC-031**: gwt をビルドしてバイナリを配布すると、Mona Sans / Hubot Sans / JetBrains Mono の WOFF2 が `include_str!` で同梱され、Axum 経由で /assets/fonts/ から配信される（原典 US-5 シナリオ 1）。
+- **AC-032**: ディスプレイ見出しコンポーネントは、Hubot Sans wght=700 / wdth=72 で stretch 表現される（原典 US-5 シナリオ 2）。
+- **AC-033**: 本文テキストは、Mona Sans wght=400/500 で表示される（原典 US-5 シナリオ 3）。
+- **AC-034**: ターミナル / 数値 / ID 表示は、JetBrains Mono で表示される（原典 US-5 シナリオ 4）。
+- **AC-035**: 本 SPEC が phase/draft または phase/implementation のとき、並走する個別サーフェス SPEC は現状 style で進行を継続できる（原典 US-6 シナリオ 1）。
+- **AC-036**: 本 SPEC の Phase 1〜2 が完了 (基盤 + Operator chrome shell が安定) した後に個別 SPEC owner が adoption するとき、各 SPEC は意匠刷新のタスクのみを追加し、機能追加は含めない（原典 US-6 シナリオ 2）。
+- **AC-037**: SPEC-1784 (Frontend Integration umbrella) の metadata を更新すると、本 SPEC が child link として記載される（原典 US-6 シナリオ 3）。
+- **AC-038**: gwt の主要 UI chrome と作業情報が描画されるとき、CSS typography token は `--type-xs` が 12px 相当以上、`--type-sm` が 14px 相当以上で、作業用本文が 11px 相当に戻らない（原典 US-7 シナリオ 1）。
+- **AC-039**: xterm.js terminal pane を開いて terminal runtime を初期化すると、terminal font は JetBrains Mono stack を維持しつつ 14px 以上、line-height は 1.25 以上で描画される（原典 US-7 シナリオ 2）。
+- **AC-040**: Operator display 見出しやラベルが developer-readable な作業内容・ID・ログ・説明文と並ぶとき、condensed / display 用指定は見出し用途に限定され、本文や mono 情報は通常幅で読める（原典 US-7 シナリオ 3）。
 - **AC-041**: Dark / Light の各 fg/bg ペア・ボタン状態・agent 色 vs 背景・Status Strip の各組合せが WCAG 2.1 AA を unit test で assert される（原典 SC-001）。
 - **AC-042**: prefers-reduced-motion / prefers-color-scheme / forced-colors の各 media query 応答が自動テストでカバーされる（原典 SC-002）。
 - **AC-043**: 全サーフェス × Dark/Light の Playwright snapshot が CI ベースラインと一致し、drift 検出時は CI fail する（原典 SC-003）。
@@ -184,17 +225,51 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-050**: Developer readability defaults が frontend unit test で固定され、`typography.css` の minimum token と `app.js` の xterm font metrics が regression で検出できる（原典 SC-010）。
 - **AC-051**: `.surface-terminal .window-body` の Light テーマ background が xterm の Dark Operator background と連続することが contrast test で assert される（原典 SC-011、要旨）。
 - **AC-052**: Hover-reveal chrome (Sidebar / Window controls) の state machine 遷移 (idle → opening → open → closing → idle)、open delay = 0ms、close delay 200〜400ms が検証される（原典 SC-012、要旨）。
-- **AC-053〜AC-056**: Quiet Work UI Addendum の成功基準 4 項目。
-- **AC-057〜AC-061**: US-8（Text-First）の受け入れシナリオ 1〜5。
+Quiet Work UI Addendum の成功基準 4 項目を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-053〜AC-056）。
+
+- **AC-053**: Workspace has no Workspace-specific Kanban columns and presents a list/detail structure with clear selection and scroll ownership（原典 Quiet Work UI Addendum 成功基準 1）。
+- **AC-054**: Release Notes opens and renders from the app-global entrypoint without active project state（原典 Quiet Work UI Addendum 成功基準 2）。
+- **AC-055**: Contract tests fail if Workspace-specific Kanban UI or Release Notes fixed-overlay positioning is reintroduced（原典 Quiet Work UI Addendum 成功基準 3）。
+- **AC-056**: Dark and Light theme contrast checks include Workspace list/detail and Release Notes global window foreground/background pairs（原典 Quiet Work UI Addendum 成功基準 4）。
+US-8（Text-First）の受け入れシナリオ 1〜5を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-057〜AC-061）。
+
+- **AC-057**: Given a Canvas floating window contains terminal, agent, board, logs, file tree, branches, profile, knowledge/index, workspace, console, or mock content, when it is rendered in Light or Dark theme, then the window chrome and body use opaque surfaces and do not rely on translucent overlays, decorative blur, or Canvas grid visibility behind text（原典 US-8 シナリオ 1）。
+- **AC-058**: Given an agent terminal window is active, when xterm.js renders its viewport, screen, and padding area, then the terminal body is continuous with the Dark Operator terminal background in both themes and no Canvas or sibling window content is visible through the transcript area（原典 US-8 シナリオ 2）。
+- **AC-059**: Given a text-bearing work surface renders prose, metadata, code, logs, empty/loading/error states, or action rows, when the layout is inspected, then it uses shared body/mono typography, readable line height, stable scroll ownership, consistent metadata hierarchy, and copyable code/pre formatting（原典 US-8 シナリオ 3）。
+- **AC-060**: Given the user switches between Light and Dark themes, when the same work surface is shown, then contrast and surface separation remain sufficient without reducing text opacity or relying on a theme-specific workaround（原典 US-8 シナリオ 4）。
+- **AC-061**: Given a new frontend work surface is introduced later, when contract tests run, then the surface must opt into the text-first surface/chrome rules or explicitly justify a non-text decorative exemption（原典 US-8 シナリオ 5）。
 - **AC-062**: Frontend contract tests fail if a text-bearing surface reintroduces translucent/blurred readable backgrounds, inconsistent floating-window chrome, or terminal transcript transparency（原典 SC-013）。
 - **AC-063**: Typography and formatting tests fail if prose/log/chat/code surfaces use display typography, unreadable line height, missing shared metadata rows, or one-off code/pre formatting（原典 SC-014）。
 - **AC-064**: Dark and Light contrast checks include the core app-wide text surfaces and remain green after the text-first hardening（原典 SC-015）。
 - **AC-065**: Browser verification provides Light and Dark evidence for the Canvas terminal/readable-window path before PR work is considered ready（原典 SC-016）。
-- **AC-066〜AC-074**: US-9〜US-12 の受け入れシナリオ（US-9: 2 件、US-10: 4 件、US-11: 1 件、US-12: 2 件）。
-- **AC-075〜AC-080**: Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示と気づき、全停止、1 行指示、Kanban 自動配置、last activity 表示等）。
+US-9〜US-12 の受け入れシナリオ（US-9: 2 件、US-10: 4 件、US-11: 1 件、US-12: 2 件）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-066〜AC-074）。
+
+- **AC-066**: 稼働中エージェントが入力待ち（WaitingInput）に遷移すると、telemetry が idle と区別される loud な独立表示（色＋pulse）になり、status strip の WAITING 件数が増え、Fleet Minimap セルが loud pulse する（原典 US-9 シナリオ 1）。
+- **AC-067**: 入力待ち/blocked/error/done への遷移では、在席中でも控えめな in-app トースト「<agent> が入力待ち」が出て、クリックすると当該エージェントへ frame で移動する（原典 US-9 シナリオ 2）。
+- **AC-068**: 稼働中エージェントで「停止（閉じない）」を実行すると、PTY は停止するが window と出力は残り、状態は stopped、再実行可能（原典 US-10 シナリオ 1）。
+- **AC-069**: 複数エージェントで「全停止」を実行すると、全エージェントが 1 つの到達可能なコントロールから停止する（確認付き）（原典 US-10 シナリオ 2）。
+- **AC-070**: 選択中エージェントへ 1 行メッセージを送信すると、`pane_send_input` 経由で stdin に注入される（原典 US-10 シナリオ 3）。
+- **AC-071**: error 状態の window で「再実行」すると、同 preset/config で relaunch される（出力保持オプション）（原典 US-10 シナリオ 4）。
+- **AC-072**: 稼働中の複数エージェントについて Fleet Minimap セル hover / switcher 行を見ると、`dynamic_title` と最終活動（last line）が表示され、開かずに「誰が何をしているか」を走査できる（原典 US-11 シナリオ 1）。
+- **AC-073**: 複数エージェントがある状態で Agent Kanban を見ると、カードが `data-agent-state` で自動的にレーン（Plan/Active/Blocked/Done）へ移動し（手動 drag は override 可）、blocked/needs_input は注意レーンに自動で上がる（原典 US-12 シナリオ 1）。※ 対象の FR-046 は 2026-06-21 の Phase 2 で drop された（差異注記参照）。
+- **AC-074**: 進行中のミッションで status strip / Kanban ヘッダを見ると、done/total と in-flight 時間の収束インジケータが見える（原典 US-12 シナリオ 2）。
+Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示と気づき、全停止、1 行指示、Kanban 自動配置、last activity 表示等）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-075〜AC-080）。
+
+- **AC-075**: 入力待ちエージェントは idle と区別される loud 表示になり、WAITING 件数・minimap pulse・in-app トースト（click-to-frame）で必ず気づける（原典 Operator 安心 Addendum 成功基準 1）。
+- **AC-076**: 稼働中エージェントを出力を失わず停止でき、window は stopped を示し再実行を提供する（原典 Operator 安心 Addendum 成功基準 2）。
+- **AC-077**: 「全停止」が 1 つの到達可能コントロールから全エージェントを止める（原典 Operator 安心 Addendum 成功基準 3）。
+- **AC-078**: 選択エージェントへ UI から 1 行の指示を送れる（原典 Operator 安心 Addendum 成功基準 4）。
+- **AC-079**: Agent Kanban は blocked エージェントを手動 drag なしで Blocked レーンへ自動配置する（原典 Operator 安心 Addendum 成功基準 5）。※ 対象の FR-046 は 2026-06-21 の Phase 2 で drop された（差異注記参照）。
+- **AC-080**: Fleet Minimap/switcher が各エージェントの last activity を開かずに表示する（原典 Operator 安心 Addendum 成功基準 6）。
 - **AC-081**: エージェントの最新 activity（dynamic_title_detail）が Fleet Minimap hover と Window Switcher 行でターミナルを開かずに読める（Phase 2 受け入れ、FR-045）。
 - **AC-082**: Status Strip の MISSION セルが done/total を表示し、全 stopped で complete 状態になる（Phase 2 受け入れ、FR-047）。
-- **AC-083〜AC-087**: 2026-06-25 Follow-up の受け入れシナリオ 1〜5（語彙整合）。
+2026-06-25 Follow-up の受け入れシナリオ 1〜5（語彙整合）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-083〜AC-087）。
+
+- **AC-083**: Given an agent runtime is running or starting, when Status Strip telemetry is recomputed, then the RUNNING cell increments and no ACTIVE label is shown（原典 2026-06-25 Follow-up シナリオ 1）。
+- **AC-084**: Given an agent runtime is waiting for input, when the UI renders, then the WAITING cell increments and the window/minimap telemetry key is `waiting`, not `needs_input`（原典 2026-06-25 Follow-up シナリオ 2）。
+- **AC-085**: Given an agent runtime is error, when the UI renders, then the ERROR cell increments and the window/minimap telemetry key is `error`, not `blocked`（原典 2026-06-25 Follow-up シナリオ 3）。
+- **AC-086**: Given a Workspace projection reports `blocked_agents`, when there is no window runtime error, then the Status Strip ERROR cell does not increment（原典 2026-06-25 Follow-up シナリオ 4）。
+- **AC-087**: Given notification logic emits the legacy `needs_input` flavor, when the Status Strip renders, then user-facing labels remain RUNNING / IDLE / WAITING / ERROR（原典 2026-06-25 Follow-up シナリオ 5）。
 - **AC-088**: 選べない操作が無効な状態で理由つきで表示され、アカウント追加ウィザードのステップ1では未インストールのツールだけが無効表示（未インストールの明示とツール管理への案内つき）になる。（検証方法：各画面の表示確認）（#7007 項目80）
 - **AC-089**: 画面の常時表示文が項目ラベル・状態の表示・最小限の短い補足だけに限られ、追加の補足はホバー（ツールチップ）で表示される。（検証方法：各画面の表示確認）（#7007 項目110）
 - **AC-090**: #7007 のデザインパスのトークン（基調色・状態色のセマンティック語彙・タイポグラフィの固定スケール・余白・角丸）がトークンとして整理され、全画面で操作の状態（ホバー／フォーカスリング／入力欄のフォーカス枠）が表示される。（検証方法：トークン定義の確認と各画面の表示確認）（#7007 項目118）
@@ -237,6 +312,7 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 
 ## 変更履歴
 
+- v1 r4（2026-12-08、#8149）：受け入れ基準のまとめ書き（AC-001〜AC-040、AC-053〜AC-056、AC-057〜AC-061、AC-066〜AC-074、AC-075〜AC-080、AC-083〜AC-087）を、原典（Issue #2356）の受け入れシナリオ・成功基準から書き出した。意味の変更はない。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B16 として、項目133 を統合し、FR-056・AC-092 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B15 として、項目80・110・118・120 を統合し、FR-052〜FR-055・AC-088〜AC-091 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1（2026-12-04、#8148）：Issue #2356 から転記。基底仕様（FR-001〜032）に、Quiet Work UI Addendum、Text-First Addendum（FR-033〜038）、Operator 安心 Addendum（FR-039〜047）、Phase 2 記録（FR-046 drop、2026-06-21）、語彙整合 Follow-up（FR-048〜051、2026-06-25）を帰属つきで取り込んだ。本仕様は 2026-05-10 に完了宣言されている（PR #2604）。
