@@ -911,7 +911,7 @@ pub(super) fn append_codex_trust_health_for_doctor(
 }
 
 fn default_codex_config_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("CODEX_HOME")
+    gwt_core::env::var_os("CODEX_HOME")
         .filter(|home| !home.is_empty())
         .map(std::path::PathBuf::from)
         .map(|home| home.join("config.toml"))

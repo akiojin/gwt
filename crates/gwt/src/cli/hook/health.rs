@@ -2473,6 +2473,10 @@ pub(super) mod browser_preflight_tests {
             );
             let codex = tempfile::tempdir().unwrap();
             let _codex = ScopedEnvOverride::set("CODEX_HOME", codex.path());
+            assert_eq!(
+                super::super::default_codex_config_path(),
+                Some(codex.path().join("config.toml"))
+            );
             gwt_skills::generate_codex_hooks(&input.worktree_root).unwrap();
             assert_eq!(
                 read_managed_browser_preflight(input).convergence,
