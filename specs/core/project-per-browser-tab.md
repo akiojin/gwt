@@ -2,7 +2,7 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -91,8 +91,8 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-003**: システムは root ハブを全プロジェクトの Agent 状態集約ダッシュボードにしてはならない。v1 ではハブをピッカーに限定しなければならない。
 - **FR-004**: システムは `/p/<repo-hash>` アクセスに対しサーバーをクラッシュさせず決定的に応答しなければならない。repo-hash から該当プロジェクトを解決できる場合は（未 open であっても）サーバー側で open して表示し、解決できない場合はハブへ誘導するか明示的な「プロジェクトが見つからない」表示を返さなければならない。
 - **FR-005**（2026-10-15 改訂）: システムはハブ内のプロジェクトリンクを、新規ブラウザタブ（`target=_blank` 相当）で対象 URL を開くよう実装しなければならない。プロジェクトタブのヘッダーに Hub への遷移ボタンを置いてはならない（FR-038）。
-- **FR-006**: システムはサーバーグローバル単一値 `active_tab_id` を廃止し、active project を WebSocket 接続（`client_id`）単位の per-client 状態として管理しなければならない。
-- **FR-007**: システムはプロジェクト状態の配信を、そのプロジェクトを active project とする client 集合のみへスコープする「プロジェクト単位 broadcast」として実装しなければならない。無関係なプロジェクトを見る client へ配信してはならず、`workspace_state_broadcast()` の全クライアント一斉 broadcast をプロジェクト単位配信へ置換しなければならない。
+- **FR-006**: システムはサーバーグローバル単一値 `active_tab_id`（`app_runtime/mod.rs:476`）を廃止し、active project を WebSocket 接続（`client_id`）単位の per-client 状態として管理しなければならない。
+- **FR-007**: システムはプロジェクト状態の配信を、そのプロジェクトを active project とする client 集合のみへスコープする「プロジェクト単位 broadcast」として実装しなければならない。無関係なプロジェクトを見る client へ配信してはならず、`workspace_state_broadcast()`（`mod.rs:2649`）の全クライアント一斉 broadcast をプロジェクト単位配信へ置換しなければならない。
 - **FR-008**: client が per-project URL で接続し `frontend_ready` を送ったとき、システムは既存の reply-scoped 配信（`OutboundEvent::reply` / `DispatchTarget::Client`）を用いて、その client にのみ該当プロジェクトの full sync を配信しなければならない。
 - **FR-009**: システムは同一 per-project URL を bind する複数 client に対し、同一プロジェクト状態を各 client へミラー配信しなければならない。
 - **FR-010**: client の WebSocket が切断・再接続した場合、システムは per-client bind を URL（`/p/<repo-hash>`）から再確立し、切断中に発生したプロジェクト状態を再接続 client へ full sync しなければならない。
@@ -103,24 +103,24 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-015**（2026-11-03 PW1 改訂）: 複数 client では単一 view close を project 停止と混同しない。明示 project-wide Stop は全対象へ Draining/結果を通知し、実停止後にだけ閉鎖状態へ遷移する。Continue では同じ Work を保ち choice/状態を再同期する。
 - **FR-016**: システムはページ内の Project Tabs バー、`Projects ▾` ドロップダウン、およびプロジェクト切替ショートカット `Shift+Cmd+↑/↓` と `Shift+Cmd+P` を撤去し、SPEC-2013 の in-page 切替系 UI（US-6, US-9）を supersede しなければならない。
 - **FR-017**: システムはプロジェクト内 window focus cycle ショートカット `Shift+Cmd+←/→` を維持しなければならず、FR-016 の撤去で回帰させてはならない。
-- **FR-018**: システムは各プロジェクトタブの `document.title` に、そのタブが開いているプロジェクトの名称と Agent 集約状態（RUN/BLOCK 数・未読）を反映し、状態変化時に動的更新しなければならない。固定文字列 `gwt — Operator` を維持してはならない。
+- **FR-018**: システムは各プロジェクトタブの `document.title` に、そのタブが開いているプロジェクトの名称と Agent 集約状態（RUN/BLOCK 数・未読）を反映し、状態変化時に動的更新しなければならない。固定文字列 `gwt — Operator`（`web/index.html:6`）を維持してはならない。
 - **FR-019**: システムは各プロジェクトタブに favicon を設定し、そのプロジェクトの Agent 集約状態（RUN/BLOCK・未読）を反映し、状態変化時に動的更新しなければならない（favicon は新設）。
-- **FR-020**: システムは既存の Agent 完了 OS 通知（SPEC-2013 US-8: 5 分以上 Running かつ非表示/focus 外）を維持しなければならない。ただし通知の発火主体は、該当プロジェクトのブラウザタブの有無に依存せず発火できるものとしなければならない（page-scoped な発火依存を解消し、トレイ常駐プロセスまたは service worker 等のタブ非依存な発火経路を用いる。具体機構は plan で確定する）。
+- **FR-020**: システムは既存の Agent 完了 OS 通知（SPEC-2013 US-8: 5 分以上 Running かつ非表示/focus 外、`web/agent-completion-notifications.js`）を維持しなければならない。ただし通知の発火主体は、該当プロジェクトのブラウザタブの有無に依存せず発火できるものとしなければならない（page-scoped な発火依存を解消し、トレイ常駐プロセスまたは service worker 等のタブ非依存な発火経路を用いる。具体機構は plan で確定する）。
 - **FR-021**: システムは Agent 完了 OS 通知のクリック時、該当プロジェクトのタブが存在すればそれを `window.focus` 相当で前面化し、存在しなければ該当プロジェクトの per-project URL を新規ブラウザタブで開かなければならない。
 - **FR-022**: ブラウザの通知 permission が未許可（denied/default）の場合、システムは OS 通知送出を抑止し、title/favicon 反映・トレイ表示・その他機能を継続しなければならず、機能全体を停止してはならない。
 - **FR-023**: システムはトレイメニューに `Projects ▸` submenu を追加し、open 中プロジェクトおよび Recent projects を running/error 数付きで動的表示しなければならない。
-- **FR-024**: システムはトレイ `Projects ▸` の各項目クリック時、対応するプロジェクトの per-project URL を既定ブラウザで開かなければならない。
+- **FR-024**: システムはトレイ `Projects ▸` の各項目クリック時、対応するプロジェクトの per-project URL を既定ブラウザで開かなければならない（`cli/tray/mod.rs open_browser_for_url` を利用）。
 - **FR-025**: システムはいずれかの open 中プロジェクトに error があるときトレイアイコン自体を error 状態へ変化させ、error が解消されたとき通常アイコンへ戻さなければならない。
-- **FR-026**: システムは open/close/状態変化に応じてトレイ Projects submenu を動的 rebuild しなければならず、menu-id→project-path マップを rebuild と同時に更新して stale な id が古いプロジェクトを指さないようにしなければならない。
+- **FR-026**: システムは open/close/状態変化に応じてトレイ Projects submenu を動的 rebuild しなければならず（muda `Submenu` の `append`/`remove`/`set_text` と `TrayIcon::set_menu`）、menu-id→project-path マップを rebuild と同時に更新して stale な id が古いプロジェクトを指さないようにしなければならない。
 - **FR-027**（2026-10-15 改訂）: システムはトレイメニューを `Open in browser` / `Copy URL` / `Open Project…` / `Clone from GitHub…` / `Projects ▸` / `Quit` で構成しなければならない。`About GWT` 項目を置いてはならない。SPEC-2920 のミニマル原則（1 階層の submenu まで）は維持する。
-- **FR-028**: システムは embedded server が初回確保した bind port を `~/.gwt` 設定に保存し、以後の起動で同じ port を再利用しなければならない（ephemeral port 依存を置換）。
+- **FR-028**: システムは embedded server が初回確保した bind port を `~/.gwt` 設定に保存し、以後の起動で同じ port を再利用しなければならない（`main.rs:7181` の `port=0` ephemeral 依存を置換）。
 - **FR-029**: システムは保存済み port が占有されている場合、別の空き port へフォールバックして bind し、保存を新しい port に更新し、フォールバックした旨の警告ログを出力しなければならない。
 - **FR-030**: システムは CLI の `--port` 明示指定を保存済み port より優先しなければならず、`--port` 指定時に保存済み port を bind 決定へ用いてはならず、保存値を上書きしてはならない。`--port` は常に transient として扱い、保存値が未存在の初回起動時であっても保存値を seed してはならない。安定 port の保存は `--port` 非指定時の初回確保でのみ行わなければならない。
 - **FR-031**: システムは `gwt open [path]` を提供しなければならない。`path` 指定時は該当プロジェクトの per-project URL を既定ブラウザで開き、そのプロジェクトが未 open ならサーバー側で open してから開かなければならない。
 - **FR-032**: システムは `gwt open` を引数なしで実行した場合、従来どおり tray lock file（`TrayLockFile.url`）のハブ URL（root `/`）を既定ブラウザで開かなければならない。
 - **FR-033**: システムは gwt 起動時、前回 open していたプロジェクト群を `session.json` 踏襲でサーバー側に自動ロードしなければならない。workspace 復元処理自体は Agent PTY を spawn しない。Issue #4535 AC-5 の PM 裁定に従い、別の資格・admission 検証を行う既存 Session auto-resume、更新回復、PM 復元は維持する。
 - **FR-034**: システムは手動起動・autostart のいずれでもブラウザを自動オープンしてはならない（SPEC-2920 FR-012 の原則を維持）。
-- **FR-035**: システムは `session.json` を移行しなければならない。サーバーグローバル `active_tab_id` を廃し、`tabs` を open 中プロジェクト集合へ写像する後方互換の読み込みを提供し、旧形式の `session.json` からエラーなくロードできなければならない。
+- **FR-035**: システムは `session.json` を移行しなければならない。サーバーグローバル `active_tab_id`（`persistence.rs:184` `PersistedSessionState.active_tab_id`）を廃し、`tabs`（`PersistedSessionTabState`, `persistence.rs:176`）を open 中プロジェクト集合へ写像する後方互換の読み込みを提供し、旧形式の `session.json` からエラーなくロードできなければならない。
 - **FR-036**: システムはハブ（root `/`）タブの `document.title` と favicon を、プロジェクトタブ（FR-018/FR-019）とは別に規定しなければならない。ハブタブは固定 title（例: `gwt — Hub`）と既定 favicon を用い、特定プロジェクトの Agent 集約状態を反映してはならない。
 - **FR-037**: システムはトレイの `Open Project…` クリックで、ハブのフォルダ選択（Open Folder）画面を、`Clone from GitHub…` クリックで、ハブの GitHub clone 画面を、それぞれ既定ブラウザで直接開かなければならない（例: root `/` に開く画面を指定する query/hash を付けた URL）。ハブを経由して追加のクリックを要求してはならない。
 - **FR-038**: システムはプロジェクトタブのヘッダーから `⌂ Hub` リンク（`aria-label="Open the gwt Hub in a new tab"`）を撤去しなければならない。
@@ -248,3 +248,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 ## 変更履歴
 
 - 2026-12-04: Issue #3287 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：機能要件 8 行・受け入れ基準 0 行（計 8 行）の文面を、原典（Issue #3287 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
