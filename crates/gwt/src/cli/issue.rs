@@ -22637,6 +22637,11 @@ command = "my-agent-cli"
     #[test]
     #[cfg(unix)]
     fn quota_hold_clear_fails_closed_when_the_live_daemon_rejects_the_release() {
+        // SPEC #4740: the verdict is how the daemon's reply is classified, not
+        // whether it arrives inside the production control deadline.
+        let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        );
         let tmp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -22691,6 +22696,11 @@ command = "my-agent-cli"
     #[test]
     #[cfg(unix)]
     fn quota_hold_clear_refuses_when_an_acking_daemon_does_not_adopt_the_release() {
+        // SPEC #4740: the verdict is how the daemon's reply is classified, not
+        // whether it arrives inside the production control deadline.
+        let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        );
         let tmp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");

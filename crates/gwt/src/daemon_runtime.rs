@@ -3488,6 +3488,10 @@ mod tests {
 
     #[test]
     fn work_materialization_probe_preserves_host_wire_rejection_code() {
+        // SPEC #4740: the verdict is the typed rejection, not the reply latency.
+        let _probe_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &WORK_MATERIALIZATION_PROBE_BUDGET,
+        );
         let server = BindingProbeServer::start(
             StatusCode::CONFLICT,
             serde_json::json!({
