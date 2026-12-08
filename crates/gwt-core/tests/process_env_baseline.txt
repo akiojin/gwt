@@ -425,7 +425,6 @@ process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_live_notification_observes_verified_delivery
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|warm_hook_p95
 process-env-write|crates/gwt/src/cli/hook/mod.rs|hook_front_door_refresh_migrates_stale_multi_hook_settings
-process-env-write|crates/gwt/src/cli/hook/mod.rs|with_delivery_source
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|exact_target_user_prompt_submit_verifies_the_delivery_receipt
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_3706_grok_prompt_hook_cannot_ack_a_later_blocked_turn
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|managed_asset_refresh_removes_broken_managed_hermes_credential_links
