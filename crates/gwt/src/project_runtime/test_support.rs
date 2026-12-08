@@ -402,7 +402,7 @@ impl ProjectOwnerHarness {
         let home = gwt_config::home::user_home().ok_or("fixture user home unavailable")?;
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
-        let wake_budget = super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+        let wake_budget = fixture_wake_budget();
         let fixture_env = capture_owner_fixture_env();
         let mut fixture = tokio::task::spawn_blocking(move || {
             let _dispatch = tracing::dispatcher::set_default(&dispatch);
@@ -695,8 +695,23 @@ pub fn build_fixture_runtime(
     build_fixture_runtime_with_budgets(
         builder,
         crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
-        super::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve(),
+        fixture_wake_budget(),
     )
+}
+
+/// SPEC #4740: the wake delivery budget an owner fixture carries to its own
+/// threads, where the owner delivers a wake. A test about the deadline pins
+/// the value it asserts on, and the fixture hands that over.
+///
+/// Otherwise the fixture states the production value instead of resolving it.
+/// A fixture PM never acknowledges a wake, so the delivery waits its budget
+/// out and that expiry is part of the outcome: a hang guard would never
+/// settle. Load mode's spent budget is not that outcome either, because the
+/// same budget bounds the PM prefs lock the delivery takes first. No event
+/// marks "the unacknowledged delivery is over" short of the expiry itself.
+pub fn fixture_wake_budget() -> std::time::Duration {
+    let budget = &super::pm_delivery::PM_WAKE_DELIVERY_BUDGET;
+    budget.pinned().unwrap_or(budget.default_value())
 }
 
 /// SPEC #4740: a thread pin does not cross threads, so each executor thread

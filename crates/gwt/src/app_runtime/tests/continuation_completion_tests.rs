@@ -747,6 +747,10 @@ fn launch_failure_status_preserves_worker_profile_and_uses_background_snapshot_o
     config.model = Some("worker-profile".into());
     let mut profile = gwt::IssueMonitorLaunchProfile::from(&config);
     profile.agent_id = "codex".into();
+    // SPEC #4740: the test judges the committed control, not how fast it commits.
+    let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+    );
     gwt::daemon_publisher::publish_durable_issue_monitor_control(
         &root,
         gwt::runtime_daemon_events::issue_monitor_payload(

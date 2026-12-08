@@ -2883,6 +2883,7 @@ fn native_grok_answer_holder(
                 &pending.readiness_nonce,
             )
         });
+        let _hook_live = pin_fixture_hook_live_delivery();
         gwt::daemon_runtime::handle_runtime_state("SessionStart", &hook).unwrap();
         gwt::daemon_runtime::handle_forward_for_event("SessionStart", &hook).unwrap();
     });
@@ -4107,6 +4108,10 @@ fn app_runtime_incomplete_grok_handoff_store_stays_retryable() {
         &[("GROK_HOME", grok_home.to_str().unwrap())],
     );
     let owner = start_monitor_relaunch_owner(&mut fixture, false);
+    // SPEC #4740: the test judges the committed control, not how fast it commits.
+    let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+    );
     gwt::daemon_publisher::publish_durable_issue_monitor_control(
         &fixture.project_root,
         gwt::runtime_daemon_events::issue_monitor_payload(
@@ -4890,6 +4895,10 @@ fn app_runtime_monitor_launch_preflight_refuses_unauthenticated_provider() {
         },
     )
     .expect("select both registered people before the source scan and facts capture");
+    // SPEC #4740: the test judges the committed control, not how fast it commits.
+    let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+    );
     gwt::daemon_publisher::publish_durable_issue_monitor_control(
         &fixture.project_root,
         gwt::runtime_daemon_events::issue_monitor_payload(
@@ -6763,6 +6772,10 @@ fn app_runtime_monitor_quota_hold_clear_resumes_the_same_conversation() {
             .iter()
             .any(|row| row.session_id.as_deref() == Some(source.id.as_str())
                 && row.status == WindowProcessStatus::Waiting));
+        // SPEC #4740: the test judges the committed control, not how fast it commits.
+        let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        );
         gwt::daemon_publisher::publish_durable_issue_monitor_control(&root,
             gwt::runtime_daemon_events::issue_monitor_payload("control", serde_json::json!({"quota_hold_clear":{"provider":"codex","reason":"quota reset","released_at":gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()}}), std::process::id())).unwrap();
         assert!(owner_monitor_read(&root, 3165)
