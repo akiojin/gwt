@@ -2303,7 +2303,8 @@ mod tests {
     }
 
     struct HookLiveTestServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         attempts: Arc<AtomicUsize>,
         forward_url: String,
@@ -2349,7 +2350,7 @@ mod tests {
                     .expect("hook live test server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 attempts,
                 forward_url: format!("http://127.0.0.1:{}/internal/hook-live", address.port()),
@@ -2373,8 +2374,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 
@@ -2466,6 +2465,7 @@ mod tests {
         HookLiveRetryPolicy {
             per_attempt_timeout: Duration::from_secs(2),
             overall_deadline: Duration::from_secs(5),
+            // test-hygiene: allow-short-duration Retry delay the client under test consumes; the scripted server responses decide.
             retry_delay: Duration::from_millis(5),
         }
     }
@@ -2886,7 +2886,8 @@ mod tests {
     }
 
     struct BindingProbeServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         rx: mpsc::Receiver<(HeaderMap, serde_json::Value)>,
         redirect_rx: mpsc::Receiver<HeaderMap>,
@@ -3054,7 +3055,7 @@ mod tests {
                     .expect("binding probe server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 rx,
                 redirect_rx,
@@ -3082,8 +3083,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 

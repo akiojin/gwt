@@ -1542,7 +1542,8 @@ mod tests {
     use super::*;
 
     struct TerminalBridgeServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown_tx: Option<oneshot::Sender<()>>,
         rx: mpsc::Receiver<(HeaderMap, serde_json::Value)>,
         abort_rx: mpsc::Receiver<(HeaderMap, serde_json::Value)>,
@@ -1793,7 +1794,7 @@ mod tests {
                     .expect("terminal bridge server");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown_tx: Some(shutdown_tx),
                 rx,
                 abort_rx,
@@ -1841,8 +1842,6 @@ mod tests {
             if let Some(shutdown_tx) = self.shutdown_tx.take() {
                 let _ = shutdown_tx.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 

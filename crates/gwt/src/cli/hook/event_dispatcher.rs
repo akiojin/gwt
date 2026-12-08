@@ -1092,7 +1092,8 @@ mod tests {
     }
 
     struct DegradedEndpointServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown: Option<oneshot::Sender<()>>,
         calls: mpsc::Receiver<DegradedEndpointCall>,
         base_url: String,
@@ -1137,7 +1138,7 @@ mod tests {
                     .expect("serve degraded endpoints");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown: Some(shutdown),
                 calls,
                 base_url: format!("http://127.0.0.1:{}", address.port()),
@@ -1158,8 +1159,6 @@ mod tests {
             if let Some(shutdown) = self.shutdown.take() {
                 let _ = shutdown.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 

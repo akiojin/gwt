@@ -1481,6 +1481,7 @@ fn wait_for_active_work_projection(runtime: &mut AppRuntime) -> gwt::ActiveWorkP
             Instant::now() < deadline,
             "background Active Work projection did not commit before the deadline"
         );
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2526,6 +2527,7 @@ fn wait_for_recorded_event_with_timeout(
         if Instant::now() >= deadline {
             break;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         std::thread::sleep(Duration::from_millis(25));
     }
     let snapshot = events.lock().expect("event log").clone();
@@ -2559,6 +2561,7 @@ fn wait_for_knowledge_view_dispatch(
                 }
             }
         }
+        // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
         std::thread::sleep(Duration::from_millis(25));
     }
     let snapshot = events.lock().expect("event log").clone();
@@ -10598,6 +10601,7 @@ fn wait_for_active_work_prepare_completions(
         if count >= expected || Instant::now() >= deadline {
             return count;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
