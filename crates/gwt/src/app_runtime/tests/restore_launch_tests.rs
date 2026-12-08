@@ -1956,7 +1956,7 @@ fn user_started_launch_failure_before_pty_keeps_the_error_window() {
 
 #[test]
 fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
-    use gwt::project_runtime::events::OwnerCommand;
+    use gwt::project_runtime::{events::OwnerCommand, test_support::OwnerLaunchStage};
 
     let _env_lock = env_test_lock()
         .lock()
@@ -2014,8 +2014,8 @@ fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
     };
     let owner = owner_fixture_block_on(production_owner_fixture(&project));
     let id = owner.pane_id("review");
-    let restore = |operation_id: &str, source: &gwt_agent::Session| {
-        owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+    let restore_command =
+        |operation_id: &str, source: &gwt_agent::Session| OwnerCommand::RestoreSavedSession {
             id: id.clone(),
             operation_id: operation_id.into(),
             source_session_id: source.id.clone(),
@@ -2023,8 +2023,9 @@ fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
             origin: gwt_agent::SessionLaunchOrigin::AutomaticRestore,
             cols: 80,
             rows: 24,
-        }))
-        .unwrap()
+        };
+    let restore = |operation_id, source| {
+        owner_fixture_block_on(owner.command(restore_command(operation_id, source))).unwrap()
     };
     set_budget(0);
     let held = restore("review-restore-full", &source);
@@ -2052,6 +2053,51 @@ fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
         .filter(|session| session.id != source.id)
         .all(|session| !session.restore_window_on_startup
             && !gwt_agent::runtime_state_path(&sessions, &session.id).exists()));
+
+    let (path, reconciliation) = owner_fixture_block_on(async {
+        let checkpoint = owner
+            .pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall)
+            .await
+            .unwrap();
+        let client = owner.client();
+        let request = restore_command("review-restore-reconciliation", &saved);
+        let launch = tokio::spawn(async move { client.command(request).await });
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the real owner materialization checkpoint.
+        let candidate = tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+            .await
+            .unwrap();
+        let path =
+            gwt_agent::runtime_state_path(&sessions, candidate.session_id.as_deref().unwrap());
+        gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped)
+            .save(&path)
+            .unwrap();
+        checkpoint.release();
+        (path, launch.await.unwrap().unwrap())
+    });
+    assert_eq!(
+        reconciliation["restore_refusal"]["code"], "auto_capacity_reconciliation_required",
+        "{reconciliation}"
+    );
+    assert_eq!(reconciliation["restore_refusal"]["retryable"], true);
+    assert_eq!(
+        reconciliation["restore_refusal"]["remove_placeholder"],
+        false
+    );
+    let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+    assert!(inventory["panes"].as_array().unwrap().is_empty());
+    assert_eq!(
+        inventory["canonical_rows"]["windows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let retained = gwt_agent::Session::load(&sessions.join(format!("{}.toml", source.id))).unwrap();
+    assert_eq!(
+        serde_json::to_value(&retained).unwrap(),
+        serde_json::to_value(&saved).unwrap()
+    );
+    fs::remove_file(path).expect("reconcile the injected fixture runtime");
 
     set_budget(1);
     let receipt = restore("review-restore-after-release", &saved);

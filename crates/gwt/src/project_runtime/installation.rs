@@ -96,6 +96,7 @@ pub fn is_expected_restore_exclusion(code: &str) -> bool {
     matches!(
         code,
         "auto_capacity_hold"
+            | "auto_capacity_reconciliation_required"
             | "closed_work_diagnostic_retained"
             | "completed_work_retained"
             | "execution_blocked"
