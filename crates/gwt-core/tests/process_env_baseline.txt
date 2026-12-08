@@ -313,7 +313,6 @@ process-env-write|crates/gwt/src/cli/delivered_owner.rs|settle_delivered_refuses
 process-env-write|crates/gwt/src/cli/env/default.rs|issue_4979_failed_unmanaged_verification_cannot_supply_a_ready_head
 process-env-write|crates/gwt/src/cli/env/default.rs|runtime_factory_override_cli_rejects_partial_and_reaches_loopback
 process-env-write|crates/gwt/src/cli/env/tests.rs|default_cli_env_routes_gh_backed_methods_and_internal_dispatch
-process-env-write|crates/gwt/src/cli/env/tests.rs|dispatch_accepts_json_envelope_workspace_update_without_argv_flags
 process-env-write|crates/gwt/src/cli/env/tests.rs|dispatch_does_not_escalate_a_pm_pane_governance_refusal
 process-env-write|crates/gwt/src/cli/env/tests.rs|dispatch_does_not_escalate_an_ordinary_operation_failure
 process-env-write|crates/gwt/src/cli/env/tests.rs|dispatch_escalates_a_governance_refusal_to_the_board
