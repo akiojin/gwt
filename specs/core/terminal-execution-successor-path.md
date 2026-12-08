@@ -2,8 +2,8 @@
 id: terminal-execution-successor-path
 title: terminal な実行の後継経路 — 終了した Work の再開・引き継ぎを正規の経路で行う
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on:
   - managed-hooks-v2
@@ -15,54 +15,107 @@ supersedes_issues:
 
 # terminal な実行の後継経路 — 終了した Work の再開・引き継ぎを正規の経路で行う
 
-> 転記注記: 原典は Issue #4074 のコメント格納型 SPEC で、2 分割のコメント（ID 6354068707 / 6354068974、2026-10-23）に統合状態が格納されている。本文格納の初版に、複数の追補 Issue の節が累積した構造である。本転記は #3165・#3200・#3431 と同じ要約形で、出典節ごとに全 ID と要件の要点を保持する。
+> 転記注記: 原典は Issue #4074 のコメント格納型 SPEC で、2 分割のコメント（ID 6354068707 / 6354068974、いずれも 2026-10-23 作成）に統合状態が格納されている。基本節（FR-001〜FR-007、AC-1〜AC-7）に、複数の追補 Issue の節が累積した構造である。機能要件は原典の ID と文面をそのまま保持する。受け入れ基準は原典 AC-1〜AC-20 を番号順に AC-001〜AC-020 へ対応づけ、出典 Issue 番号付きの ID（AC-5053、AC-5288-R1 など）は原典の ID のまま保持し、いずれも原典の文面で書く（原典のチェック欄は持ち越さない）。目的・対象外・用語・振る舞い・設計は、原典の「背景 / ユビキタス言語」「ユーザーシナリオと受け入れシナリオ」「Out of Scope」「調査で判明している事実」「terminal 化契機 × successor 経路」「成功基準」「Notes」および各追補節から書く。原典の検証証跡・配送記録・AC-7 再調査の証拠表は転記していない（原典コメントに残る）。原典に独立した非機能要件の節はないため「なし」と明記する。
 >
 > **ID 衝突についての注記（改番しない）**: 原典には同一 ID の再定義が存在する。FR-015 は #4314 節と #4964 節で、FR-016 は #4314 追加監査節と #4964 節で、AC-15 は #4314 節と #4964 節で、それぞれ番号が同じで内容が異なる別要件・別基準である（AC-16 / AC-17 は #4314 節・追加監査節の基準）。原典の証跡テキストがこれらの ID を相互参照しているため、転記にあたって改番は行わず、出典節を併記して区別する。以下の FR-015 / FR-016 / AC-015 には出典を明示した。
 >
 > D8 裁定の注記: FR-001 の `execution.successor` は独立 operation としては実装されず、AC-001 は `issue.monitor.requeue` 経由で充足されることが確定している（原典 D8）。FR-001 の文面は原文どおり保持し、この裁定を差異として記録する。
 >
-> 状態注記: AC-7 は 2026-10-22 の PM 裁定で一度チェックが外され、2026-10-23 の改訂形で最終受入された。Issue は completed でクローズ。
+> 状態注記: 現在の原典では、受け入れ基準は全件がチェック済みである。AC-7 は 2026-10-22 の PM 裁定で一度チェックが外され、2026-10-23 の改訂形で最終受入された（本転記の AC-007 は改訂形の文面）。Issue は completed でクローズ。
 
 ## 目的と対象範囲
 
-Work record が terminal（完了・失敗・中断で終端）になった後、その作業を再開・引き継ぐ正規の経路が無いため、後継の実行を起動できず GitHub claim だけが残る事故（#4077 等）が起きた。本仕様は、terminal な実行に対する後継経路（successor）を定義し、再開・手動後継・破棄済み作業（Discarded Work）の扱いを一元化する。
+2026-09-06..07 の 1 日で 6 件が後継 Issue として再登録された: #3864→#4032（record terminal）、#3567→#4044（review fail 後に Completed / immutable）、#4033→#4045、#3528→#4064（Completed、PR #4049 が develop と conflict）、#3906→#4068（execution.blocked terminal、#4038 待ち）、#3551→#4069（2026-08-27 の実装 commit が 10 日間 `origin/work/issue-3551` に未着地）。
+
+- US-1: PM として、Completed / Blocked になった Issue #N を、後継 Issue を作らずに同じ `work/issue-N` 上で再起動したい。
+- US-2: PM として、PR の無い未着地 branch を定期棚卸しで検知し、owner Issue に紐付けて再起動または archive の裁定をしたい。
+- US-3: 実装 agent として、`execution.status` が提示する recovery を実行したら必ず受理されてほしい。
+
+いずれの terminal 化契機も **後継 Issue（`【#N 後継】`）を起票する理由にはならない**。successor は同一 Issue・同一 `work/issue-N` branch・新 generation で成立する。
+
+追補節の範囲（原典の各節の冒頭より）:
+
+- 2026-09-14 限定 addendum（Discarded Work の後継 materialization）: 根拠は PM Board `0c5bc07b-364a-4856-800f-e7dd9109d8c8` と #4313 本文の scope 裁定。#4074 を Primary Execution Owner とし、#4313 は診断のみ reference-only、#3165 の依存 ready-scan は本変更着地後の dependent-follow-up とする。旧 Work の terminal / Discarded 折り畳みルールは変更しない。
+- 2026-09-14 addendum（配信漏れ監査と close 警告、#4314）: Primary Execution Owner は #4314。FR-005 の未着地 inventory を拡張し、既存 successor / Work / Session transaction は変更しない。
+- 2026-10-04 #4964（Aborted 手動 successor の新しい起動操作）: Completed/Blockedおよびexact terminal Activeからの手動Launch Agentに共通するsuccessor操作同一性の契約。
+- 2026-10-09 #5076（Delivered terminal Work の次 slice）: Primary Execution Owner は #5076。PM 裁定（#5076 comment 6062342157）に従い、旧 Work / Session の変更や同 Session の移送は行わず、既存 fresh linked-owner launch coordinator を用いる。
+- Issue #5053（PM delivery branch inventory）: Primary Execution Owner: #5053。FR-005 の収集対象を拡張し、記帳のみの分類・owner 導出・PR フィルタは既存処理を使う。
 
 ## 対象外
 
-- 実行そのものの中断・完了の仕様（各実行系 SPEC が持つ）。
-- Monitor の launch 判定そのもの（本仕様は後継経路の提供に徹する）。
+基本節（原典 Out of Scope）:
+
+- Work event（`events.jsonl`）側の terminal 化ルール（#3725 / #3853 が所有）
+- PR auto-merge gate、CI 失敗 PR の時限（#3868 / SPEC #3835）
+- provider usage-limit 起因の終端（#3616）
+- generation reclaim の Idle / Running 判定不一致（#4042）
+- Issue #4029 の単独修正（auto-merge で進行中。本 SPEC は AC-3 の回帰防止契約のみ持つ）
+
+追補節の対象外（原典の各節より）:
+
+- （#4314 節）監査対象各 branch の実際の merge、branch/worktree 操作、close/reopen 新設、Work successor / dependency ready-scan。
+- （#5076 節）provider bootstrap、同 Session 移送、immutable history 編集、PM/queue policy 変更。
+- （#5053 節）PM の PR 手順、自動 PR 化、GUI 変更、設定可能な namespace の追加。
 
 ## 用語
 
-- **terminal な実行**: 終端状態（完了・失敗・中断・破棄）に達した Work / execution。
-- **後継 (successor)**: terminal な実行の作業を引き継ぐ新しい実行。
-- **Discarded Work**: 破棄された作業。後継の対象になるかどうかが明示される必要がある。
+- **ECR（Execution Control Record）**: 1 回の Execution launch の lifecycle record（`crates/gwt/src/cli/execution_state.rs`、SPEC-3248 P8a）。状態は `Active` / `Completed` / `Blocked`。
+- **generation**: ECR を包む immutable snapshot（`generation-ledger.json` / `execution-generation-pointer.json`）。terminal 化した generation は変更できず、新しい generation（**successor**）を prepare → activate することでのみ作業を継続できる。
+- **terminal**: `Completed` または `Blocked`。`settle()` は Active からしか遷移せず、`execution.reopen` は Completed を「immutable; use a fresh launch for new work」で拒否する。Blocked は同一 session 限定で reopen 可。
+- **fresh launch**: Start Work / Issue Monitor が新 Session で owner Issue を起動する経路。`crates/gwt/src/launch_runtime.rs` の unique-commit guard を通る。
+- **launch ref**: owner Issue の branch `work/issue-N`（local / `origin/`）。
+- **後継 Issue**: 同一作業を継続するために人手で作り直した Issue（title `【#N 後継】`）。
+- **未着地 branch**: `origin/develop` に対し ahead > 0 で、open PR が無い（または PR が closed / conflict）`work/issue-*` branch。
 
 ## 振る舞い
 
-- シナリオ 1: 実装エージェントの実行が失敗で terminal になった。PM は requeue により後継の実行を起動し、作業が再開される（D8 裁定により AC-001 の充足経路は `issue.monitor.requeue`）。
-- シナリオ 2: ユーザーが中断した実行について、手動で後継を起動する。後継は元の文脈（ブランチ・worktree・対象 Issue）を引き継ぐ。
-- シナリオ 3: 破棄された作業（Discarded Work）については、後継を起動できるかどうかと、その条件が明示される。
+基本節（原典 AS-1〜AS-3）:
+
+- シナリオ 1（AS-1）: Completed + PR conflict の同一 Issue 再開
+  - Given: #3528 相当（Completed、PR が develop と conflict、launch ref に unique commits あり）
+  - When: PM が JSON operation 1 回で successor generation を作成する
+  - Then: Issue Monitor が同一 Issue を同一 branch で launch し、後継 Issue を作らずに完了する
+- シナリオ 2（AS-2）: 未着地 branch の棚卸し
+  - Given: #3551 相当（ahead > 0、open PR 無し）の `work/issue-*` branch
+  - When: PM が open PR inventory を読む
+  - Then: その branch が owner Issue・ahead 数・最終 commit 日付付きで現れ、PM の Stop reminder が棚卸しを要求する
+- シナリオ 3（AS-3）: Blocked（依存待ち）の再開
+  - Given: #3906 相当（`execution.blocked` で terminal、依存 Issue 待ち）
+  - When: 依存 Issue が merge される
+  - Then: 同一 Issue・同一 branch で再開する
+
+Discarded Work 追補（2026-09-14）の受け入れシナリオ:
+
+- Issue #3165 相当の Discarded Work と terminal ECR から fresh linked-owner launch を行うと、旧 Work と旧 ECR の監査を保持したまま新 Work / 新 ECR generation へ進み、新 Session の ensure / update が成功する。
+- 同じ launch の再試行や次の新 Session の起動は、active successor を再利用する。
+- predecessor の遅延 heartbeat 後も現在 Work は successor のままで、検証 receipt を predecessor の terminal 状態を理由に省略しない。
+- Done Work の ensure 拒否、外国 owner/container、同一 Session の二重所属に対する既存の保護は維持する。
+
+追補節の受け入れシナリオ:
+
+- （#4964 節）Completed owner → 手動Launch Agent → Prepared candidate → close/reclaim → Aborted → 同ownerの新しいLaunch Agent → 別operationのPrepared → 認証済みSessionStartでActive。dark/lightの実headed Chromium、console/page errorゼロ。再送はexact request維持。
+- （#5053 節）US-5053: PM は自身の配送元 pm/resident についても、pr.list の同じ inventory で未着地作業と記帳のみの残差を確認できる。
+- （#5053 節）AS-5053: pm/resident と work/issue-* が origin/develop に対し ahead > 0 で open PR を持たないとき、pr.list は両方を同じフィールドで返す。PM の owner_issue は null を保持し、.gwt のみの投影差分は bookkeeping_only_branches に分ける。
 
 ## 機能要件
 
 ### 基本節（原典 FR-001〜FR-007）
 
-- **FR-001**: terminal な実行に対する後継経路を提供する。（差異注記: D8 裁定により独立 operation `execution.successor` としては実装せず、`issue.monitor.requeue` が充足経路。）
-- **FR-002**: 後継は元の実行の文脈（対象 Issue・ブランチ・worktree）を引き継ぐ。
-- **FR-003**: 後継の起動は権限のある主体（PM・ユーザー）のみが行える。
-- **FR-004**: 後継を起動した事実と元の実行への参照が記録される。
-- **FR-005**: terminal でない実行に対しては後継を起動できない（fail-closed）。
-- **FR-006**: 後継の連鎖（後継の後継）が追跡できる。
-- **FR-007**: 後継経路は既存の通常 launch 経路と競合しない。
+- **FR-001**: PM が呼べる JSON operation（仮称 `execution.successor`）で、Completed / Blocked の predecessor から successor generation を prepare → activate できる。Continue work と同じ transaction（`prepare_successor` / `prepare_fresh_linked_owner_launch_successor`）を使い、独自経路を作らない。（差異注記: D8 裁定により独立 operation `execution.successor` としては実装せず、`issue.monitor.requeue` が充足経路。）
+- **FR-002**: successor は Issue 番号・`work/issue-N` branch・worktree を継承し、generation id のみ進める（`predecessor_generation_id` で chain を保持）。
+- **FR-003**: Issue Monitor の FreshRequired launch は、launch ref に unique commits がある場合、needs_human ではなく既存 branch を継承した successor launch を行う。拒否するのは worktree が live Session に保持されている場合のみ。
+- **FR-004**: `execution.status` の `available_recoveries` は現在の session / authority で実際に受理される operation のみを列挙する（#4029 の回帰防止契約）。
+- **FR-005**: 未着地 branch inventory を `pr.list` の応答に同居させて返す（branch、owner Issue、ahead 数、最終 commit 日付、open PR 有無）。専用 operation は作らない。
+- **FR-006**: gwt-pm guidance に「terminal record のみを理由に後継 Issue を起票しない」条件と、successor 操作の手順を追記する。
+- **FR-007**: Blocked（依存待ち）の Issue は依存解消まで Monitor inbox の hold と連動させ、解消時に successor を作る（依存解消前に successor を作らない）。
 
 ### Discarded Work 追補（2026-09-14、FR-008〜FR-012）
 
-- **FR-008**: 破棄された作業（Discarded Work）の状態が区別して記録される。
-- **FR-009**: Discarded Work からの後継起動の可否と条件が明示される。
-- **FR-010**: 破棄の理由が記録され、後継側から参照できる。
-- **FR-011**: Discarded Work が通常の再開対象に混入しない。
-- **FR-012**: 破棄と後継の関係が監査できる。
+- **FR-008**: 新しい linked-owner launch が Discarded の現在 Work を引き継ぐ場合、旧 Work を保持し、同じ owner・branch・worktree の後継 Work を既存 Work transaction 内で開始する。新 Session を旧 Work に attach してから移送してはならない。
+- **FR-009**: canonical Work ID は branch/container のルート識別として維持する。後継 Work ID は predecessor Work ID から決定的に生成し、既存 `related_work_item_id` で predecessor を参照する。同時 launch と再試行は一つの後継 Work を再利用する。新たな state file、event schema、JSON operation は追加しない。
+- **FR-010**: launch、fresh execution activation、workspace.ensure/update、検証時の Work 判定、resume context は同じ successor chain を参照する。日時の新しさだけで旧 Work を現在 Work に選ばない。
+- **FR-011**: 旧 Work の Discarded、owner、container、Session refs を書き換えない。新 Session が旧 Work に既に所属している場合は後付け移送しない。異なる owner/container や不正な successor link に authority を与えない。Done の明示 reopen は #3725 のまま維持する。
+- **FR-012**: `workspace.ensure` 単独では terminal Work を復活させず、launch が作成済みの正当な後継 Work のみ再利用する。旧 Session のイベントを一律に successor へ転送しない。
 
 ### #4314 追補（FR-013〜FR-016）
 
@@ -97,21 +150,21 @@ Work record が terminal（完了・失敗・中断で終端）になった後�
 
 ### 基本節（原典 AC-1〜AC-7）
 
-- **AC-001**: terminal な実行から後継が起動できる（検証方法：原典 AC-1。D8 裁定により充足経路は `issue.monitor.requeue`）。
-- **AC-002**: 後継が元の文脈を引き継ぐ（検証方法：原典 AC-2）。
-- **AC-003**: 権限の無い主体は後継を起動できない（検証方法：原典 AC-3）。
-- **AC-004**: 後継起動の記録が残る（検証方法：原典 AC-4）。
-- **AC-005**: terminal でない実行への後継起動が拒否される（検証方法：原典 AC-5）。
-- **AC-006**: 後継の連鎖が追跡できる（検証方法：原典 AC-6）。
-- **AC-007**: 後継経路が通常 launch と競合しない（検証方法：原典 AC-7。状態注記: 2026-10-22 PM 裁定で一度未チェック化され、2026-10-23 の改訂形で最終受入）。
+- **AC-001**: Completed または Blocked の ECR を持つ Issue に対し、PM が JSON operation 1 回で同一 Issue 番号・同一 `work/issue-N` branch 上に successor generation を作成し、Issue Monitor がそれを launch できる（#4032 / #4064 相当の再現テストで、後継 Issue を作らずに完了する）（検証方法：原典 AC-1。D8 裁定により充足経路は `issue.monitor.requeue`）。
+- **AC-002**: Issue Monitor の FreshRequired launch は unique commits を持つ launch ref に対し needs_human ではなく既存 branch を継承した successor launch を行い、commit を失わない（`launch_runtime.rs` の guard に対する RED → GREEN テスト。live Session 保持時のみ拒否）（検証方法：原典 AC-2）。
+- **AC-003**: `execution.status` の `available_recoveries` に列挙された operation は、現在の session / authority で実際に受理される（列挙と受理の一致テスト）（検証方法：原典 AC-3）。
+- **AC-004**: `pr.list` の応答が「open PR 無し、または PR closed で ahead > 0 の `work/issue-*` branch」を owner Issue・ahead 数・最終 commit 日付付きで返し、PM の Stop reminder がその棚卸しを要求する（検証方法：原典 AC-4）。
+- **AC-005**: SPEC 本文に terminal 化契機の一覧（execution.complete / execution.blocked / reaper による Blocked 化 / Work terminal 化）と各契機の successor 経路が表で記載され、gwt-pm guidance（`pm_guidance.rs`）に後継 Issue 起票禁止条件が追記される（検証方法：原典 AC-5）。
+- **AC-006**: #3906 相当（Blocked、依存 Issue 待ち）が依存解消後、同一 Issue・同一 branch で再開する統合テストが GREEN（検証方法：原典 AC-6）。
+- **AC-007**: Issue #4032 / work/issue-3864 の限定原因分類が file:line 付きの証拠とともに記録され、未確定項目（当時の Host 内部述語・coordinator 詳細・binary SHA）と、plan 着手前に調査しなかった時点違反が明示されている（PM裁定7c528811、原本監査 Issue comment6353608433）。（検証方法：原典 AC-7。状態注記: 2026-10-22 PM 裁定で一度未チェック化され、2026-10-23 の改訂形で最終受入）。
 
 ### Discarded Work 追補（原典 AC-8〜AC-12）
 
-- **AC-008**: Discarded Work の状態が区別される（検証方法：原典 AC-8）。
-- **AC-009**: Discarded Work からの後継可否が明示される（検証方法：原典 AC-9）。
-- **AC-010**: 破棄理由が参照できる（検証方法：原典 AC-10）。
-- **AC-011**: Discarded Work が通常の再開対象に混入しない（検証方法：原典 AC-11）。
-- **AC-012**: 破棄と後継の関係が監査できる（検証方法：原典 AC-12）。
+- **AC-008**: Discarded predecessor を変更せず、既存 launch transaction が一つの後継 Work を作成して新 Session をそこへ所属させる。（検証方法：原典 AC-8）。
+- **AC-009**: 再試行・同時 launch と旧 Work の遅延イベントでも successor の identity と参照が安定する。（検証方法：原典 AC-9）。
+- **AC-010**: fresh launch / activation → ensure → update と検証 receipt が同じ後継 Work を参照し、#3165 相当の deadlock を再現テストで防ぐ。（検証方法：原典 AC-10）。
+- **AC-011**: Done / 異 owner・container / current Session 重複の保護と Discarded 単調性を維持する。（検証方法：原典 AC-11）。
+- **AC-012**: 対象 Rust tests、fmt、clippy と差分レビューが成功し、正本 SPEC と PR に証跡・残件境界を記録する。（検証方法：原典 AC-12）。
 
 ### #4314 追補（原典 AC-13〜AC-17）
 
@@ -156,10 +209,63 @@ Work record が terminal（完了・失敗・中断で終端）になった後�
 
 ## 依存仕様
 
-- managed-hooks-v2（#3248）: 実行の終端検知に関わる hook 基盤。
-- 参照: #4077（terminal Work record により launch が即失敗し claim だけが残った事故。本仕様の動機）、#3885（Issue ウィンドウ一本化。#4074 の着地が reopen の前提として記録されている）。
+- managed-hooks-v2（Issue #3248）: 原典 Related Artifacts の「SPEC 出自: #3248（ECR P8a）」。
+- 参照（原典 Related Artifacts）:
+  - 症状側: #4011 #4029 #3852 #3853 #3725 #3732 #3625 #3696 #4042 #3712
+  - PR 側: #3868 #3835
+  - 修正済み前提: #3457 #3472 #3934 #3964 #3489
+  - 実例: #4032 #4044 #4045 #4064 #4068 #4069
+  - SPEC 出自: #3248（ECR P8a）、#3165 / #3200（Issue Monitor）
+  - コード: `crates/gwt/src/cli/execution_state.rs`、`crates/gwt/src/app_runtime/launch.rs:1163-1290`、`crates/gwt/src/app_runtime/continuation.rs:5457`、`crates/gwt/src/launch_runtime.rs:148,234-266`、`crates/gwt-git/src/pr_status.rs:542-555`、`crates/gwt-git/src/merged_branch_prune.rs:190-204`
+
+## 設計
+
+### terminal 化契機 × successor 経路（原典 AC-5 が SPEC 本文への記載を求める表）
+
+| terminal 化契機 | 到達状態 | successor 経路 | PM の操作 |
+| --- | --- | --- | --- |
+| agent の `execution.complete`（`build.complete` 内の settlement を含む） | Completed | 次の linked-owner launch が `prepare_exact_manual_launch_successor`（`MANUAL_COMPLETED_OWNER_LAUNCH_SOURCE`）で解放 | `issue.monitor.requeue` → Monitor launch |
+| agent の `execution.blocked` | Blocked | 次の linked-owner launch が `prepare_fresh_linked_owner_launch_successor` で解放 | 依存解消を待ってから `issue.monitor.requeue` |
+| startup / scan reaper が dead holder の Active を終端化（`reap_startup_defunct_active_generation`） | Blocked | 既存fresh coordinatorによるsuccessor activationとPrepared continue ready再送を#4734の実HTTP回帰で確認 | original nonceでexecution.continue。失敗launchは既存receiptまたはexact dead-Host proofで回収。証明不能は保持・診断 |
+| `build.complete` が authority ambiguous で失敗し Work だけ terminal 化（#4075 実例） | ECR は Active のまま / Work は terminal | dead holder 経路（`prepare_exact_terminal_active_successor`）、または reaper 経由で Blocked 化してから Blocked 経路 | `issue.monitor.stop` で launch 行を回収してから `issue.monitor.requeue` |
+
+いずれの契機も **後継 Issue（`【#N 後継】`）を起票する理由にはならない**。successor は同一 Issue・同一 `work/issue-N` branch・新 generation で成立する。
+
+### 裁定（原典 Notes）
+
+- PM default ruling (override available) D1: terminal 化は維持し successor を正規化する（PR merge まで Active 維持はしない）。理由: terminal は監査と Stop gate の前提（SPEC-3248、`content_hash` 保護）で、Active 維持は #3725 / #3853 の Work terminal と二重管理になる。
+- PM default ruling (override available) D2: successor は同一 Issue・同一 branch・新 generation とする。理由: generation ledger が既に `predecessor_generation_id` chain を持ち、識別子増殖の根治になる。**ユーザー確認待ち（core spec choice）**。
+- PM default ruling (override available) D3: unique-commit guard は「拒否」から「継承 launch（live Session 保持時のみ拒否）」へ変更する。理由: guard の目的（commit 保護）は継承 launch で満たせ、現状の拒否は PM に別 Issue を作らせているだけ。**ユーザー確認待ち（core spec choice）**。
+- PM default ruling (override available) D4: successor 作成は PM の明示 JSON operation を先行し、Monitor による自動化は自律モード限定の後続 Phase。理由: 自動化は #4042 型の requeue/failed 往復を再演するリスク。
+- PM default ruling (override available) D5: Blocked（依存待ち）は依存解消まで hold し、解消時に successor（FR-007）。
+- PM default ruling (override available) D6: 未着地 branch inventory は `pr.list` に同居させ、専用 operation は作らない。既存の `git_divergence` / `list_remote_work_branches` で実装可。
+- PM default ruling (override available) D7: #4029 は単独 fix のまま先に着地させ、本 SPEC は AC-3 の一致テストだけ持つ。
+
+実装セッションの裁定（2026-09-07、自律実行。上書き可）:
+
+- **D8: FR-001 の `execution.successor`（仮称）は独立 operation として実装しない。** 理由は 3 つ。(1) FR-001 自身が「Continue work と同じ transaction を使い、独自経路を作らない」を要求しているが、その transaction は `prepare_successor` → `activate_successor` を **launch する Host のプロセス内で不可分に**実行するもの（`crates/gwt/src/app_runtime/launch.rs:1155-1290`）である。(2) PM 側で prepare だけ実行すると Prepared successor が残り、#3852 が報告する `manual successor refuses while a Prepared successor or takeover targets the current generation` を再演する。transaction をプロセス跨ぎに割ると FR-001 の目的と逆の結果になる。(3) フェーズ 2 の guard 修正後、PM は **`issue.monitor.requeue` の 1 operation** で同じ結果に到達する（requeue → Monitor の `FreshRequired` launch → launch が successor transaction 全体を同一 Issue・同一 `work/issue-N` branch 上で実行）。AC-1 が要求する結果はこの経路で満たされる。
+- **D9: T-5（#3852 の refuses を本 SPEC の transaction で解消するか、前提にするか）は「前提にする」で確定。** D8 により本 SPEC は Prepared successor を新たに作らないため、#3852 の refuses 条件には触れない。
+
+### 調査で判明している事実（原典）
+
+- 状態 enum: `ExecutionControlStatus { Active, Completed, Blocked }`（execution_state.rs:437-441）。`settle_locked()`（:9731）は `status != Active` なら `AlreadySettled`。`settled_at` 以降は `content_hash` で保護。
+- successor 経路は 3 本: (1) GUI Continue work（`app_runtime/continuation.rs:5457` → `prepare_successor`（Completed 限定、:7234）→ `activate_successor`（:8108）。Blocked predecessor 非対応、PM の JSON operation から呼べない）、(2) fresh linked-owner launch（`app_runtime/launch.rs:1163-1290`、`FreshSuccessorRoute { Blocked, Completed, DeadHolder }`）、(3) startup/scan reaper（`reap_startup_defunct_active_generation()`、dead holder の Active を Blocked に terminal 化）。
+- unique-commit guard: `launch_runtime.rs:148,234-266`。fresh launch で local/remote `work/issue-N` が `origin/<base>` に対し ahead > 0 なら `needs_human: unique commits present on existing launch ref ...` で launch を拒否（既存 worktree の再利用にも進まない）。Monitor は requeue / launch_now / 自律失敗後に `FreshRequired` を付与するため、push 済み commit がある Issue の Monitor 再起動はほぼ必ず needs_human に落ちる。
+- PR inventory も同規則: `gwt-git/src/pr_status.rs:542-555` が Conflicted / CiRed PR に `blocker = owner_relaunch_refused_unique_commits` を付ける。
+- branch prune（#3970、`issue_monitor_worker.rs:998-1041` → `gwt-git/src/merged_branch_prune.rs:190-204`）は unmerged commit を skip するだけで、未着地 branch の棚卸しは存在しない。
+- Blocked successor を PM が起動する経路は launch_now しかなく、`manual successor refuses while a Prepared successor or takeover targets the current generation` で落ちる（#3852）。
+- 要検証の矛盾: #4032 本文は「fresh launch でも同じ record を引く（2 session で再現）」と報告しているが、launch.rs:1163-1290 では Completed / Blocked は successor に解放されるはず。疑い: (i) FreshRequired launch が unique-commit guard で PTY 前に落ちた、(ii) `execution.status` の `diagnose()` が `.gwt/skill-state/execution-control.json` mirror を読み terminal を返し続けた、(iii) #3852 の Prepared successor 残留。plan 着手前に `~/.gwt/logs` で確定する。
+
+上の「要検証の矛盾」に対する原典の AC-7 再調査の結論: **記録された実装再試行は、reaperでBlockedになった旧holderのgenerationに対する、producing bindingを持たないprovider Resumeだった。新しい実装用Active generationが作られないままworkspace.updateが呼ばれ、Active authorityを満たせなかった。** 当時の「fresh launchでも同じrecord」という呼称と、保存された実際の起動modeを区別する。実装用Normal fresh launchが拒否されたという証明は得られていない。（証拠の表と一次資料の位置は原典コメントに残る。）
+
+### 成功基準（原典）
+
+- 後継 Issue（`【#N 後継】`）の起票理由から「record terminal / immutable」が消える。
+- 未着地 branch の最大滞留が 1 PM tick 周期以内に検知される。
+- `available_recoveries` の提示 → 実行で拒否される事例がゼロになる。
 
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4074 から転記（#8148 第10弾）。原典の ID 衝突（FR-015 / FR-016 / AC-15 の再定義）は改番せず出典併記で保持し、D8 裁定を差異注記として記録。
 - v1 r2（2026-12-04）：転記破損の修復。プレースホルダ文になっていた FR-013〜FR-019・FR-5053・FR-5288-R6〜R9・FR-5696-3・FR-5713-1／2 と対応する AC を、原典（Issue #4074 の spec コメント 6354068707 / 6354068974）の文面どおりに復元。あわせて原典 #4314 節の FR-016・AC-16・AC-17 の帰属を正し（AC-016 / AC-017 は #4964 節ではなく #4314 節・追加監査節の基準）、ID 衝突の注記を原典の実態に合わせて更新。要件の意味の変更なし。
+- v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #4074 のコメント 6354068707 / 6354068974）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001、FR-003〜FR-012、AC-001〜AC-012、目的・対象外・用語・振る舞い・依存仕様の参照。FR-002 は要約だった。設計節は無かった）。
