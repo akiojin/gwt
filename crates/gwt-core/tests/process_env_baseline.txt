@@ -395,12 +395,6 @@ process-env-write|crates/gwt/src/cli/execution_state.rs|unset_live_session_env
 process-env-write|crates/gwt/src/cli/execution_state/monitor_duplicate.rs|<module>
 process-env-write|crates/gwt/src/cli/feedback.rs|env_repository_and_capacity_auto_do_not_grant_feedback_auto_authority
 process-env-write|crates/gwt/src/cli/fleet.rs|fleet_collect_keeps_independent_sources_when_bridge_withholds_reply
-process-env-write|crates/gwt/src/cli/hook/action_obligation_stop_check.rs|a_review_dispatch_session_never_blocks_on_producing_obligations
-process-env-write|crates/gwt/src/cli/hook/action_obligation_stop_check.rs|an_ordinary_worktree_still_arms_obligations
-process-env-write|crates/gwt/src/cli/hook/action_obligation_stop_check.rs|completed_session_can_stop_after_pm_verification_follow_up
-process-env-write|crates/gwt/src/cli/hook/action_obligation_stop_check.rs|the_resident_pm_ignores_automatic_prompts_but_keeps_human_issue_requests
-process-env-write|crates/gwt/src/cli/hook/action_obligation_stop_check.rs|the_resident_pm_keeps_issue_updates_until_issue_comment_succeeds
-process-env-write|crates/gwt/src/cli/hook/action_obligation_stop_check.rs|the_resident_pm_never_blocks_on_execution_obligations
 process-env-write|crates/gwt/src/cli/hook/board_reminder/mod.rs|agent_title_summary_missing_stays_silent_for_the_resident_pm_window
 process-env-write|crates/gwt/src/cli/hook/board_reminder/mod.rs|compute_plan_session_start_filters_entries_to_current_workspace_audience
 process-env-write|crates/gwt/src/cli/hook/board_reminder/mod.rs|compute_plan_unassigned_agent_only_reads_broadcast_board_entries
