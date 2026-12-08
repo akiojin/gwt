@@ -8906,10 +8906,25 @@ fn recover_unprojected_workspace_work_events_locked(
         return Ok(false);
     }
 
+    let started = std::time::Instant::now();
+    let candidates = durable_events.len();
+    let past_compaction = durable_events
+        .iter()
+        .filter(|event| !filter.predates_compaction(event))
+        .count();
     let mut rebuilt =
         crate::work_events_intake::refold_work_events_projection(projection, durable_events)?;
     apply_workspace_container_detachments(work_items_path, &mut rebuilt)?;
     let changed = rebuilt.work_items != projection.work_items;
+    // Issue #8121: how often the whole history is folded again, why, and
+    // whether the fold found anything the projection lacked.
+    tracing::info!(
+        candidates,
+        past_compaction,
+        changed,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "work close recovery refolded the projection"
+    );
     if changed {
         *projection = rebuilt;
     }

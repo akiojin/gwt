@@ -1758,11 +1758,24 @@ fn group_additions<'a>(
     group: &str,
     discovered: &'a BTreeMap<String, String>,
 ) -> Option<Vec<&'a str>> {
-    let additions = store.group_sources(group).and_then(|previous| {
-        if previous
-            .iter()
-            .any(|(key, fingerprint)| discovered.get(key) != Some(fingerprint))
-        {
+    let previous = store.group_sources(group);
+    if previous.is_none() {
+        tracing::info!(group, "work events ingest: known sources unreadable");
+    }
+    let additions = previous.and_then(|previous| {
+        let (changed, missing) = known_source_differences(previous, discovered);
+        if changed + missing > 0 {
+            // Issue #8121: which kind of difference turns a pass into a full
+            // rebuild. Every known source differing points at the group's
+            // container context; a few point at the files themselves.
+            tracing::info!(
+                group,
+                known = previous.len(),
+                discovered = discovered.len(),
+                changed,
+                missing,
+                "work events ingest: known sources differ"
+            );
             return None;
         }
         Some(
@@ -1775,6 +1788,22 @@ fn group_additions<'a>(
     });
     store.evict_clean_group_sources(group);
     additions
+}
+
+/// How many known sources were rediscovered with another fingerprint, and how
+/// many were not rediscovered at all.
+fn known_source_differences(
+    previous: &BTreeMap<String, String>,
+    discovered: &BTreeMap<String, String>,
+) -> (usize, usize) {
+    previous.iter().fold(
+        (0, 0),
+        |(changed, missing), (key, fingerprint)| match discovered.get(key) {
+            Some(found) if found == fingerprint => (changed, missing),
+            Some(_) => (changed + 1, missing),
+            None => (changed, missing + 1),
+        },
+    )
 }
 
 /// After an incremental pass: add what was ingested to each derived group.
@@ -3027,6 +3056,22 @@ fn immutable_metadata_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_source_differences_separate_changed_from_missing_sources() {
+        let known = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(key, fingerprint)| (key.to_string(), fingerprint.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let previous = known(&[("a", "1"), ("b", "2"), ("c", "3")]);
+        // An added source is not a difference of a known one.
+        let same = known(&[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")]);
+        assert_eq!(known_source_differences(&previous, &same), (0, 0));
+        let differs = known(&[("a", "1"), ("b", "9")]);
+        assert_eq!(known_source_differences(&previous, &differs), (1, 1));
+    }
 
     #[test]
     fn rebuild_loader_transfers_ref_source_allocations() {
