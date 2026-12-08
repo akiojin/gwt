@@ -409,7 +409,6 @@ process-env-write|crates/gwt/src/cli/hook/board_reminder/mod.rs|intake_session_r
 process-env-write|crates/gwt/src/cli/hook/board_reminder/mod.rs|terminal_work_reminder_suppression_is_session_scoped_and_survives_settlement
 process-env-write|crates/gwt/src/cli/hook/branch_freshness.rs|codex_without_an_exit_status_gets_a_recovery_that_can_record_one
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|degraded_remote_prompt_budget
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|execution_control_lifecycle_blocks_until_settled
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|grok_user_prompt_submit_receipts_the_exact_autonomous_answer
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|intake_shaped_stop_never_hits_the_artifact_gate
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|issue_3777_playwright_rendezvous_marks_actual_dispatcher_entry

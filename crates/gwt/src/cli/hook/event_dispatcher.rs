@@ -3194,23 +3194,24 @@ mod tests {
     // Record blocks Stop until the session settles it, then passes.
     #[test]
     fn execution_control_lifecycle_blocks_until_settled() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
+        let _home = ScopedGwtHome::set(worktree.path());
         let sessions_dir = worktree.path().join(".gwt").join("sessions");
         let mut session = Session::new(worktree.path(), "work/issue-42", AgentId::ClaudeCode);
         session.agent_session_id = Some("agent-exec".to_string());
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_env = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_env = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
         // Launch materialization wrote the record (plain Issue — no
         // build.start was ever called, T-109).
