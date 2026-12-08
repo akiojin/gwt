@@ -745,7 +745,7 @@ fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     /// The Session the fixture's PM is registered as. It is passed directly
     /// to `handle_at`; no process-global session environment is needed.
@@ -1874,7 +1874,7 @@ mod tests {
         let source_env = hermes_source.join(".env");
         std::fs::write(&source_env, b"HERMES_API_KEY=secret\n").expect("Hermes credential");
         let (_env_lock, _fixture_home, _repo, worktree, _target) = pm_refresh_fixture();
-        let _hermes_guard = ScopedEnvVar::set("HERMES_HOME", &hermes_source);
+        let _hermes_guard = ScopedEnvOverride::set("HERMES_HOME", &hermes_source);
 
         refresh_at_safe_boundary(&worktree).expect("initial managed asset refresh");
         let runtime =
