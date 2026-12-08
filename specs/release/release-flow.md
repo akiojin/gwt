@@ -3,11 +3,12 @@ id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
   - 1932
+  - 8213
 supersedes_issues:
   - 1932
   - 1302
@@ -180,6 +181,16 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RS2**: main accepts same-repository develop PRs for compatibility and versioned release PRs whose complete source tree matches their merge base with develop. New feature content and unrelated source branches are rejected. A main base synchronization that leaves the snapshot tree unchanged is permitted.
 - **FR-RS3**: release.yml continues to recognize release branch merge commits. No main-to-develop synchronization is required: source/version edits already reside on develop, and release.yml only creates tags and distribution assets.
 
+### develop へのマージで RC リリースを出す（オーナー指示 2026-12-05、Issue #8213）
+
+実施の時期は、再設計・再構築の後とする。本節は、その時点の到達形を先に定める変更要求である。既存の Prepare Release と Release PR の流れ（FR-RA1〜FR-RS3）をどう扱うか（残すか、置き換えるか）は未決である（下の未整理の点）。
+
+- **FR-RC1**: develop へのマージを契機に、RC リリースを出す。（Issue #8213）
+- **FR-RC2**: RC リリースと正式リリースは、チャンネルを分ける。RC は正式リリースの最新版として扱わない。（Issue #8213「正式リリースとのチャンネルの切り分け」）
+- **FR-RC3**: RC リリースの版番号は、どのマージ（またはビルド）から作られたかを 1 つに特定できる形で付ける。付け方の具体は未決である。（Issue #8213「マージ／ビルド単位の採番」）
+
+未整理の点（本変更要求では決めていない）：(1) RC の版番号の具体の形。(2) チャンネルの分け方の実体（GitHub Release の prerelease の印を使うか、別の経路にするか）。(3) 正式リリースを出す手順（現行の Prepare Release と Release PR）との関係。(4) 版番号の決め方（コミットの種別からの自動判定、FR-RA2）を RC にどう当てるか。(5) RC リリースごとのシンボルの保管（developer-mode の定め）の手順。
+
 ## 受け入れ基準
 
 - **AC-001**: GitHub Release が 5 プラットフォームのダウンロード可能なバイナリを生成する。（検証方法：リリース確認。原典 SC-001）
@@ -197,6 +208,9 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **AC-013**: Issue #5177 AC-2 source gate and release trigger are proven.（検証方法：テスト実行。原典 AC-RS2、原典ではチェック済み）
 - **AC-014**: Issue #5177 AC-3 requires no reverse synchronization because all version/source edits land on develop first.（検証方法：確認。原典 AC-RS3、原典ではチェック済み）
 - **AC-015**: Issue #5177 AC-4 workflow tests and actual release evidence are recorded.（検証方法：証跡確認。原典 AC-RS4、原典では未チェック）
+- **AC-016**: develop へ PR が 1 つマージされると、そのマージに対応する RC リリースが 1 つ作られる。（検証方法：ワークフローの実行結果の確認）（Issue #8213）
+- **AC-017**: RC リリースが、正式リリースの最新版として取得されない。正式のチャンネルを向く利用者には、RC が更新の候補として出ない。（検証方法：RC を出した後の、正式チャンネルでの更新確認の結果）（Issue #8213）
+- **AC-018**: RC リリースの版番号から、元になったマージ（またはビルド）を 1 つに特定できる。（検証方法：版番号とコミットの突き合わせ）（Issue #8213）
 
 ## 非機能要件
 
@@ -220,3 +234,4 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 - 束ね記録（2026-12-04、#8148 第15弾）: Issue #1302（自動更新のレースコンディション修正。原典の仕様 ID は SPEC-1238）を本仕様へ束ねた。照合結果: #1302 の FR-001（GitHub Release をドラフトとして作成し、全アセットのアップロード後にドラフトを解除する）は、本仕様 FR-022（ビルド成果物を GitHub Release にアップロードし、draft 状態を解除）に引き継がれている。FR-003（アセットが存在するキャッシュは 24 時間 TTL）は、installer-and-update（#2041）の FR-001・FR-010（24h TTL キャッシュ）の契約と一致する。FR-002（アセットなしキャッシュの 5 分 TTL）は、ドラフト方式の採用により「アセットのない新バージョンが /releases/latest に見える」状態が通常経路では発生しなくなったため、前提の消滅により引き継がない。#1302 は 2026-03-09 に「Superseded by Unity migration #1553」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-1（GitHub Release および bunx/npx 経由で gwt を配布する、BUILD ドメイン）を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメント（BUILD／DOCKER／DESIGN／SEARCH の 4 ドメインへの分割）で、本仕様の転記注記にも「#1927（インフラ SPEC）のビルド配布部分を継承・拡張したもの」と明記されている。#1927 の残りの US も全て後継が確定している（US-2 は docker-devcontainer-ui、US-3〜US-7 は skill-system-and-hooks、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。
+- v1 r2（2026-12-08、#8149）：オーナー指示（2026-12-05、Issue #8213）を反映し、develop へのマージで RC リリースを出す定め（FR-RC1〜FR-RC3、AC-016〜AC-018）を追加した。実施は再設計・再構築の後。版番号の形、チャンネルの実体、現行の Release PR の流れとの関係は未整理（本文に記録）。変更要求ドラフトであり、決定の原文（DECISIONS.md「リリース方式」）との突き合わせは未了。
