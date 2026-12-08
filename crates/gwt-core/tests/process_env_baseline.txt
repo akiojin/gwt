@@ -439,9 +439,6 @@ process-env-write|crates/gwt/src/cli/hook/mod.rs|with_delivery_source
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|exact_target_user_prompt_submit_verifies_the_delivery_receipt
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_3706_grok_prompt_hook_cannot_ack_a_later_blocked_turn
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|managed_asset_refresh_removes_broken_managed_hermes_credential_links
-process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|missing_upstream_warns_without_blocking_stop
-process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|open_obligation_blocks_until_commit_and_push_readback
-process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|unreadable_exact_pending_shard_blocks_stop
 process-env-write|crates/gwt/src/cli/hook/worktree.rs|registered_pm_cd_boundary_survives_an_unrelated_cwd
 process-env-write|crates/gwt/src/cli/index/mod.rs|cancel_issues_records_request_without_bootstrapping_python
 process-env-write|crates/gwt/src/cli/index/mod.rs|run_rebuild_coordinates_and_reports_per_action_result

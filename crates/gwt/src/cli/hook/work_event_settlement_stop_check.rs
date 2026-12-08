@@ -110,7 +110,7 @@ mod tests {
         save_work_event_settlement_record,
     };
     use gwt_core::{
-        test_support::{ScopedEnvVar, ScopedGwtHome},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
         workspace_projection::{
             WorkEvent, WorkEventKind, WorkspaceJournalEntry, WorkspaceStatusCategory,
         },
@@ -171,8 +171,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         let updated_at = gwt_core::timestamp::UtcTimestamp::now();
         let mut event = WorkEvent::new(WorkEventKind::Done, "work-unreadable-stop", updated_at);
@@ -228,8 +227,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedGwtHome::set(home.path());
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         fixture.append_event("terminal-update-awaiting-delivery");
         let opened = save_work_event_settlement_record(&fixture.repo, "session-a", true)
@@ -292,13 +290,15 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = [
+            gwt_agent::GWT_SESSION_ID_ENV,
+            gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            "CODEX_THREAD_ID",
+        ]
+        .map(ScopedEnvOverride::unset);
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         fixture.append_event("terminal-update-without-upstream");
         save_work_event_settlement_record(&fixture.repo, "session-warning", true)
