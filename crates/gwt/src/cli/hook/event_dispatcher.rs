@@ -2473,26 +2473,27 @@ mod tests {
     /// waiting UI while some other guard debates the same call.
     #[test]
     fn pre_tool_use_converts_an_autonomous_question_before_any_other_policy() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
         init_git_repo(worktree.path());
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
+        let _home = ScopedGwtHome::set(worktree.path());
         let session_id = "session-question-guard";
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id);
         let runtime_path = worktree.path().join("runtime.json");
         let before = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Idle);
         before.save(&runtime_path).unwrap();
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let _autonomous =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
         let _autonomous_issue =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
 
         let input = serde_json::json!({
             "tool_name": "AskUserQuestion",
@@ -2521,22 +2522,23 @@ mod tests {
     /// tool passes straight through.
     #[test]
     fn pre_tool_use_leaves_a_human_driven_question_alone() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
         init_git_repo(worktree.path());
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
-        let _runtime_path = ScopedEnvVar::unset(GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let _autonomous =
-            ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+            ScopedEnvOverride::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
         let _autonomous_issue =
-            ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
+            ScopedEnvOverride::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
 
         let input = serde_json::json!({
             "tool_name": "AskUserQuestion",
@@ -2773,22 +2775,23 @@ mod tests {
     /// boundary, so it survives context compaction.
     #[test]
     fn session_start_injects_the_autonomous_decision_policy() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
         init_git_repo(worktree.path());
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-policy");
-        let _runtime_path = ScopedEnvVar::unset(GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-policy");
+        let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let _autonomous =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
         let _autonomous_issue =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
 
         let output =
             handle_with_input("SessionStart", "{}", worktree.path(), None).expect("hook output");

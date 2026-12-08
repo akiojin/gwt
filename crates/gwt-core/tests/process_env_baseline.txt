@@ -417,12 +417,9 @@ process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|issue_5248_hook_de
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|issue_7312_stale_reviewed_sha_remediation_is_not_reinjected_during_verification
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|peer_messages_reach_only_registered_pm_prompts_without_consumption
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pm_reporting_receipt_does_not_delay_the_live_runtime_notice
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pre_tool_use_converts_an_autonomous_question_before_any_other_policy
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pre_tool_use_keeps_recovery_reachable_for_stale_binding_without_a_host_bridge
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pre_tool_use_leaves_a_human_driven_question_alone
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_delivers_the_registered_agents_personality
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_injects_standing_user_instructions_for_the_pm
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_injects_the_autonomous_decision_policy
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_legacy_pending_goal_when_started_from_subdirectory
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_pending_goal_from_dispatch_worktree
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_keeps_board_context_when_runtime_writer_deadline_expires
