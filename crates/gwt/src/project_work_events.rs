@@ -1255,7 +1255,10 @@ where
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             for name in vanished_refs {
-                if store.group(&name).is_some_and(|group| group.sources > 0) {
+                if store.group(&name).is_some_and(|group| group.sources > 0)
+                    && (rebuild_required
+                        || !vanished_ref_is_redundant(project_root, &mut store, &name, &ref_scans))
+                {
                     rebuild_required = true;
                     summary.note_rebuild_trigger(WorkEventsRebuildCause::RefVanished, Some(&name));
                 }
@@ -2021,6 +2024,78 @@ fn read_ref_batch(
         requires_rebuild,
         rebuild_group,
     })
+}
+
+/// Surviving refs consulted for a vanished ref's sources.
+const VANISHED_REF_WITNESSES: usize = 4;
+
+/// Whether dropping the vanished ref `group` leaves the fold unchanged. A ref
+/// source resolves the same from every ref, and identical copies beyond the
+/// second never change the fold, so the group is redundant once every source
+/// it held is still held twice. The largest surviving refs are the ones that
+/// merged it; anything short of proof keeps the rebuild.
+fn vanished_ref_is_redundant(
+    project_root: &Path,
+    store: &mut WorkEventsIntakeStore,
+    group: &str,
+    survivors: &[RefScan],
+) -> bool {
+    let Some(refname) = group.strip_prefix(SOURCE_REF) else {
+        return false;
+    };
+    // Only a ref folded at its current commit is a witness: its copies are
+    // already part of the projection whatever happens later in this pass.
+    let mut witnesses = survivors
+        .iter()
+        .filter_map(|scan| {
+            let held = store.group(&scan.group)?;
+            (held.snapshot.as_deref() == Some(scan.snapshot.as_str()))
+                .then_some((held.sources, scan))
+        })
+        .collect::<Vec<_>>();
+    witnesses.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.refname.cmp(&right.1.refname))
+    });
+    witnesses.truncate(VANISHED_REF_WITNESSES);
+    let commits = witnesses
+        .iter()
+        .map(|(_, scan)| scan.commit.clone())
+        .collect::<Vec<_>>();
+    let context = container_context(origin_ref_execution_container(refname).as_ref());
+    let Some(held) = store.group_sources(group) else {
+        return false;
+    };
+    let mut copies = HashMap::<&str, usize>::with_capacity(held.len());
+    let listed = gwt_git::blob::work_event_blobs_batch(
+        project_root,
+        &commits,
+        EVENTS_TREE_PATH,
+        EVENTS_TREE_DIR,
+        |descriptors_by_ref| {
+            for descriptor in descriptors_by_ref.iter().flatten() {
+                let key = format!("{group}:{}", descriptor.path);
+                if let Some((key, fingerprint)) = held.get_key_value(&key) {
+                    if *fingerprint == source_fingerprint_in_context(&descriptor.oid, &context) {
+                        *copies.entry(key.as_str()).or_default() += 1;
+                    }
+                }
+            }
+            HashSet::new()
+        },
+    );
+    let redundant = listed.is_ok() && held.keys().all(|key| copies.get(key.as_str()) >= Some(&2));
+    tracing::info!(
+        group,
+        sources = held.len(),
+        witnesses = commits.len(),
+        redundant,
+        "work events ingest: vanished ref checked against surviving refs"
+    );
+    store.evict_clean_group_sources(group);
+    redundant
 }
 
 /// A fetched Git object is immutable, but a ref can move while its payloads
@@ -4735,6 +4810,130 @@ mod tests {
             .work_items
             .iter()
             .any(|item| item.id == "work-origin-legacy-delete"));
+    }
+
+    /// Commit one legacy event source and point `refs` at that commit.
+    fn repo_with_origin_refs_sharing_one_source(repo: &Path, refs: &[&str]) {
+        std::fs::create_dir_all(repo).expect("repo dir");
+        init_repo(repo);
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "-b", "work/shared-origin-legacy"])
+            .current_dir(repo));
+        let legacy = repo.join(EVENTS_TREE_PATH);
+        std::fs::create_dir_all(legacy.parent().unwrap()).expect("work dir");
+        std::fs::write(
+            &legacy,
+            format!(
+                "{}\n",
+                event_line(
+                    "evt-origin-shared",
+                    "work-origin-shared",
+                    "Shared origin legacy",
+                    "2026-08-12T06:45:00Z",
+                )
+            ),
+        )
+        .expect("legacy source");
+        run(gwt_core::process::hidden_command("git")
+            .args(["add", EVENTS_TREE_PATH])
+            .current_dir(repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["commit", "-m", "origin legacy"])
+            .current_dir(repo));
+        for name in refs {
+            run(gwt_core::process::hidden_command("git")
+                .args(["update-ref", &format!("refs/remotes/origin/{name}"), "HEAD"])
+                .current_dir(repo));
+        }
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "main"])
+            .current_dir(repo));
+        std::fs::create_dir_all(repo.join(".gwt/work")).expect("complete local source discovery");
+    }
+
+    fn folded_work_items(work_items_path: &Path) -> serde_json::Value {
+        let projection =
+            gwt_core::workspace_projection::load_workspace_work_items_from_path(work_items_path)
+                .unwrap()
+                .unwrap();
+        serde_json::to_value(&projection.work_items).expect("work items json")
+    }
+
+    /// Issue #8121: a merged branch's ref disappears on almost every fetch. Its
+    /// sources are still held by the refs that merged it, and copies beyond the
+    /// second never change the fold, so the pass must stay incremental.
+    #[test]
+    fn vanished_ref_whose_sources_survive_in_two_refs_keeps_the_pass_incremental() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        repo_with_origin_refs_sharing_one_source(
+            &repo,
+            &["work/merged-and-deleted", "develop", "work/merged-it"],
+        );
+        let work_items_path = temp.path().join("state/works.json");
+        let state_path = temp.path().join("state/work-events-intake.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &work_items_path, &state_path)
+                .projection_rebuilt
+        );
+
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "-d",
+                "refs/remotes/origin/work/merged-and-deleted",
+            ])
+            .current_dir(&repo));
+        let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+
+        assert!(
+            !summary.projection_rebuilt && summary.rebuild_trigger.is_none(),
+            "two surviving copies make the vanished ref redundant: {summary:?}"
+        );
+        let fresh_items = temp.path().join("fresh/works.json");
+        let fresh_state = temp.path().join("fresh/work-events-intake.json");
+        ingest_project_work_events_paths(&repo, &fresh_items, &fresh_state);
+        assert_eq!(
+            folded_work_items(&work_items_path),
+            folded_work_items(&fresh_items),
+            "the incremental state equals a derivation that never saw the ref"
+        );
+        let next = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(
+            !next.projection_rebuilt,
+            "the vanished group left the store: {next:?}"
+        );
+    }
+
+    /// One surviving copy is not proof: the fold counts the second copy.
+    #[test]
+    fn vanished_ref_with_a_single_surviving_copy_still_rebuilds() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        repo_with_origin_refs_sharing_one_source(&repo, &["work/merged-and-deleted", "develop"]);
+        let work_items_path = temp.path().join("state/works.json");
+        let state_path = temp.path().join("state/work-events-intake.json");
+        ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "-d",
+                "refs/remotes/origin/work/merged-and-deleted",
+            ])
+            .current_dir(&repo));
+        let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+
+        assert!(summary.projection_rebuilt, "{summary:?}");
+        assert_eq!(
+            summary
+                .rebuild_trigger
+                .as_ref()
+                .map(|trigger| trigger.cause),
+            Some(WorkEventsRebuildCause::RefVanished)
+        );
     }
 
     #[test]
