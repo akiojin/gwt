@@ -15839,6 +15839,7 @@ mod tests {
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the shutdown signal decides.
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     }
@@ -22572,6 +22573,7 @@ command = "my-agent-cli"
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the shutdown signal decides.
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     }

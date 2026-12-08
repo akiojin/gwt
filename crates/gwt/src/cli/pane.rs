@@ -5064,6 +5064,7 @@ mod tests {
                     {
                         break;
                     }
+                    // test-hygiene: allow-short-duration Spacing of the fixture's unrelated frames; the client's own deadline decides.
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             });
