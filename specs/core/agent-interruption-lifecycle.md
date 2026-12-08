@@ -2,7 +2,7 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -166,10 +166,10 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-017**（原典 AS-15）: 最初の連続 interruption で exact resume prerequisites が揃うとき、Interrupted を確定すると同一 window / conversation を一度 auto-resume する。
 - **AC-018**（原典 AS-16）: auto-resume 後に二度目の連続 interruption が発生し連続回数が 2 に達すると、それ以上 auto-resume せず INTR と detail を保持し、manual Resume 導線を示す。
 - **AC-019**（原典 AS-17）: exact provider id がない、worktree がない、または duplicate live conversation があるとき、Interrupted を確定しても auto-resume を試行せず、理由を表示して別 conversation を起動しない。
-- **AC-020**（原典 AS-18）: completed provider Stop boundary または user の manual Restart / Resume が成功すると、連続 interruption count は 0 に reset される。
+- **AC-020**（原典 AS-18）: Given completed provider Stop boundary または user の manual Restart / Resume が成功する、When interruption counter を更新する、Then連続 interruption count は 0 に reset される。
 - **AC-021**（原典 AS-19）: Issue Monitor 対象 Agent が interruption retry を使い切ると、terminal INTR が確定したとき Issue Monitor は agent failure として扱い、Issue / Work の完了にはせず、current app session では INTR window（input は有効のまま）、detail、Restart / Work Resume 導線を保持して自動 Close しない。
 - **AC-022**（原典 AS-20）: user が明示 STOP または Close を行った後に late PTY status event が到着しても、explicit intent が優先され、Interrupted auto-resume は発動しない。
-- **AC-023**（原典 AS-21、#3504）: live Claude Code または Codex Agent pane で supported tool-approval prompt が完全に描画されると、backend は window を `Waiting` に分類し、project-scoped `pane.list` は manual / Issue Monitor-launched のいずれの pane でも `waiting` を報告する。
+- **AC-023**（原典 AS-21、#3504）: Given a live Claude Code or Codex Agent pane, When a supported tool-approval prompt is fully rendered, Then the backend classifies the window as `Waiting` within the same rendered-output update and project-scoped `pane.list` reports `waiting` for either a manual or Issue Monitor-launched pane.
 - **AC-024**（原典 AS-22、#3504）: 分類された approval wait があるとき、operator が prompt を submit / cancel する、trusted provider progress hook が到着する、または PTY が terminal state に達すると、approval overlay は消去され、window は lifecycle と hook evidence が示す state へ戻る。
 - **AC-025**（原典 AS-23、#3504）: 一つの approval-wait episode で provider が同じ prompt を繰り返し再描画しても、clients は一つの effective transition を受け取り、既存の attention toast は繰り返されない。window が approval wait を離れて再び入った場合は新しい attention toast が許される。
 - **AC-026**（原典 AS-24、#3504）: 通常の長時間出力、approval 文言に言及する prose、部分的に描画された prompt、unsupported provider、non-Agent pane の出力は分類されても window を `Waiting` に変更しない。
@@ -250,3 +250,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 ## 変更履歴
 
 - 2026-12-04: Issue #3340 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：機能要件 0 行・受け入れ基準 2 行（計 2 行）の文面を、原典（Issue #3340 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
