@@ -3,7 +3,7 @@ id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -16,7 +16,7 @@ supersedes_issues:
 
 # PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 
-> 転記注記: 本ファイルは Issue #3431 の 2026-11-25 再投稿コメント 9 件（comment 7172888327、7172888817、7172889257、7172889659、7172890214、7172890904、7172891464、7172891848、7172892268）に格納された spec artifact（全 9 分割）を正本として転記したものである。原典が非常に大きいため、本転記は全 FR ID とその要件文を保持しつつ、各 Addendum の背景・配送証跡・実装証拠は要約形で転記した（原文の規範文は保持し、証跡記録は状態注記へ集約）。原典の FR は FR-001〜FR-171（FR-144 は原典に存在しない）および FR-3431-P1〜P4、FR-3431-R1〜R8、FR-3932-001〜003、FR-CHAT-1 の各系列である。2026-08-07 Addendum の要件は当初 FR-029〜034 と番号衝突していたため Current Baseline の裁定で FR-064〜070 へ採番し直されており、本転記もその番号に従う。受け入れ基準は、原典が traceability の正本と定める Stable Acceptance Index と基礎シナリオ、RPT / RPT-F の AC を AC-001〜AC-060 へ対応付けた。各 Addendum 固有の stable acceptance scenario（AS-PM- 接頭辞の 178 ID、AC-3431- 接頭辞等）は原典 ID のまま各節の要約内に保持した。原典のチェック欄は持ち越していない。
+> 転記注記: 本ファイルは Issue #3431 の 2026-11-25 再投稿コメント 9 件（comment 7172888327、7172888817、7172889257、7172889659、7172890214、7172890904、7172891464、7172891848、7172892268）に格納された spec artifact（全 9 分割）を正本として転記したものである。原典が非常に大きいため、本転記は全 FR ID とその要件文を保持しつつ、各 Addendum の背景・配送証跡・実装証拠は要約形で転記した（原文の規範文は保持し、証跡記録は状態注記へ集約）。原典の FR は FR-001〜FR-171（FR-144 は原典に存在しない）および FR-3431-P1〜P4、FR-3431-R1〜R8、FR-3932-001〜003、FR-CHAT-1 の各系列である。2026-08-07 Addendum の要件は当初 FR-029〜034 と番号衝突していたため Current Baseline の裁定で FR-064〜070 へ採番し直されており、本転記もその番号に従う。受け入れ基準は、原典が traceability の正本と定める Stable Acceptance Index と基礎シナリオ、RPT / RPT-F の AC を AC-001〜AC-060 へ対応付けた。各 Addendum 固有の stable acceptance scenario（AS-PM- 接頭辞、AC-3431- 接頭辞等）は、原典の ID のまま受け入れ基準の節の末尾に収録した（要約の行は索引として残してある。扱いは判断待ち）。原典のチェック欄は持ち越していない。
 >
 > 束ね注記（#3494）: Issue #3494 は本文で「WITHDRAWN — #3431 へ再集約（2026-08-09 ユーザー裁定）」と宣言され close された re-scope 分割先であり、その内容（FR-001〜098 / Phase 1〜20）は本 SPEC が唯一の正本として保持する。したがって #3494 は独立ファイルを作らず本ファイルへ束ねた（対応表は specs/MIGRATION.md）。
 >
@@ -341,6 +341,11 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-3932-002**: Dedupe は pane-scoped でなければならない（MUST）。連続する Idle observations は再通知せず、新しい Running → Idle edge がその pane を rearm する。Waiting（quota または human prompt）、PM 自身の pane、non-Agent panes は idle notification を作ってはならない（MUST NOT）。
 - **FR-3932-003**: Pending idle edges は busy PM、recent loop clocks、unsent composer input を生き延び、別 pane の notification を失わずに coalesce しなければならない（MUST）。Monitor tick から独立に再評価し、最初の quiet eligibility で 1 回配送する。既存 quiet timestamps と permission/submit boundaries は権威のままである。
 - **FR-CHAT-1**: PM ウィンドウは Issue #7007 FR-001 に従い Home を既定とし、Home からツールバーの Chat または Home の作成入口を 1 操作で選ぶとチャット形式へ到達できる。PM セッション再束縛時も Home 既定を維持し、新しいセッションの会話へ切り替える。ユーザー発言は右寄せ、PM 応答は左寄せの会話バブルで時系列に並べ、PM 応答の Markdown（見出し・箇条書き・表・コード・リンク）を整形して描画する。
+- **FR-CHAT-2**: チャット表示には provider のターミナル出力（ANSI 制御列、スピナー、ツール呼び出しの `⏺ Bash(...)` / `⎿` 行、hook 注入文、Stop hook の feedback、自動 tick のプロンプト）を出さない。会話は構造化された会話記録（ユーザー発言と、ユーザー向けの PM 応答本文）から描画する。
+- **FR-CHAT-3**: 入力欄（下部固定）から送信したテキストと添付画像は PM に届く。添付画像はユーザー側のバブルにサムネイルで表示する。
+- **FR-CHAT-4**: 生のターミナル表示は Works 側の PM 行から開ける（#4777 の Works / タブ面）。PM ウィンドウのチャット表示とは別の面とする。
+- **FR-CHAT-5**: チャット形式の PM 主画面は、既承認の「ユーザー依頼タスク / 継続追跡（2026-11-02 interview）」の Tasks 中心表示と一体とする。会話中に受理した依頼は同じ画面の Tasks 欄（状態・担当・完了チェック）に反映し、Task から該当する会話へ戻れる。PM 主画面を 2 つ作らない。
+- **FR-CHAT-6**: 判断依頼（kind decision）は AC-3431-ASK-3 の選択ボタンとしてチャット内に描画する。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B11）
 
@@ -362,6 +367,14 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-180**: PM が課題の優先度を変えるときは、待ち行列を直接書き換えず、型つきの指示と CAS（compare-and-swap）ガードを通す。ユーザーの固定指定とぶつかる変更は、ユーザーの固定指定の保護（#7007 項目159、specs/core/frontend-protocol.md）により判断待ちへ回す（#7007 項目176）
 - **FR-181**: PM のセッションが使う実行環境は、プロジェクト側の優先度リストとは別に、端末設定（アプリ設定の「あなたの PM」）に PM 専用の実行環境リストとして持つ。作法はプロジェクト側と同じとし、並び順＝優先度として、使えないものを飛ばして最初に使えるものを選ぶ。初期値は、初回セットアップで登録したアカウントから自動で作る。プロジェクトが無い・開いていない状態でも PM が動けることが、この置き場の理由である（#7007 項目194）
 - **FR-182**: PM 専用の実行環境リストにも、最後の1件では「外す」を無効にし理由を出すガードを適用する（プロジェクト側の項目220と同じ）。候補の試行はリストの先頭から順に行い、制限中などのフラグで候補を事前に除外しない（#7007 項目194への項目233・243の補足）
+
+### 2026-11-09 追記: ユーザーへの質問は選択形式を既定にする（FR-ASK-CHOICE）（原典）
+
+- **FR-ASK-CHOICE**: PM がユーザーに判断・確認を求めるときは、選べる答えが列挙できる限り、provider ネイティブの選択 UI（Claude Code の AskUserQuestion 等、gwt の PM チャット/Reports の選択ボタン）で 2〜4 個の選択肢を提示する。推奨案を先頭に置いて「(推奨)」と明示し、各選択肢には結果の違いを 1 行で書く。自由入力は「その他」として常に残す。選択 UI の無い provider/面では、番号付き選択肢と、番号だけで答えられる回答方法を示す。
+
+### Issue #3823: PM title activity isolation（原典）
+
+- **FR-PM-TITLE-3823**: PM window titles must always retain `Project Manager` alongside any assigned name. Their changing activity must come only from a closed mapping of canonical operations executed by the registered PM, never from Board bodies, conversation text, generic worker purpose/title fields, or free-text PM reports. Running/Idle/Error stay in the existing status badge. Activities from a previous Session or before the current runtime started must be ignored at launch and restore; the safe initial activity is Starting. Both legacy and project-owner workspace projections must apply this contract.
 
 ## 受け入れ基準
 
@@ -438,6 +451,595 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **AC-065**: PM の優先度変更が型つき指示＋CAS ガードを通り、ユーザーの固定指定とぶつかる変更は直接変更されず判断待ちへ回る。（検証方法：優先度変更の操作確認）（#7007 項目176）
 - **AC-066**: アプリ設定の「あなたの PM」に PM 専用の実行環境リストがあり、並べ替え・追加・外すができる。最後の1件は「外す」が無効で理由が表示される。プロジェクトが無い・開いていない状態でも PM が動ける。（検証方法：設定画面の表示と操作の確認）（#7007 項目194）
 
+### 2026-08-07 Addendum: Unified Delivery Lifecycle and Actionable Ownership ＞ Stable Acceptance Scenarios（原典）
+
+- **AS-PM-LIFECYCLE-IDENTITY**: layout root、linked worktree、detached PM、fresh HOMEから同一Issueを観測すると、同じproject store、Issue owner、logical Workへ解決し、active Workは一つだけである。
+- **AS-PM-LIFECYCLE-ACTION**: agentがReady PR Gate未達で停止しようとすると、次操作のない終了は拒否される。自力解消可能なら同じagentが継続し、UI目視または不可逆判断だけがNeedsHumanとなる。
+- **AS-PM-LIFECYCLE-DELIVERY**: 全Gate通過後、PR作成、CI/review対応、auto-merge、merged readback、Delivered化まで追加のユーザー指示なしで進む。Issue openは許容するがmerge後ahead commitはNeedsHumanとなる。
+- **AS-PM-LIFECYCLE-RECOVERY**: rate limit、agent crash、pane停止、question waitの各経路でECR、Monitor、slotが一度だけ収束し、NeedsHuman回答後は同じexecution checkpointから再開する。
+- **AS-PM-LIFECYCLE-RECONCILE**: stale Active、terminal launch index、PR link欠落、owner表記差はdry-runで同じrepair planを返し、安全条件を満たす場合だけ冪等に修復する。dirtyまたは競合状態は変更しない。
+- **AS-PM-LIFECYCLE-MIGRATE**: 旧storeをhash付きquarantineへ退避し、projection再構築を再実行しても同じ結果になる。破損入力、writer競合、readback不一致はfail closedとなる。
+- **AS-PM-LIFECYCLE-CLEANUP**: 7日未満、dirty、unpublished、live sessionありのresourceは削除されず、全条件を満たすresourceだけが整理される。
+- **AS-PM-LIFECYCLE-VIEW**: WorkとMonitorは同じLifecycleSnapshot revisionから同一phase、consistency、responsible party、next actionを表示する。
+
+### 2026-08-07 Addendum — PM Agent Command Plane ＞ Stable Acceptance Scenarios（原典）
+
+- **AS-PM-CONTROL-INSTRUCT**: PM が実行中 Agent に追加指示を発行すると、command idが永続化され、安全境界で対象 Agent だけに提示され、Agent はaccepted receiptと反映予定checkpointを返す。
+- **AS-PM-CONTROL-ACK**: Agent がcommandを拒否または完了すると、理由、current phase、safe checkpoint、responsible party、next actionがPMからreadbackでき、receiptの重複送信は一つへ収束する。
+- **AS-PM-CONTROL-LIFECYCLE**: PM がpause → resume、stop → restart、reassignを実行すると、対象executionだけが安全に遷移し、無関係なpane / Workは継続し、同一作業の二重実行は発生しない。
+- **AS-PM-CONTROL-GATE**: 未読 blockerまたはpending stopがあるAgentがdone、verify、PR、merge、execution completeへ進もうとすると、遷移はfail closedとなり、必要なcommand receiptまたはPM操作が構造化される。
+- **AS-PM-CONTROL-RECOVERY**: Agent crash、rate limit、runtime socket障害、PM再起動後もpending commandとreceiptは失われず、exact successor generationがsafe checkpointから一度だけ再開する。
+- **AS-PM-CONTROL-AUTH**: stale / foreign / ambiguous identityへのcommandは拒否され、対象外Agentに副作用がなく、拒否理由と監査履歴が残る。
+- **AS-PM-CONTROL-VIEW**: PM画面とcanonical status operationは同じrevisionからcommand状態、ACK、deadline、responsible party、next actionを表示し、cancel / replace / escalateの操作結果をreadbackできる。
+
+### 2026-08-07 Addendum — Generic PM Application Control Plane ＞ Stable Acceptance Scenarios（原典）
+
+- **AS-PM-APP-NON-GWT**: gwt以外のrepositoryを開いてPMへ操作を依頼すると、Target Project自身のinstructions / skills / manifestsが使われ、gwt repository固有rulesやpathへアクセスせず、Agent・Issue・Work・PR操作がexact projectへ作用する。
+- **AS-PM-APP-SELF-HOSTED**: gwt repositoryをTarget Projectとして開くと、Host ApplicationとTarget Projectのidentityは分離されたまま、同じcapability / receipt contractでgwt自身を開発できる。
+- **AS-PM-APP-CATALOG**: PMが「何を操作できるか」を照会すると、利用可能operation、scope、effect、confirmation、restart impact、owner、input schemaがcurrent versionから返り、unsupported operationは候補と理由付きで拒否される。
+- **AS-PM-APP-SETTINGS**: PMがproject-scopedの可逆設定を変更すると、effective preview→validate→apply→readbackが一つのreceiptに残る。validationまたはpersistが失敗すると旧設定へ戻り、secretはどの出力にも現れない。
+- **AS-PM-APP-RUNTIME**: PMがproject focus、view detach、project close、daemon reconnect / restartを実行すると、各意味論が区別され、対象外project / Agentは継続し、restart impactと復旧結果がreadbackされる。
+- **AS-PM-APP-SAFETY**: protectedまたはdestructive操作に有効なpre-authorizationもuser confirmationも無い場合、mutationは0件でNeedsHumanとなりslotを解放する。回答後は同じplanned actionが一度だけ実行される。
+- **AS-PM-APP-ISOLATION**: 同じ名前のbranch / windowを持つ複数projectと複数clientが存在しても、explicit repo / project / session identityに一致する対象だけが変更され、app-global actionは明示scope無しでは拒否される。
+- **AS-PM-APP-TRANSACTION**: 複数subsystemを跨ぐ操作が途中で失敗すると、rollback可能なeffectは復元され、復元不能なeffectはstructured partial receipt、responsible party、next safe operationを返す。再送は同じreceiptへ収束する。
+- **AS-PM-APP-OWNER-INTEGRATION**: PM経由とGUI / CLI直接操作が同じdomain service、gate、revision、auditを通り、設定・Monitor・Agent・PRにPM専用の別正本を作らない。
+- **AS-PM-APP-RECOVERY**: PM、gwtd、GUI、Agentのいずれかがcrash / restartしてもplanned actionとreceiptは復元され、stale ownerや別projectがoperationを継続できない。
+
+### 2026-08-07 Addendum — Generic PM Application Control Plane ＞ Additional acceptance matrix（原典）
+
+- **AS-PM-APP-ACTIVE-TAB-RACE**: project Aのclient / PM requestを受付後にprocess-global active tabがBへ切り替わっても、status / settings / restart / priority / launch / notificationはAだけへ作用する。
+- **AS-PM-APP-STALE-PRINCIPAL**: stale registration、foreign root / symlink alias / session / worktree / host instance、古いruntime generation / capability epochでmutationすると、全component stateはbyte-identicalのままrefusal receiptが返る。
+- **AS-PM-APP-DAEMON-DEGRADED**: daemon不在時はreadがdegradedであることを明示し、protected mutationはlocal fallbackせず、responsible ownerとreconnect / retry導線を返す。
+- **AS-PM-APP-POLICY-RESOLUTION**: non-gwt Target Projectではそのprojectのinstructions / skills / runner / PR policy revisionがreceiptに残り、gwt固有policyが混入しない。
+
+### PM Completion Certification and Fenced Close (2026-08-07) ＞ Acceptance scenarios — PM verified close（原典）
+
+- **AS-PM-CLOSE-MERGED**: Given a producing agent whose acceptance checks pass and whose PR is merged into the expected base, when PM resolves a current Completion Certificate and requests close, then the peer pane, session, Monitor slot, and Work projection converge to one terminal receipt without user intervention.
+- **AS-PM-CLOSE-OPEN-PR**: Given an idle agent with a Draft/open/closed-unmerged PR or no PR, when PM evaluates close, then close is refused without mutation and diagnostics name the missing owner/action; idle alone never grants eligibility.
+- **AS-PM-CLOSE-STALE-EVIDENCE**: Given HEAD, verification, PR, target revision, PM registration generation, or agent session generation changed after certification, when close is attempted, then the certificate is stale, no pane or Monitor state changes, and PM must re-resolve evidence.
+- **AS-PM-CLOSE-CANCEL**: Given unfinished work must stop, when PM selects cancel/stop rather than complete, then code and logs are preserved, the reason and next owner are durable, and no completion/merge claim is produced.
+- **AS-PM-CLOSE-RECONCILE**: Given close acknowledgement times out after a partial effect, when PM retries with the same idempotency key, then Host re-reads canonical state and returns the existing receipt or finishes missing projections without requeue or duplicate terminalization.
+- **AS-PM-CLOSE-PARITY**: The merged-close, refusal, stale-evidence, and reconcile scenarios pass against both a non-gwt fixture repository and the gwt self-hosted repository using only Target adapters for project-specific rules.
+
+### 2026-08-10 Addendum — Resident-loop continuity（定期 wake・subscribe fallback・park 判定是正） ＞ Stable Acceptance Scenarios（原典）
+
+- **AS-PM-WAKE-PERIODIC**: Given Monitor enabled・キュー非空・PM が park 済み・新規 signal 差分なし, when daemon scan tick が経過する, then PM pane に wake prompt が注入され、次周回で supervision（Board/pane 照合）が実行される。
+- **AS-PM-WAKE-RUNTIME**: Claude Code PM / Codex PM のどちらで起動しても、外部手作業なしに periodic wake が成立する（Claude は harness ジョブ、Codex は daemon 経路）。
+- **AS-PM-SUBSCRIBE-FALLBACK**: Given daemon endpoint 未登録, when 周回が daemon.subscribe に失敗する, then 同一周回内で polling reconcile が完了し、degraded 表示を伴って周回が成功として記録される。
+- **AS-PM-PARK-HELD**: Given error pane または承認待ち pane が存続, when 空周回が連続する, then park 計数は上限に達せず、PM は周回を継続する。
+
+### 2026-08-10 Addendum: PM が自律主体でなく指示待ち窓口に退行する（実測） ＞ Stable Acceptance Scenarios（原典）
+
+- **AS-PM-AUTONOMY-001**: Given PM が起動し queue に意味的優先順位が未設定, when 1 周目の reconcile が完了する, then PM はユーザーへ選択肢を問わずに priority を決定・書き込み・readback し、順序理由を durable note に残した上で、実行結果として報告する。
+- **AS-PM-AUTONOMY-002**: Given signal 差分ゼロの cold start 周回, when PM が周回する, then standing mandate（priority 検査・curation・supervision）が実行され、「差分なし」を理由にした待機応答は発生しない。
+- **AS-PM-AUTONOMY-003**: Given PM が可逆かつ owner scope 内の作業を検出, when その作業が standing mandate に属する, then PM は実行してから報告し、事前の可否確認を行わない。不可逆・product 判断・NeedsHuman のみが事前提示の対象になる。
+- **AS-PM-CONFIG-001**: `issue.monitor.config.set` の `enabled` / `autonomous_mode` を ON にする権限について、guidance 文面と gwtd 実装の判定が一致し、PM から ON にできない場合は Monitor 無効状態が NeedsHuman として提示される。
+- **AS-PM-SUBSCRIBE-WIN**: Given Windows の PM session, when `daemon.subscribe` が platform 未実装で失敗する, then 同一周回内で polling reconcile が完了し、periodic wake も成立して、PM は degraded 明示のまま無人周回を継続する。
+
+### 2026-08-10 Addendum: PM が自律主体でなく指示待ち窓口に退行する（実測） ＞ 訂正後の Stable Acceptance Scenarios（原典）
+
+- **AS-PM-CONFIG-001（改訂）**: Given GUI が登録した PM セッション, when `issue.monitor.config.set` で `enabled` / `autonomous_mode` を ON にする, then PM 特権判定が成立して受理される。Monitor が無効かつ PM が ON にできない構成では、その状態が NeedsHuman として提示される。
+- **AS-PM-STORE-001**: Given GUI が project を開き PM worktree を materialize した状態, when PM が `project_root` を省略して `issue.monitor.status` / `priority.set` / `pm.status` を実行する, then 参照・書き込み先は GUI project と同一 store になり、`pm.status` は `registered: true` を返す。
+- **AS-PM-STORE-002**: Given store 同定が一致しない状態, when PM が `issue.monitor.*` の書き込みを行う, then 操作は成功応答を返さず、取り違えを PM が観測できる形で失敗する。
+
+### 2026-08-10 Corrective Addendum — GUI-only scheduled driver authority（Issue #3505） ＞ Corrected acceptance scenarios（原典）
+
+- **AS-PM-WAKE-PERIODIC-GUI**: Given Monitor enabled・autonomous mode・launch profile・launchable queue item・daemon authority 不在, when GUI scheduled tick が経過する, then tao event loop を block せず single-flight worker が claim / delivery / launch progress を生成し、queue-only の quiet PM も同じ snapshot で wake される。
+- **AS-PM-WAKE-PERIODIC-FENCED**: Given live daemon authority fence, when GUI scheduled tick が経過する, then GUI は remote scan / claim / launch effect を生成せず daemon に退避する。worker 開始後に fence が現れた場合も commit 前の再確認により二重 effect は発生しない。
+- **AS-PM-WAKE-PERIODIC-BOUNDED**: Given scan が interval より長い, when tick が重複する, then project ごとの in-flight は 1 件に制限され、GUI event loop は応答可能なままで backlog を連続実行しない。
+
+### 2026-08-13 Corrective Addendum — same-repository daemon subscribe routing (Issue #3492) ＞ Stable Acceptance Scenarios（原典）
+
+- **AS-PM-SUBSCRIBE-SIBLING-001**: Given project worktree の connectable Unix daemon endpoint が同じ repository に 1 件だけ存在し PM worktree の exact endpoint は存在しない, when PM worktree から `daemon.subscribe` を実行する, then sibling endpoint 自身の scope / token で handshake と Subscribe ACK が成立し、bounded timeout 後に exit 0 になる。
+- **AS-PM-SUBSCRIBE-EXACT-001**: Given caller exact endpoint と sibling endpoint がともに存在する, when `daemon.subscribe` を実行する, then exact endpoint だけを選択し sibling scan の結果で authority を置き換えない。
+- **AS-PM-SUBSCRIBE-AMBIGUOUS-001**: Given caller exact endpoint がなく同じ repository に利用可能 sibling endpoint が 2 件以上存在する, when `daemon.subscribe` を実行する, then 任意の daemon へ接続せず fail closed になり、candidate count と exact recovery guidance を表示する。
+- **AS-PM-SUBSCRIBE-EVIDENCE-001**: Given live な malformed / scope-mismatched exact metadata または unreadable sibling evidence が存在する, when resolver が評価する, then sibling fallback で隠さず診断付きで拒否し、endpoint metadata を削除しない。dead exact endpoint と stale / unsupported sibling endpoint は live candidate として数えない。
+- **AS-PM-SUBSCRIBE-NONE-001**: Given exact endpoint も利用可能 sibling endpoint も存在しない, when `daemon.subscribe` を実行する, then exit 2 になり、requested scope / path と daemon start / exact-worktree retry の recovery guidance を表示する。
+
+### 2026-08-14 Addendum: Grok Build PM Launch Profile (#3557) ＞ Acceptance scenarios（原典）
+
+- **AS-PM-GROK-SELECT**: Given `grok` is installed, when PM settings open, then Grok Build appears with canonical display name and can be saved with optional Model/Effort values.
+- **AS-PM-GROK-CONFIGURED-MISSING**: Given a project already configures `grok` and the command is temporarily missing from PATH, when settings render, then the configured choice remains visible and no silent profile rewrite occurs.
+- **AS-PM-GROK-LAUNCH**: Given a Grok PM profile with model and effort, when PM is started or explicitly restarted, then the process argv contains the requested values and `$gwt-pm` resolves from the Claude-compatible mirror.
+- **AS-PM-GROK-PENDING**: Given a live PM and a configured agent/model/effort change, when the status refreshes, then Pending is visible until restart and the running profile remains unchanged.
+- **AS-PM-GROK-COMPAT**: Given legacy PM prefs/registration records without model/reasoning projection, when loaded, then they remain valid and missing values mean provider default.
+
+### 2026-08-14 Corrective Addendum: Issue #3569 — Windows launch_now ＞ Acceptance scenarios（原典）
+
+- **AS-PM-LAUNCH-WIN-001**: Given Windows, no runtime daemon, a live GUI project tab, an enabled Monitor, and a valid pane capability, when the PM requests `launch_now`, then priority is persisted, the GUI accepts one immediate project scan, and the command reports immediate delivery.
+- **AS-PM-LAUNCH-UNAVAILABLE-001**: Given no reachable GUI/daemon authority or a rejected request, when `launch_now` persists priority but cannot hand off the scan, then it reports the partial result and typed unavailable diagnostic, never `next-scheduled-scan`.
+- **AS-PM-LAUNCH-RACE-001**: Given a scheduled scan is already in flight, when an immediate request arrives, then no parallel project scan or duplicate claim is created; the request returns a retryable unavailable result unless a distinct rerun reservation is durably accepted.
+- **AS-PM-LAUNCH-SCOPE-001**: Given a stale/invalid capability, foreign project identity, missing project tab, or disabled Monitor, when the command plane receives a request, then no project scan is enqueued and the result identifies the rejected boundary without exposing secrets.
+- **AS-PM-LAUNCH-RESULT-001**: Given any delivery outcome, then tests can distinguish priority persistence from immediate handoff, and a platform-stub failure cannot silently degrade into a claimed scheduled delivery.
+
+### 2026-08-14 Corrective Addendum: Issue #3572 — PM worktree freshness ＞ Stable acceptance scenarios（原典）
+
+- **AS-PM-WORKTREE-FOLLOW-001**: Given an existing PM worktree at commit A and `origin/develop` advanced to B, when the PM is restarted or reaches the next safe resident-loop boundary, then the same canonical worktree path has detached HEAD B before the next PM turn and no branch ref is moved.
+- **AS-PM-WORKTREE-SCRATCH-001**: Given legacy PM scratch under `tasks/` or root `pm-notes.md`, when the integration ref advances and refresh runs, then note contents are preserved under project-state, the legacy files no longer dirty the PM worktree, and refresh/cleanup proceeds. Unknown user work or migration collision is preserved and blocks mutation with a visible reason.
+- **AS-PM-WORKTREE-STALE-001**: Given fetch, inspection, re-point, or managed-asset refresh fails, when the PM remains available, then `pm.status` and the next PM context expose typed stale/unknown state, the optional behind count and its observation basis, and the PM includes the degradation in its first report instead of silently claiming current behavior.
+- **AS-PM-WORKTREE-TURN-001**: Given the remote ref advances during an active PM turn, then HEAD/index/worktree remain unchanged through that turn; refresh occurs only after Stop or before a quiet wake/fresh process boundary.
+- **AS-PM-WORKTREE-ASSETS-001**: Given a successful re-point, when the next PM turn starts, then runtime-specific managed hooks and both applicable `gwt-pm` mirrors have been regenerated at the new HEAD boundary.
+
+### 2026-08-15 Corrective Addendum: Issue #3578 — PM safe stop and stalled recovery ＞ Stable acceptance scenarios（原典）
+
+- **AS-PM-CONTROL-AUTH-001**: Given identical exact target input, the registered PM succeeds, while an ordinary agent, stale/replaced PM, missing Session, and foreign-project caller are refused with byte-identical Issue Monitor prefs. Concurrent PM replacement cannot pass between authorization and the Issue prefs commit.
+- **AS-PM-CONTROL-TARGET-001**: Given a registered PM but a missing/stale claim, delivery, or window/generation component, the operation returns the matching typed mismatch and changes no launch, queue, receipt, or authority state.
+- **AS-PM-CONTROL-STATUS-001**: Given a launched or materializing Issue, daemon and offline status return the same complete control target (generation, claim/owner, delivery, teardown window, and profile fingerprint), plus the authoritative pane state, a typed runtime-consistency result, and a structured wait reason. Explicit provider-limit and approval signals remain distinct; an unresponsive reason is reported only when the canonical stuck predicate is satisfied, never from elapsed time alone. Legacy generation 0 exposes only proven fields and per-action readiness; source-profile absence refuses recover rather than being synthesized. A resident daemon status older than the disk control-state revision is merged/rebased before the CLI returns it.
+- **AS-PM-CONTROL-REPLAY-001**: Given a committed control receipt, replaying its operation ID and fingerprint returns the same receipt without a second authority advance, queue insertion, or notice; conflicting reuse is refused.
+- **AS-PM-STOP-HELD-001**: Given an exact active launch, stop frees its slot, durably records the reason, moves it to held/NeedsHuman, does not queue it, and treats the later old-window close as inert. Its old claim is released through the durable effect journal, and cleanup failure remains visible without reviving or queueing the held Issue.
+- **AS-PM-RECOVER-PENDING-001**: Given an exact launched window, recover frees the slot and records a visible recovery-pending receipt, but the Issue is not runnable and no successor can launch before the exact old-window close. Its exact old claim remains renewed across TTL while teardown is pending, so another host cannot acquire the Issue.
+- **AS-PM-RECOVER-QUEUE-001**: Given the exact old-window close for recovery pending, the Issue remains quarantined until its exact old GitHub claim release also settles; after both, it moves once to the priority head with a fresh-Session requirement, keeps its retry budget, and becomes a next-scan candidate. Both daemon delivery and GUI local fallback persist the same settlement and report whether an immediate scan is required. A duplicate or foreign close changes nothing.
+- **AS-PM-RECOVER-CLOSE-001**: A `WindowClosed` matching pending control settles teardown without attempt/backoff and never directly queues held stop. A close not matching pending control keeps FR-066's bounded retry semantics unchanged.
+- **AS-PM-RECOVER-QUARANTINE-001**: Given recovery pending, ordinary candidate reconciliation, priority changes, launch-now, stale-launch expiry, restart, and cross-process rebase leave the Issue outside every runnable queue until the exact old-window close settles it.
+- **AS-PM-RECOVER-MATERIALIZING-001**: Given an exact durable delivery not yet claimed by a materializer, recover may skip pane teardown but stays claim-release-pending until the confirmed claim is gone. Given a claimed delivery, recover records pending against its exact materializer identity and cannot prepare claim release until exact close/failure/absence proof. A legacy direct launch without durable proof cannot use either fast path.
+- **AS-PM-RECOVER-DURABLE-001**: Given process restart, daemon rebase, or immediate-scan publish failure, pending/queued recovery state and its reason/receipt survive without resurrecting the old launch or fabricating delivery success.
+- **AS-PM-RECOVER-GENERATION-001**: Given revocation at generation N, stale/legacy Launched, LaunchFailed, AgentFailed, Heartbeat, WindowClosed, scan completion, and rebase inputs at or below N cannot restore authority, terminalize/update a successor, or bypass pending—even after receipt eviction. The first admitted successor is strictly above N.
+- **AS-PM-RECOVER-RECONCILE-001**: Given an exact pane already disappeared but its close event was lost, authoritative absence reconciliation records its inventory revision and settles teardown once. Unavailable/ambiguous/still-present inventory leaves pending byte-identical.
+- **AS-PM-FAILOVER-FENCE-001**: Given failover of a launched window, the same teardown fence prevents a successor until pane and claim settlement; after settlement the request-time saved profile snapshot is used exactly once even if the global profile changed meanwhile.
+- **AS-PM-CONTROL-AMBIGUOUS-001**: Given atomic rename became visible but parent sync failed, the first response is outcome-unknown with its operation ID. Replaying that ID converges and syncs the exact receipt/state without a second authority advance, release effect, or queue mutation.
+- **AS-PM-CONTROL-COMPAT-001**: Given legacy prefs and legacy stop/failover payloads without operation IDs, loading and execution remain compatible, while every new response returns a receipt ID and PM guidance uses the replay-safe form.
+
+### 2026-08-15 Addendum: Settings > Project Manager configuration（Issue #3508） ＞ Stable acceptance scenarios（原典）
+
+- **AS-PM-SETTINGS-SURFACE-001**: Given an active project, when Settings opens the `Project Manager` tab, then auto-start, agent, model, and loop interval controls render in English from that project's latest `PmStatus`; a missing interval renders as 60 seconds.
+- **AS-PM-LOOP-INTERVAL-001**: Given interval 60 and a running PM, when the user enters 9, then no frontend mutation event is emitted, `pm.json` remains byte-identical, and an English minimum-10 error appears. When the user enters a valid integer, then the backend atomically persists it, returns it in `PmStatus`, keeps the running PM registration unchanged, and the next Stop-gate / quiet-wake eligibility evaluation reads the new value without restart.
+- **AS-PM-SETTINGS-SINGLE-SOURCE-001**: Given either the rail gear or command-palette PM settings command, when it is activated, then Settings opens directly on the `Project Manager` tab and no standalone PM settings overlay or duplicate PM state/event/persistence path exists.
+- **AS-PM-SETTINGS-PROJECT-SCOPE-001**: Given multiple open projects or Settings windows, when the active project changes or a PM setting is updated, then every mounted shared editor refreshes from the newly active project's `PmStatus` and no value leaks across project scope.
+- **AS-PM-SETTINGS-VISUAL-001**: Given dark and light themes in headed Chromium, the PM Settings tab, controls, validation, focus states, and help text use Operator tokens and shared primitives with zero console or page errors.
+
+### 2026-08-24 Corrective Addendum — PM operational responsibility and evidence discipline（Issue #3711） ＞ 受け入れシナリオ（原典）
+
+- **AS-PM-BOUNDARY-001**: PM guidance が standing mandate、explicit user approval、always prohibited を区別し、code ownership、installed binary、cross-PR CI、user environment、deputy delivery の境界と監査記録を明記する。
+- **AS-PM-EVIDENCE-001**: branch、PR、process、Monitor 状態の判断が同一周回の観測値に基づき、Observed / Inferred / Unknown を区別し、誤り判明時に次の発言で訂正する。
+- **AS-PM-BOARD-READ-001**: 毎 reconcile cycle、前回 cursor 後の `blocked` / `handoff` / `decision` と active owner の `status` を本文まで読み、全文読了後だけ observation cursor を進める。
+- **AS-PM-CLOSE-PREFLIGHT-001**: live Monitor launch への bare pane close または Monitor lifecycle mutation の直前に fresh exact target と owner の最新 Board 本文を確認し、直近の生存・待機報告を stale pane として閉じない。successful canonical lifecycle operation が返す inert pane は operation result と fresh `pane.list` で照合し、既に remove / replace された Monitor target を再解決しない。この teardown でも current-cycle Board read と liveness guard を継承し、実行理由と結果を Board に残す。
+
+### 2026-08-26 Corrective Addendum — terminal pane triage and disposition（Issue #3756 / #3531） ＞ 受け入れシナリオ（原典）
+
+- **AS-PM-TERMINAL-INVENTORY-001**: 毎 reconcile cycle、PM は `pane.list` から `stopped` / `error` / delivery-settled `idle` の候補を列挙し、pane/session/Issue/Work identity を fresh Monitor・Work evidence と相関する。idle だけを理由に terminal と判定しない。
+- **AS-PM-TERMINAL-RECOVERY-001**: 候補 pane の delivery が未確定または未配信なら、PM は最新 Issue / ECR と authoritative merge・release evidence を照合し、必要な recovery Issue または requeue を durable に確定してから cleanup を検討する。cached `linked_prs`、Board 投稿、scrollback のいずれか単独を delivery 証拠にしない。
+- **AS-PM-TERMINAL-RETENTION-001**: 未読・未記録 error、未起票の失敗、`needs_human` 裁定に必要な pane、未settled idle は保持される。失敗理由と recovery/disposition が canonical Issue Monitor / Issue / Board 記録へ残り、pane が exact inert target と再確認された場合だけ close できる。
+- **AS-PM-TERMINAL-DISPOSITION-001**: 周回の最後に pane / owner / delivery・diagnostic state / disposition を含む digest を出し、keep・recover・close の理由と close receipt を報告する。
+
+### 2026-08-26 Corrective Addendum — explicit project-scoped daemon subscription（Issue #3596） ＞ 受け入れシナリオ（原典）
+
+- **AS-PM-SUBSCRIBE-SCOPE-001**: caller cwd と `params.project_root` が異なる時、`daemon.subscribe` は明示 root から requested scope を解決し、その scope に対する #3492 endpoint resolver と authenticated handshake を使う。同じ明示 root の `issue.monitor.status` と status event は `enabled`、`autonomous_mode`、`max_active_agents ↔ max_active`、`queue_len ↔ queue.length`、`active_count ↔ active_launches.length` が意味的一致する。
+- **AS-PM-SUBSCRIBE-OMISSION-001**: `params.project_root` を省略した時、subscribe は caller cwd を requested root とし、既存の exact-first / unique live same-repo sibling / ambiguity fail-closed behavior を変更しない。
+- **AS-PM-SUBSCRIBE-INVALID-001**: 明示 root が存在しない、directory でない、または canonicalize 不能な時、subscribe は cwd へ fallback せず診断付きで fail closed する。未知または typo parameter も黙って無視しない。
+- **AS-PM-SUBSCRIBE-PROVENANCE-001**: 各 `issue_monitor` event の outer payload は additive な `project_store` を持つ。その shape は既存 operation envelope と同一で、`project_store.project_root` は actual selected daemon scope の canonical readable path、`hash` / `source` / `identity_resolved` / `store_path` は同じ actual store を表す。decoder はこの provenance を失わない。
+- **AS-PM-SUBSCRIBE-OBSERVER-001**: 明示 root の有無や sibling routing にかかわらず subscriber は read-only observer のままであり、GUI/materializer を偽装せず launch request、NeedsHuman notice、claim preparation を drain しない。
+
+### 2026-08-29 Phase 25 safe-boundary clarification（Issue #3572）（原典）
+
+- **AS-PM-WORKTREE-TURN-001 clarification**: if `origin/develop` advances during an active turn, the checkout remains byte-stable through `Stop`. A completed-Stop continuation refreshes before continuing; a later human or injected wake prompt refreshes in its managed pre-turn hook before the model observes repository files. A malformed or old quiet timestamp never grants mutation authority.
+
+### 2026-08-29 Delivery Reconciliation Addendum — Issue #3578 Phase 24R ＞ Additional stable acceptance scenarios（原典）
+
+- **AS-PM-CONTROL-REOPEN-001**: Given the partial #3578 checkout and the completed reference commit, when Phase 24R is implemented, then only behavior required by T250–T258 and the current review findings is ported; focused tests compile and pass before full verification.
+- **AS-PM-CONTROL-INVENTORY-REVISION-001**: A periodic vanished-window observation cannot settle teardown unless the server-authored inventory revision is newer than control admission and the exact source identity is absent.
+- **AS-PM-CONTROL-EXECUTION-SETTLEMENT-001**: Ordinary pane close and exact absence settlement must settle or fence the matching execution generation before they requeue, delete, or replace Monitor identity. Late events cannot affect a successor.
+- **AS-PM-CONTROL-RENEW-CROSS-PLATFORM-001**: Every local claim-effect driver, including non-Unix implementations, handles `RenewClaim` with the same retained-claim invariant or fails closed; it cannot silently omit renewal.
+- **AS-PM-CONTROL-REVIEW-CONSISTENCY-001**: Pinned-profile fallback uses launched control identity; explicit-null source identity is not reinterpreted as a fallback; RFC3339 expiry comparison is chronological; execution-state publication repair holds global-to-owner leases; and runtime inventory connection failures preserve their typed error code.
+- **AS-PM-CONTROL-DELIVERY-STATE-001**: Work-event artifacts contain no checkout-absolute path, CI and strict clippy are green, all review threads for the delivery slice are resolved or explicitly superseded, and the final Draft PR reports the actual current verification state.
+
+### 2026-08-30 Corrective Addendum — resident PM gwtd execution isolation（Issue #3776） ＞ 受け入れシナリオ（原典）
+
+- **AS-PM-GWTD-FOREGROUND-001**: PM が短時間 read を直接実行する場合、execution tool の外側 wall-clock deadline は10秒以下である。10秒以内に完了しない操作は foreground で待ち続けず、以後は detached operation として扱い、PM 本体は利用可能な fresh snapshot で同じ cycle を継続する。
+- **AS-PM-GWTD-DELEGATE-001**: `daemon.subscribe` のように10秒を超える timeout を持つ操作、batch requeue、反復 `pane.read`、または一度 deadline に達した操作は、background job または単一の in-session subagent task に委任される。PM は task-completion notification を待つ間も別の reconcile / conversation を進め、通知受信後に fresh authoritative snapshot と突合して結果を採用する。
+- **AS-PM-GWTD-RETRY-001**: 同じ pending operation key が存在する間、PM は同じ logical operation を foreground / background / 別 subagent へ重複発行しない。read failure は5秒以上の backoff 後に1回だけ detached retry できる。mutation の timeout / outcome unknown は blind retry せず、fresh readback で effect 不在を確認し、operation が idempotency ID を持つ場合は同じ ID を再利用してからだけ retry できる。
+- **AS-PM-GWTD-INJECTION-001**: canonical generated `gwt-pm` guidance は分類・10秒 budget・委任・notification 回収・retry / dedupe を完全に説明し、delta wake、periodic wake、Stop-gate continuation は同じ短い execution-isolation clause を含む。Claude / Codex の generated mirror は同一内容を materialize する。
+
+### 2026-09-01 Phase 30 — resident PM reporting and cycle-driving contract（Issue #3791） ＞ 受け入れシナリオ（原典）
+
+- **AS-PM-REPORT-IDENTITY-001**: ユーザー向け報告は対象を window title で示し、pane/window ID 単独で識別しない。既定の報告は3〜6行で、長い診断は Issue / Board 等の durable artifact へ分離する。
+- **AS-PM-WAIT-REPEAT-001**: user input、`waiting`、裁定中継を含む未解消待ちは、同じ episode でも解消まで毎周回、window title と要求 action 付きで再掲する。これは旧 one-report-per-episode 抑制より優先する。
+- **AS-PM-DECISION-PACKET-001**: 判断待ちの再掲は質問内容、PM 推奨と理由、ユーザーがそのまま返せる回答例を同時に含み、「対象 window に一言を」だけで監視責務を転嫁しない。
+- **AS-PM-CYCLE-DRIVE-001**: 毎周回 stalled-item inventory を作成し、最低1件を launch / requeue / priority correction / escalation resolution / concrete user handoff 等で前進させる。inventory が空と確認できた場合だけ無報告で終了できる。
+- **AS-PM-REGISTRATION-READY-001**: Issue 登録・更新前の bounded intake は既存実装と duplicate owner を一次調査し、検証可能 AC と decision branches を作成する。可逆な branch は PM 推奨を適用し、不可逆または core specification choice だけをユーザーへまとめて提示する。
+- **AS-PM-REPORT-INJECTION-001**: canonical English guidance、required-phrase/section contract、Claude/Codex mirror parity、Stop continuation test が上記規範を固定し、既存 PR inventory、gwtd isolation、conditional-reporting 契約を保持する。
+
+### 2026-09-01 Phase 31 — resident PM nonblocking reconcile budget（Issue #3825） ＞ Acceptance scenarios（原典）
+
+- **AS-PM-RESPONSIVE-FOREGROUND-001**: PM が direct `gwtd` read を実行するとき、operation 内部 timeout と別の outer wall-clock deadline は5秒以下である。5秒以内に完了しない read は foreground で待ち続けない。
+- **AS-PM-RESPONSIVE-SUBSCRIBE-001**: `loop_interval_secs=60` の既定設定でも Stop continuation は `daemon.subscribe` を background で `timeout_seconds:5` として起動し、完了を待たず同じ cycle の fresh status snapshot reconciliation へ進む。
+- **AS-PM-RESPONSIVE-QUIET-001**: Monitor に新規 event が無いとき、PM は subscribe timeout まで foreground turn を保持せず、直ちに cycle を完了してユーザー入力へ応答できる。
+- **AS-PM-RESPONSIVE-RECOVERY-001**: subscribe observer が timeout、失敗、coalescing、または ring loss で event を返さなくても、PM は current/next cycle の durable fresh snapshot を authority として状態変化を観測する。stream result 単独を完了根拠にしない。
+- **AS-PM-RESPONSIVE-INJECTION-001**: canonical English guidance、shared wake clause、Stop continuation、Claude/Codex generated mirror は同じ5秒・background・do-not-wait・fresh snapshot contract を持ち、unit tests が1 cycle の最大 blocking budget を固定する。
+
+### 2026-09-10 Phase 25 collision-preservation correction (Issue #3572) ＞ User story and acceptance（原典）
+
+- **AS-PM-WORKTREE-COLLISION-001**: Old commit A has generated Claude/Codex managed skill/command files; B tracks those paths. A safe refresh reaches B, leaves branch refs unchanged, regenerates the expected managed guidance/hooks and succeeds again at C.
+- **AS-PM-WORKTREE-HISTORY-001**: A colliding legacy Work log contains local-only known records, unknown fields and a future event kind. After refresh, original bytes remain preserved and records remain available through the existing immutable-shard reader. Malformed or same-ID divergent payloads fail before source displacement.
+- **AS-PM-WORKTREE-TRANSACTION-001**: A concurrent materializer cannot recreate displaced files before re-point completes. Re-point/materialization failure preserves original bytes; user, symlink and unexpected concurrent replacements remain protected.
+- **AS-PM-WORKTREE-DIAG-001**: Managed/history/user collision failures expose stable categories and bounded examples through freshness. Ordinary user-file collisions keep the old HEAD and file bytes; managed-only collisions do not become permanent staleness.
+
+### Issue #4346 — materializer lock の決定的な回帰確認（原典）
+
+- **AC-4346-1**: callback 中の排他と終了後の解放を状態で確認し、早期解放 mutation を検出する。
+- **AC-4346-2**: 同ファイルの timeout 排他確認を棚卸しし、他3つの cargo test と同時実行する条件で対象テスト10回連続成功を回帰シナリオに固定する。
+- **AC-4346-3**: Issue #4346 指定の gwt/gwt-core all-features tests と strict workspace Clippy が成功する。
+
+### 2026-09-28 Amendment: PM runtime へ配る skill を PM 契約の範囲へ絞る ＞ ユーザーシナリオと受け入れシナリオ（原典）
+
+- **AS-3431-P1 — PM が実行できない skill を積まない**: Given PM session を起動する When PM runtime の skills を列挙する Then PM 契約が実行を許していない skill が含まれていない
+- **AS-3431-P2 — 実装エージェント側は影響を受けない**: Given gwt-managed worktree で実装エージェントを起動する When skills を列挙する Then 従来どおりの実装 skill セットが揃っている
+
+### 2026-09-28 Amendment: PM runtime へ配る skill を PM 契約の範囲へ絞る ＞ Acceptance Criteria（原典）
+
+- **AC-3431-P1**: PM runtime へ配る skill が PM 契約の範囲に限定され、その集合がテストで固定されている（FR-3431-P1）
+- **AC-3431-P2**: 配布集合が 1 箇所で定義され、PM 用と実装用の差分がコードから読める（FR-3431-P2）
+- **AC-3431-P3**: 実装エージェント側の skill セットが変わっていないことをテストで固定している（FR-3431-P3）
+- **AC-3431-P4**: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --workspace --all-targets --all-features -- -D warnings` が PASS する
+
+### FR-3431-R7（2026-10-13 PM 追補）: Codex の停止表示を provider error として検出し PM へ通知する（原典）
+
+- **AC-R7-1**: 2 つの文言それぞれについて、表示から 1 scan 以内に PM が通知を受け取る（fixture テストと実 pane の回帰）。
+- **AC-R7-2**: 同じ停止表示について、通知は 1 回だけ届く。窓が Working に戻った後に再発したら、再び通知する。
+- **AC-R7-3**: 通知の本文に窓の題名、Issue 番号、表示文言を含み、PM が pane.read せずに対応（続行の指示）を判断できる。
+
+### FR-3431-R8 — Direct peer PM messages (2026-10-15, superseding PM Board proposal)（原典）
+
+- **AC-X1a**: A registered PM sends request/reply/notice to another project's live registered PM with one pm.peer.send {project,kind,text,reply_to?} operation. project is an explicit project path, not a pane/session selector. Unread messages reach the recipient's next PM prompt and remain until an exact reply succeeds. Each message automatically appears as one line in both projects' Reports from the same durable record. No Board, thread/list/search API, or dedicated GUI.
+- **AC-X2a**: Only the caller project's registered PM can send. Implementation agents and direct unauthenticated CLI cannot. Replies may only acknowledge a message received by this project from the addressed peer. Existing same-project pane/agent controls remain unchanged.
+- **AC-X5a**: Missing, stopped, stale, or ambiguous recipient PM returns structured unavailable diagnostics and appears in sender Reports as waiting for the peer project. Expired unanswered requests appear in sender Reports as waiting for a PM response. Default request deadline is 15 minutes; optional timeout_seconds is 1..86400. No host process or foreign capacity is changed.
+- **AC-X6a**: Two isolated project fixtures prove send → next prompt → reply/read settlement, absent/stale/stopped peer response, sender and receiver Reports, expiry without wall-clock sleeps, foreign reply refusal, and implementation-agent/foreign-pane steer refusal.
+
+### Peer Reports source isolation (PR #5463 review)（原典）
+
+- **AC-X1b**: An unreadable, malformed or unsupported shared peer store does not prevent listing a project's existing native/Q&A Reports or capturing an instruction-backed Q&A. Peer Reports degrade with a sanitized warning; the PM prompt retains its existing unavailable warning. Reads do not repair or modify peer bytes. Peer writes and damaged native report/instruction history remain fail closed.
+
+### T-113/T-114 milestone Issue observations slice (2026-10-20, ヒロ)（原典）
+
+- **AC-3431-MO1**: Explicit milestone and unambiguous roadmap references produce a sorted, deduplicated member set; unrelated and ambiguous/empty-ID roadmap references are excluded. Supplied inbox states are returned without turning claim contention, hold, skip, Merged or Released into health/completion judgments.
+- **AC-3431-MO2**: Members with no inbox row are explicitly unobserved, including when Monitor is absent. Cache/partial/old observations retain source/time/coverage limitations; no observation list proves a healthy or complete milestone. Authored health/confidence stay reported values and derived health/confidence stay unknown.
+- **AC-3431-MO3**: Existing read-only status adapter exposes the new fields without changing planning bytes, PM registration, Monitor accounting or execution effects. Raw error/reason/credential strings are not copied.
+- **AC-3431-MO4**: English canonical PM guidance, actual byte-identical generated Claude/Codex mirrors and equivalent README EN/JA explain these reference/provenance/unknown boundaries. Scoped acceptance and canonical pre-pr pass; mandatory CI and configured-base containment establish delivery.
+
+### T-113/T-114 Goal Issue observations slice (2026-10-20, キョウカ)（原典）
+
+- **AC-3431-GO1**: Unique exact Goal references produce sorted unique Issue membership and roadmap item IDs in saved order. Unrelated, milestone-only, category-only and ambiguous/empty-ID references are excluded. Invalid links explicitly naming the Goal remain reference facts without proving alignment.
+- **AC-3431-GO2**: Return each member's distinct supplied inbox states and explicitly unobserved members. Queue/active membership alone is not an inbox observation. Absent/degraded/old Monitor snapshots retain independent source/time/coverage limits; metric_evidence remains missing and no Goal progress/health/completion verdict is introduced. Freeform reasons/errors are not copied.
+- **AC-3431-GO3**: Existing read-only adapter exposes additive fields while planning bytes, registration, Monitor accounting, milestone observations and execution effects remain unchanged. English canonical PM guidance and actual equal generated mirrors plus matching EN/JA usage explain reference/provenance/metric boundaries.
+- **AC-3431-GO4**: Scoped canonical pre-pr verification, independent review, normal commit/push, Ready Refs PR, mandatory CI/auto-merge and configured-base containment establish this slice's delivery.
+
+### T-119/T-120 governance change evidence acceptance (2026-10-20, ヒトミ)（原典）
+
+- **AC-3431-GV1**: Capture only changed Risk/Decision/Policy fields before/after within the same lock/revision, including decision source_revision and policy version/budgets.
+- **AC-3431-GV2**: Creation uses before=null; identical upserts have empty changes; exact retry returns the original receipt after later writes. Preserve existing CAS, authority and atomic persistence; redact captured legacy credentials with the existing redactor.
+- **AC-3431-GV3**: Explicitly name the absent direct Issue mapping and never infer affected Issues from unrelated roadmap/milestone records. English canonical PM guidance, actual equal generated Claude/Codex mirrors and matching EN/JA usage explain the audit and propagation/notification boundaries.
+- **AC-3431-GV4**: Independent review, canonical pre-pr and fresh post-push verification, normal commit/push, Ready Refs PR, mandatory CI/auto-merge and configured-base containment establish delivery.
+
+### T-119/T-120 定期作業の変更監査スライス（2026-10-20、ウララ）（原典）
+
+- **AC-3431-RC1**: 定期作業の新規作成・設定更新で、変更フィールドだけの正確な before/after、reason/revision と atomic receipt が残る。同値更新は空 changes、exact retry は後続更新後も元 receipt と bytes を維持する。
+- **AC-3431-RC2**: 設定の冪等キーは raw 変更を検出して既存 digest の before/after として保存し、キーのみの変更も記録する。request と設定の raw キーを receipt へ保存しない。作成時 before=null、旧値の credential は再複製せず、従来の省略可能な receipt は読み取り・再送契約を維持する。
+- **AC-3431-RC3**: 直接 Issue mapping 等の不足と scheduler/通知の未実装境界を、既存 receipt、English PM guidance と実生成 Claude/Codex mirrors、同等の README EN/JA で説明する。schema/store/CAS/PM authority/Monitor/GUI の既存契約は変更しない。
+- **AC-3431-RC4**: 独立レビュー、fresh canonical pre-pr PASS、通常 commit/push、Ready Refs PR、必須 CI/scoped coverage、auto-merge と origin/develop 包含を記録する。親 T-119/T-120、FR-060 全体、T-133/T-134、FR-045 は open のまま維持する。
+
+### T-113/T-114 Goal metadata diagnostics acceptance (2026-10-21, メイ)（原典）
+
+- **AC-3431-GM1**: pm.plan.status reports missing outcome/metric/target/horizon/owner/status per Goal, including unlinked Goals and whitespace-only values. Nonempty values are preserved and not reported missing; a complete Goal still lacks metric_evidence.
+- **AC-3431-GM2**: Roadmap incomplete_goal uses the same six-field completeness rule. Existing Goal identity isolation, membership/typed observations, Monitor provenance, planning/store bytes and authority remain unchanged. No health/completion/priority/launch or notification effect.
+- **AC-3431-GM3**: Actual generated Claude/Codex PM guidance explains missing metadata versus evidence; mirrors match. README EN/JA describe the same usage. Focused acceptance, strict changed-crate Clippy/fmt and canonical pre-pr pass.
+- **AC-3431-GM4**: Independent review, final Work/normal commitlint/commit/push, fresh post-push canonical verification, Ready Refs PR/auto-merge, exact-head required CI/scoped coverage and configured-base containment are recorded. Parent T-113/T-114, metric evidence ingestion/derived health and FR-045 remain open.
+
+### T-113/T-114 Issue trace の inbox 状態観測（2026-10-21、コウヘイ）（原典）
+
+- **AC-3431-IT1**: 既存 trace 対象の orphan / maintenance / invalid link Issue にも正確な typed state を表示し、同じ状態を重複しない。無関係な Issue と freeform error/reason はコピーしない。
+- **AC-3431-IT2**: queue-only と Monitor 不在時は空配列。複数状態は観測順で保持し、degraded/cache の provenance と coverage 制約、既存対象集合・alignment・Goal/Milestone 観測を維持する。状態は priority/readiness/health/completion の判定根拠に自動昇格しない。
+- **AC-3431-IT3**: 既存 read-only adapter、英語 canonical PM guidance と実生成 Claude/Codex mirror、README EN/JA が同じ境界を示す。planning/registration/Monitor の保存 bytes と実行 effect を変えない。
+- **AC-3431-IT4**: 関連受入・canonical pre-pr・独立レビュー、通常 commit/push、Ready Refs PR/auto-merge、exact-head 必須 CI と scoped coverage、configured-base 包含を確認する。
+
+### FR-049 Monitor capacity observations (2026-10-21, ユウナ)（原典）
+
+- **AC-3431-CP1**: Preserve physical launch/review multiplicity and optional canonical slot/pending values; deduplicate only NeedsHuman/observed Issue sets. Overlapping owners count once in observed_work_issues. Never recompute occupancy or available capacity from Issue sets or max_active.
+- **AC-3431-CP2**: Missing Monitor is distinct from an observed empty snapshot. Degraded/incomplete/untimed evidence retains existing provenance and missing inputs. Missing pending/occupancy fields remain unknown. verification_observation and end_to_end_wip remain missing even for a complete empty Monitor snapshot; no WIP/readiness/priority/completion verdict or side effect.
+- **AC-3431-CP3**: Existing read-only adapter and actual generated English Claude/Codex PM guidance expose/explain the same contract, with matching EN/JA README usage. Planning/Monitor/registration bytes and all existing policy results stay unchanged. Focused TDD, strict changed-crate lint/fmt and complete canonical pre-pr matrix pass.
+- **AC-3431-CP4**: Independent review, final Work/normal commitlint/commit/push, fresh post-push canonical PASS, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and configured-base containment are recorded.
+
+### T-115/T-116 Launch activity observation acceptance (2026-10-21, アスカ)（原典）
+
+- **AC-3431-LA1**: Launching/Launched rows retain order/multiplicity and typed identity; other inbox states and freeform reasons/errors are excluded. Valid offset/subsecond timestamps produce exact nonnegative whole seconds at scan; equal timestamps produce zero.
+- **AC-3431-LA2**: Missing Monitor yields null launch_activity; an observed empty snapshot yields []. Missing/invalid scan or activity and activity after scan yield null elapsed with monitor_scan_time/last_activity_at/activity_after_scan diagnostics. Invalid activity strings are not copied. Degraded provenance remains explicit; planning/Monitor bytes, accounting and existing assessment results do not change.
+- **AC-3431-LA3**: Existing read-only CLI adapter and actual equal generated English Claude/Codex guidance plus README EN/JA explain snapshot-relative timing and unknown boundaries. Existing/focused acceptance, fmt and strict changed-crate lint pass through canonical pre-pr.
+- **AC-3431-LA4**: Independent review, normal final Work/commit/push, fresh canonical evidence, Ready Refs PR/auto-merge, mandatory CI/scoped coverage and configured-base containment establish delivery. Parent T-115/T-116/full FR-049 remain open.
+
+### FR-048/049 claim-block deadline observations (2026-10-21, アイ)（原典）
+
+- **AC-3431-CB1**: Only claim-block rows appear, retaining source order/multiplicity; future, offset, fractional, equal and elapsed deadlines produce exact nonnegative seconds without consulting the wall clock. Other states/freeform fields are excluded.
+- **AC-3431-CB2**: Missing Monitor yields null, an observed empty result yields []; invalid/absent timestamps yield named missing inputs, invalid expiration text is not copied, and blocked duration remains explicitly unknown. Degraded provenance and planning/Monitor bytes remain unchanged.
+- **AC-3431-CB3**: Existing CLI adapter and actual equal generated Claude/Codex English guidance plus README EN/JA document the limits. Focused acceptance, fmt, strict changed-crate lint and canonical pre-pr pass, with independent review.
+- **AC-3431-CB4**: Final Work, normal commit/push, fresh canonical verification, Ready Refs PR/auto-merge, mandatory CI/scoped coverage and origin/develop containment prove this slice delivered. Parent T-115/T-116/full FR-048/049 and Issue #3431 stay open.
+
+### T-115/T-116 declared-wait observations (2026-10-21, ショウ)（原典）
+
+- **AC-3431-WA1**: `policy.capacity.declared_waits` includes only Launching/Launched inbox rows with a waiting declaration, preserving order and repeated owners. Copy canonical `in_force`; do not recompute protection from deadlines. Compute elapsed/remaining whole seconds against `last_scan_at`, respecting RFC3339 offsets and flooring nonnegative fractions. Expired deadlines yield zero without authorizing any action.
+- **AC-3431-WA2**: Absent Monitor yields null, observed empty yields []; invalid/missing scan or declaration timestamps yield unknown affected durations and named missing inputs. A start after the scan cannot produce elapsed time; an expiry before start cannot produce remaining time. Preserve Monitor provenance/degraded coverage, omit free-text reason/resume/invalid raw timestamps, and leave both input snapshots unchanged. Wait time does not establish queue/claim-block age, SLA, liveness or full WIP.
+- **AC-3431-WA3**: Existing CLI adapter and actual generated Claude/Codex PM guidance retain these semantics; English canonical guidance and README EN/JA explain use and authority boundaries. No planning store/schema, Monitor accounting, authority or browser changes.
+- **AC-3431-WA4**: Focused RED/GREEN, fresh canonical pre-pr PASS, independent review, normal commit/push, Ready Refs PR with auto-merge, required CI/scoped coverage and configured-base containment prove this slice. Parent T-115/T-116, full FR-049 and Issue #3431 remain open. User Verification Result: n/a (autonomous). Agent Visual Check: n/a (no UI surface).
+
+### FR-049 retry deadline observations (2026-10-21, アサヒ)（原典）
+
+- **AC-3431-RD1**（FR-049 retry deadline observations）: Pure projection preserves row order/multiplicity/states and valid timestamps, measures snapshot-relative remaining whole seconds with offset/subsecond/elapsed behavior, without mutating planning or Monitor inputs.
+- **AC-3431-RD2**（FR-049 retry deadline observations）: Missing/invalid/unknown timing is explicitly unknown, hold-start is missing, absent/empty/degraded inputs remain distinct, and invalid timestamp/free text is not copied.
+- **AC-3431-RD3**（FR-049 retry deadline observations）: Existing CLI adapter, actual generated Claude/Codex PM guidance mirrors and README EN/JA explain observation limits without adding authority, stores, schemas or browser UI.
+- **AC-3431-RD4**（FR-049 retry deadline observations）: RED/GREEN, fresh canonical pre-pr PASS, independent review, normal final Work/commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and configured-base containment prove delivery. ParentT-115/T-116/fullFR-049/Issue #3431 remain OPEN. User Verification Result: n/a (autonomous). Agent Visual Check: n/a (no UI surface).
+
+### T-115/T-116 保存 WIP 上限と観測件数の照合（2026-10-21、ヒサコ）（原典）
+
+- **AC-3431-WL1**: 一意かつ空でないpolicy ID・設定済みlimit・daemon由来で既存complete_monitor_coverage要件を満たすMonitor・valid RFC3339 last_scan_atがそろい、既存重複排除owner数が保存limitより厳密に大きいときだけobserved_exceededを返す。これは供給snapshotの数値比較であり、canonical全工程WIPの数学的下界・現在の超過・操作権限を証明しない。queue-onlyとslot使用数は比較に含めない。
+- **AC-3431-WL2**: 等値/下回る/limit未設定/空又は重複ID/Monitor不在・degraded・incomplete/欠落又は不正scanはunknown。limit既定値・最新版選択・within-limit PASSを作らない。各行にverification_observation/end_to_end_wipと該当するpolicy/Monitor不足を明示し、既存入力・観測・provenanceを変更しない。policy不在は[]、Monitor不在でも保存policy行は残す。
+- **AC-3431-WL3**: 既存CLI read-only adapter・実生成equal Claude/Codex English guidance・README EN/JAが意味と限界を説明する。既存baseline→期待RED→最小GREEN、focused受入、fmt/strict lint/canonical pre-prと独立reviewが通る。store/schema/authority/Monitor/gate/GUI変更なし。
+- **AC-3431-WL4**: 通常final Work/commit/push、fresh canonical全matrix、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverageとorigin/develop包含で限定slice配送を証明する。親T-115/T-116/full FR-049/Issue #3431はopen。User Verification Result: n/a (autonomous)。Agent Visual Check: n/a (no UI surface)。
+
+### T-115/T-116 idle window aging observation slice (2026-10-21, マサキ)（原典）
+
+- **AC-3431-IW1**: supplied scan と idle_since の有効な RFC3339 差分のみから非負の経過秒を求め、offset を反映し端数秒を切り捨てる。現在時計は使わない。scan 欠落/不正、idle_since 不正、開始がscanより未来なら該当durationはnullとし、monitor_scan_time / idle_since / idle_after_scan を示す。不正な idle_since 文字列は追加projectionへ出力しない。enclosing scan は既存provenanceを維持する。
+- **AC-3431-IW2**: Monitor 不在はnull、観測済み該当なしは[]。全idle_windowsの順序・重複window/owner・不明owner・canonical kind/bound/pane_presentを保持し、enclosing source/scan/coverageを失わない。degraded snapshotはその時点の観測として扱い、SLA/queue age/liveness/全WIP/操作可否の判定をしない。入力state/Monitor、store/schema/claim/slot/起動は不変。
+- **AC-3431-IW3**: 既存CLI adapter受入と実際に生成・読み出すClaude/Codex guidance両mirrorで追加fieldとunknown/read-only契約を証明し、README EN/JAも同じ利用契約を説明する。
+- **AC-3431-IW4**: focused baseline→expected RED→GREEN、独立review、fresh canonical pre-pr全matrix、通常commit/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured base包含を確認する。親T-115/T-116、FR-049全体とIssue #3431はOPENのまま。
+
+### T-113/T-114 milestone target-date observation slice (2026-10-21, スズネ)（原典）
+
+- **AC-3431-MD1**: target_date_observation は scan_date_utc、days_past_target_at_scan、missing_inputs を返す。valid RFC3339 scanのUTC暦日から厳密なYYYY-MM-DD targetを引き、正の暦日数のみ返す（target当日/未来は0）。offset/UTC日付境界/閏日を扱い、現在時計を読まない。target欠落/空白/不正やscan欠落/不正ではdurationはnull、target_date / monitor_scan_time を示す。
+- **AC-3431-MD2**: 全保存milestoneの順序・重複IDを保持し、各行のtargetを独立比較する。Monitor不在でも保存targetは保持しscan/durationはnull。degradedは記録scan時点の観測であり、enclosing source/scan/coverageと既存missing evidenceを保持する。reported health/confidenceとderived unknownは不変、completed/overdue/SLA/priority/launch verdictや書込を発生させない。
+- **AC-3431-MD3**: 既存CLI adapter受入と実際に生成するClaude/Codex guidance両mirrorでfieldとUTC/unknown/read-only境界を証明し、README EN/JAを同じ利用契約へ揃える。
+- **AC-3431-MD4**: baseline→expected RED→GREEN、独立review、fresh canonical pre-pr matrix、通常commit/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured-base包含を確認する。親T-113/T-114、FR-047全体とIssue #3431はOPEN。
+
+### T-119/T-120 risk/decision review-date observation slice (2026-10-21, ムツミ)（原典）
+
+- **AC-3431-RD1**（T-119/T-120 risk/decision review-date observation slice）: review_dateは厳密YYYY-MM-DD暦日、supplied Monitor last_scan_atはRFC3339からUTC暦日へ変換する。正の暦日差のみ返し当日/未来は0。欠落/空白/不正reviewでは日数nullとreview_date、不在/不正scanでは日数nullとmonitor_scan_timeを示す。現在時計を読まない。
+- **AC-3431-RD2**（T-119/T-120 risk/decision review-date observation slice）: 全Risk→全Decisionの保存順・kind/id/raw review_date・重複行を保持する。Monitor不在でも保存行を返し、空storeは空配列。degraded/古いscanではその観測時点の計算と既存source/coverage制約を保持する。日数はreview実施状況/リスクseverity/承認/priorityの証跡ではなく、store/Monitor/実行を変更しない。既存milestone観測を保持する。
+- **AC-3431-RD3**（T-119/T-120 risk/decision review-date observation slice）: 既存CLI read-only adapter受入、実生成Claude/Codex guidance両mirror、README日英で新fieldとUTC/欠測/非実行境界を検証する。
+- **AC-3431-RD4**（T-119/T-120 risk/decision review-date observation slice）: baseline→expected RED→GREEN、独立review、fresh canonical pre-pr、通常commit/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured-base包含を確認する。親T-119/T-120、FR-051/FR-045、Issue #3431はOPEN。
+
+### 定期作業の次回実行時刻の観測（2026-10-21、アオイ）（原典）
+
+- **AC-3431-CR1**: 保存行の順序・重複ID・authored next_runを維持し、過去/同時刻/未来、時差/9桁以下の小数秒精度を含むRFC3339比較のdue_at_scanを正しく返す。
+- **AC-3431-CR2**: absent/invalidまたは小数秒9桁超過のnext_runとscanはnullおよびnamed missing_inputs。Monitor absentでも保存行を保持し、空保存は空配列。degraded provenanceと入力state/Monitor不変を検証する。
+- **AC-3431-CR3**: 既存CLI read-only adapterと実生成Claude/Codex mirrorで新field/English guidanceを確認し、README日英に同等の利用説明を加える。
+- **AC-3431-CR4**: canonical pre-pr、独立review、通常commit/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured-base包含を記録する。
+
+### Recurring configuration diagnostics acceptance (2026-10-21, テツ)（原典）
+
+- **AC-3431-RCFG1**: 保存順・重複行・ID/next_runを保持し、id/cadence/owner/miss_policy/idempotency_key の空または空白のみの値をその名前で configuration_missing_inputs に示す。非空文字列のcadence文法・owner解決・miss policy意味は判定しない。
+- **AC-3431-RCFG2**: 非空の完全一致IDが複数行にあれば全該当行へ unique_recurring_id、非空の完全一致idempotency_keyが複数行にあれば全該当行へ unique_idempotency_key を示す。空白trimは不足判定だけに用い、識別値を正規化しない。診断順は id, unique_recurring_id, cadence, owner, miss_policy, idempotency_key, unique_idempotency_key のうち該当項目だけ。
+- **AC-3431-RCFG3**: 不足・重複診断はMonitor有無/取得元に依存せず、時刻観測とprovenanceを維持。実pm.plan.status adapterは保存bytes/Monitor設定を変更しない。canonical English guidanceの生成Claude/Codex実ファイルとREADME日英に同等説明を含める。空診断を実行許可・意味検証成功・重複防止保証として扱わない。
+- **AC-3431-RCFG4**: fresh canonical pre-pr、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured-base包含を確認する。親T-133/T-134/FR-061/Issue #3431はOPENのまま。
+
+### T-119/T-120 risk metadata diagnostics (2026-10-21, ウメ)（原典）
+
+- **AC-3431-RM1**: risksは保存行数・順序・IDを保持し、空白metadataと空/完全一致重複IDを明示する。非空の値は不足扱いせず、IDのtrim/case foldで同一化しない。
+- **AC-3431-RM2**: 空registerは空配列。Monitor不在/degradedでも同じ保存metadata診断を返し、独立provenanceとstate/Monitor入力、review_datesを維持する。risk判定/priority/launch/notificationを追加しない。
+- **AC-3431-RM3**: 既存CLI adapterと実生成PM guidance両mirrorへ同じ契約を固定し、README EN/JAを整合する。
+- **AC-3431-RM4**: baseline→expected RED→GREEN、独立review、fresh canonical pre-pr、通常commit/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured-base包含を確認する。
+
+### T-119/T-120 decision metadata diagnostics (2026-10-21, ロン)（原典）
+
+- **AC-3431-DMD1**: 保存順・空ID・完全一致重複を保持し、id/options/rationale/ownerの不足だけを安定順で示す。大小文字・前後空白の異なる非空IDは統合せず、optionsに非空要素が一つあれば不足としない。
+- **AC-3431-DMD2**: Monitorなし/degradedで同じmetadata診断を返す。空registerは空配列、入力state/Monitor/store bytesと既存review_datesは不変。記入済みmetadataをdecisionの妥当性/承認/操作許可に昇格しない。
+- **AC-3431-DMD3**: CLI adapter、実生成PM guidance両mirror、README日英が不足と限界を説明する。baseline→expected RED→最小GREEN、独立review、canonical derived pre-pr全matrixを通す。
+- **AC-3431-DMD4**: 通常commit/push、fresh canonical pre-pr、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured-base包含を確認する。
+
+### T-119/T-120 decision source revision observation (2026-10-21, カナ)（原典）
+
+- **AC-3431-DRV1**: 保存source_revisionが現在planning_revision以下ならrevisions_since_sourceはcheckedな非負差分（0を含む）。未設定はnullとsource_revision、未来revisionはnullとsource_revision_ahead_of_planningを返す。u64範囲でwrap/panicせず、保存値を保持する。
+- **AC-3431-DRV2**: 保存順・空/完全一致重複ID・空registerを保持し、Monitor不在/degradedでも同じ数値観測を返す。planning/Monitorを変更せず、既存decisions/review_dates/provenanceを維持する。数値差は変更内容・判断の鮮度/品質/承認を証明せず、priority/launchを許可しない。
+- **AC-3431-DRV3**: 既存PlanStatus adapterで保存データ・空配列とread-onlyを検証する。canonical English PM guidanceの実生成Claude/Codex両mirrorとREADME日英に解釈・欠測・限界を同等に記載する。
+- **AC-3431-DRV4**: baseline→expected RED→GREEN、独立review、fresh canonical pre-pr、通常commit/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverage、configured-base包含を確認する。
+
+### T-129/T-130 saved forecast evidence diagnostics (2026-10-21, スズカ)（原典）
+
+- **AC-3431-FOBS1**: 保存行の順序・空/完全一致重複ID・全記入値を保持する。missing_inputsはforecast_evidenceを常に含み、空白IDはid、非空完全一致重複IDはunique_forecast_id、標本数0はsample_history、未来revisionはsource_revision_ahead_of_planningをこの順で示す。差分はu64でwrap/panicしない。
+- **AC-3431-FOBS2**: 空保存は空配列。Monitorなし/degradedでも同じ診断を返し、state/Monitorと既存診断は不変。authored missing_inputsをreported_missing_inputsとして別に保持し、非空estimate/confidence・標本数や同値revisionを根拠充足・承認・操作許可へ昇格しない。
+- **AC-3431-FOBS3**: 既存CLI adapter、実生成Claude/Codex PM guidance両mirror、README日英で同じ説明を確認し、baseline→expected RED→GREEN・独立review・canonical pre-prを実測する。
+- **AC-3431-FOBS4**: 通常commit/push、fresh canonical、Ready Refs PR/auto-merge、最終head必須CI/scoped coverage、configured-base包含を確認する。
+
+### T-113/T-114 roadmap Issue observations (2026-10-22, ヤスヒロ)（原典）
+
+- **AC-3431-RIO1**: Now/Next/Later・空/重複ID・invalid traceの各保存行を保持し、直接 issues と supplied Monitor typed states / 未観測 Issue を行単位で説明できる。保存 issues の順序/重複と既存 diagnostics は不変。
+- **AC-3431-RIO2**: Monitor 不在/degraded/queue-only を完全観測や完了へ昇格しない。空所属は空配列、planning input は不変。health/priority/launch 判定を追加しない。
+- **AC-3431-RIO3**: pm.plan.status の既存 read-only adapter と実生成 Claude/Codex PM skill mirror を回帰検証し、English guidance と README 日英に同じ説明を記す。
+- **AC-3431-RIO4**: expected RED→GREEN、独立review、fresh canonical pre-pr、通常 commit/push、Ready Refs PR/auto-merge、必須CI/scoped coverage、configured-base包含を確認する。
+
+### Terminal queue residency acceptance (2026-10-22, キララ)（原典）
+
+- **AC-3431-QRES1**: 供給順・重複行・Issue番号・raw queued_atを保持し、root Monitor.last_scan_atからqueued_atを引いた非負の完全秒をage_seconds_at_scanで返す。RFC3339 offsetを比較し同時刻は0。9桁超の小数秒は丸めず不明。現在時計・別status取得を使わない。
+- **AC-3431-QRES2**: Monitorまたはgui_status不在はterminal_queue:null、存在する供給空配列は[]。queued_at/scan時刻が不正・欠測ならage:nullとqueued_at/monitor_scan_timeを安定順で示す。queued_atがscanより未来ならnullとqueued_after_scan。degraded snapshotも供給観測とprovenanceを保ち、state/Monitor/store bytesを変更しない。[]は全project queue不在を証明しない。
+- **AC-3431-QRES3**: 既存CLI adapterと実生成Claude/Codex PM guidance、README日英で同じ値/欠測/意味の限界を固定する。SLA/starvation/priority/launch、実行待ち時間や全queue coverageを推定しない。
+- **AC-3431-QRES4**: baseline→expected RED→GREEN、独立review、fresh canonical pre-pr、通常commit/push、Ready Refs PR/auto-merge、最終head必須CI/scoped coverage、configured-base包含を確認する。
+
+### T-092 auxiliary delegation budget acceptance (2026-10-22, アユミ)（原典）
+
+- **AC-3431-AUX1**: 実生成Claude/Codex guidanceのauxiliary契約に共通上限1・既知harness枯渇時の保留・capacity不明時の単発native admission・拒否後保留・終端証拠まで枠保持・完了後intake優先の再開・production変更禁止を記し、intake/subscribeの各入口から同じ契約を参照する。
+- **AC-3431-AUX2**: baseline→実生成fileのexpected RED→最小GREEN、両mirrorのintake/subscribe/auxiliary一貫性と既存guidance回帰、独立review、fresh canonical pre-prを確認する。
+- **AC-3431-AUX3**: 通常commit/push、fresh canonical、Ready Refs PR/auto-merge、最終head必須CI/scoped coverage、origin/develop包含を確認する。
+
+### T-094b priority order compare-and-set slice (2026-10-22, ミズキ)（原典）
+
+- **AC-3431-PCAS1**: issue.monitor.statusは保存priority_order全体（queue外番号を含む）を順序を保って返す。set/moveはexpected_priority_orderが一致した場合だけ従来の更新を行い、新しいorderを返す。不一致はprefs/terminal queueを保存せず、status再読と再判断を案内する。
+- **AC-3431-PCAS2**: guard省略時は従来互換。明示[]は現在空のときだけ一致し、nullや不正型は拒否する。canonical operationと既存aliasの双方に適用し、max_active/launch/権限/保存schemaを変えない。
+- **AC-3431-PCAS3**: PM guidance実生成Claude/Codex両mirrorはfresh status.priority_orderをguardへ渡し、競合後は再読・再判断しblind retryしない。README日英に利用方法と互換性を同等に記載する。
+- **AC-3431-PCAS4**: baseline→expected RED→GREEN、独立review、fresh canonical pre-pr、通常commit/push、Ready Refs PR/auto-merge、最終head必須CI/scoped coverage、configured-base包含を確認する。
+
+### T-094b queue CAS acceptance (2026-10-22, ヤス)（原典）
+
+- **AC-3431-QCAS1**: queue.listは選択terminalの全保存queue_orderを返す。urgent表示からtokenを再構成しない。不存在queueは[]。
+- **AC-3431-QCAS2**: queue.move/removeのexpected_queue_order不一致はpriority/queue/exclusion/reviewを含むprefs全byte不変で拒否。fresh guardでは既存変更が成立。
+- **AC-3431-QCAS3**: guard省略は従来互換、明示[]は空queueだけ一致、null/異型は拒否。English canonical guidanceと実生成Claude/Codex mirrorはfresh list→guard→再考→readbackを要求。README日英は同等の説明。
+
+### Issue #3852 — truthful launch admission and recovery verification (2026-10-22)（原典）
+
+- **AC-3852-admission**: regression tests distinguish known blockers from accepted scan requests and legitimate Auto/pool/target reservation states.
+- **AC-3852-recovery**: isolated real pane/Session/ledger data demonstrates stop, pane close, requeue, launch_now and subsequent fixture-agent materialization with the exact successor Active; ordinary scan and explicit launch retain the shared authority path.
+
+### FR-048 canonical dependency observations (2026-10-24, ミノリ・ホンダ)（原典）
+
+- **AC-3431-DEP1**: Preserve canonical dependency values and source row order/repeats, distinguish absent dependency from explicit empty status, and report dependency_status when unknown. Cover cycle/blockers/bundle and a blocked row lacking legacy dependency evidence.
+- **AC-3431-DEP2**: Absent/empty/degraded Monitor inputs preserve null/[]/provenance semantics; planning and Monitor inputs stay unchanged. Existing CLI adapter and actual generated Claude/Codex PM guidance expose and explain the additive contract. English/Japanese usage stays aligned.
+- **AC-3431-DEP3**: Independent review, normal final Work/commit/push, fresh canonical pre-pr verification, Ready Refs PR/auto-merge, mandatory CI/scoped coverage and fetched configured-base containment prove delivery.
+
+### FR-048 milestone member dependency observations (2026-10-24, ロミ・キムラ)（原典）
+
+- **AC-3431-MDEP1**: Each saved milestone exposes dependency_observations for its effective members only. Preserve canonical blockers/cycle/bundle, explicit empty versus absent dependency status, source order and repeated rows. Unrelated rows and ambiguous-ID roadmap expansion are excluded; direct membership remains row-specific.
+- **AC-3431-MDEP2**: Absent Monitor yields null; supplied Monitor with no matching rows yields []. Preserve missing member diagnostics, enclosing source/scan/coverage limits, planning and Monitor inputs and health/confidence unknown. Existing CLI status, actual generated English Claude/Codex guidance and README EN/JA explain the additive field and limits.
+- **AC-3431-MDEP3**: Baseline, expected RED, GREEN, independent review, fresh canonical pre-pr, normal final Work/commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched origin/develop inclusion prove delivery.
+
+### FR-048 Goal member dependency observations (2026-10-24, テルミ・アサノ)（原典）
+
+- **AC-3431-GDEP1**: Each Goal exposes dependency_observations for existing effective member Issues only. Preserve source order, repeated rows, canonical blockers/cycle/bundle, and absent versus explicit empty dependency status. Exclude unrelated and ambiguous-ID references.
+- **AC-3431-GDEP2**: Absent Monitor yields null; supplied Monitor without matching rows yields []. Preserve unobserved_issues, enclosing source/scan/coverage limits, input immutability and metric_evidence missingness. Existing CLI status, actual generated English Claude/Codex guidance and README EN/JA explain the field and limits. Infer no Goal achievement, critical path, readiness or priority.
+- **AC-3431-GDEP3**: Baseline, expected RED, GREEN, independent review, fresh canonical pre-pr, final Work/normal commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched origin/develop inclusion prove this slice delivered.
+
+### FR-048 roadmap item dependency observations (2026-10-24, セナ・ワタナベ)（原典）
+
+- **AC-3431-RDEP1**: Preserve source order and repeated inbox rows, typed blocker/cycle/bundle diagnostics, absent versus explicit empty dependency status, and each row's direct membership including ambiguous IDs. Unrelated rows are excluded.
+- **AC-3431-RDEP2**: Absent Monitor yields null; supplied Monitor with no matching rows yields []. Preserve unobserved_issues, source/scan/coverage limits and input immutability. Existing CLI and actual generated English Claude/Codex PM guidance and README EN/JA expose and explain the field. Infer no complete graph, critical path, readiness, priority or health.
+- **AC-3431-RDEP3**: Baseline, expected RED, GREEN, independent review, final Work/normal commit/push, fresh canonical pre-pr, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base inclusion prove delivery.
+
+### FR-049 saved queue age threshold comparison (2026-10-25, ヒナ・ホンダ)（原典）
+
+- **AC-3431-QAGE1**: Each supplied queue row retains its original fields, source order and repeats, and exposes age_limits for all saved policies. A unique nonempty policy ID, configured threshold, complete daemon Monitor coverage and valid existing age are required for observed_age_threshold_reached. Compare age >= threshold, including equality and zero; other cases are unknown, never a within-limit PASS. Echo id/version/starvation_after_seconds and name missing inputs for absent thresholds, invalid/duplicate IDs, degraded or incomplete Monitor evidence and invalid/future timestamps.
+- **AC-3431-QAGE2**: Reuse existing strict scan-relative timestamp observation without the wall clock. No policies yields age_limits:[]; absent Monitor/gui_status remains terminal_queue:null and an available empty queue remains []. Inputs remain unchanged. Existing CLI status, actual generated English Claude/Codex PM guidance and README EN/JA expose and explain the additive comparison and host-only limits.
+- **AC-3431-QAGE3**: Existing baseline, expected RED, minimal GREEN, independent review, fresh canonical pre-pr, normal final Work/commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base inclusion prove this slice delivered.
+
+### T-115/T-116 aborted Monitor scan evidence (2026-10-25)（原典）
+
+- **AC-3431-SCAN1**: Explicit scan_aborted=true is visible in Monitor provenance and prevents observed_exceeded/observed_age_threshold_reached, naming successful_monitor_scan at the assessment/capacity/comparison boundaries. Preserve owner/queue facts, age, supplied timestamps, ordering and immutable inputs.
+- **AC-3431-SCAN2**: Normal scans preserve positive comparisons even with unrelated last_error text; absent Monitor exposes scan_aborted=null. Existing degraded/missing coverage behavior remains. Existing real CLI serialization and actual generated Claude/Codex guidance plus README EN/JA explain that aborted scans retain older observations and do not prove current threshold results.
+- **AC-3431-SCAN3**: Baseline, expected RED/GREEN, independent review, fresh canonical pre-pr, ordinary final Work/commit/push, Ready Refs PR/auto-merge, exact-head required CI/scoped coverage and fetched configured-base inclusion prove this limited slice. Parent T-115/T-116/full FR-049/Issue #3431 remain OPEN.
+
+### T-115/T-116 WIP scan timestamp precision (2026-10-25)（原典）
+
+- **AC-3431-WTIME1**: A supplied scan with more than nine fractional-second digits yields unknown for saved WIP comparisons and names monitor_scan_time. Valid nine-digit fractional scans retain the existing observed_exceeded behavior; missing/invalid/degraded/aborted observations remain covered. Preserve raw scan text, owner counts and immutable inputs.
+- **AC-3431-WTIME2**: Reuse the existing strict parser, without another validator, type/store/schema or CLI adapter. Existing real generated Claude/Codex guidance and README EN/JA state the WIP precision limit and diagnostic. No new test functions are required.
+- **AC-3431-WTIME3**: Existing baseline, expected RED, minimum GREEN, independent source/SPEC review, fresh canonical pre-pr, final Work/normal commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base inclusion prove this limited slice delivered.
+
+### FR-048 observed direct dependency impacts (2026-10-25, ヒナ・ホンダ)（原典）
+
+- **AC-3431-DIMPACT1**: Reverse multiple supplied blocker edges, with deterministic numeric order and distinct dependent Issues; preserve original observations and inputs. Missing/empty dependency adds no edge. Chained dependencies add only direct dependents; cycle and bundle data alone add none.
+- **AC-3431-DIMPACT2**: Absent Monitor yields null; supplied snapshots without blocker edges yield []. Degraded/aborted observations retain the same inverse facts and existing enclosing source/scan/coverage/missing inputs. Existing CLI, actual generated English Claude/Codex PM guidance and README EN/JA expose the field and limits. No readiness, priority or health inference.
+- **AC-3431-DIMPACT3**: Expected RED/GREEN, independent review, fresh canonical pre-pr, ordinary final Work/commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base containment prove this slice delivered.
+
+### FR-048 milestone direct dependency impacts (2026-10-25)（原典）
+
+- **AC-3431-MIMPACT1**: A milestone retains external blockers for its direct and resolved-roadmap member dependents, excludes other dependents and empty blocker rows, and inherits deterministic numeric order, deduplication and direct-only edges from global dependency_impacts. Duplicate/blank milestone IDs retain only their own direct membership under the existing rule. Preserve original dependency observations and both inputs.
+- **AC-3431-MIMPACT2**: Absent Monitor yields null; supplied snapshots with no member blocker edge yield []. Degraded/aborted snapshots retain facts and enclosing provenance/missing inputs. Existing CLI serialization, actual generated English Claude/Codex PM guidance and README EN/JA expose the field and its limits. Health/confidence stay unknown; no readiness/priority/launch or transitive inference.
+- **AC-3431-MIMPACT3**: Existing baseline, expected RED/GREEN, independent review, fresh entire canonical pre-pr, final Work/normal commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base containment prove this limited delivery.
+
+### FR-048 Goal direct dependency impacts (2026-10-25, コウタ・モリ)（原典）
+
+- **AC-3431-GIMPACT1**: Each Goal exposes dependency_impacts for dependents in its existing exact unique nonempty Goal-ID roadmap membership. Keep external blockers; exclude nonmember dependents and empty blocker rows. Inherit numeric order, distinct dependents and direct-only edges from the global inverse. Duplicate/blank Goal IDs add no members; invalid explicit Goal links remain reference facts. Original observations, missing inputs and both source inputs stay intact.
+- **AC-3431-GIMPACT2**: Absent Monitor yields null; supplied snapshots with no member blocker edge yield []. Degraded/aborted snapshots retain facts and enclosing provenance. Existing CLI serialization, real generated English Claude/Codex PM guidance and README EN/JA expose the field and limits. No Goal achievement, metric attainment, priority/readiness/launch or transitive inference.
+- **AC-3431-GIMPACT3**: Existing baseline, expected RED/GREEN, independent review, fresh entire canonical pre-pr, final Work/normal commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base inclusion prove this limited delivery.
+
+### FR-048 roadmap direct dependency impacts (2026-10-25, ヒナ・ホンダ)（原典）
+
+- **AC-3431-RIMPACT1**: Each roadmap diagnostic exposes dependency_impacts by filtering the existing global direct inverse to that row's directly saved Issue dependents. Keep external/shared blockers, numeric order and distinct direct dependents; exclude nonmembers and empty blocker rows. Duplicate/blank row IDs and invalid links retain independent membership without Goal/milestone/other-row expansion. Preserve authored Issue order/repeats, existing observations, missingness and both inputs.
+- **AC-3431-RIMPACT2**: Absent Monitor yields null even for empty membership; supplied snapshots without member blocker edges yield []. Degraded/aborted snapshots retain facts and enclosing provenance. Existing CLI JSON, real generated English Claude/Codex PM guidance and README EN/JA expose the field and limits. No complete graph, transitive delay/critical path, health/priority/readiness or launch authority is inferred.
+- **AC-3431-RIMPACT3**: Existing baseline, expected RED/GREEN, independent review, entire fresh canonical pre-pr, final Work/normal commit/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base containment prove this limited delivery.
+
+### Issue #6235 — Reports / Execution Log scroll continuity (2026-10-26)（原典）
+
+- **AC-6235-1**: Reports initially opens at the tail and preserves reading position on redraw (Issue #6235 AC-1).
+- **AC-6235-2**: Execution Log initially opens at the tail and preserves reading position across replacement snapshots (Issue #6235 AC-2).
+- **AC-6235-3**: Both views follow appended content at the tail and hold position while reading history (Issue #6235 AC-3).
+- **AC-6235-4**: Frontend behavior tests and headed Chromium dark/light cover tab switches and PM hide/reveal with zero console/page errors (Issue #6235 AC-4).
+
+### FR-048 供給済み依存辺の到達可能性（2026-10-26、ルミ・ハヤシ）（原典）
+
+- **AC-3431-REACH1**: `policy.dependency_reachability` は供給済み canonical `blocked_by` 辺の逆引きから直接・間接の到達先を番号順・重複なしで表示する（各行 `issue_number`, `dependent_issues`）。繰返し/矛盾する入力行の辺は既存直接逆引きと同じく併合する。循環/self-loopでも停止し根自身を結果から除外する。cycle/bundle宣言だけから辺を作らない。既存直接逆引き・raw観測・両入力は不変。
+- **AC-3431-REACH2**: Goal/milestone/roadmap各診断も同fieldを持つ。まずglobal全供給辺を辿り、その後に既存membership helperで終点dependentのみを絞る。外部blocker/外部中間nodeを失わず空rowを除去し、既存の重複/空ID・不正linkの所属定義を変更しない。Monitor不在はnull（空所属も同じ）、供給辺または該当到達先なしは[]。degraded/abortedの事実と enclosing provenance/欠測を保つ。既存CLI JSON・実生成English Claude/Codex guidance・README EN/JAが範囲と制約を説明する。
+- **AC-3431-REACH3**: baseline→期待RED→最小GREEN、独立review、fresh canonical pre-pr、通常commit/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverageとfetched configured-base包含により限定配信を証明する。
+
+### 2026-10-26 共通PM入力と周期tick: 破棄＋満額quiet interval（原典）
+
+- **AS-PM-PERIODIC-INPUT-DROP**: 人間が入力中に到来した周期supervision tickは破棄し、pendingとして送信/clear後にcatch-up配送しない。
+- **AS-PM-PERIODIC-QUIET**: 最新の人間の通常入力/送信/clearを起点に現設定loop_interval_secsの満額intervalを待つ。継続入力は起点をreset。残り時間だけの待機や即時追送をしない。自動tick等の機械入力を人間入力と混同しない。
+- **AS-PM-PERIODIC-COMMIT-GUARD**: decision後queued/prepared workerの物理配送直前にも、現在のexact Session/runtime incarnation・human input revision・empty composer・満額quietを再評価する。途中入力や旧Sessionは送らず、同じ保留tickを復活させない。
+- **AS-PM-PERIODIC-BOUNDARY**: Monitor内部scanは継続。明示ユーザー入力/pm.messageと重要delta/idle/escalationの保持・配送を周期tickと区別し、既存busy/pause/authority/semantic ACK/同一operationの保護を維持する。重要eventを捨てる仕様ではない。
+- **AS-PM-PERIODIC-CLOCK**: deterministic clockで入力直前/入力中/submit/clear/継続入力/複数skip/満額境界/decision→worker race/旧incarnationと、重要event非喪失を固定する。実装前の期待RED、最小GREEN、独立review・既存Windows実PM証跡/通常delivery gatesを保持。
+
+### 独立受入 FAIL の分類と継続（curated 6454356791、2026-10-28）（原典）
+
+- **AC-3431-FRROUTE1**: autonomous の merge と pending Close で FAIL が生じても false/SHA/AC snapshot/review attempts と Close veto を保存し、FAIL 単独の terminal human 分類・claim/window/slot 解放を起こさない。既存 steering の同理由 dedup と prefs restart を検証する。
+- **AC-3431-FRROUTE2**: live partial writer はその ownership と max_active を保持する。Complete/no-live/unknown は完了も無条件 requeue/clear も許可しない。真の human kind と manual handoff、SHA-bound reviewer gate、既存 exact-owner remediation/terminal successor の専用証明境界を保持する。FAIL 詳細を親未達だけと断定しない。
+- **AC-3431-FRROUTE3**: 期待 RED→最小 GREEN、関連回帰/独立 review、fresh canonical pre-pr、通常 commit/hooks/push、Ready Refs PR/auto-merge、exact-head 必須 CI/scoped coverage と fetched configured-base 包含を記録する。
+
+### T235 配送観測のpure分類（2026-10-28、ユズ・アサノ）（原典）
+
+- **AC-3431-DCLASS1**: typed MERGED/CLOSED-unmerged、既知CI failure（cancelled/timed-outを含む）/changes requested/unresolved threads/conflict/同期が必要なBEHINDを分類する。既知blockerは他dimensionのpending/unknownに隠さない。CI pendingとgreenは観測が揃えば保持となり、未取得checks/threads/mergeabilityはUNKNOWNとして保持する。
+- **AC-3431-DCLASS2**: strict=falseと既存非Draft merge queueのBEHINDは同期理由にしない。strict=true/不明は従来境界を維持。既head/check/review/threadのraw事実から派生し、inventoryのderived lifecycleやcompletionのbody/CodeRabbit/承認条件を新watch品質gateへ流用しない。入力・既API・Monitor/quality/authority/terminal履歴を変更しない。
+- **AC-3431-DCLASS3**: 既関連test→期待RED→最小GREEN、独立review、fresh全canonical pre-pr、通常commit/hooks/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverageとfetched configured-base包含を記録する。
+
+### Failed genesis member settlement (2026-10-28)（原典）
+
+- **AC-3431-FGR1**: A failed pre-readiness genesis launch with a bound member removes its proven absent assignment through the existing canonical roster recovery, while retaining terminal generation evidence and allowing the ordinary fresh successor path.
+- **AC-3431-FGR2**: Existing Session path leases, all runtime/handshake absence checks, local scope, exact assignment CAS and switch pins continue to fence recovery. Live, uncertain, foreign, changed, manual and post-readiness state retain their existing semantics. No release guard is weakened or public recovery operation added.
+- **AC-3431-FGR3**: Expected RED, minimum GREEN, independent review, fresh full canonical pre-pr matrix, ordinary commit/hooks/push, Ready Refs PR/auto-merge, exact-head mandatory CI/scoped coverage and fetched configured-base inclusion are recorded. Existing real headed dark/light launch/roster regression checks console/page errors.
+
+### ユーザー依頼タスク/継続追跡（2026-11-02 interview） ＞ 受け入れ条件（原典）
+
+- **AC-UTASK-001**: [US-UTASK-1 / FR-159] Given authenticated humanの要望・変更・不具合、When PMが取り込む、Then 原文へ戻れる親Taskと必要な子Taskが自動登録される。質問/雑談/自動tick/foreign turnではTaskを作らない。
+- **AC-UTASK-002**: [US-UTASK-1/4 / FR-159/FR-167] Given 依頼受理後にPM回答/Reports成功前のcapacity・停止、When 同projectでPMを再開/変更する、Then pending intake/sourceidから同じ依頼を1回だけTask化する。重複turn replay・crash境界・保存失敗を注入し、未captureを0件/完了としない。
+- **AC-UTASK-003**: [US-UTASK-1 / FR-160/FR-161] Given 1親/複数子/関連Issue、When Issue登録・PR作成・一部子完了、Then 親checkは付かず残作業/原目的が見える。子全完了でも原依頼達成確認前は未完了。
+- **AC-UTASK-004**: [US-UTASK-2 / FR-162] Given 最新条件を満たす根拠、When PMが完了確認してcheck、Then 原文不変でactor/time/reason/evidenceと対象revisionを保存し、ユーザーの変更と区別できる。
+- **AC-UTASK-005**: [US-UTASK-2/4 / FR-163/FR-167] Given 完了Task、When ユーザーがcheck解除、Then 未完了＋fresh再評価待ちとなる。旧証拠/遅延responseでは再checkされず、新しい確認/次actionを保存する。元Issue requeue/launchは0。
+- **AC-UTASK-006**: [US-UTASK-2 / FR-162] Given 誤分類/訂正/取消、When ユーザーが修正、Then 原文と過去auditを保ち、目的/条件/分類の変更と取消を記録する。取消に達成完了checkboxを付けない。
+- **AC-UTASK-007**: [US-UTASK-1 / FR-165] Given 過去の未完了/完了不明/根拠付き完了、When PMが取込みを2回行う、Then 未完了/不明だけがsourceidを保って各1件入り、不明は未完了。policy版/再試行key変更後も同sourceのTaskは増殖しない。MVVM/Agent改善の元目的と関連Issueを確認できる。
+- **AC-UTASK-008**: [US-UTASK-4 / FR-166] Given 保存済み親子/解除/待ち/pending intake、When PM restart/model/provider変更・UI再接続、Then 同projectで状態/原文/audit/再評価対象を保持し、別projectへ混在しない。
+- **AC-UTASK-009**: [US-UTASK-4 / FR-167] Given 同revisionから2操作と重複operation id、When CAS競合・同一retry・異内容id再利用、Then 正規1更新だけ適用し、残りは既receiptまたは明確な拒否となる。旧条件/旧checkの上書き0。
+- **AC-UTASK-010**: [US-UTASK-4 / FR-167] Given 書込/rename/readback失敗または応答喪失、When 更新する、Then 旧確定状態と失敗/未確認を表示し成功を捏造しない。read/reconcile後の同id再処理で欠落/重複/完了巻戻りなし。
+- **AC-UTASK-011**: (visual) [US-UTASK-3 / FR-164] Given PM画面、When 一覧/親子/詳細/会話/Reportsへ移る、Then Tasksを主表示に原依頼/条件/担当/待ち/証拠へ辿れる。既PM会話・Reports・Execution log・同terminal runtime/scrollを壊さない。
+- **AC-UTASK-012**: (visual) [US-UTASK-3 / FR-168] Given 有効/無効の常設方針と達成Task、When 一覧表示・Task checkを操作、Then 有効方針をbadge/checkboxなしで区別し、方針のsupersessionや権限をTask操作で変えない。
+- **AC-UTASK-013**: [US-UTASK-3/4 / FR-167/FR-170] Given 多窓/遅延/欠落revision/断線、When task projectionを更新/再同期、Then 同project最新版のみ表示し、focus/draft/scroll/selectionを同identityで維持。旧ACKを新Taskへ流用しない。
+- **AC-UTASK-014**: (visual) [US-UTASK-3 / FR-164/FR-170] Given 実Chromium dark/light・既狭幅profile、When keyboard/checkbox/詳細/子進捗を操作、Then 到達性・label/focus/状態を実測しconsole/page error0、Agent Visual Checkを保存する。fixtureと実PM/consumer受入を区別する。
+- **AC-UTASK-015**: [US-UTASK-4 / FR-169] Given Task mutationとinvalid/foreign actor、When check/cancel/reopenを要求、Then Task正規権限のみ適用しIssue/PR/Monitor/CI/approvalへの副作用0。正当なPM/userは誤拒否せず、拒否時は現在状態と回復操作を提示する。
+- **AC-UTASK-016**: [US-UTASK-1..4 / FR-170] Given 同final HEAD、When 既derived全matrix/required CI/独立review/通常配送とfetched base包含を確認、Then 全対象ACの実証済み分だけ精算する。親Issue #3431全体/別owner/性能比較を完了扱いせず、旧FAIL/閾値/予算を保持する。
+- **AC-UTASK-017**: [US-UTASK-1/4 / FR-171] Given 元MVVM/Agent改善Taskが未完のまま一時復旧を処理、When PM再起動・新しい人間依頼・resident cycle、Then 元Taskを未完のまま次action/owner進捗/待ち理由へ戻し、旧完了根拠で閉じない。正常なTask読取とmissing/unreadableの対照で、欠測はdegraded/回復対象として保持し0件/完了を返さない。Task照合だけによるMonitor起動/CI等gate変更0。
+
+### Issue #6691: host failure during PM wake delivery (2026-11-03)（原典）
+
+- **AC-6691-1**: A failing host command gets one external-event retry, then one cause-bearing diagnostic and no repeated submissions or warnings.
+- **AC-6691-2**: A transient failure reuses the same wake ID at the next opportunity and successful delivery clears it exactly once.
+- **AC-6691-3**: Host failure/recovery regressions are demonstrated RED then GREEN, and a changed owner generation can recover.
+
+### Issue #6722 — bounded Q&A Stop and independent PM periodic wake (2026-11-04)（原典）
+
+- **AC-6722-1**: Automatic/tool-answer/mid-turn cases cannot trap Stop, and native-human instruction authority remains strict.
+- **AC-6722-2**: An unresolved Q&A Stop obligation releases in a finite number of attempts.
+- **AC-6722-3**: Periodic wake follows PM pause/interval/quiet state independently of Monitor enabled and queue contents.
+- **AC-6722-4**: Regression tests deliver wake after Monitor Off and after an automatic turn.
+
+### Issue #6890 — PM lifecycle Board status と復元 Issue 帰属（原典）
+
+- **AC-6890-1**: PM の直接 Issue link と過去 branch link の両方で SessionStart / Stop の Board status が生成されない。
+- **AC-6890-2**: automatic_restore は現在の Monitor launch / inbox が証明する owner だけを採用し、不在・無関係な旧 Issue を継承しない。
+- **AC-6890-3**: 通常の実装 agent の開始・ready status を維持し、fresh verify.run と必須 CI、develop への配信を確認する。
+
+### UTASK overview — finite acceptance (2026-11-09, チアキ・ウエダ)（原典）
+
+- **AC-UTASK-OV1**: 保存済みTaskをPM既定Tasks表示から確認。未完了が既定、title/状態/親子/担当/待ち/次action/再評価待ちを表示、完了/取消は任意表示。最大50件の境界・全件数・未分類pending数を明示し、省略を全件/0件と偽らない。
+- **AC-UTASK-OV2**: TaskStore変更だけでも既Reports versionが進み、同内容pollは再描画しない。missingと破損/initialized後欠落を区別。失敗で既知Taskを消さずstale/回復案内を示す。旧Session/epoch/requestは既modelで拒否。
+- **AC-UTASK-OV3**: Reports/log/同terminal runtime/scrollを保持。実Chromium headed dark/light・狭幅/keyboardでTasks切替・子/待ち/再評価/完了filter・保存変更/失敗、console/page error0を検証。Operator tokens/共有model使用。
+- **AC-UTASK-OV4**: baseline/期待RED/最小GREEN/独立review/fresh canonical pre-pr/通常commit/push/Ready Refs PR/requiredCI/scoped coverage/auto-merge/fetched develop包含後、この有限ACのみ精算。親OPEN/元tasks/旧FAIL保持。
+
+### 2026-11-09 追記: ユーザーへの質問は選択形式を既定にする（FR-ASK-CHOICE） ＞ Acceptance Criteria（原典）
+
+- **AC-3431-ASK-1**: 生成される `$gwt-pm` guidance（canonical source と Claude/Codex 両 mirror）に、判断・確認依頼は選択形式を既定とすること（2〜4 選択肢、推奨を先頭に明示、各選択肢の結果を 1 行、自由入力の余地を残す）が記載され、guidance 回帰テストで固定される。
+- **AC-3431-ASK-2**: Claude Code PM では判断依頼がネイティブ選択 UI（AskUserQuestion）で提示され、選んだ回答がそのまま Q&A として Reports に保存される。保存できない場合は失敗として見える。
+- **AC-3431-ASK-3**: Codex PM と GUI の PM チャット/Reports の判断依頼（kind decision）は、選択肢を構造化データとして持ち、GUI では選択ボタンとして描画され、押した選択が PM への回答として届く。選択 UI の無い面では番号付きの選択肢として表示される。
+- **AC-3431-ASK-4**: 選択肢にできる質問を自由文だけで出した場合を負例とし、選択肢にできない自由記述の質問は自由文を許す正例とする対照を、既存の report/guidance 試験に追加する。
+
+### 2026-11-10 追記: PM チャット UI（ユーザー指示 2026-11-08 / 2026-11-10）（原典）
+
+- **AC-3431-CHAT-1**: PM ウィンドウは Home を既定とし、Home から 1 操作で Chat に到達できる。PM セッションを再束縛しても Home 既定と同じ導線を保ち、新しいセッションの会話を表示し、古いセッションの応答を表示しない。ユーザー発言（右）と PM 応答（左）がバブルで時系列に並び、PM 応答の Markdown（見出し・箇条書き・表・コード）が整形されて描画される。（原典の注記〔PM ruling: Home entry / Chat access (2026-11-11 UTC)〕：Board decision `1a718c7f-4b54-4b2c-8b9e-2374679ce020` supersedes only the Chat-default part of FR-CHAT-1 and AC-3431-CHAT-1. Issue #7007 FR-001 and the shipped Home default remain authoritative.）
+- **AC-3431-CHAT-2**: ツール呼び出し行、ANSI 制御列、スピナー、hook 注入文、Stop hook feedback、自動 tick のプロンプトが、チャット表示に 1 件も出ない。これを、それらを含む実セッションの記録を入力にした回帰テストで検証する。
+- **AC-3431-CHAT-3**: 入力欄から送ったテキストと画像添付が PM に届き、画像はユーザーのバブルにサムネイルで出る。
+- **AC-3431-CHAT-4**: 同じ PM セッションの生ターミナルを Works 側から開ける。チャット表示から生ターミナルへ切り替える導線がある。
+- **AC-3431-CHAT-5**: 会話中に受理した依頼が同じ画面の Tasks 欄に親子 Task として現れ、Task から該当する会話位置へ戻れる。
+- **AC-3431-CHAT-6**: 実 headed の dark / light で、上記 1〜5 を満たす画面の証跡を残す。ユーザーの画面確認を受けて完了とする。
+
 ## 非機能要件
 
 FR-046〜063 cross-cutting completion criteria（原典）:
@@ -475,3 +1077,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目123・176・194 を統合し、FR-179〜FR-182・AC-064〜AC-066 を追記した。項目123と「指定なし＝全体」との関係（意味変更表 D3）の確定はバッチ B30 が持つ。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-05）：意味変更（変換計画の別表 D3）。#7007 設計項目の変換バッチ B30 として、項目123と「指定なし＝全体」の関係を確定した。FR-179 を、範囲タグの確定手順（明示指定→自動判定→全体フォールバック。判定できない場合も送信を止めない）として書き換え、項目123本文の「聞き返す」フォールバックを範囲確定の手続きとしては全体フォールバックに置き換えた。AC-064 も確定形に合わせた。根拠はオーナー決定（2026-12-04 17:45、DECISIONS.md「スコープ指定なし＝全体」：指定なしの発言は全体として扱い、送信をブロックしない）と、範囲タグは送信時に固定するという共通 PM の設計（再構築計画 §5.5）。範囲の解釈の正本は specs/pm/common-pm-per-terminal.md（同バッチで v2 へ版上げ）。対応表は specs/MIGRATION.md を参照。
 - v3 r1（2026-12-08、#8149）：機能要件 25 行・受け入れ基準 0 行（計 25 行）の文面を、原典（Issue #3431 の spec コメント）の同じ ID の定義の全文に差し替えた。v2 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v3 r2（2026-12-08、#8149）：原典（Issue #3431 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 7 行・受け入れ基準 346 行（計 353 行：AS-PM- 系 135、AC-4346- 系 3、AS-3431-P 系 2、AC-3431- 系 161、AC-R7- 系 3、AC-X 系 5、AC-3852- 系 2、AC-6235- 系 4、AC-UTASK- 系 21、AC-6691- 系 3、AC-6722- 系 4、AC-6890- 系 3、FR-ASK- 系 1、FR-CHAT- 系 5、FR-PM- 系 1）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典で同じ ID が別の内容で 2 度定義されている AC-3431-RD1〜AC-3431-RD4 は改番せず原典の節名を併記して区別し、AS-PM-CONFIG-001 は当初の文と「（改訂）」の文の両方を、AS-PM-WORKTREE-TURN-001 は定義と clarification の両方を収録した。AC-3431-CHAT-1 には原典の supersede の注記を添えた。見出し型の AS-3431-P1／AS-3431-P2 は Given／When／Then を 1 行につないだ。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-UTASK-001〜AC-UTASK-017、AC-3431-ASK-2、AC-3431-ASK-3、AC-3431-CHAT-3〜AC-3431-CHAT-6）。転記注記の「各節の要約内に保持した」を、収録の事実に合わせて直した。
