@@ -3,7 +3,7 @@ id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 
-> 転記注記: 原典は Issue #3200 のコメント格納型 SPEC（現行版は 2026-12-08 08:22Z 再投稿の `artifact:spec` 4 分割コメント、コメント ID 7510797668／7510798195／7510798681／7510799079。v2 r1 が参照した同日 06:43Z 投稿のコメント 7508588485／7508588929／7508589414／7508589790 は現存せず、現行版との差は末尾の「T-188c — Automatic independent review restore admission」節の追加だけである。本文＋多数の Addendum を内包する統合再投稿。初回転記が参照した 2026-11-25 再投稿のコメントは現存しない）。原典の FR-001〜FR-079 と Issue 接頭辞付き FR 系列（FR-3620-* 等）は、原典の定義行の全文（題名を含む。英語の定義は英語のまま）を転記し、原典の別の節が同じ FR を具体化・明確化している場合は、その節の文を〔原典「節名」…引用〕として行末に引用した（FR-019／FR-029／FR-045／FR-070）。FR-001〜FR-003 の行末の括弧書きは、この 4 分割コメントには無く、Issue #3200 の別コメント（5101017364「2026-07-28 Amendment 要請: 二段オプトインの単段化」と 5133703120「2026-07-31 正式 Amendment（normative）」）に基づく読み替えである。受け入れ基準は、受け入れシナリオ 1〜64 を AC-001〜AC-025・AC-055〜AC-093 へ、成功基準 SC-001〜SC-029 を AC-026〜AC-054 へ対応付けた（対応表は specs/MIGRATION.md）。**改訂注記（2026-07-31 正式 Amendment、normative）**: `auto-merge` ラベルの意味論が改訂され、登録テンプレートが既定付与し、明示 opt-out（登録時フィールド／任意時点のラベル除去＝kill switch）方式となった。`autonomous_mode` は既定 ON。強い自動ゲート（実 CI パス＋独立レビュー＋受け入れ基準充足）の要件は不変。本文の「二段オプトイン／既定 OFF」記述はこの Amendment に劣後する（FR-001〜FR-003 は改訂後の読み替えを行末に併記）。2026-08-07 Current Baseline により、autonomous execution・強ゲート・retry／NeedsHuman・daemon scan/effect recovery の主要経路は実装済みであり、本 SPEC の current owner は autonomous eligibility/policy、strong merge gate、autonomous retry/NeedsHuman、global live-process resource cap（FR-029）と、Phase 12／#3832 の FR-070〜FR-075（completion policy）である。queue／claim／launch lifecycle と Monitor UI は #3165、Issue／Execution model は #3214、PM control は #3431 が owner。2026-07-27 追補要求（完了時のエージェントペイン自動終了を本 SPEC のウィンドウライフサイクルとして仕様化）は設計論点の確定待ちとして原典に記録されている。
+> 転記注記: 原典は Issue #3200 のコメント格納型 SPEC（現行版は 2026-12-08 08:22Z 再投稿の `artifact:spec` 4 分割コメント、コメント ID 7510797668／7510798195／7510798681／7510799079。v2 r1 が参照した同日 06:43Z 投稿のコメント 7508588485／7508588929／7508589414／7508589790 は現存せず、現行版との差は末尾の「T-188c — Automatic independent review restore admission」節の追加だけである。本文＋多数の Addendum を内包する統合再投稿。初回転記が参照した 2026-11-25 再投稿のコメントは現存しない）。原典の FR-001〜FR-079 と Issue 接頭辞付き FR 系列（FR-3620-* 等）は、原典の定義行の全文（題名を含む。英語の定義は英語のまま）を転記し、原典の別の節が同じ FR を具体化・明確化している場合は、その節の文を〔原典「節名」…引用〕として行末に引用した（FR-019／FR-029／FR-045／FR-070）。FR-001〜FR-003 の行末の括弧書きは、この 4 分割コメントには無く、Issue #3200 の別コメント（5101017364「2026-07-28 Amendment 要請: 二段オプトインの単段化」と 5133703120「2026-07-31 正式 Amendment（normative）」）に基づく読み替えである。受け入れ基準は、受け入れシナリオ 1〜64 を AC-001〜AC-025・AC-055〜AC-093 へ、成功基準 SC-001〜SC-029 を AC-026〜AC-054 へ対応付けた（対応表は specs/MIGRATION.md）。**改訂注記（2026-07-31 正式 Amendment、normative）**: `auto-merge` ラベルの意味論が改訂され、登録テンプレートが既定付与し、明示 opt-out（登録時フィールド／任意時点のラベル除去＝kill switch）方式となった。`autonomous_mode` は既定 ON。強い自動ゲート（実 CI パス＋独立レビュー＋受け入れ基準充足）の要件は不変。本文の「二段オプトイン／既定 OFF」記述はこの Amendment に劣後する（FR-001〜FR-003 は改訂後の読み替えを行末に併記）。2026-08-07 Current Baseline により、autonomous execution・強ゲート・retry／NeedsHuman・daemon scan/effect recovery の主要経路は実装済みであり、本 SPEC の current owner は autonomous eligibility/policy、strong merge gate、autonomous retry/NeedsHuman、global live-process resource cap（FR-029）と、Phase 12／#3832 の FR-070〜FR-075（completion policy）である。queue／claim／launch lifecycle と Monitor UI は #3165、Issue／Execution model は #3214、PM control は #3431 が owner。2026-07-27 追補要求（完了時のエージェントペイン自動終了を本 SPEC のウィンドウライフサイクルとして仕様化）は設計論点の確定待ちとして原典に記録されている。 **原典が ID を付けた受け入れ基準の収録（v3 r2）**: 原典の現行版（コメント 7510798681）の Addendum 節が ID を付けて定義している受け入れ基準 8 行（AC-4227、AC-4783-R5・AC-4783-R6、AC-5616-1、AC-5842-1〜3、および Issue #5284 の AC-6／AC-7 を 1 段落で定義する行）を、原典の ID と文面のまま、受け入れ基準の節の末尾に原典の節名の小見出しで収録した。AC-6／AC-7 は Issue #5284 自身の受け入れ基準の番号であり、本ファイルの AC-006／AC-007（原典シナリオ 6／7）とは別である。原典でチェック欄を持つ 7 件はすべてチェック済み（AC-6／AC-7 の行にチェック欄は無い）。
 
 ## 目的と対象範囲
 
@@ -404,6 +404,29 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 - AC-104: プロジェクト一覧から自律駆動の停止を確認すると、その時点で「停止待ち」になり、新規割り当てと PM 巡回が止まる。停止を取り消す操作は無く、全セッションが終わると「停止中」になる。停止待ちのまま再起動すると、再起動後は「停止中」に落ち着く。活動がスタック判定の時間を超えて途絶えたセッションは、型つき steering の停止指示の後に自動で強制停止される。（検証方法：停止フローと再起動を跨いだ状態遷移の確認）（#7007 項目179）
 
+### Issue #4227 — Deterministic daemon test transactions
+
+- AC-4227: Record the mechanism classification, cross-module inventory, Linux delayed-I/O before/after results and repeated daemon runs in Issue #4227; retain real timeout rejection coverage and do not extend deadlines.
+
+### Issue #5284 AC-6/7 notification consolidation (2026-10-12, normative)
+
+- AC-6: Capacity and current Monitor errors reach the bell center, use one keyed item per source, update that item, and badges reach the exact item with keyboard or pointer. AC-7: Remove Issue-owned inline warning/error detail blocks; inventory other windows and publish the remaining locations on #5284 without migrating them in this slice. Current load/render failure placeholders become one-line linked status badges so failure is still distinguishable from an empty list.
+
+### Issue #4783: reused pane identity and scan continuity (2026-10-15)
+
+- AC-4783-R5: A regression uses old owner 5023 and new owner 4783 on reused agent-87 and refuses stale adoption; positive same-Session/worktree/Issue recovery still succeeds. Missing or unreadable identity does not grant adoption.
+- AC-4783-R6: A binding refusal is visible but a later candidate and next scan continue; the failure does not stall last_scan_at indefinitely.
+
+### Issue #5616 — Wait admission matches active launch accounting (2026-10-17)
+
+- AC-5616-1: Issue #5616 AC-1..3 are verified and the corrective source is delivered to develop.
+
+### Issue #5842 — Completion PR selection by verified HEAD
+
+- AC-5842-1: Completion selects the merged PR matching the verified HEAD instead of a later unrelated open PR on the same repository branch.
+- AC-5842-2: Prefer an exact verified HEAD match, otherwise accept only a unique candidate preserving that HEAD under the existing proof. Ambiguity is diagnosed with candidate numbers and an explicit `build.complete` PR selector; an explicit selector retains branch, HEAD, readiness and TOCTOU validation.
+- AC-5842-3: Regression tests cover a merged owner PR plus later open PR, ambiguity and explicit selection, and rejection of an unrelated explicit target. Existing eligible Ready/Draft/merged/manual and integrity contracts stay valid.
+
 ## 非機能要件
 
 - NF-001: ゲート判定は fail-closed でなければならず、PASS の不在を PASS として扱ってはならない
@@ -436,3 +459,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目179 を統合し、FR-098・FR-099・AC-104 を追記した。項目164・165・175・191 は既存要件（FR-091／FR-085／FR-089・FR-090／FR-097）への対応付けのみを記録した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：受け入れ基準 AC-029〜AC-044・AC-046〜AC-050・AC-053（原典 SC-004〜SC-019・SC-021〜SC-025・SC-028）と AC-055〜AC-077・AC-082・AC-084〜AC-093（原典シナリオ 26〜48・53・55〜64）を、原典（Issue #3200 のコメント 7508588485／7508588929／7508589414／7508589790、2026-12-08 再投稿）から転記し直した。v1 の文面は、番号は原典と同じだが、題名または要約だけで Given／When／Then の条件と数値が欠けていた。機能要件とその他の受け入れ基準は変更していない。転記注記の出典を現行の再投稿コメントに改めた。
 - v3 r1（2026-12-08、#8149）：機能要件 107 件（FR-001〜FR-079 の 79 件と Issue 接頭辞付き系列の 28 件）の文面を、原典（Issue #3200 のコメント 7510797668／7510798195／7510798681／7510799079、2026-12-08 08:22Z 再投稿）の定義行の全文に差し替えた。v2 の文面は、番号は原典と同じだが要約で、条件・数値・識別子が欠けていた。原典の別の節による具体化・明確化は節名つきの引用として行末に置き（FR-019／FR-029／FR-045／FR-070）、原典の 4 分割コメントに無い FR-001〜FR-003 の改訂注記は文面を変えずに行末へ残した。受け入れ基準と FR-080〜FR-099（#7007 由来）は変更していない。転記注記の出典を現行の再投稿コメントに改めた。
+- v3 r2（2026-12-08、#8149）：原典（Issue #3200 の spec コメント 7510798681）の現行版に ID つきの定義行があり本ファイルに無かった受け入れ基準 8 行（AC-4227、AC-4783-R5・AC-4783-R6、AC-5616-1、AC-5842-1〜3、Issue #5284 の AC-6／AC-7 を定義する 1 行）を、原典の ID と文面のまま追加した。既存の行は変更なし。
