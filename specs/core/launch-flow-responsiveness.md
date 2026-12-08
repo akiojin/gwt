@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # Launch フロー open/switch のメインスレッドブロック解消
 
-> 転記注記: 原典は Issue #3170 のコメント格納型 SPEC（2026-10-02 再投稿の 2 分割コメント、コメント ID issuecomment-5946767761／5946767980。本文＋多数の Addendum／Correction を内包）。原典の FR-001〜FR-079・FR-096〜FR-103 を転記し（FR-080〜FR-095 は原典に定義が存在しない番号欠落）、受け入れシナリオは原典の AS 番号順に 1 件ずつ対応づけた：AS-1〜AS-5 → AC-001〜AC-005、AS-6.1〜AS-6.4 → AC-006〜AC-009、AS-7.1・AS-7.2 → AC-010・AC-011、AS-8.1・AS-8.2 → AC-012・AC-013、AS-9.1〜AS-9.3 → AC-014〜AC-016、AS-10.1〜AS-10.4 → AC-017〜AC-020、AS-11.1〜AS-11.3 → AC-021〜AC-023、AS-12.1〜AS-12.15 → AC-024〜AC-038、AS-13.1〜AS-13.3 → AC-039〜AC-041、AS-14.1〜AS-14.3 → AC-042〜AC-044、AS-15.1〜AS-15.4 → AC-045〜AC-048、AS-16.1〜AS-16.4 → AC-049〜AC-052、AS-17.1〜AS-17.7 → AC-053〜AC-059。AC-006〜AC-059 は原典の文面のまま転記した（原典が英語のものは英語のまま。原典で複数行に折り返された文は 1 行につないだ）。2026-07-19 Addendum の AS-6.1a〜AS-6.1i（AS-6.1 の細分 9 件）は AC-006 の下に原典の ID つきで並べた。2026-07-15 更新（#3290 Safe Claude Capability Probe）の「受け入れシナリオ 9」は原典で AS の ID を持たず、受け入れ基準には対応づけていない（FR-017・FR-018 が同じ主題を持つ）。原典の受け入れシナリオはチェック欄を持たない。成功基準は AC-060〜AC-062 へ対応付けた（対応表は specs/MIGRATION.md）。**状態注記**: 2026-08-07 Current Baseline により、過去の index、Work projection、semantic search、hook latency、terminal／resume の各補正は delivery evidence であり active backlog ではない。現行 scope は `OpenProjectDialog`、`open_project_path_events`、`SelectProjectTab` に残る同期処理を bounded asynchronous な prepare → generation-checked commit に分離することのみであり、native project picker の完了形は #4816（2026-10-01）／#4846（2026-10-02）が execution owner として確定した。index/search は #1939、Work projection は #2359、Resume は #1921、hook/gate performance は #3393／#3248 が owner であり本 SPEC に再吸収しない。Issue は完了として close された。 追記（v4 r1、2026-12-08）: AC-001〜AC-005 も原典（AS-1〜AS-5）の Given／When／Then の全文に差し替えた（v3 までは原典の要約で、Given／When の条件と、AS-1 の「subprocess 同期 spawn を排除」、AS-5 の「backend が branch/worktree materialization を始める前に」「完了または失敗まで」が落ちていた）。
+> 転記注記: 原典は Issue #3170 のコメント格納型 SPEC（2026-10-02 再投稿の 2 分割コメント、コメント ID issuecomment-5946767761／5946767980。本文＋多数の Addendum／Correction を内包）。原典の FR-001〜FR-079・FR-096〜FR-103 を転記し（FR-080〜FR-095 は原典に定義が存在しない番号欠落）、受け入れシナリオは原典の AS 番号順に 1 件ずつ対応づけた：AS-1〜AS-5 → AC-001〜AC-005、AS-6.1〜AS-6.4 → AC-006〜AC-009、AS-7.1・AS-7.2 → AC-010・AC-011、AS-8.1・AS-8.2 → AC-012・AC-013、AS-9.1〜AS-9.3 → AC-014〜AC-016、AS-10.1〜AS-10.4 → AC-017〜AC-020、AS-11.1〜AS-11.3 → AC-021〜AC-023、AS-12.1〜AS-12.15 → AC-024〜AC-038、AS-13.1〜AS-13.3 → AC-039〜AC-041、AS-14.1〜AS-14.3 → AC-042〜AC-044、AS-15.1〜AS-15.4 → AC-045〜AC-048、AS-16.1〜AS-16.4 → AC-049〜AC-052、AS-17.1〜AS-17.7 → AC-053〜AC-059。AC-006〜AC-059 は原典の文面のまま転記した（原典が英語のものは英語のまま。原典で複数行に折り返された文は 1 行につないだ）。2026-07-19 Addendum の AS-6.1a〜AS-6.1i（AS-6.1 の細分 9 件）は AC-006 の下に原典の ID つきで並べた。2026-07-15 更新（#3290 Safe Claude Capability Probe）の「受け入れシナリオ 9」は原典で AS の ID を持たず、AC-063 として原典の文面のまま転記した。原典の受け入れシナリオはチェック欄を持たない。本文の成功基準は AC-060〜AC-062 へ対応付けた（対応表は specs/MIGRATION.md）。Addendum／Correction の成功基準（原典で ID なし）47 件は AC-064〜AC-110 として原典の順に原典の文面のまま転記し、2026-10-01／2026-10-02 の節（ID なしの段落）は FR-104・FR-105 として転記した（Issue #4816 の AC-1〜AC-8、Issue #4846 の AC-1〜AC-4 は各 Issue が持ち、本ファイルへは転記していない）。**状態注記**: 2026-08-07 Current Baseline により、過去の index、Work projection、semantic search、hook latency、terminal／resume の各補正は delivery evidence であり active backlog ではない。現行 scope は `OpenProjectDialog`、`open_project_path_events`、`SelectProjectTab` に残る同期処理を bounded asynchronous な prepare → generation-checked commit に分離することのみであり、native project picker の完了形は #4816（2026-10-01）／#4846（2026-10-02）が execution owner として確定した。index/search は #1939、Work projection は #2359、Resume は #1921、hook/gate performance は #3393／#3248 が owner であり本 SPEC に再吸収しない。Issue は完了として close された。 追記（v4 r1、2026-12-08）: AC-001〜AC-005 も原典（AS-1〜AS-5）の Given／When／Then の全文に差し替えた（v3 までは原典の要約で、Given／When の条件と、AS-1 の「subprocess 同期 spawn を排除」、AS-5 の「backend が branch/worktree materialization を始める前に」「完了または失敗まで」が落ちていた）。
 
 ## 目的と対象範囲
 
@@ -176,6 +176,14 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - FR-102: `SelectKnowledgeBridgeEntry` must use a background cache-backed detail-only path. It must not start remote refresh, rebuild the full list, or synchronously rescan related work; it should reuse the latest related-work snapshot when available.
 - FR-103: The interactive semantic subprocess must use the shared process lifecycle boundary with a 30-second deadline, no terminal forwarding, and full tree termination/reaping. On non-zero exit, structured stdout diagnostics are parsed before stderr progress; diagnostics remain backend-only.
 
+### 2026-10-01 — #4816 native project picker completion
+
+- FR-104:（原典 2026-10-01 節の段落、元は ID なし・転記時に付番。Execution owner: #4816）Open/clone folder selection and GitHub repository search must not block the GUI event loop. Picker requests have client identity and exactly one selected/cancelled/error terminal reply within 120 seconds; repeated requests while pending do not open another dialog. Cancelling a later picker must preserve an already prepared/in-flight project open (superseding the historical cancel-invalidation behavior for picker cancellation only). Windows selection must be foreground-visible. Hub and project surfaces expose pending state and manual path entry. An explicit project-open completion identifies both newly opened and already-open projects. Pick/cancel, prepare start/finish, and supersede are logged. Acceptance and verification are #4816 AC-1 through AC-8; project identity and clone Git algorithms are unchanged.
+
+### 2026-10-02 — #4846 non-Windows native picker
+
+- FR-105:（原典 2026-10-02 節の段落、元は ID なし・転記時に付番。Execution owner #4846）Reuse the shared request/response, request ID, pending and native-worker liveness contract from #4816 on every OS. On macOS the tray-only process has no parent NSWindow; native selection must use parentless NSOpenPanel completion, never a blocking runModal or an AsyncFileDialog fallback requiring a window. Keep folder selection/cancel UX, stale-result rejection and timeout/duplicate behavior. Linux keeps its dedicated portal worker. Native AppKit activation policy must remain valid while concurrent clients have panels open and restore after the last panel closes. PM ruling Board 625f5481-274f-4df8-9ec2-ef16ac24808e permits OS-specific code only in the native adapter. Mac-host native execution remains a PM/Mac-side verification follow-up; PR must disclose lack of native Mac confirmation and report actual macOS CI results.
+
 ## 受け入れ基準
 
 - AC-001:（原典 AS-1）Given 大容量リポジトリを開いた状態、When ユーザーが Launch Agent / Start Work ウィザードを開く、Then メインイベントループのブロックが体感的に無く（subprocess 同期 spawn を排除）ウィザードが即座に表示される。
@@ -249,6 +257,54 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-060:（原典成功基準）大容量リポジトリで wizard open／project open／project switch の各 dispatch が `blocked the GUI event loop` warn を出さない（または閾値内）
 - AC-061:（原典成功基準）`cargo test -p gwt-core -p gwt --all-features`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo fmt --check` が PASS する
 - AC-062:（原典成功基準）ユーザー視覚検証で open/switch の固まりが解消されたことが confirmed される
+- AC-063:（原典 2026-07-15 更新「受け入れシナリオ 9」、AS の ID なし）Given `claude.exe` が blocked-postinstall の unsafe Bun placeholder を指す、When Launch Wizard capability snapshot を初回取得する、Then SPEC-1924 の safe process plan を1回だけ解決・実行し、失敗時は conservative unsupported を cache して wizard open を継続する。再 open/render は再probeせず、OS dialogを表示しない。
+- AC-064:（原典 Addendum US-5 成功基準追加）Launch 押下後、最初の materialization 操作が数秒かかっても wizard が進行中であることを表示し、同じ submit が複数回 backend に流れない。
+- AC-065:（原典 2026-07-07 Addendum 成功基準追加）`CloseWindow`、`FrontendReady`、`LoadKnowledgeBridge`、`SelectProjectTab`、`OpenLaunchWizard` の実機 smoke で `frontend event handler blocked the GUI event loop` warn が再発しない。
+- AC-066:（原典 2026-07-07 Addendum 成功基準追加）#2012 Phase 11 の trace で、入力遅延が PTY 到達遅延なのか visible echo 遅延なのかを分類できる。
+- AC-067:（原典 2026-07-07 Addendum 成功基準追加）ユーザー視覚検証で、入力・閉じる・切り替え・ボタン操作の体感遅延が解消されたことを confirmed する。
+- AC-068:（原典 2026-07-09 Addendum 成功基準追加）Launch 押下から端末入力可能までの間、GUI が応答し続け、gate 工程の進行が可視である。
+- AC-069:（原典 2026-07-09 Addendum 成功基準追加）多 window 状態（10+）でも `CloseWindow` / `FrontendReady` / `SelectProjectTab` が `gwt.frontend.timing` warn を出さない。
+- AC-070:（原典 2026-07-19 Addendum 成功基準追加）confirmからDOM removalまでが次のanimation frame以内。
+- AC-071:（原典 2026-07-19 Addendum 成功基準追加）backend acceptanceのfirst eventが`window_closed`で、acceptance pathがfull `workspace_state` / heavy cleanupを構築しない。
+- AC-072:（原典 2026-07-19 Addendum 成功基準追加）10+window controlled smokeのCloseWindow dispatchが30ms未満でslow warningを出さない。
+- AC-073:（原典 2026-07-19 Addendum 成功基準追加）disconnected close、send throw、同一generation重複beginでtoken一致close requestがgenerationごとに最大1件になる。ACK消失→same-id reopen→古いrequest再送で新instanceが残る。
+- AC-074:（原典 2026-07-19 Addendum 成功基準追加）stale state barrier、multi-client、inactive tab、reverse completion、tab switch/tab close、token-mismatched late terminal/launch/daemon eventの回帰testがPASSする。
+- AC-075:（原典 2026-07-19 Addendum 成功基準追加）cleanup failureはwindowを復元せずexactly one sticky alertを出し、id / stage / `process_may_remain`を確認できる。
+- AC-076:（原典 2026-07-19 Addendum 成功基準追加）focused frontend/Rust、full relevant Rust/frontend suite、Playwright、fresh GUI User Verification ResultがPASSする。
+- AC-077:（原典 2026-07-22 Addendum 成功基準）Terminal active inputからvisible echoまで30 sample p95 50ms未満、max 100ms未満。WebSocket receiveからPTY fast-path writeまでp95 30ms未満、通常path fallback率0。
+- AC-078:（原典 2026-07-22 Addendum 成功基準）Project tab、grouped Agent/window tab、canvas switchingの最初の可視反応は次のpaint、30 sample p95 50ms未満。
+- AC-079:（原典 2026-07-22 Addendum 成功基準）FrontendReady、SelectProjectTab、ActivateWindowTab、FocusWindowのcontrolled backend dispatchは各30ms未満で、gwt.frontend.timing slow warning 0件。
+- AC-080:（原典 2026-07-22 Addendum 成功基準）50ms超browser long task 0件、100ms超requestAnimationFrame gap 0件。
+- AC-081:（原典 2026-07-22 Addendum 成功基準）8 busy + active 9th、10+ windows、rapid switch、multi-client、reconnect、combined FrontendReady/projection loadを含むfocused/full/browser-check verificationとUser Verification Resultを各段階PRで確定する。
+- AC-082:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）held initial detail後のIssue click、A→B→A、late error、search/refresh、legacy responseのfocused testがPASS。
+- AC-083:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）real E5 2-scope batchが成功しfalse-corrupt/不要repair 0、healthy query failureはtyped immediate error。
+- AC-084:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）held search A中のA→B→CでsendはA/Cだけ、同時in-flight 1、visible result Cのみ。
+- AC-085:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）navigation reconnect/legacy/target removal/duplicate result/revision order/multi-client focus/cross-project targetを deterministic unitとsingle-worker Playwrightで検証する。
+- AC-086:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）terminal echo、project/grouped/canvas、Issue selection、semantic search combined loadでlong task 0、100ms超rAF gap 0、user-facing selection/switch p95 50ms未満を記録する。
+- AC-087:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）fresh isolated GUIでユーザーがterminal input、tab switch、Issue list selection、semantic searchを確認し、`User Verification Result: confirmed`になるまでT-706/T-826/final gateを完了扱いにしない。
+- AC-088:（原典 2026-07-24 Correction UserPromptSubmit の Additional Success Criteria）SPEC #3248 SC-206〜SC-210のdeterministic/profile evidenceが本branchの同一HEADでPASSする。
+- AC-089:（原典 2026-07-24 Correction UserPromptSubmit の Additional Success Criteria）baseline平均約247msに対し、30-sample profileでhandler/CLI budgetを満たし、no-delta Board bytes 0を記録する。
+- AC-090:（原典 2026-07-24 Correction UserPromptSubmit の Additional Success Criteria）terminal、project/grouped/canvas、Issue selection、semantic searchに加え、実agent prompt送信の体感確認をfresh User Verificationへ含める。
+- AC-091:（原典 2026-07-24 Correction UserPromptSubmit の Additional Success Criteria）User Verification ResultがconfirmedになるまでT-706/T-826/T-835/UserPromptSubmit final gateを完了扱いにしない。
+- AC-092:（原典 2026-07-26 Correction の Additional success criteria）The agent/Session-ledger 64 Work fixture records zero synchronous Git invocations for Active Work projection and its FrontendReady/project-switch consumers.
+- AC-093:（原典 2026-07-26 Correction の Additional success criteria）A production-equivalent fresh Host reaches the preselected project without an Open Project stall, with no `gwt.frontend.timing` slow warning for FrontendReady in the controlled run.
+- AC-094:（原典 2026-07-26 Correction の Additional success criteria）Existing cleanup, merged, remote-only, navigation, and structurally invalid conversation behavior remains unchanged.
+- AC-095:（原典 2026-07-28 Emergency opt-out の Additional success criteria）A deterministic Rust test proves the disabled automatic path invokes neither bootstrap nor status probe and returns `SkippedDisabled`.
+- AC-096:（原典 2026-07-28 Emergency opt-out の Additional success criteria）Existing automatic-bootstrap and explicit full-status/rebuild tests remain green with the opt-out absent.
+- AC-097:（原典 2026-07-28 Emergency opt-out の Additional success criteria）An isolated current-checkout Host launched with `GWT_DISABLE_BACKGROUND_INDEX=1` reaches HTTP 200 and produces zero `gwt-index-bootstrap` / `chroma_index_runner` starts during startup and project refresh observation.
+- AC-098:（原典 2026-07-28 startup bypass correction の Additional success criterion）a fresh isolated Host with the opt-out must publish an HTTP-200 URL without any `project index runtime ensured for bootstrap` log entry, automatic worktree index enumeration, `gwt-index-bootstrap` thread, or `chroma_index_runner` process.
+- AC-099:（原典 2026-07-28 Process-free dirty-worktree projection の Additional success criteria）A deterministic many-Workspace test records zero synchronous Git/process calls while preserving dirty branch blocking, clean merged/PR classification, cleanup readiness, live-agent/live-process safety, and cache-miss fail-closed behavior.
+- AC-100:（原典 2026-07-28 Process-free dirty-worktree projection の Additional success criteria）The opt-out isolated Host reaches HTTP 200 and remains idle without projection-triggered Git spawn storms; startup/project refresh observation records zero automatic index runners and zero projection-time `git status`/`show-toplevel` calls.
+- AC-101:（原典 2026-07-28 Process-free path identity and liveness projection の Additional success criteria）A deterministic missing-path equivalence regression passes without requiring either path to exist.
+- AC-102:（原典 2026-07-28 Process-free path identity and liveness projection の Additional success criteria）A many-Workspace regression records zero projection filesystem/process probes while preserving live-agent, live-process, dirty, merged, and cache-miss cleanup protection.
+- AC-103:（原典 2026-07-28 Process-free path identity and liveness projection の Additional success criteria）A replacement isolated Host reaches HTTP 200 with automatic index runners absent, becomes idle, passes real-WebSocket smoke, and records no FrontendReady slow warning or projection-time Git/filesystem/process scan.
+- AC-104:（原典 2026-07-28 Bounded post-ingest repository classification の Additional success criterion）A fresh isolated Host with approximately 100 historical worktrees records no delayed repository-wide cherry/diff/plain-status fan-out after its one-batch Work ingest, starts no automatic semantic runner under the opt-out, and converges to idle CPU.
+- AC-105:（原典 2026-07-28 Linear-time Work-event derived summaries の Additional success criterion）A deterministic large-history regression records one derived-summary synthesis per affected Work at the fold boundary instead of one per event, and a fresh isolated Host reduces first Work projection rebuild from about 29 seconds of full-core CPU to a short bounded interval before converging idle.
+- AC-106:（原典 2026-08-03 Correction の Additional success criteria）Deterministic frontend fake-timer tests cover Issue and SPEC retry sequences through multiple 30-second cycles, single-flight behavior, success/reset, query clear/change, kind change, destroy, disconnect/reconnect, row selection independence, invisible non-retryable failure, and visible non-semantic errors.
+- AC-107:（原典 2026-08-03 Correction の Additional success criteria）Deterministic race tests cover B immediate preview, A→B and A→B→A reverse completion order, load/search/refresh interference, and guarded legacy request-ID-less detail.
+- AC-108:（原典 2026-08-03 Correction の Additional success criteria）Rust contract tests cover canonical target mapping, local exact fallback on every semantic outcome, repair queuing with non-blocking search, typed retry metadata, structured-diagnostic precedence, 30-second deadline, and process-tree cleanup.
+- AC-109:（原典 2026-08-03 Correction の Additional success criteria）Browser verification measures click-to-selection-preview p95 below 50 ms for both Issue and SPEC while detail delivery is deliberately delayed; no frame may show row B paired with detail identity/body A.
+- AC-110:（原典 2026-08-03 Correction の Additional success criteria）Existing PR Knowledge Bridge behavior is unchanged and is out of scope for this correction.
 
 ## 非機能要件
 
@@ -268,7 +324,28 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 
 現行 scope の設計（2026-08-07 Baseline）: completion は `ProjectKey`／project generation／request identity に束縛し、tab 切替、重複 open、cancel、migration、project close 後の stale completion を commit しない。project identity の前提は Issue #3466 と整合させる。
 
-Edge Cases（原典）: `claude` executable が無い、または `claude --version` が失敗する場合は ultracode unsupported として保守的に扱い、wizard open 自体は止めない。`CLAUDE_CODE_DISABLE_WORKFLOWS` 等で workflows が無効化されている場合、capability cache は workflows disabled を反映する。Open Project の picker cancel は既存通りイベントを返さない。選択済み project が既に open 済みの場合は既存 tab を active にするだけで重い restore を重複実行しない。migration pending project では既存の migration modal／recovery event を維持する。
+Edge Cases（原典）: `claude` executable が無い、または `claude --version` が失敗する場合は ultracode unsupported として保守的に扱い、wizard open 自体は止めない。`CLAUDE_CODE_DISABLE_WORKFLOWS` 等で workflows が無効化されている場合、capability cache は workflows disabled を反映する。Open Project の picker cancel は既存通りイベントを返さない。選択済み project が既に open 済みの場合は既存 tab を active にするだけで重い restore を重複実行しない。migration pending project では既存の migration modal／recovery event を維持する。Browser debug verification では Open Project native dialog が process をブロックし得るため、検証時は事前に対象 project を開いた fresh URL を使う。
+
+2026-07-19 Addendum の追加 Edge Cases（原典）:
+
+- confirm後、送信前にsocketが閉じてもlocal removalとtombstoneを維持し、generic queueへ二重登録しない。reconnectではhydration前に再送しない。
+- all-tab authoritative stateにwindowが無いhousekeeping closeはrequestを送らない。mixed-versionでwindowはあるがtokenだけ無い場合はlegacy requestをopen socketへ一度送るがqueue/retryしない。
+- backendが既に対象instanceを削除済みなら`already_absent` ackだけを返し、cleanup/session persistenceを重複開始しない。
+- ACK消失後に同じstring idが再利用されても、古いrequestは`superseded`で解決し、新tokenのwindowを閉じない。
+- rAF queueで`workspace_state(old) → window_closed → workspace_state(new/reopen)`が同一flushに入ってもbarrier順序を維持する。
+- close対象がinactive tabにあっても全tab lookupとcaptured project contextで正しく処理する。
+- cleanup前後にactive tabが変わってもIssue Monitorを別projectへrequeueしない。
+- 2件以上のcloseが同一projectで競合してもlatest epochだけがUI follow-upを更新し、各operationのprocess/session failureは失わない。
+- completion前にtabが閉じられた、または同じidのwindowが再作成された場合、古いoperation idは新しいwindowを停止・削除・復元しない。
+- `PersistDispatcher`によるworkspace snapshot書込は既存latest-wins async contractを維持する。CloseWindow testはenqueueされたsnapshotに対象idが無いことを検証し、dispatcher disk errorは既存structured warning contractに従う。
+- page reloadはtombstoneを失うためbackend authoritative stateへfail-openする。通常reconnectはFR-021/032で自己修復する。
+
+2026-07-26 Correction の Additional edge cases（原典）:
+
+- A structurally invalid conversation handle remains non-resumable even when its worktree or branch is present in the snapshot.
+- A detached but materialized worktree is resumable by exact conversation when its identity is present in the snapshot.
+- Local and `origin/` branch spellings normalize to the same branch identity. Empty branch names never become resumable through the branch set.
+- Repository scan failure removes availability rather than retaining an unverified positive result beyond snapshot freshness.
 
 Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identity を持ち、120 秒以内にちょうど 1 つの selected/cancelled/error terminal reply を返す。pending 中の重複 request は別の dialog を開かない。後続 picker の cancel は、既に prepared／in-flight な project open を保持する。#4846 は同じ契約を全 OS に展開し、macOS では parentless NSOpenPanel completion を使う。
 
@@ -278,3 +355,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v2 r1（2026-12-08、#8149）：受け入れ基準 AC-006〜AC-059 を原典（Issue #3170 のコメント 5946767761＋5946767980）から転記し直した。v1 の文面は、番号と件数は同じだが内容が原典と異なっていた（AC-012〜AC-052 は Addendum の題名から書いた一般的な文で、付記した原典 AS 番号の指す先が実際の原典とずれていた。AC-006〜AC-011・AC-053〜AC-059 は番号は合っていたがファミリー単位の一般的な文だった）。機能要件と AC-001〜AC-005・AC-060〜AC-062 は変えていない。
 - v3 r1（2026-12-08、#8149）：機能要件 FR-001〜FR-079・FR-096〜FR-103 の 87 件を原典（Issue #3170 のコメント 5946767761＋5946767980）の定義の全文に戻した。v2 までの文面は、番号は同じだが原典の要約で、数値・識別子・後続の文が落ちていた（例：FR-048 の「50ms/30ms SLA」が「SLA」、FR-030 の outcome 別の policy と failure event のフィールド）。原典で折り返された 9 件は 1 行につないだ。受け入れ基準とほかの節は変えていない。
 - v4 r1（2026-12-08、#8149）：受け入れ基準 AC-001〜AC-005 の 5 件を原典（Issue #3170 のコメント 5946767761 の AS-1〜AS-5）の全文に差し替えた。v3 までの文面は原典の要約で、Given／When の条件と一部の語句が落ちていた（AC-005 は AS-5 ではなく FR-006〜FR-008 をまとめた文だった）。追加はない。機能要件、AC-006 以降、ほかの節は変えていない。（追加 0 件、差し替え 5 件）
+- v5 r1（2026-12-08、#8149）：原典（Issue #3170 のコメント 5946767761＋5946767980）にあって本ファイルに無かった ID なしの規範箇条を、原典の文面のまま足した。受け入れ基準 AC-063〜AC-110 の 48 件（2026-07-15 更新の「受け入れシナリオ 9」1 件、Addendum／Correction 15 節の成功基準 47 件）、機能要件 FR-104・FR-105 の 2 件（2026-10-01 の Issue #4816 節、2026-10-02 の Issue #4846 節）。設計節に 2026-07-19 Addendum の追加 Edge Cases 11 件、2026-07-26 Correction の Additional edge cases 4 件、本文 Edge Cases の Browser debug verification の 1 文を足した。既存の ID の行は変えていない。（追加 50 件、差し替え 0 件）
