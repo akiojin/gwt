@@ -2,7 +2,7 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -51,7 +51,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **FR-001**: ポイントコスト会計: gwt が発行する全 GraphQL クエリに `rateLimit { cost remaining resetAt nodeCount }` を含め、`SpawnRecord` に `cost` を追加して台帳を「呼び出し回数」から「消費ポイント」へ切り替える。`ThrottlePolicy` の burst / reserve をポイント基準で再定義する。`gh` CLI 経由で cost を得られない経路は FR-002 / FR-004 で段階的に置換する。
 - **FR-002**: hot path の REST 化: `pr list --state merged`（→ `GET /repos/{o}/{r}/pulls?state=closed&per_page=100`）、`issue list --state all`（→ `GET /repos/{o}/{r}/issues?state=all&since=`）、open PR inventory を REST core 予算へ移す。`classify_gh_args` に REST 経路の選択肢を実装し、`pr` / `issue` / `search` / `project` を無条件 GraphQL に倒す分類を解く。
 - **FR-003**: 差分取得と条件付きリクエスト: ETag / `If-None-Match` を `~/.gwt/github-budget/` 隣に永続化し 304 を無課金として扱う。merged PR は最後に見た merge 以降の差分取得（`since` / cursor 前進）に置き換え、`--limit 999` の全件再取得を廃止する（#3821 の恒久解）。
-- **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。
+- **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（`client/http.rs` の reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。
 - **FR-005**: N+1 の除去: completion probe を Issue ごとの timeline query から 1 回の bulk query（GraphQL alias 束ね、または merged PR 側 `closingIssuesReferences` の再利用）へ置き換え、候補数に対してクエリ数が線形に増えない契約をテストで固定する。
 - **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。復帰時に `last_error` をクリアする（#3737）。
 - **FR-007**: 予算の可観測性と可変性: cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
@@ -64,12 +64,12 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **FR-5603-3**: （#5603）CLI と GUI は同じ budget 理由と判明している解放時刻を出す。Reserve による一時停止は resource reset を報告し、budget payload が消えた・無い場合は GUI の一時停止表示を消す。既存の Monitor pill と Operator design token を再利用する。
 - **FR-5603-4**: （#5603、02:42Z follow-up）merge reconciliation は既存の bounded readback 予算内で実行し、既存の launch reserve をそのまま残す。読み取り失敗や deadline 到達時は、その stage の以前の Monitor 状態を保持し、型付きの劣化を既存の continued_with_previous_candidates 診断で出す。scan は同じパスで fresh に独立確認できた候補を評価し続ける。reconciliation の変更は成功完了後にだけ取り込む。未知の active slot を解放したり、未確認の merged/completion 結果を記録したりしない。最終 scan deadline と live prelaunch guard は引き続き強制する。
 - **FR-6877-2**: （#6877）成功した current-authority claim renewal は通常保守であり、同じ bounded periodic scan read policy を使う。失われた claim（NotRenewed）、stale receipt、明示制御、その他の mutation settlement は fresh readback を保持する。
-- **FR-6877-3**: （#6877）共有 REST page の回収は、起動した reader の freshness ではなく、既存 consumer の最大保持 900 秒を使う。call ごとの 120/600/900 秒 freshness 確認、取得時刻、失敗取得の伝播、known-format/regular-file/key-hash/lock 保護は変更しない。新規 cache schema や namespace は不要。
-- **FR-6877-4**: （#6877）GUI/indexer/knowledge の stale-only Issue refresh は、成功取得済みの一般 REST ページを既存の 900 秒上限内で再利用し、Monitor retry と同じ repository cache を共有する。明示的な forced refresh と完全な queue overlay は live のままにする。最古の取得時刻、より新しい targeted snapshot、失敗の伝播、full-refresh の error-ledger 報告を保持する。
-- **FR-6877-5**: （#6877）review head の訂正を待つ periodic scan は、PR ごとの headRefOid 読みを spawn せず、既存の bounded open-pulls REST cache から head.sha を再利用する。明示 scan と実際の review dispatch は fresh な head 証跡を保持する。欠落・不正な discovery 証跡では dispatch を許可しない。review ladder、slot admission、dispatch authority の確認を保持する。
-- **FR-6877-6**: （#6877）Reviewing に reviewed SHA が無い、または独立 review verdict が無い間は、入力を組み立てられない GitHub branch-protection/CI/head/mergeability gate readback を skip する。Some(false) は完了した拒否 verdict であり pending ではない。両方の local field が揃ったら、現在の fresh gate 読み、CI hold、受け入れ比較、権限確認、prepared effects を保持する。新規 cache、TTL、deadline、state schema なしに既存の autonomous_gate_inputs readiness 契約を保持する。
+- **FR-6877-3**: （#6877）Shared REST page reclamation uses the maximum existing consumer retention of 900 seconds rather than the triggering reader freshness. Per-call 120/600/900-second freshness checks, acquisition timestamps, failed-fetch propagation and known-format/regular-file/key-hash/lock protections remain unchanged. No new cache schema or namespace is required. Acceptance remains owner AC-2 with deterministic mixed-reader and actual-worker regressions plus separately measured fleet thresholds.
+- **FR-6877-4**: （#6877）GUI/indexer/knowledge stale-only Issue refreshes reuse successfully acquired general REST pages within the existing 900-second limit, sharing the existing repository cache with Monitor retries. Explicit forced refreshes and the complete queue overlay stay live. Preserve oldest acquisition timestamps, newer targeted snapshots, failure propagation and full-refresh error-ledger reporting. This is the same owner AC-2; fleet gh-count and CPU thresholds require separate deployed measurements.
+- **FR-6877-5**: （#6877）A periodic scan awaiting a corrected review head must reuse head.sha from the existing bounded open-pulls REST cache instead of spawning per-PR headRefOid reads. Explicit scans and actual review dispatch keep fresh head evidence; missing or malformed discovery evidence cannot authorize dispatch. Preserve review ladder, slot admission and dispatch authority checks. Acceptance remains owner AC-2; deployed gh and CPU thresholds are separate measured criteria.
+- **FR-6877-6**: （#6877）While Reviewing has no reviewed SHA or no independent review verdict, skip the GitHub branch-protection/CI/head/mergeability gate readback whose inputs cannot yet be assembled. Some(false) is a completed rejecting verdict, not pending. Once both local fields exist, retain the current fresh gate reads, CI hold, acceptance/head comparison, permission checks and prepared effects. This preserves the existing autonomous_gate_inputs readiness contract without a new cache, TTL, deadline or state schema. Acceptance remains owner AC-2; deployed gh and CPU thresholds remain separate measured criteria.
 - **FR-6877-7**: （#6877）再開可能な linked-PR timeline reader は、各ページを alias 上限まで同じ種別の queued Issue で埋め、深い timeline の継続が 1 回の GraphQL 呼び出しを共有する。継続は first page と同じページを共有しない（失敗した深い履歴が first page を飢えさせないという #6954 の規則を保持）。complete-history の公開、cursor 検証、retry 意味論は変更しない。
-- **FR-6877-8**: （#6877、2026-11-13）任意の open-PR association discovery は、この端末へ入れる open Issue に限定する: 保存済みの local queue member、urgent label または保存済みの present urgent grant、退役した membership を復元しうる保存済み merged settlement、端末の auto-refill が有効な間の全 open 候補。global な gwt-queued label だけでは local admission は得られず、timeline/lifecycle 読みを起動しない。urgent/refill の照合前に安全な superset を保持し、既存の complete-history 公開、unknown/prior hold の保持、periodic freshness、明示 scan、live prelaunch 確認、全 authority 確認を保持する。
+- **FR-6877-8**: （#6877、2026-11-13）Restrict optional open-PR association discovery to open Issues that can enter this terminal: stored local queue members, urgent labels or saved present urgent grants, saved merged settlements that may restore retired membership, and all open candidates while terminal auto-refill is enabled. A global gwt-queued label alone grants no local admission and must not trigger timeline/lifecycle reads. Keep a safe superset before urgent/refill reconciliation; retain existing complete-history publication, unknown/prior hold preservation, periodic freshness, explicit scans, live prelaunch confirmation and all authority checks. This addresses owner AC-2 without changing its measured thresholds. AC-4/5 still require matching six-agent and five-minute/sixty-minute runtime evidence.
 
 ## 受け入れ基準
 
@@ -87,7 +87,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **AC-012**: 変化ゼロの PM 周回が park し、同一スナップショットで live read を繰り返さない（#3879 の再現テスト）（検証方法：原典 AC-12）。
 - **AC-4308-1**: #4308 AC-1〜AC-3 の fixture、設定反映、実行中 CI 間隔が回帰テストで成功する（検証方法：原典 AC-4308-1）。
 - **AC-4308-2**: #4308 AC-4〜AC-5 の 5 並列・35 件中 5 変更・件数出力を検証し、perf.summary の計測結果を記録する（検証方法：原典 AC-4308-2）。
-- **AC-4308-3**: #4308 AC-6 の Cargo tests/clippy/fmt を検証する（検証方法：原典 AC-4308-3）。
+- **AC-4308-3**: #4308 AC-6のCargo tests/clippy/fmtを検証。source bdd65eb66のLinux Test (Rust) attempt4 SUCCESS (run34858413721/job104039059584)、ローカル対象回帰・gwt-git351件・config99件・Clippy/fmt成功。PM裁定でcoverageはCI-anchored、ローカル90%は未確認。base取り込み後daf30d63dのLinux失敗は#4227へtriageを引き継ぎ、短い最終matrix vrr-9680124015534304afc8435870c3bfcc PASSによりDraft PR #4335を引き渡し、execution/build complete済み。Ready/merge判断はオーナーに残す。（検証方法：原典 AC-4308-3）。
 
 子 Issue 節（#5603・#5730・#5737・#5738・#6746・#6954・#6877）の受け入れ基準は各 owner Issue が保持する（本仕様には取り込まない）。
 
@@ -114,3 +114,4 @@ Issue #6954 の契約（原典節の要約）: launch-discovery の timeline 取
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4093 から転記（#8148 第11弾）。子 Issue 節（#4308・#5603・#5730・#5737・#5738・#6746・#6877・#6954）を含む統合状態を転記。
+- v2 r1（2026-12-08、#8149）：機能要件 6 行・受け入れ基準 1 行（計 7 行）の文面を、原典（Issue #4093 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
