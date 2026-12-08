@@ -562,8 +562,7 @@ fn record_issue_monitor_worker_phase(phase: &'static str, started: &mut std::tim
 struct SilentIssueMonitorLaunchRequest {
     issue_number: u64,
     linked_issue_kind: gwt::LinkedIssueKind,
-    review_prompt: Option<String>,
-    reviewed_sha: Option<String>,
+    review_dispatch: Option<std::sync::Arc<gwt::AutonomousReviewDispatch>>,
     review_model: Option<String>,
     delivery_id: Option<String>,
     launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
@@ -5628,8 +5627,7 @@ impl AppRuntime {
             SilentIssueMonitorLaunchRequest {
                 issue_number,
                 linked_issue_kind,
-                review_prompt: None,
-                reviewed_sha: None,
+                review_dispatch: None,
                 review_model: None,
                 delivery_id: delivery_id.clone(),
                 launch_session_strategy,
@@ -5935,12 +5933,11 @@ impl AppRuntime {
                 return self.defer_issue_monitor_review_dispatch_events(&context, &dispatch);
             }
         }
-        let prompt = build_review_dispatch_prompt(&dispatch);
+        let dispatch = std::sync::Arc::new(dispatch);
         tracing::info!(
             issue = dispatch.issue_number,
             pr = dispatch.pr_number,
             reviewed_sha = %dispatch.reviewed_sha,
-            prompt_bytes = prompt.len(),
             "autonomous independent-review dispatch"
         );
         // Spawn a FRESH-session review agent in a separate detached worktree
@@ -5960,8 +5957,7 @@ impl AppRuntime {
             SilentIssueMonitorLaunchRequest {
                 issue_number: dispatch.issue_number,
                 linked_issue_kind: dispatch.linked_issue_kind,
-                review_prompt: Some(prompt),
-                reviewed_sha: Some(dispatch.reviewed_sha.clone()),
+                review_dispatch: Some(dispatch.clone()),
                 review_model,
                 delivery_id: None,
                 launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
@@ -5994,7 +5990,7 @@ impl AppRuntime {
         }
     }
 
-    fn defer_issue_monitor_review_dispatch_events(
+    pub(super) fn defer_issue_monitor_review_dispatch_events(
         &self,
         context: &super::ProjectContext,
         dispatch: &gwt::AutonomousReviewDispatch,
@@ -6010,7 +6006,7 @@ impl AppRuntime {
                 Some(&context.project_root),
                 None,
                 error,
-                "review-update-drain",
+                "review-dispatch-deferred",
                 Some(dispatch.issue_number),
             ),
         }
@@ -6028,12 +6024,15 @@ impl AppRuntime {
         let SilentIssueMonitorLaunchRequest {
             issue_number,
             linked_issue_kind,
-            review_prompt,
-            reviewed_sha,
+            review_dispatch,
             review_model,
             delivery_id,
             launch_session_strategy,
         } = request;
+        let review_prompt = review_dispatch.as_deref().map(build_review_dispatch_prompt);
+        let reviewed_sha = review_dispatch
+            .as_deref()
+            .map(|dispatch| dispatch.reviewed_sha.as_str());
         let mut phase_started = IssueMonitorGuiPhases::new(self.blocking_tasks.clone());
         let correlation_delivery_id = delivery_id.clone();
         let Some(tab_id) = self.issue_monitor_tab_id_for_project_root(requested_project_root)
@@ -6431,7 +6430,6 @@ impl AppRuntime {
         // producing-session gates it can never satisfy.
         if review_prompt.is_some() {
             let reviewed_sha = reviewed_sha
-                .as_deref()
                 .filter(|sha| !sha.trim().is_empty())
                 .ok_or_else(|| "Independent review requires its reviewed SHA".to_string())?;
             launch_request.set_review_dispatch_context(reviewed_sha);
@@ -6460,6 +6458,7 @@ impl AppRuntime {
             // Issue #4041: the review window observes the Issue; it never
             // owns the launch binding the implementation window holds.
             issue_monitor_review_dispatch: review_prompt.is_some(),
+            pending_review_dispatch: review_dispatch,
         };
         let mut events = match launch_request {
             LaunchWizardLaunchRequest::Agent(config) => self
@@ -6743,6 +6742,7 @@ impl AppRuntime {
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         };
         let mut events = self.spawn_agent_window_with_monitor_intent(
             tab_id,
@@ -7899,6 +7899,7 @@ impl AppRuntime {
                             issue_monitor_autonomous_handoff: None,
                             issue_monitor_autonomous_submit_started: false,
                             issue_monitor_review_dispatch: false,
+                            pending_review_dispatch: None,
                         });
                     if let Some(agent_member_id) =
                         session.wizard.issue_plan_assignee_id().map(str::to_string)

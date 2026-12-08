@@ -3459,6 +3459,7 @@ fn issue_monitor_feedback(issue_number: u64) -> LaunchFeedbackContext {
         issue_monitor_autonomous_handoff: None,
         issue_monitor_autonomous_submit_started: false,
         issue_monitor_review_dispatch: false,
+        pending_review_dispatch: None,
     }
 }
 
@@ -3793,6 +3794,18 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
         feedback.issue_monitor_project_root = Some(repo.clone());
         feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
         feedback.issue_monitor_review_dispatch = case == "review";
+        if case == "review" {
+            feedback.pending_review_dispatch = Some(Arc::new(gwt::AutonomousReviewDispatch {
+                issue_number: 42,
+                pr_number: 99,
+                reviewed_sha: "reviewed-head".into(),
+                required_criteria: Vec::new(),
+                diff: String::new(),
+                merged_evidence: None,
+                linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                slice: None,
+            }));
+        }
         if case == "review" || case == "restored_review" {
             config
                 .env_vars
@@ -3845,6 +3858,15 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
                     .issue_monitor_review_dispatch_windows
                     .contains(&combined_window_id("tab-1", &windows[0].id)));
                 assert!(runtime.pending_workspace_resume_contexts.is_empty());
+            }
+            if case == "review" {
+                let snapshot = runtime
+                    .issue_monitor_window_snapshot_for_tab_cached("tab-1", &now.to_rfc3339())
+                    .unwrap();
+                assert!(
+                    snapshot.windows.is_empty(),
+                    "a pending dispatch must keep its review reservation unbound"
+                );
             }
         }
         assert!(runtime.runtimes.is_empty());

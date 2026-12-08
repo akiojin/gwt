@@ -3343,6 +3343,7 @@ fn app_runtime_manual_launch_keeps_canvas_placement_with_issue_window_open() {
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: false,
                 issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
             },
         )
         .expect("manual launch with feedback");

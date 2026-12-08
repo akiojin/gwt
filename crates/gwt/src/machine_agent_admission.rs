@@ -11,6 +11,10 @@ use crate::{
 
 pub(crate) const AUTO_CAPACITY_HOLD_PREFIX: &str = "Machine Agent Auto capacity hold:";
 
+pub fn is_auto_capacity_hold(detail: &str) -> bool {
+    detail.starts_with(AUTO_CAPACITY_HOLD_PREFIX)
+}
+
 /// Call from a blocking worker. The callback must publish the child's durable
 /// runtime identity before returning success; no reservation survives this call.
 pub fn with_admission<T>(
