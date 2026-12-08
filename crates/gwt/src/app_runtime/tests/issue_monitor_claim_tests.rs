@@ -6645,6 +6645,10 @@ fn issue_7087_open_project_reconnects_after_daemon_restart_and_materializes_deli
                 Instant::now() < deadline,
                 "timed out waiting for {label}"
             );
+            // SPEC #4740: the test judges the committed control, not how fast it commits.
+            let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+                &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            );
             gwt::daemon_publisher::publish_durable_issue_monitor_control(
                 &root,
                 gwt::runtime_daemon_events::issue_monitor_payload(

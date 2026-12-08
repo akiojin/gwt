@@ -1629,6 +1629,20 @@ fn wait_for_test_pty_stop_settlement(
     }
 }
 
+/// SPEC #4740: a fixture that runs the managed SessionStart hook in-process
+/// then waits for the owner to apply that exact event. Hook-live is fail-open,
+/// so a spent delivery deadline drops the event and leaves the fixture waiting
+/// for a status that never comes. Here the deadlines only guard a wedged owner.
+#[must_use = "the pins are released when the guards drop"]
+pub(super) fn pin_fixture_hook_live_delivery(
+) -> [gwt_core::deadline_budget::ScopedDeadlineBudget; 2] {
+    [
+        &gwt::daemon_runtime::HOOK_LIVE_ATTEMPT_BUDGET,
+        &gwt::daemon_runtime::HOOK_LIVE_READINESS_BUDGET,
+    ]
+    .map(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard)
+}
+
 /// Synchronous tests drive the authenticated actor on a short-lived caller
 /// executor. The harness owns a separate executor for its entire fixture life.
 pub(super) fn owner_fixture_block_on<T: Send>(
@@ -1638,7 +1652,7 @@ pub(super) fn owner_fixture_block_on<T: Send>(
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
     let fixture_env = gwt::project_runtime::test_support::capture_owner_fixture_env();
-    let wake_budget = gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+    let wake_budget = gwt::project_runtime::test_support::fixture_wake_budget();
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -12541,6 +12555,7 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
             "session_id": format!("pm-fixture-{}", uuid::Uuid::new_v4()),
         })
         .to_string();
+        let _hook_live = pin_fixture_hook_live_delivery();
         gwt::daemon_runtime::handle_runtime_state("SessionStart", &input)
             .expect("managed native PM readiness hook");
     });
