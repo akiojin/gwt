@@ -2,8 +2,8 @@
 id: per-project-supervisor-isolation
 title: pane / session 監督のプロジェクト単位プロセス分離
 area: core
-version: 1
-revision: 3
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -61,13 +61,13 @@ gwt は 1 台のマシンで複数プロジェクトを同時に開くが、pane
 - **FR-006**: supervisor が停止した場合、GUI はそのプロジェクトのみを degraded 表示にし、他プロジェクトと横断 UI は動作を継続する。
 - **FR-007**: supervisor はプロジェクトを開いている間だけ生存する。孤児化した場合は検出・回収できる。
 - **FR-008**: agent 本体（既に子プロセス）、index（既に repo-hash 単位）、検証 lease（既にファイルベースでマシン全体直列）の設計は変更しない。
-- **FR-009**: `errors.list` の既定は「呼び出したプロジェクトの project 行のみ」である。project の同一性は repo-hash で判定し、そのプロジェクトに属する全 worktree（PM worktree、`Workbench/<repo>`、`work/issue-*` を含む）を 1 回の呼び出しで横断する。他プロジェクトの project 行を見たい場合は `project_root` を明示する。
+- **FR-009**: `errors.list` の既定は「呼び出したプロジェクトの project 行のみ」である。project の同一性は repo-hash で判定し、そのプロジェクトに属する全 worktree（PM worktree、`Workbench/<repo>`、`work/issue-*` を含む）を 1 回の呼び出しで横断する。他プロジェクトの project 行を見たい場合は `project_root` を明示する。FR-004 は project / host / unknown の 3 値を分けたが、既定を呼び出し元プロジェクトへ絞ることは要求していなかった。
 - **FR-010**（#5113）: pane.close、GUI の window close、agent の自然終了後に、該当 pane の PTY start-gate と所有する子孫（shell / agent）および ConPTY を数秒以内に回収する。起動時に復元した pane にも同じ契約を適用する。他 pane の生存と公開 pane operation 外形、既存 Session/generation authority を維持する。
 - **FR-011**（#6934）: Failed exact runtime retirement は設定可能な timeout（既定 30 秒）の後に 1 回だけ自動再試行を受け、無関係な稼働中 pane を閉じない。1 つの retirement を照合中の認証済み owner は GUI presence 接続を保つ。実際の shutdown は drain 完了まで cleanup authority を保持する。回復不能な exact cleanup はループせず 1 件の needs_human 診断を報告する。
-- **FR-012**（#6934）: connection-refused の private endpoint は 1 回だけ再解決し、project・PID・プロセス birth・host instance が一致する場合だけ再試行する。曖昧な sent/timeout 結果は別 owner へ再生しない。繰り返されるキャッシュ済み launch 失敗は ERROR ログ行を繰り返し出さない。
+- **FR-012**（#6934）: A connection-refused private endpoint is re-resolved once and retried only when project, PID, process birth and host instance match; ambiguous sent/timeout results are never replayed to another owner. Existing inventory reconciliation remains responsible for rebinding to a replacement owner. Repeated cached launch failures must not emit repeated ERROR log lines.
 - **FR-013**（#7015）: update drain は認証済み owner-backed pane と pending physical launch を観測する。owner runtime も pending launch も無い保存済み GUI 行は drain を無期限に塞げない。同期 launch または restore queue の拒否は、その placeholder を Error へ遷移させ、ローカルの launch 予約を消す。稼働中の owner プロセスと正当な pending launch は保護される。
 - **FR-014**（#6767）: 物理プロセスの exit は即時に観測・永続化するが、不可逆な exit 分類・registry 除去・session cleanup は output reader の drain 完了まで遅らせる。exit 0 での最終 provider quota 通知は同じ会話を Waiting として保持する。明示 close が優先され、clean exit・診断回復・子孫回収は既存契約を保つ。
-- **FR-015**（#6992）: 同一 live owner identity への Health timeout が 3 回連続すると Wedged となり、Degraded と区別される。回復・他のエラー・identity 変更で streak はリセットされる。検出時に GUI host は signal を送る前に bounded stack・直近の terminal-delivery 警告・CPU 時間の観測を保存する。再起動は明示的なユーザー確認、正確な PID/start identity の再検証、SIGTERM の grace、その後の必要に応じた SIGKILL を要し、応答しない SIGTERM は記録される。自動 kill は許可されない。
+- **FR-015**（#6992）: Three consecutive Health timeouts for the same live owner identity yield Wedged, distinct from Degraded. Recovery, other errors or identity changes reset the streak. On detection the GUI host saves bounded stack, recent terminal-delivery warnings and CPU-time observations before any signal. Restart requires explicit user confirmation, exact PID/start identity revalidation, SIGTERM grace then SIGKILL if needed, with nonresponsive SIGTERM recorded. No automatic kill is permitted. Historic deadlock identification is outside this slice.
 - **FR-016**（#6946）: 明示 Quit は、同期 queue 配送や dispatch 保守より前に GUI exit backstop を arm する。認証済み GUI presence 接続が明示 Quit と通常の切断を区別する。その最後の GUI 管理 lease は、未完了の Continue work があっても協調的な owner shutdown を開始する。他の接続中 GUI と Standalone owner は保護される。通常の切断は reconnect grace を保つ。応答しない owner の強制終了は FR-015 が統治し、本変更は自動 kill を追加しない。
 - **FR-016a**（#6946）: Bootstrap は、GUI runtime が所有権を取る前に shell や登録済み PM を物理的に復元してはならない。保存された Continue work はその引継ぎの直後に（browser を待たずに）自動で再開する。最初の接続前に明示 Quit を受けた subscriber は、既存の一致する owner へ bounded な認証済み通知を 1 回だけ行う。その通知の間に daemon を ensure、spawn、scan、kill してはならない。
 - **FR-016b**（#6946）: 明示 Quit は認証済み GUI instance の lease 群に属する。別の GUI が後で通常切断したり接続を置き換えたりしても、Continue や reconnect grace を上書きしない。Quit した GUI 自身の background lease は、その GUI の協調 drain を許可する。GUI instance ID は lease 群を識別するもので認証権限ではない。ID を持たない旧 client は独立接続のままである。
@@ -127,3 +127,4 @@ Local canonical vrr-78b5379c89ca407b967bb0fa80f5f83d は実27/27 exit0、derived
 
 - v1 r1（2026-12-04）：初版。Issue #4735 から転記（#8148 第12弾）。
 - v1 r2（2026-12-04）：転記破損の修復。ファイル末尾に残っていた欠落マーカー（truncated 表記、5,576 字分）を除去し、原典（Issue #4735 の spec コメント 6562243344）と全文突き合わせて欠けていた記録を復元した：背景の一次証跡、FR-009 / AC-008 一次証跡の実測内訳の全量、AC-7 検証証跡、2026-10-29 の Final v12 local acceptance evidence と First PR full-CI failure evidence、PR #6608 Final delivery の全記録。要件・受け入れ基準の意味の変更なし。
+- v2 r1（2026-12-08、#8149）：機能要件 3 行・受け入れ基準 0 行（計 3 行）の文面を、原典（Issue #4735 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
