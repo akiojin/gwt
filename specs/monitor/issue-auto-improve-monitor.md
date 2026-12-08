@@ -3,7 +3,7 @@ id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # Issue Auto-Improve Monitor（Issue Monitor エンジン）
 
-> 転記注記: 原典は Issue #3165 のコメント格納型 SPEC（現行版は 2026-11-27 再投稿の 5 分割コメント、コメント [315]〜[319]。本文＋多数の Addendum を内包する統合再投稿。初期版はコメント [80]）。原典（コメント ID 7215199631／7215199956／7215200350／7215200774／7215201147）に定義行のある FR-001〜FR-113・FR-120〜FR-174 と Issue 接頭辞付き FR 系列（FR-4158-* 等）を、原典の ID と文面のまま転記した。FR-114〜FR-119 は原典にも定義行が無い（欠番）。受け入れシナリオ 1〜13 を AC-001〜AC-013 へ、成功基準を AC-014〜AC-021 へ、Addendum 群のシナリオを AC-022〜AC-045 へ対応付けた（対応表は specs/MIGRATION.md）。原典が ID を付けた受け入れ基準 58 件（`AC-4328-1` などの接頭辞つき）は原典の ID のまま転記した（原典のチェック欄は 47 件がチェック済み、8 件が未チェック、3 件はチェック欄なし）。原典の番号シナリオ 87 件と見出しシナリオ（`Scenario N`）42 件の計 129 件は、原典の文面のままでは収録していない（シナリオ 1〜13 には AC-001〜AC-013、Addendum 群には AC-022〜AC-045 の集約の行が対応する）。**状態注記**: 2026-08-07 Current Baseline（normative）により、本 SPEC は Issue Monitor エンジンの owner である（all-open candidate scan、readiness/exclusion consumption、priority queue、JIT claim、launch profile/readiness、launch/slot lifecycle、dependency/bundle ready-scan、Monitor 固有 status/control）。`auto-improve` label gate と Quick Issue／Intake one-click launch は obsolete（Intake lane は #3245 で廃止、Issue 登録／Add Issue surface は #3214 Phase 15／#3461 と PM #3431 が所有）。readiness／exact `hold` の logic と shared states は PR #3468／#3469 で delivered であり再実装しない。autonomous eligibility／merge gate／global resource cap は #3200、ユーザー向け Issue/Execution surface と Resolved(PR) は #3214、PM 由来の semantic priority は #3431 が owner であり、PM authority が有効な間は「manual reorder always wins」は成立しない。子 Issue 仕様のコメント（#7365 向けコメント [311]、#8088 向けコメント [342]）は本 SPEC の原典に含めない。
+> 転記注記: 原典は Issue #3165 のコメント格納型 SPEC（現行版は 2026-11-27 再投稿の 5 分割コメント、コメント [315]〜[319]。本文＋多数の Addendum を内包する統合再投稿。初期版はコメント [80]）。原典（コメント ID 7215199631／7215199956／7215200350／7215200774／7215201147）に定義行のある FR-001〜FR-113・FR-120〜FR-174 と Issue 接頭辞付き FR 系列（FR-4158-* 等）を、原典の ID と文面のまま転記した。FR-114〜FR-119 は原典にも定義行が無い（欠番）。受け入れシナリオ 1〜13 を AC-001〜AC-013 へ、成功基準を AC-014〜AC-021 へ、Addendum 群のシナリオを AC-022〜AC-045 へ対応付けた（対応表は specs/MIGRATION.md）。原典が ID を付けた受け入れ基準 58 件（`AC-4328-1` などの接頭辞つき）は原典の ID のまま転記した（原典のチェック欄は 47 件がチェック済み、8 件が未チェック、3 件はチェック欄なし）。原典の番号シナリオ 87 件と見出しシナリオ（`Scenario N`）42 件の計 129 件は、原典の節と番号を保持して収録した（`AS-<節の識別子>-<原典の番号>`。AC-022〜AC-045 の集約の行は索引として残してある。扱いは判断待ち）。**状態注記**: 2026-08-07 Current Baseline（normative）により、本 SPEC は Issue Monitor エンジンの owner である（all-open candidate scan、readiness/exclusion consumption、priority queue、JIT claim、launch profile/readiness、launch/slot lifecycle、dependency/bundle ready-scan、Monitor 固有 status/control）。`auto-improve` label gate と Quick Issue／Intake one-click launch は obsolete（Intake lane は #3245 で廃止、Issue 登録／Add Issue surface は #3214 Phase 15／#3461 と PM #3431 が所有）。readiness／exact `hold` の logic と shared states は PR #3468／#3469 で delivered であり再実装しない。autonomous eligibility／merge gate／global resource cap は #3200、ユーザー向け Issue/Execution surface と Resolved(PR) は #3214、PM 由来の semantic priority は #3431 が owner であり、PM authority が有効な間は「manual reorder always wins」は成立しない。子 Issue 仕様のコメント（#7365 向けコメント [311]、#8088 向けコメント [342]）は本 SPEC の原典に含めない。
 
 ## 目的と対象範囲
 
@@ -501,6 +501,230 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AC-8006-1: 対象指定なしの返却経路（FR-8006-R1/R2/R4、使う operation、実装 owner #7273）が spec / plan / tasks に記録され、T-94112 が更新されている。
 - AC-8006-2: 保存する Work と再開条件（FR-8006-R3）、依存解消の検出（R5）、通常 Monitor admission への再開経路（R6）、一度だけの continuation の保証（R7）、AR1 保護の維持（R8）が記録されている。
 
+### 原典の受け入れシナリオ（原典の節と番号を保持）
+
+ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の節名が Issue 番号を持てばその番号、持たなければ `BASE`（本文の「ユーザーシナリオと受け入れシナリオ」）または `D<月日>`（節名の先頭の日付）で、同じ識別子になる節には原典の出現順に `a`・`b`・`c` を付けた。原典が複数行のシナリオは、行の境目を「／」でつないで 1 行にした（見出しつきのシナリオは、見出しの題名を先頭に置いた）。
+
+| 識別子 | 原典の節名 | 原典の形式 | 原典の番号 | 件数 |
+|---|---|---|---|---|
+| BASE | ユーザーシナリオと受け入れシナリオ | 番号つきの箇条 | 1〜13 | 13 |
+| D0707a | 2026-07-07 Update: Issue Monitor Agent settings toolbar | 番号つきの箇条 | 14〜17 | 4 |
+| D0707b | 2026-07-07 Subagent Audit Addendum: Launch profile test boundaries | 番号つきの箇条 | 18〜21 | 4 |
+| D0707c | 2026-07-07 Addendum: Issue Monitor Settings Panel and Add Issue Entry | 番号つきの箇条 | 22〜27 | 6 |
+| D0708 | 2026-07-08 Addendum: Issue Monitor Execution Permission Readiness | 番号つきの箇条 | 28〜32 | 5 |
+| D0709 | 2026-07-09 Addendum: Repeated-Blocker Visibility in Monitor Queue | 番号つきの箇条 | 1〜3 | 3 |
+| D0722a | 2026-07-22 Addendum: Background Agent placement and on-demand terminal | 番号つきの箇条 | 33〜43 | 11 |
+| D0722b | 2026-07-22 Audit Amendment: Background lifecycle and durable launch completeness | 番号つきの箇条 | 44〜53 | 10 |
+| D0727 | 2026-07-27 Addendum: キュー依存とバンドル実行（相互依存 Issue 群の自律処理） | 番号つきの箇条 | 54〜60 | 7 |
+| D0805 | 2026-08-05 Addendum: Monitor navigation と execution control の明示 | 番号つきの箇条 | 61〜63 | 3 |
+| 3528 | 2026-08-12 Addendum: completion-probe frontier と deadline policy の明確化（Issue #3528） | 番号つきの箇条 | 64〜66 | 3 |
+| 3548 | 2026-08-13 Addendum — Monitor relaunch session safety（Issue #3548） | 番号つきの箇条 | 67〜70 | 4 |
+| 3736 | 2026-08-25 Corrective Addendum: acceptance criteria readiness と plain Issue remediation（Issue #3736） | 番号つきの箇条 | 71〜75 | 5 |
+| 3734 | 2026-08-25 Corrective Addendum: operator requeue resets exhausted autonomous attempts (Issue #3734) | 見出し（`Scenario N`） | 76〜80 | 5 |
+| 3747 | 2026-08-25 Corrective Addendum: PM-observable bounded event history (Issue #3747) | 見出し（`Scenario N`） | 90〜95 | 6 |
+| 3602 | 2026-08-26 Corrective Addendum: closed Issue needs_human convergence（Issue #3602） | 見出し（`Scenario N`） | 96〜100 | 5 |
+| 3757 | 2026-08-26 Corrective Addendum: requeue recovery fence（Issue #3757） | 見出し（`Scenario N`） | 101〜106 | 6 |
+| 3737 | 2026-08-29 Corrective Addendum: sleep/wake scan re-arm（Issue #3737） | 見出し（`Scenario N`） | 107〜111 | 5 |
+| 3785 | 2026-08-30 Corrective Addendum: provider-wide quota hold（Issue #3785） | 見出し（`Scenario N`） | 112〜116 | 5 |
+| 3821a | 2026-08-31 Corrective Addendum: bounded merge reconciliation（Issue #3821） | 番号つきの箇条 | 117〜122 | 6 |
+| 3821b | 2026-08-31 Fairness Correction: durable merge reconciliation backlog（Issue #3821） | 番号つきの箇条 | 123〜125 | 3 |
+| D0910 | 2026-09-10 Addendum: 端末ごとの明示キュー（Monitor queue の derive → explicit） | 見出し（`Scenario N`） | 117〜126 | 10 |
+
+#### ユーザーシナリオと受け入れシナリオ
+
+- AS-BASE-1: **All open Issues are visible**: Given repository に open Issue が存在する, When Issue Monitor が有効化され scan する, Then `auto-improve` label の有無に関係なく open Issue 全件が Monitor queue に表示される。
+- AS-BASE-2: **SPEC Issues are included**: Given open Issue に `gwt-spec` label がある, When Monitor が起動対象を作る, Then その Issue は `LinkedIssueKind::Spec` として扱われ、通常 SPEC Work の branch/linking 規則で起動される。
+- AS-BASE-3: **Priority can be changed**: Given queue に複数 Issue がある, When ユーザーがリスト順を変更する, Then 待機中 Issue の処理順が更新され project-local に保存される。
+- AS-BASE-4: **Configurable concurrency**: Given max active agents が 2 に設定されている, When queue に起動可能な Issue が複数ある, Then Monitor は active work が 2 件未満の間だけ次の Issue を起動する。
+- AS-BASE-5: **No duplicate across terminals**: Given 別端末または別マシンが同じ Issue に active GitHub claim を持つ, When Monitor がその Issue を起動しようとする, Then この Monitor は起動せず Inbox に blocked-by-claim 状態を表示して次の候補へ進む。
+- AS-BASE-6: **Provider permission prompt is skipped, workflow approvals are not bypassed**: Given Monitor が Implementation Agent を自動起動した, When provider command/config is materialized, Then effective `skip_permissions=true` is forced so provider tool permission prompt では停止しない。When user approval、PR verification、user verification、merge gate が必要になる, Then 既存の通常 Agent と同じ承認 UI / workflow が使われる。
+- AS-BASE-7: **Closed-window monitor remains visible**: Given Issue Monitor が有効または error/auth 状態を持つ, When ユーザーが Issue Monitor canvas window を閉じる, Then Operator Status Strip の `MONITOR` cell に Off/Idle/Run/Error/Auth と queue/active が残り、クリックで Issue Monitor window を再表示できる。
+- AS-BASE-8: **Merged frees the active slot**: Given launched Issue の作業 PR が develop にマージされた, When Monitor が scan する, Then その Issue は Merged になり active スロットが解放され、max active 未満なら次の Issue を起動できる。
+- AS-BASE-9: **Closing an unmerged window returns to pending and resumes**: Given launched Issue のエージェントウィンドウを閉じた（PR 未マージ）, When Monitor が再 engage する, Then 偽の完了/Closed 状態にせず pending に戻し、既存セッションを resume（SessionMode::Resume）して fresh 起動しない。
+- AS-BASE-10: **Project close keeps Merged, requeues active**: Given プロジェクトタブを閉じた, When その時点で active な Issue と Merged の Issue がある, Then active は pending に戻り、Merged は維持される。
+- AS-BASE-11: **No stale Launched after restart**: Given launched Issue があるまま gwt を再起動した, When Monitor が起動する, Then 生存ウィンドウの無い Launched は Launched として復元されず pending として扱われ、Merged は維持される。
+- AS-BASE-12: **Released on issue close**: Given launched/merged Issue の GitHub Issue がクローズ（リリース等）された, When Monitor が scan する, Then その Issue は Released になる。
+- AS-BASE-13: **Merged is not relaunched**: Given Issue が Merged 済みでまだ open, When Monitor が scan する, Then その Issue は自動再 launch されない（手動 Launch Now を除く）。
+
+#### 2026-07-07 Update: Issue Monitor Agent settings toolbar
+
+- AS-D0707a-14: **Toolbar Agent settings is visible**: Given Issue Monitor window を開いている, when toolbar を見る, then queue 行を選ばなくても `Agent settings` を開く常設ボタンが見える。
+- AS-D0707a-15: **Profile save does not launch an agent**: Given `Agent settings` を開いた, when user が agent/provider、model、reasoning、runtime、permissions を選んで保存する, then project-local launch profile が保存され、agent window は起動しない。
+- AS-D0707a-16: **Start opens settings when no saved profile exists**: Given saved launch profile が存在しない, when user が Issue Monitor の `Start` を押す, then Issue claim / launch は始まらず、Agent settings wizard が開く。
+- AS-D0707a-17: **Row Configure is a shortcut, not an override**: Given queued Issue row の `Configure` を押す, when settings を保存する, then 保存されるのは同じ project-local launch profile であり、per-Issue override は作られない。
+
+#### 2026-07-07 Subagent Audit Addendum: Launch profile test boundaries
+
+- AS-D0707b-18: **Full launch profile fields round-trip**: Given Agent settings に agent id、model、reasoning、version、session mode、permissions skip、runtime target、Docker service/lifecycle、Windows shell が設定されている, when user が保存して Issue Monitor status を再読込または再起動する, then すべての field が `IssueMonitorPrefs.launch_profile` として欠落なく保持される。
+- AS-D0707b-19: **Last settings are prefill only**: Given saved Issue Monitor launch profile が存在せず、通常 Launch Wizard の last settings は存在する, when user が Issue Monitor の `Start` を押す, then last settings は Agent settings の prefill にのみ使われ、enable publish、GitHub claim、launch request、active capacity 消費は発生しない。
+- AS-D0707b-20: **Autonomous tuning remains outside Agent settings**: Given Issue Monitor の `Agent settings` を開く, when form を表示または保存する, then review model、retry、timeout、auto-merge gate などの Autonomous tuning field は表示・保存されない。
+- AS-D0707b-21: **Configure profile action is observable**: Given toolbar の `Agent settings` を押す, when frontend event が AppRuntime に届く, then `issue_monitor_configure_profile` は Issue Monitor configuration action として frontend action log に分類され、launch state は変更されない。
+
+#### 2026-07-07 Addendum: Issue Monitor Settings Panel and Add Issue Entry
+
+- AS-D0707c-22: **Settings panel is visible in Issue Monitor**: Given Issue Monitor window を開いている, when toolbar を見る, then `Settings` を開く常設操作があり、Launch / Monitor / Autonomous の設定が同じ画面内で確認できる。
+- AS-D0707c-23: **Monitor settings persist without launch side effects**: Given user changes Max active, Autonomous mode, or Autonomous tuning in the Settings panel, when saving or applying the change, then `IssueMonitorPrefs` is updated and Issue claim / launch request / active capacity consumption does not occur.
+- AS-D0707c-24: **Autonomous tuning is separate from Agent settings**: Given user opens Agent settings, when the form is displayed or saved, then Autonomous tuning fields are absent. Given user opens Issue Monitor Settings, when the Autonomous section is displayed, then review model, max attempts, stuck timeout, heartbeat interval, merge-watch timeout, deliver fix loop cap, and retry backoff are editable there.
+- AS-D0707c-25: **Add Issue replaces ambiguous Quick Issue**: Given user wants to add work from Issue Monitor, when they choose `Add Issue`, then gwt opens an Intake session / Register Issue flow with the active project context instead of a standalone Quick Issue form. After Issue/SPEC readback succeeds, Issue Monitor refreshes the inbox.
+- AS-D0707c-26: **Quick Issue is not the primary path**: Given any existing Quick Issue entrypoint remains in the UI, when user sees it near Issue Monitor, then it is either renamed/routed to `Add Issue` or demoted so the primary path is Intake-backed Issue/SPEC registration.
+- AS-D0707c-27: **Settings status is inspectable**: Given settings are changed or missing, when Issue Monitor renders status or error states, then it distinguishes saved launch profile, missing launch profile, autonomous mode, tuning summary, and Add Issue/Intake handoff state without implying that a launch happened.
+
+#### 2026-07-08 Addendum: Issue Monitor Execution Permission Readiness
+
+- AS-D0708-28: **Launch section shows forced skip readiness**: Given Issue Monitor Settings or Agent settings summary is visible, when a launch profile is saved, then the UI shows whether skip permissions will be forced effectively, unsupported, or blocked by missing custom-agent mapping.
+- AS-D0708-29: **Start forces skip before claim**: Given Issue Monitor has a saved launch profile whose persisted `permissions skip` is false or missing, when user presses `Start` or `Launch now`, then Issue Monitor still materializes the Execution launch with effective `skip_permissions=true` before any claim or agent spawn.
+- AS-D0708-30: **Unsupported custom agent is actionable**: Given the selected provider/custom agent cannot express skip permissions, when Issue Monitor evaluates launch readiness, then the inbox/status explains the unsupported mapping and offers recovery: configure `skip_permissions_args` or choose a supported provider. It must not offer skip-less interactive Execution as a launch path.
+- AS-D0708-31: **No hidden provider permission prompt state**: Given Issue Monitor launches an Execution session, when the agent would otherwise stop on a provider permission prompt, then this is treated as a launch regression or unsupported mapping, not as a normal awaiting-user state, and cannot satisfy tests/verification/completion.
+- AS-D0708-32: **Skip permission does not bypass workflow gates**: Given forced skip permissions are effective and Issue Monitor launches an Execution session, when implementation finishes, then normal gwt verification, user verification, PR readiness, and merge gates remain required.
+
+#### 2026-07-09 Addendum: Repeated-Blocker Visibility in Monitor Queue
+
+- AS-D0709-1: **反復バッジ**: Given improvement.promote_issue で昇格した Issue の linked candidate に複数回の occurrence が記録されている, When Issue Monitor queue を表示する, Then 当該 Issue に反復回数バッジが表示され, 既定の並び順で反復回数の多い改善 Issue が上位に提示される。
+- AS-D0709-2: **手動順序の優先**: Given ユーザーが FR-007 の手動 reorder を行った, When queue を再表示する, Then 手動順序が常に優先され, 反復バッジは表示のみ維持される。
+- AS-D0709-3: **candidate 不在 Issue は現状維持**: Given linked Improvement Candidate を持たない通常 Issue, When queue を表示する, Then 表示・並び順とも現行挙動のまま変化しない。
+
+#### 2026-07-22 Addendum: Background Agent placement and on-demand terminal
+
+- AS-D0722a-33: **Automatic launch does not occupy Canvas**: Given Issue Monitor に起動可能な Issue がある, When auto queue が Implementation Agent を起動する, Then Work と active count は更新されるが通常 Canvas window は表示されず、Monitor と Work に `Background` と `Open terminal` が表示される。
+- AS-D0722a-34: **Launch Now uses the same placement**: Given user が Issue row の `Launch Now` を押す, When launch が成功する, Then auto queue と同じ Background placement で起動し、visible launch へ fallback しない。
+- AS-D0722a-35: **Terminal reveal is viewer-local**: Given 同じ project を二つの browser/app client が表示している, When client A が `Open terminal`、move/resize、または Hide を行う, Then client B の Canvas visibility、geometry、z-order は変化しない。terminal process、status、output は共有される。
+- AS-D0722a-36: **Close hides without stopping**: Given viewer が Background Agent の terminal を開いている, When titlebar close を押す, Then terminal はその viewer で Hide され、Agent runtime、Session、Work、active slot は維持される。
+- AS-D0722a-37: **Attention never forces reveal**: Given Background Agent が Waiting、Error、NeedsHuman、または入力待ちになる, When status が更新される, Then Monitor、Work、`MONITOR` cell、toast に attention が表示されるが、terminal は自動表示されない。
+- AS-D0722a-38: **Pause releases capacity and suppresses relaunch**: Given Background Agent が active, When Monitor または Work から `Pause` を押す, Then既存 stop primitive で runtime を停止し、Session と terminal record を保持して active slot を解放し、scan は明示 Resume までその Issue を再起動しない。
+- AS-D0722a-39: **Resume respects capacity**: Given Paused session があり `max_active_agents` が満杯, When `Resume` を押す, Then state は `Resume queued` になり、上限を超えず、空きができた時点で同じ Session を自動 resume する。
+- AS-D0722a-40: **Stale terminal is inspectable without implicit resume**: Given Background record に live runtime がない, When Issue detail または Work を表示する, Then `Stale`、`Open terminal`、`Resume` が表示される。Open terminal は保存済み出力を表示するだけで process を起動しない。
+- AS-D0722a-41: **Implementation and Review sessions remain distinguishable**: Given autonomous mode が independent review Agent を起動した, When Issue detail を開く, Then Implementation と Review の各 session、状態、terminal 操作を個別に選択でき、review も Background placement を使う。
+- AS-D0722a-42: **Persistence failure is fail-closed**: Given Background window state を durable に保存できない, When Monitor が launch を materialize する, Then process spawn 前に `LaunchFailed` となり、active slot を消費せず、visible Canvas window へ fallback しない。
+- AS-D0722a-43: **Existing visible windows are not migrated**: Given本 addendum以前から通常 Canvas に表示中の Monitor-launched window がある, When新バージョンを起動する, Thenその window の placement と現行 lifecycle は維持され、新規 launch または visible window のない resume から Background を適用する。
+
+#### 2026-07-22 Audit Amendment: Background lifecycle and durable launch completeness
+
+- AS-D0722b-44: **Durable ACK proves the exact launch generation**: Given Monitor が Background Agent を materialize する, When process spawn を許可する, Then authoritative Monitor session binding と対象 project の Background window record の両方が同じ issue、window、role、launch generation について durable であることを個別 ACK が証明し、汎用の「worker が idle」または別 snapshot の成功を ACK とみなさない。
+- AS-D0722b-45: **Partial, timeout, and late persistence never spawn**: Given Monitor binding または workspace barrier が失敗、timeout、partial success、または timeout 後にlate successになる, When古い generation のACKが届く, Thenその generation はfence済みでprocessをspawnせず、active slotとResume reservationを解放する。同一app lifetimeでfailure/timeoutを観測できた場合はLaunchFailedをdurable化し、failure settlement前にapp自体が終了した場合だけ次回reconciliationでStaleとする。visible fallbackや無期限Startingを残さない。
+- AS-D0722b-46: **Post-ACK spawn failure remains inspectable**: Given durable gateは成功したがprocess spawnが失敗した, When failureを処理する, Then Background recordとrole sessionをError/LaunchFailedとして保持しfailure detailsを閲覧できる。明示retryが新generationで成功した後にだけ旧failed recordを閉じる。
+- AS-D0722b-47: **Pause cancels an in-flight start**: Given Background sessionがStartingでdurable ACKまたはspawn continuationを待っている, When userがPauseする, Then generationをcancelしてPausedを永続化し、遅延ACKからspawnしない。Pause連打とResume連打は一つのstate transitionと最大一回のspawnへdedupeされる。
+- AS-D0722b-48: **Claim ownership follows control state**: Given sessionがPausedまたはResumeQueued, When claim heartbeat期限が来る, Then Monitorが稼働中である限り既存GitHub claimを更新し、他terminal/machineの重複起動を防ぐ。Given sessionがStale, Then heartbeatを停止してTTL失効を許可し、active slotを保持しない。
+- AS-D0722b-49: **Stale Resume reacquires every launch gate**: Given Stale sessionのclaimが失効した, When userがResumeする, Then just-in-time claim、owner freshness、forced skip permission、current Issue terminal state、capacityを再検証する。他ownerの有効claimがあればspawnせずblocked-by-claimを表示し、保存済みSession/terminal historyを破棄しない。
+- AS-D0722b-50: **Project lifecycle precedence is explicit**: Given client reload/disconnect, When Background Agentがrunning, Then viewer-local revealだけを失いruntimeを継続する。Given project closeまたはapp restart, Then liveだったActive/Starting recordだけをStaleにし、PausedはPausedを維持し、ResumeQueuedは保存済みの明示Resume intentとしてclaim/owner/permission/capacity再検証後に予約を継続する。既存Canvas recordだけは従来のpending/re-engage契約を維持する。
+- AS-D0722b-51: **Every Monitor launch ingress is Background**: Given auto queue、Launch Now、登録+即launch、daemon/local fallback、Implementation resume、failure retry、autonomous independent reviewのいずれか, When Monitor materializationへ到達する, Then同じcentral placement policy、claim/permission/workflow gate、durable launch contractを通り、Canvas-visible countを増やさない。
+- AS-D0722b-52: **Autonomous pause does not become a failure**: Given autonomous ImplementationまたはReview sessionをPauseした, When stuck timeout、retry backoff、review dispatch、merge-watch schedulerが進む, Thenそのsession/Issueをstuckまたはtransient failureとして自動回収・再launchせず、Resume時にliveness anchorを更新する。Issue単位のmax-active会計とSPEC #3200の全process resource capを別々に守る。
+- AS-D0722b-53: **On-demand terminal remains accessible and bounded**: Given viewerがOpen terminalをkeyboardまたはpointerで実行する, When初回表示、move/resize、Hide、再Openを行う, Then初回frameはviewport内に収まり、同一viewerではlocal geometryを再利用し、Open時にterminalへfocus、Hide時にtriggerへfocusを戻す。aria label、visible English status、bounded既存terminal historyを維持し、通常Agent/ShellのCanvas semanticsを変えない。
+
+#### 2026-07-27 Addendum: キュー依存とバンドル実行（相互依存 Issue 群の自律処理）
+
+- AS-D0727-54: **依存待機**: Given Issue B の body に `Blocked-by: #A` があり A が未解決, when B がキュー先頭に来る, then B は起動されず `BlockedByDependency`（blocked by #A）と表示され、キュー内の次の ready な Issue が起動される。
+- AS-D0727-55: **依存解除**: Given シナリオ 54 の状態, when A の PR merge が検知される（または A が close される）, then B は次の scan で ready になり通常どおり起動される。
+- AS-D0727-56: **バンドル起動**: Given Primary P の body に `Bundle-with: #X #Y` がある, when P が起動される, then 1スロットで `work/issue-{P}` ブランチの実行が開始され、claim は P/X/Y 全員分取得され、X/Y はキューから除去されて `BundledWith`（bundled into #P）と表示され、起動プロンプトは bundle 全番号を伝達する。
+- AS-D0727-57: **バンドル完了 fan-out**: Given シナリオ 56 の実行の PR が merge 検知される, then P/X/Y すべてが Merged（Done）になり、X/Y には「#P の PR で解決」コメントが投稿されて close される。PR body には `Closes #X #Y` が併記されるが、develop 向け PR では GitHub 自動クローズが効かないため Monitor の fan-out を正とする。
+- AS-D0727-58: **循環依存**: Given A の body に `Blocked-by: #B`、B の body に `Blocked-by: #A`, when scan が循環を検知する, then 両者の依存は無効化されて通常キュー扱いになり、Issue サーフェスに循環警告が表示される。
+- AS-D0727-59: **hold 連鎖の可視化**: Given blocker A に hold 系ラベルが付いた, when B が待機中, then B は `blocked by #A (hold)` と表示され続ける（連鎖停止は許容し、可視化で人間の判断を促す）。
+- AS-D0727-60: **マーカー無し互換**: Given マーカーを持たない Issue 群のみ, when Monitor が scan/launch する, then 挙動は本 Addendum 導入前と完全に一致する。
+
+#### 2026-08-05 Addendum: Monitor navigation と execution control の明示
+
+- AS-D0805-61: **Monitor cell is navigation-only**: Given Issue Monitor が Off または launch profile 未設定である, When ユーザーが Status Strip の `MONITOR` cell をクリックする, Then Monitor surface が開くだけで、enabled state、claim、launch request、active capacity、Agent process は変化せず、accessible name と action log は `Open Monitor` 相当の navigation として記録される。
+- AS-D0805-62: **No-profile Start explains the non-launch**: Given saved launch profile が無い, When ユーザーが Monitor surface の `Start` を選ぶ, Then Agent settings が開き、surface 内に Agent が起動されなかった理由と「設定を保存してから Start」の次操作が表示され、claim、launch request、active capacity、Agent process は作られない。
+- AS-D0805-63: **Successful Start is distinguishable from Open**: Given saved launch profile が有効である, When ユーザーが `Start` を選ぶ, Then Monitor status と action log は navigation ではなく monitoring start として更新され、起動可能な Issue があれば既存の JIT claim / launch pipeline へ進む。
+
+#### 2026-08-12 Addendum: completion-probe frontier と deadline policy の明確化（Issue #3528）
+
+- AS-3528-64: **launch 可能な candidate だけを probe する**／Given profile/readiness/capacity を満たす Issue が queue の一部だけに存在する／When Monitor が次の JIT claim を選ぶ／Then profile/capacity gate 後の ordered frontier だけを completion probe し、profile 不在または slot 0 では外部 probe を行わない
+- AS-3528-65: **deadline expiry は通常の判定不能と区別する**／Given completion probe が shared observation deadline を超える／When Monitor が fail-open policy を適用しようとする／Then deadline expiry は #3200 の typed failure として scan proposal を fail-closed にし、通常 error だけが既存 fail-open behavior を維持する
+- AS-3528-66: **JIT claim は同一 Issue の explicit outcome を要求する**／Given scan 後の rebase で priority/capacity が変化し、未 probe Issue が新しい claim candidate になる／When JIT claim proposal を再計算する／Then別 Issue の outcome や missing outcome を流用せず、未 probe Issue を次 scan へ defer する
+
+#### 2026-08-13 Addendum — Monitor relaunch session safety（Issue #3548）
+
+- AS-3548-67: **Failover and retry start a fresh provider conversation**／Given Monitor-managed Implementation が explicit failover または AgentFailed retry に入る／When durable delivery が AppRuntime で materialize される／Then Launch Session Strategy は `FreshRequired` のまま replay 境界を越え、旧 native conversation を Resume せず current launch profile の fresh successor を一度だけ起動する
+- AS-3548-68: **Ordinary re-engage preserves exact continuity when safe**／Given通常の close/re-engage で provider conversation が present かつ同一 native conversation の live/materializing writer がいない／When Monitor が Implementation を再開する／Then `ResumeIfSafe` は既存 Durable Session を exact Resume し、fresh conversation を作らない
+- AS-3548-69: **Unsafe or invalid resume falls back to a fresh successor**／Given provider conversation が missing、foreign、unknown、corrupt、または known live/materializing writer に保持されている／When `ResumeIfSafe` を評価する／Then exact Resume を行わず fresh successor を選び、known holder の場合は holding window id を診断へ含める
+- AS-3548-70: **A late writer race does not consume retry budget**／Given preflight 後に外部 writer または別 window が native conversation を取得する／When provider が active-writer conflict を返す／Then failure は typed `ResumeWriterConflict` として分類され、next delivery を `FreshRequired` で requeue し、autonomous attempt、retry backoff、NeedsHuman budget を消費しない
+
+#### 2026-08-25 Corrective Addendum: acceptance criteria readiness と plain Issue remediation（Issue #3736）
+
+- AS-3736-71: **英語見出しと明示 ID は eligible**: Given `## Acceptance Criteria` 配下に `- [ ] AC-N:` 項目がある, When readiness を評価する, Then machine-checkable と判定する。
+- AS-3736-72: **日本語見出しと明示 ID は eligible**: Given `## 受け入れ条件` 配下に `- [ ] AC-N:` 項目がある, When readiness を評価する, Then英語見出しと同じ machine-checkable 判定になる。
+- AS-3736-73: **識別子欠落を名指しする**: Given認識済み見出しと checklist があるが `AC-N:` が無い, When readiness が失敗する, Then block 不在とは報告せず、各 checklist item に必要な識別子が欠けていると報告する。
+- AS-3736-74: **block 形状の欠落を区別する**: Given見出し自体が無い、または見出しはあるが checklist が無い, When readiness が失敗する, Thenそれぞれ heading 欠落 / checklist 欠落を区別する。
+- AS-3736-75: **PM が plain Issue 本文を修正できる**: Given plain Issue が readiness で隔離されている, When PM が `issue.edit` に Issue 番号と完全な本文を渡す, Then GitHub 本文を全置換し、authoritative snapshot を cache に反映し、section marker を要求しない。
+
+#### 2026-08-25 Corrective Addendum: operator requeue resets exhausted autonomous attempts (Issue #3734)
+
+- AS-3734-76: Exhausted attempt budget is reset atomically／**Given** autonomous attempts を上限まで消費した failure-held Issue がある／**When** operator が `issue.monitor.requeue` を実行する／**Then** response は成功を返し、persisted attempts は 0 になり、次の scan は reset 前の exhaustion だけを理由に `NeedsHuman` を即座に再導出しない
+- AS-3734-77: Exhausted NeedsHuman row becomes launchable again／**Given** attempt exhaustion により `NeedsHuman` かつ failure-held になった Issue がある／**When** operator が requeue する／**Then** hold と retry/backoff state が解除され、row は queued/launchable state に戻る／**And** live launch または failure hold のない Issue は従来どおり refused され、state を変更しない
+- AS-3734-78: Reset delta is observable／**Given** held Issue の attempts が 0 より大きい／**When** requeue が成功する／**Then** JSON response と durable release/audit metadata は `attempts_before` と `attempts_after` を返し、後者は 0 である
+- AS-3734-79: Explicit reset is durably and boundedly auditable／**Given** requeue が成功する／**When** preferences を保存して process を再起動または cross-process rebase する／**Then** issue number、reason、release time/version、attempts before/after を持つ audit entry が残る／**And** audit history は release version で重複排除され、最新100件に制限される／**And** reset 後の新しい retry cycle は SPEC #3200 の既存 attempt budget に従う
+- AS-3734-80: Failure-state regression matrix／**Given** `agent_failed`、`launch_failed`、attempt-exhausted `NeedsHuman` の各 failure-held row がある／**When** 各 row を requeue する／**Then** いずれも attempts が 0 へ戻り queue に復帰する／**And** live-launch refusal と unrelated autonomous metadata の保持に非回帰がない
+
+#### 2026-08-25 Corrective Addendum: PM-observable bounded event history (Issue #3747)
+
+- AS-3747-90: Each autonomous attempt failure remains observable／Given an autonomous launch with a bounded retry budget／When an attempt fails and another attempt is scheduled, including a WindowClosed transition charged to the same retry ladder／Then `issue.monitor.status` includes an `attempt_failed` event with the issue number, timestamp, attempt number, retry budget, message, and `retry_scheduled=true`.
+- AS-3747-91: Current summaries and history are independent／Given an Issue Monitor row whose `error_message` or monitor `last_error` later changes or clears／When a PM reads status／Then previously recorded attempt events remain unchanged and readable／And existing scalar fields retain their current-summary semantics and type compatibility.
+- AS-3747-92: Live notifications and history share one source event／Given a connected GUI or PM subscriber／When a user-relevant monitor transition occurs／Then the existing toast notification and the durable history record are projected from the same event／And no additional toast is introduced merely to represent retry scheduling or slot release.
+- AS-3747-93: History survives disconnect and restart／Given no subscriber is connected, or a subscriber has already drained the toast outbox／When monitor preferences are saved and later reloaded／Then recent history remains available through both live and offline `issue.monitor.status`.
+- AS-3747-94: Retention is deterministic and bounded／Given more than 100 monitor events／When the next event is appended or multiple writers are reconciled／Then the newest 100 unique events are retained in deterministic oldest-first order／And status reports that earlier history was truncated.
+- AS-3747-95: Exhausted three-attempt series is complete／Given attempts 1 and 2 fail with retries and attempt 3 exhausts the budget／When a PM reads status／Then exactly three attempt-series records remain readable in order:／1. `attempt_failed` for 1/3 with `retry_scheduled=true`／2. `attempt_failed` for 2/3 with `retry_scheduled=true`／3. `needs_human` for 3/3 with `slot_released=true`.
+
+#### 2026-08-26 Corrective Addendum: closed Issue needs_human convergence（Issue #3602）
+
+- AS-3602-96: Explicit Closed cache refresh converges current state／**Given** an Issue has persisted autonomous failure state and appears in `needs_human`／**When** `issue.view` refresh stores an explicit GitHub `Closed` state and the monitor reconciles the cache／**Then** the Issue is absent from queue, inbox, failure state, autonomous work state, and `needs_human`／**And** the durable closure fact prevents restart from resurrecting those current-action rows
+- AS-3602-97: Complete Live absence is authoritative, incomplete absence is not／**Given** an Issue has persisted monitor state／**When** a complete Live open-Issue snapshot no longer contains it／**Then** the monitor records closure and performs the same cleanup as Scenario 96／**But When** a Cache or LiveIncomplete snapshot merely omits the Issue／**Then** the monitor performs no destructive cleanup from absence alone
+- AS-3602-98: Concurrent writers converge and a later reopen wins／**Given** one process records an Issue closure while another process still holds stale failure and autonomous records／**When** both processes save or rebase their preferences in either order／**Then** explicit GitHub facts compare only valid GitHub revisions, while absence/release facts use monotonic generation and a Closed tie-break without comparing a local observation clock／**And** a carried GitHub revision floor rejects an explicit reopen at or below that known revision, while ambiguous cross-process order remains generation-fenced／**And When** a later complete Live snapshot observes the Issue open again／**Then** the next authoritative reopen fact supersedes the adopted closure and normal candidate processing resumes
+- AS-3602-99: Closed Board escalation remains historical, not actionable／**Given** an unresolved Board escalation still names an Issue owner／**And** the canonical cache proves that Issue is closed／**When** Issue Monitor status merges Board escalations into `needs_human`／**Then** the closed Issue is excluded from the current projection without deleting Board history／**And** a missing or unreadable cache entry fails open so an unverified escalation is not hidden
+- AS-3602-100: Migration is scoped and preserves unrelated work／**Given** preferences contain legacy stale closed entries such as Issues #3547 or #3556 and unrelated open `needs_human` entries／**When** authoritative closure evidence is reconciled／**Then** every stale companion for the closed Issues is removed／**And** unrelated open entries and audit history remain unchanged
+
+#### 2026-08-26 Corrective Addendum: requeue recovery fence（Issue #3757）
+
+- AS-3757-101: Requeue invalidates the complete abandoned lifecycle／**Given** an attempt-exhausted Issue has stale launched/launching state, a stale heartbeat, pending claim or delivery companions, and a failure hold／**When** the operator successfully requeues the Issue／**Then** attempts become 0 and the Issue is queued with `FreshRequired`／**And** every pre-release active, claim, delivery, review, retry, and heartbeat companion is removed atomically
+- AS-3757-102: A stale writer cannot undo recovery／**Given** one process committed a recovery fence while a daemon still holds the pre-release lifecycle in memory／**When** the daemon rebases or persists a scan result／**Then** the recovery fence wins after companion merges and the stale lifecycle is not republished／**And** the Issue remains queued and launchable without consuming an attempt
+- AS-3757-103: Restart preserves the recovered state／**Given** recovery was committed and all old app windows were destroyed／**When** preferences are serialized, the daemon/app restarts, and a scan runs after the old heartbeat timeout／**Then** the Issue remains queued with attempts 0 and no stale stuck recovery is produced／**And** no pre-release launched or failed row is reconstructed
+- AS-3757-104: Exact fresh launch supersedes the fence／**Given** an Issue is protected by a recovery fence／**When** a post-recovery claim is durably confirmed and its fresh delivery is created／**Then** that exact lifecycle may become active and consume the fence／**And** a later genuine failure uses the ordinary bounded retry policy
+- AS-3757-105: Retry backoff gates claim planning／**Given** a fresh lifecycle records a transient failure and a future `retry_not_before`／**When** another scan plans claims before that instant／**Then** it prepares no claim or launch for the Issue and does not consume another attempt／**And When** the instant has elapsed, normal eligibility and claim planning resume
+- AS-3757-106: Old claim results and later terminal facts cannot invert recovery／**Given** an AcquireClaim was already Attempting before requeue committed its recovery fence／**When** that old remote claim later reports success／**Then** the exact compensating ReleaseClaim remains authoritative and no local launch or fence consumption occurs／**And When** a real Merged or Released terminal transition arrives before a fresh launch／**Then** the terminal fact consumes the fence and the Issue is not returned to the queue after rebase or restart
+
+#### 2026-08-29 Corrective Addendum: sleep/wake scan re-arm（Issue #3737）
+
+- AS-3737-107: A sleep/wake gap re-arms scan within five seconds／**Given** the last completed scan was at `00:20:17`, sleep began at `00:23:34`, and full wake occurred at `00:57:05`／**And** the ordinary uptime-based scan tick would not arrive until approximately `00:58:03`／**When** the bounded wake-gap probe takes its first post-wake sample no later than `00:57:10`／**Then** it detects the excess wall-clock elapsed time and re-arms the existing scan request without waiting for the ordinary tick／**And** the detector records a new baseline so the same discontinuity is not emitted repeatedly
+- AS-3737-108: Wake re-arm preserves single-flight and Launch Now coalescing／**Given** a scan is already in flight when a wake gap is detected or `issue.monitor.launch_now` is accepted／**When** either source re-arms the scan request／**Then** no overlapping scan is started and the request remains coalesced behind the current scan／**And** exactly one pending scan may start after the in-flight scan releases the existing single-flight lane／**And** the current control acknowledgement continues to mean accepted control intent, not scan completion
+- AS-3737-109: Wake re-arm does not bypass QuotaGate／**Given** a wake gap is detected while a GitHub quota block is active／**When** the re-armed scan evaluates candidates／**Then** the existing `QuotaGate` eligibility and `reset_at <= now` release semantics remain authoritative／**And** the probe adds no independent backoff, reset timer, persisted hold, or remote request path
+- AS-3737-110: Clock discontinuities remain bounded and fail safe／**Given** wall clock and monotonic/uptime advance normally, or the wall clock steps backward／**When** the probe samples them／**Then** normal jitter does not continuously re-arm scans, a backward/invalid delta only resets the in-memory baseline, and ordinary scan cadence continues／**And When** a forward wall-clock step is indistinguishable from suspend/resume／**Then** it may cause at most one safe coalesced re-arm from that baseline and cannot create an overlapping scan
+- AS-3737-111: Public and durable contracts remain unchanged／**Given** existing consumers call `issue.monitor.status` and `issue.monitor.launch_now` before and after this correction／**When** responses, preferences, daemon IPC, and frontend surfaces are compared／**Then** existing public JSON fields, enum spellings, control response, and persistence schema remain compatible／**And** no new dependency, platform-specific wake hook, worker restart policy, GUI, or TUI surface is introduced
+
+#### 2026-08-30 Corrective Addendum: provider-wide quota hold（Issue #3785）
+
+- AS-3785-112: A detected quota notice creates a provider-wide hold／**Given** an active Codex-launched Issue emits a confirmed Codex usage-limit notice through the current pane output or exit path／**When** Issue Monitor accepts the typed failure for the exact current window／**Then** it durably records a Codex provider quota hold and keeps the originating Issue queued without increasing its attempt count／**And** an old notice retained only in stale scrollback cannot create a new hold without current-turn corroboration
+- AS-3785-113: Matching-provider claims are neutral while held／**Given** a provider quota hold is active and the saved launch profile still selects that provider／**When** periodic, wake-rearmed, manual, or failover scans evaluate the backlog／**Then** no new claim or launch attempt is prepared for any Issue through that profile／**And** prepared matching-provider claims are revoked, attempting claims receive compensating release effects, unclaimed acquired-but-unmaterialized deliveries are cancelled with claim release, and no attempt budget is consumed by the hold transition
+- AS-3785-114: The normal scan resumes after a finite deadline／**Given** the notice contains a future reset instant／**When** the normal scan clock reaches that instant／**Then** provider admission becomes eligible without a dedicated timer or manual clear／**And Given** the notice has no parseable reset instant／**When** 60 seconds have elapsed from hold observation／**Then** one normal gated re-probe becomes eligible without spending an attempt during the hold
+- AS-3785-115: Provider fallback is explicit and scoped／**Given** Codex is held and Claude is not held／**When** the user explicitly saves a Claude launch profile and requests the existing retry/failover path／**Then** Claude-backed claim planning remains eligible／**And** Issue Monitor does not silently rewrite the saved profile or automatically choose another provider
+- AS-3785-116: Status exposes the provider-wide hold／**Given** the saved launch profile selects a held provider／**When** CLI/offline status or the GUI status projection is read／**Then** it exposes one structured quota hold with provider and reset instant and presents an explicit quota-hold state／**And When** the reset passes or an explicitly selected healthy profile becomes current／**Then** the current status no longer presents that profile as held while durable history remains merge-safe
+
+#### 2026-08-31 Corrective Addendum: bounded merge reconciliation（Issue #3821）
+
+- AS-3821a-117: **対象 branch 限定**: Given Monitor に completion 照合候補がある, When merge reconciliation を実行する, Then repository-wide merged PR list は取得せず、選択された exact head branch ごとに merged PR を最大1件だけ照合する。
+- AS-3821a-118: **bounded batch と繰り越し**: Given 候補が1 scan の上限を超える, When 複数回 scan する, Then 1回最大20 branch に制限され、未照合候補は durable な単調 generation により後続 scan の batch へ回り、legacy preferences は generation 0 として読める。
+- AS-3821a-119: **低残量の予防 skip**: Given free rate-limit probe が GraphQL 残量を limit の10% reserve と当該 batch の最大 cost の合計以下として返す, When reconciliation を計画する, Then GraphQL query を1件も実行せず、Merged を捏造せず、scan の後続処理へ進む。
+- AS-3821a-120: **照合失敗は launch を止めない**: Given quota suppression、rate-limit、transport error、または malformed response で reconciliation が失敗する, When daemon / GUI scan が継続する, Then active work は Launched のまま保持され、candidate scan、eligibility、claim / launch proposal は継続する。
+- AS-3821a-121: **reset と診断**: Given reconciliation が低残量または rate-limit で skip された, When status / error を確認する, Then resource、remaining、reset_at、retry_after_secs が表示され、reset 後の scan は共通 quota contract に従って自動的に照合を再開する。
+- AS-3821a-122: **1時間予算**: Given default 300秒 interval で1時間相当の12 scans, When 最大 batch が毎回照合される, Then reconciliation の GraphQL query 上限は240件で、5000-point budget の50%未満である。
+
+#### 2026-08-31 Fairness Correction: durable merge reconciliation backlog（Issue #3821）
+
+- AS-3821b-123: **queue churn 下の公平性**: 未照合 branch が durable backlog にあるとき、新規候補が各 scan で追加・既存候補が削除されても、既存 backlog の相対順序を保持して新規 branch を末尾へ追加し、既存 branch を有限回の成功 scan で必ず照合する。
+- AS-3821b-124: **restart / concurrent rebase**: scan 成功後または stale process との rebase 後に Monitor を再構築しても、query 済み prefix へ後退せず durable backlog の続きから再開する。
+- AS-3821b-125: **active slot 優先**: active work branch と untracked recovery branch が同時にあるとき、active branch を backlog の前方へ優先し、残枠で untracked backlog を進める。
+
+#### 2026-09-10 Addendum: 端末ごとの明示キュー（Monitor queue の derive → explicit）
+
+- AS-D0910-117: 未エンキューの Issue は起動しない／open Issue が terminal queue に無いとき、スキャンはそれを起動せず、`needs_human` にも入れない。
+- AS-D0910-118: キューは次のスキャンで組み直されない／terminal queue から外した Issue は、次のスキャン後も外れたままである。
+- AS-D0910-119: 一括投入は重複しない／複数 Issue を 1 操作で投入でき、既にキューにあるものは二重に入らない。
+- AS-D0910-120: 実行中の launch は除外で打ち切られない／起動済みの Issue をキューから外しても、走っている launch は中断されない。
+- AS-D0910-121: キュー順がそのまま起動順になる／terminal queue 内で順序を入れ替えると、次のスキャンの起動順が同じ順序に従う。
+- AS-D0910-122: 他端末の queued 保持が投入時に見える／他端末が queued claim を保持している Issue を積もうとすると、保持者が提示され確認を求められる。／`force` で上書きでき、上書きは失敗しない。
+- AS-D0910-123: 期限切れの queued は起動を妨げない／expire した queued claim が残っていても、active claim の取得と起動は妨げられない。
+- AS-D0910-124: 空キューの既定は停止／terminal queue が空で自動補充が OFF のとき、空きスロットがあっても起動しない。／ON のときだけ条件に合う上位 N 件が積まれる。
+- AS-D0910-125: エントリの無い repository は従来どおり動く／自 hostname の entries が 1 件も無い repository では、従来どおり全件 derive でキューが構成される。
+- AS-D0910-126: 孤児化したキューを引き取れる／hostname が変わって参照されなくなった terminal queue を検出し、現在の端末へ引き取れる。
+
 ## 非機能要件
 
 - NF-001: Monitor はバックグラウンド runtime であり、window を閉じても有効状態と進捗が Status Strip から確認できなければならない
@@ -530,3 +754,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - 2026-12-04: Issue #3165 から転記（version 1, revision 1）
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目219（起動・立て直しの決定者は Monitor に一本化）を統合し、FR-175・AC-046 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：機能要件を原典（Issue #3165 のコメント 7215199631／7215199956／7215200350／7215200774／7215201147）から転記し直した。v1 の文面が原典の先頭部分だけ、または途中を省いた言い換えだった FR 128 件を原典の全文へ戻し（仕様側の注記 7 件は行末に残した）、仕様に無かった FR 84 件（FR-097〜FR-113、FR-132〜FR-146、FR-154・FR-155・FR-158、Issue 接頭辞付き 49 件）と、原典が ID を付けた受け入れ基準 58 件を足した。転記注記の「FR-097〜FR-119 ほかは原典に独立定義が見当たらない」は誤りで、定義行が無いのは FR-114〜FR-119 だけである。AC-001〜AC-046 は変えていない。
+- v2 r2（2026-12-08、#8149）：原典の受け入れシナリオ 129 件（番号つき 87 件、見出しつき 42 件、22 節）を、原典の節と番号を保持した ID（`AS-<節の識別子>-<原典の番号>`）と原典の文面で、受け入れ基準の節の末尾に足した。既存の行（要件、AC-001〜AC-046、ID つきの受け入れ基準 58 件）は変えていない。
