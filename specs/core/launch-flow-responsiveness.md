@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # Launch フロー open/switch のメインスレッドブロック解消
 
-> 転記注記: 原典は Issue #3170 のコメント格納型 SPEC（2026-10-02 再投稿の 2 分割コメント、コメント ID issuecomment-5946767761／5946767980。本文＋多数の Addendum／Correction を内包）。原典の FR-001〜FR-079・FR-096〜FR-103 を転記し（FR-080〜FR-095 は原典に定義が存在しない番号欠落）、受け入れシナリオは原典の AS 番号順に 1 件ずつ対応づけた：AS-1〜AS-5 → AC-001〜AC-005、AS-6.1〜AS-6.4 → AC-006〜AC-009、AS-7.1・AS-7.2 → AC-010・AC-011、AS-8.1・AS-8.2 → AC-012・AC-013、AS-9.1〜AS-9.3 → AC-014〜AC-016、AS-10.1〜AS-10.4 → AC-017〜AC-020、AS-11.1〜AS-11.3 → AC-021〜AC-023、AS-12.1〜AS-12.15 → AC-024〜AC-038、AS-13.1〜AS-13.3 → AC-039〜AC-041、AS-14.1〜AS-14.3 → AC-042〜AC-044、AS-15.1〜AS-15.4 → AC-045〜AC-048、AS-16.1〜AS-16.4 → AC-049〜AC-052、AS-17.1〜AS-17.7 → AC-053〜AC-059。AC-006〜AC-059 は原典の文面のまま転記した（原典が英語のものは英語のまま。原典で複数行に折り返された文は 1 行につないだ）。2026-07-19 Addendum の AS-6.1a〜AS-6.1i（AS-6.1 の細分 9 件）は AC-006 の下に原典の ID つきで並べた。2026-07-15 更新（#3290 Safe Claude Capability Probe）の「受け入れシナリオ 9」は原典で AS の ID を持たず、受け入れ基準には対応づけていない（FR-017・FR-018 が同じ主題を持つ）。原典の受け入れシナリオはチェック欄を持たない。成功基準は AC-060〜AC-062 へ対応付けた（対応表は specs/MIGRATION.md）。**状態注記**: 2026-08-07 Current Baseline により、過去の index、Work projection、semantic search、hook latency、terminal／resume の各補正は delivery evidence であり active backlog ではない。現行 scope は `OpenProjectDialog`、`open_project_path_events`、`SelectProjectTab` に残る同期処理を bounded asynchronous な prepare → generation-checked commit に分離することのみであり、native project picker の完了形は #4816（2026-10-01）／#4846（2026-10-02）が execution owner として確定した。index/search は #1939、Work projection は #2359、Resume は #1921、hook/gate performance は #3393／#3248 が owner であり本 SPEC に再吸収しない。Issue は完了として close された。
+> 転記注記: 原典は Issue #3170 のコメント格納型 SPEC（2026-10-02 再投稿の 2 分割コメント、コメント ID issuecomment-5946767761／5946767980。本文＋多数の Addendum／Correction を内包）。原典の FR-001〜FR-079・FR-096〜FR-103 を転記し（FR-080〜FR-095 は原典に定義が存在しない番号欠落）、受け入れシナリオは原典の AS 番号順に 1 件ずつ対応づけた：AS-1〜AS-5 → AC-001〜AC-005、AS-6.1〜AS-6.4 → AC-006〜AC-009、AS-7.1・AS-7.2 → AC-010・AC-011、AS-8.1・AS-8.2 → AC-012・AC-013、AS-9.1〜AS-9.3 → AC-014〜AC-016、AS-10.1〜AS-10.4 → AC-017〜AC-020、AS-11.1〜AS-11.3 → AC-021〜AC-023、AS-12.1〜AS-12.15 → AC-024〜AC-038、AS-13.1〜AS-13.3 → AC-039〜AC-041、AS-14.1〜AS-14.3 → AC-042〜AC-044、AS-15.1〜AS-15.4 → AC-045〜AC-048、AS-16.1〜AS-16.4 → AC-049〜AC-052、AS-17.1〜AS-17.7 → AC-053〜AC-059。AC-006〜AC-059 は原典の文面のまま転記した（原典が英語のものは英語のまま。原典で複数行に折り返された文は 1 行につないだ）。2026-07-19 Addendum の AS-6.1a〜AS-6.1i（AS-6.1 の細分 9 件）は AC-006 の下に原典の ID つきで並べた。2026-07-15 更新（#3290 Safe Claude Capability Probe）の「受け入れシナリオ 9」は原典で AS の ID を持たず、受け入れ基準には対応づけていない（FR-017・FR-018 が同じ主題を持つ）。原典の受け入れシナリオはチェック欄を持たない。成功基準は AC-060〜AC-062 へ対応付けた（対応表は specs/MIGRATION.md）。**状態注記**: 2026-08-07 Current Baseline により、過去の index、Work projection、semantic search、hook latency、terminal／resume の各補正は delivery evidence であり active backlog ではない。現行 scope は `OpenProjectDialog`、`open_project_path_events`、`SelectProjectTab` に残る同期処理を bounded asynchronous な prepare → generation-checked commit に分離することのみであり、native project picker の完了形は #4816（2026-10-01）／#4846（2026-10-02）が execution owner として確定した。index/search は #1939、Work projection は #2359、Resume は #1921、hook/gate performance は #3393／#3248 が owner であり本 SPEC に再吸収しない。Issue は完了として close された。 追記（v4 r1、2026-12-08）: AC-001〜AC-005 も原典（AS-1〜AS-5）の Given／When／Then の全文に差し替えた（v3 までは原典の要約で、Given／When の条件と、AS-1 の「subprocess 同期 spawn を排除」、AS-5 の「backend が branch/worktree materialization を始める前に」「完了または失敗まで」が落ちていた）。
 
 ## 目的と対象範囲
 
@@ -178,11 +178,11 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 
 ## 受け入れ基準
 
-- AC-001:（原典 AS-1）大容量リポジトリで Launch Agent／Start Work ウィザードを開くと、メインイベントループのブロックが体感的に無くウィザードが即座に表示される
-- AC-002:（原典 AS-2）プロジェクトを開く操作で、ネイティブピッカーや同期プロジェクト状態構築がメインイベントループを長時間占有しない
-- AC-003:（原典 AS-3）プロジェクト切り替えで workspace projection／work intake／restore 系処理がメインイベントループを長時間占有しない
-- AC-004:（原典 AS-4）上記操作の再現で `gwt.frontend.timing` に `blocked the GUI event loop`（30ms 以上）warn が出ない
-- AC-005:（原典 AS-5 系）Launch submit の materialization 中に pending state が表示され、重複 submit が発生せず、成功時は window 作成・focus、失敗時は具体的な失敗表示が行われる
+- AC-001:（原典 AS-1）Given 大容量リポジトリを開いた状態、When ユーザーが Launch Agent / Start Work ウィザードを開く、Then メインイベントループのブロックが体感的に無く（subprocess 同期 spawn を排除）ウィザードが即座に表示される。
+- AC-002:（原典 AS-2）Given 任意のプロジェクト、When ユーザーがプロジェクトを開く、Then ネイティブピッカーや同期プロジェクト状態構築がメインイベントループを長時間占有しない。
+- AC-003:（原典 AS-3）Given 複数 project tab がある状態、When ユーザーがプロジェクトを切り替える、Then workspace projection / work intake / restore 系処理がメインイベントループを長時間占有しない。
+- AC-004:（原典 AS-4）Given 計測版、When 上記操作を再現、Then `gwt.frontend.timing` に該当イベントの `blocked the GUI event loop`（30ms 以上）warn が出ない。
+- AC-005:（原典 AS-5 系）Given Start Work wizard の Confirm/Start 画面、When ユーザーが Launch を押す、Then backend が branch/worktree materialization を始める前に wizard か launch shell が pending/progress を表示し、完了または失敗まで重複 submit を受け付けない。
 - AC-006:（原典 AS-6.1／US-6）Given Agent / Shell / Knowledge Bridge を含む複数 window が開いている、When ユーザーが window を閉じる、Then canvas 上の window removal は即時に反映され、PTY/process stop・thread join・projection/Issue Monitor follow-up は GUI event loop を秒単位で占有しない。
   - AS-6.1a（US-6）: Given close confirmation modal が開いている、When ユーザーが Close Window を確定する、Then 対象 id は全 tab を含む frontend app state、canvas、window list、telemetry から次の browser paint までに消え、backend cleanup の完了を待たない。
   - AS-6.1b（US-6）: Given optimistic close 後に同じ connection generation の古い `workspace_state` が queue 済み、When authoritative `window_closed` が到着する、Then socket dispatcher は barrier 前の coalesced state を先に適用してから target-instance delta を適用し、対象 `(id, instance_token)` は再表示されない。barrier 後の新しい state は通常どおり適用され、同じ id で別 token の将来の再openを隠さない。
@@ -277,3 +277,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - 2026-12-04: Issue #3170 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：受け入れ基準 AC-006〜AC-059 を原典（Issue #3170 のコメント 5946767761＋5946767980）から転記し直した。v1 の文面は、番号と件数は同じだが内容が原典と異なっていた（AC-012〜AC-052 は Addendum の題名から書いた一般的な文で、付記した原典 AS 番号の指す先が実際の原典とずれていた。AC-006〜AC-011・AC-053〜AC-059 は番号は合っていたがファミリー単位の一般的な文だった）。機能要件と AC-001〜AC-005・AC-060〜AC-062 は変えていない。
 - v3 r1（2026-12-08、#8149）：機能要件 FR-001〜FR-079・FR-096〜FR-103 の 87 件を原典（Issue #3170 のコメント 5946767761＋5946767980）の定義の全文に戻した。v2 までの文面は、番号は同じだが原典の要約で、数値・識別子・後続の文が落ちていた（例：FR-048 の「50ms/30ms SLA」が「SLA」、FR-030 の outcome 別の policy と failure event のフィールド）。原典で折り返された 9 件は 1 行につないだ。受け入れ基準とほかの節は変えていない。
+- v4 r1（2026-12-08、#8149）：受け入れ基準 AC-001〜AC-005 の 5 件を原典（Issue #3170 のコメント 5946767761 の AS-1〜AS-5）の全文に差し替えた。v3 までの文面は原典の要約で、Given／When の条件と一部の語句が落ちていた（AC-005 は AS-5 ではなく FR-006〜FR-008 をまとめた文だった）。追加はない。機能要件、AC-006 以降、ほかの節は変えていない。（追加 0 件、差し替え 5 件）
