@@ -125,7 +125,7 @@ pub fn handle_grok_delivery_acceptance(worktree: &Path, event: &str, input: &str
     if value.get("promptId").is_none() {
         return;
     }
-    let Ok(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
+    let Ok(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
         return;
     };
     let Some(session) = delivery_hook_session(&session_id)
@@ -745,9 +745,7 @@ fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use gwt_core::test_support::ScopedEnvOverride;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     /// The Session the fixture's PM is registered as. It is passed directly
     /// to `handle_at`; no process-global session environment is needed.
@@ -1959,7 +1957,7 @@ mod tests {
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
         let _gwt_home = set_fixture_gwt_home(&home);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
         let body = "report exact status";
         let body_sha256 = pm_registry::pm_delivery_prompt_sha256(body);
@@ -2010,7 +2008,7 @@ mod tests {
             gwt_agent::Session::new(&repo, "work/issue-3706", gwt_agent::AgentId::GrokBuild);
         session.agent_session_id = Some("grok-native-session".into());
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d79135763706";
         let body = "report exact Grok status";
         let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(&repo);
