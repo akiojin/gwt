@@ -409,9 +409,7 @@ process-env-write|crates/gwt/src/cli/hook/board_reminder/mod.rs|intake_session_r
 process-env-write|crates/gwt/src/cli/hook/board_reminder/mod.rs|terminal_work_reminder_suppression_is_session_scoped_and_survives_settlement
 process-env-write|crates/gwt/src/cli/hook/branch_freshness.rs|codex_without_an_exit_status_gets_a_recovery_that_can_record_one
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|degraded_remote_prompt_budget
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|execution_control_lifecycle_blocks_until_settled
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|grok_user_prompt_submit_receipts_the_exact_autonomous_answer
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|intake_shaped_stop_never_hits_the_artifact_gate
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|issue_3777_playwright_rendezvous_marks_actual_dispatcher_entry
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|issue_4686_prompt_reads_board_while_the_writer_lock_is_held
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|issue_4975_user_prompt_reads_snapshot_while_pm_refresh_is_contended
@@ -425,7 +423,6 @@ process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pre_tool_use_leave
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_delivers_the_registered_agents_personality
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_injects_standing_user_instructions_for_the_pm
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_injects_the_autonomous_decision_policy
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|stop_allows_legitimate_completion_report_without_scanning_prose
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_legacy_pending_goal_when_started_from_subdirectory
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_pending_goal_from_dispatch_worktree
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_keeps_board_context_when_runtime_writer_deadline_expires
