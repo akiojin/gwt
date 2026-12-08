@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -52,129 +52,129 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 
 ### 本文
 
-- FR-001: `claude_ultracode_supported()`／`claude_workflows_enabled()` 等のセッション内で安定な capability probe を、ウィザード open ごとに再計算（`claude --version` subprocess spawn）せず、初回計算後にキャッシュ再利用する
-- FR-002: ウィザード open ハンドラの同期処理から subprocess／重い git をメインスレッド外へ出すか、即時に空ウィザードを表示し非同期 hydrate する
-- FR-003: プロジェクト open/switch の同期 repo-scaling 処理をメインスレッドから外す、もしくはネイティブピッカーをメインスレッド外で実行する（現行 scope では bounded asynchronous prepare → generation-checked commit への分離として確定）
-- FR-004: 上記変更後も既存挙動（capability 判定結果、ウィザード内容、プロジェクトオープン結果）が等価であること
-- FR-005: dispatch 計時 instrumentation（`gwt.frontend.timing`）を維持し、回帰検知に使えること
+- FR-001: `claude_ultracode_supported()` / `claude_workflows_enabled()` 等のセッション内で安定な capability probe を、ウィザード open ごとに再計算（`claude --version` subprocess spawn）せず、初回計算後にキャッシュ再利用する。
+- FR-002: ウィザード open ハンドラ（`OpenStartWork` / `open_launch_wizard*`）の同期処理から subprocess / 重い git をメインスレッド外へ出すか、即時に空ウィザードを表示し非同期 hydrate する（既存パターン `wizard.rs:1482` `thread::spawn` + `LaunchWizardRuntimeResolved` を踏襲）。
+- FR-003: プロジェクト open/switch（`OpenProjectDialog` / `open_project_path_events` / `SelectProjectTab`）の同期 repo-scaling 処理（resolve_project_target / workspace_state_broadcast / restore_open_project_windows 等）をメインスレッドから外す、もしくはネイティブピッカーをメインスレッド外で実行する。
+- FR-004: 上記変更後も既存挙動（capability 判定結果、ウィザード内容、プロジェクトオープン結果）が等価であること。
+- FR-005: dispatch 計時 instrumentation（`gwt.frontend.timing`、main.rs / index_worker.rs に追加済み）を維持し、回帰検知に使えること。
 
 ### Addendum: US-5 Launch submit materialization feedback
 
-- FR-006: `LaunchWizardAction::Submit` が Start Work materialization に入る場合、git fetch／push／worktree add より前にユーザー可視の pending state を返す
-- FR-007: materialization pending 中は primary action を disabled にし、重複 submit が追加の launch/materialization を開始しない
-- FR-008: materialization 成功時は既存通り agent window を作成・focus し、失敗時は既存 Launch Wizard error surface に具体的な失敗を表示する
+- FR-006: `LaunchWizardAction::Submit` が Start Work materialization に入る場合、git fetch / push / worktree add より前にユーザー可視の pending state を返す。
+- FR-007: materialization pending 中は primary action を disabled にし、重複 submit が追加の launch/materialization を開始しない。
+- FR-008: materialization 成功時は既存通り agent window を作成・focus し、失敗時は既存 Launch Wizard error surface に具体的な失敗を表示する。
 
 ### 2026-07-07 Addendum: Global frontend hot path responsiveness
 
-- FR-009: `CloseWindow` は visible workspace state mutation を先に完了し、runtime stop／PTY kill／reader-status thread join／paused-work marker／issue-monitor follow-up を event loop blocking から外す
-- FR-010: `FrontendReady` は client-only bootstrap として必要最小限の authoritative state を返し、repo-scale／pane-scale work を同期 hot path で無制限に実行しない
-- FR-011: Knowledge Bridge load は cache read と refresh/augment を分離し、refresh・sessions scan・work items synthesis・issue branch link augmentation を background completion event へ寄せる
-- FR-012: `gwt.frontend.timing` instrumentation は `CloseWindow`／`FrontendReady`／`LoadKnowledgeBridge`／`SelectProjectTab`／`OpenLaunchWizard` を含む hot path regression gate として維持する
-- FR-013: Terminal input の症状は #2012 Phase 11 の PTY-arrival vs visible-echo trace と接続し、本 SPEC の event-loop blocking 解消だけで完了扱いにしない
+- FR-009: `CloseWindow` は visible workspace state mutation を先に完了し、runtime stop / PTY kill / reader-status thread join / paused-work marker / issue-monitor follow-up を event loop blocking から外す。
+- FR-010: `FrontendReady` は client-only bootstrap として必要最小限の authoritative state を返し、terminal snapshot generation・active work projection・improvement candidate・migration recovery など repo-scale / pane-scale work を同期 hot path で無制限に実行しない。
+- FR-011: Knowledge Bridge load は cache read と refresh/augment を分離し、refresh・sessions scan・work items synthesis・issue branch link augmentation を background completion event へ寄せる。
+- FR-012: `gwt.frontend.timing` instrumentation は `CloseWindow` / `FrontendReady` / `LoadKnowledgeBridge` / `SelectProjectTab` / `OpenLaunchWizard` を含む hot path regression gate として維持する。
+- FR-013: Terminal input の「受け付けない/遅延して反映される」症状は #2012 Phase 11 の PTY-arrival vs visible-echo trace と接続し、#3170 の event-loop blocking 解消だけで完了扱いにしない。
 
 ### 2026-07-09 Addendum: Launch-to-input latency と window-count scaling
 
-- FR-014: Launch pipeline のうち PTY readiness を gate する工程を明示し、gate 必然でない工程を PTY spawn の後段または並列へ移す。US-5 pending 表示は維持する
-- FR-015: `FrontendReady` の terminal snapshot 生成・`app_state_view` 構築・broadcast を window 数に対して bounded にする（#2012 wire contract は維持）
-- FR-016: window 数スケーリングの回帰を検知できるテスト（多 window fixture での dispatch 時間または呼び出し回数の budget assertion）を追加する
+- FR-014: Launch pipeline のうち PTY readiness を gate する工程を明示し、gate 必然でない工程（managed asset refresh 等、spawn 後でも整合する工程）を PTY spawn の後段または並列へ移す。既存の US-5 pending 表示は維持する。
+- FR-015: `FrontendReady` の terminal snapshot 生成・`app_state_view` 構築・broadcast を window 数に対して bounded にする（on-demand snapshot、差分/キャッシュ broadcast、または client-scoped 限定送信のいずれか。#2012 wire contract は維持）。
+- FR-016: window 数スケーリングの回帰を検知できるテスト（多 window fixture での dispatch 時間 or 呼び出し回数の budget assertion）を追加する。
 
 ### 2026-07-15 更新: #3290 Safe Claude Capability Probe
 
-- FR-017: initial Claude capability probe は #1924 の process plan/executor を使用し、direct `hidden_command` または raw command construction を禁止する
-- FR-018: resolution、nonzero exit、version parse の失敗は session-cached conservative unsupported に写像し、wizard open を継続する
+- FR-017: initial Claude capability probe は SPEC-1924 の process plan/executor を使用し、direct `hidden_command` または raw command construction を禁止する。
+- FR-018: resolution、nonzero exit、version parse の失敗は session-cached conservative unsupported に写像し、wizard open を継続する。resolver semantics は SPEC-1924、agent detection semantics は SPEC-1921 が所有する。
 
 ### 2026-07-19 Addendum（hardening）: CloseWindow の可視応答・authoritative delta・cleanup 分離
 
-- FR-019: frontend は confirm 後、current `workspace_state.window_instances[id]` を capture して `PendingCloseController.begin(id, instance_token)` を呼び、全 tab の render input からその instance を除外し、既存 window teardown を再利用する
-- FR-020: `PendingCloseTombstone` は process memory だけに置き、`request_id`、`id`、`instance_token`、`last_sent_generation` を持つ。page reload では復元しない
-- FR-021: CloseWindow delivery は PendingCloseController が専有する。socket open 時は `frontend_ready` → 最初の authoritative `workspace_state` で reconcile → token 一致 pending close の直接再送 → generic pending messages の順とし、generic queue は `close_window` を拒否する
-- FR-022: `socket-receive-dispatcher.js` は `window_closed` を ordering barrier として扱い、state/event を barrier 越しに並べ替えない
-- FR-023: backend acceptance path は combined id と current `instance_token` の一致を先に検証し、workspace、runtime registry、PTY writer registry、active session ownership、window tracking を in-memory で detach する。full `workspace_state` を構築せず `BackendEvent::WindowClosed` を broadcast する
-- FR-024: 対象 instance が既に無い場合は `already_absent`、同じ id の current token が異なる場合は `superseded` を返す。どちらも状態を変更せず新しい cleanup job を開始しない
-- FR-025: `WindowCloseCleanupJob` は monotonic `operation_id`、window address、project epoch、detached runtime handles 等を所有し、`BlockingTaskSpawner` 上で実行する。worker は `&mut AppRuntime` や main-thread cache を参照しない
-- FR-026: PTY termination は最大 2 attempt、reader/status thread completion wait は job 全体で最大 1,000ms とする。timeout 後の join handle は detach し main event loop を待たせない
-- FR-027: session stop は main thread の in-memory 更新と、worker の session TOML、Paused Work、Workspace projection、ephemeral intake git/worktree cleanup を分離する
-- FR-028: projection／Issue Monitor follow-up は closed window から capture した `tab_id`／`project_root` を使い、`active_project_root()` を参照しない
-- FR-029: main runtime は `operation_id` を in-flight map から一度だけ consume する。stale completion の projection／Issue Monitor result は UI apply せず structured log のみとする
-- FR-030: `BackendEvent::WindowClosed` と cleanup failure event は #2012 policy catalog へ登録する。failure event は job ごとに高々 1 件とする
-- FR-031: `WindowRuntime`、PTY output/status threads、launch output、snapshot repair は creation 時の `instance_token` を capture し、closed/replaced token の出力を drop して runtime/window map を再作成しない
-- FR-032: `WindowCanvasState` は各 window creation/restore で UUID `instance_token` を runtime-only map へ割り当て、close で破棄する。token は永続化しない
-- FR-033: persisted workspace/session/Work schema は変更しない。CloseWindow の optional fields と新 event/view は additive とする
-- FR-034: 30ms acceptance は通常 unit test の厳密 wall-clock assert だけで判定しない。実時間 SLA は controlled smoke と `gwt.frontend.timing` log で判定する
+- FR-019: frontend は confirm 後、current `workspace_state.window_instances[id]` をcaptureして`PendingCloseController.begin(id, instance_token)` を呼び、全tabのrender inputからそのinstanceを除外し、既存window teardown（xterm dispose、runtime map cleanup、telemetry cleanup）を再利用する。lookup/reconciliationはactive tabだけを検索してはならない。all-tab lookupでもwindowが不在ならhousekeepingのみでclose requestを送らず、windowはあるがtokenが無いmixed-version時だけlegacy id-onlyをopen socketへ一度直接送信して再送tombstoneを作らない。
+- FR-020: `PendingCloseTombstone` はprocess memoryだけに置き、browser-generated UUID `request_id`、`id`、backend-issued `instance_token`、`last_sent_generation`を持つ。同じrequest/instanceのauthoritative `window_closed`、または最初のhydrationを含むfull `workspace_state` で対象tokenが不在/不一致なら削除する。page reloadでは復元しない。
+- FR-021: CloseWindow deliveryはPendingCloseControllerが専有する。send成功後にだけ`last_sent_generation`を記録し、send throw/close raceでは未送信のまま次generationへ持ち越す。socket open時は `frontend_ready` → 最初のauthoritative `workspace_state`でreconcile → token一致pending closeの直接再送 → generic pending messages の順とし、generic queueは`close_window`を拒否する。
+- FR-022: `socket-receive-dispatcher.js` は`window_closed`をordering barrierとして扱う。barrier前後を別segmentでcoalesceし、同一segment内の最新state最適化は維持するが、state/eventをbarrier越しに並べ替えない。frontendは`closed|already_absent`の対象tokenだけを除外し、`superseded`でcurrent instanceを除外しない。
+- FR-023: backend acceptance pathはcombined idとcurrent `instance_token`がrequestと一致することを先に検証し、`tab_id` / `project_root` / raw idをcaptureし、workspace、runtime registry、PTY writer registry、active session ownership、window trackingをin-memoryでdetachする。`persist()`の既存latest-snapshot enqueue後、full `workspace_state`を構築せず`BackendEvent::WindowClosed { id, request_id, instance_token, outcome: closed }`をbroadcastする。
+- FR-024: requestの対象instanceが既に無い場合は`already_absent`を返し、同じidのcurrent tokenが異なる場合は`superseded`をrequesting clientへ返す。どちらもworkspace/runtime/sessionを変更せず、新しいcleanup jobを開始しない。`request_id`/`instance_token`が両方無い旧`{id}`clientだけはlegacy id-only semanticsで受理し、片方だけのrequestはmutationなしでprotocol errorとする。
+- FR-025: `WindowCloseCleanupJob` はmonotonic `operation_id`、window address、project epoch、detached runtime handles、optional PTY handle、optional stopped-session input、immutable projection/Issue Monitor inputを所有し、`BlockingTaskSpawner`上で実行する。workerは`&mut AppRuntime`やmain-thread `RefCell` cacheを参照しない。
+- FR-026: PTY terminationは初回+1 retryの最大2 attempt、reader/status thread completion waitはjob全体で最大1,000msとする。timeout後のjoin handleはdetachし、main event loopを待たせない。
+- FR-027: session stopはmain threadの`active_agent_sessions.remove` / launch cache更新と、workerのsession TOML、Paused Work、Workspace projection、ephemeral intake git/worktree cleanupを分離する。startup-restore flag更新もworker側へ移す。各disk/git failureはstage付きoutcomeへ集約する。
+- FR-028: projection/Issue Monitor follow-upはclosed windowからcaptureした`tab_id` / `project_root`を使い、`active_project_root()`を参照しない。worker-safe pure snapshot builderで結果を構築し、main runtimeは`(project_root, epoch)`がlatestかつ対象tab/projectがまだ一致する場合だけapplyする。
+- FR-029: main runtimeは`operation_id`をin-flight mapから一度だけconsumeする。stale completionでもprocess/thread/session safety failureのstructured logとsticky failureは保持するが、stale projection/Issue Monitor result/failureはstructured logのみでUI apply/alertをdropし、window stateを作り直さない。
+- FR-030: `BackendEvent::WindowClosed { id, request_id, instance_token, outcome }` は`closed|already_absent`をbroadcast、`superseded`をreplyとし、いずれも`streamed`・`preserve_order`、`WindowCloseCleanupFailed`は`error`・`fail_open_error`としてSPEC #2012 policy catalogへ登録する。failure eventは`id`、最重大`stage`、redacted summary、`process_may_remain`を持ち、jobごとに高々1件とする。process/thread/session safety failureはproject epochに関わらず通知し、projection/Issue Monitor-only failureはlatest epochの場合だけ通知する。
+- FR-031: `WindowRuntime`、PTY output/status threads、launch output、snapshot repairはcreation時の`instance_token`をcaptureし、internal UserEventとadditive optional wire fieldに付与する。backendはstatus/detail/map mutationの前、frontendはterminal writeの前にcurrent token一致を必須とし、closed/replaced tokenの`terminal_output` / `terminal_snapshot` / `terminal_status` / launch outputをdropしてruntime/window mapを再作成しない。daemon/legacy sourceはsource tokenまたはdurable session identityを検証できる場合だけreceiverのcurrent tokenへ変換でき、uncorrelated eventはfail-closedでdropする。
+- FR-032: `WindowCanvasState` は各window creation/restoreでUUID `instance_token`をruntime-only mapへ割り当て、closeで破棄する。`AppStateView.window_instances` はcombined idからtokenへのadditive viewとし、same-id reopenとbackend process restartは必ず新tokenになる。tokenは永続化しない。
+- FR-033: persisted workspace/session/Work schemaは変更しない。`FrontendEvent::CloseWindow` のoptional `request_id` / `instance_token`、`AppStateView.window_instances`、`window_closed`、cleanup failure eventはadditiveとする。旧`{kind,id}`clientはlegacy pathで動作し、旧frontendが新event/viewを無視してもbackend stateは正しく、次のfull state/reconnectでeventualに自己修復する。
+- FR-034: 30ms acceptanceは通常unit testの厳密wall-clock assertだけで判定しない。unit/behavior testはheavy seamがreturn前に呼ばれないこと、first event、operation count、orderingを決定論的に証明し、実時間SLAはcontrolled 10+window smokeと`gwt.frontend.timing` logで判定する。
 
 ### 2026-07-22 Addendum: Terminal input/visible echo と全 switching surface の即時応答
 
-- FR-035: TerminalInput/TerminalOutput public wire shape を維持し、input/echo stage tracing は content-free な情報だけを記録する
-- FR-036: terminal output batcher は round-robin cursor を持ち、input 直後の対象 window へ one-shot priority を与える。priority は恒久化せず全 pending window へ bounded fairness を保証する
-- FR-037: SelectProjectTab、ActivateWindowTab、cross-project FocusWindow request へ optional interaction_id を追加し、legacy ID なし request を受理する
-- FR-038: workspace_state へ process-lifetime monotonic navigation revision を追加し、persisted migration を要求しない
-- FR-039: initiating client へ interaction_id、revision、scope、outcome、canonical delta を持つ navigation_result を targeted・PreserveOrder・non-coalesced で返す
-- FR-040: frontend は authoritative base と ordered pending reducers を分離し、stale revision を無視する
-- FR-041: project tab と grouped Agent/window tab の render/input activation は local-first とし、backend persistence 等を可視切替の前提にしない
-- FR-042: canvas focus/camera は per-viewer local を維持する。switching 経路の固定 180ms tween を除く
-- FR-043: navigation backend は in-memory authoritative mutation と navigation_result を先行し、disk persistence 等を queued/background follow-up へ分離する
-- FR-044: RepoActivitySnapshot refresh は single-flight、同一 worktree 当たり refresh ごとに最大 1 status、集約取得、concurrency 2 以下、10 秒 cache を基本契約とし、projection hot path を process-free にする
-- FR-045: FrontendReady は lightweight client bootstrap を先に返し、補完を client generation 付き background follow-up にする。古い generation の completion は drop する
-- FR-046: legacy frontend/backend 組合せでは既存 full workspace state 経路を維持し、additive fields/events の欠落を protocol error にしない
-- FR-047: trace/log/test artifact は terminal content、credential、environment secret を保存せず、timing・stage・opaque identifier だけを保持する
-- FR-048: deterministic unit tests は manual scheduler/barrier/call count を主判定とし、SLA は single-worker controlled Playwright と fresh live smoke で検証する
+- FR-035: TerminalInput/TerminalOutput public wire shapeを維持し、input/echo stage tracingはcontent-free local sequence・timestamp・window/client identityだけを記録する。
+- FR-036: terminal output batcherはround-robin cursorを持ち、input直後の対象windowへone-shot priorityを与える。priorityは恒久化せず、全pending windowへbounded fairnessを保証する。
+- FR-037: SelectProjectTab、ActivateWindowTab、cross-project FocusWindow requestへoptional interaction_idを追加し、legacy IDなしrequestを受理する。
+- FR-038: workspace_stateへprocess-lifetime monotonic navigation revisionを追加し、persisted migrationを要求しない。
+- FR-039: initiating clientへinteraction_id、revision、scope、outcome、canonical deltaを持つnavigation_resultをtargeted・PreserveOrder・non-coalescedで返す。workspace_stateのLatestWins coalescingへack責務を持たせない。
+- FR-040: frontendはauthoritative baseとordered pending reducersを分離し、stale revisionを無視する。accept/reject/target missing/disconnect/reconnectでpending lifecycleを決定論的に解消する。
+- FR-041: project tabとgrouped Agent/window tabのrender/input activationはlocal-firstとし、backend persistence、projection、full workspace broadcastを可視切替の前提にしない。
+- FR-042: canvas focus/cameraはper-viewer localを維持する。共有navigation deltaはcanonical target/z-orderだけを扱い、remote result/full stateはcameraを移動しない。switching経路の固定180ms tweenを除く。
+- FR-043: navigation backendはin-memory authoritative mutationとnavigation_resultを先行し、disk persistence、Active Work projection、improvement refresh、full workspace stateをqueued/background follow-upへ分離する。
+- FR-044: RepoActivitySnapshot refreshはsingle-flight、同一worktree当たりrefreshごとに最大1 status、root/common-dir/worktree-list/bulk refsの集約、concurrency 2以下、10秒cacheを基本契約とし、projection hot pathをprocess-freeにする。
+- FR-045: FrontendReadyはlightweight client bootstrapを先に返し、terminal snapshot/projection/improvement/migration補完をclient generation付きbackground follow-upにする。古いgeneration/instance/tab completionはdropする。
+- FR-046: legacy frontend/backend組合せでは既存full workspace state経路を維持し、additive fields/eventsの欠落をprotocol errorにしない。
+- FR-047: trace/log/test artifactはterminal content、credential、environment secretを保存せず、timing・stage・opaque identifierだけを保持する。PR A の terminal marker は stage ごとの exact field allowlist で構築し、synthetic sentinel の非包含を serialization まで検証する。generic UI trace sanitizer の全面 hardening は、terminal-local allowlist では漏洩を防げない RED が得られない限り本 PR の delivery gate 外の dependent follow-up とする。
+- FR-048: deterministic unit testsはmanual scheduler/barrier/call countを主判定とし、50ms/30ms SLAはsingle-worker controlled Playwrightとfresh live smokeで検証する。
 
 ### 2026-07-24 Correction: Stable Issue selection and bounded semantic search
 
-- FR-049: Issue list click は `selectedNumber` と visible row/detail loading を local-first に更新してから後続処理を行う（選択の巻き戻しを防ぐ）
-- FR-050: numbered detail/error は対応する current generation だけが selection/detail/loading/error を更新できる
-- FR-051: `SelectKnowledgeBridgeEntry` は cache-backed detail 取得を background で行い、selection ごとに full list 再構築を行わない
-- FR-052: request ID なし legacy detail は response number が current selected number と一致し、newer な選択に劣後しない場合だけ適用する
-- FR-053: #1939 FR-399/FR-400 を bundled-required とし、precomputed query vector の native 境界を使う
-- FR-054: Project Index surface は latest-only semantic search を持ち、in-flight 最大 1、queued 最新 1 とする
-- FR-055: navigation controller は connection epoch ごとに revision capability を reset し、reconnect 時に整合させる
-- FR-056: workspace coalescing は revision-aware とし、same segment の newer state を late stale state で上書きしない
-- FR-057: remote workspace apply は有効な viewer-local focus/input target を維持する
-- FR-058: #3248 P1-H を本 performance delivery の bundled-required slice として実装する
+- FR-049: Issue list clickは`selectedNumber`とvisible row/detail loadingをlocal-first更新してからrequestを送り、load/search/refreshとは独立したlatest selection generationを採番する。
+- FR-050: numbered detail/errorは対応するcurrent generationだけがselection/detail/loading/errorを更新する。旧load/search responseはentry cacheを補完できるがlocal selectionを変更しない。
+- FR-051: `SelectKnowledgeBridgeEntry`はcache-backed detail取得をbackgroundで行い、selectionごとにstale remote refreshを開始しない。session/work item augmentationの再走査は再利用可能なsnapshotへbounded化し、tao event loopを待たせない。
+- FR-052: request IDなしlegacy detailはresponse numberがcurrent selected numberと一致し、newer numbered detail requestが無い場合だけcurrent detailへapplyする。
+- FR-053: SPEC #1939 FR-399/FR-400をbundled-requiredとし、precomputed query vectorのnative float normalizationとhealth-aware error classificationを本deliveryで実装する。
+- FR-054: Project Index surfaceはlatest-only semantic searchを持ち、in-flight最大1、queued最新1、current request ID/signature一致responseだけをapplyする。既存WebSocket shapeは変更しない。
+- FR-055: navigation controllerはconnection epochごとにrevision capabilityをresetし、reconnect時にpendingとoffline navigation queueを破棄する。unversioned authoritative stateはlegacy fallbackとしてpendingをretireし、strictly newer state/target removalは矛盾するpendingを解消する。
+- FR-056: workspace coalescingはrevision-awareとし、same segmentのnewer stateをlate stale stateで捨てない。wire revisionはJavaScript safe integer範囲、resultはmatching pendingがある場合だけapplyする。
+- FR-057: remote workspace applyは有効なviewer-local focus/input targetを維持する。cross-project/ hidden target selectionはtarget project/groupを可視化してからfocusし、navigation follow-upはgenerationを検証して新しいwizard/stateをstale tombstoneで消さない。
+- FR-058: SPEC #3248 P1-Hを本performance deliveryのbundled-required sliceとして実装し、T-706/T-826/T-835の最終受け入れ前にT-335〜T-341を完了する。
 
 ### 2026-07-24 Correction: UserPromptSubmit Latency Integration
 
-- FR-059: UserPromptSubmit は Board diff と recent own status を single-pass で取得し、migration 済み local read で legacy Git discovery を行わない
-- FR-060: SessionStart／初回 policy 導入後の no-delta turn は Board policy を再注入しない。Action-Critical Nudge は独立して既存契約を維持する
-- FR-061: remote Board と hook-live は aggregate budget 内で fail-open し、UserPromptSubmit は consumer の無い Forward live event を送らない
-- FR-062: UserPromptSubmit diagnostics は total duration、additional-context bytes、read/load counts を content-free に記録する
-- FR-063: UserPromptSubmit hot path へ semantic/index 処理を導入しない
+- FR-059: UserPromptSubmitはBoard diffとrecent own statusをsingle-passで取得し、migration済みlocal readでlegacy Git discoveryを行わず、audience/canonical projectionをinvocation内で共有する。
+- FR-060: SessionStart/初回policy導入後のno-delta turnはBoard policyを再注入しない。Action-Critical Nudgeは独立して既存契約を維持する。
+- FR-061: remote Boardとhook-liveはaggregate budget内でfail-openし、UserPromptSubmitはconsumerの無いForward live eventを送らない。
+- FR-062: UserPromptSubmit diagnosticsはtotal duration、additional-context bytes、read/load countsをcontent-freeに記録し、prompt/Board body/token/URL/path contentを含めない。
+- FR-063: UserPromptSubmit hot pathへsemantic/index処理を導入しない。T-830〜T-833のsemantic search改善は別ordering boundaryとして維持する。
 
 ### 2026-07-26 Correction: Session resumability projection regression
 
-- FR-064: Session exact-resume availability の projection は repository activity snapshot data のみを消費しなければならない。projection rendering は Git subprocess や per-Session filesystem probes を呼んではならない
-- FR-065: 既存 background repository activity scan は materialized worktree identities と正規化された local/remote branch identities を公開しなければならない
-- FR-066: snapshot の欠落・失敗・stale・不完全は Session Resume control に対して fail-closed とする。snapshot 完了は projection を再 broadcast する
-- FR-067: `force=true` repository refresh は edge-triggered で lossy であってはならない。scan in flight 時は pending-force state を保持し、旧 scan 後に generation を進めてちょうど 1 回の収束 replacement scan を実行する
-- FR-068: 成功した launch branch/worktree topology mutation はすべて repository activity を invalidate し、snapshot 鮮度に依らず forced scan を要求しなければならない
-- FR-069: Frontend hydration topology rejection は bounded な current-context replacement を schedule しなければならない
-- FR-070: Knowledge background projection と cache writes は task creation 時に capture した repository activity generation を持ち、その generation が進んだ後は拒否されなければならない
-- FR-071: Repository activity completion は、その project が active project の場合だけ Active Work を emit できる。inactive project の cache completion は silent とする
-- FR-072: WebSocket disconnect は client hydration generation と client-scoped pending state を除去する event-loop cleanup signal を送らなければならない
+- FR-064: Session exact-resume availability in Workspace/Active Work projection must consume only repository activity snapshot data. Projection rendering must not call main-worktree discovery, local branch lookup, remote branch lookup, Git subprocesses, or per-Session filesystem existence probes.
+- FR-065: The existing background repository activity scan must publish the materialized worktree identities and normalized local/remote branch identities needed by Session resume projection. It must reuse the existing worktree inventory and bulk ref scan rather than add per-Session probes.
+- FR-066: A missing, failed, stale, or incomplete snapshot is fail-closed for the Session Resume control. Snapshot completion rebroadcasts the projection so availability can become true without reloading the browser.
+- FR-067: `force=true` repository refresh is edge-triggered, not lossy. If a scan is already in flight, runtime must retain pending-force state, advance generation after the old scan, and run exactly one converging replacement scan.
+- FR-068: Every successful launch branch/worktree topology mutation must invalidate repository activity and request a forced scan independent of snapshot freshness.
+- FR-069: Frontend hydration topology rejection must schedule a bounded current-context replacement; discard-only behavior is insufficient.
+- FR-070: Knowledge background projection and cache writes must carry the repository activity generation captured at task creation and be rejected after cleanup or refresh invalidation advances that generation.
+- FR-071: Repository activity completion may emit Active Work only when its project is the active project. Inactive project cache completion is silent.
+- FR-072: WebSocket disconnect must send an event-loop cleanup signal that removes the client hydration generation and any client-scoped pending state; later completions remain stale.
 
 ### 2026-07-28 Emergency opt-out: Automatic background indexing
 
-- FR-073: Automatic project-index bootstrap は centralized automatic service entry で `GWT_DISABLE_BACKGROUND_INDEX` を一度だけ参照しなければならない。値が正確に `1` の場合は work の予約や thread spawn の前に `SkippedDisabled` を返す。guard は managed hooks に置かず、explicit search、full-status refresh、manual rebuild、persisted index data には適用しない
-- FR-074: environment policy は index subsystem が所有する単一の共有実装とし、`ProjectIndexBootstrapService::spawn` と daemon front-door preparation の双方が消費する。daemon 経路が skip できるのは `bootstrap_project_index_for_path` のみであり、managed-asset refresh や daemon start/reuse を skip してはならない
+- FR-073: Automatic project-index bootstrap must consult `GWT_DISABLE_BACKGROUND_INDEX` once at the centralized automatic service entry. Exact value `1` returns `SkippedDisabled` before reserving work or spawning a thread. The guard must not be placed in managed hooks and must not apply to explicit search, full-status refresh, manual rebuild, or persisted index data.
+- FR-074: The environment policy must have one shared implementation owned by the index subsystem and be consumed by both `ProjectIndexBootstrapService::spawn` and daemon front-door preparation. The daemon path may skip only `bootstrap_project_index_for_path`; it must not skip managed-asset refresh or daemon start/reuse. Existing behavior remains unchanged when the value is not exactly `1`.
 
 ### 2026-07-28 Corrections: process-free projection 群
 
-- FR-075: 既存 background work-merge scan は正規化された dirty branch identities を merged／cleanup-ready 結果とともに返さなければならない。projection code は per-worktree の Git subprocess helper を呼んではならない
-- FR-076: Projection-only worktree identity matching は `std::fs::canonicalize` ではなく、既に絶対化された persisted/runtime paths に対する純粋な lexical normalization helper を使わなければならない
-- FR-077: Post-ingest cleanup classification のコストは歴史的 Work 件数に依存してはならない。現在の materialized Workspace target だけを eager cleanup-readiness の対象として明示 mark し、non-current targets は conservative dirty verdict で公開する
-- FR-078: WorkItemsProjection は batch-apply path を提供し、derived progress-summary synthesis と stable collection sorting だけを遅延させなければならない。bulk callers は batch 後にちょうど 1 回 finalize し、通常の apply_event callers は即時 finalize を維持する
-- FR-079: Work-event intake は raw shared content と optional source container を別々に受け渡し、1 rebuild 内で shared content identity ごとに decode 結果を再利用しなければならない
+- FR-075: The existing background work-merge scan must return normalized dirty branch identities together with merged and cleanup-ready results. `mark_merged_active_works`, cleanup-reason derivation, candidate-path selection, and cleanup-candidate marking must consume only those caches. Projection code must not call `active_work_has_dirty_worktree`, `active_work_path_is_git_toplevel`, `gwt_git::diff::get_status`, or repository subprocess helpers.
+- FR-076: Projection-only worktree identity matching must use a pure lexical normalization helper over already-absolute persisted/runtime paths instead of `std::fs::canonicalize` or `same_worktree_path`. The existing background work-merge scan must compute and publish live-process worktree identities together with dirty/merged/cleanup-ready evidence; projection and cleanup-candidate helpers may consume only this cache. Action-time validation remains live and unchanged.
+- FR-077: Post-ingest cleanup classification cost must be independent of historical Work count. The runtime must explicitly mark only the current materialized Workspace target as eligible for eager cleanup-readiness and dirty-worktree probing; it must publish local non-current targets as cleanup-ineligible through the existing conservative dirty verdict instead of spawning per-branch Git commands. Missing refs, probe errors, and unknown targets remain fail-closed.
+- FR-078: WorkItemsProjection must provide an internal batch-apply path that preserves session-conflict, terminal-state, container, agent, Board, and chronology semantics while deferring only derived progress-summary synthesis and stable collection sorting. fold_work_events and bulk repair/rebuild callers must finalize exactly once after their batch; ordinary apply_event callers retain immediate finalization.
+- FR-079: Work-event intake は raw shared content と optional source container を別々に受け渡し、1 rebuild 内で shared content identity ごとに decode 結果を再利用する。source container は既存 event の値を上書きせず typed event にのみ補完し、mutable worktree log は projection lock 取得後に再読込する。
 
 ### 2026-08-03 Correction: Silent semantic recovery and immediate Issue/SPEC selection
 
-- FR-096: Knowledge Bridge の Issue／SPEC semantic search は canonical Project Index batch-search boundary を semantic mode で消費し、automatic blocking build を無効化しなければならない。legacy `search-issues`／`search-specs` actions は他 caller 向け互換 wrapper として残し、この surface では使わない
-- FR-097: canonical non-blocking search は index 状態の欠落／破損時に coordinated repair を queue してから typed `INDEX_NOT_READY` を返さなければならない。spawn failure 等は typed retryable `SEARCH_UNAVAILABLE`、healthy-store の query failure は typed non-retryable `SEARCH_FAILED` に写像する
-- FR-098: Knowledge Bridge search completion は cache-backed/local exact results を返し、retry metadata は error code、retryable flag、retry delay のみを含む。raw semantic diagnostics は UI protocol を越えてはならない
-- FR-099: frontend は retry window 当たり最大 1 semantic attempt in flight と 1 latest queued intent を保持する。固定 delay sequence は 5, 10, 20, 30, 以後 30 秒とする
-- FR-100: Knowledge Bridge の semantic degradation はすべて silent とする。typed transient outcomes だけが indefinite retry policy を起動する
-- FR-101: Row selection は独立した単調増加 selection generation を作り、local selection preview を同期 materialize し、load／search／refresh／detail／legacy 応答が最新の明示選択を変更できないよう fence する
-- FR-102: `SelectKnowledgeBridgeEntry` は background cache-backed detail-only path を使わなければならない。remote refresh、full list 再構築、related work の同期 rescan を開始しない
-- FR-103: interactive semantic subprocess は shared process lifecycle boundary を使い、30 秒 deadline、terminal forwarding なし、full tree termination/reaping を行う
+- FR-096: Knowledge Bridge Issue and SPEC semantic search must consume the canonical Project Index batch-search boundary in semantic mode with automatic blocking build disabled. Direct legacy `search-issues` / `search-specs` actions remain compatibility wrappers for other callers and are not used by this surface.
+- FR-097: A canonical non-blocking search on missing/corrupt index state must queue coordinated repair before returning typed `INDEX_NOT_READY`. Spawn failure, deadline expiry, unavailable transport, or unstructured runner termination must map to typed retryable `SEARCH_UNAVAILABLE`; a healthy-store query failure remains typed non-retryable `SEARCH_FAILED`.
+- FR-098: Every correlated Knowledge Bridge search completion must return cache-backed/local exact results and may include optional retry metadata containing only error code, retryable flag, and retry delay. Raw semantic diagnostics must never cross the Knowledge Bridge UI protocol. Older frontends must continue to accept a success event without the optional metadata.
+- FR-099: The frontend must keep at most one semantic attempt in flight per retry window and one latest queued intent. Its fixed delay sequence is 5, 10, 20, 30, then 30 seconds indefinitely. Success, query/kind/window generation change, clear, destroy, and disconnect must cancel stale work as defined by AS-17.2.
+- FR-100: All semantic degradation is silent in Knowledge Bridge. Only typed transient outcomes trigger the indefinite retry policy; untyped legacy semantic errors are hidden without indefinite retry. Non-semantic failures continue to use the visible error channel.
+- FR-101: Row selection must create an independent monotonically increasing selection generation, synchronously materialize the local selection preview, and fence load, search, refresh, detail, and legacy request-ID-less responses from changing the latest explicit selection.
+- FR-102: `SelectKnowledgeBridgeEntry` must use a background cache-backed detail-only path. It must not start remote refresh, rebuild the full list, or synchronously rescan related work; it should reuse the latest related-work snapshot when available.
+- FR-103: The interactive semantic subprocess must use the shared process lifecycle boundary with a 30-second deadline, no terminal forwarding, and full tree termination/reaping. On non-zero exit, structured stdout diagnostics are parsed before stderr progress; diagnostics remain backend-only.
 
 ## 受け入れ基準
 
@@ -276,3 +276,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 
 - 2026-12-04: Issue #3170 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：受け入れ基準 AC-006〜AC-059 を原典（Issue #3170 のコメント 5946767761＋5946767980）から転記し直した。v1 の文面は、番号と件数は同じだが内容が原典と異なっていた（AC-012〜AC-052 は Addendum の題名から書いた一般的な文で、付記した原典 AS 番号の指す先が実際の原典とずれていた。AC-006〜AC-011・AC-053〜AC-059 は番号は合っていたがファミリー単位の一般的な文だった）。機能要件と AC-001〜AC-005・AC-060〜AC-062 は変えていない。
+- v3 r1（2026-12-08、#8149）：機能要件 FR-001〜FR-079・FR-096〜FR-103 の 87 件を原典（Issue #3170 のコメント 5946767761＋5946767980）の定義の全文に戻した。v2 までの文面は、番号は同じだが原典の要約で、数値・識別子・後続の文が落ちていた（例：FR-048 の「50ms/30ms SLA」が「SLA」、FR-030 の outcome 別の policy と failure event のフィールド）。原典で折り返された 9 件は 1 行につないだ。受け入れ基準とほかの節は変えていない。
