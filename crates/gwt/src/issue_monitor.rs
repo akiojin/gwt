@@ -1992,7 +1992,7 @@ pub(crate) const MONITOR_DELIVERY_CLAIM_REFUSAL: &str =
 pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
     message.starts_with("Issues max_active reached (")
         || message.starts_with(MONITOR_SPAWN_HOLD_PREFIX)
-        || message.starts_with(crate::machine_agent_admission::AUTO_CAPACITY_HOLD_PREFIX)
+        || crate::machine_agent_admission::is_auto_capacity_hold(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
 }
 

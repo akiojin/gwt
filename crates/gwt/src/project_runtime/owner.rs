@@ -6958,7 +6958,7 @@ impl OwnerState {
             }
             let mut retirement_reason = None;
             let mut registry_cleanup = None;
-            let result = result
+            let mut result = result
                 .and_then(|launch| {
                     super::installation::install_agent_launch(&mut input, launch, || {
                         #[cfg(any(test, feature = "test-gh-guard"))]
@@ -7352,6 +7352,53 @@ impl OwnerState {
                             Err(error) => {
                                 tracing::warn!(%error, "unclaimed Monitor admission settlement remains unconfirmed");
                             }
+                        }
+                    }
+                }
+            }
+            if let Err(error) = &mut result {
+                let deferred_review = input.origin == gwt_agent::SessionLaunchOrigin::Launch
+                    && admission_feedback
+                        .as_ref()
+                        .is_some_and(|feedback| feedback.issue_monitor_review_dispatch)
+                    && crate::machine_agent_admission::is_auto_capacity_hold(&error.detail);
+                if deferred_review {
+                    let cleanup = (|| {
+                        let (active, stopped) = input
+                            .failure_session
+                            .as_ref()
+                            .filter(|_| {
+                                unspawned_runtime_retired
+                                    && !input.physical_spawn_started
+                                    && input.current.load(Ordering::Acquire)
+                            })
+                            .ok_or("unspawned review Session is unconfirmed")?;
+                        if !crate::session_finalizer::remove_restored_stopped_view(
+                            &sessions_dir,
+                            stopped,
+                        )
+                        .map_err(|error| error.to_string())?
+                        {
+                            return Err("unspawned review Session changed before cleanup".into());
+                        }
+                        if super::workspace::session_uses_ephemeral_worktree_for_project(
+                            Some(&root),
+                            active,
+                        ) {
+                            super::workspace::finalize_ephemeral_worktree_for_project(
+                                Some(&root),
+                                active,
+                            );
+                        }
+                        cleanup_monitor_window_record()
+                    })();
+                    match cleanup {
+                        Ok(()) => monitor_failure_committed = true,
+                        Err(cleanup) => {
+                            error.detail = format!(
+                                "Review launch cleanup requires reconciliation: {cleanup}. {}",
+                                error.detail
+                            );
                         }
                     }
                 }
@@ -7810,16 +7857,26 @@ impl OwnerState {
                         operation.cancellation_cleaned = true;
                     }
                     self.refresh_registry_projection();
-                    let _ = self.events.send(OwnerEvent::LaunchFailed {
-                        id: id.clone(),
-                        incarnation,
-                        detail: super::monitor::launch_failure_message(&error.detail),
-                    });
-                    let _ = self.events.send(OwnerEvent::WindowRemoved {
-                        id: id.clone(),
-                        incarnation,
-                        session_id: None,
-                    });
+                    let review_capacity_deferred =
+                        crate::machine_agent_admission::is_auto_capacity_hold(&error.detail)
+                            && input
+                                .launch_feedback_context
+                                .as_ref()
+                                .is_some_and(|feedback| feedback.issue_monitor_review_dispatch);
+                    // A pending review only exists in the requesting GUI.
+                    // Its exact RPC receipt identifies the launch operation.
+                    if !review_capacity_deferred {
+                        let _ = self.events.send(OwnerEvent::LaunchFailed {
+                            id: id.clone(),
+                            incarnation,
+                            detail: super::monitor::launch_failure_message(&error.detail),
+                        });
+                        let _ = self.events.send(OwnerEvent::WindowRemoved {
+                            id: id.clone(),
+                            incarnation,
+                            session_id: None,
+                        });
+                    }
                     self.finish_agent_operation(
                         &operation_id,
                         Ok(json!({
@@ -8235,7 +8292,15 @@ impl OwnerState {
                                     "/metadata/launch_feedback_context/issue_monitor_issue_number",
                                 )
                                 .is_some_and(serde_json::Value::is_u64);
+                        let preparing_review = operation
+                            .request
+                            .pointer(
+                                "/metadata/launch_feedback_context/issue_monitor_review_dispatch",
+                            )
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true);
                         operation.result.is_none()
+                            && !preparing_review
                             && operation.id != excluded_id
                             && !self.is_account_switch_waiting(&operation.id)
                             && operation.request["type"] != "check_launch_permission"
@@ -12152,6 +12217,7 @@ impl OwnerState {
                         issue_monitor_autonomous_handoff: None,
                         issue_monitor_autonomous_submit_started: false,
                         issue_monitor_review_dispatch: false,
+                        pending_review_dispatch: None,
                     });
             if feedback.issue_monitor_review_dispatch
                 || feedback.issue_monitor_launch_binding_issue_number() != Some(issue_number)
@@ -12270,6 +12336,7 @@ impl OwnerState {
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: true,
                 issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
             });
             agent.monitor_adopt_claim = true;
         }
@@ -16229,6 +16296,7 @@ mod tests {
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: false,
                 issue_monitor_review_dispatch: false,
+                pending_review_dispatch: None,
             }),
             monitor_owner: None,
             monitor_terminal_failure: None,

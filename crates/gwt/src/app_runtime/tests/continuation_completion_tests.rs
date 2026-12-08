@@ -1505,6 +1505,7 @@ fn launch_complete_defers_all_session_and_pty_work() {
                 issue_monitor_autonomous_handoff: None,
                 issue_monitor_autonomous_submit_started: false,
                 issue_monitor_review_dispatch: true,
+                pending_review_dispatch: None,
             }),
             ..Default::default()
         };

@@ -1239,18 +1239,19 @@ pub fn install_agent_launch(
     // entirely within the physical spawn, never across a GUI event handoff.
     let phase = super::launch::LaunchPhaseTimer::start("pty_spawn");
     let spawn = if monitor_admission {
-        // A claimed implementation delivery can wait for capacity without
-        // spending an attempt. Review and answer delivery use their own retry
-        // identities and need to preserve their original requests.
+        // Only launch routes with a deferral path may turn an Auto refusal
+        // into a retry without spending an attempt.
         let recheck_auto = input
             .launch_feedback_context
             .as_ref()
             .filter(|feedback| {
-                feedback
-                    .issue_monitor_launch_binding_issue_number()
-                    .is_some()
-                    && feedback.issue_monitor_delivery_id.is_some()
-                    && feedback.issue_monitor_autonomous_handoff.is_none()
+                (feedback.issue_monitor_review_dispatch
+                    && input.origin == gwt_agent::SessionLaunchOrigin::Launch)
+                    || (feedback
+                        .issue_monitor_launch_binding_issue_number()
+                        .is_some()
+                        && feedback.issue_monitor_delivery_id.is_some()
+                        && feedback.issue_monitor_autonomous_handoff.is_none())
             })
             .is_some_and(|feedback| {
                 let root = feedback
@@ -5157,6 +5158,7 @@ mod owner_admission_tests {
                             issue_monitor_autonomous_handoff: None,
                             issue_monitor_autonomous_submit_started: false,
                             issue_monitor_review_dispatch: false,
+                            pending_review_dispatch: None,
                         }),
                         ..Default::default()
                     },
@@ -5259,6 +5261,7 @@ mod owner_admission_tests {
                             issue_monitor_autonomous_handoff: None,
                             issue_monitor_autonomous_submit_started: false,
                             issue_monitor_review_dispatch: false,
+                            pending_review_dispatch: None,
                         }),
                         ..Default::default()
                     },
@@ -5354,6 +5357,7 @@ mod owner_admission_tests {
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         };
         let roots = vec![root.clone()];
         let known = std::collections::HashSet::new();
@@ -5979,6 +5983,7 @@ mod owner_admission_tests {
                             issue_monitor_autonomous_handoff: None,
                             issue_monitor_autonomous_submit_started: false,
                             issue_monitor_review_dispatch: false,
+                            pending_review_dispatch: None,
                         }),
                         ..Default::default()
                     },
