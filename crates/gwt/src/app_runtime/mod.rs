@@ -2669,6 +2669,23 @@ impl Drop for ScopedLocalIssueMonitorPrefsTimeout {
     }
 }
 
+/// Store one background Work scan value for `root`; true when the value it
+/// replaced was equal, i.e. the scan found nothing new.
+fn store_work_scan_value<V: PartialEq>(
+    values: &mut HashMap<PathBuf, V>,
+    root: &Path,
+    value: V,
+) -> bool {
+    let previous = values.insert(root.to_path_buf(), value);
+    previous.as_ref() == values.get(root)
+}
+
+/// Issue #8121: every applied scan result schedules an Active Work rebuild.
+/// Count how many of them carried no change before deciding to skip those.
+fn note_work_scan_result(scan: &'static str, unchanged: bool) {
+    tracing::info!(scan, unchanged, "work scan result applied");
+}
+
 /// The single seam for the budget of the GUI-local prefs helpers below
 /// (initial load, observer rebase, and the fenced fallback commit).
 ///
@@ -5507,23 +5524,35 @@ impl AppRuntime {
         let Some(state) = self.project_state_for_root_mut(project_root) else {
             return Vec::new();
         };
-        state
-            .work_merged_branches
-            .insert(project_root.to_path_buf(), merged_branches);
+        let mut unchanged = store_work_scan_value(
+            &mut state.work_merged_branches,
+            project_root,
+            merged_branches,
+        );
         // Issue #3611: the same ref snapshot the scan already needed answers
         // Session resumability, keeping Git off the projection hot path. A
         // failed snapshot (`None`) leaves the previous answer in place rather
         // than declaring every branch gone.
         if let Some(known_branch_refs) = known_branch_refs {
-            self.work_known_branch_refs
-                .insert(project_root.to_path_buf(), known_branch_refs);
+            unchanged &= store_work_scan_value(
+                &mut self.work_known_branch_refs,
+                project_root,
+                known_branch_refs,
+            );
         }
-        self.work_cleanup_ready_branches
-            .insert(project_root.to_path_buf(), cleanup_ready_branches);
-        self.work_dirty_branches
-            .insert(project_root.to_path_buf(), dirty_branches);
-        self.work_live_process_branches
-            .insert(project_root.to_path_buf(), live_process_branches);
+        unchanged &= store_work_scan_value(
+            &mut self.work_cleanup_ready_branches,
+            project_root,
+            cleanup_ready_branches,
+        );
+        unchanged &=
+            store_work_scan_value(&mut self.work_dirty_branches, project_root, dirty_branches);
+        unchanged &= store_work_scan_value(
+            &mut self.work_live_process_branches,
+            project_root,
+            live_process_branches,
+        );
+        note_work_scan_result("merge_status", unchanged);
         self.refresh_active_work_projection_for_project_root(project_root)
     }
 
@@ -6024,8 +6053,9 @@ impl AppRuntime {
         project_root: &Path,
         tip_subjects: HashMap<String, String>,
     ) -> Vec<OutboundEvent> {
-        self.work_tip_subjects
-            .insert(project_root.to_path_buf(), tip_subjects);
+        let unchanged =
+            store_work_scan_value(&mut self.work_tip_subjects, project_root, tip_subjects);
+        note_work_scan_result("tip_subjects", unchanged);
         self.refresh_active_work_projection_for_project_root(project_root)
     }
 
@@ -6036,8 +6066,8 @@ impl AppRuntime {
         project_root: &Path,
         pr_titles: HashMap<String, String>,
     ) -> Vec<OutboundEvent> {
-        self.work_pr_titles
-            .insert(project_root.to_path_buf(), pr_titles);
+        let unchanged = store_work_scan_value(&mut self.work_pr_titles, project_root, pr_titles);
+        note_work_scan_result("pr_titles", unchanged);
         self.refresh_active_work_projection_for_project_root(project_root)
     }
 
@@ -6082,8 +6112,9 @@ impl AppRuntime {
         project_root: &Path,
         ai_summaries: HashMap<String, String>,
     ) -> Vec<OutboundEvent> {
-        self.work_ai_summaries
-            .insert(project_root.to_path_buf(), ai_summaries);
+        let unchanged =
+            store_work_scan_value(&mut self.work_ai_summaries, project_root, ai_summaries);
+        note_work_scan_result("ai_summaries", unchanged);
         self.refresh_active_work_projection_for_project_root(project_root)
     }
 
