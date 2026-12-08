@@ -1282,13 +1282,13 @@ Out of scope: owner-null/backfill proposals, reassignment across different owner
 
 #### 要件と受け入れ
 
-- [x] AC-4278-1: adopt の durable binding と Host capability の同期更新が検証される。
+- AC-4278-1: adopt の durable binding と Host capability の同期更新が検証される。
 
-- [x] AC-4278-2: 409 応答が不一致の識別子名を示す。
+- AC-4278-2: 409 応答が不一致の識別子名を示す。
 
-- [x] AC-4278-3: adopt 済み Session が terminal Work 更新を完了できる。
+- AC-4278-3: adopt 済み Session が terminal Work 更新を完了できる。
 
-- [x] AC-4278-4: 乖離は明示診断され、失効した権限が復活しない。
+- AC-4278-4: 乖離は明示診断され、失効した権限が復活しない。
 
 #### 境界と検証
 
@@ -1304,9 +1304,9 @@ The remaining RSS investigation reproduces without panes: on macOS, 532 worktree
 
 PM approved minimal approach B (delivery 19ecc571-93d0-40d0-be66-46ca147cdf9b). After GitHub success, record structured PR number/URL/state inside the existing PR mutation lease. Under the Work lock, require matching owner, Session reference and unique canonical branch/path. Preserve generic cross-Work guards, shared current projection, terminal status and immutable historical shards; introduce no external operation. Reject mismatched/ambiguous targets visibly instead of silently accepting a lost write. Ready must not attach a different PR to the current Work.
 
-- [x] AC-3697-8: A successful current-Work PR create/ready records metadata even when the shared current Session assignment is absent and Work finalization precedes delivery, with valid current execution authority.
+- AC-3697-8: A successful current-Work PR create/ready records metadata even when the shared current Session assignment is absent and Work finalization precedes delivery, with valid current execution authority.
 
-- [x] AC-3697-9: A foreign PR, owner, Session or ambiguous container cannot be attached to the current Work; rejection is visible, existing state and historical shards remain unchanged.
+- AC-3697-9: A foreign PR, owner, Session or ambiguous container cannot be attached to the current Work; rejection is visible, existing state and historical shards remain unchanged.
 
 Issue #3697 delivery evidence: Ready PR #4506, canonical verify vrr-6234c3219a044717999124f62447aff7 PASS, actual newly emitted PR event 929c97aa-b0a7-4da0-b222-5e559d85dc90 contains number/url/OPEN for the exact owner Work and Session; all 2966 pre-existing shards unchanged.
 
@@ -1314,11 +1314,11 @@ Issue #3697 delivery evidence: Ready PR #4506, canonical verify vrr-6234c3219a04
 
 Direct owner: #4606 (IMPLEMENTATION-GAP)。過去の discarded Work が同一 branch/worktree を保持していても、正当な生存 Work への PR delivery metadata 記録を妨げない。
 
-- [ ] AC-4606-1: discarded 同一 container が複数あっても生存1行への記録に成功し、discarded 行を変更しない。
+- AC-4606-1: discarded 同一 container が複数あっても生存1行への記録に成功し、discarded 行を変更しない。
 
-- [ ] AC-4606-2: 生存2行以上は ambiguous として拒否し、owner/Session 不一致も引き続き拒否する。
+- AC-4606-2: 生存2行以上は ambiguous として拒否し、owner/Session 不一致も引き続き拒否する。
 
-- [ ] AC-4606-3: 修正前RED・修正後GREENと共有呼出経路を記録する。
+- AC-4606-3: 修正前RED・修正後GREENと共有呼出経路を記録する。
 
 Scope: persistence.rs の専用 writer と persistence_tests.rs の既存回帰テスト。共有 writer を利用する execution binding 付き pr.create/edit/ready に同時適用する。Out of scope: 不変履歴・works.json の手編集、discarded 生成原因、別契約の legacy reconciliation/backfill、UI。検証: PR metadata 回帰テスト、関連 persistence suite、fmt、strict clippy、canonical verification と90% coverage gate。
 
@@ -1326,15 +1326,15 @@ Scope: persistence.rs の専用 writer と persistence_tests.rs の既存回帰�
 
 Direct owner #4612, IMPLEMENTATION-GAP. Preserve FR-610/611's side-effect-free Work proof. A bare HTTP 404 is evidence of an unavailable operation, never evidence of materialized Work. On 404 only, a Host-runtime client may validate the exact durable Session and current execution binding, then run the existing bound materialization probe locally against that validated project root. Require no Docker binding; Docker and unverifiable authority remain refused. All other HTTP failures, transport failures and invalid receipts retain refusal. No workspace update, ensure, terminalization, or synthesized Work event is performed by this preflight.
 
-- [x] AC-4612-1: An older Host returning 404 permits build.start only when the exact existing Host Work and current owner/binding pass the same read-only materialization checks.
+- AC-4612-1: An older Host returning 404 permits build.start only when the exact existing Host Work and current owner/binding pass the same read-only materialization checks.
 
-- [x] AC-4612-2: Missing/terminal Work, stale authority, and Docker cannot create an orphan build through the compatibility path; Work and authority bytes remain unchanged.
+- AC-4612-2: Missing/terminal Work, stale authority, and Docker cannot create an orphan build through the compatibility path; Work and authority bytes remain unchanged.
 
-- [x] AC-4612-3: The build lifecycle record retains the 404 compatibility reason and verified Work id across phase/finalization; command output also identifies that the Host probe was not used.
+- AC-4612-3: The build lifecycle record retains the 404 compatibility reason and verified Work id across phase/finalization; command output also identifies that the Host probe was not used.
 
-- [x] AC-4612-4: Regression tests cover 404 success and unsafe-state refusal, and preserve 5xx/authentication/transport refusal.
+- AC-4612-4: Regression tests cover 404 success and unsafe-state refusal, and preserve 5xx/authentication/transport refusal.
 
-- [x] AC-4612-5: Document new Host operation compatibility policy once at the bridge boundary: distinguish explicit absence from failures, preserve operation invariants, and never silently bypass an authority check.
+- AC-4612-5: Document new Host operation compatibility policy once at the bridge boundary: distinguish explicit absence from failures, preserve operation invariants, and never silently bypass an authority check.
 
 Scope: daemon_runtime.rs, cli/build.rs, gwt-core skill_state.rs and cli/skill_state_runtime.rs; existing SkillState constructors get only the additive optional evidence default. No UI, Host upgrade, terminalization fallback, or generic operation negotiation. Verify existing build/probe tests, RED/GREEN acceptance regressions, fmt/clippy, coverage, canonical non-UI verification.
 
@@ -1342,11 +1342,11 @@ Scope: daemon_runtime.rs, cli/build.rs, gwt-core skill_state.rs and cli/skill_st
 
 Direct owner #4607, IMPLEMENTATION-GAP. classify_target_error must retain the lower-level GwtError message in all branches, preserving existing codes and precedence.
 
-- [ ] AC-4607-1: Two different workspace.ensure causes remain distinguishable with WorkspaceEnsureRequired unchanged.
+- AC-4607-1: Two different workspace.ensure causes remain distinguishable with WorkspaceEnsureRequired unchanged.
 
-- [ ] AC-4607-2: relaunch/ledger/provenance fallback retain original causes and codes.
+- AC-4607-2: relaunch/ledger/provenance fallback retain original causes and codes.
 
-- [ ] AC-4607-3: PR documents why string classification remains: shared GwtError::Other producers do not carry typed recovery categories. Verify RED/GREEN and related tests.
+- AC-4607-3: PR documents why string classification remains: shared GwtError::Other producers do not carry typed recovery categories. Verify RED/GREEN and related tests.
 
 Scope: classifier and tests in crates/gwt/src/agent_project_state.rs. Exclude shared producer type migration, underlying refusal fixes, workspace.ensure behavior and GUI.
 
@@ -1356,11 +1356,11 @@ Issue #4612 implementation evidence: managed build start regressions PASS (404 e
 
 Direct owner #4610, IMPLEMENTATION-GAP. The identity gate must accept the canonical workspace.ensure form with nonempty purpose and optional current_focus; workspace.update retains both fields. A standalone execution.blocked declaration must be reachable without identity. Completion, ordinary implementation and verification remain gated. Refusal guidance must lead to workspace.ensure rather than cycling through workspace.update; any authority refusal is diagnosed through execution.status.
 
-- [x] AC-4610-1: purpose-only workspace.ensure clears the hook exemption, with a regression test.
+- AC-4610-1: purpose-only workspace.ensure clears the hook exemption, with a regression test.
 
-- [x] AC-4610-2: execution.blocked clears the gate, with operation inventory and regression coverage; completion stays gated.
+- AC-4610-2: execution.blocked clears the gate, with operation inventory and regression coverage; completion stays gated.
 
-- [x] AC-4610-3: refusal guidance names a reachable ensure command, with no update/ensure cycle; existing ordinary-write/verification denial tests pass.
+- AC-4610-3: refusal guidance names a reachable ensure command, with no update/ensure cycle; existing ordinary-write/verification denial tests pass.
 
 Scope: crates/gwt/src/cli/hook/workflow_policy.rs and its embedded tests. No UI, Host authority behavior, launch-stall detection (#4608), or lower-level error classification (#4607).
 
@@ -1374,11 +1374,11 @@ Acceptance: AC-1/2/3/3b/4/5 in #4624 are normative. Regression coverage must exe
 
 Direct owner #4669. A successful PR mutation may leave its own immutable kind:pr shard untracked after source delivery. Only exact bytes certified by the canonical PR mutation producer in the machine-local trusted worktree store are exempt from settlement dirty detection. Merely setting kind:pr is insufficient. Ordinary agent events, changed/staged/deleted events, and unproven PR events retain existing rejection. Missing proof fails closed. Existing source delivery and remote containment checks remain.
 
-- [x] AC-4669-1: Producer-certified untracked PR metadata does not block Stop after delivery; regressions cover completed execution and the real PR writer.
+- AC-4669-1: Producer-certified untracked PR metadata does not block Stop after delivery; regressions cover completed execution and the real PR writer.
 
-- [x] AC-4669-2: Ordinary untracked events and uncertified/modified PR shards still block.
+- AC-4669-2: Ordinary untracked events and uncertified/modified PR shards still block.
 
-- [x] AC-4669-3: #3661 is distinct: it owns pre-PR store admission; #4669 owns post-mutation Stop settlement.
+- AC-4669-3: #3661 is distinct: it owns pre-PR store admission; #4669 owns post-mutation Stop settlement.
 
 No store untracking, fingerprint change, general Stop removal, or UI change.
 
@@ -1410,13 +1410,13 @@ Primary Execution Owner: #4825. This amendment supersedes only the one-shot rese
 
 PM ruling A (2026-10-02, Board ce71e98d-2c9f-4afa-a162-fd780ca73966) supersedes the inferred-container preservation requirement in the #4234 subsection for new ownership writes. Previously projected containers remain readable as legacy display/history; the branch or worktree containing a shared event is not proof of ownership.
 
-- [x] AC-4739-1: Trace the real containerless #2359 claim through source intake and prove no foreign container acquisition.
+- AC-4739-1: Trace the real containerless #2359 claim through source intake and prove no foreign container acquisition.
 
-- [x] AC-4739-2: Existing foreign references are repaired during launch publication and the new Work passes subsequent update authority checks.
+- AC-4739-2: Existing foreign references are repaired during launch publication and the new Work passes subsequent update authority checks.
 
-- [x] AC-4739-3: Regressions cover the reported #4595/#4558/#4557/#4554 shape: open inactive #2359 Work, old containerless claim and new launch Work.
+- AC-4739-3: Regressions cover the reported #4595/#4558/#4557/#4554 shape: open inactive #2359 Work, old containerless claim and new launch Work.
 
-- [x] AC-4739-4: This invariant and its implementation/verification tasks are recorded in spec, plan and tasks.
+- AC-4739-4: This invariant and its implementation/verification tasks are recorded in spec, plan and tasks.
 
 Scope excludes unrelated #2359 work, new UI, manual Work-store edits, and changes to execution authority. Verify focused core intake/projection tests and runtime launch/update tests, formatting and Clippy, followed by canonical verification and Ready PR delivery.
 
@@ -1562,9 +1562,9 @@ A Blocked generation whose status recommends gwt-execute must be able to perform
 
 Session-bound Done updates must preserve the existing machine-local close authority across a complete shared-source rebuild. An authenticated tracked Done audit event alone does not substitute for home close persistence: shared intake continues to ignore remote close events under FR-384. Retain existing settlement/audit identities and use the existing transaction/recovery boundary to persist the local close stream without a new source of authority.
 
-- [ ] AC-4783-R7: The Issue #3824 Blocked fresh launch succeeds with valid successor lineage and an unchanged staged diff; regressions cover event publication and intake/restart readback.
+- AC-4783-R7: The Issue #3824 Blocked fresh launch succeeds with valid successor lineage and an unchanged staged diff; regressions cover event publication and intake/restart readback.
 
-- [ ] AC-4783-R7-CLOSE: A Session-bound Done remains terminal after a complete shared-source rebuild, so its valid current successor and Session assignment stay usable.
+- AC-4783-R7-CLOSE: A Session-bound Done remains terminal after a complete shared-source rebuild, so its valid current successor and Session assignment stay usable.
 
 ### Issue #5651 — Concurrent worktree branch configuration
 
@@ -1580,13 +1580,13 @@ PM comment 6182992686 authorizes this parent-owned correction and supersedes the
 
 An implementation Session must retain its canonical Work authority through an independent review and an application update/window recreation, and must have a canonical settlement exit after verified delivery.
 
-- [x] AC-WA1: 同じ worktree に review 窓などの 2 本目の窓が起動しても、実装 Session の Work authority と競合する successor Work を作らない（または、記帳対象として扱わない）。
+- AC-WA1: 同じ worktree に review 窓などの 2 本目の窓が起動しても、実装 Session の Work authority と競合する successor Work を作らない（または、記帳対象として扱わない）。
 
-- [x] AC-WA2: アプリの更新や窓の作り直しのあとに作られる successor Work は、元の owner（Issue / SPEC 番号）を引き継ぎ、`owner:null` にならない。
+- AC-WA2: アプリの更新や窓の作り直しのあとに作られる successor Work は、元の owner（Issue / SPEC 番号）を引き継ぎ、`owner:null` にならない。
 
-- [x] AC-WA3: 配送済み（PR が merge 済みで develop に含まれる）Issue について、Work authority が一致しない場合でも、build.complete / execution の settlement を完了できる正規の回復 operation がある。
+- AC-WA3: 配送済み（PR が merge 済みで develop に含まれる）Issue について、Work authority が一致しない場合でも、build.complete / execution の settlement を完了できる正規の回復 operation がある。
 
-- [x] AC-WA4: 上の 3 経路（2 本目の窓、更新後の作り直し、terminal な successor）を再現する回帰テスト。
+- AC-WA4: 上の 3 経路（2 本目の窓、更新後の作り直し、terminal な successor）を再現する回帰テスト。
 
 #### Requirements and scope
 
@@ -1616,11 +1616,11 @@ Direct owner Issue #5867, Spec Status: DELIVERED (PR #5874, origin/develop 10434
 
 Canonical workspace.events_reconcile must pin a fetched reference and dry-run by default. For conflicting untracked legacy successor tombstones only: preserve both original byte streams in content-addressed machine-local archives; publish content-bound copies in the reader-visible shard store; readback-verify before removing the old untracked collision; allow the subsequent Git merge. Refuse tracked changes, unrelated events/lineage/branches, malformed identities and filesystem redirection. Never rewrite tracked history.
 
-- [x] AC-5867-1: Windows/Mac-equivalent differing host payloads use distinct paths; identical retries are idempotent; legacy audits still decode/fold.
+- AC-5867-1: Windows/Mac-equivalent differing host payloads use distinct paths; identical retries are idempotent; legacy audits still decode/fold.
 
-- [x] AC-5867-2: Canonical reconcile preserves both original payloads and reader-visible copies, removes only validated untracked collision, and real Git merge succeeds.
+- AC-5867-2: Canonical reconcile preserves both original payloads and reader-visible copies, removes only validated untracked collision, and real Git merge succeeds.
 
-- [x] AC-5867-3: Regression tests cover two-host generation/reconcile and key refusal boundaries.
+- AC-5867-3: Regression tests cover two-host generation/reconcile and key refusal boundaries.
 
 Out of scope: global portable-path migration (Issue #3788), shard schema redesign, arbitrary event repair, tracked history cleanup, UI.
 

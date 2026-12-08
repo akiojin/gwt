@@ -1699,17 +1699,17 @@ Then   Installed / Skip Permissions 有効 / Fast Mode 無効へ読み替えら�
 
 #### Acceptance criteria
 
-- [x] AC-1921-L1: バージョン選択が撤去され、`Installed` のみで起動する。`latest` / キャッシュ列挙と bunx/npx 起動経路がコードから消えている（FR-1921-L1 / L2）
+- AC-1921-L1: バージョン選択が撤去され、`Installed` のみで起動する。`latest` / キャッシュ列挙と bunx/npx 起動経路がコードから消えている（FR-1921-L1 / L2）
 
-- [x] AC-1921-L2: Skip Permissions が既定で有効、Fast Mode が常に無効で、どちらも選択 UI が存在しない（FR-1921-L3 / L4）
+- AC-1921-L2: Skip Permissions が既定で有効、Fast Mode が常に無効で、どちらも選択 UI が存在しない（FR-1921-L3 / L4）
 
-- [x] AC-1921-L3: Launch Settings ステップが wizard から削除され、ステップ遷移の E2E が更新されて PASS する（FR-1921-L5）
+- AC-1921-L3: Launch Settings ステップが wizard から削除され、ステップ遷移の E2E が更新されて PASS する（FR-1921-L5）
 
-- [x] AC-1921-L4: エージェント一覧がインストール済みのみを返すことを試験で固定している（FR-1921-L6）
+- AC-1921-L4: エージェント一覧がインストール済みのみを返すことを試験で固定している（FR-1921-L6）
 
-- [x] AC-1921-L5: README.md と README.ja.md に対応エージェント一覧があり、両版が同等である（FR-1921-L7）
+- AC-1921-L5: README.md と README.ja.md に対応エージェント一覧があり、両版が同等である（FR-1921-L7）
 
-- [x] AC-1921-L6: 既存の保存済みプロファイルの読み替えが試験で固定され、起動が失敗しない（FR-1921-L8）
+- AC-1921-L6: 既存の保存済みプロファイルの読み替えが試験で固定され、起動が失敗しない（FR-1921-L8）
 
 #### Out of scope and related artifacts
 
@@ -1729,17 +1729,17 @@ Then   Installed / Skip Permissions 有効 / Fast Mode 無効へ読み替えら�
 
 そこで設定画面に、対応エージェントの一覧と**インストールボタン**を置く。
 
-- [x] AC-1921-L7: 設定画面に対応エージェント一覧があり、未インストールのものにインストール操作がある（FR-1921-L9）
+- AC-1921-L7: 設定画面に対応エージェント一覧があり、未インストールのものにインストール操作がある（FR-1921-L9）
 
-- [x] AC-1921-L8: インストールの進行と失敗が画面に出る。失敗時に gwt 本体の状態が壊れないことを試験で固定している（FR-1921-L10）
+- AC-1921-L8: インストールの進行と失敗が画面に出る。失敗時に gwt 本体の状態が壊れないことを試験で固定している（FR-1921-L10）
 
-- [x] AC-1921-L9: インストール直後に Launch wizard の一覧へ反映されることを試験で固定している（FR-1921-L11）
+- AC-1921-L9: インストール直後に Launch wizard の一覧へ反映されることを試験で固定している（FR-1921-L11）
 
-- [x] AC-1921-L10: **設定画面の各エージェント行にインストール済みバージョンが出る。** 未インストールと「インストール済みだが版数を取得できない」が画面上で区別でき、後者が空欄にならないことを試験で固定している（FR-1921-L12）
+- AC-1921-L10: **設定画面の各エージェント行にインストール済みバージョンが出る。** 未インストールと「インストール済みだが版数を取得できない」が画面上で区別でき、後者が空欄にならないことを試験で固定している（FR-1921-L12）
 
-- [x] AC-1921-L11: **新しいバージョンがある行にアップデート操作が出る。** 現在版と利用可能版の両方が表示され、最新である行にはアップデート操作が出ないことを試験で固定している（FR-1921-L13）
+- AC-1921-L11: **新しいバージョンがある行にアップデート操作が出る。** 現在版と利用可能版の両方が表示され、最新である行にはアップデート操作が出ないことを試験で固定している（FR-1921-L13）
 
-- [x] AC-1921-L12: **自動アップデートを有効／無効にでき、既定は無効である。** 有効時の更新契機が定義され、更新に失敗してもエージェントの起動が止まらないことを試験で固定している。gwt 本体の自動更新設定とは独立であることも固定する（FR-1921-L14）
+- AC-1921-L12: **自動アップデートを有効／無効にでき、既定は無効である。** 有効時の更新契機が定義され、更新に失敗してもエージェントの起動が止まらないことを試験で固定している。gwt 本体の自動更新設定とは独立であることも固定する（FR-1921-L14）
 
 **PM default ruling (override available):** ユーザーは README とインストールボタンを「もしくは」として提示したが、**両方を採用**することを既定とした。README は製品外からの発見（GitHub を見ている人）に、インストールボタンは製品内からの解決に効き、置き換え関係にないため。1 行で上書きできる。
 
@@ -1898,9 +1898,9 @@ HEAD `50b40ff14fc72d28486bcebcd9526f5fe2bc852d`: canonical `vrr-352cc87276c04e9e
 
 ### 2026-10-06 Issue #5081: CLI updates preserve Agent Settings
 
-- [x] AC-5081-1: Saved Codex profile opens as Agent, updating completes in the same settings instance with the new detected version and no require-agent-target error; equivalent Claude update path is covered.
+- AC-5081-1: Saved Codex profile opens as Agent, updating completes in the same settings instance with the new detected version and no require-agent-target error; equivalent Claude update path is covered.
 
-- [x] AC-5081-2: Focused Rust/frontend regression and isolated live headed Chromium dark/light exercise actual update clicks, profile preservation and zero console/page errors. Root cause and verification are recorded in #5081.
+- AC-5081-2: Focused Rust/frontend regression and isolated live headed Chromium dark/light exercise actual update clicks, profile preservation and zero console/page errors. Root cause and verification are recorded in #5081.
 
 Scope: #5081 primary execution; this SPEC is design/reference and required spec/tasks reflection. Hook-trust incident remains #4918-family investigation, not an implicit update-trust design change.
 
@@ -1972,9 +1972,9 @@ Acceptance: #5102 AC-1 through AC-4; deterministic persistence-failure / stale-i
 
 Primary Execution Owner: #5273. This fixes an implementation gap in Supported Agents maintenance.
 
-- [x] AC-5273-1: Fake npm waits for another package's start marker, proving concurrent starts without elapsed-speed assertions.
+- AC-5273-1: Fake npm waits for another package's start marker, proving concurrent starts without elapsed-speed assertions.
 
-- [x] AC-5273-2: Existing runtime/settings tests, isolated real headed Chromium dark/light with zero console/page errors and mandatory CI pass before delivery.
+- AC-5273-2: Existing runtime/settings tests, isolated real headed Chromium dark/light with zero console/page errors and mandatory CI pass before delivery.
 
 Out of Scope: installer concurrency, admission redesign, new caches, frontend presentation.
 
@@ -2010,11 +2010,11 @@ Primary references: https://cli.github.com/manual/gh_api ; https://cli.github.co
 
 This addendum supersedes only historical statements that FR-194 is unreproduced. The completion worker sets a live Session restorable, then unconditionally retires the source; ReboundCurrent/SuccessorCreated may intentionally reuse that exact durable ID. The queued completion regression reproduced persisted Stopped instead of Running after successful PTY installation. The existing FR-194 contract is unchanged.
 
-- [x] AC-ERC194-1: Successful completion keeps a reused durable Session Running and restore_window_on_startup=true, while still retiring a distinct replaced source. The queued completion regression passes after the exact caller guard.
+- AC-ERC194-1: Successful completion keeps a reused durable Session Running and restore_window_on_startup=true, while still retiring a distinct replaced source. The queued completion regression passes after the exact caller guard.
 
-- [x] AC-ERC194-2: Existing continuation/authority/restore regression tests and isolated headed exact provider window/app restart pass in dark/light, with live Session restore flags preserved and zero console/page errors. User Verification Result: n/a (autonomous); agent evidence is separate.
+- AC-ERC194-2: Existing continuation/authority/restore regression tests and isolated headed exact provider window/app restart pass in dark/light, with live Session restore flags preserved and zero console/page errors. User Verification Result: n/a (autonomous); agent evidence is separate.
 
-- [x] AC-ERC194-3: Fresh derived pre-pr verification passes, the scoped Ready auto-merge PR passes mandatory CI and origin/develop contains its source. Parent SPEC stays OPEN for other phases.
+- AC-ERC194-3: Fresh derived pre-pr verification passes, the scoped Ready auto-merge PR passes mandatory CI and origin/develop contains its source. Parent SPEC stays OPEN for other phases.
 
 Scope is launch.rs successful caller plus the existing queued completion and exact-relaunch-live tests. The unlinked observation-only E2E may legitimately create distinct durable Session IDs; same-ID persistence is proven at the queued completion boundary, without changing coordinator policy. Failure cleanup, PM rejection, provider argv, Monitor policy, and child-owned Settings work remain outside this slice.
 
@@ -2335,7 +2335,7 @@ This amendment belongs to Phase 80 of SPEC #1921 and the Recovery Center project
 
 #### Acceptance criteria
 
-- [x] AC-4252-1: Issue #4252 AC-1 through AC-5 pass on the delivered source, including independent-client replay/refresh, closed-tab refusal, deleted-worktree discovery, and no-write not_found regressions.
+- AC-4252-1: Issue #4252 AC-1 through AC-5 pass on the delivered source, including independent-client replay/refresh, closed-tab refusal, deleted-worktree discovery, and no-write not_found regressions.
 
 #### Success criteria and related artifacts
 
@@ -2484,9 +2484,9 @@ PR #7177は43 success / 0 failureでdevelopへ、Release PR #7182もCI SUCCESS�
 
 Preserve the native initial-task transport and accepted-hook startup contract from Issue #3706. Diagnose observed prompt rejection, authentication/confirmation waits and unsubmitted task composers separately. A normal Terms/Privacy banner is not a confirmation prompt. Missing authenticated hooks do not prove that the initial task was never delivered; report the observed startup screen without claiming delivery success. Do not grant trust outside the approved exception below, send approval keystrokes or relax accepted-work evidence.
 
-- [x] AC-7183-1: The installed Grok receives the initial task without startup timeout; preserve real Issue launch evidence, not just a fixture.
+- AC-7183-1: The installed Grok receives the initial task without startup timeout; preserve real Issue launch evidence, not just a fixture.
 
-- [x] AC-7183-2: Regression tests prove actionable startup diagnostics without misclassifying ordinary banners or changing other providers.
+- AC-7183-2: Regression tests prove actionable startup diagnostics without misclassifying ordinary banners or changing other providers.
 
 #### Approved managed-worktree trust (2026-11-13, Issue #7183; historical, superseded by 18:14Z ruling)
 
@@ -2520,11 +2520,11 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Issue #7496: Shell PATH guidance after agent installation
 
-- [ ] AC-7496-1: Common install results provide the actual directory and shell setup/version-check instructions even when gwt detects the binary successfully.
+- AC-7496-1: Common install results provide the actual directory and shell setup/version-check instructions even when gwt detects the binary successfully.
 
-- [ ] AC-7496-2: Focused maintenance regressions and isolated headed Chromium dark/light verify the result is visible with zero console/page errors.
+- AC-7496-2: Focused maintenance regressions and isolated headed Chromium dark/light verify the result is visible with zero console/page errors.
 
-- [ ] AC-7496-3: Fresh canonical verification passes and the source is merged into main; work-branch commits alone do not satisfy delivery.
+- AC-7496-3: Fresh canonical verification passes and the source is merged into main; work-branch commits alone do not satisfy delivery.
 
 ## 機能要件
 
