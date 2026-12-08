@@ -745,7 +745,9 @@ fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
+    #[cfg(unix)]
+    use gwt_core::test_support::ScopedEnvOverride;
+    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
 
     /// The Session the fixture's PM is registered as. It is passed directly
     /// to `handle_at`; no process-global session environment is needed.
