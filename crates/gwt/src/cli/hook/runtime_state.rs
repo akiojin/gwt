@@ -1573,6 +1573,11 @@ mod tests {
                         env: [
                             ("HOME".into(), home.to_string_lossy().into_owned()),
                             ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
+                            (GWT_SESSION_ID_ENV.into(), session.id.clone()),
+                            (
+                                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV.into(),
+                                path.to_string_lossy().into_owned(),
+                            ),
                             (
                                 "GWT_TEST_RAW_MONITOR_HOOK_ACTOR".into(),
                                 directory.to_string_lossy().into_owned(),
