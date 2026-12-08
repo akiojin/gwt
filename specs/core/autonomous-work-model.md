@@ -2,7 +2,7 @@
 id: autonomous-work-model
 title: Autonomous 時代の作業モデル（Issue / Execution 2概念・Issue Monitor 主実行）
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -63,26 +63,26 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 - FR-001: gwt は intake session 種別を提供しなければならない。intake session は既定ベースブランチ tip への detached HEAD で使い捨て worktree を作成して起動し、名前付きブランチを作成してはならない（行動レーンとしての intake は #3245 で廃止。ephemeral detached worktree 機構そのものは Execution 単発起動用として存続）
 - FR-002: intake session の worktree は session 終了時に自動破棄されなければならない。未コミット変更が残る場合は安全側（確認または退避）に倒し、silent なデータ破棄をしてはならない
-- FR-003: intake session は branch-derived Work ID を発生させてはならず、Active Works 一覧に Paused として残ってはならない
-- FR-004: intake session から Issue を登録できなければならない。登録は agent が `gwt-register-issue`（重複検索 → plain Issue / SPEC 判定 → 整形 body）で行い、durable な正本は GitHub に置く。Issue Monitor toolbar への bare-title 直接登録 UI は提供しない
-- FR-005: intake session は「登録+即 launch」ショートカットを提供しなければならない。実体は既存 Issue Monitor の Launch／autonomous eligibility への引き渡しであり、新しい実行経路を作ってはならない
+- FR-003: intake session は branch-derived Work ID を発生させてはならず、Active Works 一覧に Paused として残ってはならない（intake として区別表示するか、一覧から除外する）。
+- FR-004: intake session から Issue を登録できなければならない。登録は intake session の agent が `gwt-register-issue`（重複検索 → plain Issue / SPEC 判定 → 整形 body）で行い、durable な正本は GitHub に置く。Issue Monitor toolbar への bare-title 直接登録 UI は提供しない（2026-07-04 撤回）。
+- FR-005: intake session は「登録+即 launch」ショートカットを提供しなければならない。実体は既存 Issue Monitor の Launch（human-gated）/ autonomous eligibility への引き渡しであり、新しい実行経路を作ってはならない。
 - FR-006: producing work の実行（branch/worktree の materialization を含む）は Issue Monitor に一本化されなければならない。intake session は work worktree を直接作成してはならない（2026-08-04 補足: PM は `issue.monitor.launch_now` で起動指示ができるが executor ではない）
-- FR-007: discussion notes および memory の格納先を `~/.gwt/<repo-hash>/` 配下のマシンローカル scratch に移行し、git 追跡（branch 束縛）を廃止しなければならない。既存 repo-local ファイルは読み取り fallback／移行パスを提供する
-- FR-008: durable なチーム共有成果物は GitHub（Issue / `gwt-spec` Issue）を正本としなければならない。scratch はマシンローカルであることを明示し、チーム共有が必要な学び・決定は GitHub 側へ反映する運用を guidance に組み込む
+- FR-007: discussion notes（現 `.gwt/work/discussions.md`）および memory（現 `.gwt/work/memory.md`）の格納先を `~/.gwt/<repo-hash>/` 配下のマシンローカル scratch に移行し、git 追跡（branch 束縛）を廃止しなければならない。既存 repo-local ファイルは読み取り fallback / 移行パスを提供する。
+- FR-008: durable なチーム共有成果物は GitHub（Issue / `gwt-spec` Issue）を正本としなければならない。scratch はマシンローカルであることを明示し、チーム共有が必要な学び・決定は GitHub 側へ反映する運用を guidance（coordination_guidance / skills）に組み込む。
 - FR-009: Start Work の入口（canvas empty state ボタン・command palette の `start-work` / `spawn-agent` 項目）を完全撤去しなければならない。Launch materialization 機構自体は Issue Monitor の実行経路として維持する。既存ブランチ継続の picker は Start Work ウィザード内から独立導線へ移設する
-- FR-010: Shell 起動、既存ブランチ継続（SelectExistingBranch）、NeedsHuman の手動 Launch、Paused Work の resume は、Start Work 縮退後も独立導線として機能し続けなければならない
-- FR-011: GitHub への Issue 作成が権限・接続などで失敗した場合、エラー理由を明示して fallback 導線を提示しなければならない
-- FR-012: intake session は他 session と並行実行できなければならない。各 session は独自の worktree を持つことで daemon（worktree 単位の RuntimeScope）と managed assets の隔離を維持する
-- FR-013: Issue Monitor の GitHub remote 解決は、active project root が workspace home の場合でも resolved child bare repo / main worktree root を Git operation cwd として使わなければならない
+- FR-010: Shell 起動、既存ブランチ継続（SPEC #2359 US-83 SelectExistingBranch）、NeedsHuman の手動 Launch、Paused Work の resume は、Start Work 縮退後も独立導線として機能し続けなければならない。
+- FR-011: GitHub への Issue 作成が権限・接続などで失敗した場合、エラー理由を明示して fallback 導線を提示しなければならない。エラーの握り潰しや汎用メッセージへの丸めは禁止する。
+- FR-012: intake session は他 session と並行実行できなければならない。各 intake session は独自の worktree を持つことで daemon（worktree 単位の RuntimeScope）と managed assets の隔離を維持する。
+- FR-013: Issue Monitor の GitHub remote 解決は、active project root が workspace home の場合でも resolved child bare repo / main worktree root を Git operation cwd として使わなければならない。workspace home 自体が git worktree でないことを `.git` 不在エラーとしてユーザーに露出してはならない。
 
 ### 2026-07-09 Amendment: spike session と in-place promotion（withdrawn）
 
 - FR-014: gwt は spike session 種別を提供しなければならない。spike session は intake session と同じ ephemeral detached worktree 機構で起動し、名前付きブランチを作成せず、owner Issue 無しで実装編集を許可する（2026-07-31 Amendment で withdrawn）
-- FR-015: spike session は promotion 操作を提供しなければならない。promotion は (1) agent による文脈付き Issue 登録、(2) 現 HEAD からの `work/issue-N` ブランチ作成、(3) session への owner link と Work 登録を 1 フローで行う（withdrawn）
-- FR-016: 単発対応の一級入口を command palette および canvas empty state に復活させなければならない（withdrawn。単発起動は FR-037 の Execution 単発起動として存続）
-- FR-017: FR-006 の例外として、promotion 後の spike session は Issue Monitor を経由せず in-place で producing work を続行できる（withdrawn。FR-006 の例外記述は 2026-07-31 Amendment で削除）
-- FR-018: managed hooks は session 種別を判別し、spike では owner-gate を編集許可側に緩和しなければならない（withdrawn。lane 機構自体が #3245 で廃止）
-- FR-019: spike session は Active Works 一覧に Paused 残骸を発生させてはならない（withdrawn）
+- FR-015: spike session は promotion 操作を提供しなければならない。promotion は (1) agent による文脈付き Issue 登録（gwt-register-issue 品質経路）、(2) 現 HEAD からの `work/issue-N` ブランチ作成、(3) session への owner link と Work 登録、を 1 フローで行い、同一セッションの in-place 続行を保証する。（withdrawn）
+- FR-016: 単発対応の一級入口を command palette および canvas empty state に復活させなければならない（FR-009 の部分改訂）。入口は spike session 一本とし、事前登録型 fire-and-forget は既存の Add Issue → Issue Monitor 導線が担う。bare-title 直接登録は SPEC #3165 Addendum の方針どおり主導線にしない。（withdrawn。単発起動は FR-037 の Execution 単発起動として存続）
+- FR-017: FR-006 の例外として、promotion 後の spike session は Issue Monitor を経由せず in-place で producing work を続行できる。この例外は spike 昇格経路に限定する。（withdrawn。FR-006 の例外記述は 2026-07-31 Amendment で削除）
+- FR-018: managed hooks（workflow-policy 等）は session 種別（intake / spike / execution）を判別し、spike では owner-gate を編集許可側に緩和しなければならない（**SPEC #3248 の LaneProfile registry に spike profile を追加する**）。 **2026-07-28 訂正**: 参照先を SPEC #3247 から SPEC #3248 へ一本化した。lane 機構の owner は #3248（LaneProfile registry・`crates/gwt-skills/src/lane.rs`）が継承しており、#3247 は初版として delivered 扱いになるため、新規 lane の追加先として #3247 を参照してはならない。（withdrawn。lane 機構自体が #3245 で廃止）
+- FR-019: spike session は Active Works 一覧に Paused 残骸を発生させてはならない（FR-003 準用）。昇格後は通常の Work として表示する。（withdrawn）
 
 ### 2026-07-16 Amendment: Recoverable Intake lifecycle（履歴 scope）
 
@@ -98,12 +98,12 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 ### 2026-07-17 Completion clarification
 
 - FR-028: 現行形式の Intake Session records、pre-upgrade の `.intake-*` worktrees、永続化 Session records、workspace placeholders はすべて recovery 入力である。複数の現行・legacy Intake が共存でき、それぞれ別候補として残らなければならない。authoritative な recovery は自動継続し、attention 必須または曖昧な候補だけが #2359 の Recovery Center modal に現れる
-- FR-029: Intake Board projection は explicit な public-safe structured milestones からの forward-only とし、legacy recovery では最大 1 件の user-confirmed な現在 recovery summary までとする。歴史的な Intake discussion・transcript・決定・timestamp を再構成・backfill してはならない
+- FR-029: Intake Board projection is forward-only from explicit public-safe structured milestones and, for legacy recovery, at most one user-confirmed current recovery summary. It MUST NOT reconstruct or backfill historical Intake discussion, transcript content, decisions, or timestamps. Missing historical Intake entries before this capability was introduced are expected behavior.
 
 ### 2026-07-21 Amendment: Intake/Execution restore-decision parity（履歴 scope）
 
 - FR-030: Intake と Execution は #1921 FR-158〜FR-165 の close/restore 決定を共有しなければならない。明示的な Stop／Close は起動時復元を無効化し、既知の未閉 interrupted Session は recoverable のまま残る
-- FR-031: Intake launch は provider spawn の前に lane と最小 base identity を現行 Session ledger に永続化しなければならない
+- FR-031: Intake launch MUST persist its lane and minimum base identity in the current Session ledger before provider spawn so process loss does not make the worktree appear unowned.
 - FR-032: 起動時は現行 Session 所有権の reconcile と legacy import を Intake orphan pruning の前に行わなければならない。recoverable な現行 Intake worktree は保持し、閉鎖済みまたは未所有が証明された clean orphan のみ prune できる
 - FR-033: Pre-ledger の close 状態は unknown であり unclosed ではない。import された records は自動起動してはならず、正確な provider session id があれば Quick Start から明示的に resume 可能でなければならない
 - FR-034: 現在の develop 由来コードに merge されていないブランチの歴史的完了証跡は FR-030〜FR-033 を満たさない。最小互換挙動を forward-port し現行ブランチで再検証しなければならない
@@ -114,8 +114,8 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 - FR-036: ユーザー向け概念は Issue / Execution の 2 つに限定しなければならない（2026-07-31 改訂。当初の 3 概念（Intake / Issue / Execution）から Intake を概念ごと廃止）。「Workspace」の語彙・サーフェス・操作をユーザー向け UI から撤去する（#2359 US-85 の read-only 化を supersede）。branch⇄worktree⇄PR 帳簿、Session⇄Work 束縛、Board audience scope 等の内部責務は実装詳細として維持し、`workspace.update` 等の agent 向け操作は互換を保ちながら段階的に execution 系語彙へ寄せる
 - FR-037: 既存 Workspace 画面は「Execution」サーフェスとして再編しなければならない。Issue 起点・単発を問わず実行中／中断中の実行を全表示し、resume / Done / Discard / Execution 単発起動（ephemeral detached worktree・固有名なし）を提供する
 - FR-038: Issue と `gwt-spec` Issue の区別は #3273 のとおり case-insensitive exact label match とし、区別の残る意味は readiness 判定に限定する。plan/tasks の両 section が存在して trim 後に非空になるまで not-ready とし、Monitor は起動せず `NotReady` と理由「plan/tasks の整備が必要（gwt-plan-spec）」を保持する。未チェック task は readiness を阻害しない。判定前に live `updatedAt` と cache generation を一致させ、refresh／parse 失敗時は fail-closed とする（2026-08-05 明確化: readiness の正本は `gwt-github::CacheEntry` の comment-resident section）
-- FR-039: 自動実行はデフォルトとしなければならない（全 open Issue が候補。`trigger_label` の dead config は撤去する）。除外は case-insensitive exact `hold` label によるオプトアウト方式とし、`hold/*` や alias を暗黙採用しない。除外中の Issue は `HoldExcluded` と元 label を含む理由を保持し、scan ごとに再評価する（2026-08-05 明確化: `hold` と not-ready が同時成立する場合は `HoldExcluded` を優先する）
-- FR-040: パイプラインの責務は PR 作成までとしなければならない。PR 作成時点で Issue は Resolved(PR) 状態に遷移し、max_active スロットを解放して次の Issue の起動を可能にする。PR 後の CI 失敗・レビュー変更要求は Monitor が検知し、同一 Issue を自動再キューして追従する。merge／close の検知で Done とする
+- FR-039: 自動実行はデフォルトとしなければならない（全 open Issue が候補。現行実装の追認であり、`trigger_label` の dead config は撤去する）。除外は case-insensitive exact `hold` label によるオプトアウト方式とし、`hold/*` や alias を暗黙採用しない。除外中の Issue は `HoldExcluded` と元 label を含む理由を保持し、scan ごとに再評価する。（2026-08-05 明確化: `hold` と not-ready が同時成立する場合は `HoldExcluded` を優先する）
+- FR-040: パイプラインの責務は PR 作成までとしなければならない。PR 作成時点で Issue は Resolved(PR) 状態に遷移し、max_active スロットを解放して次の Issue の起動を可能にする。PR 後の CI 失敗・レビュー変更要求は Monitor が検知し、同一 Issue を自動再キューして追従する。merge / close の検知で Done とする（自動終了）。
 - FR-041: auto-merge は Issue 単位の `auto-merge` ラベルで制御しなければならない（2026-07-29 ユーザー裁定による改訂。プロジェクト設定方式は不採用）。登録テンプレートがラベルを既定付与し、明示 opt-out は (a) 登録時フィールド、(b) 任意時点のラベル除去（kill switch）とする。`autonomous_mode` は既定 ON。#3200 の強い自動ゲート（実 CI パス + 独立レビュー + 受け入れ基準）の要件は緩和しない。エージェントがラベル付与／除去を実行できる operation（#3376）を前提として bundled-required 扱いにする
 
 ### 2026-09-15 Amendment: agent-facing Issue lifecycle mutation
@@ -123,8 +123,8 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 - FR-042: `gwtd` は JSON operations `issue.close`、`issue.reopen`、`issue.label` を提供し、parser、help、workflow effect classification、canonical GitHub mutation guidance から到達可能にしなければならない
 - FR-043: `issue.close` は `state_reason` を必須とし、値を `completed`、`not_planned`、`duplicate` に限定する。`duplicate` は `duplicate_issue_id` を必須とし、それ以外では同 field を拒否する。自由文コメントは mutation に含めず、必要なら独立した `issue.comment` を使う。active claim／materializing／running Execution がある Issue は zero-mutation で拒否する。fresh lookup で open かつ `will_close_target` の linked PR がある場合、`completed` は許可し、`not_planned` / `duplicate` は `confirm_linked_prs:true` を必須とする。Issue operation は PR または Monitor state を変更しない（2026-09-19 改訂: reason 必須化は #4249 の shipped 契約により superseded。optional validated reason が正本。duplicate support は #4489 の専管）
 - FR-044: `issue.reopen` は exact case-insensitive `hold` label があれば許可し、無ければ `confirm_queue:true` を必須とする。reopen は Issue state だけを変更し、queue、claim、Execution、labels を変更してはならない（2026-09-19 再評価: 明示的な reopen は状態変更意図の表明であり追加確認は不要。Monitor の exact hold 除外と readiness が引き続き authoritative）
-- FR-045: `issue.label` は `action:"add"|"remove"` と non-empty `labels` を受け取る。add は複数 label を 1 request で扱えるが、remove は `labels` の要素を exactly 1 とする。GitHub の add/remove 専用 endpoint を使い、全 label 集合を置換してはならない。policy label は case-insensitive exact match とし、remove `hold` は `confirm_queue:true`、remove `gwt-spec` は `confirm_design_gate:true`、add `auto-merge` は `confirm_auto_merge:true` を必須とする。effective delta が空なら confirm 前に no-op success とする。既存 `issue.edit` の labels 全置換はこの 3 つの危険方向を拒否し、`issue.label` と対応 confirm へ誘導しなければならない
-- FR-046: 3 operation は fresh authoritative pre-read、最大 1 remote mutation、fresh authoritative post-read の順で処理する。cache-only snapshot は safety 判定に使わない。no-op と verified mutation success は `changed:false/true` で区別する。mutation response は Issue cache の根拠にせず、submit 後の response loss でも exactly 1 fresh post-read を行う。post-read mismatch は自動再試行せず、`remote_outcome_unknown`、`changed:null`、期待値と現在の state / labels を返す。取得できた post-read は match／mismatch の双方で local Issue cache に反映する（2026-09-19: FR-046 の適用範囲は新規 `issue.label` に限定され、既存 close/reopen は旧 transport 契約へ書き換えない）
+- FR-045: `issue.label` は `action:"add"|"remove"` と non-empty `labels` を受け取る。add は複数 label を 1 request で扱えるが、remove は `labels` の要素を exactly 1 とする。GitHub の add/remove 専用 endpoint を使い、全 label 集合を置換してはならない。policy label は case-insensitive exact match とし、remove `hold` は `confirm_queue:true`、remove `gwt-spec` は `confirm_design_gate:true`、add `auto-merge` は `confirm_auto_merge:true` を必須とする。effective delta が空なら confirm 前に no-op success とする。既存 `issue.edit` の labels 全置換はこの 3 つの危険方向を拒否し、`issue.label` と対応 confirm へ誘導して safety boundary を迂回させない。
+- FR-046: 3 operation は fresh authoritative pre-read、最大 1 remote mutation、fresh authoritative post-read の順で処理する。cache-only snapshot は safety 判定に使わない。no-op と verified mutation success は `changed:false/true` で区別する。mutation response は Issue cache の根拠にせず、submit 後の response loss でも exactly 1 fresh post-read を行う。post-read mismatch は自動再試行せず、`remote_outcome_unknown`、`changed:null`、期待値と現在の state / labels を返す。readback 自体が不能な場合も `remote_outcome_unknown` とし、自動再試行しない。取得できた post-read は match / mismatch の双方で local Issue cache に反映する。（2026-09-19: FR-046 の適用範囲は新規 `issue.label` に限定され、既存 close/reopen は旧 transport 契約へ書き換えない）
 
 ## 受け入れ基準
 
@@ -147,12 +147,12 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 ### Recoverable Intake lifecycle（原典 AS-I12〜AS-I17）
 
-- AC-012:（原典 AS-I12）provider readiness 前にクラッシュしても base OID・worktree identity・initial prompt・provider choice・launch stage が発見可能で、最初の recovery write が失敗した場合は provider を spawn しない
+- AC-012:（原典 AS-I12）Given an Intake launch has resolved its base but provider readiness has not completed, when gwt crashes, then the base OID, worktree identity, initial prompt, provider choice, and launch stage remain discoverable and no provider is spawned if the first recovery write failed.
 - AC-013:（原典 AS-I13）未解決の Intake worktree がある起動時、cleanup より先に recovery/import 分類が完了し、user-dirty な Intake は silent に削除されない
 - AC-014:（原典 AS-I14）reduced managed-skill 削除・hook/config materialization・`.gwt/session-kind.json` のみの Intake は gwt-managed として分類される
 - AC-015:（原典 AS-I15）authoritative provider root がある Intake は再起動で自動 resume し、exact root が決定的に利用不可なら記録済み base を変えずに最新 checkpoint から継続する
-- AC-016:（原典 AS-I16）複数の legacy Intake が冪等に import され、曖昧な provider match は別々の確認候補として残る
-- AC-017:（原典 AS-I17）Intake の resolve／discard で local checkpoint/attachment が即時 purge され、30 日の dedupe tombstone のみが残り、provider history は不変である
+- AC-016:（原典 AS-I16）Given several `.intake-*` worktrees and old Session/window records exist, when migration runs, then every candidate is imported idempotently; ambiguous provider matches remain separate confirmation choices.
+- AC-017:（原典 AS-I17）Given an Intake is resolved or discarded, when lifecycle finalization succeeds, then local checkpoint/attachment content is purged immediately and only a 30-day deduplication tombstone remains; provider history is unchanged.
 
 ### restore-decision parity（原典 AS-I18〜AS-I21）
 
@@ -163,21 +163,21 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 ### コンセプト整理（原典 AS-C01〜AS-C07）
 
-- AC-022:（原典 AS-C01）ready な Issue を登録すると人手ゼロで自動起動→実装→PR 作成→Resolved(PR) まで進み、スロットが解放されて次の Issue が起動する
-- AC-023:（原典 AS-C02）plan または tasks section が欠損／空の `gwt-spec` Issue は起動されず `NotReady` と理由「plan/tasks の整備が必要（gwt-plan-spec）」を持つ
-- AC-024:（原典 AS-C03）Resolved(PR) の PR で CI 失敗またはレビュー変更要求が発生すると、同一 Issue が自動再キューされ fix が実行される
+- AC-022:（原典 AS-C01）Given Issue Monitor が有効, when ready な Issue を登録する, then 人手ゼロで自動起動→実装→PR 作成→Resolved(PR) まで進み、スロットが解放されて次の Issue が起動する。
+- AC-023:（原典 AS-C02）Given `gwt-spec` label 付き Issue の plan または tasks section が欠損または trim 後に空, when Monitor が scan する, then その Issue は起動されず `NotReady` と理由「plan/tasks の整備が必要（gwt-plan-spec）」を持つ。
+- AC-024:（原典 AS-C03）Given Resolved(PR) の Issue の PR で CI 失敗またはレビュー変更要求が発生, when Monitor が検知する, then 同一 Issue が自動再キューされ fix が実行される。
 - AC-025:（原典 AS-C04 の改訂形）`auto-merge` ラベル付き Issue の PR が強ゲートを通過すると自動マージされ merge 検知で Done になる。ラベルなしでは人間のマージを待ち、merge 検知で同様に Done になる
-- AC-026:（原典 AS-C05）case-insensitive exact `hold` label の open Issue は `HoldExcluded` となり、元 label を含む除外理由を持つ
+- AC-026:（原典 AS-C05）Given case-insensitive exact `hold` label を付けた open Issue, when Monitor が scan する, then その Issue は自動実行の対象外の `HoldExcluded` となり、元 label を含む除外理由を持つ。
 - AC-027:（原典 AS-C06 の改訂形）実装後の GUI の全サーフェスに「Workspace」と「Intake」のユーザー向け語彙・操作が存在せず、Issue / Execution だけでワークフローが完結する
 - AC-028:（原典 AS-C07 の改訂形）Execution サーフェスから単発起動を実行すると Issue 登録なしで編集許可付きセッションが起動し、必要なら Issue 登録へ進める
 
 ### lifecycle mutation（原典 AS-L01〜AS-L05）
 
-- AC-029:（原典 AS-L01）open Issue への `issue.close` は最大 1 回の mutation 後に fresh readback が closed を返し、active claim／materializing／running Execution がある場合は mutation せず拒否する
-- AC-030:（原典 AS-L02）closed Issue への `issue.reopen` は exact `hold` がある場合または `confirm_queue:true` の場合だけ reopen し、label と Monitor queue を変更しない（2026-09-19 再評価で追加確認は不要に改訂）
-- AC-031:（原典 AS-L03）`issue.label` は 1 call で一方向だけを変更し、add は 1 remote POST、remove は 1 remote DELETE で 1 label のみを扱う。`hold` remove、`gwt-spec` remove、`auto-merge` add はそれぞれ専用 confirm が必要
-- AC-032:（原典 AS-L04）fresh pre-read が既に目標状態を満たす場合、mutation を行わず `changed:false` の no-op success を返す。mutation 後も自動再試行しない
-- AC-033:（原典 AS-L05）close 直後に release guard が reopen する等の競合では、operation は applied と偽らず `remote_outcome_unknown`、`changed:null`、現在の実 state / labels を返す
+- AC-029:（原典 AS-L01）open Issue に `issue.close` を実行すると、structured `state_reason` を伴う最大 1 回の mutation 後、fresh readback が closed state を返す。active claim / materializing / running Execution があれば mutation せず、通常の live launch は exact identity を使う `issue.monitor.stop` を先行するよう拒否する。fresh GitHub comments の remote active claim も拒否し owner identity を示す。ローカル launch が無い active generation または Prepared transaction は、その identity と `execution.status` による既存復旧診断へ誘導する。live/materializing transaction を無条件に解放する案内はしない。
+- AC-030:（原典 AS-L02）closed Issue に `issue.reopen` を実行すると、exact case-insensitive `hold` がある場合、または `confirm_queue:true` が指定された場合だけ reopen する。operation 自体は label と Monitor queue を変更しない。（2026-09-19 再評価で追加確認は不要に改訂）
+- AC-031:（原典 AS-L03）`issue.label` は 1 call につき `add` または `remove` の一方向だけを変更する。add は 1 remote POST で複数 label を扱え、remove は 1 remote DELETE で 1 label だけを扱う。通常 label は確認不要だが、`hold` remove、`gwt-spec` remove、`auto-merge` add はそれぞれ専用 confirm が必要になる。
+- AC-032:（原典 AS-L04）fresh pre-read が既に目標 Issue state または label membership を満たす場合、mutation を行わず `changed:false` の no-op success を返す。mutation を送った場合も最大 1 回とし、fresh post-read が目標と不一致でも自動再試行しない。
+- AC-033:（原典 AS-L05）close 直後に release guard が reopen するなど、post-read が反対状態を返した場合、operation は applied と偽らず、`remote_outcome_unknown`、`changed:null`、mutation を送信した事実、および現在の実 state / labels を返して呼び出し元に判断を委ねる。
 
 ### lifecycle mutation 受け入れ基準（原典 AC-42〜AC-47・AC-L1〜AC-L4）
 
@@ -252,3 +252,4 @@ Issue #3376 の delivery boundary（2026-09-19）: close/reopen の基本形と 
 ## 変更履歴
 
 - 2026-12-04: Issue #3214 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：機能要件 20 行・受け入れ基準 12 行（計 32 行）の文面を、原典（Issue #3214 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
