@@ -7133,9 +7133,21 @@ impl OwnerState {
                     }
                 }
             }
+            let review_restore_capacity_hold = !input.physical_spawn_started
+                && input.current.load(Ordering::Acquire)
+                && restore.as_ref().is_some_and(|restore| {
+                    restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
+                })
+                && result.as_ref().is_err_and(|error| {
+                    crate::machine_agent_admission::is_auto_capacity_hold(&error.detail)
+                });
             let mut restore_cleanup_complete = true;
             if let (Err(error), Some(restore)) = (&result, restore.as_mut()) {
                 if input.failed_launch.is_none() {
+                    if review_restore_capacity_hold {
+                        // A hold is not an attempt to replace the saved source.
+                        restore.refuse("auto_capacity_hold", &error.detail, true);
+                    }
                     if let Err(cleanup) = super::installation::finish_owner_restore_failure(
                         &root,
                         &sessions_dir,
@@ -7176,6 +7188,18 @@ impl OwnerState {
                             }
                         }
                     }
+                }
+            }
+            if review_restore_capacity_hold
+                && (!unspawned_runtime_retired || !restore_cleanup_complete)
+            {
+                restore_cleanup_complete = false;
+                if let Some(restore) = restore.as_mut() {
+                    restore.refuse(
+                        "auto_capacity_reconciliation_required",
+                        "The automatic review restore was held for capacity. Candidate cleanup requires reconciliation before retry.",
+                        true,
+                    );
                 }
             }
             let compensated_cleanup = !input.physical_spawn_started

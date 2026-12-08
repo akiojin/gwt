@@ -95,7 +95,9 @@ pub(crate) struct OwnerRestoreRefusal {
 pub fn is_expected_restore_exclusion(code: &str) -> bool {
     matches!(
         code,
-        "closed_work_diagnostic_retained"
+        "auto_capacity_hold"
+            | "auto_capacity_reconciliation_required"
+            | "closed_work_diagnostic_retained"
             | "completed_work_retained"
             | "execution_blocked"
             | "landed_worktree"
@@ -886,6 +888,10 @@ pub struct InstallAgentLaunchInput {
     pub incarnation: u64,
 }
 
+fn is_autonomous_review_source(source: &gwt_agent::Session) -> bool {
+    source.review_dispatch && source.launch_route == gwt_agent::LaunchRoute::Autonomous
+}
+
 pub struct PreparedAgentLaunchSuccess {
     pub project_root: PathBuf,
     pub active_session: ActiveAgentSession,
@@ -1163,13 +1169,25 @@ pub fn install_agent_launch(
         .ok()?;
         (prefs.registration?.session_id == *source).then(|| input.project_root.clone())
     });
-    if let Some(source) = input.auto_resume_source_session_id.as_ref() {
-        retire_restore_source_after_launch(
-            &input.sessions_dir,
-            source,
-            input.auto_resume_source_snapshot.as_ref(),
-            &session_id,
-        )?;
+    let automatic_review_restore = pm_root.is_none()
+        && input.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
+        && input
+            .auto_resume_source_snapshot
+            .as_ref()
+            .is_some_and(is_autonomous_review_source);
+    let retire_restore_source = || {
+        if let Some(source) = input.auto_resume_source_session_id.as_ref() {
+            retire_restore_source_after_launch(
+                &input.sessions_dir,
+                source,
+                input.auto_resume_source_snapshot.as_ref(),
+                &session_id,
+            )?;
+        }
+        Ok::<(), String>(())
+    };
+    if !automatic_review_restore {
+        retire_restore_source()?;
     }
     emit_agent_launch_stage(
         input.stage_id,
@@ -1206,6 +1224,10 @@ pub fn install_agent_launch(
             .is_some_and(|context| context.issue_monitor_issue_number.is_some());
     let spawn_attempted = std::cell::Cell::new(false);
     let spawn_pane = || {
+        if automatic_review_restore {
+            // A capacity hold leaves the exact saved source eligible for restore.
+            retire_restore_source()?;
+        }
         if let Some(expected) = expected_execution_identity.as_ref() {
             crate::project_runtime::spawn_bound_pane_with_attempt_observer(
                 &input.window_id,
@@ -1230,7 +1252,7 @@ pub fn install_agent_launch(
                 policy_gate,
                 incarnation,
                 Some((&input.sessions_dir, &session_id)),
-                monitor_admission,
+                monitor_admission || automatic_review_restore,
                 || spawn_attempted.set(true),
             )
         }
@@ -1238,7 +1260,14 @@ pub fn install_agent_launch(
     // This function already runs on a blocking worker. Keep the file guard
     // entirely within the physical spawn, never across a GUI event handoff.
     let phase = super::launch::LaunchPhaseTimer::start("pty_spawn");
-    let spawn = if monitor_admission {
+    use crate::machine_agent_admission::AdmissionScope;
+    let spawn = if automatic_review_restore {
+        crate::machine_agent_admission::with_admission(
+            &input.sessions_dir,
+            AdmissionScope::AutomaticReviewRestore,
+            spawn_pane,
+        )
+    } else if monitor_admission {
         // Only launch routes with a deferral path may turn an Auto refusal
         // into a retry without spending an attempt.
         let recheck_auto = input
@@ -1263,7 +1292,9 @@ pub fn install_agent_launch(
             });
         crate::machine_agent_admission::with_admission(
             &input.sessions_dir,
-            recheck_auto,
+            AdmissionScope::Monitor {
+                unattended: recheck_auto,
+            },
             spawn_pane,
         )
     } else {
@@ -3935,7 +3966,11 @@ pub(crate) fn prepare_owner_agent_admission(
         launch_feedback_context,
         prepared_manual_launch_claim,
         issue_monitor_trust_candidate,
-        issue_monitor_launch: issue_monitor_issue_number.is_some(),
+        issue_monitor_launch: issue_monitor_issue_number.is_some()
+            || (config.automatic_restore
+                && input
+                    .restore_source
+                    .is_some_and(is_autonomous_review_source)),
         purpose_title,
     })
 }
