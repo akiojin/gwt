@@ -23,6 +23,7 @@ Steps
 2. Search for duplicates before creating anything.
 3. Decide `Spec Status` (`ALIGNED`, `IMPLEMENTATION-GAP`, `SPEC-GAP`, `SPEC-AMBIGUOUS`) before choosing the owner.
 4. Create a plain Issue only for narrow `ALIGNED` or `IMPLEMENTATION-GAP` work, and route `SPEC-GAP` / `SPEC-AMBIGUOUS` to SPEC discussion instead.
+5. For a completed design, register it in the project's SPEC store: a spec file pull request when the repository keeps specs under `specs/<area>/<id>.md`, otherwise a `gwt-spec` Issue.
 
 Examples
 --------

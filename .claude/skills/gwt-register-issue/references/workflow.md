@@ -26,6 +26,8 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 - Create the plain Issue when the work is narrow enough
 - Create a design-required Work Item when discussion has produced complete
   artifacts, applying the `gwt-spec` design-required tag and section body safely
+- Register the design as a spec file through a pull request when the project
+  keeps its specs as files (see `SPEC store` below)
 
 ## Workflow
 
@@ -35,7 +37,7 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 4. Decide the registration outcome with the `Spec Status` contract below before creating any new owner.
 5. When the request is a narrow bug, docs, chore, or investigation item and the `Spec Status` allows a plain Issue, create it with JSON operation `issue.create`, applying the autonomous-eligibility defaults below (`"labels":["auto-merge"]` unless the registration opts out).
 6. When the request needs design first, stop plain-Issue creation and hand off to `gwt-discussion` until the design is complete.
-7. When `gwt-discussion` returns a Register Spec action bundle with a title and body file, create the design-required Work Item from this skill:
+7. When `gwt-discussion` returns a Register Spec action bundle with a title and body file, pick the project's `SPEC store` (below) first. For the file store, follow [spec file registration](spec-file.md) and skip the rest of this step. For the Issue store, create the design-required Work Item from this skill:
    - check the supplied body against the canonical sections in the
      [SPEC body template](body-template.md)
    - call JSON operation `issue.spec.create`
@@ -49,14 +51,31 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
    PM registration and mutation authority boundaries.
 9. Return the chosen owner and next step in the current user's language.
 
+## SPEC store
+
+A project keeps its specs in exactly one store. Decide it from the repository,
+not from the request:
+
+- **File store**: the repository has spec files at `specs/<area>/<id>.md` with
+  an `id:` front matter key (for example a `specs/core/spec-management.md`
+  that governs them). A new spec is one new file delivered by a pull request.
+  Follow [spec file registration](spec-file.md). Do not create a `gwt-spec`
+  Issue for the same design.
+- **Issue store**: every other project. A new spec is a `gwt-spec` Issue
+  created with `issue.spec.create` -> `issue.spec.edit` -> roundtrip read.
+
+Duplicate search, the `Spec Status` contract, and the one-owner rule apply to
+both stores. In the file store an existing owner is a spec file: update that
+file through a pull request instead of adding a second file.
+
 ## Spec Status
 
 Classify every intake with one of these values before deciding the owner:
 
 - `ALIGNED`: The request is already well-defined and no spec design work is needed. A plain Issue is allowed when the work is narrow.
 - `IMPLEMENTATION-GAP`: Existing behavior or an owner SPEC already defines the expected outcome, but implementation is missing, broken, or incomplete. A plain Issue is allowed.
-- `SPEC-GAP`: The expected behavior is not specified well enough. Do not create a plain Issue. Route to `gwt-discussion`; once design is complete, create a design-required Work Item through the safe `issue.spec.create` -> `issue.spec.edit` -> roundtrip flow.
-- `SPEC-AMBIGUOUS`: Existing SPECs or issue history conflict, overlap, or leave the decision unclear. Do not create a plain Issue. Route to `gwt-discussion`; once ownership is resolved, either update the existing owner or create a design-required Work Item through the safe flow.
+- `SPEC-GAP`: The expected behavior is not specified well enough. Do not create a plain Issue. Route to `gwt-discussion`; once design is complete, register it in the project's `SPEC store`: a spec file pull request in the file store, or a design-required Work Item through the safe `issue.spec.create` -> `issue.spec.edit` -> roundtrip flow in the Issue store.
+- `SPEC-AMBIGUOUS`: Existing SPECs or issue history conflict, overlap, or leave the decision unclear. Do not create a plain Issue. Route to `gwt-discussion`; once ownership is resolved, either update the existing owner or register a new one in the project's `SPEC store`.
 
 If duplicate search finds an existing owner SPEC, treat that SPEC as the decision anchor. Do not create a second owner for `SPEC-GAP` or `SPEC-AMBIGUOUS`.
 
@@ -67,7 +86,9 @@ If duplicate search finds an existing owner SPEC, treat that SPEC as the decisio
 - Do not create both a plain Issue and a design-required Work Item for the same request.
 - Plain Issue creation is valid only for `ALIGNED` or `IMPLEMENTATION-GAP`.
 - `SPEC-GAP` and `SPEC-AMBIGUOUS` are stop rules until `gwt-discussion` produces a complete design or existing owner update path.
-- Design-required registration must apply the `gwt-spec` design-required tag and use `issue.spec.create`, `issue.spec.edit`, and a roundtrip `issue.spec.section` read.
+- Issue-store design-required registration must apply the `gwt-spec` design-required tag and use `issue.spec.create`, `issue.spec.edit`, and a roundtrip `issue.spec.section` read.
+- File-store registration must deliver the spec file through a pull request that is never set to auto-merge, and must pass the registration checks in [spec file registration](spec-file.md) before the pull request is created.
+- Do not register the same design in both stores.
 
 ## Autonomous Eligibility Defaults
 
@@ -96,6 +117,9 @@ plus the `auto-merge` label):
     block in the `tasks` section: it is not read as criteria, and readiness
     rejects `AC-N:` items found only there with a reason naming the
     misplacement.
+  - File-store specs carry no checkboxes and no `auto-merge` label. The
+    readiness format above applies to the implementation Issues that are
+    created from a merged spec file, not to the spec file itself.
   - When readiness fails, the `needs_human` reason names the missing
     element (no recognized heading, or a heading with no checklist items).
     Fix it with `issue.edit` / `issue.spec.edit`, then run
