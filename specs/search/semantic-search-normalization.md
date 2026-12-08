@@ -2,7 +2,7 @@
 id: semantic-search-normalization
 title: セマンティック検索の正常化 — 全スコープが実際に検索でき、実機で end-to-end に検証される
 area: search
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -25,6 +25,13 @@ supersedes_issues:
 - 検索モデルそのものの変更、検索順位の品質改善（本仕様は可用性と正常化が対象）
 - UI の新規 surface の追加
 - #5941（背景 build fixture の回帰。別 owner。本仕様の AC-3 が要求する CI 接続自体は維持されている）
+- 子 Issue #5434 の境界（原典の文面）：対象は検索実行のみ。背景 build の checkpoint / 公開方式 / lease admission / UI は対象外。
+- 子 Issue #5433 の境界（原典の文面）：境界: 索引更新・health・statusのみ。モデル、検索順位、UIの追加変更は対象外。
+- 子 Issue #5437 の境界（原典の文面）：境界: crates/gwt/tests/index_resource_harness_test.rs と .github/workflows/nightly.yml、必要なCI契約のみ。検索runtime・UIの機能変更は行わない。
+- 子 Issue #5435 の境界（原典の文面）：対象: crates/gwt/src/index_resources.rs の計測・既存テスト。lease / scheduler / モデル / GUI は変更しない。
+- 子 Issue #5436 の境界（原典の文面）：境界: broker.rs、index_resources.rs、index_worker.rs と既存の index_coordinator.rs 回帰。モデル、検索方式、UIは変更しない。
+- 子 Issue #5562 の境界（原典の文面）：境界: 検索モデル、lease scheduler、UIの新規surface、他scopeの索引方式は変更しない。
+- 子 Issue #5485 の境界（原典の文面）：GUI変更と他の子Issueの受入は本範囲外。
 
 ## 用語
 
@@ -68,7 +75,7 @@ supersedes_issues:
 
 Windows の全スコープ実モデル E2E（子 Issue #5437）:
 
-- **FR-006**: Windows nightly で checkout の実 runner と実 E5 model を使い、全スコープを build して検索する。各スコープに関連文書と無関係文書を用意し、関連文書が上位3件に入り、warm 検索が5秒以内であることを検証する。cold 初期化時間は別記録する（原典 FR-5437-1）。
+- **FR-006**: Windows nightly で checkout の実 runner と実 E5 model を使い、specs / issues / files / files_docs / memory / board / discussions / works を build して検索する。各scopeに関連文書と無関係文書を用意し、関連文書が上位3件に入り、warm検索が5秒以内であることを検証する。cold初期化時間は別記録する（原典 FR-5437-1）。
 - **FR-007**: 既存の実モデル背景 build・lease 譲渡・再開テストを同じ Windows nightly で必須実行する。失敗は既存 nightly 通知経路へ流す（原典 FR-5437-2）。
 
 runner 資源の計測境界（子 Issue #5435）:
@@ -115,6 +122,12 @@ ready 表示と検索可用性の再発修正（Issue #7493。原典の追補節
 - **AC-002**: Windows 実機で、全スコープ（specs / issues / files / files_docs / memory / board / discussions / works）の検索が、それぞれ 1 件以上の妥当な結果を 5 秒以内に返す（検証方法：Windows nightly の実 E5 E2E。PM 裁定により 5 秒契約は query/current background 両モデルが ready の場合とし、cold の所要時間は別記録する）。
 - **AC-003**: 上記を検証する end-to-end テストが CI（Windows）で継続して走る（検証方法：nightly の継続実行と失敗通知経路の接続）。
 - **AC-004**: PM の Reports（`pm.report.post` で投稿された digest・Q&A・指示の記録）を新しい検索スコープ `reports` として索引する。投稿されたら自動で索引に入り、`search` / `gwt-search` から他のスコープと同じ形で引ける。結果には投稿日時・種別（digest / qa）・関係する Issue 番号を出す。他プロジェクトの Reports は混ざらない。AC-002 の全スコープ検証に `reports` を加え、「過去に PM がユーザーに何と答えたか」を自然文で引けることを実機で確かめる。Windows / macOS の両方で、投稿から 1 分以内に検索結果へ出ること（検証方法：両 platform の実 E5 測定。原典の実測は macOS 40,342ms・Windows 44,007ms、いずれも上限 60,000ms 以内）。
+- **AC-005**: ready のスコープを Windows 実機で連続検索し、同一 worker PID、warm model_load_ms=0、2 回目以降の応答 2 秒以内を記録する（検証方法：原典 Issue #5434 節の受け入れシナリオ。元は ID なし、転記時に付番）。
+- **AC-006**: GUI が lease を取得して runner を起動していない状態は idle。runner とその子が存在する状態はそのツリーだけを集計する（検証方法：原典 Issue #5435 節の受け入れシナリオ。元は ID なし、転記時に付番）。
+- **AC-007**: 生存中ownerはscanで変更されず、kill後はrunningから除外され最新epochが再実行できる。empty/unborn起動でもrepo共有6scopeは登録される（検証方法：原典 Issue #5436 節の受け入れシナリオ。元は ID なし、転記時に付番）。
+- **AC-008**: Windows で既存 worker の endpoint を通した cold→warming→warm、2回目 query の warm、idle 後 cold を回帰確認する。実 E5 初回 query の warming と再検索の warm/model_load_ms=0 を別記録する（検証方法：原典 Issue #5485 節の受け入れシナリオ。元は ID なし、転記時に付番）。
+- **AC-009**: mixed source で重複なし、両scopeの種別filter、SPEC section更新とlabel切替/削除の反映を既存Python/Rustテストで証明する。同じfixture・embedding条件で旧/新のディスクサイズ・build時間・cold/warm検索時間を記録する。実E5の測定値とfake embeddingの回帰値は区別する（検証方法：原典 Issue #5562 節の成功基準。元は ID なし、転記時に付番）。
+- **AC-010**: Windows 実機連続3回成功は実測後にのみ確定する（検証方法：原典 Issue #7493 節。元は ID なし、転記時に付番）。
 
 ## 非機能要件
 
@@ -134,3 +147,4 @@ ready 表示と検索可用性の再発修正（Issue #7493。原典の追補節
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #5429（コメント格納型 SPEC）から転記。原典の子番号付き FR（FR-5434-1 等）を FR-001〜FR-017 へ付け替え、FR 番号のなかった #5430／#5431／#5432／#7493 の規範内容に FR-018〜FR-021 を付番した。原典 AC-1〜AC-4 を AC-001〜AC-004 へ対応づけた。
+- v2 r1（2026-12-08、#8149）：原典（Issue #5429 のコメント 6224049338）と箇条単位で照合した。切り詰められていた FR-006（対象スコープの列挙が「全スコープ」に置き換わっていた）を原典の全文へ差し替え、原典にあって本ファイルに無かった子 Issue の受け入れシナリオ・成功基準 6 件を AC-005〜AC-010 として原文のまま追加し、対象外に子 Issue ごとの境界 7 項目を原文で追加した。差し替え 1 件、追加 6 件。
