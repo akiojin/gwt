@@ -2,7 +2,7 @@
 id: runtime-daemon
 title: Runtime Daemon (gwtd) — gwt front door と gwtd の責務分界・bundle 更新・状態語彙
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -103,10 +103,10 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 
 ### 2026-05-01 Follow-up: app_runtime split
 
-- **FR-015**: `crates/gwt/src/app_runtime.rs` (現 7445 行) を `crates/gwt/src/app_runtime/` ディレクトリ化し、handler 種別に応じて module を持たなければならない。
+- **FR-015**: `crates/gwt/src/app_runtime.rs` (現 7445 行) を `crates/gwt/src/app_runtime/` ディレクトリ化し、handler 種別に応じて以下の module を持たなければならない: `app_runtime/board.rs`: Board entry / projection 関連 handler (`BoardPostRequest`、`post_board_entry_events` 等) `app_runtime/memory.rs`: memo note / memo persistence 関連 handler `app_runtime/window.rs`: floating window arrange / focus / drag / persistence 関連 handler `app_runtime/migration.rs`: workspace migration prompt / execute 関連 handler `app_runtime/agent.rs`: agent launch / session / lifecycle 関連 handler `app_runtime/wizard.rs`: clone wizard / launch wizard 関連 handler `app_runtime/mod.rs`: `AppRuntime` struct + 共通 dispatch + 残置 handler (推定 ~3000-3500 行)
 - **FR-016**: 各 phase の PR は **single module 抽出 + dispatch 経路 1 箇所のみ変更** とし、blast radius を最小化しなければならない。複数 module を 1 PR で抽出してはならない。
 - **FR-017**: 抽出された handler は新 module 内で `pub(crate) fn handle(&self, ...)` 形式の entry point を持ち、`mod.rs` の `handle_frontend_event` から委譲される構造としなければならない。
-- **FR-018**: Phase 1 (Board handler 抽出) は SPEC-1974 Phase 9 で導入された `target_owners` passthrough 経路を新 `app_runtime/board.rs` に移行し、SPEC-1974 FR-042 / FR-043 との整合を維持しなければならない。
+- **FR-018**: Phase 1 (Board handler 抽出) は SPEC-1974 Phase 9 で導入された `target_owners` passthrough 経路 (現 `app_runtime.rs:145-153, 756-773, 2297-2410`) を新 `app_runtime/board.rs` に移行し、SPEC-1974 FR-042 / FR-043 との整合を維持しなければならない。
 - **FR-019**: Phase 7 (optional) で残部 review を行い、gwtd 側へ移行候補の handler (runtime-state aggregation、coordination-event lifecycle summary、forward bridge) を identify することで、SPEC-2077 主 scope (gwt → gwtd) の actionable plan を作る。
 
 ### 2026-05-11 Follow-up: GWT_BIN_PATH PATH augmentation
@@ -214,3 +214,4 @@ runtime session の状態は `Not Started`（FR-029〜032）、`Idle`（FR-023�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2077 から転記。基底仕様（2026-05-02 版）に、app_runtime split（2026-05-01）、Phase G 分類（2026-05-02、設計資料）、GWT_BIN_PATH（2026-05-11）、Idle（2026-05-21）、Not Started（2026-05-21）、Codex hook（2026-05-24）、#2920 相互参照（2026-05-28）、re-baseline（2026-06-10、FR-044〜046。FR-037〜043 は原典欠番）、#5688 Amendment と Reopen（2026-10-17）、#4193 Amendment（2026-10-23）の各追補を帰属つきで取り込んだ。原典の 2026-05-03 ステータス節（Phase H1 GREEN の PR series と検証記録）は実施記録のため転記対象外とした。
+- v2 r1（2026-12-08、#8149）：機能要件 2 行・受け入れ基準 0 行（計 2 行）の文面を、原典（Issue #2077 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
