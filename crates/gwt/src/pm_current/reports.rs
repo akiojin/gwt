@@ -81,6 +81,7 @@ pub struct PmReportsReader {
     preferences: Option<(SourceStamp, SourceStamp)>,
     inputs: Option<Vec<SourceStamp>>,
     data: Option<PmReportsData>,
+    reports: Option<ReportsPart>,
     version: PmReportsVersion,
 }
 
@@ -92,6 +93,7 @@ impl Default for PmReportsReader {
             preferences: None,
             inputs: None,
             data: None,
+            reports: None,
             version: PmReportsVersion {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 revision: 0,
@@ -160,12 +162,15 @@ impl PmReportsReader {
         inputs.push(SourceStamp::Update(
             serde_json::to_value(update).unwrap_or(Value::Null),
         ));
-        self.poll_with(
+        let mut reports = self.reports.take();
+        let polled = self.poll_with(
             readable.then_some(inputs),
             version,
             gwt_core::timestamp::UtcTimestamp::now(),
-            || load(repo, update),
-        )
+            || load_with(repo, update, &mut reports),
+        );
+        self.reports = reports;
+        polled
     }
 
     pub(super) fn poll_with(
@@ -368,12 +373,20 @@ fn relevant_tree_change(event: &notify::Event, roots: &[PathBuf]) -> bool {
 /// Decisions the PM raised through its reports are bridged into the queue
 /// first, so the snapshot never loses a decision that was already waiting.
 pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
+    sync_decisions(repo);
+    decision_snapshot(repo)
+}
+
+fn sync_decisions(repo: &Path) {
     if let Err(error) = gwt_core::decision_queue::sync_pm_report_decisions(repo) {
         tracing::warn!(
             error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
             "PM report decisions could not be bridged into the decision queue"
         );
     }
+}
+
+fn decision_snapshot(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
     match gwt_core::decision_queue::snapshot(repo) {
         Ok(snapshot) => Some(snapshot),
         Err(error) => {
@@ -386,18 +399,121 @@ pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnap
     }
 }
 
+/// The saved reports, their decision queue and their Board mirror: everything
+/// [`load`] derives from the report stores alone. It is kept between loads so
+/// a Current-card refresh (a session or Issue-cache change) does not decode the
+/// report journal three times and the Board history once more.
+#[derive(Clone)]
+pub(super) struct ReportsPart {
+    stamps: Vec<SourceStamp>,
+    reports: Result<Vec<gwt_core::pm_report::PmReport>, String>,
+    deadline: Option<UtcTimestamp>,
+    decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
+    published: bool,
+}
+
+impl ReportsPart {
+    /// A failed read or Board publish is retried by the next load, exactly as
+    /// the unconditional reload retried it.
+    fn reusable(&self, stamps: Option<&[SourceStamp]>, now: UtcTimestamp) -> bool {
+        stamps == Some(self.stamps.as_slice())
+            && self.reports.is_ok()
+            && self.decisions.is_some()
+            && self.published
+            && self.deadline.is_none_or(|deadline| now < deadline)
+    }
+
+    fn load(repo: &Path) -> Self {
+        #[cfg(test)]
+        tests::observe_reports_part_load();
+        // Stamp before reading: a write that lands during the read is decoded
+        // now and once more by the next load, never missed.
+        let mut stamps = Vec::new();
+        let stamped = [
+            gwt_core::pm_report::reports_path(repo),
+            gwt_core::user_instruction::instructions_path(repo),
+            gwt_core::paths::gwt_home().join("pm-peer-messages.json"),
+        ]
+        .iter()
+        .all(|path| stamp(path, &mut stamps).is_ok());
+        let (reports, deadline) = match gwt_core::pm_report::load_reports_with_deadline(repo) {
+            Ok((reports, deadline)) => (Ok(reports), deadline),
+            Err(error) => (
+                Err(format!("PM reports could not be loaded: {error}")),
+                None,
+            ),
+        };
+        let (decisions, queue_stamped) = load_decisions_stamped(repo, &mut stamps);
+        let published = crate::pm_report_board::publish(repo)
+            .inspect_err(|error| {
+                tracing::warn!(
+                    error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
+                    "PM reports could not be recorded on the Board; the next publish retries"
+                );
+            })
+            .is_ok();
+        Self {
+            stamps,
+            reports,
+            deadline,
+            decisions,
+            // An unreadable stamp cannot prove the stores unchanged.
+            published: published && stamped && queue_stamped,
+        }
+    }
+
+    /// Stat the stores this part was read from; their paths are resolved once.
+    fn restamp(&self) -> Option<Vec<SourceStamp>> {
+        let mut stamps = Vec::new();
+        self.stamps
+            .iter()
+            .all(|saved| match saved {
+                SourceStamp::File(path, _) => stamp(path, &mut stamps).is_ok(),
+                _ => false,
+            })
+            .then_some(stamps)
+    }
+}
+
+/// [`load_decisions`], stamping the queue after the bridge wrote it and before
+/// the snapshot reads it: our own bridge write is not mistaken for a change,
+/// and a later write by anyone else still is.
+fn load_decisions_stamped(
+    repo: &Path,
+    stamps: &mut Vec<SourceStamp>,
+) -> (Option<gwt_core::decision_queue::QueueSnapshot>, bool) {
+    sync_decisions(repo);
+    let stamped = stamp(&gwt_core::decision_queue::queue_path(repo), stamps).is_ok();
+    (decision_snapshot(repo), stamped)
+}
+
+#[cfg(test)]
 fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReportsData {
+    load_with(repo, update, &mut None)
+}
+
+fn load_with(
+    repo: &Path,
+    update: Option<&gwt_core::update::UpdateState>,
+    saved: &mut Option<ReportsPart>,
+) -> PmReportsData {
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut data = PmReportsData::default();
-    match gwt_core::pm_report::load_reports_with_deadline(repo) {
-        Ok((reports, deadline)) => {
-            data.reports = reports;
-            data.refresh_at = deadline;
-        }
-        Err(error) => data.error = Some(format!("PM reports could not be loaded: {error}")),
+    if !saved
+        .as_ref()
+        .is_some_and(|part| part.reusable(part.restamp().as_deref(), now))
+    {
+        *saved = Some(ReportsPart::load(repo));
     }
-    data.decisions = load_decisions(repo);
-    crate::pm_report_board::publish_best_effort(repo);
+    let part = saved.as_ref().expect("reports part was just loaded");
+    match &part.reports {
+        Ok(reports) => {
+            data.reports = reports.clone();
+            data.refresh_at = part.deadline;
+        }
+        Err(error) => data.error = Some(error.clone()),
+    }
+    data.decisions = part.decisions.clone();
     let inventory =
         crate::session_inventory::observe_sessions(repo, &gwt_core::paths::gwt_sessions_dir());
     data.processes = inventory
@@ -457,6 +573,89 @@ fn load(repo: &Path, update: Option<&gwt_core::update::UpdateState>) -> PmReport
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static REPORTS_PART_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn observe_reports_part_load() {
+        REPORTS_PART_LOADS.with(|loads| loads.set(loads.get() + 1));
+    }
+
+    fn reports_part_loads() -> usize {
+        REPORTS_PART_LOADS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn unchanged_report_stores_are_not_decoded_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let first = gwt_core::pm_report::post_report(
+            &repo,
+            gwt_core::pm_report::PmReportKind::Progress,
+            "first",
+            None,
+        )
+        .unwrap();
+        let mut saved = None;
+
+        let data = load_with(&repo, None, &mut saved);
+        assert_eq!(data.reports, vec![first.clone()]);
+        let loads = reports_part_loads();
+        // A Current-card refresh (session or Issue-cache change) reloads the
+        // card only: the report stores are untouched.
+        let again = load_with(&repo, None, &mut saved);
+        assert_eq!(again.reports, vec![first.clone()]);
+        assert_eq!(again.decisions, data.decisions);
+        assert_eq!(reports_part_loads(), loads, "unchanged stores are reused");
+
+        let second = gwt_core::pm_report::post_report(
+            &repo,
+            gwt_core::pm_report::PmReportKind::Progress,
+            "second",
+            None,
+        )
+        .unwrap();
+        let changed = load_with(&repo, None, &mut saved);
+        assert_eq!(changed.reports, vec![first, second]);
+        assert_eq!(reports_part_loads(), loads + 1, "a new report is decoded");
+    }
+
+    #[test]
+    fn a_failed_publish_or_a_due_deadline_decodes_the_report_stores_again() {
+        let now = UtcTimestamp::now();
+        let part = ReportsPart {
+            stamps: Vec::new(),
+            reports: Ok(Vec::new()),
+            deadline: Some(now + time::Duration::seconds(5)),
+            decisions: Some(Default::default()),
+            published: true,
+        };
+        assert!(part.reusable(Some(&[]), now));
+        assert!(!part.reusable(None, now), "an unreadable stamp");
+        assert!(!part.reusable(Some(&[SourceStamp::Trees(1)]), now));
+        assert!(!part.reusable(Some(&[]), now + time::Duration::seconds(5)));
+        let unpublished = ReportsPart {
+            published: false,
+            ..part.clone()
+        };
+        assert!(
+            !unpublished.reusable(Some(&[]), now),
+            "the next poll retries"
+        );
+        let failed = ReportsPart {
+            reports: Err("unreadable".into()),
+            ..part.clone()
+        };
+        assert!(!failed.reusable(Some(&[]), now));
+        let no_queue = ReportsPart {
+            decisions: None,
+            ..part
+        };
+        assert!(!no_queue.reusable(Some(&[]), now));
+    }
 
     #[test]
     fn a_broken_current_status_does_not_hide_saved_reports() {
