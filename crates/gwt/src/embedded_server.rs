@@ -1302,6 +1302,7 @@ mod tests {
         runtime.block_on(send_agent_self_close_acceptance(
             &mut sink,
             direct_acceptance_for_test(events.clone(), "send-timeout-ticket"),
+            // test-hygiene: allow-short-duration Send timeout waited out against a sink that never becomes ready; a longer value only slows the test.
             Duration::from_millis(10),
         ));
 

@@ -757,10 +757,11 @@ mod tests {
             .expect("hold write lease");
         });
         acquired_rx.recv().expect("lease acquired");
+        // test-hygiene: allow-short-duration Hook deadline the call waits out against a lease held until release; a late start only shortens the wait.
+        let hook_budget = std::time::Duration::from_millis(40);
         let started = std::time::Instant::now();
-        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            started + std::time::Duration::from_millis(40),
-        );
+        let _deadline =
+            gwt_core::operation_deadline::ScopedOperationDeadline::enter(started + hook_budget);
 
         let armed = mark_from_prompt(worktree.path(), "session-deadline", "バグを修正して")
             .expect("WouldBlock fallback remains fail-open");
@@ -774,7 +775,7 @@ mod tests {
         // `prompt_write_lease_wait` is a pure function of the ambient deadline,
         // so checking it proves the clamp that the timing was only a proxy for.
         assert!(
-            prompt_write_lease_wait() <= std::time::Duration::from_millis(40),
+            prompt_write_lease_wait() <= hook_budget,
             "the lease wait must be clamped to the hook deadline, not the \
              standalone 300ms wait: {:?}",
             prompt_write_lease_wait()
