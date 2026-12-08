@@ -441,7 +441,6 @@ process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_3706_grok_
 process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|managed_asset_refresh_removes_broken_managed_hermes_credential_links
 process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|missing_upstream_warns_without_blocking_stop
 process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|open_obligation_blocks_until_commit_and_push_readback
-process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|pending_mutation_blocks_stop_before_the_tracked_event_exists
 process-env-write|crates/gwt/src/cli/hook/work_event_settlement_stop_check.rs|unreadable_exact_pending_shard_blocks_stop
 process-env-write|crates/gwt/src/cli/hook/worktree.rs|registered_pm_cd_boundary_survives_an_unrelated_cwd
 process-env-write|crates/gwt/src/cli/index/mod.rs|cancel_issues_records_request_without_bootstrapping_python
