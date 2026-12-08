@@ -3,7 +3,7 @@ id: agent-color-coding
 title: エージェント色分け — AgentId 既定色による 4 サーフェスの色分け表示
 area: gui
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - workspace-persistence
@@ -43,19 +43,50 @@ supersedes_issues:
 
 ### シナリオ 1: 複数エージェントの window 並列運用
 
-異なるエージェントの window を並べても、titlebar 左端のアクセントバーの色で各 window のエージェントを区別できる。
+**前提**: ユーザーが同じプロジェクトで Claude Code 2 窓 / Codex 1 窓を開いている。
+
+**操作**: WebView で workspace を眺める。
+
+**期待結果**:
+
+- Claude Code の 2 窓はいずれも titlebar 左端に黄色のアクセントバーが表示される
+- Codex の 1 窓は titlebar 左端にシアンのアクセントバーが表示される
+- Window List Panel を開くと、各行の左端にも対応色のアクセントバーが表示される
 
 ### シナリオ 2: Launch Wizard の候補選択
 
-Launch Wizard の候補行に候補 AgentId の色ドットが表示され、起動前にエージェントを色で識別できる。
+**前提**: ユーザーが Launch Wizard を開き、Claude / Codex / Gemini / OpenCode / Copilot の builtin 候補行と、必要に応じて config-backed custom agent の候補行が並んでいる。
+
+**操作**: 候補一覧を眺める。
+
+**期待結果**:
+
+- Claude 行の先頭に黄ドット、Codex 行の先頭にシアンドット、以下同様に 5 エージェントそれぞれの既定色ドットが表示される
+- custom agent 行がある場合、その行は builtin rows の後ろに並び、先頭にグレーのドットが表示される
 
 ### シナリオ 3: Board への post 色分け
 
-Board エントリ行の先頭に `origin_agent_id` の色ドットが表示され、投稿元エージェントを区別できる。
+**前提**: Board に Claude / Codex / Gemini それぞれから status post が投稿されている。
+
+**操作**: Board サーフェスを開く。
+
+**期待結果**:
+
+- 各エントリ行の先頭に、post した AgentId に対応する色のドットが表示される
+- AgentId が不明 (`origin_agent_id` が空、または未知) なエントリはドットを表示しない
 
 ### シナリオ 4: 既存セッションの復元互換
 
-`agent_id` を欠く旧形式の `PersistedWindowState` から起動しても panic せず復元できる（FR-007 の serde 互換）。
+**前提**: ユーザーが旧バージョン (agent_id 未導入の persistence) で作成した window 群を持ち、新バージョンを起動する。
+
+**操作**: WebView を起動する。
+
+**期待結果**:
+
+- 永続化ファイルに `agent_id` が欠落していても panic せず起動する
+- `preset.Claude` の window は黄色で復元される
+- `preset.Codex` の window はシアンで復元される
+- `preset.Agent` の window はアクセントバー無し (色無し) で復元される (次回エージェント起動時に `agent_id` が書き込まれる)
 
 ### シナリオ 5: Custom agent の色
 
@@ -106,3 +137,4 @@ Board エントリ行の先頭に `origin_agent_id` の色ドットが表示さ�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2133 から転記。シナリオと成功基準へ AC 番号を付番し、Custom agent 除去（#7026）との差異を注記した。
+- v1 r2（2026-12-08、#8149）：AC-001〜AC-004 が参照するシナリオ 1〜4 の本文を、原典（Issue #2133 の本文）どおりに戻した。v1 r1 ではシナリオ 1〜4 が 1 文に縮約され、前提・操作と期待結果の大半が欠けていた。意味の変更はない。
