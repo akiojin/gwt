@@ -3,7 +3,7 @@ id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on:
   - project-tab-management
@@ -214,6 +214,12 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-060**（原典 AC-PW-014、US-PW-03/FR-PW-004..008）: --no-tray 及び通常 resident で、Continue 未完 lineage/停止完了/未継続 last view のとき、明示 Continue 仕事だけ runtime 継続、未継続終了契約を維持。機械全体の daemon 常設や別 project 自動開始を作らない。
 - **AC-061**（原典 #4647 AC-1〜AC-6）: Remaining project ownership の受け入れは #4647 AC-1〜AC-6 による（ProjectRuntimeState への caches / PM session / pending 状態の帰属、A の close/reopen が B を mutate しないこと、source inventory による direct All-target producers の検出）。詳細は原典 Issue #4647 を正本とする。
 
+### 2026-12-06 追記: native 実機確認を受け入れ基準として明示（non-behavioral） ＞ 受け入れ基準（原典）
+
+- **AC-NV-1**: (host-verification) [SC-016 / T-504 / FR-020, FR-021] 署名済み macOS と installed Windows の実機で、Project の全クライアントが非 focus のとき native / browser 通知が実際に 1 回表示され、該当タブが存在すればクリックで focus、同一プロセスで許可済みクライアントが切断した後の 0 タブ状態ではクリックで per-project URL が新規タブに開く。focus 中タブでの抑止と browser permission 未許可時の degrade も同じ実機で確認し、未対応 platform のリスクを明記する。
+- **AC-NV-2**: (host-verification) [SC-015 / T-604 / FR-023, FR-024, FR-025] macOS・Windows・SNI 対応 Linux の実機で、トレイ `Projects ▸` submenu が open 中 + Recent を running / error 数付きで表示し、再構築後も項目クリックで正しい per-project URL が既定ブラウザで開き、error 発生でトレイアイコンが変化して解消で戻る。OS ごとの結果を記録する。
+- **AC-NV-3**: (host-verification) [T-904] 上記の tray / 通知シナリオについて、対象 OS ごとの User Verification Result を実ユーザーの回答だけから記録する。表示がブロックされた場合に自動 skip しない。
+
 ## 非機能要件
 
 - **NF-001**（原典 NFR-001 isolation）: project-scoped state、terminal input、snapshot、status、projection、migration、close result は ClientScope と Project generation を検証し、別 Project client へ配送・適用しない。
@@ -249,3 +255,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 
 - 2026-12-04: Issue #3287 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：機能要件 8 行・受け入れ基準 0 行（計 8 行）の文面を、原典（Issue #3287 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v2 r2（2026-12-08、#8149）：原典（Issue #3287 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 0 行・受け入れ基準 3 行（計 3 行：AC-NV- 系 3）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-NV-1〜AC-NV-3）。
