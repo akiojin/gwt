@@ -27,7 +27,7 @@ fn env_test_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
 }
 
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
 #[test]
 fn unknown_hook_name_exits_two() {
@@ -445,8 +445,7 @@ fn event_dispatcher_session_start_fails_closed_when_session_toml_is_corrupt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = tempfile::tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", tmp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", tmp.path());
+    let _home = ScopedGwtHome::set(tmp.path());
     let sessions_dir = tmp.path().join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).unwrap();
     std::fs::write(
@@ -455,8 +454,8 @@ fn event_dispatcher_session_start_fails_closed_when_session_toml_is_corrupt() {
     )
     .unwrap();
     let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, "session-corrupt");
-    let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-corrupt");
-    let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-corrupt");
+    let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     let error = event_dispatcher::handle_with_input(
         "SessionStart",
@@ -478,17 +477,17 @@ fn event_dispatcher_user_prompt_fails_open_when_session_toml_is_corrupt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _autonomous_execution =
-        ScopedEnvVar::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
-    let _autonomous_issue = ScopedEnvVar::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
+        ScopedEnvOverride::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+    let _autonomous_issue =
+        ScopedEnvOverride::unset(gwt::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
     let tmp = tempfile::tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", tmp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", tmp.path());
+    let _home = ScopedGwtHome::set(tmp.path());
     let sessions_dir = tmp.path().join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).unwrap();
     std::fs::write(sessions_dir.join("session-corrupt.toml"), "odex\"").unwrap();
     let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, "session-corrupt");
-    let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-corrupt");
-    let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-corrupt");
+    let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     let session_path = sessions_dir.join("session-corrupt.toml");
     let session_before = std::fs::read(&session_path).unwrap();
@@ -514,14 +513,13 @@ fn event_dispatcher_stop_fails_open_when_completed_stop_metadata_is_corrupt() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = tempfile::tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", tmp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", tmp.path());
+    let _home = ScopedGwtHome::set(tmp.path());
     let sessions_dir = tmp.path().join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).unwrap();
     std::fs::write(sessions_dir.join("session-corrupt.toml"), "411253Z\"").unwrap();
     let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, "session-corrupt");
-    let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-corrupt");
-    let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-corrupt");
+    let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     let session_path = sessions_dir.join("session-corrupt.toml");
     let session_before = std::fs::read(&session_path).unwrap();
