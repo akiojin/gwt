@@ -55,6 +55,12 @@ impl RunnerSpawner for RecordingSpawner {
 #[cfg(unix)]
 use gwt_core::test_support::ScopedEnvVar;
 
+/// How often a fixture re-reads a condition that has no notification. Each
+/// loop carries its own bound; no verdict depends on this value.
+#[cfg(unix)]
+// test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
+const POLL: Duration = Duration::from_millis(10);
+
 fn env_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
 }
@@ -413,7 +419,7 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
                     .is_empty(),
             "rebuild spawned a runner while the host-wide heavy lease was held"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
 
     drop(heavy);
@@ -425,7 +431,7 @@ fn default_rebuild_runner_waits_for_host_wide_heavy_lease() {
             join_deadline.elapsed() < Duration::from_secs(20),
             "rebuild did not proceed after the heavy lease was released"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
     rebuild
         .join()
@@ -502,7 +508,7 @@ printf '{\"ok\":false,\"error_code\":\"PUBLISH_FAILED\",\"error\":\"marker fsync
             Instant::now() < started_deadline,
             "owner runner never started"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(POLL);
     }
 
     let joiner_repo = repo.clone();
@@ -523,7 +529,7 @@ printf '{\"ok\":false,\"error_code\":\"PUBLISH_FAILED\",\"error\":\"marker fsync
             Instant::now() < waiter_deadline,
             "equivalent rebuild never joined the owner"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(POLL);
     }
     fs::write(&runner_release, b"release").expect("release fake runner");
 
