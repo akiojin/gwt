@@ -124,7 +124,6 @@ crates/gwt/src/app_runtime/persist_dispatcher.rs|durable_workspace_barrier_order
 crates/gwt/src/app_runtime/persist_dispatcher.rs|enqueue_burst_does_not_wait_for_blocked_disk_write|letburst_done=burst_done_rx.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/app_runtime/persist_dispatcher.rs|enqueue_burst_does_not_wait_for_blocked_disk_write|letwrite_started=write_started_rx.recv_timeout(Duration::from_secs(5))|1
 crates/gwt/src/app_runtime/persist_dispatcher.rs|wait_idle|letdeadline=Instant::now()+timeout|1
-crates/gwt/src/app_runtime/persist_dispatcher.rs|worker_waits_full_coalesce_window_before_writing|assert!(elapsed>=Duration::from_millis(50),,)|1
 crates/gwt/src/app_runtime/pty_io.rs|hold_process_close_finalizer_worker_for_test|started_receiver.recv_timeout(Duration::from_secs(5)).expect()|1
 crates/gwt/src/app_runtime/tests.rs|dispatch_launch_materialization_request|wait_for_recorded_event(label,recorded_events,|events||1
 crates/gwt/src/app_runtime/tests.rs|drain_pm_worktree_preparation|wait_for_recorded_event(,recorded_events,|events||1
@@ -220,8 +219,6 @@ crates/gwt/src/board_read_receipts.rs|issue_3713_pm_prompt_child_inherits_deadli
 crates/gwt/src/board_read_receipts.rs|issue_3713_pm_prompt_deadline_returns_while_controlled_decoder_is_blocked|entered_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()|1
 crates/gwt/src/board_read_receipts.rs|issue_3713_pm_prompt_deadline_returns_while_controlled_decoder_is_blocked|letdeadline=Instant::now()+std::time::Duration::from_millis(100)|1
 crates/gwt/src/board_read_receipts.rs|issue_3713_pm_prompt_deadline_returns_while_controlled_decoder_is_blocked|letearly_result=result_rx.recv_timeout(std::time::Duration::from_secs(5))|1
-crates/gwt/src/board_remote/http.rs|scoped_operation_deadline_bounds_cold_remote_client_construction|assert!(started.elapsed()<Duration::from_millis(250))|1
-crates/gwt/src/board_remote/http.rs|scoped_operation_deadline_bounds_remote_board_requests|assert!(started.elapsed()<Duration::from_millis(250))|1
 crates/gwt/src/cli/action_obligation.rs|prompt_lease_wait_is_bounded_by_the_hook_operation_deadline|release_rx.recv_timeout(std::time::Duration::from_secs(2)).expect()|1
 crates/gwt/src/cli/build.rs|receive_abort|self.abort_rx.recv_timeout(Duration::from_secs(2)).expect()|1
 crates/gwt/src/cli/build.rs|receive|self.request_rx.recv_timeout(Duration::from_secs(2)).expect()|1
@@ -330,8 +327,6 @@ crates/gwt/src/cli/execution_state.rs|leased_active_binding_times_out_session_co
 crates/gwt/src/cli/execution_state.rs|settle_refuses_with_retry_while_lease_is_held|let_=release_rx.recv_timeout(std::time::Duration::from_secs(10))|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|load_user_prompt_board_read_inline_with|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now()+USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,)|1
 crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_board_read_inherits_deadline_and_fails_open|assert!(deadline.saturating_duration_since(std::time::Instant::now())<=USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE)|1
-crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_reminder_state_write_requires_settlement_budget|assert!(!prompt_reminder_write_has_budget(,Some(Instant::now()+std::time::Duration::from_millis(50)),))|1
-crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_reminder_state_write_requires_settlement_budget|assert!(prompt_reminder_write_has_budget(,Some(Instant::now()+std::time::Duration::from_millis(150)),))|1
 crates/gwt/src/cli/hook/event_dispatcher.rs|issue_4686_prompt_reads_board_while_the_writer_lock_is_held|release_rx.recv_timeout(Duration::from_secs(30)).expect()|1
 crates/gwt/src/cli/hook/known_workarounds.rs|exceeding_the_time_budget_falls_back_to_the_unchanged_denial|assert!(started.elapsed()<Duration::from_secs(2),)|1
 crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_5391_a_hundred_prompts_preserve_prior_freshness_without_repeating_a_failed_refresh|let_deadline=gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now()+std::time::Duration::from_secs(30),)|1
@@ -350,9 +345,7 @@ crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_aut
 crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_authenticated_gui_ack|letmessage=tokio::time::timeout(std::time::Duration::from_secs(5),socket.next()).await.expect().expect().expect()|1
 crates/gwt/src/cli/issue.rs|windows_launch_now_persists_priority_and_reports_authenticated_gui_ack|letmutsocket=tokio::time::timeout(std::time::Duration::from_secs(5),tokio_tungstenite::accept_hdr_async(stream,|request:&tokio_tungstenite::tungstenite::handshake::server::Request,response:tokio_tungstenite::tungstenite::handshake::server::Response||1
 crates/gwt/src/cli/json_envelope.rs|pane_name_waits_for_its_exact_assigned_result_without_a_target_claim|let(stream,_)=tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD,listener.accept()).await.expect().unwrap()|1
-crates/gwt/src/cli/pane.rs|read_pane_snapshot_uses_one_absolute_completion_deadline|assert!(started.elapsed()<Duration::from_millis(500),)|1
 crates/gwt/src/cli/pane.rs|request_window_list_outlasts_a_multi_second_backend_stall|matchtokio::time::timeout(Duration::from_millis(200),socket.next()).await|1
-crates/gwt/src/cli/pane.rs|self_pane_close_absolute_deadline_is_not_extended_by_unrelated_frames|assert!(started.elapsed()<Duration::from_millis(500),,started.elapsed())|1
 crates/gwt/src/cli/search.rs|run_reports_stale_metadata_and_not_ready_exit|assert!(std::time::Instant::now()<deadline,)|1
 crates/gwt/src/cli/search.rs|run_reports_stale_metadata_and_not_ready_exit|letdeadline=std::time::Instant::now()+std::time::Duration::from_secs(20)|1
 crates/gwt/src/cli/trusted_store.rs|write_lease_refuses_second_writer_with_explicit_retry|let_=release_rx.recv_timeout(Duration::from_secs(10))|1
