@@ -2,7 +2,7 @@
 id: development-build-profiles
 title: 開発・テストビルドの Cargo プロファイル（デバッグ情報の軽量化と rust-lld）
 area: ci
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -53,7 +53,7 @@ supersedes_issues: []
 
 ## 受け入れ基準
 
-- **AC-001**: 採用プロファイルのもとで対象のパニック捕捉テストが通過し、`RUST_BACKTRACE=full` の出力に workspace のフレームが指定位置（test/unit/terminal.rs:106 と test/unit/terminal.rs:111）で残る（検証方法：テスト実行とバックトレース出力の確認）
+- **AC-001**: 採用したプロファイルとリンカのもとで、既存のパニック捕捉テスト `cli::hook::envelope::tests::stop_additional_context_panics_in_debug_and_falls_back_in_release` が `RUST_BACKTRACE=full` で通過し、バックトレースに workspace のフレームが `crates/gwt/src/cli/hook/envelope.rs:178`、`:246`、`:360` で残る（パニックのヘッダー以外にも file／line 情報があることの確認）（検証方法：テスト実行とバックトレース出力の確認）
 - **AC-002**: 採用変更のローカル受け入れ（Windows フルテスト、バックトレース位置確認、release ビルド）が全て通過する（検証方法：各コマンドの実行結果）
 - **AC-003**: プロファイル／リンカ設定に触る変更の CI で比較がジョブサマリと成果物に出力され、`valid_for_comparison` が false の比較が受け入れ証拠として使われていない（検証方法：CI ジョブサマリと成果物の確認）
 
@@ -67,12 +67,25 @@ supersedes_issues: []
 
 ## 設計
 
-採用判定の計測要約（2026-07-12、Windows ホスト、冷間 `cargo test --no-run` のペアサンプル。詳細と記録 ID は原典 `docs/build-profiles.md` と verify store に残る）:
+採用判定の計測要約（原典 `docs/build-profiles.md`。記録 ID の詳細は verify store に残る）。
 
-- 保持した変更（FR-001〜FR-003 の組）：冷間時間の中央値 34.45% 短縮、target 容量 75.51% 削減。バックトレースは行テーブルのみで workspace のファイル・行が解決し、対象テストも通過した。
-- 候補の判定：A（`debug = 1`）は改善 5.07% でしきい値未満のため不採用。B（`debug = "none"`）は 28.20% 改善したがバックトレースの位置情報を失うため不採用。C（`split-debuginfo = "packed"`）は容量が 8.54% 増えたため不採用。D（rust-lld 単独）は片方のサンプルが 16.92% 悪化したため単独では不採用（保持した組の中では両サンプルとも改善した）。E（`codegen-units = 256`）は 6.36% でしきい値未満のため不採用。
-- CI 観測の証跡：PR #4827 の Linux Build／Windows Check 双方で比較が生成され、候補側の run が `valid_for_comparison` の解釈条件を満たした。
+プロファイルの比較は 2026-10-02 に Windows で計測した（source `31d91a720`、Rust 1.95.0、LLVM 22.1.2、`CARGO_BUILD_JOBS=8`）。冷間の各 run は、レジストリとツールチェーンがキャッシュ済みの状態で、別々の空の target ディレクトリを使った。コマンドは `cargo test -p gwt --no-run --locked`（その target ディレクトリと候補のプロファイル上書きつき）。warm の run は同じコマンドを直後に繰り返した。4 つの候補はすべて既定の MSVC リンカを使った。
+
+| 候補 | 冷間の秒数（2 run） | warm の秒数（2 run） | target の平均バイト数 |
+| --- | --- | --- | ---: |
+| Original full debug | 291.199 / 347.237 | 1.173 / 1.112 | 22,614,207,216 |
+| Workspace line tables only | 240.946 / 256.411 | 1.089 / 1.076 | 13,015,222,492 |
+| Dependency debug disabled | 265.313 / 272.186 | 1.151 / 1.122 | 15,522,693,670 |
+| Both profile changes | 210.419 / 208.102 | 1.111 / 1.073 | 5,537,599,791 |
+
+- 2 つのプロファイル変更を合わせた候補は、冷間時間の平均を 319.218 秒から 209.260 秒へ短縮し（34.45%）、target 容量を 75.51% 削減した。workspace のみ・依存のみの冷間平均の短縮は 22.10% と 15.81%。合わせた候補はペアサンプルの両方で 10% の採用しきい値を超えた（27.74% と 40.07%）。2026-10-01 の PM 裁定により、2 つのプロファイル設定は 1 つの候補として評価してよい。しきい値未満で残した候補はない。1 秒前後の warm の値からは、意味のある速度改善は言えない。記録：`vrr-e7290e38c9a94845a880f3af4754da80`。
+- 容量は target ディレクトリ配下のファイル長の合計で（ハードリンクされたパスは別々に数える）、割り当て済みディスクブロックではない。
+- リンカの比較：プロファイル採用後、`gwtd` バイナリを MSVC 14.50.35717 と `rust-lld` で交互に 2 回ずつリンクした（Rust のコンパイルと Cargo のオーバーヘッドを除いた、リンカ自身の `/TIME` の総経過時間）。MSVC は 2.484／2.500 秒（平均 2.492 秒）、rust-lld は 1.736／1.761 秒（平均 1.7485 秒）。平均リンク時間の 29.84% 短縮が 10% の採用しきい値を超えるため、`rust-lld` を残した。記録：`vrr-c1bfce5838104597b6eff7bfbff0e604`。
+- 最終の組（両プロファイルと `rust-lld`）：同じ source での独立した空 target の run は、冷間 200.51 秒、warm 1.31 秒、target 5,597,305,665 バイト。元の 2 run の冷間平均より 37.19% 速い。採用を決めるのは、上のプロファイル比較とリンカ比較である。
+- バックトレース：採用したプロファイルとリンカのもとで、workspace のフレームが `crates/gwt/src/cli/hook/envelope.rs:178`、`:246`、`:360` に残った（AC-001）。
+- CI 観測の証跡（Issue #4824 のコメント 5940385210・5940928533、2026-10-01）：PR #4893 の Build run 36923113467 で、成果物 `build-profile-Linux`／`build-profile-Windows` の双方が `source_restored=true`、`valid_for_comparison=true`、4 run、終了コードすべて 0 だった（冷間は Linux 325.284 秒 → 240.543 秒、Windows 440.810 秒 → 229.173 秒）。マージ後の最終 run の Windows の再計測は 15 分の上限内に before の組しか得られず `valid_for_comparison=false` となり、受け入れ証拠から除外された。
 
 ## 変更履歴
 
 - v1 r1（2026-12-04）：`docs/build-profiles.md`（Issue #4824）から移行（初版）。原典に基準 ID がないため FR-001〜FR-007・AC-001〜AC-003 を転記時に付番した（対応は MIGRATION.md の対応表に記録）。
+- v2 r1（2026-12-08、#8149）：AC-001 と設計節の計測要約を原典（`docs/build-profiles.md`、CI 観測の証跡は Issue #4824 のコメント 5940385210・5940928533）から転記し直した。v1 の AC-001 のバックトレース位置（`test/unit/terminal.rs:106`／`:111`）と、設計節の日付 2026-07-12・候補 A〜E とその数値・PR #4827 は原典に無かった（原典は `crates/gwt/src/cli/hook/envelope.rs:178`／`:246`／`:360`、2026-10-02、候補 4 つとリンカ比較、PR #4893）。FR-001〜FR-007、AC-002・AC-003 は変えていない。
