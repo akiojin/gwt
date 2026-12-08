@@ -2,7 +2,7 @@
 id: autonomous-work-model
 title: Autonomous 時代の作業モデル（Issue / Execution 2概念・Issue Monitor 主実行）
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -36,6 +36,7 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 - offline／GitHub 非接続／local-only リポジトリのサポート
 - 1 worktree に複数 session を同居させる session 多重化基盤
 - `pr.close`、lifecycle operation による Monitor stop／requeue・claim 解放・label の暗黙変更、複数 label の一括 remove と全 label 集合の置換、expected-revision／CAS protocol、lifecycle mutation の GUI／TUI surface
+- 自由文 comment と lifecycle mutation の複合 transaction（原典 2026-09-15 Amendment の Out of Scope）
 
 ## 用語
 
@@ -130,20 +131,20 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 ### 基本モデル（原典 Acceptance Scenarios 1〜6）
 
-- AC-001:（原典シナリオ 1）intake session から Issue を登録して monitor への launch を選ぶと、名前付きブランチを 1 本も作らずに Issue が GitHub に作成され、Issue Monitor が `work/issue-N` を起動時作成して実行を開始する（intake 廃止後は Execution 単発起動＋登録経路に読み替える）
-- AC-002:（原典シナリオ 2）session 終了時に ephemeral worktree が自動破棄され、`git worktree list` / `git branch` に由来の残骸が存在しない
-- AC-003:（原典シナリオ 3）discussion notes / memory が別の worktree・別のブランチから git merge を介さず参照でき、durable な決定は GitHub の Issue/SPEC 側に存在する
-- AC-004:（原典シナリオ 4）Start Work 縮退後も Shell 起動・SelectExistingBranch・NeedsHuman の手動 Launch・Paused resume が従来どおり機能する
-- AC-005:（原典シナリオ 5）GitHub への Issue 作成権限がない環境で登録を試みると、エラー理由が明示され fallback 導線が提示される
-- AC-006:（原典シナリオ 6）active project root が `.git` を持たない workspace home でも、Issue Monitor の scan／launch が resolved child bare repo / main worktree root で remote を解決し、`.git` 不在エラーで止まらない
+- AC-001:（原典シナリオ 1）**intake 登録→monitor 実行**: Given intake session を起動している, when その agent に investigation Issue を登録させ monitor への launch を選ぶ, then 名前付きブランチを 1 本も作らずに Issue が GitHub に作成され、Issue Monitor が `work/issue-N` を起動時作成して実行を開始する。（intake 廃止後は Execution 単発起動＋登録経路に読み替える）
+- AC-002:（原典シナリオ 2）**intake 残骸ゼロ**: Given intake session で登録・discussion を行った, when session を終了する, then その ephemeral worktree は自動破棄され、`git worktree list` / `git branch` に intake 由来の残骸が存在しない。
+- AC-003:（原典シナリオ 3）**scratch の branch 非依存**: Given intake session で discussion notes / memory を記録した, when 別の worktree・別のブランチから同じ repo を開く, then 同じ notes / memory が（git merge を介さずに）参照できる。durable な決定は GitHub の Issue/SPEC 側に存在する。
+- AC-004:（原典シナリオ 4）**Start Work 縮退後の残余導線**: Given Start Work の「Issue 無し新規作業」入口が縮退済み, when Shell 起動・既存リモートブランチ継続（SelectExistingBranch）・NeedsHuman の手動 Launch・Paused resume を行う, then いずれも従来どおり機能する。
+- AC-005:（原典シナリオ 5）**権限エラーの明示**: Given GitHub への Issue 作成権限がない環境で intake session を使う, when 登録を試みる, then エラーが握り潰されずに理由が明示され、fallback（手動での Issue 作成 / ad-hoc 経路）への導線が提示される。
+- AC-006:（原典シナリオ 6）**workspace home からの Issue Monitor scan/launch**: Given active project root が `.git` を持たない workspace home で、その配下に child bare repo が存在する, when Issue Monitor が scan または launch 前に GitHub remote を解決する, then `git remote get-url origin` は workspace home 直下ではなく resolved child bare repo / main worktree root で実行され、`.git` 不在エラーで scan/launch が止まらない。
 
 ### spike（原典シナリオ 7〜11、withdrawn）
 
-- AC-007:（原典シナリオ 7）spike session を昇格せずに終了すると worktree が自動破棄され残骸が無い
-- AC-008:（原典シナリオ 8）spike の昇格で Issue 登録と `work/issue-N` 作成が行われ、同一セッションが in-place で続行できる
-- AC-009:（原典シナリオ 9）昇格時の Issue 作成失敗でエラー理由が明示され、spike の作業内容は失われない
-- AC-010:（原典シナリオ 10）複数の spike session が各独自 worktree で隔離される
-- AC-011:（原典シナリオ 11）hook gate が session 種別で出し分けられ、spike では編集が許可され intake ではブロックされる
+- AC-007:（原典シナリオ 7）**spike 残骸ゼロ**: Given spike session を起動して編集した, when 昇格せずに session を終了する, then worktree は自動破棄され `git worktree list` / `git branch` に残骸が無い。未コミット/未昇格の変更が残る場合は安全側（確認または退避）に倒す（FR-002 準用）。
+- AC-008:（原典シナリオ 8）**spike→in-place 昇格**: Given spike session で成果が出た, when 昇格を実行する, then agent が文脈付きの Issue を登録し、現 HEAD から `work/issue-N` ブランチが作成され、同一セッションがそのまま実装〜PR まで続行できる。
+- AC-009:（原典シナリオ 9）**昇格時登録失敗の明示**: Given GitHub への Issue 作成が失敗する環境, when 昇格を実行する, then エラー理由が明示され、spike の作業内容は失われない（FR-011 準用）。
+- AC-010:（原典シナリオ 10）**並行 spike**: Given 複数の spike session を起動する, when 並行して作業する, then 各 session は独自 worktree で隔離される（FR-012 準用）。
+- AC-011:（原典シナリオ 11）**hook gate の出し分け**: Given spike session と intake session, when 実装ファイルを編集する, then spike では owner 無しでも編集が許可され、intake では従来どおりブロックされる。
 
 ### Recoverable Intake lifecycle（原典 AS-I12〜AS-I17）
 
@@ -194,12 +195,12 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 ### 成功基準（原典の成功基準群）
 
-- AC-044: intake session で「タイトル 1 行の Issue 登録 → monitor への launch 引き渡し」完了までに名前付きブランチが 1 本も作成されないことを統合テストで検証する
-- AC-045: session 終了後に `git worktree list` へ由来エントリが残らないことを lifecycle テストで検証する
+- AC-044: intake session で「タイトル 1 行の Issue 登録 → monitor への launch 引き渡し」が完了するまでに、名前付きブランチが 1 本も作成されないことを統合テストで検証（`git branch --list 'work/*'` 差分ゼロ）。
+- AC-045: intake session 終了後に `git worktree list` へ intake 由来のエントリが残らないことを lifecycle テストで検証。
 - AC-046: scratch 移行後、2 つの異なる worktree から同一の discussion notes / memory が読めることをテストで検証する（git merge 不要）
 - AC-047: Start Work 縮退後の残余導線（Shell / SelectExistingBranch / NeedsHuman Launch / resume）の非回帰テストが GREEN である
 - AC-048: `cargo test -p gwt -p gwt-core --all-features` 全 PASS、`cargo clippy --workspace --all-targets --all-features -- -D warnings` clean である
-- AC-049: 権限エラー時に固有の理由がユーザー向けメッセージに含まれることをテストで検証する
+- AC-049: 権限エラー時に固有の理由（例: personal repo restrictions）がユーザー向けメッセージに含まれることをテストで検証。
 - AC-050: workspace home を active project root とする Issue Monitor の remote 解決が child bare repo / main worktree root の `origin` を読めることを unit test で検証する
 - AC-051: spike lifecycle 統合テストで起動→編集→破棄の branch / worktree 残骸がゼロである（withdrawn scope の歴史基準）
 - AC-052: promotion e2e テストで Issue 登録 + `work/issue-N` 作成 + Work 出現 + 同一セッション継続が成立する（withdrawn scope の歴史基準）
@@ -214,10 +215,14 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 - AC-061: clean な recoverable Intake が reconcile-before-prune を生き残り、記録済み provider session と base を resume する
 - AC-062: legacy unknown-close 候補が自動起動なしで Quick Start に表示される
 - AC-063: 検証証跡が現在の develop 由来実装から生成され、#1921 Phase 73 と Issue #1681 に cross-link される
-- AC-064: 統合テストで (a) ready なら自動起動→PR 作成→Resolved(PR)、(b) not-ready なら `NotReady` と理由表示、(c) PR 後の CI 失敗で自動再キュー、(d) merge 検知で Done が人手ゼロで回る
+- AC-064: 統合テスト: ユーザーが Issue を登録するだけで (a) ready なら自動起動→PR 作成→Resolved(PR)、(b) not-ready なら `NotReady` と「plan/tasks の整備が必要（gwt-plan-spec）」、(c) PR 後の CI 失敗で自動再キュー、(d) merge 検知で Done、が人手ゼロで回る。
 - AC-065: GUI 全サーフェスのユーザー向け文言に「Workspace」が出現しない（内部 API・ファイル・互換オペレーション名は対象外）
 - AC-066: スロット解放が merge 検知時ではなく PR 作成時に行われる
 - AC-067: 単発起動が Execution サーフェスから Issue 登録なしで行える
+
+### Phase 15 lifecycle projection boundary（原典 2026-08-10 Clarification）
+
+- AC-068:（原典 2026-08-10 Clarification 第 3 項、元は ID なし、転記時に付番）Phase 12 T-110..T-113 が `Resolved(PR)` / `Done` の producer を導入するときは、同じ `KnowledgeListItem` 投影・Issue サーフェス描画契約へ両状態を追加し、既存 state と unknown-state fallback の非回帰を Phase 12 側の受け入れとして検証する。
 
 ## 非機能要件
 
@@ -253,3 +258,4 @@ Issue #3376 の delivery boundary（2026-09-19）: close/reopen の基本形と 
 
 - 2026-12-04: Issue #3214 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：機能要件 20 行・受け入れ基準 12 行（計 32 行）の文面を、原典（Issue #3214 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3214 のコメント 4921751849）と照合し、要約・切り詰めになっていた受け入れ基準 15 行（原典シナリオ 1〜11 の AC-001〜AC-011、成功基準の AC-044・AC-045・AC-049・AC-064）を原典の全文に差し替えた。原典にあって仕様に無かった 2026-08-10 Clarification の第 3 項を AC-068 として、2026-09-15 Amendment の Out of Scope の 1 項目（自由文 comment と lifecycle mutation の複合 transaction）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
