@@ -169,6 +169,12 @@ impl EnvLock {
     pub fn is_poisoned(&self) -> bool {
         self.inner.is_poisoned()
     }
+
+    /// Whether the current thread holds this lock. Fixtures that write the
+    /// process environment assert it instead of trusting a caller convention.
+    pub fn held_by_current_thread(&self) -> bool {
+        ENV_LOCK_DEPTH.with(Cell::get) > 0
+    }
 }
 
 /// Guard returned by [`EnvLock::lock`]. Releasing the outermost one releases
@@ -1374,6 +1380,7 @@ mod tests {
                         // forked child only sleeps before it execs.
                         unsafe {
                             command.pre_exec(|| {
+                                // test-hygiene: allow-short-duration Widens the child's fork-to-exec window; no assertion reads it.
                                 std::thread::sleep(std::time::Duration::from_millis(2));
                                 Ok(())
                             });

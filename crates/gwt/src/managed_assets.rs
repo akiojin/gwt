@@ -250,7 +250,7 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
 ) -> io::Result<T> {
     let Some(config_path) = process_stable_codex_config_path_for_worktree_with(
         worktree,
-        std::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
         gwt_core::paths::home_dir().as_deref(),
     ) else {
         return cleanup();
@@ -276,7 +276,7 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
 /// Relative process homes keep their existing user-owned lifecycle.
 pub fn garbage_collect_shared_codex_hook_trust() -> io::Result<usize> {
     let Some(config_path) = process_stable_codex_config_path_with(
-        std::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
         gwt_core::paths::home_dir().as_deref(),
     ) else {
         return Ok(0);
@@ -2052,6 +2052,8 @@ fn same_path(left: &Path, right: &Path) -> bool {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use gwt_core::test_support::ScopedEnvOverride;
+
     use super::{
         is_bunx_temp_executable, is_named_gwt_binary, is_named_gwtd_binary,
         is_worktree_local_build_binary, normalized_path_segments,
@@ -2732,12 +2734,9 @@ mod tests {
 
     #[test]
     fn shared_codex_hook_collection_uses_the_process_home() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let codex_home = dir.path().join("shared-codex");
-        let _codex_home = gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
         let worktree = tempfile::tempdir().unwrap();
         gwt_skills::generate_codex_hooks(worktree.path()).unwrap();
         let config = codex_home.join("config.toml");
@@ -2793,17 +2792,13 @@ mod tests {
 
     #[test]
     fn cleanup_ignores_a_process_codex_home_inside_the_removed_worktree() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let worktree = dir.path().join("worktree");
         let nested_codex_home = worktree.join(".codex");
         std::fs::create_dir_all(&nested_codex_home).expect("create nested Codex home");
         std::fs::write(nested_codex_home.join("config.toml"), "projects = [\n")
             .expect("write malformed nested config");
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &nested_codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &nested_codex_home);
 
         super::cleanup_worktree_with_codex_project_trust(&worktree, || {
             std::fs::remove_dir_all(&worktree)
@@ -2816,9 +2811,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cleanup_detects_an_uncreated_nested_codex_home_through_a_symlink_alias() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let real_parent = dir.path().join("real");
         let worktree = real_parent.join("worktree");
@@ -2826,8 +2818,7 @@ mod tests {
         let alias_parent = dir.path().join("alias");
         std::os::unix::fs::symlink(&real_parent, &alias_parent).expect("create parent alias");
         let aliased_codex_home = alias_parent.join("worktree/.codex");
-        let _codex_home =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", &aliased_codex_home);
+        let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &aliased_codex_home);
 
         super::cleanup_worktree_with_codex_project_trust(&worktree, || {
             if worktree.join(".codex").exists() {

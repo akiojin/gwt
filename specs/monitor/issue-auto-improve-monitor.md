@@ -3,7 +3,7 @@ id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -226,6 +226,10 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-173: ラベルと claim が食い違った場合は claim を正とする。ラベルはキャッシュである
 - FR-174: ラベル付与・削除の失敗は投入操作を失敗させない。ラベルは最適化である
 
+### 起動・立て直しの決定者の一本化（#7007 項目219、2026-12-05 バッチ B11 で統合）
+
+- FR-175: セッションの起動と立て直しの実行は Monitor だけが行う。PM は検知と判断材料の用意までを担い、起動が要ると判断したら型つき操作で Monitor へ依頼する（#7007 項目159の PM の権限は、この「依頼できる」形で持つ）。#7007 項目150・163の「PM が立て直す」「自動で立て直す」は、実行主体を Monitor と読み替える。手動の起動ウィザードは、人が Monitor の代わりに起動する経路として位置づけ、自動起動と同じ項目立てで起動する（#7007 項目219）
+
 ### Issue 接頭辞付き FR 系列（原典の ID をそのまま保持）
 
 - FR-4328-1（#4328 scan 観測より後の launch を保持する）: canvas 観測後に確定した launch に対して、その古い観測の不在・停止・idle を根拠に close、binding 削除、slot 解放を行わない。GUI と daemon の双方で成立すること
@@ -326,6 +330,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AC-043:（Addendum 群）nonblocking Monitor launch completion（#5596）、pending-delivery pane ownership（#5642）、daemon scan observability（#5644）が成立する
 - AC-044:（Addendum 群）claim admission と accounting diagnostics（#5002）、active wait と Stop compatibility（#5630）、max active commits と provenance（#5026）が成立する
 - AC-045:（Addendum 群）closed-window binding release（#5783）、duplicate admission 前の recovery（#5840）、open PR 待機中の再 launch 抑止（#4157）、scan failure diagnostics（#3924）、transient launch delivery 復旧（#3642）、same-Issue startup context（#4241）、quota recovery（#4227 系）、concurrent build/verify load 下の launch（#6393）、Session rebind（#4131）、hook correlation（PM0453/0454）、materialization convergence（#6861）、multipart artifact readiness（#6880）、priority provenance（#5083）が成立する
+- AC-046: セッションの起動と立て直しは Monitor だけが実行し、PM は検知と判断材料の用意と、型つき操作での依頼だけを行う。手動の起動ウィザードからも、自動起動と同じ項目立てで起動できる。（検証方法：起動・立て直しの実行主体の確認）（#7007 項目219）
 
 ## 非機能要件
 
@@ -354,3 +359,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 ## 変更履歴
 
 - 2026-12-04: Issue #3165 から転記（version 1, revision 1）
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B11 として、項目219（起動・立て直しの決定者は Monitor に一本化）を統合し、FR-175・AC-046 を追記した。対応表は specs/MIGRATION.md を参照。

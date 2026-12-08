@@ -391,7 +391,7 @@ mod tests {
             if !alive(pid) {
                 return true;
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         !alive(pid)
     }
@@ -452,7 +452,7 @@ mod tests {
                     break;
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let grandchild_pid = grandchild_pid.expect("grandchild recorded its pid");
         assert!(alive(grandchild_pid), "grandchild should be running");

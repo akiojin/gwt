@@ -10,21 +10,6 @@
 # Entries are keyed by enclosing function rather than by line number, so
 # unrelated edits above a violation do not churn this file. Once a listed
 # context stops violating, its row must be deleted or the gate fails.
-short-wall-clock|crates/gwt-core/src/index_coordinator.rs|wait_until
-short-wall-clock|crates/gwt-core/src/operation_deadline.rs|contended_file_lock_stops_at_the_shared_deadline
-short-wall-clock|crates/gwt-core/src/process_console/spawn.rs|wait_for_process_exit
-short-wall-clock|crates/gwt-core/src/test_support.rs|write_executable_script_is_immediately_executable_under_concurrent_forks
-short-wall-clock|crates/gwt-core/src/update.rs|wait_for_pid_exit_times_out_while_process_runs
-short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|<module>
-short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|refresh_broker_coalesces_one_thousand_quiet_events_to_latest_snapshot_and_deadline
-short-wall-clock|crates/gwt-core/tests/index_coordinator.rs|run_helper_role
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_coalesces_into_a_running_issue_job
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_publishes_failure_when_spawn_is_impossible
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_runs_issue_index_through_the_coordinator
-short-wall-clock|crates/gwt-core/tests/issue_refresh.rs|python_runner_spawner_survives_runner_failure
-short-wall-clock|crates/gwt-core/tests/logging_init.rs|init_writes_tracing_events_as_jsonl_to_gwt_log
-short-wall-clock|crates/gwt-core/tests/process_console_filter.rs|process_line_events_are_excluded_from_canonical_log_file
 short-wall-clock|crates/gwt/src/app_runtime/persist_dispatcher.rs|suppresses_identical_snapshot_while_pending
 short-wall-clock|crates/gwt/src/app_runtime/persist_dispatcher.rs|worker_waits_full_coalesce_window_before_writing
 short-wall-clock|crates/gwt/src/app_runtime/tests.rs|wait_for_active_work_prepare_completions
@@ -35,28 +20,6 @@ short-wall-clock|crates/gwt/src/board_remote/http.rs|scoped_operation_deadline_b
 short-wall-clock|crates/gwt/src/board_remote/http.rs|scoped_operation_deadline_bounds_remote_board_requests
 short-wall-clock|crates/gwt/src/cli/action_obligation.rs|prompt_lease_wait_is_bounded_by_the_hook_operation_deadline
 short-wall-clock|crates/gwt/src/cli/build.rs|drop
-short-wall-clock|crates/gwt/src/cli/daemon/client.rs|subscribed_client_receives_published_broadcast_events
-short-wall-clock|crates/gwt/src/cli/daemon/mod.rs|spawn_fake_subscribe_daemon
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|a_disconnected_caller_reclaims_its_verification_child_immediately
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|authority_retry_state_load_does_not_block_the_tokio_worker
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|completed_scan_cannot_wait_past_deadline_for_prefs_lock_then_commit
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|execute_once_the_program_is_not_busy
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|heal_loop_restores_deleted_descriptor_while_serving
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|off_lock_timeout_retries_and_commits_revocation_after_unlock
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|outer_effect_watchdog_retains_exact_attempt_until_started_executor_joins
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|outer_scan_watchdog_keeps_started_blocking_task_as_single_flight_owner
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|pending_off_is_barrier_to_reenable_without_permit_aba
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|production_server_shutdown_waits_for_authority_revocation_and_reaps_child
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|spawn_issue_monitor_effect
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|wait_for_live_fake_gh_owner
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|wait_for_marker_count
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|wait_for_path
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|wait_until_ready
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|wait_until_zombie
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|worker_off_during_blocked_arm_serializes_compensating_disarm
-short-wall-clock|crates/gwt/src/cli/daemon/server.rs|worker_stays_starting_until_the_local_fallback_lease_is_released
-short-wall-clock|crates/gwt/src/cli/daemon/verification_spawn.rs|dropping_the_child_reclaims_grandchildren_too
-short-wall-clock|crates/gwt/src/cli/daemon/verification_spawn.rs|wait_until_gone
 short-wall-clock|crates/gwt/src/cli/execution_state.rs|leased_active_binding_times_out_session_contention_and_retries_without_stranding_owner
 short-wall-clock|crates/gwt/src/cli/hook/board_reminder/mod.rs|user_prompt_reminder_state_write_requires_settlement_budget
 short-wall-clock|crates/gwt/src/cli/hook/event_dispatcher.rs|drop

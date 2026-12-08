@@ -3,7 +3,7 @@ id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -263,6 +263,10 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 
 - **FR-6956**: A failed background refresh must retain its pending intent and diagnostic but must not automatically claim the same immutable input again. A changed source snapshot or explicit manual/interactive request can restore admission. A newer unchanged epoch alone cannot restore it. A new input arriving while a claim fails must remain eligible.
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **FR-427**: 検索の「意味で探す」の基盤は、現行のままローカルとする。意味検索の埋め込みは現行実装のまま端末ローカルで作る（モデルは intfloat/multilingual-e5-base、ベクトルの置き場は ChromaDB のローカル保存（chroma.sqlite3）で、書き込みは Python ランナー経由）。外部の埋め込み API は使わず、プロジェクトの内容を外部へ送らない（#7007 項目184。項目15の基盤の確定）
+
 ## 受け入れ基準
 
 - **AC-001**: `gwt-search` ドキュメントがファイル検索コントラクトとして `search-files` / `index-files` を参照する。（原典 SC-001）
@@ -336,6 +340,10 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-069**: reachable GC、reader lease、shared base、worktree削除、quarantine TTL、Windows delete retryのtestでreachable generationの削除は0件である。（原典 SC-066）
 - **AC-070**: 4 Agent / 2 repo / large projectの15分自動soakとWindows headed 30分soakでPhase 70 CPU / memory / latency gate、WebSocket disconnect 0、lossless drop 0、orphan runner 0、corrupt view 0を満たす。（原典 SC-067）
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B17）
+
+- **AC-071**: 意味検索の埋め込みが端末ローカルで作られ（モデル intfloat/multilingual-e5-base、ベクトルは ChromaDB のローカル保存 chroma.sqlite3、書き込みは Python ランナー経由）、外部の埋め込み API への送信が発生しない。（検証方法：実装確認）（#7007 項目184）
+
 ## 非機能要件
 
 - **NF-001**: heavy runner treeはhost全体で常時1本以下とする。（原典 NFR-001 — Resource isolation）
@@ -387,3 +395,4 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v1（2026-12-04、#8148）：Issue #1939 から転記。原典はコメント格納型（2026-11-12 再投稿）。SC/AS→AC の通し対応づけと NFR の重複番号の出現順対応づけを行い、対応は転記注記に記録した。2026-07-28 amendment request の取り込み済みを照合して転記注記に記録した。末尾 Addendum 群は契約要約として設計節へ転記した。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ）の US-8（検索ランタイムコントラクトの回復、SEARCH ドメイン）を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、配分先として #1939 が明示されており、本仕様の目的節にも「#1927 の Search runtime 部分と #1928 の Phase 8 index lifecycle を統合した SEARCH ドメイン SPEC」と明記されている。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-2 は docker-devcontainer-ui、US-3〜US-7 は skill-system-and-hooks へ束ね）。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1928（SPEC-10: プロジェクトワークスペース — 初期化・クローン・マイグレーション）の Phase 8（index lifecycle、FR-017〜FR-029。ChromaDB、watcher、e5、index lifecycle）を本仕様へ束ねた。根拠は #1928 自身のドメイン分割コメントで、配分先として #1939 が明示されている。#1928 の US-1〜US-5（ワークスペース初期化の CORE-TUI ドメイン）は workspace-initialization（#1934）へ束ね済みであり、#1928 の範囲は全て後継が確定した。#1928 は COMPLETED クローズされたもので、不採用ではない。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目184 を統合し、FR-427・AC-071 を追記した。対応表は specs/MIGRATION.md を参照。

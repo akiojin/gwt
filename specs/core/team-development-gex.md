@@ -3,7 +3,7 @@ id: team-development-gex
 title: "チーム開発 on GEX — 複数開発者＋PM間会話による開発進行（GEX通信同期）"
 area: core
 version: 1
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -69,6 +69,7 @@ supersedes_issues:
 - 個人面 peer-link（同一ユーザーの複数端末の接続）の実装。本 Issue はチーム面のみを扱い、個人面は peer-link 設計文書の範囲に残す。
 - gwt 本体のライセンス種別の確定（P1 の注記どおり別件）。
 - GEX 側（GrimoireEngine リポジトリ群）の実装変更。本 Issue は gwt 側の SPEC であり、GEX 側の変更が要る場合は別途切り出す。
+- 他の端末の状況を見る画面を、#7007 の GUI 刷新の範囲で作ること。端末を跨いだ状態の可視化は本仕様（#7063 系・チーム開発）の範囲であり、刷新には含めない（#7007 項目208 で確定）。競合の発生が見える形に残す既決（#7007 項目144・175）で受ける。
 
 ## 用語
 
@@ -123,4 +124,5 @@ supersedes_issues:
 
 ## 変更履歴
 
+- v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B16 として、項目208（他の端末の状況を見る画面は刷新では作らない）を対象外へ取り込んだ。対応表は specs/MIGRATION.md を参照。
 - v1 r1（2026-12-03）：Issue #7063 から移行（初版）

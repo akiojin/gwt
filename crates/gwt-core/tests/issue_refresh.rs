@@ -13,6 +13,10 @@ use gwt_core::{
     repo_hash::compute_repo_hash,
 };
 
+#[cfg(unix)]
+// test-hygiene: allow-short-duration Polling interval inside deadline loops; the observed condition decides.
+const POLL: Duration = Duration::from_millis(25);
+
 /// A test double that records calls instead of actually spawning the python runner.
 #[derive(Clone, Default)]
 struct RecordingSpawner {
@@ -377,7 +381,7 @@ fn python_runner_spawner_runs_issue_index_through_the_coordinator() {
             Instant::now() < deadline,
             "coordinated issue index runner did not run"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     };
     assert!(contents.contains("--action index-issues"), "{contents}");
     assert!(contents.contains("--qos background"), "{contents}");
@@ -443,7 +447,7 @@ fn coordinated_issue_index_hands_the_heavy_lease_to_a_waiting_verification_run()
     let deadline = Instant::now() + Duration::from_secs(20);
     while !started.exists() {
         assert!(Instant::now() < deadline, "the fake runner never started");
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
 
     let coordinator = IndexCoordinator::open(&coordinator_root).expect("open coordinator");
@@ -514,7 +518,7 @@ fn python_runner_spawner_survives_runner_failure() {
             Instant::now() < deadline,
             "failing runner must still be executed and drained"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -570,7 +574,7 @@ fn python_runner_spawner_coalesces_into_a_running_issue_job() {
             Instant::now() < deadline,
             "detached worker must join the running issue job"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
     guard.complete(JobOutcome::Completed).expect("complete");
 
@@ -588,7 +592,7 @@ fn python_runner_spawner_coalesces_into_a_running_issue_job() {
             Instant::now() < deadline,
             "coalesced worker must deregister after the shared outcome"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
     // ...and never spawned its own runner.
     assert!(
@@ -637,7 +641,7 @@ fn python_runner_spawner_publishes_failure_when_spawn_is_impossible() {
             Instant::now() < deadline,
             "spawn failure must publish a failed outcome, state: {raw}"
         );
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(POLL);
     }
 }
 

@@ -642,19 +642,32 @@ mod tests {
             .expect("tokio runtime")
     }
 
-    /// SPEC #4740: wait for the spawned daemon to bind `socket`, and fail
-    /// with the server's own error the moment its task ends first. The verdict
-    /// never depends on elapsed time: the poll interval only sets latency,
-    /// and a genuinely wedged bind is cut by the runner's per-test timeout.
-    async fn wait_for_bound_socket<T: std::fmt::Debug>(
-        socket: &Path,
+    /// SPEC #4740: wait until the spawned daemon serves `endpoint`, and fail
+    /// with the server's own error the moment its task ends first. The socket
+    /// path is not readiness: it appears at `bind(2)`, before `listen(2)`,
+    /// and a connect in that window is refused. Only "nothing serves the bind
+    /// yet" is retried; any other failure is the daemon's own answer. The
+    /// verdict never depends on elapsed time: the poll interval only sets
+    /// latency, and a genuinely wedged start is cut by the runner's per-test
+    /// timeout.
+    async fn wait_for_serving_daemon<T: std::fmt::Debug>(
+        endpoint: &DaemonEndpoint,
         server: &mut tokio::task::JoinHandle<T>,
     ) {
-        while !socket.exists() {
+        use super::super::client::{DaemonClient, DaemonConnectError};
+
+        loop {
+            match DaemonClient::connect_classified(endpoint).await {
+                Ok(_ready) => return,
+                Err(DaemonConnectError::Unreachable(_)) => {}
+                Err(DaemonConnectError::Failed(message)) => {
+                    panic!("daemon failed its readiness handshake: {message}")
+                }
+            }
             if server.is_finished() {
                 panic!(
-                    "daemon exited before binding {}: {:?}",
-                    socket.display(),
+                    "daemon exited before serving {}: {:?}",
+                    endpoint.bind,
                     server.await
                 );
             }
@@ -1152,7 +1165,7 @@ mod tests {
     #[test]
     fn stale_socket_and_reused_pid_do_not_create_false_ambiguity() {
         runtime_with_pinned_daemon_startup().block_on(async {
-            use super::super::{broadcast::BroadcastHub, client::DaemonClient, server};
+            use super::super::{broadcast::BroadcastHub, server};
 
             let fixture = Fixture::new();
             let live_socket = fixture.temp.path().join("live-daemon.sock");
@@ -1180,14 +1193,9 @@ mod tests {
                 )
                 .await
             });
-            wait_for_bound_socket(&live_socket, &mut server_handle).await;
             // Binding precedes synchronous daemon initialization. Complete a real
             // handshake before measuring sibling reachability with its probe budget.
-            drop(
-                DaemonClient::connect(&live)
-                    .await
-                    .expect("live daemon ready"),
-            );
+            wait_for_serving_daemon(&live, &mut server_handle).await;
 
             let resolved = resolve(
                 &fixture.gwt_home,
@@ -1225,7 +1233,7 @@ mod tests {
                 time::Duration,
             };
 
-            use super::super::{broadcast::BroadcastHub, client::DaemonClient, server};
+            use super::super::{broadcast::BroadcastHub, server};
 
             let fixture = Fixture::new();
             let healthy_socket = fixture.temp.path().join("healthy.sock");
@@ -1263,12 +1271,7 @@ mod tests {
                 )
                 .await
             });
-            wait_for_bound_socket(&healthy_socket, &mut healthy_server).await;
-            drop(
-                DaemonClient::connect(&healthy)
-                    .await
-                    .expect("healthy daemon ready"),
-            );
+            wait_for_serving_daemon(&healthy, &mut healthy_server).await;
 
             let (release_slow, await_resolver) = mpsc::channel();
             let slow_server = thread::spawn(move || {
@@ -1348,12 +1351,7 @@ mod tests {
                 )
                 .await
             });
-            wait_for_bound_socket(&socket_path, &mut server_handle).await;
-            drop(
-                DaemonClient::connect(&endpoint)
-                    .await
-                    .expect("sibling daemon ready"),
-            );
+            wait_for_serving_daemon(&endpoint, &mut server_handle).await;
 
             let resolved = resolve(
                 &fixture.gwt_home,

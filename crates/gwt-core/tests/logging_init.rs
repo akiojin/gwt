@@ -68,6 +68,7 @@ fn init_writes_tracing_events_as_jsonl_to_gwt_log() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut content = std::fs::read_to_string(&log_path).unwrap_or_default();
     while !content.contains("hello from test") && Instant::now() < deadline {
+        // test-hygiene: allow-short-duration Polling interval while the flushed log becomes visible; the content decides.
         std::thread::sleep(Duration::from_millis(20));
         content = std::fs::read_to_string(&log_path).unwrap_or_default();
     }
