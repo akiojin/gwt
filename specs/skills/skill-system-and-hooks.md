@@ -3,7 +3,7 @@ id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -15,7 +15,7 @@ supersedes_issues:
 
 # スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 
-> 転記注記：出典は Issue #1935 のコメントに再投稿された SPEC 本体（2026-11-04 再投稿、コメント issuecomment-6623555470 / 6623555809 / 6623556045。本文の節索引と一致することを確認済みで、これを登録済み現行版とする）。原典は本体（US-1〜US-6、FR-001〜FR-033 系、SC-001〜SC-022、NFR-001〜002）に多数の日付付き Update / Addendum が積み重なった形である。機能要件は原典 ID をすべて保持し原典の出現順に転記した（FR-001〜FR-107、FR-014 系・FR-033 系の枝番、FR-101〜FR-107、FR-HUX2-*、FR-HBIN-*、FR-BC-*、FR-PANE-*、FR-WHOOK-*、FR-DISCUSS-4956-*、FR-HBIN-5270-*、FR-4267-*、FR-PUBLISH-5609-*、FR-LC-*。原典の「FR-014e の例外」は契約の部分訂正としてその位置に転記）。成功基準・受け入れ基準（SC-*、SC-HUX2-*、SC-HBIN-*、SC-PANE-*、SC-WHOOK-*、SC-LC-*、チェック形式の AC-3839-H\* / AC-5270-\* / AC-R\*-5270 / AC-901〜907）は AC-001〜AC-107 へ通しで対応づけ、各行に原典 ID を併記した。チェック欄は持ち越さない。非機能要件 NFR-001〜002 と NFR-HBIN-001〜004 は NF-001〜NF-006 へ対応づけた。ID を持たない散文形式の追加要件（#4172、#4195、#4798、#3810 の各 Addendum）は FR-201〜FR-215 を転記時に付番した（対応は当該節に記載）。#4125 の FR-014r 明確化は新 ID を振らず FR-014r の注記として記録した。原典後半の配送証跡記録（2026-11-03 の各 finite slice 配送記録等）は要件ではないため転記対象外とし、状態注記に要約した。
+> 転記注記：出典は Issue #1935 のコメントに再投稿された SPEC 本体（2026-11-04 再投稿、コメント issuecomment-6623555470 / 6623555809 / 6623556045。本文の節索引と一致することを確認済みで、これを登録済み現行版とする）。原典は本体（US-1〜US-6、FR-001〜FR-033 系、SC-001〜SC-022、NFR-001〜002）に多数の日付付き Update / Addendum が積み重なった形である。機能要件は原典 ID をすべて保持し原典の出現順に転記した（FR-001〜FR-107、FR-014 系・FR-033 系の枝番、FR-101〜FR-107、FR-HUX2-*、FR-HBIN-*、FR-BC-*、FR-PANE-*、FR-WHOOK-*、FR-DISCUSS-4956-*、FR-HBIN-5270-*、FR-4267-*、FR-PUBLISH-5609-*、FR-LC-*。原典の「FR-014e の例外」は契約の部分訂正としてその位置に転記）。成功基準・受け入れ基準（SC-*、SC-HUX2-*、SC-HBIN-*、SC-PANE-*、SC-WHOOK-*、SC-LC-*、チェック形式の AC-3839-H\* / AC-5270-\* / AC-R\*-5270 / AC-901〜907）は AC-001〜AC-107 へ通しで対応づけ、各行に原典 ID を併記した。チェック欄は持ち越さない。非機能要件 NFR-001〜002 と NFR-HBIN-001〜004 は NF-001〜NF-006 へ対応づけた。ID を持たない散文形式の追加要件（#4172、#4195、#4798、#3810 の各 Addendum）は FR-201〜FR-215 を転記時に付番した（対応は当該節に記載）。#4125 の FR-014r 明確化は新 ID を振らず FR-014r の注記として記録した。原典後半の配送証跡記録（2026-11-03 の各 finite slice 配送記録等）は要件ではないため転記対象外とし、状態注記に要約した。 追記（v1 r4）: 上の「原典 ID をすべて保持し」の記述に反して本ファイルに定義行が無かった原典（コメント 6623555470 / 6623555809）の 12 件を、原典の ID と文面のまま収録した。機能要件 9 件（FR-033h・FR-033i・FR-033j、FR-BC-001〜FR-BC-004、FR-HBIN-011・FR-HBIN-012）は原典の出現順の位置に置き、受け入れシナリオ 3 件（SC-033h・SC-033i・SC-033j）は AC への付け替えをせず、受け入れ基準の節の末尾に原典の節名の小見出しで置いた。同じ原典の節の AS-BC-1〜4（Browser-check Addendum の受け入れシナリオ）は収録していない。
 >
 > 差異注記（2026-07-28 supersession note、コメント c3）：FR-022 と FR-014s は SPEC #3273 により既に supersede されている。lane 依存の managed-hook 部分（intake completion stop-check、lane-based guidance selection、reduced skill set、lane-based code-edit guard）は lane 廃止により除去され、Stop チェーンは 8 段から 7 段になった。FR-033i の "Workspace" 語彙はユーザー向け概念についてのみ #3214 FR-036 に supersede される。あわせて、#3248 の FR-020〜023 は INTAKE_WORK_SECTION_EN にのみ存在し #3165 への移設が必要という注意が記録されている。これらは原文どおり転記したうえで本注記で示す。
 >
@@ -174,6 +174,9 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-014e の例外**: `Stop` event のみ出力は `{"systemMessage": "<reminder text>"}` に縮退する。`SessionStart` / `UserPromptSubmit` は従来どおり `{"hookSpecificOutput": {"hookEventName": "<event>", "additionalContext": "<text>"}}` を維持。
 - **FR-033f**: AGENTS.md の `<!-- BEGIN gwt managed skills --> ... <!-- END gwt managed skills -->` ブロックは `gwt-*` prefix を持つスキルのみを列挙する。`.claude/skills/` に存在する非 `gwt-*` スキル（例: `tui-design`）は `include_dir` により bundle されるが、managed skill カタログには列挙されず、Skill tool の trigger 経由でのみ呼び出されるローカルスキルとして扱う。
 - **FR-033g**: managed skill catalog に掲載されるスキルは `.claude/commands/<name>.md` を必ず備え、`/gwt:<name>` として呼び出し可能でなければならない。コマンド実体のない skill name を managed catalog に列挙してはならない。
+- **FR-033h**: Managed agent guidance injected by gwt hooks must state that project `AGENTS.md` files are local to the current repository and must not be overwritten by gwt repository guidance.
+- **FR-033i**: Managed agent guidance must preserve target-project instructions as the source of truth while adding only gwt-specific coordination rules needed for Board, Workspace, Start Work, and Launch Agent operation. ※2026-07-28 supersession note により、本項の "Workspace" 語彙はユーザー向け概念についてのみ #3214 FR-036 に supersede される（冒頭の差異注記を参照）。
+- **FR-033j**: Managed agent guidance must tell agents not to manually create, switch, or delete Git branches/worktrees with commands such as `git checkout -b`, `git switch -c`, `git branch -D`, or `git worktree add/remove`; Git environment creation belongs to Start Work / Launch materialization.
 - **FR-033k**: `gwt-agent` pane discovery/read/lifecycle guidance must use the canonical `gwtd pane list`, `gwtd pane read <id> [--lines <n>]`, and `gwtd pane close <id>` surface. Distributed skills must not instruct agents to run a bare `pane` command.
 - **FR-033l**: `gwt-agent` must resolve the `gwtd` executable through `GWT_BIN_PATH`, PATH, then a repo-local `target/debug/gwtd` fallback before invoking pane commands.
 - **FR-033m**: `gwtd pane` must inspect the live GUI workspace through the existing gwt WebSocket contract derived from `GWT_HOOK_FORWARD_URL`, with `GWT_PANE_WS_URL` available as an explicit override for tests and diagnostics.
@@ -206,9 +209,15 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HBIN-005**: Managed-hook health must parse POSIX, PowerShell, JavaScript, and Hermes runtime selectors, deduplicate repeated event findings, and report stale or missing fallback binaries on the corresponding linked-worktree Work row.
 - **FR-HBIN-006**: GUI bootstrap must inspect the repository worktree inventory before auto-resume/spawn and repair all existing provider targets for each contaminated worktree without blocking startup on failure.
 - **FR-HBIN-007**: `hook.doctor --repair` must use the same scoped `GWT_HOOK_BIN` override and stable resolver as normal materialization.
+- **FR-BC-001** — Generation/runtime separation: Browser-check MUST set a stable public `GWT_HOOK_BIN` for persisted managed-hook generation. Exercising edited hook behavior MUST use runtime-only `GWT_BIN_PATH`; the generated fallback MUST never be the checkout sibling.
+- **FR-BC-002** — Old-checkout compatibility: The generated browser-check guidance MUST pass the stable generation pin in a form already understood by pre-Phase-24 checkout binaries, so running an old debug GUI cannot restore a worktree-local fallback.
+- **FR-BC-003** — Fail-open stable fallback: Prefer an installed/public `gwtd`; when none is available, use the stable logical command `gwtd`, never `<worktree>/target/{debug,release}/gwtd`. Missing runtime resolution remains fail-open.
+- **FR-BC-004** — Post-launch convergence proof: Browser-check MUST verify that existing provider configs contain runtime indirection and no foreign/current worktree build fallback before handing a URL to the user. A mismatch is a verification blocker, not a badge to hide.
 - **FR-HBIN-008**: Every managed hook atomic write must use a staging path unique to the individual write operation while remaining in the destination directory, so same-process concurrent resume and cross-process materialization cannot collide before atomic rename.
 - **FR-HBIN-009**: Managed-hook health tests that validate a specific fallback or status classification must explicitly control GWT_HOOK_BIN and PATH; ambient launch authority must not change deterministic expectations.
 - **FR-HBIN-010**: Concurrent regeneration failure must not be hidden by retrying ENOENT. The writer must remove the shared staging-name collision at its source and leave no staging files after successful completion.
+- **FR-HBIN-011** (#3567): The stable-fallback resolver of FR-HBIN-001 decides per destination file, not per process. A destination that git tracks receives the canonical portable fallback `gwtd` so materialization converges on the committed bytes; an absolute path of any kind — a worktree-local build output, an installed application path, a Windows per-user install path — must never be written into a tracked file. Untracked, machine-local destinations keep the absolute pin of FR-HBIN-001.
+- **FR-HBIN-012** (#3567): The all-worktree repair of FR-HBIN-006 stays, but a process-global `GWT_HOOK_BIN` is generation authority only for the checkout that owns it. When the resolved binary is a build output of one checkout (`<root>/target/[<triple>/]{debug,release}/gwt[d]`), it may be written only into destinations under that same `<root>`; every other destination falls back to the canonical `gwtd`.
 - **FR-PANE-001**: `pane.list` は capability-authenticated agent WebSocket 上の project-scoped observation request を使用し、terminal snapshot の mutex 取得・scrollback 整形・base64 化を実行せずに一覧を返さなければならない。
 - **FR-PANE-002**: agent pane scope は一覧観察でも server-side principal から project を決定し、他 project の window を返してはならない。client payload の path や Session claim を authority に使用しない。
 - **FR-PANE-003**: `pane.list` の失敗診断は connect / send / backend response wait のどの段階で失敗したかを識別できなければならない。timeout 値の単純延長を根本修正として扱わない。
@@ -359,6 +368,12 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 
 - **AC-108**: フックの画面で、タイミングを選んで利用者のスクリプトを登録でき、登録したスクリプトが一覧に現れる（検証方法：フック画面の操作確認）（#7007 項目210）。
 
+### 2026-05-04 Update: project-local AGENTS.md and managed gwt guidance
+
+- **SC-033h**: Given an agent is running in a non-gwt project through gwt, when the user prompt reminder is injected, then it explains that the project-local `AGENTS.md` remains authoritative for that project and gwt only adds managed coordination guidance.
+- **SC-033i**: Given an agent needs to begin work, when it reads managed guidance, then it can start from the current launched workspace without needing to decide or create a branch/worktree itself.
+- **SC-033j**: Given an agent is developing gwt itself, when it reads the gwt repository `AGENTS.md`, then the file identifies itself as gwt-repository-local guidance and does not require a new Worktree after creating a new SPEC.
+
 ## 非機能要件
 
 - **NF-001**: 管理対象 Claude/Codex hook の再生成は、ユーザー定義 hook と無関係な top-level 設定の 100% を保持しなければならない。（原典 NFR-001）
@@ -384,3 +399,4 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - v1（2026-12-04、#8148）：Issue #1935 から転記。原典はコメント格納型（2026-11-04 再投稿）。ID 無し要件への付番（FR-201〜FR-215）と SC→AC の通し対応づけを行い、対応は転記注記と各節に記録した。2026-07-28 の supersession note と 2026-11-01 の委譲注記を差異・委譲注記として記録し、原文どおり転記した。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目210 を統合し、FR-216・AC-108 を追記した。対応表は specs/MIGRATION.md を参照。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-3（エージェント起動時の埋め込みスキル配布）・US-4（管理対象 Claude/Codex hook 設定の生成）・US-5（方法論ベースのスキル統合）・US-6（設計フェーズへの DDD 統合）・US-7（アーキテクチャフィードバックループ）の DESIGN ドメイン分を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、配分先として #1935 が明示されている。本仕様の対象範囲（埋め込みスキル bundle の配布、managed hook 設定の生成と self-heal、方法論ベースのスキル群、Coordination Guidance の生成、health/doctor 基盤）がこの配分に対応する。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-2 は docker-devcontainer-ui、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。
+- v1 r4（2026-12-08、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）の現行版に ID つきの定義行があり本ファイルに定義行が無かった 12 件（FR-033h・FR-033i・FR-033j、FR-BC-001〜FR-BC-004、FR-HBIN-011・FR-HBIN-012、SC-033h・SC-033i・SC-033j）を、原典の ID と文面のまま追加した。既存の行は変更なし。
