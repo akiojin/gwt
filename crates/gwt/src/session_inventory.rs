@@ -174,26 +174,68 @@ pub fn observe_machine_sessions(sessions_dir: &Path) -> MachineSessionInventory 
     finish_machine_inventory(inventory, attribution, &resources)
 }
 
-/// Share the capacity sampler's process census. On Windows its caller scopes CPU refresh.
+/// Share the capacity sampler's process census. On Windows and macOS its
+/// caller scopes CPU refresh.
 pub(crate) fn observe_machine_sessions_with_system(
     sessions_dir: &Path,
     system: &mut sysinfo::System,
 ) -> MachineSessionInventory {
+    observe_machine_sessions_with_system_refresh(sessions_dir, system, refresh_machine_census)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn refresh_machine_census(system: &mut sysinfo::System) -> ProcessCensus {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    observe_machine_sessions_with_system_refresh(sessions_dir, system, |system| {
-        let refresh_kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
-        // Linux advances process-time baselines even during metadata refresh;
-        // keep its existing single CPU pass instead of splitting the sample.
-        #[cfg(not(windows))]
-        let refresh_kind = refresh_kind.with_cpu();
+    let refresh_kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+    // Linux advances process-time baselines even during metadata refresh;
+    // keep its existing single CPU pass instead of splitting the sample.
+    #[cfg(not(windows))]
+    let refresh_kind = refresh_kind.with_cpu();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
+    ProcessCensus::of_system(system)
+}
+
+/// Issue #8121: refreshing every process makes `sysinfo` copy each one's
+/// argument and environment block again, although a listed process keeps
+/// its name and executable. Take the census from the kernel and have
+/// `sysinfo` read only what it does not hold yet: the processes that
+/// started or took over a pid, and the ones that exited.
+#[cfg(target_os = "macos")]
+fn refresh_machine_census(system: &mut sysinfo::System) -> ProcessCensus {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let refresh_kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+    let census = ProcessCensus::take().unwrap_or_else(|_| ProcessCensus {
+        rows: std::collections::HashMap::new(),
+    });
+    if census.rows.is_empty() {
+        // The kernel listed nothing: keep what a full refresh would decide.
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
-    })
+        return ProcessCensus::of_system(system);
+    }
+    let stale = census
+        .rows
+        .iter()
+        .map(|(pid, row)| (sysinfo::Pid::from_u32(*pid), row.start_time))
+        .filter(|(pid, started)| {
+            system.process(*pid).map(sysinfo::Process::start_time) != Some(*started)
+        })
+        .map(|(pid, _)| pid)
+        .chain(
+            system
+                .processes()
+                .keys()
+                .filter(|pid| !census.rows.contains_key(&pid.as_u32()))
+                .copied(),
+        )
+        .collect::<Vec<_>>();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&stale), true, refresh_kind);
+    census
 }
 
 fn observe_machine_sessions_with_system_refresh(
     sessions_dir: &Path,
     system: &mut sysinfo::System,
-    mut refresh: impl FnMut(&mut sysinfo::System),
+    mut refresh: impl FnMut(&mut sysinfo::System) -> ProcessCensus,
 ) -> MachineSessionInventory {
     let mut inventory = SessionInventory::default();
     let mut process_evidence = None;
@@ -206,18 +248,13 @@ fn observe_machine_sessions_with_system_refresh(
         |host_pid, runtime| {
             // The first callback runs only after every sidecar was captured.
             // Reuse this snapshot for pruning, CPU and exact PTY observations.
-            let (observed, pids) = process_evidence.get_or_insert_with(|| {
-                refresh(system);
-                process_liveness_evidence(census.insert(ProcessCensus::of_system(system)))
-            });
+            let (observed, pids) = process_evidence
+                .get_or_insert_with(|| process_liveness_evidence(census.insert(refresh(system))));
             runtime_has_live_process(host_pid, runtime) || !*observed || pids.contains(&host_pid)
         },
     );
-    let census = census.unwrap_or_else(|| {
-        // An empty Session inventory still needs the GUI CPU observation.
-        refresh(system);
-        ProcessCensus::of_system(system)
-    });
+    // An empty Session inventory still needs the GUI CPU observation.
+    let census = census.unwrap_or_else(|| refresh(system));
     let attribution = candidate_attribution(&candidates);
     let resources = capture_process_resources_with_system(&candidates, &inventory, true, &census);
     observe_candidate_resources(candidates, &mut inventory, &resources, false);
@@ -2099,12 +2136,13 @@ mod tests {
         let mut system = sysinfo::System::new().unwrap();
         let mut refreshes = 0;
         let inventory =
-            observe_machine_sessions_with_system_refresh(&sessions, &mut system, |_| {
+            observe_machine_sessions_with_system_refresh(&sessions, &mut system, |system| {
                 refreshes += 1;
                 for id in ["first", "later"] {
                     let path = gwt_agent::runtime_state_path_for_pid(&sessions, 100, id);
                     std::fs::write(path, b"changed after process observation").unwrap();
                 }
+                ProcessCensus::of_system(system)
             });
         assert_eq!(refreshes, 1, "all machine observations share one refresh");
         assert!(
@@ -2115,7 +2153,10 @@ mod tests {
         observe_machine_sessions_with_system_refresh(
             &temp.path().join("empty"),
             &mut system,
-            |_| refreshes += 1,
+            |system| {
+                refreshes += 1;
+                ProcessCensus::of_system(system)
+            },
         );
         assert_eq!(refreshes, 2, "GUI CPU still refreshes without any Sessions");
     }
