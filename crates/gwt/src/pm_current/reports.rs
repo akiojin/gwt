@@ -522,7 +522,8 @@ fn load_with(
         .map(|session| (session.child_pid, session.child_started_at))
         .collect();
     data.uncertain = !inventory.uncertainties.is_empty();
-    match snapshot_from_inventory(repo, update, now, &inventory) {
+    let observation = snapshot_from_inventory(repo, update, now, &inventory);
+    match observation.current {
         Ok(current) => data.current = Some(current),
         Err(error) => {
             // A broken PM explanation must not hide independently readable
@@ -542,14 +543,8 @@ fn load_with(
             data.current_error = Some(error);
         }
     }
-    let settings =
-        gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_home().join("config.toml"))
-            .unwrap_or_default();
-    let cache = gwt_git::pr_status::PrInventoryCache::load(
-        &project_dir(repo).join(gwt_git::PR_INVENTORY_CACHE_FILE),
-    );
-    let refresh = cache.fetched_at.unwrap_or(now)
-        + time::Duration::seconds(settings.pr_inventory.cache_ttl_secs.min(i64::MAX as u64) as i64);
+    let refresh = observation.pr_fetched_at.unwrap_or(now)
+        + time::Duration::seconds(observation.pr_cache_ttl_secs.min(i64::MAX as u64) as i64);
     // Retry a failed/budget-denied refresh on the existing five-second cadence.
     let refresh = refresh.max(now + time::Duration::seconds(5));
     data.refresh_at = Some(
@@ -674,7 +669,19 @@ mod tests {
         .unwrap();
         fs::create_dir_all(status_path(&repo).parent().unwrap()).unwrap();
         fs::write(status_path(&repo), "not json\n").unwrap();
+        let fetched_at = UtcTimestamp::now();
+        gwt_git::pr_status::PrInventoryCache {
+            fetched_at: Some(fetched_at),
+            ..Default::default()
+        }
+        .save(&project_dir(&repo).join(gwt_git::PR_INVENTORY_CACHE_FILE))
+        .unwrap();
         let data = load(&repo, None);
+        let ttl = gwt_config::Settings::default().pr_inventory.cache_ttl_secs;
+        assert_eq!(
+            data.refresh_at,
+            Some(fetched_at + time::Duration::seconds(ttl as i64))
+        );
         assert_eq!(data.reports, vec![saved]);
         assert_eq!(data.error, None);
         assert!(data.current_error.is_some());

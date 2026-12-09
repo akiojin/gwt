@@ -224,7 +224,13 @@ pub fn snapshot(
     let observed_at = gwt_core::timestamp::UtcTimestamp::now();
     let inventory =
         crate::session_inventory::observe_sessions(repo, &gwt_core::paths::gwt_sessions_dir());
-    snapshot_from_inventory(repo, update, observed_at, &inventory)
+    snapshot_from_inventory(repo, update, observed_at, &inventory).current
+}
+
+struct CurrentObservation {
+    current: Result<PmCurrentSnapshot, String>,
+    pr_fetched_at: Option<UtcTimestamp>,
+    pr_cache_ttl_secs: u64,
 }
 
 fn snapshot_from_inventory(
@@ -232,7 +238,7 @@ fn snapshot_from_inventory(
     update: Option<&gwt_core::update::UpdateState>,
     observed_at: UtcTimestamp,
     inventory: &crate::session_inventory::SessionInventory,
-) -> Result<PmCurrentSnapshot, String> {
+) -> CurrentObservation {
     let monitor = crate::cli::issue::load_monitor_agent_status(repo, inventory.sessions.len()).map(
         |(mut status, _capacity)| {
             crate::cli::issue::merge_board_escalations_into_needs_human(repo, &mut status);
@@ -311,6 +317,18 @@ fn snapshot_from_inventory(
             gwt_core::update::UpdateState::Failed { .. } => {}
         }
     }
+    CurrentObservation {
+        current: current_from_facts(repo, observed_at, facts),
+        pr_fetched_at: cache.fetched_at,
+        pr_cache_ttl_secs: options.cache_ttl_secs,
+    }
+}
+
+fn current_from_facts(
+    repo: &Path,
+    observed_at: UtcTimestamp,
+    facts: PmMonitorFacts,
+) -> Result<PmCurrentSnapshot, String> {
     let status = latest_status(repo)
         .map_err(|error| format!("PM current status could not be loaded: {error}"))?;
     let stale_minutes = status
