@@ -2,7 +2,7 @@
 id: knowledge-bridge-window
 title: ナレッジブリッジウィンドウ — SPEC/Issue Kanban View 刷新
 area: gui
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -182,7 +182,7 @@ Kanban / D&D 系（新）：
 - **FR-035**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：`knowledge_bridge_phase_updated` success handling must update both `entries` and `baseEntries` for the returned `fresh_entry`（2026-05-13 Addendum）。
 - **FR-036**: Knowledge Bridge rendering must branch by knowledge kind: `spec` uses the lifecycle Kanban, `issue` uses a dense list plus right detail pane, and `pr` remains outside this change（2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
 - **FR-037**: Issue Bridge must not expose SPEC lifecycle columns, phase D&D, Hide done, or `(plain)` type indicators as primary Issue UI（2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
-- **FR-038**: Issue Bridge must default to Open Issues and provide Open / Closed / All filtering without changing the backend cache schema（2026-06-16 Addendum）。
+- **FR-038**: Issue Bridge must default to Open Issues and provide Open / Closed / All filtering without changing the backend cache schema（2026-06-16 Addendum）。（廃止済み：設計正本 #7007 項目 117,154,218 の決定「課題画面に Close 済みの課題を出す切り替えは作らない」により、この行のうち「Closed 課題の表示切り替え・キャッシュ保持」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-039**: Issue Bridge search, refresh, detail rendering, linked branch visibility, Launch Agent, and load recovery must continue to use the existing cache-backed Knowledge Bridge events（2026-06-16 Addendum）。
 - **FR-040**: SPEC の閲覧は読み取り専用とする。段階（phase）を変更する操作（カードのドラッグ、Backlog への drop を含む）を画面に置かない。段階は仕様 PR のマージで確定する（v2 で追加）。
 
@@ -235,6 +235,7 @@ Kanban / D&D 系（新）：
 
 ## 変更履歴
 
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-038。文面は変えていない。
 - v2 r1（2026-12-07、#8149）：ドラッグによる段階の変更を取り下げ、SPEC の閲覧を読み取り専用にした。US-8 を取り下げ、FR-017・FR-018・FR-024・FR-035・AC-012・NF-004 を欠番にし、FR-040・AC-028 を追加。
 - v1（2026-12-04、#8148）：Issue #2017 から転記。本体（Kanban 刷新）に 2026-05-13 の2つの追補と 2026-06-16 Addendum を含む。FR-001〜FR-012 等の既存維持範囲は本文が現行 artifact に残っていないことを転記注記に記録し、FR-036／FR-037／AC-025〜AC-027 の #3273 FR-008 への supersession を差異注記として記録した。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2010（GUI SPEC: Knowledge Workspace Windows）を本仕様と profile-window（#2015）・memo-window（#2016）へ束ねた。根拠は #2010 本文自身の SUPERSEDED 宣言（#2015・#2016・#2017 への分割）とクローズコメント（issuecomment-4249404025）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2010 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Knowledge Bridge ウィンドウ分（ドメイン所有 #1938・#1930）は本仕様が引き継ぎ、#2010 の plan が定めた原則（refresh／save semantics を GitHub API -> cache -> GUI に統一し、GUI に parallel storage や direct GitHub render path を追加しない）は本仕様の cache-backed 契約が担う。

@@ -2,8 +2,8 @@
 id: agent-color-coding
 title: エージェント色分け — AgentId 既定色による 4 サーフェスの色分け表示
 area: gui
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on:
   - workspace-persistence
@@ -88,7 +88,7 @@ supersedes_issues:
 - `preset.Codex` の window はシアンで復元される
 - `preset.Agent` の window はアクセントバー無し (色無し) で復元される (次回エージェント起動時に `agent_id` が書き込まれる)
 
-### シナリオ 5: Custom agent の色
+### シナリオ 5: Custom agent の色（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 **前提**: ユーザーが `~/.gwt/config.toml` に `CustomCodingAgent` を 2 つ定義している (例: `my-claude-wrapper`, `my-openai-shim`)。
 
@@ -111,7 +111,7 @@ supersedes_issues:
 - **FR-007**: `PersistedWindowState` (`crates/gwt/src/persistence.rs`) に `agent_id: Option<String>` を追加し、serde `#[serde(default, skip_serializing_if = "Option::is_none")]` によって後方互換を保つ
 - **FR-008**: window 系 `BackendEvent` DTO (`crates/gwt/src/protocol.rs`) に `agent_color: Option<AgentColor>` を追加し、フロントはその値から CSS 変数名を決定する
 - **FR-009**: `LaunchWizardOptionView` (`crates/gwt/src/launch_wizard.rs:81-100`) に `color: Option<AgentColor>` を追加する
-- **FR-010**: `CustomCodingAgent` にカラー設定フィールドを追加しない (custom agent は一律 Gray)。※ Custom agent は #7026 で除去済み。
+- **FR-010**: `CustomCodingAgent` にカラー設定フィールドを追加しない (custom agent は一律 Gray)。※ Custom agent は #7026 で除去済み。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-011**: `preset.Claude` → `AgentId::ClaudeCode`、`preset.Codex` → `AgentId::Codex` の固定マッピング helper を提供する (`preset.rs`)。`preset.Agent` の具体 AgentId は永続化された `agent_id` に依存し、未指定時は色なし
 - **FR-012**: `BoardEntry::origin_agent_id` (String) から `AgentId` への正規化 helper を `crates/gwt-core/src/coordination.rs` または近傍に提供し、Board レンダリングで使用する
 
@@ -121,7 +121,7 @@ supersedes_issues:
 - **AC-002**: シナリオ 2（Launch Wizard の候補選択）の期待結果を満たす。
 - **AC-003**: シナリオ 3（Board への post 色分け）の期待結果を満たす。
 - **AC-004**: シナリオ 4（既存セッションの復元互換）の期待結果を満たす。
-- **AC-005**: シナリオ 5（Custom agent の色）の期待結果を満たす。
+- **AC-005**: シナリオ 5（Custom agent の色）の期待結果を満たす。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-006**: Claude / Codex / Gemini / OpenCode / Copilot / Custom の 6 AgentId × 4 サーフェスの組み合わせで、各色が正しく表示される（原典 成功基準）。
 - **AC-007**: 既存 `PersistedWindowState` (agent_id 欠落形式) の永続化ファイルから起動しても panic せず、シナリオ 4 の期待結果を満たす（原典 成功基準）。
 - **AC-008**: `cargo test -p gwt-agent -p gwt` 全パス（原典 成功基準）。
@@ -148,3 +148,4 @@ supersedes_issues:
 - v1 r2（2026-12-08、#8149）：AC-001〜AC-004 が参照するシナリオ 1〜4 の本文を、原典（Issue #2133 の本文）どおりに戻した。v1 r1 ではシナリオ 1〜4 が 1 文に縮約され、前提・操作と期待結果の大半が欠けていた。意味の変更はない。
 - v2 r1（2026-12-09、#8149）：FR-009 の参照位置を、原典（Issue #2133 の本文）どおり `crates/gwt/src/launch_wizard.rs:81-100` へ戻した（行範囲 `:81-100` が落ちていた。1 件）。ほかの FR（FR-001〜FR-008、FR-011、FR-012 は原典と同文。FR-010 は原典の文に除去済みの注記が付くだけ）は変えていない。
 - v2 r2（2026-12-09、#8149）：AC-005 が参照するシナリオ 5 の本文を、原典（Issue #2133 の本文）どおりに戻した（1 文に縮約され、期待結果の「AGENTS.md の範囲は agent 名での識別で担保」が「識別は agent 名で担保」に言い換えられていた。1 件）。意味の変更はない。FR-001〜FR-012、AC-001〜AC-011 は変えていない。
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：シナリオ 5、FR-010、AC-005。文面は変えていない。

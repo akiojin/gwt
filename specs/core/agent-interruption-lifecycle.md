@@ -2,7 +2,7 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -88,7 +88,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-004**: Session は serde-defaulted な consecutive interruption count を保持する。最初の interruption は 1、二度目は 2 とし、2 以上では auto-resume しない。exact auto-resume successor は spawn 前に source count を継承する。completed Stop boundary と manual Restart / Resume success で 0 に reset する。
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
-- **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。
+- **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-008**: terminal stop は Work を Done にせず Paused とし、window を `persist=false`、Session を Stopped / restore-disabled にする。
 - **FR-009**: app shutdown teardown は live Agent window の `persist=true` と Session の Running / Idle / Waiting を維持し、Stopped に書き換えず exact restore compatibility を保つ。
 - **FR-010**: 新規の current-session stopped window は `persist=false` により disk snapshot へ書かない。bootstrap、Open Project、Reopen Recent の Agent-family recovery は旧 snapshot / crash residue に対し、Session lifecycle classification → exact identity / retry budget decision → Stopped または unresumable placeholder prune → frontend snapshot の順で行う。Stopped、explicit/terminal evidence と整合する restore-disabled、missing/unparseable Session、missing exact provider id、missing worktree、duplicate loser は auto-run せず、frontend 初期 snapshot 前に canvas から除去する。
@@ -256,3 +256,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - 2026-12-04: Issue #3340 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：機能要件 0 行・受け入れ基準 2 行（計 2 行）の文面を、原典（Issue #3340 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3340 のコメント 5173567134）と照合し、翻訳で句・参照が落ちていた 3 行（AC-028＝AS-26、AC-040＝AS-38、FR-054＝#5495）を原典の全文に差し替えた。原典にあって仕様に無かった 3 件（#4783 AC-R8 の Acceptance を AC-058、#3504 addendum と #3927 の Success criteria の検証項目を NF-009・NF-010）と、#3756 addendum の Out of scope の 1 項目（#3758 / #3752 は独立 owner）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-007。文面は変えていない。

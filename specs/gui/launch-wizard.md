@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -78,11 +78,11 @@ gwt のエージェント起動は branch、agent、model、reasoning、runtime 
 
 ユーザーとして、agent 種別に応じた model / reasoning / version / permissions / fast mode を設定したい。
 
-1. Claude / Codex / Gemini / GitHub Copilot を検出結果とともに表示する。保存済み custom agent がある場合は builtin の後ろに同じ候補 list で表示し、`display_name` を優先して見せる。
+1. Claude / Codex / Gemini / GitHub Copilot を検出結果とともに表示する。保存済み custom agent がある場合は builtin の後ろに同じ候補 list で表示し、`display_name` を優先して見せる。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 2. model と reasoning は agent に応じた条件分岐で表示・非表示される。Codex の model 候補は Codex CLI の現行 `/model` 候補に合わせ、`gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.3-codex-spark` の順で表示する。`gpt-5.3-codex`、`gpt-5.2` など候補から外れた旧モデルは表示しない（この候補並びは後続の追記で更新される。2026-05-29・2026-06-10 の model 候補追記を参照）。
 3. npm-backed agent では version 選択を提供する。
 4. execution mode、skip permissions、Codex fast mode が launch config に反映される。
-5. 利用不可の custom agent は候補行に残したまま `Unavailable` として表示し、submit はできない。
+5. 利用不可の custom agent は候補行に残したまま `Unavailable` として表示し、submit はできない。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### US-4: Docker ランタイムを選択する（P1）
 
@@ -129,7 +129,7 @@ gwt のエージェント起動は branch、agent、model、reasoning、runtime 
 2. Previous profile と QuickStart entries は runtime memory cache から構築し、OpenLaunchWizard ごとの session directory scan に依存しない。
 3. Launch ボタンは現在フォームの validation error が無い限り、Loading 待ちで disabled にならない。
 4. 新規 launch 成功後と session 停止後は memory cache が更新され、同じ app runtime 内の次回 open に最新状態が反映される。
-5. Custom agent の追加・更新・削除後は、次回 Launch Wizard open で agent options cache が最新化される。
+5. Custom agent の追加・更新・削除後は、次回 Launch Wizard open で agent options cache が最新化される。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### エッジケース（基底）
 
@@ -295,7 +295,7 @@ Windows ユーザーとして、Launch Agent を開くだけで git/worktree/Doc
 1. Gemini / Opencode / Openclaw / Hermes など picker 非対応 agent を選択中、Launch Wizard を表示すると、`execution_mode_options` から `Resume` が除外され、Normal / Continue のみが表示される。
 2. Claude Code または Codex を選択中、Launch Wizard を表示すると、`execution_mode_options` は Normal / Continue / Resume の 3 つを含む。
 3. Execution Mode `Resume` を選択している状態から picker 非対応 agent へ切替えた時、`normalize_execution_mode` が走ると現在 mode は `Continue` に丸められる。
-4. Custom agent の config に `supports_resume_picker = true` が設定されている時、その custom agent を選択すると `execution_mode_options` に `Resume` が含まれる（default は false）。
+4. Custom agent の config に `supports_resume_picker = true` が設定されている時、その custom agent を選択すると `execution_mode_options` に `Resume` が含まれる（default は false）。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 エッジケース（2026-05-18）：前回 successful Launch Agent session の `session_mode` が `Resume` であった場合、Wizard は `mode = "resume"`, `resume_session_id = None` で復元し、Execution Mode Resume = picker mode として開く（session id は再利用しない）。Execution Mode `Resume` を選択中に Quick Start 候補を再選択した場合、Quick Start 経路の `resume_session_id` が優先され、launch config に session id が付与される。picker 非対応 agent で前回 `SessionMode::Resume` profile が残っている場合、agent capability に合わせて `mode = "continue"` に正規化する。
 
@@ -616,7 +616,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-001**: Launch Wizard は QuickStart, branch selection, launch target, agent settings, Docker runtime, completion を段階的に扱う state machine を持つ
 - **FR-002**: `LaunchWizardAction` は select/back/cancel/text submit/quick start apply/focus existing/branch target/launch target/agent config/runtime config/submit を表現できる
 - **FR-003**: `LaunchWizardView` は現在 step、選択肢、条件付き表示 flag、launch summary を frontend に送る
-- **FR-003a**: `LaunchWizardView.agent_options` は builtin agent に加えて config-backed custom agent を含み、builtin-first / custom-after の順序を維持する。利用不可 custom agent は view から除外せず unavailable 状態として表現する
+- **FR-003a**: `LaunchWizardView.agent_options` は builtin agent に加えて config-backed custom agent を含み、builtin-first / custom-after の順序を維持する。利用不可 custom agent は view から除外せず unavailable 状態として表現する（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-004**: QuickStart は saved sessions と live sessions を統合し、resume/start-new/focus を分岐する
 - **FR-005**: branch create flow は `feature/`, `bugfix/`, `hotfix/`, `release/` をサポートする
 - **FR-006**: Agent target では `LaunchConfig`、Shell target では `ShellLaunchConfig` を構築する
@@ -629,9 +629,9 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-013**: 前回 Docker 設定は現在の Docker context と照合し、service が無効な場合は現在の suggested service、最初の service、または Host fallback に正規化する
 - **FR-014**: Launch Wizard frontend は hydrated content の増減に関わらず、modal shell 内で本文のみをスクロール領域にし、footer の Launch / Cancel 操作領域を本文表示から分離する
 - **FR-015**: App runtime は persisted sessions と agent options の Launch Wizard memory cache を持ち、OpenLaunchWizard は hydration event を待たずに previous profile と QuickStart を同期的に構築する
-- **FR-016**: Launch 成功、session 停止、custom agent 変更は Launch Wizard memory cache の該当データを更新する
+- **FR-016**: Launch 成功、session 停止、custom agent 変更は Launch Wizard memory cache の該当データを更新する（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-017**: Selected branch に既存 worktree がある場合、Launch Wizard はその worktree を worktree_path と quick_start_root として使い、Docker context もその worktree から検出する
-- **FR-018**: Custom agent 変更で agent options cache が更新された場合、開いている Launch Wizard state も refreshed cache で再同期し、LaunchWizardState を再送する
+- **FR-018**: Custom agent 変更で agent options cache が更新された場合、開いている Launch Wizard state も refreshed cache で再同期し、LaunchWizardState を再送する（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-019**: Agent launch preparation は Project Index bootstrap / Issue refresh / status probe の完了を待たずに `LaunchComplete` を送出する
 - **FR-020**: Project Index bootstrap は background task として実行され、結果を ProjectIndexStatus と structured log で報告する
 - **FR-021**: ProjectIndexStatus event は project root identity を含み、global broadcast されても受信側が対象プロジェクトを判別できる
@@ -676,10 +676,10 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-053**: Runtime confirmation state の editable controls は Runtime target / Docker service / Docker lifecycle のみに限定する
 - **FR-054**: `LaunchWizardState::apply_hydration` は user が wizard 中に確定した `agent_id` を `previous_profiles.preferred_agent_id` で上書きしてはならない。preferred agent identity の適用は wizard 初期化 (constructor) と `set_agent_id` 経由の明示的 agent 切替に限定する
 - **FR-055**: `apply_hydration` は per-agent draft (model / reasoning / version / execution mode / skip permissions / Codex fast mode) の refresh を行ってよいが、その対象は現在選択されている agent_id の draft のみとする
-- **FR-056**: Runtime confirmation 経路 (`apply_runtime_context`) と custom agent cache refresh 経路 (`AppRuntime::refresh_open_launch_wizard_from_cache` 相当) は、いずれの経路でも user 選択 agent identity を保持しなければならない
+- **FR-056**: Runtime confirmation 経路 (`apply_runtime_context`) と custom agent cache refresh 経路 (`AppRuntime::refresh_open_launch_wizard_from_cache` 相当) は、いずれの経路でも user 選択 agent identity を保持しなければならない（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-168**: `launch_wizard` は Execution Mode `"resume"` を必ず `SessionMode::Resume` にマップし、`resume_session_id` が `None` でも `SessionMode::Continue` に silent downgrade しない (現実装の `crates/gwt/src/launch_wizard.rs:1277` を撤廃する)（原典 FR-A。転記時に付番）
 - **FR-169**: `crates/gwt-agent/src/launch.rs` の Codex builder は `SessionMode::Resume` かつ `resume_session_id` が `None` のとき、引数 `resume` のみを push し `--last` を付与しない。Codex picker mode が成立する（原典 FR-B。転記時に付番）
-- **FR-170**: `AgentId::supports_resume_picker(&self) -> bool` を新設し、ClaudeCode / Codex のみ `true` を返す。Custom agent は `CustomCodingAgent::supports_resume_picker: bool` (serde default `false`) で opt-in できる（原典 FR-C。転記時に付番）
+- **FR-170**: `AgentId::supports_resume_picker(&self) -> bool` を新設し、ClaudeCode / Codex のみ `true` を返す。Custom agent は `CustomCodingAgent::supports_resume_picker: bool` (serde default `false`) で opt-in できる（原典 FR-C。転記時に付番）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-171**: `LaunchWizardView.execution_mode_options` は現在選択中 agent が picker 非対応のとき `"resume"` option を除外する。frontend は受け取った options をそのまま render する（原典 FR-D。転記時に付番）
 - **FR-172**: `normalize_execution_mode` は agent capability を考慮し、選択中 mode が `"resume"` かつ現 agent が picker 非対応であれば `"continue"` に丸める。`resume_session_id` も `None` に揃える（原典 FR-E。転記時に付番）
 - **FR-173**: `execution_mode_value_from_session_mode` は `SessionMode::Resume → "resume"` を返す。前回 profile に `Resume` が含まれる場合、Wizard は `mode = "resume"`, `resume_session_id = None` で復元する（原典 FR-F。転記時に付番）
@@ -777,13 +777,13 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **FR-147**: Manual setup の Launch Agent settings form は `Execution mode` control を表示してはならない
 - **FR-148**: Manual setup launch は常に new session として `SessionMode::Normal` を使わなければならない
 - **FR-149**: Start methods は `Open session picker` を picker-capable agent の開始方法として提供し、agent CLI picker mode (`Resume` with no id) を起動できなければならない
-- **FR-150**: Existing exact resume (`resume_session_id` あり) と latest continue は Start methods / Resume Picker 側に集約し、Manual setup の設定項目としては扱わない
+- **FR-150**: Existing exact resume (`resume_session_id` あり) と latest continue は Start methods / Resume Picker 側に集約し、Manual setup の設定項目としては扱わない（廃止済み：設計正本 #7007 項目 37,193 の決定「「セッションを選ぶ」画面（再開ピッカー）は作らない」により、この行のうち「「セッションを選ぶ」画面（再開ピッカー）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-151**: 既存 protocol compatibility のため execution mode DTO/action は残し、old frontend / persisted profile の入力を受けても Manual setup の既定 launch semantics を壊してはならない
 - **FR-152**: Base branch resolver は (1) project root が Git worktree の場合の実在 current branch、(2) usable worktree の `develop` then `main`、(3) child bare/main repository HEAD の実在 branch、の順で candidate を評価しなければならない。Branch 名は既存の normalization を通し、空文字や remote-tracking name を返さない
 - **FR-153**: Resolver は candidate を返す前に対応する `refs/heads/<name>` が commit に解決可能であることを確認し、unborn HEAD や stale worktree branch を返してはならない
 - **FR-154**: Container fallback は `main_worktree_root()` の child bare resolution を使用し、ancestor repository を探索する `Repository::discover()` を使用してはならない
 - **FR-155**: Branch が 1 本も実在しない場合、resolver は `No branches exist in this repository; create an initial commit first` を返し、branch を自動作成してはならない
-- **FR-156**: Agent Kanban launch、Issue Monitor manual launch、Issue Monitor autonomous launch は同じ resolver contract を共有し、caller 固有の分岐を追加してはならない
+- **FR-156**: Agent Kanban launch、Issue Monitor manual launch、Issue Monitor autonomous launch は同じ resolver contract を共有し、caller 固有の分岐を追加してはならない（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-157**: Resolver は fallback 順序を評価するために必要な Git operation が失敗した場合、その具体的 error を保持し、branch が無いと確認できない限り FR-155 の branch-zero error に置き換えてはならない
 - **FR-158**: Candidate 枯渇後は local refs を status-aware に列挙し、commit に解決可能な branch がゼロと確認できた場合だけ FR-155 を返す。別名 branch が実在する場合は current/default base branch 不在の error、malformed ref がある場合は具体的 Git error を返さなければならない
 - **FR-159**: Host-shell wrapper は SPEC-1924 の resolved process plan を受け取り、resolved executable と arguments を一度だけ quote/serialize する。shell 内 PATH 再解決を禁止する
@@ -801,7 +801,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-003**: Shell target が agent 固有 UI を隠し、shell launch request を構築する（原典 SC-003）
 - **AC-004**: frontend protocol と runtime host integration が current `crates/gwt` GUI runtime で安定している（原典 SC-004）
 - **AC-005**: `launch_wizard::tests` と GUI integration tests が green を維持する（原典 SC-005）
-- **AC-006**: Agent selection は builtin-first / custom-after を維持し、saved custom agent の unavailable 状態も UI 上で認識できる（原典 SC-006）
+- **AC-006**: Agent selection は builtin-first / custom-after を維持し、saved custom agent の unavailable 状態も UI 上で認識できる（原典 SC-006）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-007**: 通常 Launch Agent フォームが前回 full profile を復元しつつ、現在選択した branch を維持する（原典 SC-007）
 - **AC-008**: Loading 後に Launch Wizard のフォーム本文が増えても、Launch / Cancel footer が本文に被らず、本文だけがスクロールする（原典 SC-008）
 - **AC-009**: Launch Wizard は cached previous profile を使って non-hydrating state を即時返し、Launch Agent open 直後から選択と Launch 操作が可能になる（原典 SC-009）
@@ -859,7 +859,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-061**: Focused Launch Wizard tests で Claude Code / Codex の Fast mode 表示・復元・非対応 agent への漏れ防止を確認する（原典 SC-061）
 - **AC-062**: Frontend contract test で Launch settings に provider-neutral `Fast mode` control が表示され、旧 `Codex fast mode` copy に依存しないことを確認する（原典 SC-062）
 - **AC-063**: Frontend unit test で reasoning スライダーの index↔`stored_value` 変換と Auto トグル分岐（ON=`auto` / OFF=直近段階）を確認する（原典 SC-063・2026-05-29 UI/UX 節）
-- **AC-064**: Frontend unit test で件数適応ディスパッチ（しきい値以内=segmented / 超過=dropdown、custom agent fallback）とトグルの内部 checkbox 維持を確認する（原典 SC-064・2026-05-29 UI/UX 節）
+- **AC-064**: Frontend unit test で件数適応ディスパッチ（しきい値以内=segmented / 超過=dropdown、custom agent fallback）とトグルの内部 checkbox 維持を確認する（原典 SC-064・2026-05-29 UI/UX 節）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-065**: Playwright E2E で reasoning スライダー操作 → `set_reasoning` 送信値、Auto トグル、segmented 選択、トグル動作を live backend に対して確認する（原典 SC-065）
 - **AC-066**: headed ブラウザ視覚検証で Claude(opus/sonnet)/Codex/Gemini の切替に応じたコントロール出し分け（段数変化・Auto 出し分け・segmented↔dropdown 適応）と dark/light 両テーマ・キーボード操作を確認する（原典 SC-066）
 - **AC-067**: Focused launch-builder tests で `reasoning=ultracode` のとき argv に `--settings {"ultracode":true}` が含まれ、`CLAUDE_CODE_EFFORT_LEVEL` が含まれないこと、fast mode 併用時に単一 `{"fastMode":true,"ultracode":true}` になることを確認する（原典 SC-067）
@@ -896,9 +896,9 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-098**: Frontend contract tests が `Execution mode` field を settings form に描画しないことを確認する（原典 SC-098）
 - **AC-099**: Fresh GUI で Launch Agent を開くと、Start methods から session-oriented actions を選べ、Manual setup は launch settings のみを表示する（原典 SC-099）
 - **AC-100**: Focused Rust tests が Scenarios 1-11、unusable current branch fallback、non-commit ref rejection を tempdir の normal / child-bare + worktree fixture で検証する（原典 SC-100）
-- **AC-101**: Existing Agent Kanban / Issue Monitor tests と Launch Wizard test suite が regress せず、unborn fixture は real commit を持つ fixture へ修正される（原典 SC-101）
+- **AC-101**: Existing Agent Kanban / Issue Monitor tests と Launch Wizard test suite が regress せず、unborn fixture は real commit を持つ fixture へ修正される（原典 SC-101）（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-102**: `cargo test -p gwt-core -p gwt --all-features`、full clippy、fmt check、`cargo build -p gwt --bin gwt --bin gwtd` が成功する（原典 SC-102）
-- **AC-103**: Fresh isolated GUI で canonical workspace home を開き、Agent Kanban の Launch Agent と Issue Monitor launch が current-branch error なしに wizard/agent launch へ進むことをユーザーが確認する（原典 SC-103）
+- **AC-103**: Fresh isolated GUI で canonical workspace home を開き、Agent Kanban の Launch Agent と Issue Monitor launch が current-branch error なしに wizard/agent launch へ進むことをユーザーが確認する（原典 SC-103）（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-104**: actual cmd/Windows PowerShell/PowerShell 7 wrapper integration が resolved target 保持、unsafe plan 拒否、AC-092 no-dialog smoke を検証する（原典 SC-104）
 - **AC-105**: Rust/frontend contract tests cover exact action payloads, unsupported-client fail-closed behavior, Cancel zero-mutation, stale target refresh, and shared modal/token/ARIA use. Fresh headed Chromium confirms narrow and normal layouts in dark/light themes with no console or page errors（原典 SC-105・Issue #3547）
 - **AC-106**: Launch Wizard tests が agent ごとの global last-used preference 復元、cross-repo 復元、runtime 非復元、履歴なし fallback を固定する（原典 SC-013・2026-05-11 節。ID 重複のため付番変更）
@@ -941,3 +941,4 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 
 - 束ね記録（2026-12-04、#8148 第22弾）: Issue #1489（AI エージェントモデル管理）を本仕様へ束ねた。照合結果: #1489 の FR-001（Launch UI は agent ごとにモデル候補を提示しなければならない）は、本仕様の agent 別モデル候補提示（Claude／Codex の候補と Default の扱い）に引き継がれている。FR-002（モデルカタログは launch UI 仕様側で再定義せず multi-agent 親仕様側で管理する）は、カタログの実体が本仕様に一本化された現行形へ置き換えられた（カタログ自体は本仕様に存続する）。FR-003 のモデルカタログ（Codex は gpt-5.4 を既定とし gpt-5.4／gpt-5.4-mini／gpt-5.3-codex-spark／gpt-5.3-codex／gpt-5.2 を候補とする）は、#1489 自身の追補（2026-04-24、Codex カタログ更新：既定を gpt-5.5 とし候補を gpt-5.5／gpt-5.4／gpt-5.4-mini／gpt-5.3-codex／gpt-5.3-codex-spark／gpt-5.2 とし、Default (Auto) は `--model` を渡さず CLI 既定に委ねる）を経て、本仕様の Codex モデル候補（`gpt-5.5`、`gpt-5.4`、`gpt-5.4-mini`、`gpt-5.3-codex-spark` の順）に後継形が存続している。同追補は実装証跡を `CODEX_MODEL_OPTIONS` と `launch_wizard::tests` と明記しており、本仕様がカタログの置き場であることを裏付ける。FR-009〜FR-012（Codex Fast mode の表示条件、`-c service_tier=fast` の付与、Fast mode 既定値の永続化と復元）は、本仕様 FR-100〜FR-104 と US-33 に引き継がれている（FR-102 が Codex Fast mode の既存 `-c service_tier=fast` contract の維持を明記し、FR-103 が persisted session／previous profile／Quick Start からの Fast mode 選択の復元を定める）。FR-004（Codex 既定モデルの version gate による解決）は、Default (Auto) で CLI 既定へ委ねる方式へ置き換えられたため引き継がない（#1489 自身の 2026-04-24 追補で確定）。FR-005（既存候補と保存済み model ID の後方互換維持）は、同追補で旧候補（gpt-5.2-codex 等）を候補から外すことが明示され置き換えられたため引き継がない。FR-006（実装は RED テストから開始する手順要件）は製品契約ではないため引き継がない。FR-007・FR-008（実効モデルが gpt-5.4 の場合の `model_context_window`／`model_auto_compact_token_limit` の context override）は、本仕様に同形の契約を確認できず、gpt-5.4 が既定・最上位モデルだった時代のモデル固有挙動であり既定解決が CLI 委ねへ移ったため引き継がない。#1489 は 2026-03-24 に「SPEC data migrated to local specs/ directory」で閉じられたが、これは旧ローカル specs/ への移行記録であり、現行のファイル方式の仕様管理（#8148）とは別物である。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2014 の spec コメント 5947078503・5947078703・5947078865）と照合し直した。切り詰められていた 2 行（FR-059、FR-168）を原典の全文へ差し替え、Issue #4825 superseding amendment 節の ID なし要件 4 件を FR-178〜FR-181 として追加した。振る舞いの節には、原典にあって落ちていた受け入れシナリオ 43 件（US-26 の 5 件、US-Docker-TTY の 5 件、US-33 追加分の 3 件、2026-06-12 Fix の 6 件、2026-06-13 Amendment の 6 件、US-40 の 11 件、Issue #3290 の 2 件、AS-41、Issue #4825 の 4 件）と US-40 のエッジケース 6 件・対象外 3 件、Issue #4825 の対象外を原文のまま足し、原典と食い違っていた US-40・US-41 のユーザーストーリーを原文へ直した。
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 15 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-156、AC-101、AC-103、FR-150、（ID なし）、FR-003a、FR-016、FR-018、FR-056、FR-170、AC-006、AC-064。文面は変えていない。

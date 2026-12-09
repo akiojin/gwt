@@ -2,7 +2,7 @@
 id: github-issue-pr-browsing
 title: GitHub Issue/PR 閲覧 — 検索・詳細・PR ダッシュボード・Agent 起動
 area: git
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -123,7 +123,7 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 
 - **FR-001**: 検索/フィルタ機能を備えた Issue 一覧。
 - **FR-002**: Markdown レンダリング付きの Issue 詳細。
-- **FR-005**: 独立した管理タブとしての PR ダッシュボード: PR 一覧、CI チェックステータス、マージ状態、レビュー状態。（差異注記参照）
+- **FR-005**: 独立した管理タブとしての PR ダッシュボード: PR 一覧、CI チェックステータス、マージ状態、レビュー状態。（差異注記参照）（廃止済み：設計正本 #7007 項目 202 の決定「PR・チェック・レビューは、独立画面を作らず」により、この行のうち「PR・チェック・レビューの独立画面」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-006**: CI チェックバッジ付きの PR 詳細。（差異注記参照）
 - **FR-007**: gwt-core::git::pr_status からの PR ステータス（PrStatus 構造体）。（差異注記参照）
 - **FR-008**: GitHub integration の内部実装は GraphQL を主、REST をフォールバックとする。
@@ -173,13 +173,13 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - **AC-024**: direct worktree を project root とする既存利用で refresh、search、phase label update を実行すると、既存と同じ repo-scoped cache / linkage store を使い、挙動は変わらない（同シナリオ 3）。
 - **AC-025**: Given the GUI Issue Bridge opens from cached Issue data, then the user sees Issue rows with number, title, state, labels, branch count, and update/search metadata where available（原典 2026-06-16 Addendum シナリオ 1）。
 - **AC-026**: Issue row を選択すると、右 detail pane が cached Markdown detail と Launch Agent action を描画する（同シナリオ 2）。
-- **AC-027**: 完了した作業が必要な場合、Closed と All filters が closed Issues を明らかにし、Done lifecycle column は使わない（同シナリオ 3）。
+- **AC-027**: 完了した作業が必要な場合、Closed と All filters が closed Issues を明らかにし、Done lifecycle column は使わない（同シナリオ 3）。（廃止済み：設計正本 #7007 項目 117,154,218 の決定「課題画面に Close 済みの課題を出す切り替えは作らない」により、この行のうち「Closed 課題の表示切り替え・キャッシュ保持」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-028**: Issue detail からの successful launch は `Session.linked_issue_number`、repo-scoped issue-link store、Work start event を保存し、Work owner は `Issue #N` として復元できる（原典 AC-6.1）。
 - **AC-029**: Issue 一覧は cache-backed render path のまま、local session ledger / WorkItems / issue-link store から related Work count と related Session count を表示できる（原典 AC-6.2）。
 - **AC-030**: Issue detail は direct `linked_issue_number`、branch linkage、parseable Work owner のいずれかで関連 Work / Agent / Session を復元し、重複排除して新しい順に表示する（原典 AC-6.3）。
 - **AC-031**: Issue detail の関連 Work / Agent / Session 表示は v1 では display-only とし、Resume / Open Work 操作ボタンを追加しない（原典 AC-6.4）。
 - **AC-032**: failed / cancelled launch は Issue session history を作成せず、既存の UI error と structured launch log 経路で扱う（原典 AC-6.5）。
-- **AC-033**: PR ダッシュボードタブが PR を CI ステータス、マージ状態、レビュー状態とともに一覧表示する（原典 成功基準 1。差異注記参照）。
+- **AC-033**: PR ダッシュボードタブが PR を CI ステータス、マージ状態、レビュー状態とともに一覧表示する（原典 成功基準 1。差異注記参照）。（廃止済み：設計正本 #7007 項目 202 の決定「PR・チェック・レビューは、独立画面を作らず」により、この行のうち「PR・チェック・レビューの独立画面」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-034**: 既存の Issue 機能（US-1、US-2、US-4）すべてがリグレッションなく動作し続ける（原典 成功基準 2）。
 - **AC-035**: Issues 一覧が cache から初期表示され、`r` で再読み込みされる（原典 成功基準 3）。
 - **AC-036**: linked branch がある Issue は一覧で件数が見え、詳細で branch 名一覧を確認できる（原典 成功基準 4）。
@@ -207,6 +207,7 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 
 ## 変更履歴
 
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-027、FR-005、AC-033。文面は変えていない。
 - v3 r1（2026-12-09、#8149）：原典（Issue #1938 本文の `artifact:spec`）と箇条単位で照合し、切り詰めのあった受け入れ基準 1 件（AC-025：和訳で原典の条件「where available」が落ちていた）を原典の全文（英語）に差し替えた。追加 0 件。ほかの行は原典と同文、欠落のない翻訳・書き換え、または差異注記どおりで変更なし。
 - v2 r1（2026-12-07、#8149）：GUI 内の PR 閲覧の撤去（#4174 FR-009）に合わせ、PR ダッシュボードの AC-011〜AC-015 を欠番にした。US-3・FR-005〜FR-007・AC-033 の扱いと、課題詳細へ出す PR 情報（計画 §9.3 B1）は未整理（変更注記）。
 - v1（2026-12-04、#8148）：Issue #1938 から転記。原典は本文格納型で、複数の Follow-up / Addendum を含む。2026-07-28 の棚卸しによる食い違い3件を差異注記として記録し、内容は原文どおりとした。
