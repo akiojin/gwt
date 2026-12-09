@@ -414,9 +414,9 @@ fn event_dispatcher_codex_tool_use_fails_open_without_hook_session_id() {
     let session_id = session.id.clone();
     session.save(&sessions_dir).unwrap();
     let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-    let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-    let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-    let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+    let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     for event in ["PreToolUse", "PostToolUse"] {
         let output = event_dispatcher::handle_with_input(
