@@ -22,9 +22,14 @@ on:
 # job per PR below. A proven product push replaces running jobs (#4119), as
 # does a metadata-only push whose active predecessors have the same source.
 # A changed base tree or unknown history preserves running work (#5059).
+# Issue #5170: develop pushes share one group per workflow and never cancel the
+# run in progress, so GitHub keeps the tree under test plus the newest pending
+# tree and drops the pending ones between them (71 of 136 queued runs were
+# per-commit push runs on 2026-12-09). The newest tree contains every push it
+# replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-${{ github.run_id }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   source-sync:
@@ -71,6 +76,17 @@ jobs:
           REPO: ${{ github.repository }}
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: gh api --method GET "repos/$REPO/actions/workflows/test.yml/runs" -f branch="$PR_BRANCH" -f event=pull_request -f per_page=100 --paginate --slurp > "$RUNNER_TEMP/ci-runs.json"
+      # Issue #5170: develop pushes share one group, so a pending push run can
+      # be replaced before it starts. Its files must stay in the next run's
+      # classification; the history tells which pushed tree last ran.
+      - name: Read the push run history of this workflow
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUSH_BRANCH: ${{ github.ref_name }}
+        run: gh api --method GET "repos/$REPO/actions/workflows/test.yml/runs" -f branch="$PUSH_BRANCH" -f event=push -f status=completed -f per_page=100 > "$RUNNER_TEMP/ci-push-runs.json"
       - name: Distinguish base synchronization from PR changes
         id: relation
         run: python3 scripts/ci_sync_relation.py --event-file "$GITHUB_EVENT_PATH" --runs-file "$RUNNER_TEMP/ci-runs.json" > "$RUNNER_TEMP/ci-source-relation.json"
@@ -97,10 +113,19 @@ jobs:
           PUSH_BASE: ${{ github.event.before }}
           PUSH_HEAD: ${{ github.event.after }}
         run: |
+          conservative=false
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             files=$(git diff --name-only --no-renames "$MERGE_GROUP_BASE" "$MERGE_GROUP_HEAD")
           elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            files=$(git diff --name-only --no-renames "$PUSH_BASE" "$PUSH_HEAD")
+            # Issue #5170: the event range covers only the last push. Classify
+            # everything since the last pushed tree this workflow ran to
+            # completion, so a replaced pending push keeps its checks. Without
+            # such a tree, use the event range but skip nothing because of it.
+            range=$(python3 scripts/ci_push_range.py --runs-file "$RUNNER_TEMP/ci-push-runs.json" --head "$PUSH_HEAD" --event-base "$PUSH_BASE") || range=""
+            push_base=$(sed -n 's/^base=//p' <<<"$range")
+            [ -n "$push_base" ] || push_base="$PUSH_BASE"
+            grep -qx 'conservative=false' <<<"$range" || conservative=true
+            files=$(git diff --name-only --no-renames "$push_base" "$PUSH_HEAD")
           else
             # Issue #5170: GitHub's PR listing keeps the base tip from when the
             # PR was opened, so a head that later merged a newer base reports
@@ -160,6 +185,9 @@ jobs:
           while IFS= read -r target; do
             [ -z "$target" ] || add_target "$target"
           done <<<"$suite_targets"
+          if [ "$conservative" = true ]; then
+            docs_only=false
+          fi
           echo "$files"
           echo "docs_only=$docs_only"
           echo "flake_targets=$flake_targets"
