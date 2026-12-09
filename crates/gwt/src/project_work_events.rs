@@ -2169,6 +2169,10 @@ fn read_ref_batch(
 /// Surviving refs consulted for a vanished ref's sources.
 const VANISHED_REF_WITNESSES: usize = 4;
 
+/// Per project and vanished group: the witness set that last answered
+/// [`VanishedRef::Awaited`].
+type AwaitedVanishedRefs = HashMap<(PathBuf, String), [u8; 32]>;
+
 /// What the surviving refs say about a vanished ref's sources.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VanishedRef {
@@ -2224,7 +2228,7 @@ fn vanished_ref_state(
     }
     // An awaited group is asked again on every pass. The answer depends only
     // on the witnesses, so an unchanged witness set is not listed again.
-    static AWAITED: OnceLock<Mutex<HashMap<(PathBuf, String), [u8; 32]>>> = OnceLock::new();
+    static AWAITED: OnceLock<Mutex<AwaitedVanishedRefs>> = OnceLock::new();
     let awaited = || {
         AWAITED
             .get_or_init(Default::default)
