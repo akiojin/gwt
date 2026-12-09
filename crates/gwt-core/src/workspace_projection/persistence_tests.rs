@@ -18185,3 +18185,58 @@ fn hash_only_close_proof_check_agrees_with_the_full_lookup() {
     ));
     assert!(!has_matching_close_projection_snapshot(Some(works), None));
 }
+
+/// Issue #8121: one Board milestone save decoded the whole close-proof file
+/// twice (recovery, then publication). The decoded proof is reused while the
+/// file is the one that was read; a replaced file is always decoded again.
+#[test]
+fn an_unchanged_close_proof_file_is_decoded_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("works.close-proofs.json");
+    let proofs = |hash: &str| {
+        serde_json::json!({
+            "version": 1,
+            "snapshots": [{"projection_hash": hash, "events": {"work": {"event": "digest"}}}],
+        })
+        .to_string()
+    };
+    let decodes = || CLOSE_PROOF_DECODES.with(std::cell::Cell::get);
+    let bound_to = |hash: &str| {
+        let read = read_close_projection_proofs(&path)
+            .unwrap()
+            .expect("proof file")
+            .expect("well-formed proof");
+        matching_close_projection_snapshot_index(&read, hash)
+            .unwrap()
+            .is_some()
+    };
+
+    assert!(read_close_projection_proofs(&path).unwrap().is_none());
+    write_atomic(&path, proofs("first").as_bytes()).unwrap();
+    let before = decodes();
+    for _ in 0..3 {
+        assert!(bound_to("first"));
+    }
+    assert_eq!(
+        decodes() - before,
+        1,
+        "unchanged bytes are not decoded again"
+    );
+
+    write_atomic(&path, proofs("second").as_bytes()).unwrap();
+    assert!(bound_to("second"), "a replaced file is decoded again");
+    assert!(!bound_to("first"));
+    assert_eq!(decodes() - before, 2);
+
+    write_atomic(&path, b"{").unwrap();
+    for _ in 0..2 {
+        assert!(
+            read_close_projection_proofs(&path)
+                .unwrap()
+                .expect("proof file")
+                .is_err(),
+            "a malformed proof is reported, never held"
+        );
+    }
+    assert_eq!(decodes() - before, 4);
+}

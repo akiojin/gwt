@@ -5160,8 +5160,19 @@ impl WorkItemsIntakeSnapshot {
         }
         let previous = self.files[0].1.as_deref();
         let proofs = self.files.last().and_then(|(_, bytes)| bytes.as_deref());
-        let (accepted, previous_snapshot) =
-            close_projection_history_for_publication(&projection, previous, proofs, inherit, None)?;
+        let (accepted, previous_snapshot) = close_projection_history_for_publication(
+            &projection,
+            previous,
+            |hash| {
+                proofs.and_then(|proofs| {
+                    close_projection_snapshot_for_hash(hash, proofs)
+                        .ok()
+                        .flatten()
+                })
+            },
+            inherit,
+            None,
+        )?;
         if compact {
             projection.compact_inline_events();
         }
@@ -5485,7 +5496,7 @@ fn save_workspace_work_items_projection_with_close_proofs(
     let proofs_path = workspace_close_projection_proofs_path(path);
     validate_workspace_local_close_path(&proofs_path)?;
     let previous_bytes = read_intake_snapshot_file(path)?;
-    let previous_proofs = read_intake_snapshot_file(&proofs_path)?;
+    let previous_proofs = read_close_projection_proofs(&proofs_path)?;
     let detachments = load_container_detachments(path)?;
     let has_detached_refs = projection.work_items.iter().any(|item| {
         detachments.get(&item.id).is_some_and(|removed| {
@@ -5499,7 +5510,11 @@ fn save_workspace_work_items_projection_with_close_proofs(
     let (accepted, previous_snapshot) = close_projection_history_for_publication(
         projection,
         previous_bytes.as_deref(),
-        previous_proofs.as_deref(),
+        |hash| {
+            let proofs = previous_proofs?.ok()?;
+            let index = matching_close_projection_snapshot_index(&proofs, hash).ok()??;
+            Some(proofs.snapshots[index].clone())
+        },
         inherit,
         inherit.then_some(path),
     )?;
@@ -10094,6 +10109,7 @@ fn close_event_projection_digest(event: &WorkEvent) -> Result<String> {
     Ok(close_projection_hash(&bytes))
 }
 
+#[cfg(test)]
 fn matching_close_projection_snapshot(
     projection: Option<&[u8]>,
     proofs: Option<&[u8]>,
@@ -10108,21 +10124,144 @@ fn close_projection_snapshot_for_hash(
     hash: &str,
     proofs: &[u8],
 ) -> Result<Option<CloseProjectionSnapshot>> {
-    let proofs: CloseProjectionProofs = serde_json::from_slice(proofs).map_err(|error| {
+    let mut proofs = decode_close_projection_proofs(proofs)?;
+    Ok(matching_close_projection_snapshot_index(&proofs, hash)?
+        .map(|index| proofs.snapshots.swap_remove(index)))
+}
+
+fn decode_close_projection_proofs(proofs: &[u8]) -> Result<CloseProjectionProofs> {
+    #[cfg(test)]
+    CLOSE_PROOF_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
+    serde_json::from_slice(proofs).map_err(|error| {
         GwtError::Other(format!("malformed close projection proof: {error}; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild"))
-    })?;
+    })
+}
+
+/// The position of the one snapshot bound to the Works bytes hashing to `hash`.
+fn matching_close_projection_snapshot_index(
+    proofs: &CloseProjectionProofs,
+    hash: &str,
+) -> Result<Option<usize>> {
     if proofs.version != 1 || proofs.snapshots.len() > 2 {
         return Err(GwtError::Other("unsupported close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
     let mut matching = proofs
         .snapshots
-        .into_iter()
-        .filter(|snapshot| snapshot.projection_hash == hash);
+        .iter()
+        .enumerate()
+        .filter(|(_, snapshot)| snapshot.projection_hash == hash)
+        .map(|(index, _)| index);
     let found = matching.next();
     if matching.next().is_some() {
         return Err(GwtError::Other("ambiguous close projection proof; inspect execution.status for available recoveries; restoring proof requires a canonical complete Work event rebuild".into()));
     }
     Ok(found)
+}
+
+#[cfg(test)]
+thread_local! {
+    static CLOSE_PROOF_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What tells the close-proof file that was decoded from any other at its
+/// path: length, modification time, and device, inode and change time (the
+/// creation time where the platform has no inode). Publication replaces the
+/// file by rename, so a new proof is always a new file.
+#[cfg(unix)]
+type CloseProofStamp = (u64, std::time::SystemTime, u64, u64, i64, i64);
+#[cfg(not(unix))]
+type CloseProofStamp = (u64, std::time::SystemTime, std::time::SystemTime);
+
+#[cfg(unix)]
+fn close_proof_stamp(file: &fs::File) -> Option<CloseProofStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata().ok()?;
+    Some((
+        metadata.len(),
+        metadata.modified().ok()?,
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    ))
+}
+
+#[cfg(not(unix))]
+fn close_proof_stamp(file: &fs::File) -> Option<CloseProofStamp> {
+    let metadata = file.metadata().ok()?;
+    Some((
+        metadata.len(),
+        metadata.modified().ok()?,
+        metadata.created().ok()?,
+    ))
+}
+
+type HeldCloseProofs = HashMap<PathBuf, (CloseProofStamp, Arc<CloseProjectionProofs>)>;
+
+/// The decoded close-proof file at `path`: `None` when it does not exist, the
+/// inner error when its bytes are not a proof.
+///
+/// Issue #8121: a Work state transaction decoded this file twice (recovery,
+/// then publication) on every Board milestone, and it holds every accepted
+/// close event of the project. The decoded proof is kept per path and reused
+/// while the file is the one it was decoded from. The file is stamped on the
+/// handle it is read through, before and after the read; a proof that could
+/// not be stamped, changed during the read, or failed to decode is not kept.
+fn read_close_projection_proofs(path: &Path) -> Result<Option<Result<Arc<CloseProjectionProofs>>>> {
+    static HELD: std::sync::OnceLock<Mutex<HeldCloseProofs>> = std::sync::OnceLock::new();
+    let held = || {
+        HELD.get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            held().remove(path);
+            return Ok(None);
+        }
+        Err(error) => return Err(WorkspaceStateLoadError::io(path, error).into()),
+    };
+    let stamp = close_proof_stamp(&file);
+    if let (Some(stamp), Some((read, proofs))) = (&stamp, held().get(path)) {
+        if read == stamp {
+            return Ok(Some(Ok(Arc::clone(proofs))));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| WorkspaceStateLoadError::io(path, error))?;
+    let proofs = match decode_close_projection_proofs(&bytes) {
+        Ok(proofs) => Arc::new(proofs),
+        Err(error) => {
+            held().remove(path);
+            return Ok(Some(Err(error)));
+        }
+    };
+    match stamp {
+        Some(stamp) if close_proof_stamp(&file) == Some(stamp) => {
+            held().insert(path.to_path_buf(), (stamp, Arc::clone(&proofs)));
+        }
+        _ => {
+            held().remove(path);
+        }
+    }
+    Ok(Some(Ok(proofs)))
+}
+
+/// The proof snapshot bound to the current Works bytes, shared with the
+/// decoded file it belongs to.
+struct MatchingCloseProjectionSnapshot {
+    proofs: Arc<CloseProjectionProofs>,
+    index: usize,
+}
+
+impl std::ops::Deref for MatchingCloseProjectionSnapshot {
+    type Target = CloseProjectionSnapshot;
+
+    fn deref(&self) -> &CloseProjectionSnapshot {
+        &self.proofs.snapshots[self.index]
+    }
 }
 
 /// Whether exactly one proof snapshot is bound to these Works bytes.
@@ -10167,12 +10306,17 @@ fn has_matching_close_projection_snapshot(
 
 fn load_matching_close_projection_snapshot(
     works_path: &Path,
-) -> Result<Option<CloseProjectionSnapshot>> {
+) -> Result<Option<MatchingCloseProjectionSnapshot>> {
     let proofs_path = workspace_close_projection_proofs_path(works_path);
     validate_workspace_local_close_path(&proofs_path)?;
     let bytes = read_intake_snapshot_file(works_path)?;
-    let proofs = read_intake_snapshot_file(&proofs_path)?;
-    matching_close_projection_snapshot(bytes.as_deref(), proofs.as_deref())
+    let proofs = read_close_projection_proofs(&proofs_path)?;
+    let (Some(bytes), Some(proofs)) = (bytes, proofs) else {
+        return Ok(None);
+    };
+    let proofs = proofs?;
+    let index = matching_close_projection_snapshot_index(&proofs, &close_projection_hash(&bytes))?;
+    Ok(index.map(|index| MatchingCloseProjectionSnapshot { proofs, index }))
 }
 
 fn collect_projected_close_events(
@@ -10211,7 +10355,8 @@ fn collect_projected_close_events(
 fn close_projection_history_for_publication(
     projection: &WorkItemsProjection,
     previous: Option<&[u8]>,
-    proofs: Option<&[u8]>,
+    // The proof snapshot bound to the Works bytes with this hash, if usable.
+    previous_proof: impl FnOnce(&str) -> Option<CloseProjectionSnapshot>,
     inherit: bool,
     validate_previous_at: Option<&Path>,
 ) -> Result<(ProjectedCloseEvents, Option<CloseProjectionSnapshot>)> {
@@ -10229,16 +10374,10 @@ fn close_projection_history_for_publication(
             },
         };
         let hash = close_projection_hash(previous);
-        let mut old = proofs
-            .and_then(|proofs| {
-                close_projection_snapshot_for_hash(&hash, proofs)
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or(CloseProjectionSnapshot {
-                projection_hash: hash,
-                events: BTreeMap::new(),
-            });
+        let mut old = previous_proof(&hash).unwrap_or(CloseProjectionSnapshot {
+            projection_hash: hash,
+            events: BTreeMap::new(),
+        });
         if let Some(mut raw) = decoded {
             let mut raw_close_events = BTreeMap::new();
             match collect_projected_close_events(&raw, &mut raw_close_events) {
