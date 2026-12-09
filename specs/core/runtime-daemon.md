@@ -2,7 +2,7 @@
 id: runtime-daemon
 title: Runtime Daemon (gwtd) — gwt front door と gwtd の責務分界・bundle 更新・状態語彙
 area: core
-version: 1
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -18,7 +18,7 @@ supersedes_issues:
 
 # Runtime Daemon (gwtd) — gwt front door と gwtd の責務分界・bundle 更新・状態語彙
 
-> 転記注記：出典は Issue #2077 のコメントに格納された SPEC 本体（`artifact:spec`、2026-05-02 版が現行形）。原典は基底仕様（FR-001〜FR-014、NFR-001〜NFR-007、SC-001〜SC-006）に後続の follow-up / amendment が同居する複合 artifact であり、各追補は節見出しに日付と根拠を明記して取り込んだ。原典の成功基準 SC-001〜SC-017 は AC-001〜AC-017 へ、NFR-001〜NFR-007 は NF-001〜NF-007 へ、Issue #5688 の受け入れ基準 AC-5688-1〜4 / AC-5688-R1〜R3 は AC-018〜AC-024 へ、Issue #4193 の受け入れ基準 AC-4193-1〜5 は AC-025〜AC-029 へ対応づけた（原典のチェック欄は付けない）。FR は原典 ID を保持する。**原典の番号欠落**：2026-06-10 の re-baseline は FR-044〜FR-046 を定義するが、FR-037〜FR-043 は原典 artifact 内に現れない（欠番として記録し、補完しない）。原典の tasks 節と、Phase G の handler 分類表・2026-05-03 ステータスの PR series 一覧（実施記録）は転記対象外とし、Phase G の方針のみ設計節に要約する。親 SPEC は #1784。
+> 転記注記：出典は Issue #2077 のコメントに格納された SPEC 本体（`artifact:spec`、2026-05-02 版が現行形）。原典は基底仕様（FR-001〜FR-014、NFR-001〜NFR-007、SC-001〜SC-006）に後続の follow-up / amendment が同居する複合 artifact であり、各追補は節見出しに日付と根拠を明記して取り込んだ。原典の成功基準 SC-001〜SC-017 は AC-001〜AC-017 へ、NFR-001〜NFR-007 は NF-001〜NF-007 へ、Issue #5688 の受け入れ基準 AC-5688-1〜4 / AC-5688-R1〜R3 は AC-018〜AC-024 へ、Issue #4193 の受け入れ基準 AC-4193-1〜5 は AC-025〜AC-029 へ対応づけた（原典のチェック欄は付けない）。FR は原典 ID を保持する。**原典の番号欠落**：2026-06-10 の re-baseline は FR-044〜FR-046 を定義するが、FR-037〜FR-043 は原典 artifact 内に現れない（欠番として記録し、補完しない）。原典の tasks 節と、Phase G の handler 分類表・2026-05-03 ステータスの PR series 一覧（実施記録）は転記対象外とし、Phase G の方針のみ設計節に要約する。親 SPEC は #1784。 原典の spec コメントは 4363518961（2026-05-02 作成、2026-10-23 最終更新）。v3 で、原典の ID なしの受け入れシナリオ（US-1〜US-11、43 件）を AC-030〜AC-072 として、ID なしの Amendment 本文の規範文（Issue #5688 の Amendment・Reopen、Issue #4193 の Amendment）を FR-047〜FR-053 として転記時に付番して取り込んだ（FR-047〜FR-053 は原典 ID ではない）。
 
 ## 目的と対象範囲
 
@@ -28,6 +28,7 @@ gwt の runtime を GUI プロセスから分離し、常駐デーモン gwtd �
 
 - GUI 側の表示責務（各ウィンドウ SPEC の範囲）。
 - hook relay の契約詳細（hook-forward-bridge、#2022 の範囲。本仕様は FR-009 / FR-010 相当の runtime 実装責務を #2022 から移管されて持つ）。
+- Auto-update behavior, unknown subcommands, and launch-window identity defects remain outside this amendment.（原典 2026-10-23 Amendment（Issue #4193）の第 2 段落末尾）
 
 ## 用語
 
@@ -82,6 +83,25 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 
 `app_runtime/workspace.rs` を新設して workspace 系 handler を移し、以後の新規 handler は mod.rs へ直接追加しない。
 
+### Edge Cases（原典、基底）
+
+- gwtd が stale PID / stale socket / stale token のまま残っており、gwt が誤接続しそうになる。
+- 同一 project で GUI と CLI と hook が短時間に同時起動し、daemon bootstrap が競合する。
+- hook 側は短命プロセスなので、daemon への接続遅延や余分な process spawn が user-visible latency を悪化させる。
+- hook timeout 調査では、stale config や余分な process spawn を悪化要因として扱い、handler 別 timing なしに直接原因へ断定してはならない。
+- update 途中で gwt だけ先に置換され、gwtd が古いまま残る半更新状態を作ってはいけない。
+- Docker / WSL / host の経路差分で gwt と gwtd の path 解決がずれる。
+- 旧 managed hook 設定や PATH-less literal command が残る worktree でも、再生成で重複や drift を作ってはいけない。
+- GUI を持たない CLI-only 実行でも gwtd bootstrap が成立する必要がある。
+
+### Edge Cases（原典、2026-05-11 follow-up scope）
+
+- `GWT_BIN_PATH = gwtd` (name-only) → `Path::parent` が `Some("")` → no-op。
+- `GWT_BIN_PATH = /gwtd` (root direct child) → parent = `/` → 通常は実害ないので prepend してよい。
+- 親 dir が既に `PATH` 先頭にある → no-op (順序変えない)。
+- 親 dir が `PATH` の途中 / 末尾にある → 「先頭に移動」ではなく no-op (副作用最小化、profile order 保存)。
+- `env_vars` に `PATH` キーが無い → 親 dir 単独で `PATH` を作成する (`prepare.rs:181` の `apply_to_parts` が profile を merge する前段で PATH が無い場合に備える)。
+
 ## 機能要件
 
 ### 基底（2026-05-02 版）
@@ -103,10 +123,10 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 
 ### 2026-05-01 Follow-up: app_runtime split
 
-- **FR-015**: `crates/gwt/src/app_runtime.rs` (現 7445 行) を `crates/gwt/src/app_runtime/` ディレクトリ化し、handler 種別に応じて module を持たなければならない。
+- **FR-015**: `crates/gwt/src/app_runtime.rs` (現 7445 行) を `crates/gwt/src/app_runtime/` ディレクトリ化し、handler 種別に応じて以下の module を持たなければならない: `app_runtime/board.rs`: Board entry / projection 関連 handler (`BoardPostRequest`、`post_board_entry_events` 等) `app_runtime/memory.rs`: memo note / memo persistence 関連 handler `app_runtime/window.rs`: floating window arrange / focus / drag / persistence 関連 handler `app_runtime/migration.rs`: workspace migration prompt / execute 関連 handler `app_runtime/agent.rs`: agent launch / session / lifecycle 関連 handler `app_runtime/wizard.rs`: clone wizard / launch wizard 関連 handler `app_runtime/mod.rs`: `AppRuntime` struct + 共通 dispatch + 残置 handler (推定 ~3000-3500 行)
 - **FR-016**: 各 phase の PR は **single module 抽出 + dispatch 経路 1 箇所のみ変更** とし、blast radius を最小化しなければならない。複数 module を 1 PR で抽出してはならない。
 - **FR-017**: 抽出された handler は新 module 内で `pub(crate) fn handle(&self, ...)` 形式の entry point を持ち、`mod.rs` の `handle_frontend_event` から委譲される構造としなければならない。
-- **FR-018**: Phase 1 (Board handler 抽出) は SPEC-1974 Phase 9 で導入された `target_owners` passthrough 経路を新 `app_runtime/board.rs` に移行し、SPEC-1974 FR-042 / FR-043 との整合を維持しなければならない。
+- **FR-018**: Phase 1 (Board handler 抽出) は SPEC-1974 Phase 9 で導入された `target_owners` passthrough 経路 (現 `app_runtime.rs:145-153, 756-773, 2297-2410`) を新 `app_runtime/board.rs` に移行し、SPEC-1974 FR-042 / FR-043 との整合を維持しなければならない。
 - **FR-019**: Phase 7 (optional) で残部 review を行い、gwtd 側へ移行候補の handler (runtime-state aggregation、coordination-event lifecycle summary、forward bridge) を identify することで、SPEC-2077 主 scope (gwt → gwtd) の actionable plan を作る。
 
 ### 2026-05-11 Follow-up: GWT_BIN_PATH PATH augmentation
@@ -144,6 +164,16 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **FR-045**: 以後の app_runtime 変更では、新規 handler を mod.rs へ直接追加せず、責務に対応する submodule へ追加しなければならない（mod.rs 再肥大化の再発防止）。
 - **FR-046**: Phase H5 完了時に mod.rs の総行数を 20,000 行未満（production 部 9,000 行未満目安）へ縮小する。SC-007 の長期目標（mod.rs 残部 4,000 行未満）は Phase H1-H4（gwtd 移行）との合算で達成する。
 
+### 2026-10-17 Amendment / Reopen（Issue #5688）と 2026-10-23 Amendment（Issue #4193）
+
+- **FR-047**: Synchronous process wrappers called from a Tokio runtime must not panic/abort the daemon. Run on a scoped std thread; thread creation failures return identifiable IO errors. Preserve plain sync, spawn_blocking, absolute deadlines, and tracing context.（原典 2026-10-17 Amendment（Issue #5688）の箇条 1。元は ID なし、転記時に付番）
+- **FR-048**: An actual daemon must serve atomic Monitor status after startup and its first scan.（原典 2026-10-17 Amendment（Issue #5688）の箇条 2。元は ID なし、転記時に付番）
+- **FR-049**: Connecting to an exited daemon owner reports the PID, observed exit, and supervisor restart recovery. Live/unknown owner failures remain fail-closed; never replay mutations.（原典 2026-10-17 Amendment（Issue #5688）の箇条 3。元は ID なし、転記時に付番）
+- **FR-050**: The existing exclusive lifetime lease admits only one GUI/daemon scan driver. A GUI-held lease prevents daemon scanning. A successful fenced takeover must not report concurrent drivers solely from the previous driver/PID history.（原典 2026-10-17 Amendment（Issue #5688）の箇条 4。元は ID なし、転記時に付番）
+- **FR-051**: The two nominal profile-save fixtures must not use real fsync latency as their success oracle. A missing authority fence with a previous GUI driver must clear only that driver, preserving profile/tuning/epoch before the subsequent profile transaction. Successful save advances the epoch once and emits its toast; epoch exhaustion keeps its exact business error and does not emit success.（原典 2026-10-17 Reopen（Issue #5688）の本文第 2〜4 文。元は ID なし、転記時に付番）
+- **FR-052**: Noninteractive gwtd observations must fail closed at incompatible explicit runtime protocol or Monitor store schema boundaries. Compare protocol/schema integers rather than application version strings, and report actual and expected versions for older and newer incompatible peers. Existing unversioned Monitor preferences remain a known compatible legacy representation of schema 1. Newly written preferences carry the schema explicitly; unknown schema data must never be silently reset or overwritten, including recovery paths.（原典 2026-10-23 Amendment（Issue #4193）の第 1 段落。元は ID なし、転記時に付番）
+- **FR-053**: A malformed pane inventory must fail instead of becoming an empty inventory. A valid empty inventory remains successful. Unknown Monitor inbox state values must surface as errors rather than disappearing from the status projection.（原典 2026-10-23 Amendment（Issue #4193）の第 2 段落第 1〜3 文。元は ID なし、転記時に付番）
+
 > 番号欠落の注記：FR-037〜FR-043 は原典 artifact 内に現れない欠番である。本ファイルでは補完しない。
 
 ## 受け入れ基準
@@ -177,6 +207,49 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **AC-027**: pane inventory decode failures cannot produce a successful empty list（原典 AC-4193-3）。
 - **AC-028**: unknown inbox state values fail visibly（原典 AC-4193-4）。
 - **AC-029**: regression tests cover both directions of incompatibility, genuine empty panes, invalid panes and unknown states（原典 AC-4193-5）。
+- **AC-030**: Given gwtd is not running, when a user launches gwt GUI, gwt CLI, or a managed hook entrypoint, then gwt starts or connects to gwtd before runtime-dependent work proceeds.（原典 US-1 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-031**: Given gwtd is already running for the same project scope, when gwt launches again, then it reuses the existing daemon instead of spawning a conflicting second runtime.（原典 US-1 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-032**: Given the runtime work can be completed without opening a new window, when gwt serves as a hook or CLI front door, then no extra GUI window is created.（原典 US-1 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-033**: Given a managed hook invokes gwt hook runtime-state, coordination-event, workflow-policy, or forward, when the hook reaches the runtime boundary, then gwt delegates to gwtd and preserves the existing exit-code contract.（原典 US-2 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-034**: Given a gwt-launched agent session emits SessionStart, PreToolUse, PostToolUse, UserPromptSubmit, or Stop, when gwtd receives the event, then it updates runtime state and coordination surfaces without requiring direct GUI ownership in the hook process.（原典 US-2 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-035**: Given gwtd is unavailable, when a fail-open hook such as forward runs, then the hook remains non-blocking and exits successfully while recording diagnostics only.（原典 US-2 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-036**: Given gwt-managed Claude or Codex sessions are running, when hook events occur, then gwtd accepts the local authenticated payload and fans it out through the canonical live event path used by frontend clients.（原典 US-3 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-037**: Given both native WebView and browser clients are attached to the same project, when gwtd emits live runtime events, then both clients observe the same event stream and ordering contract.（原典 US-3 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-038**: Given a stale or invalid forward target is encountered, when gwt or gwtd evaluates it, then remote egress is refused and hook execution remains fail-open.（原典 US-3 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-039**: Given a new release is available, when gwt update or startup update check applies it, then both gwt and gwtd are updated together from the same package contract.（原典 US-4 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-040**: Given portable archives, installers, npm or bunx delivery, and Docker bootstrap all distribute the tooling, when a user installs or updates gwt, then the matching gwtd binary is included and version-aligned.（原典 US-4 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-041**: Given a rollback or failed update occurs, when the install flow recovers, then it does not leave gwt and gwtd at incompatible versions.（原典 US-4 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-042**: Given a local skill or hook uses GWT_BIN_PATH, when it invokes gwt, then gwt resolves daemon bootstrap and runtime delegation without requiring the skill to know gwtd details.（原典 US-5 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-043**: Given a Docker-backed agent session starts, when the container receives the mounted gwt entrypoint, then gwt can bootstrap or connect to the matching daemon contract without a second manually managed runtime binary path.（原典 US-5 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-044**: Given managed hooks and settings regeneration run, when they materialize command lines, then the outward-facing command surface remains gwt-first during the compatibility window.（原典 US-5 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-045**: Given Phase chain で 1 module ずつ抽出する、When 各 phase の PR を確認する、Then 1 module 抽出 + dispatch 経路 1 箇所のみ変更で blast radius 最小、既存 test を safety net として動作変更なしを保証している。（原典 US-6 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-046**: Given Phase 1〜6 完了後、When `crates/gwt/src/app_runtime/` ディレクトリを確認する、Then `board.rs` / `memory.rs` / `window.rs` / `migration.rs` / `agent.rs` / `wizard.rs` の 6 module + `mod.rs` 残部に分割されている。（原典 US-6 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-047**: Given 各 phase の PR、When `cargo test -p gwt` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo fmt --check` を実行する、Then 全 pass で動作変更なし。（原典 US-6 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-048**: Given Phase 7 (optional) で mod.rs 残部 review を行う、When 残った handler を分類する、Then gwtd 側へ移行可能な handler (runtime-state / coordination-event / forward bridge 等) と GUI 専用 handler が identify されている。（原典 US-6 受け入れシナリオ 4。元は ID なし、転記時に付番）
+- **AC-049**: Given gwt が agent session を launch する、when `install_launch_gwt_bin_env_with_lookup` が `env_vars[GWT_BIN_PATH]` を設定する、then 同じ呼び出し内で `Path::parent(GWT_BIN_PATH)` を `env_vars["PATH"]` の先頭に prepend する。`std::env::split_paths` / `std::env::join_paths` で OS-correct (`:` / `;`) に処理する。（原典 US-7 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-050**: Given agent process が起動し subprocess (例: bash) を spawn する、when 子プロセスで `command -v gwtd` / `command -v gwt` を実行する、then launching `gwt` と同一の parent dir に存在する binary が返り、version skew は起きない。（原典 US-7 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-051**: Given `LaunchEnvironment::apply_to_parts` が profile / host PATH (例 `/profile/bin:/usr/bin`) を `config.env_vars["PATH"]` に書き込み済みの状態、when prepend ロジックが評価される、then 既存 PATH エントリは順序保存のまま全て残り、profile PATH override は壊れない。（原典 US-7 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-052**: Given Docker runtime target、when `GWT_BIN_PATH=/usr/local/bin/gwtd` が設定される、then `/usr/local/bin` は container PATH に既に含まれるため dedup で no-op となり、PATH の二重登録は発生しない。（原典 US-7 受け入れシナリオ 4。元は ID なし、転記時に付番）
+- **AC-053**: Given `GWT_BIN_PATH` の値が空文字 / 親 dir が取得不能 (`gwtd` のような name-only 値) / parent が `""`、when prepend ロジックが評価する、then no-op として `PATH` を変更しない。（原典 US-7 受け入れシナリオ 5。元は ID なし、転記時に付番）
+- **AC-054**: Given a gwt-launched Claude or Codex pane has just emitted `SessionStart`, when pane status is rendered, then the pane shows `Idle`, not `Running`.（原典 US-8 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-055**: Given the user submits a prompt, when `UserPromptSubmit` fires, then the pane shows `Running`.（原典 US-8 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-056**: Given the agent executes tools, when `PreToolUse` or `PostToolUse` fires, then the pane remains `Running`.（原典 US-8 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-057**: Given the main agent turn finishes successfully, when `Stop` completes without a StopBlock, then the pane shows `Idle`.（原典 US-8 受け入れシナリオ 4。元は ID なし、転記時に付番）
+- **AC-058**: Given a Stop hook is blocked by a managed skill continuation, when the hook returns StopBlock, then the pane remains `Running` instead of ending the turn as `Idle`.（原典 US-8 受け入れシナリオ 5。元は ID なし、転記時に付番）
+- **AC-059**: Given an old runtime sidecar or session file stores `waiting` / `WaitingInput`, when gwt reads it, then gwt treats it as a compatibility alias and does not regress deserialization.（原典 US-8 受け入れシナリオ 6。元は ID なし、転記時に付番）
+- **AC-060**: Given an agent window exists and its PTY/process is live, when no `SessionStart` or later hook state has been received, then user-facing surfaces show `Not Started`, not `Running` or `Idle`.（原典 US-9 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-061**: Given `SessionStart` is received, when pane status is rendered, then the pane shows `Idle`.（原典 US-9 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-062**: Given `UserPromptSubmit`, `PreToolUse`, or `PostToolUse` is received, then the pane shows `Running`.（原典 US-9 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-063**: Given a completed `Stop` is received without StopBlock, then the pane returns to `Idle`.（原典 US-9 受け入れシナリオ 4。元は ID なし、転記時に付番）
+- **AC-064**: Given the window/session itself does not exist yet, then there is no pane status to display.（原典 US-9 受け入れシナリオ 5。元は ID なし、転記時に付番）
+- **AC-065**: Given gwt materializes `.codex/hooks.json` for a worktree, when managed Codex hook trust is registered, then every generated gwt-managed hook state entry contains both `trusted_hash` and `enabled = true`.（原典 US-10 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-066**: Given a user or Codex config already has `enabled = false` for a hook state entry, when registration runs, then gwt preserves that explicit opt-out and does not force-enable it.（原典 US-10 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-067**: Given `.codex/hooks.json` also contains user-defined or modified hook commands, when registration runs, then only generated gwt-managed commands are trusted/enabled and user hooks remain untouched for Codex review.（原典 US-10 受け入れシナリオ 3。元は ID なし、転記時に付番）
+- **AC-068**: Given Codex actually emits `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop`, when gwt receives those events, then existing runtime hook handling updates Agent window status to `Running` during the turn and `Idle` after successful `Stop`.（原典 US-10 受け入れシナリオ 4。元は ID なし、転記時に付番）
+- **AC-069**: Given no Codex hook event is emitted, then gwt must not mark the task complete by inferring status from PTY/process fallback; the bug remains a hook activation failure.（原典 US-10 受け入れシナリオ 5。元は ID なし、転記時に付番）
+- **AC-070**: Given Phase H5 完了, when `app_runtime/` を確認する, then workspace 系 free function 群（`merge_active_sessions_into_projection` / `retain_live_workspace_agents` / `workspace_projection_for_current_resume` / `save_workspace_launch_projection` / `workspace_cleanup_candidate_for_projection` / `clear_workspace_cleanup_git_details_event` / `active_agent_summary_from_session` 等）が `workspace.rs` へ移動し、mod.rs からは委譲参照のみになっている。（原典 US-11 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-071**: Given 各検証コマンド, when `cargo test -p gwt --all-features` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo fmt --check` を実行する, then 全 pass で動作変更なし。（原典 US-11 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-072**: Given mod.rs の inline test, when workspace 系 test を確認する, then 対象 function と同じ `workspace.rs` 側の `#[cfg(test)]` に同伴移動している。（原典 US-11 受け入れシナリオ 3。元は ID なし、転記時に付番）
 
 ## 非機能要件
 
@@ -214,3 +287,5 @@ runtime session の状態は `Not Started`（FR-029〜032）、`Idle`（FR-023�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2077 から転記。基底仕様（2026-05-02 版）に、app_runtime split（2026-05-01）、Phase G 分類（2026-05-02、設計資料）、GWT_BIN_PATH（2026-05-11）、Idle（2026-05-21）、Not Started（2026-05-21）、Codex hook（2026-05-24）、#2920 相互参照（2026-05-28）、re-baseline（2026-06-10、FR-044〜046。FR-037〜043 は原典欠番）、#5688 Amendment と Reopen（2026-10-17）、#4193 Amendment（2026-10-23）の各追補を帰属つきで取り込んだ。原典の 2026-05-03 ステータス節（Phase H1 GREEN の PR series と検証記録）は実施記録のため転記対象外とした。
+- v2 r1（2026-12-08、#8149）：機能要件 2 行・受け入れ基準 0 行（計 2 行）の文面を、原典（Issue #2077 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v3 r1（2026-12-08、#8149）：原典（Issue #2077 の spec コメント 4363518961、2026-10-23 最終更新）と箇条単位で照合した。原典に同じ ID の無い 36 行（AC-001〜AC-029、NF-001〜NF-007）は原典の SC／NFR／AC-5688／AC-4193 の定義と同文で、差し替えは 0 件。転記されていなかった受け入れシナリオ 43 件（US-1〜US-11）を AC-030〜AC-072 として、ID なしの Amendment 本文の規範文 7 件（Issue #5688 の Amendment 4 箇条と Reopen、Issue #4193 の Amendment 2 段落）を FR-047〜FR-053 として原文で追加した。振る舞いに原典の Edge Cases 13 項目を、対象外に Issue #4193 Amendment の対象外 1 項目を追記した。
