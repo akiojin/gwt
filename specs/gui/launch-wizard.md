@@ -2,7 +2,7 @@
 id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -20,7 +20,7 @@ supersedes_issues:
 
 # Launch Wizard（エージェント起動ウィザード）
 
-> 転記注記：原典は Issue #2014 のコメント成果物（2026-10-02 に3部構成で再掲された spec 全文）。原典の基準 ID は原則そのまま保持した。ただし原典内で重複定義された ID が4組あり、後発側を付け替えた（対応は specs/MIGRATION.md の第4弾対応表に記録）：2026-05-11 節の FR-024〜FR-027 → FR-162〜FR-165、同節の SC-013 → AC-106、第3部 2026-06-10 節の FR-105・FR-106 → FR-166・FR-167、同節の SC-063・SC-064 → AC-107・AC-108。文字 ID の要件（2026-05-18 節の FR-A〜FR-G、2026-05-13 節の FR-PERF-001〜003）も転記時に番号を付番した（FR-168〜FR-174、FR-175〜FR-177）。同じく文字 ID の成功基準（SC-A〜SC-E、SC-PERF-001〜004）も付番した（AC-109〜AC-113、AC-114〜AC-117）。FR-143・FR-144 は原典でも定義がなく欠番のまま保持する。US 番号は原典自体が前後・重複している（US-17 が2節で使われ、US-16 が US-24 の後に現れる）ため、原典の節見出しと併せてそのまま転記した。成功基準（SC）は受け入れ基準（AC）へ移し、各行に原典 ID を併記した。計画コメント・完了照合コメントは要件として転記していない。
+> 転記注記：原典は Issue #2014 のコメント成果物（2026-10-02 に3部構成で再掲された spec 全文）。原典の基準 ID は原則そのまま保持した。ただし原典内で重複定義された ID が4組あり、後発側を付け替えた（対応は specs/MIGRATION.md の第4弾対応表に記録）：2026-05-11 節の FR-024〜FR-027 → FR-162〜FR-165、同節の SC-013 → AC-106、第3部 2026-06-10 節の FR-105・FR-106 → FR-166・FR-167、同節の SC-063・SC-064 → AC-107・AC-108。文字 ID の要件（2026-05-18 節の FR-A〜FR-G、2026-05-13 節の FR-PERF-001〜003）も転記時に番号を付番した（FR-168〜FR-174、FR-175〜FR-177）。同じく文字 ID の成功基準（SC-A〜SC-E、SC-PERF-001〜004）も付番した（AC-109〜AC-113、AC-114〜AC-117）。FR-143・FR-144 は原典でも定義がなく欠番のまま保持する。US 番号は原典自体が前後・重複している（US-17 が2節で使われ、US-16 が US-24 の後に現れる）ため、原典の節見出しと併せてそのまま転記した。成功基準（SC）は受け入れ基準（AC）へ移し、各行に原典 ID を併記した。計画コメント・完了照合コメントは要件として転記していない。 Issue #4825 superseding amendment 節の ID なし要件 4 件には FR-178〜FR-181 を転記時に付番した（v2）。
 
 ## 目的と対象範囲
 
@@ -312,6 +312,14 @@ Windows ユーザーとして、Launch Agent を開くだけで git/worktree/Doc
 
 ユーザーとして、Issue / SPEC の Knowledge Bridge から Launch Agent した時、default integration branch の `develop` 上で agent が起動しないでほしい。Knowledge item に紐づく専用 branch/worktree で起動されることで、共有 branch を汚さず、同じ Issue/SPEC の再起動時も同じ作業場所へ戻れる（本 US の要件は第2部の冒頭に続く）。
 
+受け入れシナリオ（原典第2部冒頭、原文のまま。要件は FR-060〜FR-064、受け入れは AC-033〜AC-035）：
+
+1. Given Issue Bridge から Issue #N の Launch Agent を起動した, When Launch Wizard が開く, Then target branch は `work/issue-N` になり、Launch confirmation 後の agent working directory はその branch の worktree になる。
+2. Given SPEC Bridge から SPEC #N の Launch Agent を起動した, When Launch Wizard が開く, Then target branch は `feature/spec-N` になり、Launch confirmation 後の agent working directory はその branch の worktree になる。
+3. Given `work/issue-N` または `feature/spec-N` の worktree が既に存在する, When 同じ Knowledge item から Launch Agent する, Then 既存 worktree を再利用する。
+4. Given target branch は存在するが worktree が存在しない, When Launch confirmation が実行される, Then その branch の worktree を作成して agent を起動する。
+5. Given target branch が存在しない, When Launch confirmation が実行される, Then selected base branch から target branch を作成し、その worktree で agent を起動する。
+
 ### US-27: Worktree Action exposes Resume and Launch Agent separately（P0、2026-05-21）
 
 ユーザーとして、Worktree / Branches surface で選択中の worktree に対して `Resume` と `Launch Agent` を明示的に使い分けたい。
@@ -386,6 +394,9 @@ Windows users launching an agent from Launch Wizard must be able to press `Conti
 3. Codex を選択し Fast mode を有効化する時、既存の Codex `service_tier=fast` contract は維持される。
 4. Gemini など Fast mode 非対応 agent を選択する時、Fast mode control は表示されず、launch config にも反映されない。
 5. Claude Code 側で Fast mode が組織設定・usage credits・rate limit により使えない時、agent process が起動しても gwt は launch failure にせず Claude Code の通常エラー/フォールバック表示に任せる。
+6. Given Windows で windows_shell に PowerShell 7 または Windows PowerShell を選択し Claude Code の Fast mode を有効化する, When エージェントを起動する, Then claude プロセスは有効な fastMode 設定を受け取り `Error: Invalid JSON provided to --settings` で終了しない。（2026-06-10 Fix 節「受け入れシナリオ追加 (US-33)」、原文のまま。要件は FR-166・FR-167）
+7. Given PS wrapper 経由の launch 引数に `"` を含む文字列がある, When PowerShell スクリプトが生成される, Then 引数は MSVCRT 互換エスケープ済みで子プロセスへ原文どおり届く。（2026-06-10 Fix 節「受け入れシナリオ追加 (US-33)」、原文のまま。要件は FR-166・FR-167）
+8. Given Host runtime で Fast mode / ultracode を有効化する, When launch config が構築される, Then `--settings` の値は `~/.gwt/tmp/` 配下の JSON ファイルパスであり、ファイル内容は有効な JSON である。（2026-06-10 Fix 節「受け入れシナリオ追加 (US-33)」、原文のまま。要件は FR-166・FR-167）
 
 ### US-3 への追記（2026-05-29）: Claude 既定モデルラベルの追従（Opus 4.8）
 
@@ -507,21 +518,98 @@ Windows host shell wrapper 経路では `claude` が shell 内で再解決され
 3. `.bun/bin/claude.exe` のような Bun global bin shim が PATH 上に先にある場合でも、gwt は対応する global package root を解決し、Windows dialog ではなく terminal-visible launch behavior にする。
 4. Bun 管理外の通常 `.exe`、npm `.cmd` shim、`npx.cmd` fallback、Program Files / scoop / winget の executable は従来どおりの挙動を維持する。
 
-### US-40: Container workspace base branch resolution（P0、2026-07-10、Issue #3272）
+### 2026-06-10 追記: Docker launch の準備出力を agent terminal に全量ストリーム表示する（US-Docker-TTY）
 
-ユーザーとして、Docker / devcontainer の Start Work で、解決済み worktree の base branch が現在の作業ブランチと一致しない場合でも、黙って現在のブランチへフォールバックせず、正しい base で起動できるか、起動できない理由が分かってほしい（要件は FR-152〜FR-158、受け入れは AC-100〜AC-103）。
+受け入れシナリオ（原文のまま。要件は FR-139〜FR-142、受け入れは AC-093〜AC-095）：
+
+1. Docker runtime で Launch Agent を実行すると、PTY 開始前の各準備コマンド（preflight probe / compose ps / compose up / イメージビルド / exec probe）の stdout・stderr 行が、実行中の agent window terminal に逐次表示される。
+2. イメージビルドを伴う `docker compose up -d` の進捗行（BuildKit 出力）が terminal にリアルタイムで流れ、ユーザーは進捗を terminal だけで把握できる。
+3. 準備ステージが失敗した場合、従来の `[gwt] Launch failed before PTY started.` 要約に加えて、直前までのコマンド出力が terminal に残っており、スクロールバックで原因を確認できる。
+4. PTY 開始後の挙動（agent プロセスの入出力）は従来どおりで、準備出力はスクロールバック上に履歴として残る。
+5. Console window docker tab / Logs Process facet への配信（SPEC-2809）は従来どおり維持される（二重配信であって移設ではない）。
+
+### 2026-06-12 Fix: Windows PowerShell 7 npm Claude launch cwd and Ultracode option gating
+
+受け入れシナリオ（原文のまま。要件は FR-145・FR-146）：
+
+1. Windows Host + PowerShell 7 + npm-backed Claude Code launch で cwd が `//?/E:/...` として渡されても、spawn 前に drive path へ正規化され、CMD.EXE の UNC current directory warning を誘発しない。
+2. Launch Wizard は Claude Code の opus-tier model (`default` / `opus` / `fable`) で selected version が `latest` かつ workflows enabled の場合、installed Claude Code の検出結果に依存せず Ultracode を表示する。
+3. Launch Wizard は selected version が pinned semver の場合、Claude Code `2.1.154` 以上で Ultracode を表示し、`2.1.153` 以下または parse 不能な version では表示しない。
+4. Launch Wizard は selected version が `installed` の場合、従来どおり installed Claude Code の capability detection を使う。
+5. Workflows disabled の場合、selected version が `latest` / supported pinned / installed のいずれでも Ultracode を表示しない。
+6. Ultracode は既存契約どおり Claude settings 経由で渡し、`CLAUDE_CODE_EFFORT_LEVEL` へ戻さない。
+
+### 2026-06-13 Amendment: Execution Mode を Start methods へ移す
+
+受け入れシナリオ（原文のまま。要件は FR-147〜FR-151、受け入れは AC-096〜AC-099）：
+
+1. Launch Agent の `Configure and start` で Manual setup を開いた場合、Settings フォームに `Execution mode` field は表示されない。
+2. Manual setup から Launch した場合、previous profile や open wizard draft が `Continue` / `Resume` を保持していても、新規 session (`SessionMode::Normal`) として起動する。
+3. Start methods は `Continue last session` を正本導線として提供し、保存済み resumable session がある場合は exact resume id で再開する。
+4. Start methods は picker-capable agent (Claude Code / Codex / opt-in custom agent) にだけ `Open session picker` を表示し、選択すると `SessionMode::Resume` かつ `resume_session_id = None` の launch request を作る。
+5. picker 非対応 agent では `Open session picker` は無効または非表示となり、Manual setup 内に代替の `Resume` option は出ない。
+6. `SetExecutionMode` protocol / DTO field は互換用に残すが、通常 frontend 操作からは送信されない。
+
+### US-40: Launch Agent resolves a real base branch from canonical workspaces（2026-07-10、Issue #3272、Container workspace base branch resolution）
+
+ユーザーは normal repository と container workspace のどちらを開いた場合でも、 Agent Kanban と Issue Monitor から Launch Agent を開始できる。gwt は実在する local branch だけを base に使い、unborn HEAD を暗黙作成せず、branch が無い場合は初期 commit が必要であることを説明する。（要件は FR-152〜FR-158、受け入れは AC-100〜AC-103）
+
+受け入れシナリオ（原文のまま）：
+
+1. Workspace home に child bare repository、bare HEAD=`main`、checked-out `develop` worktree がある場合、base branch は `develop` になる。
+2. Normal repository の current branch が実在する場合、`develop` / `main` fallback より先に current branch を維持する。
+3. Checked-out `develop` / `main` が無い container で bare HEAD=`master` が実在する場合、base branch は `master` になる。
+4. Branch が 1 本もない bare repository では launch を続行せず、initial commit 作成を促す明示エラーを返す。
+5. Normal repository の HEAD が unborn branch を指す場合、その名前を base に使用せず、他の実在 candidate が無ければ Scenario 4 と同じエラーを返す。
+6. Normal repository が detached HEAD でも linked `develop` worktree が実在する場合、base branch は `develop` になる。
+7. Project root として bare repository 自体が渡され、bare HEAD=`main` でも checked-out `develop` worktree が実在する場合、base branch は `develop` になる。
+8. Repository metadata が壊れて branch の有無を確定できない場合、branch-zero error に置き換えず、原因となった Git error を返す。
+9. Checked-out `develop` が無く、checked-out `main` worktree と実在 `main` branch がある場合、base branch は `main` になる。
+10. HEAD が指す local ref が malformed / unreadable で Git が branch の有無を確定できない場合、`symbolic-ref` / ref enumeration の具体的 error を返し、branch-zero error に置き換えない。
+11. Detached HEAD で checked-out `develop` / `main` は無いが、commit に解決可能な別名の local branch が実在する場合、initial commit を促さず、current/default base branch が選択できないことを示す error を返す。
+
+エッジケース（原文のまま）：
+
+- `Repository::open()` / `current_branch()` が失敗または branchless result を返しても、 child bare / worktree fallback を試す。
+- Worktree entry が prunable、path missing、または対応する `refs/heads/*` が無い場合は candidate として使用しない。
+- `refs/heads/*` が存在しても commit 以外の object にしか解決できない場合は candidate として使用しない。
+- `git symbolic-ref --quiet` は detached を示す status 1 だけを branchless と扱い、それ以外の non-zero status は Git error として保持する。
+- Local ref enumeration が success status と warning stderr を同時に返した場合も、壊れた ref を absence と誤分類せず Git error として扱う。
+- Branch 名は既存の normalization を通し、空文字や remote-tracking name を返さない。
+
+対象外（本追記、原文のまま）：
+
+- Workspace layout、worktree 作成規則、branch naming の変更。
+- Unborn/empty repository への initial commit または branch の自動作成。
+- `main_worktree_root()` が外側 repository を誤認し得る既知の pathological nested case。
 
 ### 2026-07-15 Update（Issue #3290）: host-shell consumer migration
 
 歴史的な FR-135〜FR-138 の executable-resolution semantics は SPEC-1924 の共通 process plan へ委譲され、本仕様は Launch Wizard の host-shell consumer 契約（FR-159・FR-160）のみを所有する。
 
+受け入れシナリオ（原文のまま）：
+
+1. Given cmd.exe、Windows PowerShell、PowerShell 7 の host-shell launch、When agent command を wrapper へ serialize する、Then central resolved plan の executable と全 arguments を一度だけ quote し、shell 内で PATH 再解決しない。
+2. Given resolver が unsafe placeholder または safe target 不在を返す、When Launch Wizard が起動する、Then既存 terminal diagnostic に actionable error を表示し、window と OS loader dialog を発生させない。
+
 ### US-41 / AS-41: Manual Launch Holder Arbitration（2026-08-13、Issue #3547）
 
-ユーザーとして、手動の Launch / Start Work 操作が自動処理と競合した場合でも、自分の操作が黙って破棄されず、保持されるか、破棄される場合はその理由が分かってほしい（要件は FR-161、受け入れは AC-105）。
+US-41（原文のまま）: A user opening manual `Launch Agent` can resolve an existing live holder without an error pane or an unsafe parallel writer.
+
+AS-41（原文のまま）: Given the backend returns an exact local live-holder disposition, when the Launch Wizard renders the decision, then it shows holder identity and English `Stop and start successor`, `Move existing pane`, and `Cancel` actions inside the existing shared modal. Stop-and-start remains pending until backend stop acknowledgement and exact terminal proof; Move targets only the exact local `window_id`; Cancel closes with no mutation. Given a remote or Unknown holder, Stop and Move are disabled or omitted with an actionable reason. Given a stale action snapshot, the wizard refreshes classification and never targets another pane or launches speculatively.（要件は FR-161、受け入れは AC-105）
 
 ### Issue #4825 superseding amendment: Launch Wizard fast mode view contract
 
 `LaunchWizardView` は汎用の `show_fast_mode` / `fast_mode` のみを公開し、退役した Codex 専用 wire field は公開しない。内部および永続化された Codex preference は引き続きサポートされる。Branch Cleanup の再接続契約では cleanup request に `operation_id` が必須となる（cleanup 本体は repository-browser-window が所有）。本仕様は launch interaction contract の owner として相互参照される。
+
+受け入れシナリオ（原文のまま）：
+
+1. Given a configured Codex Launch Wizard with Fast mode enabled, serialized View contains true generic Fast mode fields and neither retired key.
+2. Given an open browser tab holding the old View shape, reloading obtains the current View and the Fast mode toggle remains visible, checked and editable; dark/light headed Chromium produce zero console/page errors.
+3. Given a branch or workspace cleanup request without operation_id, deserialization fails with an operation_id diagnostic and no cleanup task starts.
+4. Given a current cleanup operation, progress and results keep their identity; reconnect retrieves only the matching operation and reload enumerates the latest live operations.
+
+対象外（本追記、原文のまま）：Persistent/session codex_fast_mode fields, legacy action names, force_filesystem_delete defaults, cleanup safety and deletion semantics, coordinator/discussion storage, and unused chrome localStorage keys are unchanged.
 
 ## 機能要件
 
@@ -589,7 +677,7 @@ Windows host shell wrapper 経路では `claude` が shell 内で再解決され
 - **FR-054**: `LaunchWizardState::apply_hydration` は user が wizard 中に確定した `agent_id` を `previous_profiles.preferred_agent_id` で上書きしてはならない。preferred agent identity の適用は wizard 初期化 (constructor) と `set_agent_id` 経由の明示的 agent 切替に限定する
 - **FR-055**: `apply_hydration` は per-agent draft (model / reasoning / version / execution mode / skip permissions / Codex fast mode) の refresh を行ってよいが、その対象は現在選択されている agent_id の draft のみとする
 - **FR-056**: Runtime confirmation 経路 (`apply_runtime_context`) と custom agent cache refresh 経路 (`AppRuntime::refresh_open_launch_wizard_from_cache` 相当) は、いずれの経路でも user 選択 agent identity を保持しなければならない
-- **FR-168**: `launch_wizard` は Execution Mode `"resume"` を必ず `SessionMode::Resume` にマップし、`resume_session_id` が `None` でも `SessionMode::Continue` に silent downgrade しない（原典 FR-A。転記時に付番）
+- **FR-168**: `launch_wizard` は Execution Mode `"resume"` を必ず `SessionMode::Resume` にマップし、`resume_session_id` が `None` でも `SessionMode::Continue` に silent downgrade しない (現実装の `crates/gwt/src/launch_wizard.rs:1277` を撤廃する)（原典 FR-A。転記時に付番）
 - **FR-169**: `crates/gwt-agent/src/launch.rs` の Codex builder は `SessionMode::Resume` かつ `resume_session_id` が `None` のとき、引数 `resume` のみを push し `--last` を付与しない。Codex picker mode が成立する（原典 FR-B。転記時に付番）
 - **FR-170**: `AgentId::supports_resume_picker(&self) -> bool` を新設し、ClaudeCode / Codex のみ `true` を返す。Custom agent は `CustomCodingAgent::supports_resume_picker: bool` (serde default `false`) で opt-in できる（原典 FR-C。転記時に付番）
 - **FR-171**: `LaunchWizardView.execution_mode_options` は現在選択中 agent が picker 非対応のとき `"resume"` option を除外する。frontend は受け取った options をそのまま render する（原典 FR-D。転記時に付番）
@@ -598,7 +686,7 @@ Windows host shell wrapper 経路では `claude` が shell 内で再解決され
 - **FR-174**: `EXECUTION_MODE_OPTIONS[2].description` を `"Open the agent's session picker"` に更新する。`Continue` の description は現行のままで良い（原典 FR-G。転記時に付番）
 - **FR-057**: Launch Wizard view は `linked_issue_kind == Some(LinkedIssueKind::Issue) && linked_issue_number.is_some()` のときのみ "Linked issue" セクションを描画する。それ以外 (`linked_issue_kind = Some(Spec)` / `None`) では描画しない
 - **FR-058**: "Linked issue" セクションの value 部分は `<input>` 要素を含まず、label + プレーンテキスト (`Issue number: #N`) で read-only 表示する。値の変更 / クリア操作は frontend からは triggered しない
-- **FR-059**: Backend の `LaunchWizardAction::SetLinkedIssue` / `LaunchWizardAction::ClearLinkedIssue` 経路は廃止せず、UI からは triggered されない state を維持する
+- **FR-059**: Backend の `LaunchWizardAction::SetLinkedIssue` / `LaunchWizardAction::ClearLinkedIssue` 経路は廃止せず、UI からは triggered されない state を維持する。既存ユニットテスト (line 7105-7108 周辺の `set/clear_linked_issue` action 単体テスト) は GREEN を保つ
 - **FR-060**: Knowledge Bridge 起点の Launch Agent は current branch が `develop` / `main` / `master` と一致していても、その current project root を agent working directory として使ってはならない
 - **FR-061**: Issue Bridge 起点の target branch は `work/issue-{number}`、SPEC Bridge 起点の target branch は `feature/spec-{number}` とする
 - **FR-062**: target branch が既存の場合は branch を再作成せず、既存 worktree を優先し、worktree が無い場合だけ worktree を作成する
@@ -701,6 +789,10 @@ Windows host shell wrapper 経路では `claude` が shell 内で再解決され
 - **FR-159**: Host-shell wrapper は SPEC-1924 の resolved process plan を受け取り、resolved executable と arguments を一度だけ quote/serialize する。shell 内 PATH 再解決を禁止する
 - **FR-160**: resolve failure は既存 Launch Wizard/terminal diagnostic へ写像し、window または native loader dialog を発生させない
 - **FR-161**: The frontend must render only typed backend dispositions and must not infer holder liveness or takeover permission from status strings. The decision reuses `.modal-backdrop`, `.modal-shell`, `.modal-header`, `.modal-body`, `.modal-footer`, the WAI-ARIA dialog/focus contract, Operator design/typography tokens, and the existing focus action. No raw color or independent overlay shell is permitted（Issue #3547。権限・terminal proof・successor behavior は SPEC-2359 W-34 が所有し、Issue Monitor delivery / retry は Issue #3548 の範囲で本仕様の対象外）
+- **FR-178**: LaunchWizardView shall expose generic show_fast_mode and fast_mode fields only. It shall no longer serialize the Codex-only compatibility fields show_codex_fast_mode and codex_fast_mode. Internal and persisted Codex launch preferences remain supported（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
+- **FR-179**: The current frontend shall render and update Fast mode using the generic fields. Reload shall replace stale browser View state with the current authoritative backend View（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
+- **FR-180**: Branch and Workspace cleanup requests shall require operation_id. Missing operation_id shall be rejected during deserialization before cleanup begins. Cleanup tasks, tracked progress/results, reconnect and reload responses shall retain the same required identity（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
+- **FR-181**: Untagged cleanup compatibility is retired under PM Board 020cbe0d. It is a transient frontend protocol contract, not a persistent-data migration subject to the v9.72.1 floor（原典 Issue #4825 superseding amendment 節の Functional requirements。元は ID なし、転記時に付番）
 
 ## 受け入れ基準
 
@@ -848,3 +940,4 @@ Windows host shell wrapper 経路では `claude` が shell 内で再解決され
 - 束ね記録（2026-12-04、#8148 第15弾）: Issue #1288（From Issue でブランチ名に prefix が二重表示される問題の修正仕様）を本仕様へ束ねた。照合結果: #1288 の FR-002・FR-003（launch 時に送信する branch 名は `{prefix}issue-{number}` 形式を維持し、`request.branch` と `request.createBranch.name` は同一の full branch name を使う）は、本仕様 FR-025（prefix 選択時に `{prefix}{kind}-{number}` を構築する契約）に引き継がれている。FR-001（prefix セレクトと `issue-<number>` の suffix 専用表示の分離）は、本仕様の seed pre-fill モデル（単一の branch_name 欄へ `{prefix}issue-{number}` を事前入力し、prefix 切替時はユーザー編集済みの suffix を保持して prefix だけを差し替える方式）へ置き換えられたため引き継がない。FR-004（prefix 未選択時の Launch 無効化）は、現行モデルでは prefix 選択が branch_name 構築の起点であり、未選択のまま不正な名前が送信される経路が無いため、前提の消滅により引き継がない。#1288 は 2026-03-09 に「Superseded by Unity migration #1544」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
 
 - 束ね記録（2026-12-04、#8148 第22弾）: Issue #1489（AI エージェントモデル管理）を本仕様へ束ねた。照合結果: #1489 の FR-001（Launch UI は agent ごとにモデル候補を提示しなければならない）は、本仕様の agent 別モデル候補提示（Claude／Codex の候補と Default の扱い）に引き継がれている。FR-002（モデルカタログは launch UI 仕様側で再定義せず multi-agent 親仕様側で管理する）は、カタログの実体が本仕様に一本化された現行形へ置き換えられた（カタログ自体は本仕様に存続する）。FR-003 のモデルカタログ（Codex は gpt-5.4 を既定とし gpt-5.4／gpt-5.4-mini／gpt-5.3-codex-spark／gpt-5.3-codex／gpt-5.2 を候補とする）は、#1489 自身の追補（2026-04-24、Codex カタログ更新：既定を gpt-5.5 とし候補を gpt-5.5／gpt-5.4／gpt-5.4-mini／gpt-5.3-codex／gpt-5.3-codex-spark／gpt-5.2 とし、Default (Auto) は `--model` を渡さず CLI 既定に委ねる）を経て、本仕様の Codex モデル候補（`gpt-5.5`、`gpt-5.4`、`gpt-5.4-mini`、`gpt-5.3-codex-spark` の順）に後継形が存続している。同追補は実装証跡を `CODEX_MODEL_OPTIONS` と `launch_wizard::tests` と明記しており、本仕様がカタログの置き場であることを裏付ける。FR-009〜FR-012（Codex Fast mode の表示条件、`-c service_tier=fast` の付与、Fast mode 既定値の永続化と復元）は、本仕様 FR-100〜FR-104 と US-33 に引き継がれている（FR-102 が Codex Fast mode の既存 `-c service_tier=fast` contract の維持を明記し、FR-103 が persisted session／previous profile／Quick Start からの Fast mode 選択の復元を定める）。FR-004（Codex 既定モデルの version gate による解決）は、Default (Auto) で CLI 既定へ委ねる方式へ置き換えられたため引き継がない（#1489 自身の 2026-04-24 追補で確定）。FR-005（既存候補と保存済み model ID の後方互換維持）は、同追補で旧候補（gpt-5.2-codex 等）を候補から外すことが明示され置き換えられたため引き継がない。FR-006（実装は RED テストから開始する手順要件）は製品契約ではないため引き継がない。FR-007・FR-008（実効モデルが gpt-5.4 の場合の `model_context_window`／`model_auto_compact_token_limit` の context override）は、本仕様に同形の契約を確認できず、gpt-5.4 が既定・最上位モデルだった時代のモデル固有挙動であり既定解決が CLI 委ねへ移ったため引き継がない。#1489 は 2026-03-24 に「SPEC data migrated to local specs/ directory」で閉じられたが、これは旧ローカル specs/ への移行記録であり、現行のファイル方式の仕様管理（#8148）とは別物である。
+- v2 r1（2026-12-08、#8149）：原典（Issue #2014 の spec コメント 5947078503・5947078703・5947078865）と照合し直した。切り詰められていた 2 行（FR-059、FR-168）を原典の全文へ差し替え、Issue #4825 superseding amendment 節の ID なし要件 4 件を FR-178〜FR-181 として追加した。振る舞いの節には、原典にあって落ちていた受け入れシナリオ 43 件（US-26 の 5 件、US-Docker-TTY の 5 件、US-33 追加分の 3 件、2026-06-12 Fix の 6 件、2026-06-13 Amendment の 6 件、US-40 の 11 件、Issue #3290 の 2 件、AS-41、Issue #4825 の 4 件）と US-40 のエッジケース 6 件・対象外 3 件、Issue #4825 の対象外を原文のまま足し、原典と食い違っていた US-40・US-41 のユーザーストーリーを原文へ直した。

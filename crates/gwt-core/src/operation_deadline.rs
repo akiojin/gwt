@@ -341,7 +341,15 @@ impl NamedFileLock {
                 }
             }
         } else {
-            FileExt::lock_exclusive(&file)?;
+            match file.try_lock_exclusive() {
+                Ok(()) => {}
+                Err(error) if is_lock_contended(&error) => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    notify_named_lock_contention(path);
+                    FileExt::lock_exclusive(&file)?;
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(Self::record(file, holder_path, operation))
     }

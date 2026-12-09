@@ -220,6 +220,13 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
             .unwrap();
         assert!(status.is_success(), "workspace.update: {status}: {body}");
         probe.with_agent_environment(|| {
+            // SPEC #4740: the test judges the Host's answer, not its latency.
+            let _probe_budget = gwt_core::test_support::ScopedEnvOverride::set(
+                "GWT_TEST_BUDGET_WORK_MATERIALIZATION_PROBE_MS",
+                gwt_core::deadline_budget::HANG_GUARD
+                    .as_millis()
+                    .to_string(),
+            );
             let mut env = gwt::cli::TestEnv::new(fixture.repo.clone());
             let code = gwt::cli::run(
                 &mut env,
@@ -2105,6 +2112,10 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
                 .pending_launch_deliveries
                 .len(),
             1
+        );
+        // SPEC #4740: the test judges the committed control, not how fast it commits.
+        let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
         );
         gwt::daemon_publisher::publish_durable_issue_monitor_control(
             &fixture.repo,

@@ -103,8 +103,15 @@ fn pr_coverage_and_lint_run_independently_under_stable_check_names() {
         .get("continue-on-error")
         .is_none());
     assert_eq!(coverage["jobs"]["rust-coverage"]["name"], "Rust Coverage");
-    assert_eq!(coverage["jobs"]["rust-coverage"]["needs"], "coverage-shard");
-    assert_eq!(coverage["jobs"]["rust-coverage"]["if"], "${{ always() }}");
+    // Issue #5170: a specs-only change is the one case that skips it.
+    assert_eq!(
+        coverage["jobs"]["rust-coverage"]["needs"],
+        serde_yaml::from_str::<Value>("[coverage-shard, specs-only]").unwrap()
+    );
+    assert_eq!(
+        coverage["jobs"]["rust-coverage"]["if"],
+        "${{ always() && needs.specs-only.outputs.specs_only != 'true' }}"
+    );
     assert!(coverage["jobs"]["rust-coverage"]
         .get("continue-on-error")
         .is_none());
