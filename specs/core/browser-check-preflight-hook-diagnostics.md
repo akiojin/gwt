@@ -2,7 +2,7 @@
 id: browser-check-preflight-hook-diagnostics
 title: browser-check の現在 preflight と保持済み hook 診断を分離する
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -63,8 +63,8 @@ managed agent が正規の画面検証を開始するとき、過去 hook failur
 
 互換保守（Issue #6819。plain Issue #6819 が是正と受入の owner）:
 
-- **FR-013**: current-source 契約は、GUI Job の外で Windows process service 経由に回復された canonical Windows 検証も覆う。回復した caller は、正規 live originating process（native creation time）が保持する Job への native membership を証明しなければならない。環境値と Job registry owner metadata だけは authority にしない。任意の Job query handle の保持は、その Job を回復用に作った証拠にならない。回復の containment は live で source-owned な local named-pipe broker で証明し、kernel が報告する接続 process を正確な recovery Job と照合することに限定する。client は native server PID・creation time・liveness・source ancestry を独立に検証する。broker descriptor は locator にすぎず、それ自体は authority を与えない（元は ID なし、転記時に付番。原典 #6819 節の規範内容）。
-- **FR-014**: source membership broker は、先行 client が reply 接続を保持している間も競合する native check に応答しなければならない。有界な native pipe instances を使い、固定 framing／native peer／birth／query-only の exact-Job check を保持し、request payload を受け付けず、query／Job cleanup の前に全 instance を閉じる。managed-browser preflight は診断専用の boolean recovery_source_verified を追加する。これは既存 broker validator が両方の収集境界で bound current source を不変の context identity で証明したときだけ true とし、欠落・不正・foreign・検証不能は false とする。この flag は通常の authority や preflight の判断を変えない（元は ID なし、転記時に付番。原典 #6819 節の規範内容）。
+- **FR-013**: The existing current-source contract also covers canonical Windows verification recovered outside the GUI Job through the Windows process service. The recovered caller must prove native membership in a Job held by the exact live originating process (native creation time), whose ancestry belongs to the current source agent. Environment values and Job registry owner metadata alone are not authority. Keep canonical Session identity, worktree, runtime incarnation, normal completion, generation authority, revocation and fail-closed unknown behavior intact. A caller holding an arbitrary Job query handle is not evidence that it created that Job for recovery. Prove recovery containment through a live, source-owned local named-pipe broker, limited to checking the kernel-reported connecting process against the exact recovery Job. The client independently verifies the native server PID, creation time, liveness and source ancestry. A broker descriptor is only a locator; it grants no authority alone. Existing Session/worktree/incarnation/normal-completion and revocation requirements remain mandatory（元は ID なし、転記時に付番。原典 #6819 節の規範内容）。
+- **FR-014**: The source membership broker must serve a competing native check while an earlier client retains its reply connection. Use a bounded set of native pipe instances, retain fixed framing/native peer/birth/query-only exact-Job checks, accept no request payload, and close all instances before query/Job cleanup. A same-client regression must authenticate once, then observe broker shutdown with the same PID, ancestor and captured locator; no positive grant may survive shutdown. Managed-browser preflight adds a diagnostic-only boolean recovery_source_verified. It is true only when the existing broker validator proves the bound current source at both collection boundaries with unchanged context identity. Absent, invalid, foreign or unverifiable source yields false. This flag must not change ordinary authority or preflight decisions. The RequireRecovery acceptance switch requires actual boolean true for every doctor/preflight check; environment presence is never recovery evidence. The GUI WebSocket anchor must honor the existing readiness deadline and reach owned cleanup on failure（元は ID なし、転記時に付番。原典 #6819 節の規範内容）。
 
 ## 受け入れ基準
 
@@ -90,7 +90,14 @@ managed agent が正規の画面検証を開始するとき、過去 hook failur
 
 - 本件は gwt repository のユーザー裁定（AGENTS.md Ready PR Gate）に従い全 PR を Ready で作成し、PR auto-merge を有効にする。汎用登録 skill の Issue auto-merge label opt-out を、PR 自動 merge 禁止や新しい人間 signoff 要件へ読み替えない。Issue label による二段 autonomous opt-in と、PR の auto-merge 有効化は別の契約である。初回通常 Monitor dispatch は追加の human grant を要求しない。
 - CI-R1〜R3 の経緯: PR #6632 の coverage 失敗 3 件（#4735／#4777／#6629 が source owner）は、PM 裁定 2048298e で限定共同配送が計画され、各 packet の受入が進んだ後、PM 裁定 c4b74c77 で「現行 owner 受入は原 AC1–9、CI-R packets と AC10–12 は歴史的な調査／recipient subset で追加要件ではない」と整理された。最終配送では原 AC1–9 と bounded recipient CI subsets AC10–12 が当該配送の範囲で実証された。coverage fixture failure の修復は Issue #6637 が owner で、required coverage 自体は必須のまま。
+- 原典の成功基準（原文）:
+  - producer回帰でNormal、deny(exit2)、StopBlock(exit0)、serialize/handler失敗を区別し、timestamp/outcomeのatomicな更新・保持・constructor defaultを検証する。
+  - readmodel回帰でcurrent/foreign/missing/unreadable/oldschema/changed context、old/equal/backward stamp、policy Blocked、trust/config/binary不整合の否定と正常回復の正当対照を制御fixtureで再現する。
+  - #3541のfailure→recovered/NeedsAttention保持assert、既browser assetの三分類、既verify authority失効負例がそのまま通る。新sleep、wall budget拡張、test無効化を使わない。
+  - 正規配布assetとcounterpartの一致、exact final HEADの登録済み通常matrix・actual Chromium暗明・cleanup/normal restore、required CI/coverage、独立受入の原record/bytes/SHAを取得する。
+  - gwt repositoryのユーザー裁定（AGENTS.md Ready PR Gate）に従い全PRをReadyで作成し、PR auto-mergeを有効にする。独立code/security/SPEC受入・fresh検証・必須CIを保持し、本件で追加の実人間レビューを必須にしない。型とproducerの静的設計を実測合格や現installed binary修復へ代入しない。
 
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #6622（コメント格納型 SPEC）から転記。原典 FR-001〜FR-012 と AC-1〜AC-9 をそのまま対応づけ、互換保守（Issue #6819）の規範内容に FR-013／FR-014 を付番した。
+- v2 r1（2026-12-08、#8149）: 原典（Issue #6622 のコメント 6554898153）と箇条単位で照合し、要約訳で条件が落ちていた FR-013・FR-014（Issue #6819 節）の文面を原典の全文（英文）へ差し替えた（FR-013 は originating process の ancestry 条件と既存要件の維持、FR-014 は same-client regression・RequireRecovery acceptance switch・GUI WebSocket anchor が落ちていた）。本ファイルに無かった原典の成功基準 5 項目を設計に原文で追記した。追加 0 件。

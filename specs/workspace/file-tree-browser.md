@@ -3,7 +3,7 @@ id: file-tree-browser
 title: ファイルツリーブラウザ — リポジトリファイルツリードメイン
 area: workspace
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -26,6 +26,7 @@ supersedes_issues:
 
 - File Tree window の GUI 統合と簡易編集の見せ方（#2009 の Phase 2 amendment が持つ。本仕様は backend の write domain を持つ）。
 - Phase 3 以降の backlog：syntax highlighting に伴う部分 save 最適化、hex insert / delete（size 可変編集）、file rename / delete / create、multi-file undo (cross-file)。
+- 2026-05-16 Amendment は Phase 2 backlog（同 amendment の対象外）として、簡易テキスト編集・hex 編集のほかに syntax highlighting と in-file 検索を挙げていた。この 2 つは 2026-05-18 Amendment の write domain に含まれない。
 
 ## 用語
 
@@ -162,3 +163,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2006 から転記。原典はコメント格納型で、本体＋2026-05-16／2026-05-18 の両 Amendment を含む。
+- v1 r2（2026-12-08、#8149）：原典（Issue #2006 のコメント 4475891612）と箇条単位で照合した。機能要件・受け入れ基準・非機能要件の差し替え 0 件、追加 0 件。対象外に、2026-05-16 Amendment の Phase 2 backlog のうち落ちていた 2 項目（syntax highlighting、in-file 検索）を追記した。

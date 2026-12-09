@@ -2,7 +2,7 @@
 id: repository-browser-window
 title: リポジトリブラウザウィンドウ — ブランチ一覧・ファイルツリー閲覧
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -37,6 +37,7 @@ supersedes_issues:
 - Launch Wizard の launch settings 編集 UI（#2014 へ移管済み）。
 - Workspace lifecycle signal と cleanup candidate prompt（SPEC-2359 が owner。本仕様は Branches window presentation、Branch Cleanup confirmation/result UI、destructive branch/worktree cleanup execution semantics を持ち、Workspace cleanup は Branch Cleanup の guardrails と実行を再利用する。2026-05-07 Cross-reference）。
 - File Tree の Phase 3 以降の backlog：syntax highlighting、in-file 検索（Ctrl+F）、viewer pane の word wrap toggle / minimap、hex insert / delete（size 可変編集）、file rename / delete / create、multi-file undo（cross-file）。
+- Issue #4825 superseding amendment の対象外（原典）：Persistent/session codex_fast_mode fields, legacy action names, force_filesystem_delete defaults, cleanup safety and deletion semantics, coordinator/discussion storage, and unused chrome localStorage keys are unchanged.
 
 ## 用語
 
@@ -352,6 +353,8 @@ supersedes_issues:
 - **FR-070**: protected base branch（`main`/`master`/`develop`）は local cleanup の対象として選択可能（`Risky` 扱い）とし、remote delete を強制的に無効化しなければならない。current HEAD / active session / 他 worktree checkout の場合は `Blocked` を維持する（FR-005 と US-2 シナリオ2 を更新）（2026-06-08 Amendment）。
 - **FR-071**: cleanup 実行系は protected base branch 名に対する remote delete（`git push --delete`）を、delete-remote フラグの有無に関わらず実行してはならない（多層防御）（2026-06-08 Amendment）。
 - **FR-072**: `Select all safe` は protected base branch を `Risky` 分類により対象外とし、誤って base branch を一括選択してはならない（2026-06-08 Amendment）。
+- **FR-073**: Branch and Workspace cleanup requests shall require operation_id. Missing operation_id shall be rejected during deserialization before cleanup begins. Cleanup tasks, tracked progress/results, reconnect and reload responses shall retain the same required identity（Issue #4825 superseding amendment。元は ID なし、転記時に付番）。
+- **FR-074**: Untagged cleanup compatibility is retired under PM Board 020cbe0d. It is a transient frontend protocol contract, not a persistent-data migration subject to the v9.72.1 floor（Issue #4825 superseding amendment。元は ID なし、転記時に付番）。
 
 ## 受け入れ基準
 
@@ -428,3 +431,4 @@ Issue #4825 superseding amendment の受け入れシナリオ（cleanup 部分�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #2009 から転記。本体（2026-10-02 再投稿）に 2026-05-07 Cross-reference と 2026-05-16／05-18／05-20／05-22／06-01（2件）／06-08（2件）の各 Amendment、Issue #4825 superseding amendment を含む。Branches window mount が到達不能である差異（2026-07-28 記録）を差異注記として記録し、FR-011 の緩和履歴と FR-052〜FR-054／FR-059 の supersession を各所に注記した。
+- v2 r1（2026-12-08、#8149）：原典（Issue #2009 のコメント 5947081177・5947081316）と箇条単位で照合し、Issue #4825 superseding amendment の機能要件のうち転記されていなかった 2 件（cleanup の required identity の保持、untagged cleanup compatibility の退役）を FR-073・FR-074 として原文で追加した。同 amendment の Out of scope を対象外へ原文で追記した。差し替え 0 件。

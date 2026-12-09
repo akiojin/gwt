@@ -2,8 +2,8 @@
 id: docker-devcontainer-ui
 title: Docker/DevContainer UI — 検出・進捗・サービス選択・ポート競合解決
 area: workspace
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -26,8 +26,8 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 
 ## 対象外
 
-- timeout 値の変更、公開 API / UI / process cleanup の変更（#4236 追補の範囲外事項）。
-- GUI、container lifecycle、process runner 実装、#3845 の PTY 回収（#3920 追補の範囲外事項）。
+- timeout 値の変更、公開 API / UI / process cleanup の変更、heal_loop descriptor race、profraw 破損（#4236 追補の範囲外事項）。
+- GUI、container lifecycle、process runner 実装、#3845 の PTY 回収、既存runtime-kind fixtureの独立ready flake（#3920 追補の範囲外事項）。
 
 ## 用語
 
@@ -162,6 +162,8 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - **AC-023**: 共通probeが数秒で失敗し、既存子孫回収テストがPASSする（原典 AC-3920-1）。
 - **AC-024**: CLI不在とfake CLIで検出テストが決定的に完了する（原典 AC-3920-2）。
 - **AC-025**: ビルド後、daemon到達不能環境で `cargo test -p gwt-docker` が30秒以内に完走する（原典 AC-3920-3）。
+- **AC-028**: `cargo test -p gwt-docker --lib` と workspace / coverage / fmt / clippy が成功する。既存 process timeout integration を保持し、load average 10以上で retry テスト10回連続成功を記録する（Issue #4236 差し替え AC）（原典 Issue #4236 節の成功基準。元は ID なし、転記時に付番）。
+- **AC-029**: gwt-docker suite、既存process deadline回収テスト、fmt/clippyがPASS（原典 Issue #3920 節の成功基準。元は ID なし、転記時に付番）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
 
@@ -188,3 +190,4 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-2（Docker/DevContainer を検出してコンテナ内でエージェントを起動する、DOCKER ドメイン）を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、本仕様の転記注記にも「#1927（SPEC-9）の DOCKER 部分を分割したもの」と明記されている。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-3〜US-7 は skill-system-and-hooks、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。
 - 束ね記録（2026-12-04、#8148 第16弾）: Issue #1307（Windows Docker Launch で `service "dev" is not running` を防止するバグ修正仕様）を本仕様へ束ねた。照合結果: #1307 の FR-001（選択済みサービス名がある場合は `docker compose up` の末尾にサービス名を追加する）は、本仕様 FR-008（selected service が stopped の場合に `docker compose up -d <service>` を実行し、running を確認してから `docker compose exec` へ進む）と FR-019（`Recreate then launch` = `docker compose up -d --force-recreate <service>`）に引き継がれている。FR-002（DevContainer compose 起動時も同じルール）は、本仕様が DevContainer 検出と同一の Docker runtime launch flow を対象とし（FR-006・FR-008）、同じく引き継がれている。FR-003（サービス名が空の場合はサービス未指定の `up` 引数を生成する）は、現行モデルでは Docker runtime launch が常に選択済み service を前提とする（DockerServiceSelect／単一 service の場合は step 省略）ため「サービス名が空」という入力自体が存在せず、前提の消滅により引き継がない。#1307 は 2026-03-09 に「Superseded by Unity migration #1552」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目197 を統合し、FR-027・FR-028・AC-026・AC-027 を追記した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1936 のコメント 4223944154）と箇条単位で照合し、仕様に無かった Issue #4236 節・Issue #3920 節の成功基準 2 件を AC-028・AC-029 として足し、対象外から落ちていた 3 項目（heal_loop descriptor race、profraw 破損、既存 runtime-kind fixture の独立 ready flake）を補った。差し替え 0 件。

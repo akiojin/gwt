@@ -255,7 +255,7 @@ fn apply_status(
     target: Option<&ProposalTarget>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+    let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
     match set_proposal_status_by_label(worktree, proposal, new_status, session.as_deref(), target) {
         Ok(Some(updated)) => {
             out.push_str(&format!(

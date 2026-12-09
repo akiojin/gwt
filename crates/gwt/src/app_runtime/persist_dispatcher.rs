@@ -678,6 +678,7 @@ mod tests {
             session: sample_session("first"),
             workspaces: Vec::new(),
         });
+        // test-hygiene: allow-short-duration Gap between the two enqueues; the asserts hold for any gap, including one longer than the window.
         std::thread::sleep(Duration::from_millis(20));
         dispatcher.enqueue(PersistSnapshot {
             session_path: path.clone(),
@@ -695,7 +696,8 @@ mod tests {
             "coalesce window should keep only the latest snapshot",
         );
         assert!(
-            elapsed >= Duration::from_millis(50),
+            // test-hygiene: allow-wall-clock-deadline Lower bound on the coalesce window; load only lengthens the elapsed time.
+            elapsed >= COALESCE_WINDOW,
             "writer should respect the 50ms coalesce window from the most recent enqueue (elapsed = {elapsed:?})",
         );
     }
@@ -755,6 +757,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .latest_updated_at
             .expect("first enqueue should create pending timestamp");
+        // test-hygiene: allow-short-duration Advances the clock so a restarted window would carry a later timestamp; no assert reads the length.
         std::thread::sleep(Duration::from_millis(20));
         dispatcher.enqueue(snapshot);
 

@@ -1302,6 +1302,7 @@ mod tests {
         runtime.block_on(send_agent_self_close_acceptance(
             &mut sink,
             direct_acceptance_for_test(events.clone(), "send-timeout-ticket"),
+            // test-hygiene: allow-short-duration Send timeout waited out against a sink that never becomes ready; a longer value only slows the test.
             Duration::from_millis(10),
         ));
 
@@ -1405,17 +1406,13 @@ mod tests {
             );
             let (mut socket, _) = connect_async(request).await.expect("agent pane WebSocket");
 
-            let pane_queue = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let queue = clients.first_agent_queue_for_test();
-                    if let Some(queue) = queue {
-                        break queue;
-                    }
-                    tokio::task::yield_now().await;
+            let pane_queue = loop {
+                let queue = clients.first_agent_queue_for_test();
+                if let Some(queue) = queue {
+                    break queue;
                 }
-            })
-            .await
-            .expect("pane client registration");
+                tokio::task::yield_now().await;
+            };
             assert!(!pane_queue.enqueue_workspace_for_test(Arc::from(
                 serde_json::json!({
                     "kind": "workspace_state",
@@ -1431,9 +1428,9 @@ mod tests {
                 })
                 .to_string()
             )));
-            let workspace = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let workspace = socket
+                .next()
                 .await
-                .expect("scoped workspace response")
                 .expect("workspace frame")
                 .expect("valid workspace frame");
             assert!(matches!(workspace, WebSocketMessage::Text(_)));
@@ -1451,37 +1448,33 @@ mod tests {
                 .await
                 .expect("send correlated close");
 
-            let (grant, responder) = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let dispatched = {
-                        let mut recorded = events
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let position = recorded
-                            .iter()
-                            .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
-                        position.map(|position| recorded.remove(position))
-                    };
-                    if let Some(UserEvent::AgentFrontend {
-                        grant,
-                        request:
-                            AgentFrontendRequest::CloseWindow {
-                                id,
-                                request_id: Some(correlation),
-                                responder: Some(responder),
-                            },
-                        ..
-                    }) = dispatched
-                    {
-                        assert_eq!(id, window_id);
-                        assert_eq!(correlation, request_id);
-                        break (grant, responder);
-                    }
-                    tokio::task::yield_now().await;
+            let (grant, responder) = loop {
+                let dispatched = {
+                    let mut recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let position = recorded
+                        .iter()
+                        .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
+                    position.map(|position| recorded.remove(position))
+                };
+                if let Some(UserEvent::AgentFrontend {
+                    grant,
+                    request:
+                        AgentFrontendRequest::CloseWindow {
+                            id,
+                            request_id: Some(correlation),
+                            responder: Some(responder),
+                        },
+                    ..
+                }) = dispatched
+                {
+                    assert_eq!(id, window_id);
+                    assert_eq!(correlation, request_id);
+                    break (grant, responder);
                 }
-            })
-            .await
-            .expect("agent close dispatch");
+                tokio::task::yield_now().await;
+            };
             let ticket = issuer
                 .begin_self_close_if_current(&grant)
                 .expect("accept current self-close generation");
@@ -1497,9 +1490,9 @@ mod tests {
                 ))
                 .expect("origin response task is waiting");
 
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let response = socket
+                .next()
                 .await
-                .expect("direct close acceptance")
                 .expect("acceptance frame")
                 .expect("valid acceptance frame");
             let WebSocketMessage::Text(response) = response else {
@@ -1516,17 +1509,13 @@ mod tests {
                 "the direct acceptance must not pass through ClientHub"
             );
 
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let ticket = finalizer_commits.lock().unwrap().pop();
-                    if let Some(ticket) = ticket {
-                        break ticket;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                let ticket = finalizer_commits.lock().unwrap().pop();
+                if let Some(ticket) = ticket {
+                    break ticket;
                 }
-            })
-            .await
-            .expect("accepted response attempt must schedule finalization")
+                tokio::task::yield_now().await;
+            }
         });
         assert!(issuer.finish_self_close(&ticket));
         server.shutdown();
@@ -1566,17 +1555,13 @@ mod tests {
                     .expect("bearer header value"),
             );
             let (mut socket, _) = connect_async(request).await.expect("agent pane WebSocket");
-            let pane_queue = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let queue = clients.first_agent_queue_for_test();
-                    if let Some(queue) = queue {
-                        break queue;
-                    }
-                    tokio::task::yield_now().await;
+            let pane_queue = loop {
+                let queue = clients.first_agent_queue_for_test();
+                if let Some(queue) = queue {
+                    break queue;
                 }
-            })
-            .await
-            .expect("pane client registration");
+                tokio::task::yield_now().await;
+            };
             assert!(!pane_queue.enqueue_workspace_for_test(Arc::from(
                 serde_json::json!({
                     "kind": "workspace_state",
@@ -1597,9 +1582,9 @@ mod tests {
                 })
                 .to_string()
             )));
-            let _workspace = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let _workspace = socket
+                .next()
                 .await
-                .expect("scoped workspace response")
                 .expect("workspace frame")
                 .expect("valid workspace frame");
 
@@ -1617,39 +1602,35 @@ mod tests {
                 .await
                 .expect("send PM request");
 
-            let responder = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let dispatched = {
-                        let mut recorded = events
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let position = recorded
-                            .iter()
-                            .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
-                        position.map(|position| recorded.remove(position))
-                    };
-                    if let Some(UserEvent::AgentFrontend {
-                        grant,
-                        request:
-                            AgentFrontendRequest::PmSendInput {
-                                operation_id: routed_operation,
-                                window_id: routed_window,
-                                responder: Some(responder),
-                                ..
-                            },
-                        ..
-                    }) = dispatched
-                    {
-                        assert_eq!(grant.principal().session_id(), "pm-session");
-                        assert_eq!(routed_operation, operation_id);
-                        assert_eq!(routed_window, window_id);
-                        break responder;
-                    }
-                    tokio::task::yield_now().await;
+            let responder = loop {
+                let dispatched = {
+                    let mut recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let position = recorded
+                        .iter()
+                        .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
+                    position.map(|position| recorded.remove(position))
+                };
+                if let Some(UserEvent::AgentFrontend {
+                    grant,
+                    request:
+                        AgentFrontendRequest::PmSendInput {
+                            operation_id: routed_operation,
+                            window_id: routed_window,
+                            responder: Some(responder),
+                            ..
+                        },
+                    ..
+                }) = dispatched
+                {
+                    assert_eq!(grant.principal().session_id(), "pm-session");
+                    assert_eq!(routed_operation, operation_id);
+                    assert_eq!(routed_window, window_id);
+                    break responder;
                 }
-            })
-            .await
-            .expect("PM runtime dispatch");
+                tokio::task::yield_now().await;
+            };
             responder
                 .send(BackendEvent::PmMessageSendResult {
                     operation_id: operation_id.to_string(),
@@ -1659,9 +1640,9 @@ mod tests {
                 })
                 .expect("origin response task is waiting");
 
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let response = socket
+                .next()
                 .await
-                .expect("direct PM terminal result")
                 .expect("terminal frame")
                 .expect("valid terminal frame");
             let WebSocketMessage::Text(response) = response else {
@@ -1730,35 +1711,31 @@ mod tests {
                 .await
                 .expect("send Monitor scan request");
 
-            let client_id = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let dispatched = {
-                        let mut recorded = events
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let position = recorded
-                            .iter()
-                            .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
-                        position.map(|position| recorded.remove(position))
-                    };
-                    if let Some(UserEvent::AgentFrontend {
-                        client_id,
-                        grant,
-                        request:
-                            AgentFrontendRequest::IssueMonitorScanNow {
-                                expected_project_scope: routed_scope,
-                            },
-                    }) = dispatched
-                    {
-                        assert_eq!(grant.principal().session_id(), "pm-session");
-                        assert_eq!(routed_scope, expected_project_scope);
-                        break client_id;
-                    }
-                    tokio::task::yield_now().await;
+            let client_id = loop {
+                let dispatched = {
+                    let mut recorded = events
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let position = recorded
+                        .iter()
+                        .position(|event| matches!(event, UserEvent::AgentFrontend { .. }));
+                    position.map(|position| recorded.remove(position))
+                };
+                if let Some(UserEvent::AgentFrontend {
+                    client_id,
+                    grant,
+                    request:
+                        AgentFrontendRequest::IssueMonitorScanNow {
+                            expected_project_scope: routed_scope,
+                        },
+                }) = dispatched
+                {
+                    assert_eq!(grant.principal().session_id(), "pm-session");
+                    assert_eq!(routed_scope, expected_project_scope);
+                    break client_id;
                 }
-            })
-            .await
-            .expect("Monitor scan runtime dispatch");
+                tokio::task::yield_now().await;
+            };
 
             clients.dispatch(vec![OutboundEvent::reply(
                 client_id,
@@ -1767,9 +1744,9 @@ mod tests {
                     reason: None,
                 },
             )]);
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let response = socket
+                .next()
                 .await
-                .expect("origin Monitor result")
                 .expect("Monitor result frame")
                 .expect("valid Monitor result frame");
             let WebSocketMessage::Text(response) = response else {
@@ -1819,17 +1796,13 @@ mod tests {
                     .expect("bearer header value"),
             );
             let (mut socket, _) = connect_async(request).await.expect("agent pane WebSocket");
-            let pane_queue = tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let queue = clients.first_agent_queue_for_test();
-                    if let Some(queue) = queue {
-                        break queue;
-                    }
-                    tokio::task::yield_now().await;
+            let pane_queue = loop {
+                let queue = clients.first_agent_queue_for_test();
+                if let Some(queue) = queue {
+                    break queue;
                 }
-            })
-            .await
-            .expect("pane client registration");
+                tokio::task::yield_now().await;
+            };
             assert!(!pane_queue.enqueue_workspace_for_test(Arc::from(
                 serde_json::json!({
                     "kind": "workspace_state",
@@ -1847,9 +1820,9 @@ mod tests {
                 })
                 .to_string()
             )));
-            let _workspace = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            let _workspace = socket
+                .next()
                 .await
-                .expect("scoped workspace response")
                 .expect("workspace frame")
                 .expect("valid workspace frame");
 
@@ -1868,9 +1841,7 @@ mod tests {
                 ))
                 .await
                 .expect("send close after rotation");
-            let _ = tokio::time::timeout(Duration::from_secs(1), socket.next())
-                .await
-                .expect("rotated correlated socket must close");
+            let _ = socket.next().await;
         });
 
         assert!(
@@ -2069,29 +2040,25 @@ mod tests {
                 ))
                 .await
                 .expect("send list_windows on settled socket");
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    if events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                        .any(|event| {
-                            matches!(
-                                event,
-                                UserEvent::AgentFrontend {
-                                    request: AgentFrontendRequest::ListWindows,
-                                    ..
-                                }
-                            )
-                        })
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|event| {
+                        matches!(
+                            event,
+                            UserEvent::AgentFrontend {
+                                request: AgentFrontendRequest::ListWindows,
+                                ..
+                            }
+                        )
+                    })
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("settled observation request must reach runtime dispatch");
+                tokio::task::yield_now().await;
+            }
 
             socket
                 .send(WebSocketMessage::Text(
@@ -2105,19 +2072,15 @@ mod tests {
                 ))
                 .await
                 .expect("send pane input on settled socket");
-            let close = tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    match socket.next().await {
-                        Some(Ok(WebSocketMessage::Close(frame))) => break frame,
-                        Some(Ok(_)) => continue,
-                        other => {
-                            panic!("settled mutation must end in a close frame, got {other:?}")
-                        }
+            let close = loop {
+                match socket.next().await {
+                    Some(Ok(WebSocketMessage::Close(frame))) => break frame,
+                    Some(Ok(_)) => continue,
+                    other => {
+                        panic!("settled mutation must end in a close frame, got {other:?}")
                     }
                 }
-            })
-            .await
-            .expect("settled mutation must be fenced")
+            }
             .expect("explicit close frame");
             assert_eq!(u16::from(close.code), 1008);
             assert_eq!(close.reason, "execution binding is no longer current");
@@ -2184,20 +2147,16 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.clone().into()))
                 .await
                 .expect("send ready on original socket");
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    if !events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_empty()
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if !events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("original ready dispatch");
+                tokio::task::yield_now().await;
+            }
             events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2210,9 +2169,7 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.clone().into()))
                 .await
                 .expect("send ready after rotation");
-            let _ = tokio::time::timeout(Duration::from_secs(1), original_socket.next())
-                .await
-                .expect("rotated socket must be closed by the server");
+            let _ = original_socket.next().await;
             assert!(
                 events
                     .lock()
@@ -2228,20 +2185,16 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.clone().into()))
                 .await
                 .expect("send ready on current socket");
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    if !events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_empty()
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if !events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("current ready dispatch");
+                tokio::task::yield_now().await;
+            }
             events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2252,9 +2205,7 @@ mod tests {
                 .send(WebSocketMessage::Text(ready.into()))
                 .await
                 .expect("send ready after revoke");
-            let _ = tokio::time::timeout(Duration::from_secs(1), current_socket.next())
-                .await
-                .expect("revoked socket must be closed by the server");
+            let _ = current_socket.next().await;
             assert!(
                 events
                     .lock()
@@ -3459,9 +3410,9 @@ mod tests {
                 ))
                 .await
                 .expect("send input through old Host socket");
-            let close = tokio::time::timeout(Duration::from_secs(2), old_host_socket.next())
+            let close = old_host_socket
+                .next()
                 .await
-                .expect("old Host socket must be fenced")
                 .expect("old Host close frame")
                 .expect("valid old Host close frame");
             let WebSocketMessage::Close(Some(close)) = close else {
@@ -3510,9 +3461,9 @@ mod tests {
                 ))
                 .await
                 .expect("send input through the stale reconnect socket");
-            let close = tokio::time::timeout(Duration::from_secs(2), stale_socket.next())
+            let close = stale_socket
+                .next()
                 .await
-                .expect("stale reconnect socket must be fenced")
                 .expect("stale reconnect close frame")
                 .expect("valid stale reconnect close frame");
             let WebSocketMessage::Close(Some(close)) = close else {
@@ -3559,21 +3510,17 @@ mod tests {
                 ))
                 .await
                 .expect("send input through current Host socket");
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    if events_b
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                        .any(|event| matches!(event, UserEvent::AgentFrontend { .. }))
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            loop {
+                if events_b
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|event| matches!(event, UserEvent::AgentFrontend { .. }))
+                {
+                    break;
                 }
-            })
-            .await
-            .expect("current Host input reaches runtime dispatch queue");
+                tokio::task::yield_now().await;
+            }
             current_host_socket
                 .close(None)
                 .await
@@ -3737,9 +3684,9 @@ mod tests {
                 ))
                 .await
                 .expect("send input after Session corruption");
-            let close = tokio::time::timeout(Duration::from_secs(2), current_host_socket.next())
+            let close = current_host_socket
+                .next()
                 .await
-                .expect("current Host socket must fail closed")
                 .expect("current Host close frame")
                 .expect("valid current Host close frame");
             let WebSocketMessage::Close(Some(close)) = close else {
@@ -4133,7 +4080,7 @@ mod tests {
         state
             .clients
             .register_scoped("client-1".into(), ClientScope::Project(project.clone()));
-        let received_at = Instant::now() - Duration::from_millis(100);
+        let received_at = Instant::now();
 
         handle_frontend_message(
             &state,
@@ -4182,12 +4129,7 @@ mod tests {
                 let scoped_url = match &expected { ClientScope::Project(key) => format!("{url}?repo_hash={key}"), ClientScope::Hub => url.clone() };
                 let (mut socket, _) = connect_async(scoped_url).await.unwrap();
                 socket.send(WebSocketMessage::Text(r#"{"kind":"frontend_ready","repo_hash":"fedcba9876543210"}"#.into())).await.unwrap();
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    loop {
-                        if !events.lock().unwrap().is_empty() { break; }
-                        tokio::task::yield_now().await;
-                    }
-                }).await.unwrap();
+                while events.lock().unwrap().is_empty() { tokio::task::yield_now().await; }
                 {
                     let registration = clients.scopes_for_test();
                     assert_eq!(registration.len(), 1);
@@ -4195,9 +4137,7 @@ mod tests {
                 }
                 events.lock().unwrap().clear();
                 socket.close(None).await.unwrap();
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    while clients.has_clients() { tokio::task::yield_now().await; }
-                }).await.unwrap();
+                while clients.has_clients() { tokio::task::yield_now().await; }
             }
         });
         server.shutdown();

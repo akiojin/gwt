@@ -3,7 +3,7 @@ id: test-hygiene-gates
 title: テスト衛生ゲート — flake の 3 機序に「書いた時点で落ちる」機械的ゲートを置く
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # テスト衛生ゲート — flake の 3 機序に「書いた時点で落ちる」機械的ゲートを置く
 
-> 転記注記: 原典は Issue #4551 のコメント格納型 SPEC（コメント ID 5768524072、2026-09-21。plan はコメント ID 5759527579）。原典は FR を持たず、方針と AC-1〜AC-8 で構成されるため、転記時に規範内容から FR-001〜FR-007 を付番した（MIGRATION.md の付番対応表に記録。内容・確定状態は変えない）。原典 AC-1〜AC-8 を AC-001〜AC-008 へ対応づけた（原典のチェック欄は持ち越さない）。子 Issue 節（#4681・#4689・#4692・#4708・#5044・#5218・#4998・#5721・#5684・#7479）は振る舞い／設計へ出典付きで要約し、それらの受け入れは各 owner Issue が保持する。差異注記: 原典の棚卸し結果（2026-09-22）が原典自身の前提を 2 点訂正している — (1)「機序は 3 つに収束する」は成立しておらず第 4 の機序が要る（#4367 と `cli/verification_record.rs` は (A)(B)(C) のいずれでもない）、(2)「ゲートで検出できるものは close」も成立しない（台帳に行が無いことは違反が無いことを意味せず、helper 経由の間接依存は構造的に不可視）。この訂正は原典のまま記録し、第 4 の機序は別 owner の残件として引き継がれている。状態注記: Issue は完了クローズし、AC-1〜AC-8 はすべて充足と評価された（2026-09-22 最終評価）。
+> 転記注記: 原典は Issue #4551 のコメント格納型 SPEC（コメント ID 5768524072、2026-09-21。plan はコメント ID 5759527579）。原典は FR を持たず、方針と AC-1〜AC-8 で構成されるため、転記時に規範内容から FR-001〜FR-007 を付番した（MIGRATION.md の付番対応表に記録。内容・確定状態は変えない）。原典 AC-1〜AC-8 を AC-001〜AC-008 へ対応づけた（原典のチェック欄は持ち越さない）。子 Issue 節（#4681・#4689・#4692・#4708・#5044・#5218・#4998・#5721・#5684・#7479）は振る舞い／設計へ出典付きで要約し、それらの受け入れは各 owner Issue が保持する。差異注記: 原典の棚卸し結果（2026-09-22）が原典自身の前提を 2 点訂正している — (1)「機序は 3 つに収束する」は成立しておらず第 4 の機序が要る（#4367 と `cli/verification_record.rs` は (A)(B)(C) のいずれでもない）、(2)「ゲートで検出できるものは close」も成立しない（台帳に行が無いことは違反が無いことを意味せず、helper 経由の間接依存は構造的に不可視）。この訂正は原典のまま記録し、第 4 の機序は別 owner の残件として引き継がれている。状態注記: Issue は完了クローズし、AC-1〜AC-8 はすべて充足と評価された（2026-09-22 最終評価）。 追記（v1 r2）: 原典の現行版（コメント 5768524072）の子 Issue 節が ID を付けて定義している受け入れ基準 9 件（AC-4708-1〜4、AC-5218-1〜3、AC-5721-1〜2）を、原典の ID と文面のまま、受け入れ基準の節の末尾に原典の節名の小見出しで収録した（原典で AC-4708-4・AC-5218-1・AC-5218-3 は未チェック、残り 6 件はチェック済み）。
 
 ## 目的と対象範囲
 
@@ -65,6 +65,24 @@ supersedes_issues:
 - **AC-007**: 既存 16 件の棚卸し。各 Issue が (A)(B)(C) のどれに属するかを本仕様にぶら下げ、ゲートで検出できるものは個別 Issue を close してゲート側の課題に統合する。統合できないものは理由を明記して残す（検証方法：原典 AC-7）。
 - **AC-008**: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --workspace --all-targets --all-features -- -D warnings` が PASS する（検証方法：原典 AC-8）。
 
+### Issue #4708: runtime probe テストの決定性と検出境界
+
+- **AC-4708-1**: prepare該当テストと曖昧/失敗wrapper判定から実時間deadline依存を除去する。deadline延長、ignore、除外、assert緩和は不可。
+- **AC-4708-2**: gwt-agent/gwt-dockerのproduction deadline依存テストとpre-commit/canonical/coverage搭載経路を一覧化する。
+- **AC-4708-3**: 既存hygieneの秒単位/関数内部deadlineの見逃し原因を説明し、既知ResolvedContainerRuntime::resolve入口の理由なし利用を検出する。alias/間接呼出等の限界も明記する。
+- **AC-4708-4**: coverage経路を他テストと並行して5回連続PASS、fresh canonical検証を満たす。
+
+### Issue #5218: post-merge fixture の時間依存
+
+- **AC-5218-1**: profile-save / malformed-prefs configure-save と canvas-before-claim の fixture が、製品の prefs 250ms / IPC 200ms の処理速度に依存せず、永続化結果と事象順序を検証する。
+- **AC-5218-2**: 壊れた prefs からの回復保存と非 launch、codex の pool / mirror 切替、max_active=1 の正確な既存 pane 採用、canvas→claim 順序、永続化後の claim readback を維持する。製品の timeout 値と authority / fallback 挙動を変えない。
+- **AC-5218-3**: focused regression、snapshot 省略 mutation、test hygiene、fmt、変更 crate の clippy、必須 CI が PASS する。MAX epoch fixture は既存 c67308ed4 / d3175218e を再利用する。
+
+### Issue #5721: RuntimeHook lock wait fixture の競合同期
+
+- **AC-5721-1**: 実 contention と解放を同期し、既存 120ms 保持と lock_wait_ms >= 75 / parse_ms < lock_wait_ms の assertion を維持する。固定 sleep 延長・許容値緩和はしない。
+- **AC-5721-2**: profiling module を同一 process 8 並列で20回実行し、0失敗を canonical verify.run に記録する。
+
 ## 非機能要件
 
 なし（原典に独立した非機能要件の節はない）。
@@ -86,3 +104,4 @@ AC-7 の棚卸しで判明した限界（原典の記録）: (B) ゲートの検
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4551 から転記（#8148 第12弾）。
+- v1 r2（2026-12-08、#8149）：原典（Issue #4551 の spec コメント 5768524072）の現行版に ID つきの定義行があり本ファイルに定義行が無かった受け入れ基準 9 件（AC-4708-1〜4、AC-5218-1〜3、AC-5721-1〜2）を、原典の ID と文面のまま追加した。既存の行は変更なし。

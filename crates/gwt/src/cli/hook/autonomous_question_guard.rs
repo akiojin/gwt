@@ -122,7 +122,7 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
     let Some(event) = HookEvent::read_from_str(input)? else {
         return Ok(HookOutput::Silent);
     };
-    let Some(context) = autonomous_execution_context_from_env(|name| std::env::var(name).ok())
+    let Some(context) = autonomous_execution_context_from_env(|name| gwt_core::env::var(name).ok())
     else {
         return Ok(HookOutput::Silent);
     };
