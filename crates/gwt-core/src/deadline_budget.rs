@@ -83,6 +83,18 @@ impl DeadlineBudget {
     pub fn env_var(&self) -> String {
         format!("GWT_TEST_BUDGET_{}_MS", self.name)
     }
+
+    /// The value a test chose for this budget — a thread pin or the
+    /// process-wide override — or `None` when the test left it alone.
+    ///
+    /// For a fixture that carries a budget to threads of its own: a pin does
+    /// not cross threads, so the fixture hands over what the test chose and
+    /// states its own value when the test chose nothing. Resolving instead
+    /// would hand load mode's spent budget to an outcome fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pinned(&self) -> Option<Duration> {
+        test_hooks::pinned(self)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -98,7 +110,7 @@ mod test_hooks {
         static PINS: RefCell<Vec<(&'static str, Duration)>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(super) fn resolve(budget: &DeadlineBudget) -> Option<Duration> {
+    pub(super) fn pinned(budget: &DeadlineBudget) -> Option<Duration> {
         let pinned = PINS.with(|pins| {
             pins.borrow()
                 .iter()
@@ -109,10 +121,14 @@ mod test_hooks {
         if pinned.is_some() {
             return pinned;
         }
-        if let Some(ms) = crate::env::var_os(&budget.env_var())
+        crate::env::var_os(&budget.env_var())
             .and_then(|value| value.to_string_lossy().trim().parse::<u64>().ok())
-        {
-            return Some(Duration::from_millis(ms));
+            .map(Duration::from_millis)
+    }
+
+    pub(super) fn resolve(budget: &DeadlineBudget) -> Option<Duration> {
+        if let Some(value) = pinned(budget) {
+            return Some(value);
         }
         if crate::env::var_os(LOAD_MODE_ENV).is_some_and(|value| value == "1") {
             return Some(LOAD_MODE_BUDGET);
@@ -193,6 +209,19 @@ mod tests {
             assert_eq!(BUDGET.resolve(), HANG_GUARD);
         }
         assert_eq!(BUDGET.resolve(), LOAD_MODE_BUDGET);
+    }
+
+    #[test]
+    fn pinned_reports_only_what_a_test_chose() {
+        let _load = ScopedEnvOverride::set(LOAD_MODE_ENV, "1");
+        {
+            let _budget = ScopedEnvOverride::unset(BUDGET_ENV);
+            assert_eq!(BUDGET.pinned(), None, "load mode is not a choice");
+            let _pin = ScopedDeadlineBudget::pin(&BUDGET, Duration::from_millis(150));
+            assert_eq!(BUDGET.pinned(), Some(Duration::from_millis(150)));
+        }
+        let _budget = ScopedEnvOverride::set(BUDGET_ENV, "175");
+        assert_eq!(BUDGET.pinned(), Some(Duration::from_millis(175)));
     }
 
     #[test]

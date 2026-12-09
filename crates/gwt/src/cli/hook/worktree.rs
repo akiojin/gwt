@@ -63,7 +63,7 @@ fn fallback_cwd() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use gwt_core::test_support::{env_lock, ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{env_lock, ScopedEnvOverride, ScopedGwtHome};
 
     use super::*;
 
@@ -97,14 +97,14 @@ mod tests {
             |_| false,
         )
         .unwrap();
-        let _session_id = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+        let _session_id = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
         assert_eq!(detect_cd_boundary(), worktree.parent().unwrap());
 
         let ordinary = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::Codex);
         ordinary.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let _ordinary_id = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &ordinary.id);
+        let _ordinary_id = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &ordinary.id);
         assert_eq!(detect_cd_boundary(), detect_worktree_root());
-        let _missing_id = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "missing-session");
+        let _missing_id = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "missing-session");
         assert_eq!(detect_cd_boundary(), detect_worktree_root());
     }
 }
