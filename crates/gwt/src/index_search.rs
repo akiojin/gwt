@@ -3677,7 +3677,11 @@ mod tests {
         );
 
         assert!(!spawned);
-        assert!(wait_for_index_search_repairs(Duration::from_millis(50)));
+        // The rollback is synchronous, so nothing is left to settle; the bound
+        // only cuts a hang.
+        assert!(wait_for_index_search_repairs(
+            gwt_core::deadline_budget::HANG_GUARD
+        ));
         let lease = RepairLease::admit(key).expect("spawn failure released the repair key");
         drop(lease);
     }

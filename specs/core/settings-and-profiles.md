@@ -2,7 +2,7 @@
 id: settings-and-profiles
 title: 設定とプロファイル — 一般設定・環境プロファイル・AI プロバイダ設定
 area: core
-version: 2
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -90,17 +90,17 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 - **FR-001**: テーマ、デフォルトシェル、起動時挙動の選択肢を持つ General 設定カテゴリ。
 - **FR-002**: デフォルトの worktree ルートおよび命名規則を持つ Worktree 設定カテゴリ。
 - **FR-003**: デフォルトエージェント種別、タイムアウト、リトライ設定を持つ Agent 設定カテゴリ。
-- **FR-004**: ユーザー定義のエージェントコマンドテンプレートを持つ CustomAgents 設定カテゴリ。
+- **FR-004**: ユーザー定義のエージェントコマンドテンプレートを持つ CustomAgents 設定カテゴリ。（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-005**: Environment 設定カテゴリは profile metadata（`name`、`description`）の CRUD に加えて、`env_vars` の key/value CRUD、`disabled_env` の CRUD、および selected profile の read-only merged preview を提供しなければならない。各操作は `config.toml` の正本へ immediate persist される。
 - **FR-005a**: merged preview は現在の OS 環境変数を基底にし、`disabled_env` を除外し、`env_vars` を上書きして算出しなければならない。
 - **FR-005b**: `default` profile は恒久 profile として常に存在しなければならない。設定ロード時に欠けている場合は補完され、rename／delete は拒否される。
 - **FR-005c**: active な非 `default` profile を削除した場合、同一操作の中で active profile は `default` へ切り替わらなければならない。
 - **FR-005d**: 新しい shell session と agent session は、解決済み active profile の `env_vars`／`disabled_env` を反映した effective environment で起動されなければならない。
 - **FR-006**: プロバイダ、モデル、API キー、エンドポイントの設定を持つ AISettings カテゴリ。
-- **FR-007**: System Settings カテゴリ（GUI 化）— GUI Settings ウィンドウに System タブを追加し、その内部に Language select（Auto／English／日本語）を提供する。Custom Agents タブと並列のタブ構造を持つ。（2026-05-07 追加）
+- **FR-007**: System Settings カテゴリ（GUI 化）— GUI Settings ウィンドウに System タブを追加し、その内部に Language select（Auto／English／日本語）を提供する。Custom Agents タブと並列のタブ構造を持つ。（2026-05-07 追加）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-008**: `AISettings` の `default_language()` を `Some("en")` から `Some("auto")` に変更する。（2026-05-07 追加）
 - **FR-009**: `AISettings` に `effective_language(&self) -> &'static str` を追加し、`auto` を OS locale に応じて `"ja"` または `"en"` に解決する。検出失敗時は `"en"` にフォールバックする。`"ja"`／`"en"` の明示値はそのまま返す。未知文字列は `"en"` として扱う。（2026-05-07 追加）
-- **FR-010**: Board Reminder hook は `AISettings::effective_language()` を読み、reminder body の末尾に 1 行 `Use language: <ja|en> for narrative outputs (Board posts and Workspace summaries; gwtd flags / examples stay English).` を追加する。reminder のその他のテンプレート文言は英語のまま維持する。（2026-05-07 追加）
+- **FR-010**: Board Reminder hook (`crates/gwt/src/cli/hook/board_reminder/`) は `AISettings::effective_language()` を読み、reminder body の末尾に 1 行 `Use language: <ja|en> for narrative outputs (Board posts and Workspace summaries; gwtd flags / examples stay English).` を追加する。reminder のその他のテンプレート文言は英語のまま維持する。（2026-05-07 追加）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B14）
 
@@ -168,6 +168,8 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 
 ## 変更履歴
 
+- v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-004、FR-007。文面は変えていない。
+- v3 r1（2026-12-08、#8149）：原典（Issue #1933 の本文）と箇条単位で照合し、識別子（hook の所在 `crates/gwt/src/cli/hook/board_reminder/`）が落ちていた FR-010 の文面を原典の全文へ差し替えた（1 件）。追加 0 件。
 - v2 r1（2026-12-05）：意味変更（変換計画の別表 D2）を伴う統合。#7007 設計項目の変換バッチ B29 として、項目206（アプリ設定の項目群）を統合し FR-017〜FR-020・AC-012・AC-013 を追記した。表示言語の切り替え設定は、オーナー決定（2026-12-04、製品 UI の文言は英語のみ）に基づき落とし、設定項目として持たないことを対象外に明記した。あわせて項目251(4) の申し送り（「更新を夜間に寄せる」の時間帯定義 23:00〜6:00）を FR-020 として取り込み消化した。対応表は specs/MIGRATION.md を参照。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B14 として、項目57・122・125・196・207 と項目140の是正単位 (i) を統合し、FR-011〜FR-016・AC-006〜AC-011 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r1（2026-12-04）：Issue #1933 から転記。原典は本文格納型（`artifact:spec` in body）。2026-04-15 の Frontend Migration Note と 2026-05-07 の System Settings（Output Language）フェーズ（US-4、FR-007〜FR-010、NF-005・NF-006、AC-003〜AC-005）を含む。原典の tasks 節（実装済みスコープ、T-LANG-001〜015、関連実装）は転記対象外とし、原典 Issue に残した。番号の対応づけは転記注記と `specs/MIGRATION.md` の対応表に記録した。内容の変更はしていない。

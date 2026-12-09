@@ -269,6 +269,7 @@ fn run_docker_with_timeout_in_dir_and_timeout(
         action,
         current_dir,
         timeout,
+        &[],
         |_, _| {},
     )
 }
@@ -332,6 +333,7 @@ fn run_docker_with_output_streaming_in_dir_and_timeout<F>(
     action: &str,
     current_dir: Option<&std::path::Path>,
     timeout: Duration,
+    envs: &[(String, String)],
     on_line: F,
 ) -> Result<Output>
 where
@@ -343,6 +345,7 @@ where
         action,
         current_dir,
         timeout,
+        envs,
         on_line,
     )
 }
@@ -353,6 +356,7 @@ fn run_container_runtime_with_output_streaming_in_dir_and_timeout<F>(
     action: &str,
     current_dir: Option<&std::path::Path>,
     timeout: Duration,
+    envs: &[(String, String)],
     on_line: F,
 ) -> Result<Output>
 where
@@ -372,6 +376,7 @@ where
     let mut command = gwt_core::process::hidden_command(runtime_binary);
     command
         .args(args)
+        .envs(envs.iter().map(|(key, value)| (key, value)))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = current_dir {
@@ -541,33 +546,7 @@ pub fn compose_up_with_files_output<F>(
 where
     F: FnMut(CommandOutputStream, &str),
 {
-    let mut args = vec!["compose".to_string()];
-    args.extend(compose_file_args(compose_files));
-    args.extend(["up".to_string(), "-d".to_string(), service.to_string()]);
-    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let output = run_docker_with_output_streaming_in_dir_and_timeout(
-        &arg_refs,
-        "docker compose up",
-        Some(compose_parent_dir_for_files(compose_files)),
-        docker_compose_up_timeout(),
-        on_line,
-    )?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(GwtError::Docker(if stderr.is_empty() {
-            "docker compose up failed".to_string()
-        } else {
-            stderr
-        }));
-    }
-    let compose_file = compose_files_label(compose_files);
-    debug!(
-        category = "docker",
-        service = service,
-        compose_file = compose_file,
-        "compose service started"
-    );
-    Ok(())
+    run_compose_up(compose_files, service, false, on_line)
 }
 
 /// Start a compose service in detached mode while forcing recreation and
@@ -593,26 +572,44 @@ pub fn compose_up_force_recreate_with_files_output<F>(
 where
     F: FnMut(CommandOutputStream, &str),
 {
+    run_compose_up(compose_files, service, true, on_line)
+}
+
+fn run_compose_up<F>(
+    compose_files: &[PathBuf],
+    service: &str,
+    force_recreate: bool,
+    mut on_line: F,
+) -> Result<()>
+where
+    F: FnMut(CommandOutputStream, &str),
+{
+    let action = if force_recreate {
+        "docker compose up --force-recreate"
+    } else {
+        "docker compose up"
+    };
+    let port_overrides = compose_host_port_overrides(compose_files, service, &mut on_line);
     let mut args = vec!["compose".to_string()];
     args.extend(compose_file_args(compose_files));
-    args.extend([
-        "up".to_string(),
-        "-d".to_string(),
-        "--force-recreate".to_string(),
-        service.to_string(),
-    ]);
+    args.extend(["up".to_string(), "-d".to_string()]);
+    if force_recreate {
+        args.push("--force-recreate".to_string());
+    }
+    args.push(service.to_string());
     let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = run_docker_with_output_streaming_in_dir_and_timeout(
         &arg_refs,
-        "docker compose up --force-recreate",
+        action,
         Some(compose_parent_dir_for_files(compose_files)),
         docker_compose_up_timeout(),
+        &port_overrides,
         on_line,
     )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(GwtError::Docker(if stderr.is_empty() {
-            "docker compose up --force-recreate failed".to_string()
+            format!("{action} failed")
         } else {
             stderr
         }));
@@ -622,9 +619,103 @@ where
         category = "docker",
         service = service,
         compose_file = compose_file,
-        "compose service recreated"
+        force_recreate = force_recreate,
+        "compose service started"
     );
     Ok(())
+}
+
+/// Issue #3032: Compose projects are per worktree but `${VAR:-3000}:3000`
+/// resolves to the same host port in all of them, so the second worktree's
+/// `compose up` dies with "port is already allocated". For each such port
+/// held by something other than this project, pick a free host port and
+/// return `VAR=<port>` for the `compose up` environment. A variable the user
+/// set (process environment or the project `.env`) is never overridden.
+fn compose_host_port_overrides<F>(
+    compose_files: &[PathBuf],
+    service: &str,
+    on_line: &mut F,
+) -> Vec<(String, String)>
+where
+    F: FnMut(CommandOutputStream, &str),
+{
+    let contents: Vec<String> = compose_files
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .collect();
+    let dotenv = std::fs::read_to_string(compose_parent_dir_for_files(compose_files).join(".env"))
+        .unwrap_or_default();
+    let allocator = crate::port::PortAllocator::new();
+    let mut search_from = 0;
+    let mut overrides = Vec::new();
+    for port in crate::port::variable_host_ports(&contents, service) {
+        if port_variable_is_pinned(&port.variable, &dotenv)
+            || crate::port::check_port_available(port.default_port)
+            || compose_project_publishes(compose_files, &port)
+        {
+            continue;
+        }
+        let Some(free_port) = allocator.find_available(search_from) else {
+            continue;
+        };
+        search_from = free_port.saturating_add(1);
+        let message = format!(
+            "gwt: host port {} is already in use; publishing {}:{} on host port {} ({}={})",
+            port.default_port,
+            port.service,
+            port.container_port,
+            free_port,
+            port.variable,
+            free_port
+        );
+        tracing::info!(category = "docker", "{message}");
+        on_line(CommandOutputStream::Stderr, &message);
+        overrides.push((port.variable, free_port.to_string()));
+    }
+    overrides
+}
+
+fn port_variable_is_pinned(variable: &str, dotenv: &str) -> bool {
+    gwt_core::env::var(variable).is_ok()
+        || dotenv.lines().any(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("export ")
+                .unwrap_or(line)
+                .trim_start()
+                .strip_prefix(variable)
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
+}
+
+/// Whether the busy default host port is held by this Compose project's own
+/// running service, which a restart or recreate will reuse.
+fn compose_project_publishes(
+    compose_files: &[PathBuf],
+    port: &crate::port::VariableHostPort,
+) -> bool {
+    let mut args = vec!["compose".to_string()];
+    args.extend(compose_file_args(compose_files));
+    args.extend([
+        "port".to_string(),
+        port.service.clone(),
+        port.container_port.to_string(),
+    ]);
+    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    run_docker_with_timeout_in_dir_and_timeout(
+        &arg_refs,
+        "docker compose port",
+        Some(compose_parent_dir_for_files(compose_files)),
+        docker_status_timeout(),
+    )
+    .is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .rsplit(':')
+                .next()
+                .and_then(|published| published.parse::<u16>().ok())
+                == Some(port.default_port)
+    })
 }
 
 fn compose_service_statuses(compose_file: &Path) -> Result<Vec<(String, ComposeServiceStatus)>> {
@@ -846,6 +937,7 @@ pub fn compose_exec_capture_with_resolved_runtime_args(
         "docker compose exec",
         Some(compose_parent_dir_for_files(compose_files)),
         docker_compose_exec_timeout(),
+        &[],
         |_, _| {},
     )
 }
@@ -1829,5 +1921,82 @@ mod tests {
         with_fake_docker(script, |_| {
             assert!(!compose_service_user_is_root(&compose_path, "app").expect("root probe"));
         });
+    }
+
+    const PORT_VARIABLE: &str = "GWT_TEST_HOST_PORT_3032";
+
+    /// Run `compose up` for a service publishing `${PORT_VARIABLE:-default}`
+    /// and return the value the fake docker saw for that variable. The fake
+    /// answers `compose port` with `port_reply` (empty = service not running).
+    fn compose_up_port_variable(
+        default_port: u16,
+        dotenv: Option<&str>,
+        port_reply: &str,
+    ) -> String {
+        let log_dir = tempfile::tempdir().expect("temp log dir");
+        let log_path = log_dir.path().join("port.txt");
+        let compose_dir = tempfile::tempdir().expect("temp compose dir");
+        let compose_path = compose_dir.path().join("docker-compose.yml");
+        fs::write(
+            &compose_path,
+            format!(
+                "services:\n  app:\n    image: nginx:latest\n    ports:\n      - ${{{PORT_VARIABLE}:-{default_port}}}:80\n"
+            ),
+        )
+        .expect("compose");
+        if let Some(dotenv) = dotenv {
+            fs::write(compose_dir.path().join(".env"), dotenv).expect("dotenv");
+        }
+        let script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = port ]; then\n    [ -n '{port_reply}' ] || exit 1\n    printf '%s\\n' '{port_reply}'\n    exit 0\n  fi\ndone\nprintf '%s' \"${{{PORT_VARIABLE}:-unset}}\" >> '{}'\n",
+            shell_script_path(&log_path)
+        );
+
+        with_fake_docker(&script, |_| {
+            compose_up(&compose_path, "app").expect("compose up");
+        });
+        read_invocation(&log_path)
+    }
+
+    fn occupied_port() -> (std::net::TcpListener, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied port");
+        let port = listener.local_addr().expect("local addr").port();
+        (listener, port)
+    }
+
+    #[test]
+    fn compose_up_moves_an_occupied_variable_host_port_to_a_free_port() {
+        let (_listener, port) = occupied_port();
+
+        let published = compose_up_port_variable(port, None, "");
+
+        let published: u16 = published
+            .parse()
+            .unwrap_or_else(|_| panic!("expected an injected port, got {published:?}"));
+        assert_ne!(published, port);
+    }
+
+    #[test]
+    fn compose_up_leaves_a_free_variable_host_port_untouched() {
+        let (listener, port) = occupied_port();
+        drop(listener);
+
+        assert_eq!(compose_up_port_variable(port, None, ""), "unset");
+    }
+
+    #[test]
+    fn compose_up_respects_a_port_variable_pinned_in_dotenv() {
+        let (_listener, port) = occupied_port();
+        let dotenv = format!("{PORT_VARIABLE}={port}\n");
+
+        assert_eq!(compose_up_port_variable(port, Some(&dotenv), ""), "unset");
+    }
+
+    #[test]
+    fn compose_up_keeps_a_host_port_held_by_its_own_service() {
+        let (_listener, port) = occupied_port();
+        let reply = format!("0.0.0.0:{port}");
+
+        assert_eq!(compose_up_port_variable(port, None, &reply), "unset");
     }
 }

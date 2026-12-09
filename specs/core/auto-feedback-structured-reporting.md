@@ -2,7 +2,7 @@
 id: auto-feedback-structured-reporting
 title: 自動設定の gwt-feedback を非対話かつ機密を含まない構造化起票にする
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -86,6 +86,10 @@ supersedes_issues:
 - **AC-005**: 情報不足、desktop 不在、認証不足、保存／network 失敗でも dialog なしで状態を区別し、安全な保留／縮退となり Uncertain を自動再送しない（検証方法：失敗系の回帰）。
 - **AC-006**: 非 Auto の既存同意、実 gwt リポジトリ方針、固定宛先、dedupe、同一 snapshot、失敗保存、retry 制約を回帰検証する（検証方法：Manual／同意／実 gwt 方針／固定先／dedupe／snapshot／失敗／retry の既存回帰。2026-11-08 の現 checkout Windows 実測で既回帰により確定）。
 - **AC-007**: Windows の実 worker 経路の証拠、OS 別回帰、独立 security review、通常最終 HEAD の CI/review／配送証拠を残す。元 4810 の未完 AC を代理達成としない（未達: 実 worker POST と gh-only／native reader 採用の判断が残境界）。
+- **AC-008**: Auto正常系では元作業が確認待ちにならず、固定allowlistのIssueが一度だけ作成される（検証方法：原典の成功基準。元は ID なし、転記時に付番）。
+- **AC-009**: 任意の未標識秘密を含む入力差分がAutoの公開・永続・log sinkに影響しないことを負例とsink捕捉で示す（検証方法：原典の成功基準。元は ID なし、転記時に付番）。
+- **AC-010**: Windows実経路でdialog/browser/console起動0を確認し、macOS/Linuxの相当経路を回帰検証する（検証方法：原典の成功基準。元は ID なし、転記時に付番）。
+- **AC-011**: Manual/失敗/Uncertain/重複の状態が混同されず、security reviewと同一最終HEADの証拠が揃う。これは受け入れ時の条件であり、登録時点の実装・PASS宣言ではない（検証方法：原典の成功基準。元は ID なし、転記時に付番）。
 
 ## 非機能要件
 
@@ -105,3 +109,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #6576（コメント格納型 SPEC）から転記。原典 FR-001〜FR-010 と AC-1〜AC-7 をそのまま対応づけ、確定状態と残境界を明記した。
+- v2 r1（2026-12-08、#8149）：原典（Issue #6576 のコメント 6550709244）と箇条単位で照合し、仕様に無かった成功基準 4 件を AC-008〜AC-011 として原文で足した。差し替え 0 件。

@@ -9070,6 +9070,11 @@ pub(crate) mod tests {
     ) {
         use gwt_core::test_support::ScopedEnvOverride;
 
+        // SPEC #4740: the subject is what the Host's probe reply means, not
+        // how fast it arrives.
+        let _probe_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_runtime::WORK_MATERIALIZATION_PROBE_BUDGET,
+        );
         // Other tests replace Git through the process PATH under this lock.
         let _git_env_lock = crate::env_test_lock()
             .lock()

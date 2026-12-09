@@ -2554,6 +2554,7 @@ No viable candidates found in PATH \
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let events = runtime.apply_owner_terminal_launch_projection(
@@ -2651,6 +2652,7 @@ No viable candidates found in PATH \
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let events = runtime.apply_owner_terminal_launch_projection(

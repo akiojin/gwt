@@ -1442,8 +1442,10 @@ impl AgentLaunchBuilder {
         if let Some(level) = reasoning_level {
             args.push("-c".to_string());
             args.push(format!("model_reasoning_effort={level}"));
+            // Issue #8298: the Codex key is singular. Codex CLI 0.175.0
+            // rejects unknown `-c` keys, which older CLIs silently ignored.
             args.push("-c".to_string());
-            args.push("model_reasoning_summaries=detailed".to_string());
+            args.push("model_reasoning_summary=detailed".to_string());
         }
 
         if self.skip_permissions {
@@ -2246,7 +2248,7 @@ mod tests {
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summaries=detailed"));
+            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summary=detailed"));
     }
 
     #[test]
@@ -2265,7 +2267,7 @@ mod tests {
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summaries=detailed"));
+            .any(|pair| pair[0] == "-c" && pair[1] == "model_reasoning_summary=detailed"));
 
         // No Ultra-specific extra flag: the sole "ultra" mention is the effort value.
         let ultra_args: Vec<&String> = config
@@ -2419,7 +2421,7 @@ mod tests {
             .contains(&"model_reasoning_effort=high".to_string()));
         assert!(config
             .args
-            .contains(&"model_reasoning_summaries=detailed".to_string()));
+            .contains(&"model_reasoning_summary=detailed".to_string()));
     }
 
     #[test]

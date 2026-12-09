@@ -69,7 +69,7 @@ svg.i.s14{width:14px;height:14px}svg.i.s12{width:12px;height:12px}
 
 /* ---------- モック操作の帯（製品の画面の外） ---------- */
 .mockbar{height:var(--mock-h);display:flex;align-items:center;gap:12px;padding:0 12px;font-size:12px;color:#c9c9cf;
-  background:repeating-linear-gradient(135deg,#26262b 0 8px,#2c2c31 8px 16px);border-bottom:1px solid #000;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+  background:repeating-linear-gradient(135deg,#26262b 0 8px,#2c2c31 8px 16px);border-bottom:2px dashed #8a6d1a;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
 .mockbar::-webkit-scrollbar{display:none}
 .mockbar b{font-weight:600;color:#fff}
 .mockbar .seg{display:inline-flex;border:1px solid #4a4a52;border-radius:5px;overflow:hidden}
@@ -760,6 +760,24 @@ button.hl:focus-visible{outline:2px solid var(--accent)}
 .tr.acc.click{cursor:pointer}
 .tr.acc.click:hover{background:var(--hover)}
 .tr.acc.click:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.tr.br.click{cursor:pointer}
+.tr.br.click:hover{background:var(--hover)}
+.tr.br.click:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.filter-btn.scoped{border-color:var(--accent);color:var(--accent)}
+.filter-btn.scoped .k{color:var(--accent)}
+.scope-seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:var(--r-ctl);overflow:hidden}
+.scope-seg button{background:transparent;border:0;padding:5px 10px;color:var(--ink-2);cursor:pointer;font-size:12px;white-space:nowrap}
+.scope-seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.pm-divider{display:flex;align-items:center;gap:10px;margin:16px 0;color:var(--ink-3);font-size:12px}
+.pm-divider::before,.pm-divider::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.side-bug{display:flex;gap:8px;align-items:center;margin:2px 10px 10px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--ink-2);font-size:12px;cursor:pointer;width:calc(100% - 20px)}
+.side-bug:hover{background:var(--hover);color:var(--ink-1)}
+.setrow .lb.click{cursor:pointer}
+.setrow .lb.click:hover b{color:var(--accent)}
+.setrow .lb.click:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.tr .nm.click{cursor:pointer}
+.tr .nm.click:hover b{color:var(--accent)}
+.tr .nm.click:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 /* 並べ替えできる一覧 */
 .orow{display:flex;gap:10px;align-items:center;padding:8px 10px 8px 14px;border-top:1px solid var(--line);font-size:13px}
 .orow:first-child{border-top:0}
@@ -916,11 +934,14 @@ details.adv .tbl{border:0;border-top:1px solid var(--line);border-radius:0}
   .top{padding:0 12px;gap:8px}
   .top h1{font-size:15px}
   .top .sub{display:none}
-  .filter-btn .k{display:none}
-  .filter-btn{max-width:150px;overflow:hidden}
+  .filter-btn{max-width:200px;overflow:hidden}
   .filter-btn .v{overflow:hidden;text-overflow:ellipsis}
   .entry{height:34px}
   .entry .bd{display:none}
+  .mockbar{flex-wrap:wrap;height:auto;row-gap:4px;padding:4px 8px}
+  .top .entry{font-size:0;padding:0 7px;gap:0}
+  .top .entry .num{font-size:11px}
+  .filter-btn .k{display:none}
   .menu{position:fixed;top:auto;bottom:0;left:0;right:0;border-radius:14px 14px 0 0;padding:8px 8px calc(12px + env(safe-area-inset-bottom));min-width:0;animation:up .2s var(--ease);z-index:70}
   @keyframes up{from{transform:translateY(24px);opacity:.4}}
   .menu .mi{min-height:44px;font-size:15px}
@@ -1123,7 +1144,7 @@ details.adv .tbl{border:0;border-top:1px solid var(--line);border-radius:0}
 </head>
 <body>
 <div class="mockbar" role="region" aria-label="モック操作（製品の画面の外）">
-  <b>モック操作</b>
+  <b>モック確認用（製品には出ません）</b>
   <span>データの状態</span>
   <span class="seg" id="mb-mode">
     <button data-act="mode" data-v="normal">通常</button><button data-act="mode" data-v="loading">読み込み中</button><button data-act="mode" data-v="empty">空</button><button data-act="mode" data-v="error">取得失敗</button>
@@ -1516,9 +1537,9 @@ function addExtra(d){
     {id:'n4',cat:'decide',p:'bt',n:55,f:'hinata',t:'入力を待っています：トレイからの起動の確認',at:'13:33',day:'今日',unread:true,go:{q:'i1'}},
     {id:'n5',cat:'decide',p:'gwt',n:8210,f:'minato',t:'判断を求めています：旧形式の設定ファイルの扱い',at:'13:30',day:'今日',unread:false,go:{q:'d1'}},
     {id:'n6',cat:'decide',p:'bt',n:52,f:'aoi',t:'判断を求めています：既存の起動スクリプトの書き直し',at:'13:08',day:'今日',unread:false,go:{q:'d2'}},
-    {id:'n7',cat:'info',p:'*',f:'tsumugi',t:'Claude 2 が使用量の上限に達しました。14:00 に戻るまで使いません',at:'12:58',day:'今日',unread:false,go:{screen:'tools'}},
+    {id:'n7',cat:'info',p:'*',f:'tsumugi',t:'Claude 2 が使用量の上限に達しました。14:00 に戻るまで使いません',at:'12:58',day:'今日',unread:false,go:{screen:'tools',tab:'accounts'}},
     {id:'n8',cat:'info',p:'gwt',n:8240,f:'tsumugi',t:'セッションを起動できませんでした（PTY を確保できません）。自動で再試行しています',at:'11:40',day:'今日',unread:false,go:{screen:'monitor'}},
-    {id:'n9',cat:'info',p:'*',f:'tsumugi',t:'Codex 0.170.0 が出ています（使用中 0.167.0）',at:'09:12',day:'今日',unread:false,go:{screen:'tools'}},
+    {id:'n9',cat:'info',p:'*',f:'tsumugi',t:'Codex 0.170.0 が出ています（使用中 0.167.0）',at:'09:12',day:'今日',unread:false,go:{screen:'tools',tab:'tools'}},
     {id:'n10',cat:'done',p:'gwt',n:8198,f:'tsumugi',t:'完了しました：設定の保存先を一本化する',at:'08:12',day:'今日',unread:false,go:{n:8198}},
     {id:'n11',cat:'done',p:'bt',n:49,f:'tsumugi',t:'完了しました：日本語を含むパスで起動しない',at:'07:40',day:'今日',unread:false,go:{n:49,p:'bt'}},
     {id:'n12',cat:'info',p:'gwt',f:'tsumugi',t:'テーマ「設定ファイルの移行」を会話から記録しました',at:'18:20',day:'昨日',unread:false,go:{theme:'th-settings'}},
@@ -1645,6 +1666,7 @@ function addExtra(d){
 let DN,DE,S;
 function initState(){
   DN=seedNormal();DE=seedEmpty();
+  PROJ.length=0;PROJ.push({id:'gwt',name:'gwt'},{id:'bt',name:'browser-terminal'},{id:'ns',name:'notes-sync'});
   S={screen:'home',mode:'normal',filter:'all',menu:null,
      draft:{text:'',scope:[],quote:null},
      choice:{},free:{},freeOpen:{},decSel:null,mDecOpen:false,
@@ -1652,8 +1674,8 @@ function initState(){
      ssel:'s-8144-1',btab:'open',breply:{},bopen:null,bnew:{p:'gwt',type:'疑問',t:''},bflash:null,
      specSel:null,specQ:'',specArea:'all',
      agentForm:{name:'',tool:'cc',env:'e1'},agentEdit:null,agentEditForm:null,
-     setTab:'general',evK:'',evV:'',disV:'',profName:'',
-     termIn:'',pmReboot:'',projClosed:[],projForm:{name:'',src:'folder',path:''},projCloseId:null,
+     setTab:'general',toolTab:'agents',evK:'',evV:'',disV:'',profName:'',
+     termDrafts:{},pmReboot:'',projClosed:[],projForm:{name:'',src:'folder',path:''},projCloseId:null,
      launchForm:{a:'',p:'gwt',target:'free',n:'',where:'host',branch:'new'},
      settings:{shell:'zsh',launch:'restore',autoUpd:false,dataDir:'~/.gwt',
        wtRoot:'~/Workspace',wtName:'issue',defTool:'cc',timeout:'30',retry:'2',
@@ -1663,8 +1685,8 @@ function initState(){
      srch:{mode:'text',q:'',scope:new Set(SRCH_K)},
      ncat:'all',
      log:{src:'proj',p:'gwt',lv:'all',q:'',flash:null},
-     brP:'gwt',fsOpen:new Set(),fsSel:null,mig:null,
-     rel:{ver:'9.4.0',st:'latest',checkedAt:'08:00',stopRun:false,prog:0,open:new Set()},
+     brP:'gwt',fsOpen:new Set(),fsSel:null,fsWt:{},mig:null,
+     rel:{ver:'9.4.0',st:'latest',checkedAt:'08:00',stopRun:false,prog:0,open:new Set(),reserved:false,resumed:0},
      procSort:'cpu',
      setup:null,themeSel:null,themeDel:null,monView:'sess',
      /* 第2弾 */
@@ -1673,15 +1695,17 @@ function initState(){
      standingIn:'',utask:null,hookForm:{timing:'pre',path:''},distOpen:new Set(),
      bug:null,loginItem:{on:false,st:'idle',tries:0},trayBadge:true,
      metrics:{on:true,keep:'30',budget:'',budgetAuto:'42'},pairCode:'482 913',pairAt:'13:42',
+     pairPending:[{id:'pp1',name:'iPhone 16 Pro',at:'19:38'}],pairShow:false,srchHist:[],projFresh:null,bugOff:{},specFrom:null,issueAgent:{},envForm:null,
      hostMax:8};
 }
 initState();
 S.themeMode=(()=>{try{return localStorage.getItem('gwt-v4-theme')}catch(e){return null}})()||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
 const D=()=>S.mode==='empty'?DE:DN;
 const down=p=>S.mode==='error'&&p==='ns';            // 取得できないプロジェクト
-const inF=p=>S.filter==='all'||p==='*'||p===S.filter;
-const scopeIn=sc=>S.filter==='all'||sc.includes('*')||sc.includes(S.filter);
+const inF=p=>p==='*'?true:(S.filter==='all'?!S.projClosed.includes(p):S.filter===p);
+const scopeIn=sc=>S.filter==='all'?sc.some(inF):sc.includes('*')||sc.includes(S.filter);
 const sess=id=>D().sessions.find(s=>s.id===id);
+const busyOf=a=>D().sessions.find(s=>s.a===a.id&&s.role!=='PM'&&['run','decide','input','env'].includes(s.st));
 const issue=n=>D().issues.find(i=>i.n===n);
 const qitem=id=>D().queue.find(q=>q.id===id);
 const qdone=id=>D().answered.find(q=>q.id===id);
@@ -1708,10 +1732,10 @@ function openQs(scoped=true){return D().board.filter(b=>b.type==='疑問'&&!b.co
 const SCREENS=[
   {id:'home',l:'ホーム',i:'home'},{id:'decide',l:'対応待ち',i:'inbox'},{id:'issues',l:'テーマ・課題',i:'layers'},
   {id:'monitor',l:'モニター',i:'activity'},{id:'board',l:'掲示板',i:'board'},{id:'specs',l:'仕様',i:'clip'},{id:'notify',l:'通知',i:'bell'},{id:'search',l:'検索',i:'search'},
-  {id:'projects',l:'プロジェクト',i:'folder',g:'host'},{id:'branches',l:'ブランチ',i:'branch',g:'host'},{id:'logs',l:'ログ',i:'term',g:'host'},{id:'release',l:'リリース',i:'refresh',g:'host'},{id:'tools',l:'ツール・アカウント・実行環境',i:'sliders',g:'host'},{id:'settings',l:'設定',i:'gear',g:'host'}
+  {id:'projects',l:'プロジェクト',i:'folder',g:'host'},{id:'branches',l:'ブランチ',i:'branch',g:'host'},{id:'logs',l:'ログ',i:'term',g:'host'},{id:'release',l:'gwt の更新',i:'refresh',g:'host'},{id:'tools',l:'エージェント・ツール・環境',i:'sliders',g:'host'},{id:'settings',l:'設定',i:'gear',g:'host'}
 ];
 const MORE_SCREENS=['board','specs','notify','search','projects','branches','logs','release','tools','settings'];
-const SHORT_L={board:'掲示板',tools:'ツール',specs:'仕様',projects:'プロジェクト',notify:'通知',search:'検索',branches:'ブランチ',logs:'ログ',release:'リリース',settings:'設定'};
+const SHORT_L={board:'掲示板',tools:'ツール',specs:'仕様',projects:'プロジェクト',notify:'通知',search:'検索',branches:'ブランチ',logs:'ログ',release:'更新',settings:'設定'};
 function render(){
   document.documentElement.dataset.theme=S.themeMode;
   document.querySelectorAll('#mb-mode button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===S.mode));
@@ -1733,13 +1757,14 @@ function side(){
   const qc=qCount();const oq=openQs();
   const bunk=S.mode==='error'&&(S.filter==='all'||S.filter==='ns');
   const nu=unreadN();
-  const cnt={decide:qc.n||qc.unknown?`<span class="c human">${fmtN(qc)}</span>`:'',board:oq.length||bunk?`<span class="c" title="未解決の疑問">${S.mode==='loading'?'—':oq.length+(bunk?'件以上':'')}</span>`:'',notify:nu?`<span class="c" title="未読">${nu}</span>`:''};
+  const cnt={decide:qc.n||qc.unknown?`<span class="c human">${fmtN(qc)}</span>`:'',board:oq.length||bunk?`<span class="c" title="未解決の疑問">${S.mode==='loading'?'—':oq.length+(bunk?'件以上':'')}</span>`:'',notify:nu?`<span class="c" title="未読">${nu}</span>`:'',release:S.rel.st==='avail'?'<span class="c" title="更新があります">更新</span>':''};
   const nb=s=>`<button data-act="nav" data-v="${s.id}" ${S.screen===s.id?'aria-current="page"':''}>${ic(s.i)}<span>${s.l}</span>${S.mode==='loading'&&cnt[s.id]!==undefined?'<span class="c">—</span>':(cnt[s.id]||'')}</button>`;
   return `<aside class="side" aria-label="gwt">
    <div class="side-head"><span class="logo">g</span><span class="t">gwt</span><span class="host" title="この端末">7th</span></div>
    <nav class="nav" aria-label="画面">${SCREENS.filter(s=>!s.g).map(nb).join('')}<div class="side-sec" style="padding:14px 10px 6px">この端末</div>${SCREENS.filter(s=>s.g).map(nb).join('')}</nav>
-   <div class="pm-card">${av(PMID())}<button class="who" data-act="pm-open" title="PM の設定を開く"><b>${esc(PMN())}</b><span class="${pmStateCls()}">PM・${pmStateL()}</span></button>
+   <div class="pm-card">${av(PMID())}<button class="who" data-act="pm-open" title="PM の設定を開く"><b>${esc(PMN())}</b><span class="${pmStateCls()}">PM・${pmStateL()}</span>${ic('right','s14')}</button>
      <button class="iconbtn" data-act="theme" aria-label="${S.themeMode==='dark'?'ライト表示に切り替える':'ダーク表示に切り替える'}" title="${S.themeMode==='dark'?'ライト表示':'ダーク表示'}">${ic(S.themeMode==='dark'?'sun':'moon')}</button></div>
+   <button class="side-bug" data-act="bug-open" data-v="side">${ic('bug','s14')}不具合を報告</button>
   </aside>`;
 }
 function topbar(){
@@ -1748,11 +1773,8 @@ function topbar(){
     search:'課題・仕様・会話・ファイル・ログをまとめて探す',notify:'PM とエージェントからのお知らせ',logs:'起動と動作の記録',branches:'この端末のローカルリポジトリ',release:'gwt の版と更新'}[S.screen];
   const qc=qCount(),qa=qCount(false);
   const fl=S.filter==='all'?'全体':pn(S.filter);
-  const fdisWhy={tools:'この画面は端末全体の設定のため、表示の範囲では絞り込みません',specs:'この画面は端末全体の設定のため、表示の範囲では絞り込みません',projects:'この画面は端末全体の設定のため、表示の範囲では絞り込みません',
-    logs:'この画面では、プロジェクトを画面の中で選びます',branches:'この画面では、プロジェクトを画面の中のタブで選びます',release:'この画面は端末全体の情報のため、表示の範囲では絞り込みません',settings:'この画面は端末全体の設定のため、表示の範囲では絞り込みません'}[S.screen];
-  const fdis=!!fdisWhy;
   const nu=unreadN();
-  const bell=`<button class="iconbtn bell" data-act="nav" data-v="notify" aria-label="通知${nu?`（未読 ${nu}件）`:''}" title="通知" ${S.screen==='notify'?'aria-current="page"':''}>${ic('bell')}${nu?`<span class="count acc" aria-hidden="true">${nu}</span>`:''}</button>`;
+  const bell=`<button class="entry ${nu?'':'none'}" data-act="nav" data-v="notify" aria-label="通知${nu?`（未読 ${nu}件）`:''}" ${S.screen==='notify'?'aria-current="page"':''}>${ic('bell','s14')}通知${nu?` <span class="num">${nu}</span>`:''}</button>`;
   const entry=S.mode==='loading'?`<button class="entry none" data-act="nav" data-v="decide">${ic('inbox','s14')}対応待ち —</button>`
     :(qc.n||qc.unknown)?`<button class="entry" data-act="nav" data-v="decide" aria-label="対応待ち ${fmtN(qc)}">${ic('inbox','s14')}対応待ち <span class="num">${fmtN(qc)}</span>${qc.dash?'':`<span class="bd">${[qc.dec?`判断 ${qc.dec}`:'',qc.inp?`入力 ${qc.inp}`:''].filter(Boolean).join('・')}${S.filter!=='all'?`　全体 ${fmtN(qa)}`:''}</span>`}</button>`
     :`<button class="entry none" data-act="nav" data-v="decide">${ic('check','s14')}対応待ちなし${S.filter!=='all'&&qa.n?`<span class="bd">全体 ${fmtN(qa)}</span>`:''}</button>`;
@@ -1760,9 +1782,10 @@ function topbar(){
     <span class="logo m-logo" aria-hidden="true">g</span>
     <h1><span class="d-only">${sc.l}</span><span class="m-only">${sc.id==='tools'?'ツール・環境':sc.l}</span></h1>${sub?`<span class="sub">${sub}</span>`:''}<span class="sp"></span>
     <div class="filter">
-      <button class="filter-btn" data-act="menu" data-v="filter" aria-haspopup="menu" aria-expanded="${S.menu==='filter'}" ${fdis?`disabled title="${fdisWhy}"`:''} aria-label="表示する範囲：${esc(fl)}"><span class="k">表示</span><span class="v">${esc(fl)}</span>${ic('down','s14')}</button>
+      <button class="filter-btn${S.filter!=='all'?' scoped':''}" data-act="menu" data-v="filter" aria-haspopup="menu" aria-expanded="${S.menu==='filter'}" aria-label="表示する範囲：${esc(fl)}"><span class="k">プロジェクト</span><span class="v">${esc(fl)}</span>${ic('down','s14')}</button>
       ${S.menu==='filter'?filterMenu():''}
     </div>
+    <div class="scope-seg d-only" role="group" aria-label="表示するプロジェクト">${[['all','全体'],...PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>[p.id,p.name])].map(([v,l])=>`<button data-act="filter" data-v="${v}" aria-pressed="${S.filter===v}">${esc(l)}</button>`).join('')}</div>
     ${entry}${bell}
   </header>`;
 }
@@ -1770,7 +1793,8 @@ function filterMenu(){
   const opt=(v,l)=>{const c=v==='all'?qCount(false):{n:qOrdered().filter(x=>x.p===v).length,unknown:false,dash:down(v)};
     return `<button class="mi" role="menuitemradio" aria-checked="${S.filter===v}" data-act="filter" data-v="${v}"><span class="rd"></span>${esc(l)}<span class="r">${c.dash?'—':(c.n||c.unknown)?`対応待ち ${fmtN(c)}`:''}</span></button>`;};
   return `${isMobile()?'<div class="m-scrim" data-act="menu-close"></div>':''}<div class="menu" role="menu" aria-label="表示する範囲">
-    <div class="mh">表示する範囲</div>${opt('all','全体')}${PROJ.map(p=>opt(p.id,p.name)).join('')}
+    <div class="mh">表示する範囲</div>${opt('all','全体')}${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>opt(p.id,p.name)).join('')}
+    <div class="sep"></div><button class="mi" data-act="nav" data-v="projects">${ic('folder')}プロジェクトを開く…</button>
     <div class="sep"></div><div class="note">表示する範囲を変えても、送信の範囲と書きかけの文は変わりません。</div></div>`;
 }
 function tabbar(){
@@ -1823,6 +1847,7 @@ function topicHtml(t){
     ${t.waitPm?`<div class="hidden-note">${ic('clock','s14')}${esc(PMN())}が起動していないため、起動したあとにこの依頼を読みます。</div>`:''}</section>`;
 }
 function msgHtml(t,m,i){
+  if(m.f==='sys')return `<div class="pm-divider" role="separator"><span>${esc(m.t)}</span></div>`;
   const out=m.sc&&!scopeIn(m.sc);
   const by=m.by||'tsumugi';const who=m.f==='pm'?an(by):'あなた';
   const head=`<div class="mh"><b>${who}</b>${m.sc?scopeTag(m.sc,out?'dim':''):''}${m.kind==='approval'?'<span class="pill acc">範囲の承認</span>':''}${m.at?`<span class="num">${m.at}</span>`:''}</div>`;
@@ -1853,7 +1878,7 @@ function askCard(it,variant){
   const opts=`<div class="opts" role="radiogroup" aria-label="選択肢">${it.opts.map((o,k)=>`<button class="opt" role="radio" aria-checked="${ch===k}" data-act="opt" data-q="${it.id}" data-k="${k}"><span class="rd"></span><span>${esc(o)}</span>${it.rec===o?'<span class="rec">おすすめ</span>':''}</button>`).join('')}</div>`;
   const freeOpen=variant==='detail'||S.freeOpen[it.id]||fr;
   const free=freeOpen?`<textarea class="free" rows="2" data-in="free" data-q="${it.id}" placeholder="ほかの答えを書く（選択肢を選ばずに送れます）" aria-label="自由に答える">${esc(S.free[it.id]||'')}</textarea>`:'';
-  const deliver=`<div class="deliver">${ic('reply','s12')}届け先 ${esc(who)}のセッション <span class="mono">${esc(it.sess)}</span>・待機中</div>`;
+  const deliver=`<div class="deliver">${ic('reply','s12')}届け先 ${esc(who)}のセッション <span class="mono">${esc(it.sess)}</span>・待機中・送る回答：<b data-sendans="${it.id}">${can?esc(fr||it.opts[ch]):'—'}</b></div>`;
   const reason=`<p class="reason" data-reason="${it.id}" ${can?'hidden':''}>選択肢を選ぶか、答えを書くと送れます。</p>`;
   if(variant==='home'){
     return `<div class="ask" id="ask-${it.id}">
@@ -1861,14 +1886,14 @@ function askCard(it,variant){
       <p class="ask-q">${esc(it.q)}</p>
       ${it.rec?`<p class="ask-rec">おすすめは<b>「${esc(it.rec)}」</b>。${esc(it.why)}</p>`:`<p class="ask-rec">${esc(it.ev)}</p>`}
       ${opts}${free}
-      <div class="ask-a"><button class="btn primary" data-act="answer" data-q="${it.id}" ${can?'':'disabled'}>回答を送る</button><button class="btn" data-act="defer" data-q="${it.id}">あとで判断する</button><span class="sp"></span>${freeOpen?'':`<button class="btn ghost sm" data-act="free-open" data-q="${it.id}">自由に答える</button>`}<button class="btn ghost sm" data-act="open-q" data-q="${it.id}">詳しく見る</button></div>
+      <div class="ask-a"><button class="btn primary" data-act="answer" data-q="${it.id}" ${can?'':'disabled'}>${it.kind==='input'?'返答を送る':'回答を送る'}</button><button class="btn" data-act="defer" data-q="${it.id}">あとで判断する</button><span class="sp"></span>${freeOpen?'':`<button class="btn ghost sm" data-act="free-open" data-q="${it.id}">自由に答える</button>`}<button class="btn ghost sm" data-act="open-q" data-q="${it.id}">詳しく見る</button></div>
       ${reason}${deliver}</div>`;
   }
   return {opts,free,deliver,reason,can};
 }
 function answeredHtml(a){
-  const s=sess(a.sess);const who=s?an(s.a):an(a.a);
-  return `<div class="answered"><div class="a1">${stSvg('done')}<span>回答：<b>${esc(a.ans)}</b></span></div><div class="a2">${esc(pn(a.p))} #${a.n}・${esc(who)}のセッション <span class="mono">${esc(a.sess)}</span> が ${esc(a.at)} に受け取りました</div></div>`;
+  const s=sess(a.sess);const cur=s&&s.a!==a.a?`<div class="a2" style="color:var(--ink-3)">現在の担当は ${esc(an(s.a))} です</div>`:'';
+  return `<div class="answered"><div class="a1">${stSvg('done')}<span>回答：<b>${esc(a.ans)}</b></span></div><div class="a2">${esc(pn(a.p))} #${a.n}・${esc(an(a.a))}のセッション <span class="mono">${esc(a.sess)}</span> が ${esc(a.at)} に受け取りました</div>${cur}</div>`;
 }
 function composer(){
   const d=S.draft;
@@ -1876,6 +1901,7 @@ function composer(){
     <div class="cbox">
       ${d.quote?`<div class="quote">${ic('reply','s14')}<span>${esc(d.quote)}</span><button class="iconbtn" style="width:22px;height:22px" data-act="quote-clear" aria-label="引用を外す">${ic('x','s14')}</button></div>`:''}
       ${S.attach.length?`<div class="achips" aria-label="添付">${S.attach.map((a,k)=>`<span class="achip">${a.img?`<img src="${esc(a.url)}" alt="">`:ic('file','s14')}<span class="an">${esc(a.name)}</span><span class="faint num">${fmtSize(a.size)}</span><button class="iconbtn sm" data-act="att-del" data-i="${k}" aria-label="${esc(a.name)} を外す" title="外す">${ic('x','s12')}</button></span>`).join('')}</div>`:''}
+      ${S.filter!=='all'?`<p class="faint" style="font-size:12px;margin:0 0 6px">表示中：${esc(pn(S.filter))}／送信の範囲：${d.scope.length?d.scope.map(x=>pn(x)).join('・'):'全体（指定なし）'}</p>`:''}
       <textarea data-in="draft" rows="2" placeholder="${PMN()}に頼む・相談する" aria-label="${PMN()}へのメッセージ">${esc(d.text)}</textarea>
       <div class="crow">
         <label class="iconbtn attbtn" title="画像やファイルを添付" aria-label="画像やファイルを添付">${ic('clip')}<input type="file" multiple data-in="attach" class="sr" tabindex="-1"></label>
@@ -1948,10 +1974,10 @@ function decDetail(id){
   const back=`<div class="mback"><button class="btn ghost sm" data-act="dback">${ic('left','s14')}対応待ちの一覧</button></div>`;
   if(done){const s=sess(done.sess);
     return back+`<div class="dd"><div class="dd-h">${stSvg('done')}<span>回答済み</span><span class="proj">${esc(pn(done.p))} #${done.n}</span></div><h2>${esc(done.q||done.subj)}</h2>
-      <dl class="facts"><dt>回答</dt><dd><b>${esc(done.ans)}</b></dd><dt>受け取り</dt><dd>${esc(s?an(s.a):an(done.a))}のセッション <span class="mono">${esc(done.sess)}</span> が ${esc(done.at)} に受け取りました。</dd></dl></div>`;}
+      <dl class="facts"><dt>回答</dt><dd><b>${esc(done.ans)}</b></dd><dt>受け取り</dt><dd>${esc(an(done.a))}のセッション <span class="mono">${esc(done.sess)}</span> が ${esc(done.at)} に受け取りました。</dd>${s?`<dt>現在の担当</dt><dd>${esc(an(s.a))}</dd>`:''}</dl></div>`;}
   if(!it)return '';
   const s=sess(it.sess);const parts=askCard(it,'detail');
-  const acts=`<button class="btn primary ${isMobile()?'lg':''}" data-act="answer" data-q="${it.id}" ${parts.can?'':'disabled'}>回答を送る</button>${it.def?'':`<button class="btn ${isMobile()?'lg':''}" data-act="defer" data-q="${it.id}">あとで判断する</button>`}`;
+  const acts=`<button class="btn primary ${isMobile()?'lg':''}" data-act="answer" data-q="${it.id}" ${parts.can?'':'disabled'}>${it.kind==='input'?'返答を送る':'回答を送る'}</button>${it.def?'':`<button class="btn ${isMobile()?'lg':''}" data-act="defer" data-q="${it.id}">あとで判断する</button>`}`;
   return back+`<div class="dd">
     <div class="dd-h"><span class="st human">${stSvg(it.kind)}${it.kind==='decide'?'判断':'入力待ち'}</span><span class="proj">${esc(pn(it.p))} #${it.n}</span><span>${esc(an(s.a))}が待っています</span><span class="faint">${esc(it.ago)}</span>${it.def?'<span class="pill">先送り</span>':''}</div>
     <h2>${esc(it.q)}</h2>
@@ -1964,6 +1990,7 @@ function decDetail(id){
     <div class="answerbox"><h3>${it.kind==='decide'?'回答':'返答'}</h3>${parts.opts}${parts.free}
       <div class="dd-actions d-only">${acts}<span style="flex:1"></span><button class="btn ghost" data-act="consult" data-q="${it.id}">${ic('msg','s14')}ホームで相談する</button></div>
       <div class="d-only">${parts.reason}</div>
+      <div class="d-only">${parts.deliver}</div>
       <div class="m-only"><button class="btn ghost sm" data-act="consult" data-q="${it.id}">${ic('msg','s14')}ホームで相談する</button></div>
     </div></div>
     <div class="dd-sticky m-only"><div class="row">${acts}</div>${parts.reason}</div>`;
@@ -1982,7 +2009,7 @@ function vIssues(){
   const cnt=k=>base.filter(i=>{const s=issueSt(i);return k==='open'?s!=='done':k==='active'?!['wait','done'].includes(s):k===s;}).length;
   const unk=S.mode==='error'&&(S.filter==='all'||S.filter==='ns');
   const fmtC=n=>unk?n+'件以上':n;
-  const chips=[['open','未完了'],['active','進行中'],['wait','開始待ち']];
+  const chips=[['open','未完了'],['active','進行中'],['wait','開始待ち'],['done','完了']];
   const list=base.filter(match).filter(i=>{const s=issueSt(i);return S.ist==='open'?s!=='done':S.ist==='active'?!['wait','done'].includes(s):s===S.ist;});
   const groups=[['対応待ち',['decide','input']],['エラー',['err']],['実行中',['run']],['止まっている',['env','paused']],['開始待ち',['wait']]];
   let rows='';
@@ -2037,7 +2064,7 @@ function vIssues(){
 }
 function irow(i){
   const s=issueSt(i);const ss=D().sessions.filter(x=>x.n===i.n&&x.p===i.p);
-  return `<div class="irow" role="listitem" aria-selected="${S.isel===i.n}" data-act="isel" data-n="${i.n}">
+  return `<div class="irow" role="listitem" tabindex="0" aria-selected="${S.isel===i.n}" data-act="isel" data-n="${i.n}">
     <span class="cbx">${s==='wait'?`<input type="checkbox" class="cb" data-act="ibulk" data-n="${i.n}" ${S.bulk.has(i.n)?'checked':''} aria-label="#${i.n} を選ぶ">`:''}</span>
     ${stSvg(s)}<span class="id">#${i.n}</span><span class="tt">${esc(i.t)}</span>
     <span class="avs">${ss.map(x=>av(x.a,true)).join('')}</span>
@@ -2062,6 +2089,8 @@ function mdHtml(src){
   if(code)h+=`<pre><code>${esc(code.join('\n'))}</code></pre>`;flushP();flushL();return h;
 }
 const issueBody=i=>i.body||`## 目的\n${i.t}。\n\n## やること\n- [ ] 現状を調べる\n- [ ] 変更を入れる\n- [ ] テストを足す`;
+const ISSUE_SPECS={'gwt:7007':['gui-full-refresh'],'gwt:8144':['board-threading-and-providers'],'gwt:8121':['performance-improvement-program']};
+const specLinksOf=i=>{const from=i.p==='gwt'?SPECS.filter(sp=>sp.issues.includes(i.n)):[];const extra=(ISSUE_SPECS[i.p+':'+i.n]||[]).map(id=>SPECS.find(sp=>sp.id===id)).filter(Boolean);return [...new Set([...from,...extra])];};
 function issueDetail(i){
   const s=issueSt(i);const d=D();const ss=d.sessions.filter(x=>x.n===i.n&&x.p===i.p);
   const th=d.themes.find(t=>t.id===i.th);
@@ -2069,7 +2098,7 @@ function issueDetail(i){
   const qItem=d.queue.find(x=>x.n===i.n&&x.p===i.p);
   const done=s==='done';const ps=(d.pset||{})[i.p];
   let acts='';
-  if(s==='wait')acts=`<button class="btn primary sm" data-act="istart" data-n="${i.n}">${ic('play','s14')}今すぐ開始する</button><button class="btn sm" data-act="itop" data-n="${i.n}" ${i.ord===1?'disabled':''}>先頭へ移す</button>${i.ord===1?'<p class="reason">すでに開始待ちの先頭です。</p>':''}`;
+  if(s==='wait')acts=`<label style="display:inline-flex;gap:6px;align-items:center;font-size:12px">担当 <select class="sel" data-in="issue-agent" data-v="${i.p}:${i.n}" aria-label="担当のエージェント"><option value="">自動で選ぶ</option>${d.idle.map(aid=>`<option value="${aid}" ${S.issueAgent[i.p+':'+i.n]===aid?'selected':''}>${esc(an(aid))}（待機中）</option>`).join('')}</select></label><button class="btn primary sm" data-act="istart" data-n="${i.n}">${ic('play','s14')}今すぐ開始する</button><button class="btn sm" data-act="itop" data-n="${i.n}" ${i.ord===1?'disabled':''}>先頭へ移す</button>${i.ord===1?'<p class="reason">すでに開始待ちの先頭です。</p>':''}`;
   else if(s==='decide'||s==='input')acts=`<button class="btn primary sm" data-act="open-q" data-q="${qItem?.id}">${ic('inbox','s14')}${s==='decide'?'判断に回答する':'入力待ちに返答する'}</button>`;
   else if(s==='err')acts=`<button class="btn primary sm" data-act="iretry" data-n="${i.n}">${ic('refresh','s14')}今すぐ再試行する</button>`;
   else if(s==='run'||s==='env')acts=`<button class="btn sm" data-act="ipause" data-n="${i.n}">${ic('pause','s14')}一時停止する</button>`;
@@ -2096,17 +2125,17 @@ function issueDetail(i){
     ${done&&th?`<div class="sub-h">親テーマ</div><button class="qi parent" data-act="theme-open-from" data-v="${th.id}">${ic('layers','s14')}<span>${esc(th.t)}<br><span class="faint"><span class="mono">${esc(pn(th.p))} #${th.gh}</span>・テーマの詳細へ</span></span></button>`:''}
     ${done?`<div class="sub-h">配下</div><p class="faint" style="font-size:12px">子課題は、この課題の本文のチェックリストで管理しています${tasks.length?`（${tasks.length}件中 ${tDone}件完了）`:''}。</p>`:''}
     ${ss.length?`<div class="sub-h">担当<span class="faint" style="font-weight:400">${ss.length>1?'同居 '+ss.length+'人':''}</span></div>
-      <div class="asg">${ss.map(x=>`<div class="ar">${av(x.a)}<div class="a1"><b style="font-weight:500">${esc(an(x.a))}</b><span class="faint">${esc(x.role)}</span>${toolTag(agentTool(x.a))}<span style="flex:1"></span>${stTag(x.st)}</div><div class="a2">${x.why?esc(x.why):'<span class="mono">'+esc(x.id)+'</span>'}</div></div>`).join('')}
+      <div class="asg">${ss.map(x=>`<div class="ar">${av(x.a)}<div class="a1"><b style="font-weight:500">${esc(an(x.a))}</b><span class="faint">${esc(x.role)}</span>${toolTag(agentTool(x.a))}<span style="flex:1"></span>${stTag(x.st)}</div><div class="a2">${x.why?esc(x.why):'<span class="mono">'+esc(x.id)+'</span>'}<button class="btn sm ghost" data-act="ag-out" data-v="${x.id}">${ic('term','s12')}出力と入力</button></div></div>`).join('')}
       ${res?`<div class="res-line">${ic('device','s14')}${esc(res.name)}：${esc(an(sess(res.holder).a))}が使用中${res.waiting.length?'・'+res.waiting.map(w=>esc(an(sess(w).a))).join('、')+'が待ち':''}</div>`:''}</div>`:''}
     ${qs.length?`<div class="sub-h">未解決の疑問<span class="faint" style="font-weight:400">${qs.length}件</span></div><div class="qidx">${qs.map(b=>`<button class="qi" data-act="goto-post" data-v="${b.id}">${stSvg('wait')}<span>${esc(b.t)}<br><span class="faint">${esc(an(b.a))}・${esc(b.ago)}</span></span></button>`).join('')}</div>`:''}
-    ${i.p==='gwt'&&SPECS.some(sp=>sp.issues.includes(i.n))?`<div class="sub-h">仕様<span class="faint" style="font-weight:400">この課題の出典</span></div><div class="qidx">${SPECS.filter(sp=>sp.issues.includes(i.n)).map(sp=>`<button class="qi" data-act="goto-spec" data-v="${sp.id}">${ic('clip','s14')}<span>${esc(sp.title)}<br><span class="faint"><span class="mono">${esc(sp.id)}</span>・v${sp.ver}</span></span></button>`).join('')}</div>`:''}
+    ${(()=>{const links=specLinksOf(i);return `<div class="sub-h">仕様<span class="faint" style="font-weight:400">関連する仕様</span></div>${links.length?`<div class="qidx">${links.map(sp=>`<button class="qi" data-act="goto-spec" data-v="${sp.id}" data-p="${i.p}" data-n="${i.n}">${ic('clip','s14')}<span>${esc(sp.title)}<br><span class="faint"><span class="mono">${esc(sp.id)}</span>・v${sp.ver}</span></span></button>`).join('')}</div>`:'<p class="faint" style="font-size:12px">この課題に出典の仕様はありません。</p>'}`;})()}
     ${(()=>{const pr=d.prs&&d.prs[i.p+':'+i.n];if(!pr)return '';const ciT=pr.ci==='pass'?'<span class="st run">CI 通過</span>':pr.ci==='fail'?'<span class="st err">CI 失敗</span>':'<span class="st">CI 実行中</span>';const rvT=pr.review==='approved'?'<span class="st run">レビュー承認</span>':pr.review==='changes'?'<span class="st err">変更依頼</span>':'<span class="st">レビュー待ち</span>';const mgT=pr.merge==='merged'?'<span class="st">マージ済み</span>':pr.merge==='conflict'?'<span class="st err">コンフリクト</span>':'<span class="st run">マージ可能</span>';return `<div class="sub-h">プルリクエスト<span class="faint" style="font-weight:400">#${pr.num}</span></div><div class="asg"><div class="ar"><div class="a1">${ciT}${rvT}${mgT}<span style="flex:1"></span><span class="mono faint">${esc(pr.sha)}</span></div><div class="a2">試行 ${pr.tries}回目${pr.ciFail?'・失敗したジョブ：'+esc(pr.ciFail):''}</div>${pr.merge==='merged'?'':`<div class="a2" style="align-items:center;gap:8px">自動マージ<button class="switch" role="switch" aria-checked="${pr.auto}" data-act="pr-auto" data-v="${i.p}:${i.n}" aria-label="自動マージ"></button></div>`}</div></div>`;})()}
     <div class="sub-h">本文<span class="faint" style="font-weight:400">GitHub Issue ${esc(pn(i.p))} #${i.n}</span></div>
     <div class="md">${mdHtml(issueBody(i))}</div>
     <div class="sub-h">コメント<span class="faint" style="font-weight:400">${cm.length}件</span></div>
     <div class="cmts">${cm.map(c=>`<div class="cmt">${av(c.a,true)}<div><div class="ch"><b>${esc(an(c.a))}</b>${c.a!=='me'&&agentTool(c.a)?toolTag(agentTool(c.a)):''}<span class="mono faint">${esc(c.at)}</span></div><p>${esc(c.t)}</p></div></div>`).join('')||'<p class="faint" style="font-size:12px">コメントはまだありません。</p>'}
       <div class="cform"><textarea class="free" rows="2" data-in="icomment" data-v="${key}" placeholder="コメントを書く（GitHub の Issue に投稿されます）" aria-label="コメント">${esc(cin)}</textarea><div class="row"><button class="btn sm primary" data-act="icomment-post" data-v="${key}" ${cin.trim()?'':'disabled'}>コメントする</button></div></div></div>
-    <div class="ia"><div class="row">${acts}</div><div class="row"><button class="btn sm ghost" data-act="iconsult" data-n="${i.n}">${ic('msg','s14')}${PMN()}に相談する</button>${done?'':`<button class="btn sm ghost" data-act="iclose-ask" data-p="${i.p}" data-n="${i.n}">${ic('check','s14')}課題を閉じる</button>`}</div></div>`;
+    <div class="ia"><div class="row">${acts}</div><div class="row"><button class="btn sm ghost" data-act="iconsult" data-n="${i.n}">${ic('msg','s14')}${PMN()}への相談文を作る</button>${done?'':`<button class="btn sm ghost" data-act="iclose-ask" data-p="${i.p}" data-n="${i.n}">${ic('check','s14')}課題を閉じる</button>`}</div></div>`;
 }
 
 function themeDetail(t){
@@ -2114,7 +2143,7 @@ function themeDetail(t){
   const done=is.filter(i=>issueSt(i)==='done');const today=done.filter(i=>(i.doneAt||'').startsWith('今日'));
   const order=['decide','input','err','run','env','paused','wait','done'];
   const rows=is.slice().sort((a,b)=>order.indexOf(issueSt(a))-order.indexOf(issueSt(b))).map(i=>{const s=issueSt(i);const ss=d.sessions.filter(x=>x.n===i.n&&x.p===i.p);
-    return `<div class="irow" role="listitem" data-act="th-isel" data-n="${i.n}" data-t="${t.id}"><span class="cbx"></span>${stSvg(s)}<span class="id">#${i.n}</span><span class="tt">${esc(i.t)}</span><span class="avs">${ss.map(x=>av(x.a,true)).join('')}</span><span class="proj pj">${esc(pn(i.p))}</span><span class="${s==='wait'?'ord':'stc'}">${s==='wait'?`順番 ${i.ord}`:stTag(s)}</span></div>`;}).join('');
+    return `<div class="irow" role="listitem" tabindex="0" data-act="th-isel" data-n="${i.n}" data-t="${t.id}"><span class="cbx"></span>${stSvg(s)}<span class="id">#${i.n}</span><span class="tt">${esc(i.t)}</span><span class="avs">${ss.map(x=>av(x.a,true)).join('')}</span><span class="proj pj">${esc(pn(i.p))}</span><span class="${s==='wait'?'ord':'stc'}">${s==='wait'?`順番 ${i.ord}`:stTag(s)}</span></div>`;}).join('');
   const topic=t.auto&&d.topics.find(x=>x.id===t.auto);
   return `<div class="thdet-in">
     <button class="btn ghost sm" data-act="theme-back">${ic('left','s14')}課題の一覧へ戻る</button>
@@ -2141,12 +2170,15 @@ function vProjects(){
     const ss=d.sessions.filter(s=>s.p===p.id);
     const open=d.issues.filter(i=>i.p===p.id&&issueSt(i)!=='done').length;
     const auto=d.auto&&d.auto[p.id];
-    return `<div class="setrow"><span class="lb"><b>${esc(p.name)}</b><span>セッション ${ss.length}件・未完了の課題 ${open}件${auto?`・自動で開始 ${auto.on?'オン':'オフ'}・同時に ${auto.max} まで`:''}${d.repos&&d.repos[p.id]&&d.repos[p.id].kind==='checkout'?'・通常のチェックアウト':''}</span></span><span class="ctl">${closed?'<span class="pill">閉じています</span><button class="btn sm" data-act="proj-reopen" data-v="'+p.id+'">開く</button>':`<span class="pill acc">開いています</span><button class="btn sm" data-act="proj-set" data-v="${p.id}">${ic('gear','s14')}設定</button><button class="btn sm ghost" data-act="proj-close" data-v="${p.id}">閉じる</button>`}</span></div>`;
+    const viewing=!closed&&S.filter===p.id;
+    return `<div class="setrow"><span class="lb${!closed&&!viewing?' click':''}" ${!closed&&!viewing?`data-act="proj-view" data-v="${p.id}" role="button" tabindex="0" aria-label="${esc(p.name)} をこのプロジェクトで見る" title="このプロジェクトで見る"`:''}><b>${esc(p.name)}</b><span>セッション ${ss.length}件・未完了の課題 ${open}件${auto?`・自動で開始 ${auto.on?'オン':'オフ'}・同時に ${auto.max} まで`:''}${d.repos&&d.repos[p.id]&&d.repos[p.id].kind==='checkout'?'・通常のチェックアウト':''}</span></span><span class="ctl">${closed?'<span class="pill">閉じています</span><button class="btn sm" data-act="proj-reopen" data-v="'+p.id+'">開く</button>':`<span class="pill acc">開いています</span>${viewing?'<span class="pill">表示中</span><button class="btn sm" data-act="filter" data-v="all">全体で見る</button>':`<button class="btn sm primary" data-act="proj-view" data-v="${p.id}">このプロジェクトで見る</button>`}<button class="btn sm" data-act="proj-set" data-v="${p.id}">${ic('gear','s14')}設定</button><button class="btn sm ghost" data-act="proj-close" data-v="${p.id}">閉じる</button>`}</span></div>`;
   };
   const recent=RECENT_PROJS.filter(r=>!PROJ.some(p=>p.name===r.name));
-  return `<div class="settings"><section class="sec"><div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1"><h2>プロジェクト</h2><p class="lead">この端末で開くプロジェクトです。プロジェクトごとにブラウザのタブが分かれます。</p></div><button class="btn sm" data-act="proj-add" data-v="folder">${ic('plus','s14')}フォルダを開く</button><button class="btn sm" data-act="proj-add" data-v="github">GitHub から取り込む</button></div>
-    <div class="tbl">${PROJ.map(row).join('')||'<p class="faint" style="padding:16px">開いているプロジェクトはありません。</p>'}</div></section>
-    ${recent.length?`<section class="sec"><h2>最近使ったもの</h2><div class="tbl">${recent.map(r=>`<div class="setrow"><span class="lb"><b>${esc(r.name)}</b><span class="mono">${esc(r.path)}</span></span><span class="ctl"><button class="btn sm" data-act="proj-open-recent" data-v="${esc(r.name)}">開く</button></span></div>`).join('')}</div></section>`:''}
+  const openRows=PROJ.filter(p=>!S.projClosed.includes(p.id)).map(row).join('');
+  const closedRows=PROJ.filter(p=>S.projClosed.includes(p.id)).map(row).join('');
+  return `<div class="settings"><section class="sec"><div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1"><h2>プロジェクト</h2><p class="lead">この端末で開くプロジェクトです。「このプロジェクトで見る」を選ぶと、ホーム・課題・モニター・掲示板などの表示が、そのプロジェクトだけに切り替わります。</p></div><button class="btn sm" data-act="proj-add" data-v="folder">${ic('plus','s14')}フォルダを開く</button><button class="btn sm" data-act="proj-add" data-v="github">GitHub から取り込む</button></div>
+    <div class="tbl">${openRows||'<p class="faint" style="padding:16px">開いているプロジェクトはありません。</p>'}</div></section>
+    ${closedRows||recent.length?`<section class="sec"><h2>閉じているプロジェクト</h2><div class="tbl">${closedRows}${recent.map(r=>`<div class="setrow"><span class="lb"><b>${esc(r.name)}</b><span class="mono">${esc(r.path)}</span></span><span class="ctl"><span class="pill">閉じています</span><button class="btn sm" data-act="proj-open-recent" data-v="${esc(r.name)}">開く</button></span></div>`).join('')}</div></section>`:''}
     ${!PROJ.filter(p=>!S.projClosed.includes(p.id)).length?`<div class="empty"><h3>プロジェクトが開かれていません</h3><p class="prose">フォルダを開くか、GitHub から取り込むと、${PMN()}がそのプロジェクトの仕事を進められるようになります。</p></div>`:''}
   </div>`;
 }
@@ -2161,7 +2193,7 @@ function vMonitor(){
   const errs=d.issues.filter(i=>inF(i.p)&&!down(i.p)&&issueSt(i)==='err');
   const stats=`<div class="stats" role="group" aria-label="稼働の概要">
     <div class="stat"><span class="v">${sf(c(['run']))}</span><span class="l">${stSvg('run')}実行中</span></div>
-    <div class="stat human"><span class="v">${sf(c(['decide','input']))}</span><span class="l">${stSvg('decide')}対応待ち</span></div>
+    <div class="stat human"><span class="v">${sf(c(['decide','input']))}</span><span class="l">${stSvg('decide')}判断・入力待ちのセッション</span></div>
     <div class="stat"><span class="v">${sf(c(['env','paused']))}</span><span class="l">${stSvg('env')}止まっている</span></div>
     <div class="stat ${errs.length?'err':''}"><span class="v">${sf(errs.length)}</span><span class="l">${stSvg('err')}起動エラー</span></div></div>`;
   const projs=PROJ.filter(p=>inF(p.id));
@@ -2186,21 +2218,21 @@ function vMonitor(){
   const idle=d.idle;
   const pmFail=d.pmState!=='run';
   const pmCard=pm?`<div class="panel"><div class="panel-h">${av(pm.a,true)}<span style="color:var(--ink-1)">PM ${esc(an(pm.a))}</span>${toolTag(agentTool(pm.a),'sm')}<span class="r">${pmFail?`<span class="st ${d.pmState==='fail'?'err':''}">${stSvg(d.pmState==='fail'?'err':'run')}${pmStateL()}</span>`:stTag(pm.st)}</span></div><div class="sd">
-    ${pmFail?`<p style="font-size:13px;line-height:1.8">${d.pmState==='fail'?'PM の実行環境に、いま使えるアカウントがありません。<br>エージェントは担当中の作業を続けています。':'起動しています…'}</p><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn sm ${d.pmState==='fail'?'primary':''}" data-act="pm-open">PM の設定を開く</button></div>`:`<p style="font-size:13px;line-height:1.8">いま：全体の調整をしています<br>待ち：対応待ち ${d.queue.length}件<br>次の契機：セッションの完了か、あなたの回答</p>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn sm" data-act="pm-reboot">${ic('refresh','s14')}再起動する</button><button class="btn sm ghost" data-act="pm-reports">報告を見る</button></div>
+    ${pmFail?`<p style="font-size:13px;line-height:1.8">${d.pmState==='fail'?'PM の実行環境に、いま使えるアカウントがありません。<br>エージェントは担当中の作業を続けています。':'起動しています…'}</p><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn sm ${d.pmState==='fail'?'primary':''}" data-act="pm-open">PM の設定を開く</button></div>`:`<p style="font-size:13px;line-height:1.8">いま：全体の調整をしています<br>待ち：対応待ち（項目）${d.queue.length}件<br>次の契機：セッションの完了か、あなたの回答</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn sm" data-act="pm-reboot">${ic('refresh','s14')}再起動する</button><button class="btn sm ghost" data-act="pm-reports">掲示板の報告を見る</button></div>
     ${S.pmReboot?`<p class="faint" style="font-size:12px;margin-top:8px">${esc(S.pmReboot)} に再起動しました。会話と判断待ちは引き継がれています。</p>`:''}`}
     </div></div>`:'';
   const auto=`<div class="panel"><div class="panel-h">自動で開始<span class="r">開始待ちの課題を順番に始めます</span></div>
-    ${PROJ.filter(p=>inF(p.id)).map(p=>{const a=d.auto[p.id];return `<div class="autorow"><span>${esc(p.name)}</span><span class="faint" style="font-size:12px">同時に <span class="num">${a.max}</span> まで</span><button class="switch" role="switch" aria-checked="${a.on}" data-act="auto" data-v="${p.id}" aria-label="${esc(p.name)} を自動で開始する"></button></div>`;}).join('')}</div>`;
+    ${PROJ.filter(p=>inF(p.id)).map(p=>{const a=d.auto[p.id]||{max:0,on:false};return `<div class="autorow"><span>${esc(p.name)}</span><span class="faint" style="font-size:12px">同時に <span class="num">${a.max}</span> まで</span><button class="switch" role="switch" aria-checked="${a.on}" data-act="auto" data-v="${p.id}" aria-label="${esc(p.name)} を自動で開始する"></button></div>`;}).join('')}</div>`;
   const empty=ss.length<=1&&!errs.length;
   const mseg=`<div class="seg" role="group" aria-label="表示の切り替え" style="align-self:flex-start"><button data-act="mon-view" data-v="sess" aria-pressed="${S.monView==='sess'}">セッション</button><button data-act="mon-view" data-v="hist" aria-pressed="${S.monView==='hist'}">エージェント履歴</button></div>`;
   if(S.monView==='hist')return `<div class="mon">${S.mode==='error'?errBanner('notes-sync の担当は履歴に入っていません。'):''}${mseg}${agentHist()}</div>`;
   return `<div class="mon">${S.mode==='error'?errBanner('notes-sync のセッションは一覧に入っていません。'):''}${mseg}${stats}
     <div class="mon-grid"><div style="display:flex;flex-direction:column;gap:20px;min-width:0">
       ${pmCard}
-      <div class="panel"><div class="panel-h">セッション<span style="flex:1"></span><button class="btn sm ghost" data-act="launch-open">${ic('play','s14')}エージェントを起動</button><span class="r">${ss.length}</span></div>${groups}
+      <div class="panel"><div class="panel-h">セッション<span class="faint" style="font-weight:400;margin-left:8px">${ss.length}件</span><span style="flex:1"></span><button class="btn sm ghost" data-act="launch-open">${ic('play','s14')}エージェントを起動</button></div>${groups}
         ${empty?`<div style="padding:0 14px"><div class="empty" style="padding:20px 0"><h3>動いているエージェントはいません</h3><p class="prose">開始待ちの課題があれば、「自動で開始」をオンにすると順番に始まります。</p></div></div>`:''}</div>
-      ${idle.length?`<div class="panel"><div class="panel-h">割り当てのないエージェント<span class="r">${idle.length}</span></div><div class="roster">${idle.map(a=>`<span class="rp">${av(a,true)}${esc(an(a))}<span class="faint">待機中</span></span>`).join('')}</div></div>`:''}
+      ${idle.length?`<div class="panel"><div class="panel-h">割り当てのないエージェント<span class="r">${idle.length}</span></div><div class="roster">${idle.map(a=>`<button class="rp" data-act="launch-for-agent" data-v="${a.id}" title="課題を選んで起動する">${av(a,true)}${esc(an(a))}<span class="faint">待機中</span></button>`).join('')}</div></div>`:''}
       ${auto}
     </div>
     <div class="panel sdetail-d">${sel?sessDetail(sel):''}</div></div></div>`;
@@ -2238,7 +2270,7 @@ function sessDetail(s){
       <dt>トークン</dt><dd class="num">${s.tpm?s.tpm.toFixed(1)+'k / 分':'—'}</dd></dl>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${acts}</div></div>
     <div class="out" aria-label="出力の末尾">${s.out.map(l=>esc(l)).join('\n')}</div>
-    <div style="padding:10px 14px;display:flex;gap:8px;align-items:center;border-top:1px solid var(--line)"><button class="btn sm ghost" data-act="sout" data-v="${s.id}">${ic('term','s14')}ターミナルを開く</button></div>`;
+    <div style="padding:10px 14px;display:flex;gap:8px;align-items:center;border-top:1px solid var(--line)"><button class="btn sm" data-act="sout" data-v="${s.id}">${ic('term','s14')}出力と入力を開く</button></div>`;
 }
 
 /* ============================ 掲示板 ============================ */
@@ -2258,9 +2290,9 @@ function vBoard(){
   else if(!list.length)body+=`<div class="empty"><h3>${S.btab==='open'?'未解決の疑問はありません':'この種類の投稿はありません'}</h3><p class="prose">${S.btab==='open'?'疑問は、結論が記録されると未解決から外れます。':'ほかの種類を選ぶと表示されます。'}</p>${S.btab==='open'?'<button class="btn sm" data-act="btab" data-v="all">すべての投稿を見る</button>':''}</div>`;
   else body+=list.map(b=>postHtml(b,false)).join('');
   const nb=S.bnew;
-  const newForm=`<div class="newpost"><div class="fieldrow"><select class="sel" data-in="bnew-p" aria-label="投稿先のプロジェクト">${PROJ.map(p=>`<option value="${p.id}" ${nb.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><select class="sel" data-in="bnew-type" aria-label="投稿の種類">${['疑問','所見','報告'].map(t=>`<option ${nb.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
+  const newForm=`<div class="newpost"><div class="fieldrow"><select class="sel" data-in="bnew-p" aria-label="投稿先のプロジェクト">${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>`<option value="${p.id}" ${nb.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><select class="sel" data-in="bnew-type" aria-label="投稿の種類">${['疑問','所見','報告'].map(t=>`<option ${nb.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
     <textarea class="free" rows="4" data-in="bnew-t" placeholder="エージェントに共有したいこと" aria-label="投稿の本文">${esc(nb.t)}</textarea>
-    <button class="btn primary" data-act="bpost" ${nb.t.trim()?'':'disabled'}>投稿する</button>
+    <button class="btn primary" data-act="bpost" ${nb.t.trim()&&nb.p?'':'disabled'}>${nb.p?esc(pn(nb.p))+' に投稿する':'投稿先のプロジェクトがありません'}</button>
     ${nb.t.trim()?'':'<p class="reason">本文を書くと投稿できます。</p>'}
     ${down(nb.p)?`<p class="reason pending">${ic('clock','s14')}notes-sync に接続できないため、送信待ちとして預かります。</p>`:''}</div>`;
   return `<div class="board"><div class="bmain" data-sk="bmain">
@@ -2277,13 +2309,14 @@ function postHtml(b,pending){
     ${b.replies&&b.replies.length?`<div class="replies">${b.replies.map(r=>`<div class="reply"><div class="rh">${av(r.a,true)}<b>${esc(an(r.a))}</b>${r.a!=='me'&&agentTool(r.a)?toolTag(agentTool(r.a),'sm'):''}<span class="mono">${esc(r.ago)}</span>${r.pending?'<span class="pill">送信待ち</span>':''}</div><p class="rb">${esc(r.t)}</p></div>`).join('')}</div>`:''}
     ${b.concl?`<div class="concl"><div class="c1">${stSvg('done')}<b style="color:var(--ink-1);font-weight:500">解決：${FORM[b.concl.form]}</b><span class="faint">${esc(an(b.concl.by))}が記録・${esc(b.concl.at)}</span></div><p>${esc(b.concl.t)}</p></div>`:''}
     ${open?`<div class="post-a"><span class="st">${stSvg('wait')}未解決・結論はまだ記録されていません</span></div>`:''}
-    ${pending?'':`<div class="post-a">${rd==null?`<button class="btn sm ghost" data-act="breply" data-v="${b.id}">${ic('reply','s14')}返信する</button>`:''}${b.type!=='報告'?`<button class="btn sm ghost" data-act="bconsult" data-v="${b.id}">${ic('msg','s14')}${PMN()}に相談する</button>`:''}</div>`}
+    ${pending?'':`<div class="post-a">${rd==null?`<button class="btn sm ghost" data-act="breply" data-v="${b.id}">${ic('reply','s14')}返信する</button>`:''}${b.type!=='報告'?`<button class="btn sm ghost" data-act="bconsult" data-v="${b.id}">${ic('msg','s14')}${PMN()}への相談文を作る</button>`:''}</div>`}
     ${rd!=null?`<div class="rbox"><textarea class="free" rows="2" data-in="breply" data-v="${b.id}" placeholder="${esc(an(b.a))}さんへの返信" aria-label="返信">${esc(rd)}</textarea><div style="display:flex;gap:8px"><button class="btn sm primary" data-act="breply-send" data-v="${b.id}" ${rd.trim()?'':'disabled'}>返信を送る</button><button class="btn sm ghost" data-act="breply-cancel" data-v="${b.id}">やめる</button></div></div>`:''}
   </article>`;
 }
 
 /* ============================ 仕様 ============================ */
 function vSpecs(){
+  if(S.filter!=='all'&&S.filter!=='gwt')return `<div class="empty" style="padding:32px 16px"><h3>${esc(pn(S.filter))} の仕様は開かれていません</h3><p class="prose">仕様はプロジェクトごとのリポ内の specs/ が正本です。この画面で取り込まれているのは gwt の仕様だけです。</p><p style="margin-top:12px"><button class="btn sm" data-act="filter" data-v="all">全体（gwt の仕様）で見る</button></p></div>`;
   const q=S.specQ.trim().toLowerCase();
   const match=s=>!q||s.id.toLowerCase().includes(q)||s.title.toLowerCase().includes(q)||s.purpose.toLowerCase().includes(q);
   const list=SPECS.filter(s=>(S.specArea==='all'||s.area===S.specArea)&&match(s));
@@ -2295,6 +2328,7 @@ function vSpecs(){
   else rows=list.map(row).join('');
   if(!list.length)rows=`<div class="empty" style="padding:24px 12px"><h3>当てはまる仕様はありません</h3><p>${q?`「${esc(S.specQ)}」を含む仕様はありません。`:'この領域の仕様はありません。'}</p></div>`;
   return `<div class="specs"><div class="speclist" data-sk="speclist">
+    ${S.specFrom?`<button class="btn sm" data-act="back-issue" style="margin:0 4px 8px">← ${esc(pn(S.specFrom.p))} #${S.specFrom.n} に戻る</button>`:''}
     <label class="search">${ic('search','s14')}<input data-in="specq" value="${esc(S.specQ)}" placeholder="タイトル・ID・内容で探す" aria-label="仕様を探す"></label>
     <div class="chips" role="group" aria-label="領域で絞り込む" style="padding:0 4px 4px;flex-wrap:wrap"><button class="chip" aria-pressed="${S.specArea==='all'}" data-act="spec-area" data-v="all">すべて<span class="n">${SPECS.length}</span></button>${areas.map(a=>`<button class="chip" aria-pressed="${S.specArea===a}" data-act="spec-area" data-v="${a}">${AREA_L[a]||a}<span class="n">${SPECS.filter(s=>s.area===a).length}</span></button>`).join('')}</div>
     ${rows}</div>
@@ -2305,7 +2339,7 @@ function specDetail(s){
   const items=(arr,lb)=>arr.length?`<h3>${lb}<span class="faint" style="font-weight:400"> ${arr.length}件</span></h3><div>${arr.map(([id,tx])=>`<div class="specitem"><span class="id">${esc(id)}</span><span>${esc(tx)}</span></div>`).join('')}</div>`:'';
   const deps=(s.deps||[]).filter(d=>SPECS.some(x=>x.id===d));
   return `<h2>${esc(s.title)}</h2>
-  <div class="meta"><span class="mono">${esc(s.id)}</span><span>版 v${s.ver}（r${s.rev}）</span><span>${AREA_L[s.area]||s.area}</span>${s.status==='retired'?'<span class="pill">廃止</span>':'<span>現行</span>'}${s.issues.length?`<span>出典 ${s.issues.map(n=>'#'+n).join('・')}</span>`:''}</div>
+  <div class="meta"><span class="mono">${esc(s.id)}</span><span>版 v${s.ver}（r${s.rev}）</span><span>${AREA_L[s.area]||s.area}</span>${s.status==='retired'?'<span class="pill">廃止</span>':'<span>現行</span>'}${s.issues.length?`<span>元になった課題 ${s.issues.map(n=>`<button class="linkbtn" data-act="spec-issue" data-v="${n}">#${n}</button>`).join('・')}</span>`:''}</div>
   ${s.purpose?`<h3>目的と対象範囲</h3><p class="purpose">${esc(s.purpose)}</p>`:''}
   ${items(s.fr,'機能要件')}${items(s.ac,'受け入れ基準')}${items(s.nf,'非機能要件')}
   ${deps.length?`<h3>依存仕様</h3><div style="display:flex;gap:8px;flex-wrap:wrap">${deps.map(d=>{const t=SPECS.find(x=>x.id===d);return `<button class="depchip" data-act="spec-sel" data-v="${d}">${esc(t.title)}<span class="mono faint">v${t.ver}</span></button>`;}).join('')}</div>`:''}`;
@@ -2314,14 +2348,14 @@ function specDetail(s){
 /* ============================ ツール・アカウント・実行環境 ============================ */
 function vTools(){
   const d=D();const err=S.mode==='error';const mob=isMobile();
-  const envs=`<section class="sec"><h2>実行環境</h2><p class="lead">エージェントがどの経路で動くかを決めます。使わない実行環境には、新しい課題が割り当てられません。</p>
+  const envs=`<section class="sec"><div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1"><h2>実行環境</h2><p class="lead">エージェントがどの経路で動くかを決めます。使わない実行環境には、新しい課題が割り当てられません。アカウントだけでは使えず、実行環境を作って初めてエージェントが使えます。</p></div><button class="btn sm" data-act="env-add">${ic('plus','s14')}実行環境を作る</button></div>
     <div class="tbl">${d.envs.map(e=>{const acc=d.accounts.filter(a=>a.prov===e.prov);const usable=acc.filter(a=>a.sign==='ok'&&(a.use==null||a.use<100)).length;
       return `<div class="tr env"><span class="nm"><b>${esc(e.name)}${e.set?' <span class="pill">セット型</span>':''}</b><span>${toolTag(e.tool)}・${esc(e.spec)}</span></span><span class="faint w" style="font-size:12px">${acc.length?`使えるアカウント <span class="num">${usable}/${acc.length}</span>${acc.some(a=>a.est)?'<br>残量は推定を含みます':''}`:'アカウントがありません'}</span><span class="end">${!acc.length?'<span class="reason" style="justify-content:flex-end">先にアカウントを追加</span>':''}</span><span class="end"><button class="switch" role="switch" aria-checked="${e.on}" data-act="env" data-v="${e.id}" ${acc.length?'':'disabled'} aria-label="${esc(e.name)} を使う"></button></span></div>`;}).join('')}</div></section>`;
   const accRows=d.accounts.map(a=>{
     const unk=err&&a.prov==='codex';const key=a.conn==='key';
     const meter=a.sign!=='ok'?`<span class="faint" style="font-size:12px">${key?'キーを入れると表示されます':'サインインすると表示されます'}</span>`:(unk||a.use==null)?`<div class="meter"><span class="tk"></span><span class="v">—</span></div>`:`<div class="meter"><span class="tk"><i class="${a.use>=90?'hot':''}" style="width:${a.use}%"></i></span><span class="v">${a.use}%</span></div>${a.est?'<span class="faint" style="font-size:11px">公式の値と実績から補った推定です</span>':''}`;
-    const reset=a.sign!=='ok'?'':unk?'<span class="faint">取得できません</span>':`<span class="faint" style="font-size:12px">${a.use>=100?'上限・':''}${esc(a.reset)} に戻る</span>`;
-    const signL=a.sign==='ok'?`<span class="st">${key?ic('key','s14')+'API キー':'サインイン済み'}</span>`:`<span class="pill human">${key?'キーが必要':'サインインが必要'}</span>`;
+    const reset=a.sign!=='ok'||a.use==null?'':unk?'<span class="faint">取得できません</span>':`<span class="faint" style="font-size:12px">${a.use>=100?'上限・':''}${esc(a.reset)} に戻る</span>`;
+    const signL=a.sign==='ok'?`<span class="st">${key?ic('key','s14')+'API キー':'サインイン済み'}</span>${a.unv?'<span class="pill human" style="margin-left:6px">未検証</span>':''}`:`<span class="pill human">${key?'キーが必要':'サインインが必要'}</span>`;
     return `<div class="tr acc click" data-act="acc-det" data-v="${a.id}" role="button" tabindex="0" aria-label="${esc(a.name)} の詳細"><span class="nm"><b>${esc(a.name)}</b><span>${esc(d.provs[a.prov]||a.prov)}</span></span><span>${signL}</span><span class="w">${meter}</span><span class="end">${a.sign==='ok'?reset:`<button class="btn sm primary" data-act="${key?'acc-det':'reauth'}" data-v="${a.id}">${key?'キーを入れる':'サインインし直す'}</button>`}</span></div>`;}).join('');
   const accs=`<section class="sec"><div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1"><h2>アカウント</h2><p class="lead">使用量は5分ごとに取得します。上限に達したアカウントは、戻る時刻まで使いません。行を開くと、表示名の変更やサインアウトができます。</p></div><button class="btn sm" data-act="acc-add" ${mob?'disabled':''}>${ic('plus','s14')}アカウントを追加</button></div>
     ${mob?`<p class="reason" style="margin:-4px 0 10px">${ic('wide','s14')}アカウントの追加は、広い画面で行えます。</p>`:''}
@@ -2330,8 +2364,13 @@ function vTools(){
   const tools=`<section class="sec"><div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1"><h2>ツール</h2><p class="lead">エージェントが使うコマンドラインツールです。</p></div><button class="btn sm" data-act="tool-add" ${mob?'disabled':''}>${ic('plus','s14')}ツールを導入</button></div>
     ${mob?`<p class="reason" style="margin:-4px 0 10px">${ic('wide','s14')}ツールの導入と更新は、広い画面で行えます。</p>`:''}
     <div class="tbl"><div class="thead d-only" style="grid-template-columns:minmax(0,1fr) 110px 110px 150px"><span>名前</span><span>使用中</span><span>最新</span><span></span></div>${d.tools.map(t=>{const old=t.ver!==t.latest;
-      return `<div class="tr tool"><span class="nm" style="flex-direction:row;align-items:center;gap:8px">${toolTag(t.id,'strong')}${t.set?'<span class="pill">セット型</span>':''}</span><span class="num">${t.busy?'更新中…':esc(t.ver)}</span><span class="num faint d-only">${esc(t.latest)}</span><span class="end">${old?`<button class="btn sm" data-act="tool-upd" data-v="${t.id}" ${mob||t.busy?'disabled':''}>${esc(t.latest)} に更新</button>`:`<button class="btn sm" disabled>最新です</button>`}</span></div>`;}).join('')}</div></section>`;
-  return `<div class="settings">${envs}${accs}${tools}${distHtml(d)}${hooksHtml(d)}${agentsHtml(d,mob)}</div>`;
+      return `<div class="tr tool"><span class="nm" style="flex-direction:row;align-items:center;gap:8px">${toolTag(t.id,'strong')}${t.set?'<span class="pill">セット型</span>':''}</span><span class="num">${t.busy?'更新中…':esc(t.ver)}</span><span class="num faint d-only">${esc(t.latest)}</span><span class="end">${old?`<button class="btn sm" data-act="tool-upd" data-v="${t.id}" ${mob||t.busy?'disabled':''}>${esc(t.latest)} に更新</button>`:`<span class="st">${stSvg('done')}最新です</span>`}</span></div>`;}).join('')}</div></section>`;
+  const TT=[['agents','エージェント'],['tools','ツール'],['accounts','アカウント'],['envs','実行環境'],['dist','配布'],['hooks','フック']];
+  const cnt={dist:d.dist.filter(x=>x.st!=='ok').length,
+    hooks:(d.hooks.audit.st==='ok'?0:d.hooks.audit.issues)+(d.hooks.skew?1:0)+d.hooks.trust.filter(t=>t.st==='need').length};
+  const sub=`<div class="ctabs" role="tablist" aria-label="エージェント・ツール・環境の種類">${TT.map(([k,l])=>`<button class="tab" role="tab" aria-selected="${S.toolTab===k}" data-act="tool-tab" data-v="${k}">${l}${cnt[k]?`<span class="n">${cnt[k]}</span>`:''}</button>`).join('')}</div>`;
+  const cur={tools,accounts:accs,envs,agents:agentsHtml(d,mob),dist:distHtml(d),hooks:hooksHtml(d)}[S.toolTab]||tools;
+  return `<div class="settings">${sub}${cur}</div>`;
 }
 const DIST_ST={ok:['一致',''],drift:['不一致','human'],conflict:['競合','human'],fail:['失敗','err']};
 function distHtml(d){
@@ -2348,7 +2387,7 @@ function hooksHtml(d){
   const aud=h.audit.st==='ok'?`<span class="st">${stSvg('done')}問題はありません</span>`:`<span class="pill human">問題 ${h.audit.issues}件</span>`;
   const items=[];
   if(h.skew)items.push(`<div class="hrow"><span class="hi">${ic('alert','s14')}</span><span class="lb"><b>フックの実行ファイルと gwt の版がずれています</b><span>gwt-hook ${esc(h.skew.bin)}・gwt ${esc(h.skew.app)}。古い版のフックは、新しい項目を記録できません。</span></span><span class="ctl"><button class="btn sm primary" data-act="hook-repair">修復する</button></span></div>`);
-  h.trust.filter(t=>t.st==='need').forEach(t=>items.push(`<div class="hrow"><span class="hi">${ic('lock','s14')}</span><span class="lb"><b>${esc(TOOLK[t.tool].n)} がフックを信頼していません</b><span class="mono">${esc(t.where)}</span><span>信頼するまで、このツールではフックが動きません。</span></span><span class="ctl"><button class="btn sm" data-act="hook-trust" data-v="${t.tool}">信頼する</button></span></div>`));
+  h.trust.filter(t=>t.st==='need').forEach(t=>items.push(`<div class="hrow"><span class="hi">${ic('lock','s14')}</span><span class="lb"><b>${esc(TOOLK[t.tool].n)} がフックを信頼していません</b><span class="mono">${esc(t.where)}</span><span>信頼するまで、このツールではフックが動きません。</span></span><span class="ctl"><button class="btn sm" data-act="hook-trust-ask" data-v="${t.tool}">信頼する</button></span></div>`));
   h.slow.forEach(s=>{const u=h.user.find(x=>x.id===s.id);items.push(`<div class="hrow"><span class="hi">${ic('clock','s14')}</span><span class="lb"><b>${esc(s.name)} が遅くなっています</b><span>${esc(HOOK_T[s.timing])}に平均 ${s.avg} 秒かかっています（目安は 1 秒以内）。そのぶん、エージェントの作業が待たされます。</span></span><span class="ctl">${u&&u.on?`<button class="btn sm" data-act="hook-toggle" data-v="${s.id}">無効にする</button>`:'<span class="faint" style="font-size:12px">無効にしました</span>'}</span></div>`);});
   const trustRow=`<div class="trust">${h.trust.map(t=>`<span class="tline">${toolTag(t.tool)}${t.st==='ok'?`<span class="st">${stSvg('done')}信頼済み</span>`:'<span class="pill human">信頼の確認が必要</span>'}</span>`).join('')}</div>`;
   const user=h.user.map(u=>`<div class="setrow"><span class="lb"><b class="mono" style="font-size:12px">${esc(u.path)}</b><span>${esc(HOOK_T[u.timing])}</span></span><span class="ctl"><button class="switch" role="switch" aria-checked="${u.on}" data-act="hook-toggle" data-v="${u.id}" aria-label="${esc(u.path)} を使う"></button><button class="iconbtn sm" data-act="hook-del" data-v="${u.id}" aria-label="${esc(u.path)} を削除" title="削除">${ic('trash','s14')}</button></span></div>`).join('');
@@ -2370,10 +2409,11 @@ function agentsHtml(d,mob){
     const envL=ag.envPri&&ag.envPri.length?esc(envName(ag.envPri[0]))+(ag.envPri.length>1?`<span class="faint"> ほか${ag.envPri.length-1}</span>`:''):'<span class="faint">プロジェクトの優先度</span>';
     return `<div class="tr agt"><span class="nm ag">${av(ag.id)}<span class="nm2"><span class="n1"><b>${esc(ag.name)}</b>${isPm?'<span class="pill acc">PM</span>':''}</span><span class="px" title="${esc(excerpt1(ag.persona))}">${esc(excerpt1(ag.persona))||'性格は設定されていません'}</span></span></span>
       <span class="tcol">${toolTag(ag.tool)}</span><span class="ecol faint">${envL}</span><span class="scol">${agStatus(ag)}</span>
-      <span class="end acts"><button class="iconbtn sm" data-act="ag-out" data-v="${ag.id}" aria-label="${esc(ag.name)} の出力を見る" title="${ses?'出力を見る':'出力を見る（動いているセッションがありません）'}" ${ses?'':'aria-disabled="true"'}>${ic('term','s14')}</button><button class="iconbtn sm" data-act="ag-pm" data-v="${ag.id}" aria-label="${esc(ag.name)} を PM に割り当てる" title="${isPm?'PM に割り当てる（すでに PM です。PM は常に1人です）':'PM に割り当てる'}" ${isPm?'aria-disabled="true"':''}>${ic('flag','s14')}</button><button class="iconbtn sm" data-act="agent-edit" data-v="${ag.id}" aria-label="${esc(ag.name)} の設定" title="設定">${ic('gear','s14')}</button>
+      <span class="end acts"><button class="iconbtn sm" data-act="ag-out" data-v="${ag.id}" aria-label="${esc(ag.name)} の出力と入力" title="${ses?'出力と入力':'出力と入力（動いているセッションがありません）'}" ${ses?'':'aria-disabled="true"'}>${ic('term','s14')}</button><button class="btn sm ghost" data-act="ag-pm" data-v="${ag.id}" aria-label="${esc(ag.name)} を PM に指名する" title="${isPm?'すでに PM です。PM は常に1人です':'PM に指名する'}" ${isPm?'aria-disabled="true"':''}>${ic('flag','s12')}PM に指名</button><button class="iconbtn sm" data-act="agent-edit" data-v="${ag.id}" aria-label="${esc(ag.name)} の設定" title="設定">${ic('gear','s14')}</button>
         <span class="vsep" aria-hidden="true"></span><button class="iconbtn sm" data-act="ag-move" data-i="${k}" data-d="-1" aria-label="${esc(ag.name)} を上へ" title="${k===0?'上へ（すでに先頭です）':'上へ'}" ${k===0?'aria-disabled="true"':''}>${ic('up','s14')}</button><button class="iconbtn sm" data-act="ag-move" data-i="${k}" data-d="1" aria-label="${esc(ag.name)} を下へ" title="${k===n-1?'下へ（すでに末尾です）':'下へ'}" ${k===n-1?'aria-disabled="true"':''}>${ic('arrow-down','s14')}</button></span></div>`;}).join('');
   return `<section class="sec"><div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1"><h2>エージェント</h2><p class="lead">タスクを担当するエージェントです。上にいるエージェントから順に担当を選びます。設定の変更は次回起動から反映され、実行中のセッションは止めません。</p></div><button class="btn sm" data-act="agent-add" ${mob?'disabled':''}>${ic('plus','s14')}エージェントを登録</button></div>
     ${mob?`<p class="reason" style="margin:-4px 0 10px">${ic('wide','s14')}エージェントの登録は、広い画面で行えます。</p>`:''}
+    <p class="faint" style="font-size:12px;margin:-2px 0 10px">エージェントが動くには、使える${''}<button class="linkbtn" data-act="tool-tab" data-v="accounts">アカウント</button>と<button class="linkbtn" data-act="tool-tab" data-v="envs">実行環境</button>が必要です。</p>
     <div class="tbl"><div class="thead d-only" style="grid-template-columns:minmax(0,1fr) 120px 130px 96px 176px"><span>名前と性格</span><span>ツール</span><span>実行環境</span><span>状態</span><span></span></div>${rows}</div></section>`;
 }
 function vSettings(){const d=D();return `<div class="settings">${settingsHtml(d,isMobile())}</div>`;}
@@ -2403,7 +2443,7 @@ function setPmHtml(d){
     <section><h3 class="h3">継続指示<span class="faint" style="font-weight:400;font-size:12px;margin-left:8px">${d.standing.length}件</span></h3><p class="lead">${esc(pm.name)}に常に適用される指示です。会話で頼んだ「これからは〜して」もここに残ります。</p>
       <div class="tbl">${d.standing.map(x=>`<div class="setrow"><span class="lb"><b>${esc(x.t)}</b><span>${esc(x.at)} に追加</span></span><span class="ctl"><button class="btn sm ghost" data-act="standing-del" data-v="${x.id}">取り消す</button></span></div>`).join('')||'<p class="faint" style="padding:12px 14px;font-size:12px">継続指示はありません。</p>'}
         <div class="hform"><input class="txtin" data-in="standing-in" value="${esc(S.standingIn)}" placeholder="例：金曜の夕方は新しい課題を始めない" aria-label="追加する継続指示"><button class="btn sm" data-act="standing-add" ${S.standingIn.trim()?'':'disabled'}>${ic('plus','s14')}追加</button></div></div></section>
-    <section><h3 class="h3">あなたのタスク<span class="faint" style="font-weight:400;font-size:12px;margin-left:8px">未完了 ${ut.filter(x=>x.st!=='done').length}件</span></h3><p class="lead">${esc(pm.name)}があなたにお願いしている作業です。</p>
+    <section><h3 class="h3">あなたのタスク<span class="faint" style="font-weight:400;font-size:12px;margin-left:8px">未完了 ${ut.filter(x=>x.st!=='done').length}件・完了 ${ut.filter(x=>x.st==='done').length}件</span></h3><p class="lead">${esc(pm.name)}があなたにお願いしている作業です。</p>
       <div class="tbl">${ut.map(x=>`<button class="utrow" data-act="utask-open" data-v="${x.id}">${x.st==='done'?stSvg('done'):stSvg('input')}<span class="lb"><b class="${x.st==='done'?'faint':''}">${esc(x.t)}</b><span><span class="proj">${esc(pn(x.p))} #${x.n}</span>・期限 ${esc(x.due)}</span></span>${ic('right','s14')}</button>`).join('')||'<p class="faint" style="padding:12px 14px;font-size:12px">お願いしている作業はありません。</p>'}</div></section>
   </div>`;
 }
@@ -2421,7 +2461,7 @@ function setSystemHtml(d){
   const q=qCount(false);const L=S.loginItem;
   const badge=S.trayBadge&&q.n?`<span class="count">${q.n}</span>`:'';
   const tray=`<div class="trayp" aria-label="トレイのメニュー"><div class="tbar"><span class="tlogo"><span class="logo">g</span>${badge}</span></div>
-    <div class="menu tmenu" role="presentation"><div class="mi">gwt を開く</div><div class="mi">対応待ち ${q.n}件</div><div class="sep"></div><div class="mi">サーバーの URL をコピー</div><div class="mi">ログを見る</div><div class="sep"></div><div class="mi">終了</div></div></div>`;
+    <div class="menu tmenu" role="presentation"><div class="mi">gwt を開く</div><div class="mi">対応待ち ${q.n}件</div><div class="sep"></div><div class="mi">サーバーの URL をコピー</div><div class="mi">ログを見る</div><div class="sep"></div><div class="mi">終了</div></div><div class="faint" style="font-size:11px;padding-top:6px">トレイの表示例です（ここでは押せません。実際の操作はトレイのアイコンから行います）</div></div>`;
   const lst=L.st==='query'?`<span class="st">${stSvg('run')}OS の設定を照会しています…</span>`:L.st==='checking'?`<span class="st">${stSvg('run')}OS に登録しています…</span>`:L.st==='fail'?'<span class="pill err">登録できませんでした</span>':L.on?`<span class="st">${stSvg('done')}登録済み</span>`:'';
   const busy=L.st==='query'||L.st==='checking';
   const devs=d.devices.map(v=>`<div class="setrow"><span class="lb"><b>${esc(v.name)}</b><span>${esc(v.st)}・${esc(v.at)}</span></span><span class="ctl"><button class="btn sm ghost" data-act="dev-revoke" data-v="${v.id}">失効させる</button></span></div>`).join('');
@@ -2431,10 +2471,12 @@ function setSystemHtml(d){
     <section><h3 class="h3">起動</h3><div class="tbl">
       <div class="setrow"><span class="lb"><b>ログイン時に gwt を開く</b><span>この端末にログインしたとき、gwt を自動で起動します</span>${L.st==='fail'?`<span class="why-err">${ic('alert','s14')}macOS のログイン項目に登録できませんでした。システム設定 › 一般 › ログイン項目 で gwt を許可してから、もう一度試してください。</span>`:''}</span><span class="ctl">${lst}${L.st==='fail'?'<button class="btn sm" data-act="login-retry">もう一度試す</button>':''}<button class="switch" role="switch" aria-checked="${L.on&&L.st!=='fail'}" data-act="login-item" ${busy?'disabled':''} aria-label="ログイン時に gwt を開く"></button></span></div>
       <div class="setrow"><span class="lb"><b>ログ</b><span>gwt 本体・gwtd・更新・端末の記録です</span></span><span class="ctl"><button class="btn sm" data-act="logs-host">${ic('term','s14')}ログを見る</button></span></div></div></section>
-    <section><h3 class="h3">モバイルの接続</h3><p class="lead">スマートフォンのブラウザから、この gwt に接続できます。</p>
-      <div class="tbl"><div class="setrow pair"><span class="lb"><b>ペアリングのコード</b><span>接続する端末で入力してください。10分で切れます（${esc(S.pairAt)} に作成）</span></span><span class="ctl"><span class="paircode mono">${esc(S.pairCode)}</span><button class="btn sm" data-act="pair-new">${ic('refresh','s14')}作り直す</button></span></div>
-        <div class="sub-h" style="margin:0;padding:12px 14px 6px;border-top:1px solid var(--line)">接続中の端末<span class="faint" style="font-weight:400">${d.devices.length}台</span></div>
-        ${devs||'<p class="faint" style="padding:4px 14px 14px;font-size:12px">接続している端末はありません。</p>'}</div></section>
+    <section><h3 class="h3">モバイルの接続</h3><p class="lead">スマートフォンのブラウザから、この gwt に接続できます。接続したい端末でコードを入れると、その端末が承認待ちになります。ここで承認すると接続されます。承認した端末は下の一覧に名前で出ます。</p>
+      <div class="tbl"><div class="setrow pair"><span class="lb"><b>ペアリングのコード</b><span>${S.pairShow?'接続する端末で入力すると、承認待ちになります。10分で切れます（'+esc(S.pairAt)+' に作成）':'コードは「端末を追加する」を押したときだけ表示します'}</span></span><span class="ctl">${S.pairShow?`<span class="paircode mono">${esc(S.pairCode)}</span><button class="btn sm" data-act="pair-new">${ic('refresh','s14')}作り直す</button><button class="btn sm ghost" data-act="pair-hide">隠す</button>`:`<button class="btn sm primary" data-act="pair-show">端末を追加する</button>`}</span></div>
+        <div class="setrow"><span class="lb"><b>接続先</b><span>スマートフォンのブラウザで開きます（同じネットワークから）</span></span><span class="ctl"><span class="mono">http://192.168.1.20:7400</span></span></div>
+        ${S.pairPending.length?`<div class="sub-h" style="margin:0;padding:12px 14px 6px;border-top:1px solid var(--line)">承認待ちの端末<span class="faint" style="font-weight:400">${S.pairPending.length}台</span></div>${S.pairPending.map(v=>`<div class="setrow"><span class="lb"><b>${esc(v.name)}</b><span>${esc(v.at)} にコードが入力されました</span></span><span class="ctl"><button class="btn sm primary" data-act="pair-approve" data-v="${v.id}">承認する</button><button class="btn sm ghost" data-act="pair-deny" data-v="${v.id}">拒否する</button></span></div>`).join('')}`:''}
+        <div class="sub-h" style="margin:0;padding:12px 14px 6px;border-top:1px solid var(--line)">ペアリング済みの端末<span class="faint" style="font-weight:400">${d.devices.length}台</span></div>
+        ${devs||'<p class="faint" style="padding:4px 14px 14px;font-size:12px">ペアリング済みの端末はありません。</p>'}</div></section>
   </div>`;
 }
 function settingsHtml(d,mob){
@@ -2444,11 +2486,11 @@ function settingsHtml(d,mob){
   const row=(lb,sub,ctl)=>`<div class="setrow"><span class="lb"><b>${lb}</b>${sub?`<span>${sub}</span>`:''}</span><span class="ctl">${ctl}</span></div>`;
   let body='';
   if(S.setTab==='general'){
-    body=row('テーマ','画面の配色です',seg('set-theme',S.themeMode,[['dark','ダーク'],['light','ライト']]))
+    body=row('配色','画面のテーマ（配色）です',seg('set-theme',S.themeMode,[['dark','ダーク'],['light','ライト']]))
       +row('デフォルトシェル','新しいセッションを開くときに使うシェルです',sel('set-shell',st.shell,[['zsh','zsh'],['bash','bash'],['fish','fish']]))
       +row('起動時','アプリを開いたときに表示する画面です',sel('set-launch',st.launch,[['restore','前回の画面を復元する'],['home','ホームを開く']]))
       +row('設定の保存先','設定ファイル（config.toml）の置き場所です',`<input class="txtin mono" data-in="set-datadir" value="${esc(st.dataDir)}" size="18" aria-label="設定の保存先">`)
-      +row('アプリの更新','更新を自動で適用します。稼働中のエージェントがあるときは適用せず、次回起動時に回します',`<button class="switch" role="switch" aria-checked="${st.autoUpd}" data-act="set-autoupd" aria-label="アプリの更新を自動で適用する"></button>`)
+      +row('アプリの更新','更新を自動で適用します。稼働中のエージェントがあるときは適用せず、次回起動時に回します',`<span style="display:inline-flex;gap:8px;align-items:center"><button class="btn sm ghost" data-act="nav" data-v="release">更新を確認</button><button class="switch" role="switch" aria-checked="${st.autoUpd}" data-act="set-autoupd" aria-label="アプリの更新を自動で適用する"></button></span>`)
       +row('不具合の報告','起きたことと診断情報の要約を、確認してから gwt の開発元へ送ります',`<button class="btn sm" data-act="bug-open" data-v="general">${ic('bug','s14')}報告する</button>`);
   }else if(S.setTab==='worktree'){
     body=row('ワークツリーの保存先','課題ごとの作業場所を作るフォルダです',`<input class="txtin mono" data-in="set-wtroot" value="${esc(st.wtRoot)}" size="18" aria-label="ワークツリーの保存先">`)
@@ -2457,7 +2499,8 @@ function settingsHtml(d,mob){
     body=row('デフォルトのツール','新しく登録するエージェントが使うツールです',sel('set-deftool',st.defTool,d.tools.map(t=>[t.id,t.name])))
       +row('タイムアウト','エージェントの応答を待つ上限（分）です',`<input class="txtin mono" data-in="set-timeout" type="number" min="1" value="${esc(st.timeout)}" style="width:80px" aria-label="タイムアウト（分）">`)
       +row('リトライ','起動に失敗したときの再試行回数です',`<input class="txtin mono" data-in="set-retry" type="number" min="0" value="${esc(st.retry)}" style="width:80px" aria-label="リトライ回数">`)
-      +row('同時に動かす上限（端末全体）','すべてのプロジェクトを合わせて、同時に動かすエージェントの数です',`<input class="txtin mono" data-in="set-hostmax" type="number" min="1" max="32" value="${S.hostMax}" style="width:80px" aria-label="端末全体の同時実行数の上限">`);
+      +row('同時に動かす上限（端末全体）','すべてのプロジェクトを合わせて、同時に動かすエージェントの数です',`<input class="txtin mono" data-in="set-hostmax" type="number" min="1" max="32" value="${S.hostMax}" style="width:80px" aria-label="端末全体の同時実行数の上限">`)
+      +row('エージェントの登録と一覧','エージェントの登録・並び順・担当の設定は、エージェントの画面で行います',`<button class="btn sm" data-act="goto-agents">エージェントの画面を開く</button>`);
   }else if(S.setTab==='env'){
     const prof=st.profiles.find(p=>p.name===st.profActive)||st.profiles[0];
     const profRows=st.profiles.map(p=>`<div class="setrow"><span class="lb"><b>${esc(p.name)}</b><span>環境変数 ${Object.keys(p.vars).length}件・無効化 ${p.disabled.length}件</span></span><span class="ctl">${st.profActive===p.name?'<span class="pill acc">使用中</span>':`<button class="btn sm" data-act="set-prof-active" data-v="${esc(p.name)}">使う</button>`}${p.name!=='default'?`<button class="btn sm ghost" data-act="set-prof-del" data-v="${esc(p.name)}">削除</button>`:''}</span></div>`).join('');
@@ -2474,13 +2517,14 @@ function settingsHtml(d,mob){
   }else if(S.setTab==='metrics'){body=setMetricsHtml(d);
   }else if(S.setTab==='system'){body=setSystemHtml(d);
   }else if(S.setTab==='ai'){
-    body=row('プロバイダ','エージェントが接続する AI サービスです',sel('set-prov',st.prov,Object.entries(d.provs).map(([k,v])=>[k,v])))
+    body=row('プロバイダ','gwt 本体が文章を生成するときに使う AI サービスです',sel('set-prov',st.prov,Object.entries(d.provs).map(([k,v])=>[k,v])))
       +row('モデル','空欄のときはプロバイダの既定を使います',`<input class="txtin mono" data-in="set-model" value="${esc(st.model)}" placeholder="既定" size="18" aria-label="モデル">`)
-      +row('文章の言語','要約や掲示板の投稿など、エージェントが書く文章の言語です',sel('set-lang',st.lang,[['auto','Auto'],['en','English'],['ja','日本語']]));
+      +row('文章の言語','要約や掲示板の投稿など、gwt 本体が書く文章の言語です',sel('set-lang',st.lang,[['auto','Auto'],['en','English'],['ja','日本語']]))
+      +row('この設定の使い道','ここでの指定は、要約など gwt 本体が文章を生成するときだけに使います。エージェントの実行に使うのは、アカウントと実行環境の設定です','');
   }
   const own=['pm','metrics','system'].includes(S.setTab);
   return `<section class="sec"><p class="lead">変更はその場で保存され、再起動なしで反映されます（セッションの環境は次回の起動から）。</p>
-    <div class="ctabs" role="tablist" aria-label="設定の種類">${[['general','一般'],['pm','あなたの PM'],['worktree','ワークツリー'],['agent','エージェント'],['env','環境プロファイル'],['ai','AI'],['metrics','計測'],['system','システム']].map(([k,l])=>`<button class="tab" role="tab" aria-selected="${S.setTab===k}" data-act="set-tab" data-v="${k}">${l}${k==='pm'&&d.pmState==='fail'?' <span class="pill err">起動できません</span>':''}</button>`).join('')}</div>
+    <div class="ctabs" role="tablist" aria-label="設定の種類">${[['general','一般'],['pm','あなたの PM'],['worktree','ワークツリー'],['agent','エージェントの既定値'],['env','環境プロファイル'],['ai','AI'],['metrics','計測'],['system','モバイルとシステム']].map(([k,l])=>`<button class="tab" role="tab" aria-selected="${S.setTab===k}" data-act="set-tab" data-v="${k}">${l}${k==='pm'&&d.pmState==='fail'?' <span class="pill err">起動できません</span>':''}</button>`).join('')}</div>
     ${own?`<div class="setbody">${body}</div>`:`<div class="tbl">${body}</div>`}</section>`;
 }
 
@@ -2528,27 +2572,27 @@ function vSearch(){
   const r=srchRun();const sc=S.srch.scope;
   const notReady=SRCH_K.filter(k=>sc.has(k)&&d.index[k].st!=='ok');
   const cntK=k=>r.hits.filter(h=>h.k===k).length;
-  const scopes=`<div class="srch-scope" role="group" aria-label="探す範囲">${SRCH_K.map(k=>`<label class="ckchip"><input type="checkbox" class="cb" data-act="srch-scope" data-v="${k}" ${sc.has(k)?'checked':''}>${SRCH_L[k]}${r.q&&sc.has(k)&&d.index[k].st==='ok'?`<span class="n">${cntK(k)}</span>`:''}${d.index[k].st!=='ok'?`<span class="n" title="索引の準備ができていません">—</span>`:''}</label>`).join('')}
+  const scopes=`<div class="srch-scope" role="group" aria-label="探す範囲">${SRCH_K.map(k=>`<label class="ckchip"><input type="checkbox" class="cb" data-act="srch-scope" data-v="${k}" ${sc.has(k)?'checked':''}>${SRCH_L[k]}${r.q&&sc.has(k)&&d.index[k].st==='ok'?`<span class="n">${cntK(k)}</span>`:''}${d.index[k].st!=='ok'?`<span class="n" title="索引の準備ができていません">準備中</span>`:''}</label>`).join('')}
     <span class="srch-all"><button class="btn ghost sm" data-act="srch-all" data-v="on" ${sc.size===SRCH_K.length?'disabled':''}>すべて選ぶ</button><button class="btn ghost sm" data-act="srch-all" data-v="off" ${sc.size?'':'disabled'}>選択を外す</button></span></div>`;
   let body='';
-  const nrNote=notReady.length?`<p class="reason srch-nr">${ic('clock','s14')}<span>一部の範囲は索引の準備ができていないため、まだ探せていません（${notReady.map(k=>SRCH_L[k]).join('・')}）。</span></p>`:'';
+  const nrNote=notReady.length?`<p class="reason srch-nr">${ic('clock','s14')}<span>一部の範囲は索引の準備ができていないため、まだ探せていません（${notReady.map(k=>SRCH_L[k]).join('・')}）。</span>${notReady.map(k=>`<button class="btn sm" data-act="idx-build" data-v="${k}">${SRCH_L[k]}の索引を作る</button>`).join('')}</p>`:'';
   const errNote=S.mode==='error'?`<p class="reason srch-nr">${ic('alert','s14')}<span>notes-sync の状態を取得できないため、notes-sync の分は探せていません。</span></p>`:'';
   if(!sc.size)body=`<div class="empty"><h3>探す範囲が選ばれていません</h3><p>上の範囲から、探したいものを1つ以上選んでください。</p></div>`;
-  else if(!r.q){body=`<div class="srch-recent"><h3>最近の検索</h3><div class="chips">${['PTY','設定ファイル','起動しない','UTF-16'].map(w=>`<button class="chip" data-act="srch-try" data-v="${w}">${ic('clock','s14')}${w}</button>`).join('')}</div></div>${nrNote}${errNote}`;}
+  else if(!r.q){body=`<div class="srch-recent"><h3>${S.srchHist.length?'最近の検索':'検索の例'}</h3><div class="chips">${(S.srchHist.length?S.srchHist:['PTY','設定ファイル','起動しない','UTF-16']).map(w=>`<button class="chip" data-act="srch-try" data-v="${esc(w)}">${ic('clock','s14')}${esc(w)}</button>`).join('')}</div></div>${nrNote}${errNote}`;}
   else if(!r.hits.length){
-    body=notReady.length?`<div class="empty"><h3>「${esc(r.q)}」に当たるものは、探せた範囲にはありません</h3><p class="prose">一部の範囲は索引の準備ができていないため、まだ探せていません（${notReady.map(k=>SRCH_L[k]).join('・')}）。右の「索引の状態」から索引を作ると、その範囲も探せるようになります。</p></div>${errNote}`
+    body=notReady.length?`<div class="empty"><h3>「${esc(r.q)}」に当たるものは、探せた範囲にはありません</h3><p class="prose">一部の範囲は索引の準備ができていないため、まだ探せていません（${notReady.map(k=>SRCH_L[k]).join('・')}）。</p></div>${nrNote}${errNote}`
       :`<div class="empty"><h3>「${esc(r.q)}」に当たるものはありません</h3><p class="prose">${S.srch.mode==='text'?'言い方を変えるか、「意味で探す」に切り替えると見つかることがあります。':'別の言葉で試してください。'}</p></div>${errNote}`;
   }else{
     body=`<div class="srch-count">${r.hits.length}件${S.srch.mode==='sem'?'・関係の深い順':''}</div>${nrNote}${errNote}<div class="srch-res" role="list">${r.hits.map((h,k)=>`<button class="sres" role="listitem" data-act="srch-go" data-i="${k}"><span class="k"><span class="ptype">${h.k==='topic'?'話題':SRCH_L[h.k]}</span></span><span class="m"><span class="t1"><b>${esc(h.title)}</b><span class="proj">${esc(pn(h.p))}</span></span><span class="x">${excerpt(h.x,S.srch.mode==='text'?r.q:'')}</span></span>${ic('right','s14')}</button>`).join('')}</div>`;
   }
   S._hits=r.hits;
-  const health=`<aside class="panel idx" aria-label="索引の状態"><div class="panel-h">索引の状態<span class="r">${SRCH_K.filter(k=>d.index[k].st==='ok').length}/${SRCH_K.length} 正常</span></div>
+  const health=`<aside class="panel idx" aria-label="索引の状態"><div class="panel-h">索引の状態<span class="r">${SRCH_K.filter(k=>d.index[k].st==='ok').length}/${SRCH_K.length} 正常</span></div><p class="faint" style="padding:8px 12px 0;font-size:11px">索引はこの端末全体で共通です（プロジェクトごとではありません）。</p>
     ${SRCH_K.map(k=>{const ix=d.index[k];
       const st=ix.st==='ok'?`<span class="st">${stSvg('done')}正常</span>`:ix.st==='building'?`<span class="st">${stSvg('run')}索引を作っています</span>`:`<span class="st">${stSvg('wait')}準備ができていません</span>`;
-      const extra=ix.st==='ok'?`<span class="faint num">${ix.n.toLocaleString()}件</span>`:ix.st==='building'?`<span class="meter" style="width:100%"><span class="tk"><i style="width:${ix.prog||0}%"></i></span><span class="v">${ix.prog||0}%</span></span>`:`<button class="btn sm" data-act="idx-build" data-v="${k}">索引を作る</button>`;
+      const extra=ix.st==='ok'?`<span class="faint num">${(k==='issue'?d.issues.length:k==='spec'?SPECS.length:ix.n).toLocaleString()}件</span>`:ix.st==='building'?`<span class="meter" style="width:100%"><span class="tk"><i style="width:${ix.prog||0}%"></i></span><span class="v">${ix.prog||0}%</span></span>`:`<button class="btn sm" data-act="idx-build" data-v="${k}">索引を作る</button>`;
       return `<div class="idxrow"><span class="nm">${SRCH_L[k]}</span>${st}<span class="ex">${extra}</span></div>`;}).join('')}</aside>`;
   return `<div class="srch"><div class="srch-main">
-    <div class="srch-bar"><label class="search big">${ic('search')}<input data-in="srchq" value="${esc(S.srch.q)}" placeholder="${S.srch.mode==='text'?'含まれる文字列で探す':'言いたいことで探す（例：端末が足りない）'}" aria-label="検索する言葉"></label>${S.srch.q?`<button class="btn ghost sm" data-act="srch-clear">消す</button>`:''}
+    <div class="srch-bar"><button class="chip" data-act="menu" data-v="filter" aria-label="検索する範囲（表示する範囲と同じです）">範囲：${S.filter==='all'?'全体':esc(pn(S.filter))}</button><label class="search big">${ic('search')}<input data-in="srchq" value="${esc(S.srch.q)}" placeholder="${S.srch.mode==='text'?'含まれる文字列で探す':'言いたいことで探す（例：端末が足りない）'}" aria-label="検索する言葉"></label>${S.srch.q?`<button class="btn ghost sm" data-act="srch-clear">消す</button>`:''}
       <div class="seg" role="group" aria-label="探し方"><button data-act="srch-mode" data-v="text" aria-pressed="${S.srch.mode==='text'}">文字列で探す</button><button data-act="srch-mode" data-v="sem" aria-pressed="${S.srch.mode==='sem'}">意味で探す</button></div></div>
     ${scopes}${body}</div>${health}</div>`;
 }
@@ -2568,24 +2612,25 @@ function gotoTopic(id){const t=D().topics.find(x=>x.id===id);if(!t)return;if(t.r
   const el=document.getElementById('topic-'+id);if(el){el.scrollIntoView({block:'start'});el.classList.remove('flash-bg');void el.offsetWidth;el.classList.add('flash-bg');}}
 
 /* ============================ 通知 ============================ */
-const NCAT={decide:'判断',done:'完了報告',info:'情報'};
+const NCAT={decide:'判断',input:'入力',done:'完了報告',info:'情報'};
 const notesVis=()=>D().notes.filter(n=>!down(n.p)&&inF(n.p));
 const unreadN=()=>S.mode==='loading'?0:notesVis().filter(n=>n.unread).length;
 function vNotify(){
   const all=notesVis();const today=all.filter(n=>n.day==='今日');
-  const list=S.ncat==='all'?all:all.filter(n=>n.cat===S.ncat);
+  const ec=n=>n.cat==='decide'&&n.go&&n.go.q?(qitem(n.go.q)&&qitem(n.go.q).kind==='input'?'input':'decide'):n.cat;
+  const list=S.ncat==='all'?all:all.filter(n=>ec(n)===S.ncat);
   const un=all.filter(n=>n.unread).length;
-  const tc=k=>today.filter(n=>n.cat===k).length;
-  const tabs=[['all','すべて',all.length],['decide','判断',all.filter(n=>n.cat==='decide').length],['done','完了報告',all.filter(n=>n.cat==='done').length],['info','情報',all.filter(n=>n.cat==='info').length]];
-  const icon=n=>n.cat==='decide'?stSvg('decide'):n.cat==='done'?stSvg('done'):ic('activity','s14');
-  const row=n=>`<button class="nrow ${n.unread?'unread':''}" data-act="note-go" data-v="${n.id}"><span class="dot" aria-hidden="true"></span><span class="ni">${icon(n)}</span><span class="m"><span class="t1">${esc(n.t)}</span><span class="t2"><span class="ptype">${NCAT[n.cat]}</span>${n.p!=='*'?`<span class="proj">${esc(pn(n.p))}${n.n?' #'+n.n:''}</span>`:'<span class="proj">全体</span>'}<span>${esc(an(n.f))}</span>${n.unread?'<span class="sr">未読</span>':''}</span></span><span class="t">${esc(n.at)}</span></button>`;
+  const tc=k=>all.filter(n=>ec(n)===k).length;
+  const tabs=[['all','すべて',all.length],['decide','判断',tc('decide')],['input','入力',tc('input')],['done','完了報告',tc('done')],['info','情報',tc('info')]];
+  const icon=n=>ec(n)==='decide'?stSvg('decide'):ec(n)==='input'?stSvg('input'):ec(n)==='done'?stSvg('done'):ic('activity','s14');
+  const row=n=>`<button class="nrow ${n.unread?'unread':''}" data-act="note-go" data-v="${n.id}"><span class="dot" aria-hidden="true"></span><span class="ni">${icon(n)}</span><span class="m"><span class="t1">${esc(n.t)}</span><span class="t2"><span class="ptype">${NCAT[ec(n)]}</span>${n.p!=='*'?`<span class="proj">${esc(pn(n.p))}${n.n?' #'+n.n:''}</span>`:'<span class="proj">全体</span>'}<span>${esc(an(n.f))}</span>${n.unread?'<span class="sr">未読</span>':''}</span></span><span class="t">${esc(n.at)}</span></button>`;
   let body='';
   if(!D().notes.length)body=`<div class="empty"><h3>通知はまだありません</h3><p class="prose">判断のお願い、完了の報告、使用量や起動エラーなどのお知らせが、ここに届きます。</p></div>`;
   else if(!list.length)body=`<div class="empty"><h3>この種類の通知はありません</h3><p>ほかの種類を選ぶと表示されます。</p></div>`;
   else for(const day of ['今日','昨日']){const g=list.filter(n=>n.day===day);if(g.length)body+=`<div class="ngroup">${day}<span class="r">${g.length}件</span></div>`+g.map(row).join('');}
   return `<div class="settings notify">
     ${S.mode==='error'?errBanner('notes-sync の通知は、この一覧に入っていません。'):''}
-    <div class="nsum"><div><span class="big num">${today.length}</span><span class="faint">件　今日の通知</span></div><span class="faint nbd">判断 ${tc('decide')}・完了報告 ${tc('done')}・情報 ${tc('info')}</span><span style="flex:1"></span>
+    <div class="nsum"><div><span class="big num">${all.length}</span><span class="faint">件の通知（今日 ${today.length}件）</span></div><span class="faint nbd">判断 ${tc('decide')}・入力 ${tc('input')}・完了報告 ${tc('done')}・情報 ${tc('info')}</span><span style="flex:1"></span>
       <span class="faint" style="font-size:12px">未読 ${un}件</span><button class="btn sm" data-act="note-allread" ${un?'':'disabled'}>${ic('check','s14')}すべて既読にする</button></div>
     ${un?'':'<p class="reason" style="margin-top:-24px;justify-content:flex-end">未読の通知はありません。</p>'}
     <div><div class="tabs ntabs" role="tablist" aria-label="通知の種類">${tabs.map(([k,l,n])=>`<button class="tab" role="tab" aria-selected="${S.ncat===k}" data-act="ncat" data-v="${k}">${l}<span class="n">${n}</span></button>`).join('')}</div>
@@ -2614,7 +2659,9 @@ function vLogs(){
       <label class="search">${ic('search','s14')}<input data-in="logq" value="${esc(L.q)}" placeholder="文字列で絞り込む" aria-label="ログを文字列で絞り込む"></label>
       <span style="flex:1" class="d-only"></span>
       <button class="btn sm" data-act="diag-export">${ic('up','s14')}診断を書き出す</button>
+      <button class="btn sm" data-act="bug-open" data-v="logs">${ic('bug','s14')}不具合を報告</button>
     </div>
+    ${L.src==='proj'&&!d.logs[L.p]?`<div style="padding:12px 16px 0"><div class="infobox">${ic('clock','s14')}<span>${esc(pn(L.p))} のログはまだ読み込まれていません。</span></div></div>`:''}
     ${S.mode==='error'&&L.src==='proj'&&L.p==='ns'?`<div style="padding:12px 16px 0">${errBanner('ログはこの端末に残っているため表示できます。')}</div>`:''}
     <div class="logbox" role="log" aria-label="${L.src==='host'?'端末全体のログ':esc(pn(L.p))+' のログ'}">${rows||`<div class="empty" style="padding:24px 16px"><h3>当てはまる行はありません</h3><p>${q?`「${esc(L.q)}」を含む行は、この条件にはありません。`:'この条件の行はありません。'}</p>${q||L.lv!=='all'?'<button class="btn sm" data-act="log-reset">絞り込みを解除</button>':''}</div>`}</div>
     <p class="faint logfoot">${L.src==='host'?'gwt 本体・gwtd・更新・端末の記録です。':'このプロジェクトの PM とセッションの記録です。'}古い行は30日で消えます。</p>
@@ -2645,22 +2692,23 @@ function vBranches(){
   const projTabs=`<div class="ctabs" role="tablist" aria-label="プロジェクト">${PROJ.filter(x=>d.repos[x.id]).map(x=>`<button class="tab" role="tab" aria-selected="${p===x.id}" data-act="br-p" data-v="${x.id}">${esc(x.name)}</button>`).join('')}</div>`;
   if(!r)return `<div class="settings">${projTabs}<div class="empty"><h3>このプロジェクトのリポジトリはまだありません</h3></div></div>`;
   const ilink=n=>{const i=d.issues.find(x=>x.p===p&&x.n===n);return i?`<button class="linkbtn" data-act="hist-issue" data-p="${p}" data-n="${n}">#${n}</button>`:`<span class="faint">#${n}</span>`;};
-  const brs=r.branches.map(b=>`<div class="tr br"><span class="nm" style="flex-direction:row;align-items:center;gap:8px"><span class="mono" style="color:var(--ink-1);font-size:12px">${esc(b.name)}</span>${b.cur?`<span class="pill acc">${r.kind==='checkout'?'現在':'既定'}</span>`:''}</span><span class="mono faint trk">${b.track?esc(b.track):'追跡先なし（まだ push していません）'}</span><span class="num ab" title="進み／遅れ"><span class="${b.ahead?'':'faint'}">↑${b.ahead}</span> <span class="${b.behind?'':'faint'}">↓${b.behind}</span></span><span class="end">${b.n?ilink(b.n):'<span class="faint">—</span>'}</span></div>`).join('');
+  const viewWt=r.wts.find(w=>w.dir===S.fsWt[p])||r.wts.find(w=>w.branch===r.view)||r.wts[0];
+  const brs=r.branches.map(b=>{const wt=r.wts.find(w=>w.branch===b.name);const viewing=viewWt&&viewWt.branch===b.name;
+    return `<div class="tr br${wt?' click':''}" ${wt?`data-act="wt-view" data-v="${esc(wt.dir)}" role="button" tabindex="0" aria-label="${esc(b.name)} のファイルを見る" title="このブランチのファイルを見る"`:''}><span class="nm" style="flex-direction:row;align-items:center;gap:8px"><span class="mono" style="color:var(--ink-1);font-size:12px">${esc(b.name)}</span>${b.cur?`<span class="pill acc">${r.kind==='checkout'?'現在':'既定'}</span>`:''}${viewing?'<span class="pill">表示中</span>':''}${wt?'':'<span class="faint" style="font-size:11px">ワークツリーなし</span>'}</span><span class="mono faint trk">${b.track?esc(b.track):'追跡先なし（まだ push していません）'}</span><span class="num ab" title="進み／遅れ"><span class="${b.ahead?'':'faint'}">↑${b.ahead}</span> <span class="${b.behind?'':'faint'}">↓${b.behind}</span></span><span class="end">${b.n?ilink(b.n):'<span class="faint">—</span>'}</span></div>`;}).join('');
   const wts=r.wts.map(w=>{const st=wtState(p,w);const loc=w.dir==='.'?r.path:`${r.path}/${w.dir}`;
-    return `<div class="tr wtr"><span class="nm"><b class="mono" style="font-size:12px">${esc(loc)}</b><span class="mono">${esc(w.branch)}</span></span><span class="who">${st.ss.length?st.ss.map(s=>`<span class="tagline">${av(s.a,true)}${esc(an(s.a))}${stTag(s.st)}</span>`).join(''):'<span class="faint">使っているセッションはありません</span>'}</span>
+    return `<div class="tr wtr"><span class="nm click" data-act="wt-view" data-v="${esc(w.dir)}" role="button" tabindex="0" aria-label="${esc(w.branch)} のファイルを見る" title="このワークツリーのファイルを見る"><b class="mono" style="font-size:12px">${esc(loc)}</b><span class="mono">${esc(w.branch)}</span>${viewWt&&viewWt.dir===w.dir?'<span class="pill">表示中</span>':''}</span><span class="who">${st.ss.length?st.ss.map(s=>`<span class="tagline">${av(s.a,true)}${esc(an(s.a))}${stTag(s.st)}</span>`).join(''):'<span class="faint">使っているセッションはありません</span>'}</span>
       <span class="end wact">${st.ok?`<button class="btn sm" data-act="wt-clean" data-v="${esc(w.dir)}">片付ける</button>`:`<button class="btn sm" disabled>片付ける</button><span class="reason">${esc(st.why)}</span>`}</span></div>`;}).join('');
   const mig=r.kind==='checkout'?`<div class="panel mig"><div class="sd"><div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1;min-width:240px"><h3>Bare＋Worktree へ移行</h3><p class="prose muted" style="margin-top:4px;font-size:13px">このプロジェクトは通常のチェックアウトです。Bare＋Worktree に移行すると、課題ごとに作業場所が分かれ、複数のエージェントが同時に作業できます。移行のあいだ、このプロジェクトのセッションは一時停止します。</p></div><button class="btn primary sm" data-act="mig-open">移行を始める</button></div></div></div>`
     :r.migratedAt?`<p class="reason">${stSvg('done')}<span>Bare＋Worktree に移行しました（今日 ${esc(r.migratedAt)}）。</span></p>`:'';
   const files=D().files[p]||{};const sel=S.fsSel&&files[S.fsSel]!=null?S.fsSel:null;
   const viewer=sel?(()=>{const lines=files[sel].split('\n');return `<div class="fsv-h"><span class="mono">${esc(sel)}</span><span class="faint">${lines.length}行</span><span style="flex:1"></span><button class="btn sm ghost" data-act="fs-copy" data-v="${esc(sel)}">${ic('copy','s14')}パスをコピー</button></div><div class="code" role="region" aria-label="${esc(sel)} の内容">${lines.map((l,k)=>`<div class="cl"><span class="ln">${k+1}</span><span class="lc">${esc(l)||' '}</span></div>`).join('')}</div>`;})()
     :`<div class="empty" style="padding:24px 16px"><h3>ファイルを選んでください</h3><p>左の一覧から選ぶと、ここに内容が出ます。</p></div>`;
-  const viewWt=r.wts.find(w=>w.branch===r.view)||r.wts[0];
   return `<div class="settings wide">
     <p class="lead-top">この端末のローカルリポジトリのブランチとワークツリーです。</p>
     ${projTabs}${mig}
-    <section class="sec"><h2>ブランチ<span class="faint" style="font-weight:400;font-size:12px;margin-left:8px">${r.branches.length}本</span></h2><p class="lead">追跡先との差を、進み（↑ まだ送っていないコミット）と遅れ（↓ まだ取り込んでいないコミット）で示します。</p>
+    <section class="sec"><h2>ブランチ<span class="faint" style="font-weight:400;font-size:12px;margin-left:8px">${r.branches.length}本</span></h2><p class="lead">追跡先との差を、進み（↑ まだ送っていないコミット）と遅れ（↓ まだ取り込んでいないコミット）で示します。行を選ぶと、そのブランチのファイルが下の「ファイル」に出ます。</p>
       <div class="tbl"><div class="thead d-only" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 84px 72px"><span>名前</span><span>追跡先</span><span>進み／遅れ</span><span style="text-align:right">課題</span></div>${brs}</div></section>
-    <section class="sec"><h2>ワークツリー<span class="faint" style="font-weight:400;font-size:12px;margin-left:8px">${r.wts.length}件</span></h2><p class="lead">使っているセッションが無く、未保存の変更も無いものは片付けられます。片付けてもブランチは残ります。</p>
+    <section class="sec"><h2>ワークツリー<span class="faint" style="font-weight:400;font-size:12px;margin-left:8px">${r.wts.length}件</span></h2><p class="lead">使っているセッションが無く、未保存の変更も無いものは片付けられます。片付けてもブランチは残ります。行を選ぶと、そのワークツリーのファイルが下の「ファイル」に出ます。</p>
       <div class="tbl">${wts}</div></section>
     <section class="sec" id="fsview"><h2>ファイル</h2><p class="lead"><span class="mono">${esc(viewWt.dir==='.'?r.path:r.path+'/'+viewWt.dir)}</span>（${esc(viewWt.branch)}）の内容です。</p>
       <div class="fs"><nav class="fstree" aria-label="フォルダ">${fsTree(p)||'<p class="faint" style="padding:12px">ファイルはありません。</p>'}</nav><div class="fsv">${viewer}</div></div></section>
@@ -2674,18 +2722,19 @@ const RELEASES=[
   {v:'9.3.2',date:'2026-11-20',sum:'セッションの再開が止まる不具合を修正',det:['一時停止したセッションを再開すると、入力を受け付けないことがある不具合を直しました。']},
   {v:'9.3.0',date:'2026-11-14',sum:'掲示板の結論の記録と、対応待ちの先送りを追加',det:['掲示板の疑問に、結論（実装者どうしで解けた・PM へ上げた・取り下げた）を記録できるようにしました。','対応待ちの項目を「あとで判断する」で最後に回せるようにしました。']}
 ];
-const busyAgents=()=>D().sessions.filter(s=>s.role!=='PM'&&s.st==='run');
+const busyAgents=()=>D().sessions.filter(s=>s.st==='run');
 function vRelease(){
   const R=S.rel;const busy=busyAgents();
   const blocked=busy.length&&!R.stopRun;
   let status='',acts='';
-  if(R.st==='latest'){status=`<span class="st">${stSvg('done')}最新です</span>`;acts=`<button class="btn sm" data-act="rel-check">${ic('refresh','s14')}更新を確認</button>`;}
+  if(R.st==='latest'){status=`<span class="st">${stSvg('done')}最新です</span><span class="faint" style="font-size:12px">最終確認 ${R.checkedAt}</span>`;acts=`<button class="btn sm" data-act="rel-check">${ic('refresh','s14')}更新を確認</button>`;}
   else if(R.st==='checking'){status=`<span class="st">${stSvg('run')}確認しています…</span>`;acts=`<button class="btn sm" disabled>${ic('refresh','s14')}更新を確認</button>`;}
-  else if(R.st==='avail'||R.st==='applying'){status=`<span class="st" style="color:var(--accent)">${ic('up','s14')}更新があります（9.5.0）</span>`;
-    acts=`<button class="btn primary sm" data-act="rel-apply" ${blocked||R.st==='applying'?'disabled':''}>9.5.0 に更新する</button>`;}
+  else if(R.st==='avail'||R.st==='applying'){status=`<span class="st" style="color:var(--accent)">${ic('up','s14')}更新があります（9.5.0）</span>${R.reserved?'<span class="pill acc">次回起動時に適用（予約済み）</span>':''}`;
+    acts=R.reserved?`<button class="btn primary sm" data-act="rel-apply" ${blocked||R.st==='applying'?'disabled':''}>今すぐ更新する</button><button class="btn sm" data-act="rel-unreserve">予約を取り消す</button>`
+      :`<button class="btn primary sm" data-act="rel-apply" ${blocked||R.st==='applying'?'disabled':''}>9.5.0 に更新する</button>${busy.length?`<button class="btn sm" data-act="rel-reserve">次回起動時に更新する</button>`:''}`;}
   const busyBox=(R.st==='avail'||R.st==='applying')&&busy.length?`<div class="relbusy">
       <label class="ckline"><input type="checkbox" class="cb" data-act="rel-stoprun" ${R.stopRun?'checked':''}>稼働中のエージェント（${busy.length}人）を一時停止して、今すぐ適用する</label>
-      ${blocked?`<p class="reason">${ic('clock','s14')}<span>稼働中のエージェントがいます（${busy.map(s=>an(s.a)).join('、')}）。稼働中は適用せず、次回起動時に回します。</span></p>`
+      ${blocked?(R.reserved?`<p class="reason">${ic('clock','s14')}<span>次回起動時に 9.5.0 を適用します（予約済み）。今すぐ適用するには、一時停止を許可してください。</span></p>`:`<p class="reason">${ic('clock','s14')}<span>稼働中のエージェントがいます（${busy.map(s=>an(s.a)).join('、')}）。今すぐ適用するには一時停止を許可するか、「次回起動時に更新する」で予約してください。</span></p>`)
         :`<p class="reason">${ic('pause','s14')}<span>適用のあいだ ${busy.length}人を一時停止し、終わったら再開します。</span></p>`}</div>`:'';
   const rows=RELEASES.map(x=>{const open=R.open.has(x.v);const cur=x.v===R.ver;const isNew=x.v==='9.5.0'&&R.ver!=='9.5.0';
     return `<div class="relrow"><button class="relh" data-act="rel-open" data-v="${x.v}" aria-expanded="${open}">${ic(open?'down':'right','s14')}<span class="mono rv">${x.v}</span>${cur?'<span class="pill acc">使用中</span>':''}${isNew&&R.st!=='latest'?'<span class="pill">新しい版</span>':''}<span class="rs">${esc(x.sum)}</span><span class="num faint rd">${x.date}</span></button>
@@ -2694,7 +2743,9 @@ function vRelease(){
     <section class="sec"><div class="panel relcard"><div class="sd" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
       <span class="logo" style="width:36px;height:36px;font-size:16px;border-radius:8px">g</span>
       <div style="flex:1;min-width:200px"><div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"><b style="font-size:16px">gwt</b><span class="mono" style="font-size:16px">${R.ver}</span>${status}</div>
-        <p class="faint" style="font-size:12px;margin-top:2px">最後に確認：今日 ${esc(R.checkedAt)}・自動で適用 ${S.settings.autoUpd?'オン':'オフ'}</p></div>
+        <p class="faint" style="font-size:12px;margin-top:2px">最後に確認：今日 ${esc(R.checkedAt)}</p>
+        ${R.resumed&&R.st==='latest'?`<p class="faint" style="font-size:12px;margin-top:2px">適用のため一時停止したエージェント（${R.resumed}人）を再開しました。</p>`:''}
+        <label class="ckline" style="margin-top:6px"><button class="switch" role="switch" aria-checked="${S.settings.autoUpd}" data-act="set-autoupd" aria-label="更新を自動で適用する"></button>更新を自動で適用する</label></div>
       <div style="display:flex;gap:8px;align-items:center">${acts}</div></div>${busyBox}</div></section>
     <section class="sec"><h2>リリースノート</h2><p class="lead">行を開くと、変更点の詳細が出ます。</p><div class="tbl">${rows}</div></section>
   </div>`;
@@ -2716,7 +2767,7 @@ function metricsBar(){
     <span class="mt d-only"><b>gwt</b><span class="num">${ld?'—':g.cpu+'%'}</span><span class="num">${ld?'—':g.mem+' MB'}</span></span>
     <span class="mt d-only"><b>gwtd</b><span class="num">${ld?'—':gd.cpu+'%'}</span><span class="num">${ld?'—':gd.mem+' MB'}</span></span>
     <span class="mt"><b>キュー</b><span class="num">${ld?'—':qn+'件'}</span></span>
-    <button class="btn ghost sm" data-act="proc-open">詳細</button></footer>`;
+    <button class="btn ghost sm" data-act="proc-open">プロセス</button></footer>`;
 }
 
 /* ============================ 初回セットアップ ============================ */
@@ -2786,7 +2837,7 @@ function accWizHtml(){
   const ind=`<ol class="steps wiz">${steps.map((l,i)=>`<li class="${i+1<w.step?'done':i+1===w.step?'cur':''}" ${i+1===w.step?'aria-current="step"':''}><span class="sn">${i+1<w.step?ic('check','s12'):i+1}</span><span>${l}</span></li>`).join('')}</ol>`;
   let body='',why='';
   if(w.step===1){
-    body=`<h3 class="wh">どの種類のアカウントを追加しますか？</h3><div class="kinds" role="radiogroup" aria-label="アカウントの種類">${KINDS.map(x=>`<button class="opt" role="radio" aria-checked="${w.kind===x.id}" data-act="wiz-kind" data-v="${x.id}"><span class="rd"></span><span class="kn">${kindTag(x)}</span><span class="rec">${x.set?'セット型':x.conn==='key'?'API キー':'サインイン'}</span></button>`).join('')}</div>`;
+    body=`<h3 class="wh">どのツールで使うアカウントを追加しますか？</h3><div class="kinds" role="radiogroup" aria-label="アカウントの種類">${KINDS.map(x=>`<button class="opt" role="radio" aria-checked="${w.kind===x.id}" data-act="wiz-kind" data-v="${x.id}"><span class="rd"></span><span class="kn">${kindTag(x)}</span><span class="rec">${x.set?'セット型':x.conn==='key'?'API キー':'サインイン'}</span></button>`).join('')}</div>`;
     if(!w.kind)why='種類を選ぶと、次へ進めます。';
   }else if(w.step===2){
     const inst=!!tool;
@@ -2794,7 +2845,8 @@ function accWizHtml(){
     if(!inst)why='本体を導入すると、次へ進めます。';
   }else if(w.step===3){
     if(k.conn==='key'){
-      body=`<h3 class="wh">${esc(k.keyName)}を入れてください</h3><label class="fl">API キー<input class="txtin mono" type="password" autocomplete="off" data-in="wiz-key" value="${esc(w.key)}" placeholder="sk-…" aria-label="API キー"></label><p class="faint prose" style="font-size:12px">キーはこの端末のキーチェーンに保存されます。画面には末尾の4文字だけが出ます。</p>`;
+      body=`<h3 class="wh">${esc(k.keyName)}を入れてください</h3><label class="fl">API キー<input class="txtin mono" type="password" autocomplete="off" data-in="wiz-key" value="${esc(w.key)}" placeholder="${k.id==='grok'?'xai-…':'sk-…'}" aria-label="API キー"></label><p class="faint prose" style="font-size:12px">キーはこの端末のキーチェーンに保存されます。画面には末尾の4文字だけが出ます。</p>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn sm" data-act="wiz-check" ${w.key.trim().length>=8&&w.check!=='checking'?'':'disabled'}>接続を確認する</button>${w.check==='ok'?`<span class="st">${stSvg('done')}接続できました</span>`:w.check==='checking'?`<span class="st">${stSvg('run')}確認しています…</span>`:w.check==='fail'?'<span class="reason">接続できませんでした。キーを確かめてください。</span>':'<span class="faint" style="font-size:12px">確認しないまま追加もできます（未検証と表示されます）。</span>'}</div>`;
       if(w.key.trim().length<8)why='API キーを入れると、次へ進めます。';
     }else{
       body=`<h3 class="wh">${esc(k.signer)}にサインインします</h3><div class="tbl"><div class="setrow"><span class="ckmark ${w.signed?'ok':''}">${w.signed?ic('check','s12'):''}</span><span class="lb"><b>${w.signed?`${esc(w.who)} でサインインしました`:`${esc(k.signer)} のアカウント`}</b><span>${w.signed?'このアカウントで使います。':'ブラウザでサインインの画面が開きます。終わるとここに戻ります。'}</span></span><span class="ctl">${w.signed?'':w.signing?`<span class="st">${stSvg('run')}サインインを待っています…</span>`:`<button class="btn sm primary" data-act="wiz-sign">サインインを始める</button>`}</span></div></div>`;
@@ -2806,7 +2858,8 @@ function accWizHtml(){
       <div class="setrow"><span class="lb"><b>種類</b></span><span class="ctl">${kindTag(k)}</span></div>
       <div class="setrow"><span class="lb"><b>本体</b></span><span class="ctl">${tool?`${esc(tool.name)} ${esc(tool.ver)}`:''}</span></div>
       <div class="setrow"><span class="lb"><b>接続</b></span><span class="ctl">${k.conn==='key'?`<span class="mono">••••••••${esc(w.key.trim().slice(-4))}</span>`:esc(w.who)}</span></div>
-      <div class="setrow"><span class="lb"><b>使う実行環境</b></span><span class="ctl">${env?esc(env.name):'<span class="faint">まだありません（追加したあと、実行環境を作れます）</span>'}</span></div></div>
+      <div class="setrow"><span class="lb"><b>使う実行環境</b></span><span class="ctl">${env?esc(env.name):'<span class="faint">まだありません</span>'}</span></div>
+      ${env?'':`<div class="setrow"><span class="lb"><b>実行環境も作る</b><span>この提供元を使う実行環境を、追加と同時に作ります。作らないと、このアカウントは使えません</span></span><span class="ctl"><input type="checkbox" class="cb" data-act="wiz-mkenv" ${w.mkEnv!==false?'checked':''} aria-label="実行環境も作る"></span></div>`}</div>
       <label class="fl" style="margin-top:14px">表示名<input class="txtin" data-in="wiz-name" value="${esc(w.name)}" aria-label="表示名"></label>`;
     if(!w.name.trim())why='表示名を入れると、追加できます。';
   }
@@ -2857,12 +2910,13 @@ function agentEditHtml(ag){
 /* ============================ プロジェクトの設定 ============================ */
 function projSetHtml(p){
   const d=D();const ps=d.pset[p.id];const a=d.auto[p.id];const r=d.repos&&d.repos[p.id];
-  if(!ps||!a)return '<p class="faint">このプロジェクトの設定はまだ読み込まれていません。</p>';
+  if(!ps||!a)return `<p class="faint">このプロジェクトの設定はまだ読み込まれていません。</p><p style="margin-top:10px"><button class="btn sm" data-act="pset-retry" data-v="${p.id}">読み込み直す</button></p>`;
   const sum=PROJ.reduce((s,x)=>s+((d.auto[x.id]||{}).max||0),0);
   const exIn=S.projExclIn.replace('#','').trim();const exN=+exIn;const exI=exN&&d.issues.find(i=>i.p===p.id&&i.n===exN);
   const exWhy=!exIn?'':!/^\d+$/.test(exIn)?'課題の番号を数字で入れてください。':ps.excl.includes(exN)?'すでに「拾わない」に入っています。':'';
   const maxBad=a.maxBad;
   return `<div class="stack pset">
+    ${S.projFresh===p.id?`<div class="infobox">${ic('check','s14')}<span>開いたばかりのプロジェクトです。初期値が入っているので、このプロジェクトの設定を確かめてください。</span></div>`:''}
     <section><h3 class="h3">自律駆動</h3><div class="tbl">
       <div class="setrow"><span class="lb"><b>自動で開始する</b><span>開始待ちの課題を、順番に自動で始めます</span></span><span class="ctl"><button class="switch" role="switch" aria-checked="${a.on}" data-act="auto" data-v="${p.id}" aria-label="自動で開始する"></button></span></div>
       <div class="setrow"><span class="lb"><b>取り込みの対象</b><span>自律駆動で拾う課題の範囲です</span></span><span class="ctl"><select class="sel" data-in="ps-intake" aria-label="取り込みの対象"><option value="label" ${ps.intake==='label'?'selected':''}>資格ラベルの付いた課題だけ</option><option value="all" ${ps.intake==='all'?'selected':''}>すべての未完了の課題</option></select></span></div>
@@ -2890,16 +2944,18 @@ function bugHtml(){
   }
   const errL=b.ctx==='monitor'?`<div class="banner">${ic('alert')}<div class="bt"><b>${esc(pn('gwt'))} #${b.n||8240} のセッションを起動できませんでした</b><span>openpty: Device not configured（終了コード 1・今日 34回目）</span></div></div>`:'';
   const what=b.what;
-  return `<div class="stack">${errL}${b.ctx==='monitor'?'':tabs}
+  return `<div class="stack">${errL}${tabs}
     <label class="fl" style="max-width:none">起きたこと<textarea class="free" rows="3" data-in="bug-what" placeholder="何をしたときに、何が起きたか" aria-label="起きたこと">${esc(what)}</textarea></label>
     <div class="sub-h" style="margin:4px 0 0">送る内容</div>
+    <p class="faint prose" style="font-size:12px">送り先：gwt の開発元（公開リポジトリの Issue として起票されます）</p>
     <div class="bugprev"><div class="bp-h">起きたこと</div><p data-bug-prev>${esc(what)||'<span class="faint">（まだ書かれていません）</span>'}</p>
       <div class="bp-h">診断情報の要約</div><ul class="bul">
-        <li>gwt 9.4.0・7th（macOS 15.2 arm64）</li>
+        <li>gwt 9.4.0・この端末（macOS 15.2 arm64）</li>
         <li>直近のエラー：${b.ctx==='monitor'?'#8240 openpty: Device not configured（34回）':'3件（PTY を確保できません ほか）'}</li>
         <li>PTY：使用中 509 / 上限 511</li>
-        <li>ログの末尾 200行（ホームのフォルダは ~ に置き換えます）</li>
-        <li>設定ファイル（API キーとトークンは含めません）</li></ul></div>
+        <li style="${S.bugOff.log?'opacity:.45;text-decoration:line-through':''}">ログの末尾 200行（ホームのフォルダは ~ に置き換えます）<button class="btn sm ghost" data-act="bug-att" data-v="log">${S.bugOff.log?'含める':'外す'}</button></li>
+        <li style="${S.bugOff.cfg?'opacity:.45;text-decoration:line-through':''}">設定ファイル（API キーとトークンは含めません）<button class="btn sm ghost" data-act="bug-att" data-v="cfg">${S.bugOff.cfg?'含める':'外す'}</button></li></ul>
+      <details><summary style="cursor:pointer;font-size:12px">送る診断情報の実際の内容を見る</summary><pre class="mono" style="white-space:pre-wrap;font-size:11px;margin-top:8px">${S.bugOff.log?'':'13:41:30 [gwtd] notes-sync の状態を GitHub から取得できません\n13:41:00 [gwtd] PTY：使用中 509 / 上限 511\n'}${S.bugOff.cfg?'':'--- 設定ファイル（抜粋）---\n[app]\ndata_dir = "~/.gwt"\n（API キーとトークンは含まれていません）'}</pre></details></div>
     <div class="sheet-foot">${b.ctx==='monitor'?`<button class="btn ghost" data-act="bug-tab" data-v="hist">送信履歴</button>`:''}<span style="flex:1"></span><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="bug-send" ${what.trim()&&!b.sending?'':'disabled'}>${b.sending?'送っています…':'承認して送る'}</button></div>
     ${what.trim()?'':'<p class="reason" style="justify-content:flex-end" data-bug-why>起きたことを書くと送れます。</p>'}</div>`;
 }
@@ -2922,7 +2978,7 @@ function renderOverlay(){
         <button class="mi" data-act="nav" data-v="branches">${ic('branch')}ブランチ</button>
         <button class="mi" data-act="nav" data-v="logs">${ic('term')}ログ</button>
         <button class="mi" data-act="nav" data-v="release">${ic('refresh')}リリース<span class="r">${S.rel.st==='avail'?'更新があります':''}</span></button>
-        <button class="mi" data-act="nav" data-v="tools">${ic('sliders')}ツール・アカウント・実行環境</button>
+        <button class="mi" data-act="nav" data-v="tools">${ic('sliders')}エージェント・ツール・環境</button>
         <button class="mi" data-act="nav" data-v="settings">${ic('gear')}設定</button>
         <div class="sep"></div>
         <button class="mi" data-act="theme">${ic(S.themeMode==='dark'?'sun':'moon')}${S.themeMode==='dark'?'ライト表示にする':'ダーク表示にする'}</button>
@@ -2960,36 +3016,55 @@ function renderOverlay(){
       body=`<div class="menu" style="position:static;box-shadow:none;border:0;animation:none;padding:8px">${it('all','すべての課題',all.length)}${d.themes.filter(t=>inF(t.p)&&!down(t.p)).map(t=>it(t.id,t.t+'（'+pn(t.p)+'）',d.issues.filter(i=>i.th===t.id).length)).join('')}${it('none','テーマなし',all.filter(i=>!i.th).length)}</div>`;}
     else if(sh.t==='issue'){const i=issue(sh.n);title='課題';body=`<div class="idetail" style="display:block;border:0;padding:16px">${issueDetail(i)}</div>`;pad=false;}
     else if(sh.t==='sess'){const s=sess(sh.v);title=an(s.a)+'のセッション';pad=false;body=sessDetail(s);}
-    else if(sh.t==='out'){const s=sess(sh.v);title=`${an(s.a)}のターミナル（${s.id}）`;pad=false;
+    else if(sh.t==='out'){const s=sess(sh.v);title=`${an(s.a)}の出力と入力（${s.id}）`;pad=false;
       const q=D().queue.find(x=>x.sess===s.id);
       const full=Array.from({length:18},(_,k)=>`<span class="dim">13:${String(10+k).padStart(2,'0')}</span> ${['ファイルを読み込みました','テストを実行しています','変更を記録しました','差分を確認しています'][k%4]}`).join('\n')+'\n'+s.out.map(esc).join('\n');
-      body=`<div class="out" style="max-height:44vh;border:0">${full}</div>
-      ${q?`<div style="padding:12px 14px;border-top:1px solid var(--line)"><p style="font-size:13px;margin-bottom:8px">${stSvg(q.kind==='decide'?'decide':'input')}<b>${q.kind==='decide'?'判断':'入力'}を待っています</b>：${esc(q.subj)}（${esc(an(s.a))}あて）</p><button class="btn primary sm" data-act="open-q" data-q="${q.id}">対応待ちで回答する</button></div>`:''}
-      <div style="padding:12px 14px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center">
-        <input class="txtin mono" data-in="term-in" value="${esc(S.termIn)}" placeholder="${s.st==='paused'?'入力すると、この会話を再開します':'エージェントへの入力'}" aria-label="エージェントへの入力" style="flex:1">
-        <button class="btn primary sm" data-act="term-send" data-v="${s.id}" ${S.termIn.trim()?'':'disabled'}>送る</button></div>
+      body=`${isMobile()?`<div style="padding:10px 14px 0"><button class="btn sm ghost" data-act="back-sess">← セッション詳細に戻る</button></div>`:''}<div class="out" style="max-height:44vh;border:0">${full}</div>
+      ${q?`<div style="padding:12px 14px;border-top:1px solid var(--line)"><p style="font-size:13px;margin-bottom:8px">${stSvg(q.kind==='decide'?'decide':'input')}<b>${q.kind==='decide'?'判断':'入力'}を待っています</b>：${esc(q.subj)}（${esc(an(s.a))}あて）</p><button class="btn primary sm" data-act="open-q" data-q="${q.id}">対応待ちで回答する</button><p class="reason" style="margin-top:8px">対応待ちの回答が済むまで、通常の入力は送れません。入力だけでは回答したことになりません。</p></div>`:''}
+      <div style="padding:12px 14px;border-top:1px solid var(--line)">
+        <p class="faint" style="font-size:12px;margin-bottom:8px">宛先：${esc(pn(s.p))} #${s.n}・${esc(an(s.a))}のセッション <span class="mono">${esc(s.id)}</span></p>
+        <div style="display:flex;gap:8px;align-items:center">
+        <input class="txtin mono" data-in="term-in" data-v="${s.id}" value="${esc(S.termDrafts[s.id]||'')}" placeholder="${q?'対応待ちの回答が先です':s.st==='paused'?'入力すると、この会話を再開します':'エージェントへの入力'}" aria-label="エージェントへの入力" style="flex:1" ${q?'disabled':''}>
+        <button class="btn primary sm" data-act="term-send" data-v="${s.id}" ${q||!(S.termDrafts[s.id]||'').trim()?'disabled':''}>送る</button></div></div>
       ${s.st==='paused'?'<p class="reason" style="padding:0 14px 12px">一時停止中です。入力を送ると、同じ会話の続きから再開します。</p>':''}`;}
     else if(sh.t==='launch'){title='エージェントを起動';const d=D();const f=S.launchForm;
-      const waitIssues=d.issues.filter(i=>issueSt(i)==='wait');
+      const waitIssues=d.issues.filter(i=>issueSt(i)==='wait'&&!S.projClosed.includes(i.p));
+      const lnAg=d.agents.find(a=>a.id===f.a&&a.id!==d.pm&&!busyOf(a));
       body=`<div style="display:flex;flex-direction:column;gap:12px">
-      <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">エージェント<select class="sel" data-in="ln-a">${d.agents.map(a=>`<option value="${a.id}" ${f.a===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label>
+      <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">エージェント<select class="sel" data-in="ln-a">${f.a?'':'<option value="" selected disabled>起動できるエージェントがいません</option>'}${d.agents.filter(a=>a.id!==d.pm).map(a=>{const b=busyOf(a);return `<option value="${a.id}" ${f.a===a.id?'selected':''} ${b?'disabled':''}>${esc(a.name)}${b?`（担当中：#${b.n}）`:''}</option>`;}).join('')}</select></label>
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">対象<select class="sel" data-in="ln-target"><option value="free" ${f.target==='free'?'selected':''}>単発の作業（課題なし）</option><option value="issue" ${f.target==='issue'?'selected':''}>課題を指定する</option></select></label>
-      ${f.target==='issue'?`<label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">課題<select class="sel" data-in="ln-n">${waitIssues.map(i=>`<option value="${i.p}:${i.n}" ${f.n===i.p+':'+i.n?'selected':''}>${esc(pn(i.p))} #${i.n} ${esc(i.t)}</option>`).join('')}</select></label>`
-      :`<label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">プロジェクト<select class="sel" data-in="ln-p">${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>`<option value="${p.id}" ${f.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>`}
+      <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">プロジェクト<select class="sel" data-in="ln-p">${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>`<option value="${p.id}" ${f.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
+      ${f.target==='issue'?`<label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">課題<select class="sel" data-in="ln-n">${waitIssues.filter(i=>i.p===f.p).map(i=>`<option value="${i.p}:${i.n}" ${f.n===i.p+':'+i.n?'selected':''}>${esc(pn(i.p))} #${i.n} ${esc(i.t)}</option>`).join('')||'<option value="">開始待ちの課題はありません</option>'}</select></label>`:''}
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">実行場所<select class="sel" data-in="ln-where"><option value="host" ${f.where==='host'?'selected':''}>この端末（Host）</option><option value="docker" ${f.where==='docker'?'selected':''}>Docker</option></select></label>
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">ブランチ<select class="sel" data-in="ln-branch"><option value="new" ${f.branch==='new'?'selected':''}>新規に作る</option><option value="existing" ${f.branch==='existing'?'selected':''}>既存のブランチで続ける</option></select></label>
-      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="launch-go">起動する</button></div></div>`;}
+      ${f.branch==='existing'?`<label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">ブランチ名<select class="sel" data-in="ln-branchname">${((d.repos&&d.repos[f.p]&&d.repos[f.p].branches)||[{name:'develop'},{name:'main'}]).map(b=>`<option value="${esc(b.name)}" ${f.branchName===b.name?'selected':''}>${esc(b.name)}</option>`).join('')}</select></label>`:''}
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="launch-go" ${lnAg?'':'disabled'}>起動する</button></div></div>`;}
+    else if(sh.t==='hooktrust'){const h=D().hooks;const t=h.trust.find(x=>x.tool===sh.v);title='フックを信頼する';
+      body=t?`<div class="stack"><p class="prose">${esc(TOOLK[t.tool].n)} のフックを信頼しますか？</p><p class="prose muted" style="font-size:13px">対象：<span class="mono">${esc(t.where)}</span><br>信頼すると、このツールのフック（コマンドの実行前後に差し込まれる処理）が、この端末で動くようになります。内容に心当たりがない場合は、信頼しないでください。</p>
+        <div class="sheet-foot"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="hook-trust-go">信頼する</button></div></div>`:'';}
+    else if(sh.t==='devrevoke'){const v=D().devices.find(x=>x.id===sh.v);title='端末の接続を失効させる';
+      body=v?`<div class="stack"><p class="prose">「${esc(v.name)}」の接続を失効させますか？</p><p class="prose muted" style="font-size:13px">失効させると、この端末からは gwt を操作できなくなります。再び使うには、新しいコードでペアリングし直す必要があります。${v.st==='接続中'?'この端末は、いま接続中です。':''}</p>
+        <div class="sheet-foot"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary danger" data-act="dev-revoke-go">失効させる</button></div></div>`:'';}
     else if(sh.t==='proj-add'){title=S.projForm.src==='github'?'GitHub から取り込む':'フォルダを開く';const f=S.projForm;
       body=`<div style="display:flex;flex-direction:column;gap:12px">
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">プロジェクト名<input class="txtin" data-in="pj-name" value="${esc(f.name)}" placeholder="例：pitwall-3d" aria-label="プロジェクト名"></label>
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">${f.src==='github'?'リポジトリの URL':'フォルダの場所'}<input class="txtin mono" data-in="pj-path" value="${esc(f.path)}" placeholder="${f.src==='github'?'https://github.com/…':'~/Workspace/…'}" aria-label="${f.src==='github'?'リポジトリの URL':'フォルダの場所'}"></label>
       <p class="faint prose">${f.src==='github'?'この端末に複製してから開きます。同じ名前のフォルダがある場合は上書きしません。':'指定したフォルダをプロジェクトとして開きます。'}</p>
-      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="proj-add-go" ${f.name.trim()?'':'disabled'}>${f.src==='github'?'取り込む':'開く'}</button></div></div>`;}
+      <p class="reason" data-pj-why ${f.name.trim()&&f.path.trim()?'hidden':''}>${!f.name.trim()?'プロジェクト名を入れると進めます。':f.src==='github'?'リポジトリの URL を入れると取り込めます。':'フォルダの場所を入れると開けます。'}</p>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="proj-add-go" ${f.name.trim()&&f.path.trim()?'':'disabled'}>${f.src==='github'?'取り込む':'開く'}</button></div></div>`;}
     else if(sh.t==='proj-close'){const p=PROJ.find(x=>x.id===S.projCloseId);const run=D().sessions.filter(s=>s.p===S.projCloseId&&s.st==='run');title='プロジェクトを閉じる';
       body=`<div style="display:flex;flex-direction:column;gap:12px"><p class="prose">「${esc(p?p.name:'')}」を閉じます。${run.length?`実行中のセッションが ${run.length} 件あります。止めてから閉じますか？`:'実行中のセッションはありません。'}</p>
       <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-act="sheet-close">やめる</button>${run.length?`<button class="btn primary" data-act="proj-close-go" data-v="stop">止めて閉じる</button>`:`<button class="btn primary" data-act="proj-close-go" data-v="close">閉じる</button>`}</div></div>`;}
     else if(sh.t==='bnew'){title='投稿する';body=vBoardForm();}
     else if(sh.t==='acc-add'){title='アカウントを追加';body=accWizHtml();}
+    else if(sh.t==='env-add'){title='実行環境を作る';const d=D();const f=S.envForm||{name:'',prov:'grok',tool:'gb',spec:''};
+      body=`<div class="stack">
+      <label class="fl">名前<input class="txtin" data-in="env-name" value="${esc(f.name)}" placeholder="例：Grok プール" aria-label="実行環境の名前"></label>
+      <label class="fl">提供元<select class="sel" data-in="env-prov">${KINDS.map(k=>`<option value="${k.id}" ${f.prov===k.id?'selected':''}>${esc(k.n)}</option>`).join('')}</select></label>
+      <label class="fl">使うツール<select class="sel" data-in="env-tool">${d.tools.map(t=>`<option value="${t.id}" ${f.tool===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label>
+      <label class="fl">モデルの指定（任意）<input class="txtin" data-in="env-spec" value="${esc(f.spec)}" placeholder="モデル 既定" aria-label="モデルの指定"></label>
+      <p class="faint prose">作った実行環境は、提供元のアカウントを使ってエージェントを動かす経路になります。アカウントが無い提供元では、まずアカウントの追加が必要です。</p>
+      <div class="sheet-foot"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="env-add-go">作る</button></div></div>`;}
     else if(sh.t==='tool-add'){title='ツールを導入';pad=false;
       body=`<div class="tbl" style="border:0;border-radius:0">${D().installable.map(t=>`<div class="tr tool" style="grid-template-columns:minmax(0,1fr) auto auto"><span class="nm"><b>${esc(t.name)}</b></span><span class="num faint">${esc(t.ver)}</span><span class="end"><button class="btn sm" data-act="tool-add-go" data-v="${esc(t.name)}">導入する</button></span></div>`).join('')||'<p class="faint" style="padding:16px">導入できるツールはありません。</p>'}</div>`;}
     else if(sh.t==='acc-det'){const a=D().accounts.find(x=>x.id===S.accDet);title=a?a.name:'アカウント';body=a?accDetHtml(a):'';}
@@ -2998,10 +3073,13 @@ function renderOverlay(){
       body=a?`<div class="stack"><p class="prose">「${esc(a.name)}」を削除しますか？</p><p class="prose muted" style="font-size:13px">${env?`${esc(env.name)}で使えるアカウントは ${left}件になります。${left?'':'使えるアカウントが無くなるため、この実行環境には新しい課題が割り当てられなくなります。'}`:'このアカウントを使う実行環境はありません。'}${a.conn==='key'?'保存した API キーもこの端末から消えます。':'提供元のサインインも解除されます。'}</p>
         <div class="sheet-foot"><button class="btn" data-act="acc-det" data-v="${a.id}">やめる</button><button class="btn primary danger" data-act="acc-del-go">削除する</button></div></div>`:'';}
     else if(sh.t==='agent-add'){title='エージェントを登録';const d=D();const f=S.agentForm;
+      const toolEnv=d.envs.filter(e=>e.tool===f.tool);const usable=toolEnv.some(e=>e.on&&d.accounts.some(a=>a.prov===e.prov&&a.sign==='ok'));
       body=`<div class="stack">
       <label class="fl">名前<input class="txtin" data-in="ag-name" value="${esc(f.name)}" placeholder="例：すみれ" aria-label="エージェントの名前"></label>
       <label class="fl">使うツール<select class="sel" data-in="ag-tool">${d.tools.map(t=>`<option value="${t.id}" ${f.tool===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label>
-      <p class="faint prose">登録すると、エージェントの一覧の最後に並び、開始待ちの課題に割り当てられるようになります。性格や実行環境の優先度は、登録したあと設定で変えられます。</p>
+      <label class="fl">並ぶ位置<select class="sel" data-in="ag-pos"><option value="end" ${f.pos!=='top'?'selected':''}>一覧の最後（あとから担当になります）</option><option value="top" ${f.pos==='top'?'selected':''}>一覧の先頭（先に担当になります）</option></select></label>
+      ${usable?'':`<div class="infobox">${ic('alert','s14')}<span style="flex:1">${esc((d.tools.find(t=>t.id===f.tool)||{}).name||'')}で使える実行環境がありません。このまま登録しても、担当には入りません。</span><button class="btn sm" data-act="agent-add-env">実行環境を開く</button></div>`}
+      <p class="faint prose">登録すると、エージェントの一覧に並びます。使える実行環境があれば、開始待ちの課題に割り当てられます。性格や実行環境の優先度は、登録したあと設定で変えられます。</p>
       <div class="sheet-foot"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="agent-add-go" ${f.name.trim()?'':'disabled'}>登録する</button></div></div>`;}
     else if(sh.t==='agent-edit'){const ag=agentOf(S.agentEdit);title=ag?`${ag.name} の設定`:'エージェントの設定';body=ag?agentEditHtml(ag):'';}
     else if(sh.t==='agent-del'){const d=D();const ag=agentOf(S.agentEdit);title='エージェントを削除';const plan=(d.plan[ag?.id]||[]).filter(x=>x.n);
@@ -3035,24 +3113,29 @@ function renderOverlay(){
   if(keepTop){const sb1=o.querySelector('.sheet-b');if(sb1)sb1.scrollTop=keepTop;}
 }
 function vBoardForm(){const nb=S.bnew;
-  return `<div class="newpost"><div class="fieldrow"><select class="sel" data-in="bnew-p" aria-label="投稿先のプロジェクト">${PROJ.map(p=>`<option value="${p.id}" ${nb.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><select class="sel" data-in="bnew-type" aria-label="投稿の種類">${['疑問','所見','報告'].map(t=>`<option ${nb.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
+  return `<div class="newpost"><div class="fieldrow"><select class="sel" data-in="bnew-p" aria-label="投稿先のプロジェクト">${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>`<option value="${p.id}" ${nb.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><select class="sel" data-in="bnew-type" aria-label="投稿の種類">${['疑問','所見','報告'].map(t=>`<option ${nb.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
   <textarea class="free" rows="5" data-in="bnew-t" placeholder="エージェントに共有したいこと" aria-label="投稿の本文">${esc(nb.t)}</textarea>
-  <button class="btn primary lg" data-act="bpost" ${nb.t.trim()?'':'disabled'}>投稿する</button>${nb.t.trim()?'':'<p class="reason">本文を書くと投稿できます。</p>'}</div>`;}
+  <button class="btn primary lg" data-act="bpost" ${nb.t.trim()&&nb.p?'':'disabled'}>${nb.p?esc(pn(nb.p))+' に投稿する':'投稿先のプロジェクトがありません'}</button>${nb.t.trim()?'':'<p class="reason">本文を書くと投稿できます。</p>'}</div>`;}
 
 /* ======================================================================
    操作
    ====================================================================== */
 let toastT;
-function copyText(t){try{const r=navigator.clipboard&&navigator.clipboard.writeText(t);if(r&&r.catch)r.catch(()=>{});}catch(err){}}
+function copyText(t,ok){const done=()=>toast(ok||'コピーしました');const fail=()=>toast('コピーできませんでした');
+  try{const r=navigator.clipboard&&navigator.clipboard.writeText(t);if(r&&r.then){r.then(done,fail);return;}}catch(e){}
+  try{const ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();const okc=document.execCommand('copy');ta.remove();okc?done():fail();}catch(e){fail();}}
 function toast(m){S.toast=m;renderOverlay();clearTimeout(toastT);toastT=setTimeout(()=>{S.toast=null;renderOverlay();},2600);}
-function go(screen){S.screen=screen;S.menu=null;S.sheet=null;if(screen==='home')S.scrollHome=true;render();document.querySelector('.view')?.scrollTo?.(0,0);}
+function go(screen){S.screen=screen;S.menu=null;S.sheet=null;if(screen==='home')S.scrollHome=true;
+  if(S.filter!=='all'){if(screen==='branches')S.brP=S.filter;if(screen==='logs'){S.log.p=S.filter;S.log.src='proj';}}
+  render();document.querySelector('.view')?.scrollTo?.(0,0);}
 function answer(id){
   const d=D();const it=qitem(id);if(!it)return;
   const ch=S.choice[id];const fr=(S.free[id]||'').trim();if(ch==null&&!fr)return;
   const ans=fr||it.opts[ch];
+  const s=sess(it.sess);
   d.queue=d.queue.filter(x=>x.id!==id);
-  d.answered.unshift({...it,ans,at:NOW});
-  const s=sess(it.sess);if(s){s.st='run';s.why=null;s.out.push(`${NOW} 回答を受け取りました：${ans}`);}
+  d.answered.unshift({...it,a:s?s.a:it.a,ans,at:NOW});
+  if(s){s.st='run';s.why=null;s.out.push(`${NOW} 回答を受け取りました：${ans}`);}
   delete S.choice[id];delete S.free[id];
   if(S.decSel===id){const nq=qOrdered().filter(x=>inF(x.p));S.decSel=isMobile()?id:(nq[0]?.id||id);}
   render();toast(`${an(s.a)}のセッションに回答を届けました`);
@@ -3072,7 +3155,7 @@ const ACT={
   theme:()=>{S.themeMode=S.themeMode==='dark'?'light':'dark';try{localStorage.setItem('gwt-v4-theme',S.themeMode)}catch(e){}S.sheet=null;render();},
   menu:e=>{S.menu=S.menu===e.dataset.v?null:e.dataset.v;render();if(S.menu)setTimeout(()=>document.querySelector('.menu .mi')?.focus(),0);},
   'menu-close':()=>{S.menu=null;render();},
-  filter:e=>{S.filter=e.dataset.v;S.menu=null;S.isel=null;S.bulk.clear();render();},
+  filter:e=>{S.filter=e.dataset.v;S.menu=null;S.isel=null;S.bulk.clear();if(e.dataset.v!=='all')S.bnew.p=e.dataset.v;render();},
   scope:e=>{const v=e.dataset.v;
     if(v==='*')S.draft.scope=[];
     else{let sc=S.draft.scope.filter(x=>x!=='*');sc=sc.includes(v)?sc.filter(x=>x!==v):[...sc,v];S.draft.scope=sc;}
@@ -3086,7 +3169,7 @@ const ACT={
     setTimeout(()=>{t.typing=false;t.msgs.push({f:'pm',by:D_.pm,sc:[...t.scope],t:`受け取りました。${att.length?`添付の ${att.length}件も読みました。`:''}${t.scope.includes('*')?'全体':t.scope.map(pn).join('・')}の範囲で進めます。課題に分けたら、ここでお知らせします。`});S.scrollHome=S.screen==='home';if(S.screen==='home')render();},1800);},
   'att-del':e=>{const a=S.attach[+e.dataset.i];S.attach.splice(+e.dataset.i,1);render();if(a)toast(`${a.name} を外しました`);},
   'quote-clear':()=>{S.draft.quote=null;render();},
-  opt:e=>{const id=e.dataset.q;const k=+e.dataset.k;S.choice[id]=S.choice[id]===k?undefined:k;if(S.choice[id]===undefined)delete S.choice[id];render();},
+  opt:e=>{const id=e.dataset.q;const k=+e.dataset.k;S.choice[id]=S.choice[id]===k?undefined:k;if(S.choice[id]===undefined)delete S.choice[id];else delete S.free[id];render();},
   'free-open':e=>{S.freeOpen[e.dataset.q]=true;render();document.querySelector(`[data-in=free][data-q="${e.dataset.q}"]`)?.focus();},
   answer:e=>answer(e.dataset.q),
   defer:e=>{const it=qitem(e.dataset.q);it.def=true;if(S.screen==='decide'&&!isMobile()){const nq=qOrdered().filter(x=>inF(x.p)&&!x.def);S.decSel=nq[0]?.id||it.id;}render();toast('対応待ちの最後に回しました');},
@@ -3118,7 +3201,7 @@ const ACT={
   'bulk-clear':()=>{S.bulk.clear();render();},
   imore:()=>{S.ilimit+=50;render();},
   istart:e=>{const i=issue(+e.dataset.n);const d=D();i.st='run';
-    const id='s-'+i.n+'-1';d.sessions.push({id,a:d.idle.shift()||'kai',p:i.p,n:i.n,role:'実装',st:'run',tpm:0.2,env:'Claude プール',out:['課題を読み込んでいます']});
+    const pick=S.issueAgent[i.p+':'+i.n];const ai=pick&&d.idle.includes(pick)?d.idle.splice(d.idle.indexOf(pick),1)[0]:(d.idle.shift()||'kai');const id='s-'+i.n+'-1';d.sessions.push({id,a:ai,p:i.p,n:i.n,role:'実装',st:'run',tpm:0.2,env:'Claude プール',out:['課題を読み込んでいます']});
     d.issues.filter(x=>x.p===i.p&&issueSt(x)==='wait').sort((a,b)=>a.ord-b.ord).forEach((x,k)=>x.ord=k+1);
     S.bulk.delete(i.n);render();toast(`#${i.n} を開始しました`);},
   itop:e=>{const i=issue(+e.dataset.n);const d=D();const w=d.issues.filter(x=>x.p===i.p&&issueSt(x)==='wait'&&x!==i).sort((a,b)=>a.ord-b.ord);[i,...w].forEach((x,k)=>x.ord=k+1);render();toast(`#${i.n} を開始待ちの先頭へ移しました`);},
@@ -3139,9 +3222,14 @@ const ACT={
   bconsult:e=>{const b=D().board.find(x=>x.id===e.dataset.v);consultQuote(`掲示板・${pn(b.p)}${b.n?' #'+b.n:''} ${an(b.a)}の${b.type}：${b.t}`,[b.p]);},
   'goto-post':e=>{S.btab='all';S.bflash=e.dataset.v;S.sheet=null;go('board');setTimeout(()=>{document.getElementById('post-'+e.dataset.v)?.scrollIntoView({block:'center'});},30);setTimeout(()=>{S.bflash=null;render();},1600);},
   'bnew-sheet':()=>{S.sheet={t:'bnew'};renderOverlay();},
-  bpost:()=>{const nb=S.bnew;if(!nb.t.trim())return;const d=D();const post={id:'p'+Date.now(),p:nb.p,type:nb.type,a:'me',n:null,ago:NOW,t:nb.t.trim(),replies:[]};
+  bpost:()=>{const nb=S.bnew;if(!nb.t.trim()||!nb.p||S.projClosed.includes(nb.p))return;const d=D();const post={id:'p'+Date.now(),p:nb.p,type:nb.type,a:'me',n:null,ago:NOW,t:nb.t.trim(),replies:[]};
     if(down(nb.p)){d.pending.unshift(post);toast('送信待ちとして預かりました');}else{d.board.unshift(post);toast('投稿しました');}
-    S.bnew={p:nb.p,type:nb.type,t:''};S.sheet=null;if(nb.type==='疑問'||S.btab!=='open')S.btab=S.btab==='open'&&nb.type==='疑問'?'open':'all';render();},
+    S.bnew={p:nb.p,type:nb.type,t:''};S.sheet=null;
+    const vis=S.btab==='all'||S.btab===nb.type||(S.btab==='open'&&nb.type==='疑問');
+    if(!vis)S.btab='all';
+    S.bflash=post.id;render();
+    setTimeout(()=>{document.getElementById('post-'+post.id)?.scrollIntoView({block:'center'});},30);
+    setTimeout(()=>{S.bflash=null;render();},1600);},
   env:e=>{const x=D().envs.find(v=>v.id===e.dataset.v);x.on=!x.on;render();},
   reauth:e=>{const a=D().accounts.find(v=>v.id===e.dataset.v);a.sign='ok';a.use=0;a.reset='明日 09:00';render();toast(`${a.name} にサインインしました`);},
   'acc-add':()=>{S.accProv=S.accProv||'claude';S.sheet={t:'acc-add'};renderOverlay();},
@@ -3150,12 +3238,16 @@ const ACT={
   'tool-add':()=>{S.sheet={t:'tool-add'};renderOverlay();},
   'spec-sel':e=>{S.specSel=e.dataset.v;if(isMobile()){S.sheet={t:'spec'};renderOverlay();}else render();},
   'spec-area':e=>{S.specArea=e.dataset.v;render();},
-  'goto-spec':e=>{S.specSel=e.dataset.v;S.sheet=null;go('specs');},
+  'goto-spec':e=>{S.specSel=e.dataset.v;if(e.dataset.n)S.specFrom={p:e.dataset.p||'gwt',n:+e.dataset.n};S.sheet=null;go('specs');if(isMobile()){S.sheet={t:'spec'};renderOverlay();}},
+  'spec-issue':e=>{srchGo({go:{p:'gwt',n:+e.dataset.v}});},
+  'back-issue':()=>{const f=S.specFrom;S.specFrom=null;if(f)srchGo({go:{p:f.p,n:f.n}});else go('issues');},
   'agent-add':()=>{S.agentForm={name:'',tool:S.settings.defTool,env:'e1'};S.sheet={t:'agent-add'};renderOverlay();},
-  'agent-add-go':()=>{const f=S.agentForm;if(!f.name.trim())return;const d=D();const id='ag'+Date.now();AG[id]=f.name.trim();d.agents.push({id,name:f.name.trim(),role:'実装',tool:f.tool,env:f.env});d.idle.push(id);S.sheet=null;render();toast(`${f.name.trim()}を登録しました`);},
+  'goto-agents':()=>{S.sheet=null;S.toolTab='agents';go('tools');},
+  'agent-add-env':()=>{S.sheet=null;S.toolTab='envs';go('tools');toast('実行環境の画面を開きました');},
   'agent-edit':e=>{const ag=D().agents.find(x=>x.id===e.dataset.v);if(!ag)return;S.agentEdit=ag.id;S.agentEditForm={tool:ag.tool,env:ag.env};S.sheet={t:'agent-edit'};renderOverlay();},
   'agent-edit-go':()=>{const ag=D().agents.find(x=>x.id===S.agentEdit);if(!ag)return;ag.tool=S.agentEditForm.tool;ag.env=S.agentEditForm.env;S.sheet=null;render();toast(`${ag.name} の設定を保存しました`);},
   'set-tab':e=>{S.setTab=e.dataset.v;render();},
+  'tool-tab':e=>{S.toolTab=e.dataset.v;render();},
   'set-theme':e=>{S.themeMode=e.dataset.v;try{localStorage.setItem('gwt-v4-theme',S.themeMode)}catch(err){}render();},
   'set-autoupd':()=>{S.settings.autoUpd=!S.settings.autoUpd;render();},
   'set-prof-active':e=>{S.settings.profActive=e.dataset.v;render();},
@@ -3165,20 +3257,24 @@ const ACT={
   'set-envvar-del':e=>{const prof=S.settings.profiles.find(p=>p.name===S.settings.profActive);if(prof)delete prof.vars[e.dataset.v];render();},
   'set-disabled-add':()=>{const prof=S.settings.profiles.find(p=>p.name===S.settings.profActive);const k=(S.disV||'').trim();if(prof&&k&&!prof.disabled.includes(k))prof.disabled.push(k);S.disV='';render();},
   'set-disabled-del':e=>{const prof=S.settings.profiles.find(p=>p.name===S.settings.profActive);if(prof)prof.disabled=prof.disabled.filter(k=>k!==e.dataset.v);render();},
-  'term-send':e=>{const s=sess(e.dataset.v);const tx=S.termIn.trim();if(!s||!tx)return;s.out.push('> '+tx);s.out.push('受け取りました。続けて進めます。');if(s.st==='paused'){s.st='run';s.why=null;}S.termIn='';render();toast('入力を送りました');},
+  'back-sess':()=>{if(S.sheet)S.sheet={t:'sess',v:S.sheet.v};renderOverlay();},
+  'term-send':e=>{const s=sess(e.dataset.v);if(!s)return;if(D().queue.some(x=>x.sess===s.id)){toast('対応待ちの回答を先に送ってください');return;}const tx=(S.termDrafts[s.id]||'').trim();if(!tx)return;s.out.push('> '+tx);s.out.push('受け取りました。続けて進めます。');if(s.st==='paused'){s.st='run';s.why=null;}S.termDrafts[s.id]='';render();toast('入力を送りました');},
   'pm-reboot':()=>{const pm=D().sessions.find(s=>s.role==='PM');if(pm)pm.out.push(NOW+' PM を再起動しました（会話と判断待ちは引き継がれています）');S.pmReboot=NOW;render();toast('PM を再起動しました');},
   'pm-reports':()=>{S.btab='報告';go('board');},
   'pr-auto':e=>{const pr=D().prs[e.dataset.v];if(!pr)return;pr.auto=!pr.auto;render();toast(pr.auto?'自動マージをオンにしました':'自動マージをオフにしました');},
-  'launch-open':()=>{const d=D();S.launchForm={a:(d.idle[0]||(d.agents[0]||{}).id||''),p:'gwt',target:'free',n:'',where:'host',branch:'new'};S.sheet={t:'launch'};renderOverlay();},
-  'launch-go':()=>{const f=S.launchForm;const d=D();const ag=d.agents.find(a=>a.id===f.a);if(!ag)return;let p=f.p,n=null;if(f.target==='issue'){const w=d.issues.filter(i=>issueSt(i)==='wait');const sel=f.n||(w[0]?w[0].p+':'+w[0].n:'');if(sel){const [ip,inn]=sel.split(':');p=ip;n=+inn;}}
+  'launch-open':()=>{const d=D();S.launchForm={a:(d.idle[0]||(d.agents.find(a=>a.id!==d.pm&&!busyOf(a))||{}).id||''),p:S.filter!=='all'?S.filter:'gwt',target:'free',n:'',where:'host',branch:'new',branchName:''};S.sheet={t:'launch'};renderOverlay();},
+  'launch-for-agent':e=>{const d=D();const p=S.filter!=='all'?S.filter:'gwt';const w=d.issues.find(i=>i.p===p&&issueSt(i)==='wait');S.launchForm={a:e.dataset.v,p,target:'issue',n:w?p+':'+w.n:'',where:'host',branch:'new',branchName:''};S.sheet={t:'launch'};renderOverlay();},
+  'launch-go':()=>{const f=S.launchForm;const d=D();const ag=d.agents.find(a=>a.id===f.a);if(!ag||ag.id===d.pm||busyOf(ag))return;let p=f.p,n=null;if(f.target==='issue'){const w=d.issues.filter(i=>i.p===f.p&&issueSt(i)==='wait'&&!S.projClosed.includes(i.p));const it=w.find(i=>f.n===i.p+':'+i.n)||w[0];if(it)n=it.n;}
     const envN=(d.envs.find(e=>e.id===ag.env)||{}).name||ag.env;
     const id='s-'+Date.now();d.sessions.push({id,a:ag.id,p,n,role:'実装',st:'run',tpm:0.6,env:envN,out:[`起動しました（${f.where==='docker'?'Docker':'この端末'}／ブランチは${f.branch==='new'?'新規':'既存'}）`]});d.idle=d.idle.filter(x=>x!==ag.id);S.ssel=id;S.sheet=null;render();toast(`${ag.name}を起動しました`);},
+  'proj-view':e=>{const p=PROJ.find(x=>x.id===e.dataset.v);if(!p)return;S.filter=p.id;S.menu=null;go('home');toast(`${p.name} の表示に切り替えました`);},
   'proj-add':e=>{S.projForm={name:'',src:e.dataset.v,path:''};S.sheet={t:'proj-add'};renderOverlay();},
-  'proj-add-go':()=>{const f=S.projForm;if(!f.name.trim())return;const d=D();const id='p'+Date.now();PROJ.push({id,name:f.name.trim()});if(d.auto)d.auto[id]={on:false,max:2};if(d.boardSrc)d.boardSrc[id]='GitHub Discussions';S.sheet=null;render();toast(`プロジェクト「${f.name.trim()}」を開きました`);},
-  'proj-open-recent':e=>{const r=RECENT_PROJS.find(x=>x.name===e.dataset.v);if(!r)return;const d=D();const id='p'+Date.now();PROJ.push({id,name:r.name});if(d.auto)d.auto[id]={on:false,max:2};if(d.boardSrc)d.boardSrc[id]='GitHub Discussions';render();toast(`プロジェクト「${r.name}」を開きました`);},
+  'proj-add-go':()=>{const f=S.projForm;if(!f.name.trim()||!f.path.trim())return;const d=D();const id='p'+Date.now();PROJ.push({id,name:f.name.trim()});if(d.auto)d.auto[id]={on:false,max:2};if(d.boardSrc)d.boardSrc[id]='GitHub Discussions';S.sheet=null;render();toast(`プロジェクト「${f.name.trim()}」を開きました`);},
+  'proj-open-recent':e=>{const r=RECENT_PROJS.find(x=>x.name===e.dataset.v);if(!r)return;const d=D();const id='p'+Date.now();PROJ.push({id,name:r.name});if(d.auto)d.auto[id]={on:false,max:2};if(d.pset)d.pset[id]={intake:'label',label:'',excl:[],mon:{interval:5,batch:10,retry:3,stale:30}};if(d.boardSrc)d.boardSrc[id]='GitHub Discussions';S.projFresh=id;render();toast(`プロジェクト「${r.name}」を開きました`);},
+  'pset-retry':e=>{const d=D();const id=e.dataset.v;if(d.pset&&!d.pset[id])d.pset[id]={intake:'label',label:'',excl:[],mon:{interval:5,batch:10,retry:3,stale:30}};if(d.auto&&!d.auto[id])d.auto[id]={on:false,max:2};S.projFresh=id;render();toast('プロジェクトの設定を読み込みました');},
   'proj-close':e=>{S.projCloseId=e.dataset.v;S.sheet={t:'proj-close'};renderOverlay();},
-  'proj-close-go':e=>{const d=D();if(e.dataset.v==='stop'){d.sessions.forEach(s=>{if(s.p===S.projCloseId&&s.st==='run'){s.st='paused';s.why='プロジェクトを閉じたため停止しました';}});}if(!S.projClosed.includes(S.projCloseId))S.projClosed.push(S.projCloseId);S.sheet=null;render();toast('プロジェクトを閉じました');},
-  'proj-reopen':e=>{S.projClosed=S.projClosed.filter(x=>x!==e.dataset.v);render();toast('プロジェクトを開きました');},
+  'proj-close-go':e=>{const d=D();if(e.dataset.v==='stop'){d.sessions.forEach(s=>{if(s.p===S.projCloseId&&s.st==='run'){s.st='paused';s.why='プロジェクトを閉じたため停止しました';}});}if(!S.projClosed.includes(S.projCloseId))S.projClosed.push(S.projCloseId);if(S.filter===S.projCloseId)S.filter='all';if(S.brP===S.projCloseId)S.brP='gwt';if(S.bnew.p===S.projCloseId)S.bnew.p=(PROJ.find(p=>!S.projClosed.includes(p.id))||{}).id||'';S.sheet=null;render();toast('プロジェクトを閉じました');},
+  'proj-reopen':e=>{S.projClosed=S.projClosed.filter(x=>x!==e.dataset.v);if(!S.bnew.p)S.bnew.p=e.dataset.v;render();toast('プロジェクトを開きました');},
   'tool-add-go':e=>{const d=D();const nm=e.dataset.v;const t=d.installable.find(x=>x.name===nm);d.installable=d.installable.filter(x=>x!==t);d.tools.push({id:'t'+Date.now(),name:t.name,ver:t.ver,latest:t.ver});S.sheet=null;render();toast(`${t.name} を導入しました`);},
   /* 検索 */
   'srch-mode':e=>{S.srch.mode=e.dataset.v;render();},
@@ -3186,7 +3282,7 @@ const ACT={
   'srch-all':e=>{S.srch.scope=e.dataset.v==='on'?new Set(SRCH_K):new Set();render();},
   'srch-try':e=>{S.srch.q=e.dataset.v;render();},
   'srch-clear':()=>{S.srch.q='';render();document.querySelector('[data-in=srchq]')?.focus();},
-  'srch-go':e=>{const h=(S._hits||[])[+e.dataset.i];if(h)srchGo(h);},
+  'srch-go':e=>{const h=(S._hits||[])[+e.dataset.i];if(h){const q=S.srch.q.trim();if(q)S.srchHist=[q,...S.srchHist.filter(x=>x!==q)].slice(0,6);srchGo(h);}},
   'idx-build':e=>{const ix=D().index[e.dataset.v];ix.st='building';ix.prog=0;render();toast(`${SRCH_L[e.dataset.v]}の索引を作り始めました`);},
   'goto-topic':e=>gotoTopic(e.dataset.v),
   /* 通知 */
@@ -3197,19 +3293,20 @@ const ACT={
     else if(g.n)srchGo({go:{n:g.n,p:n.p}});
     else if(g.theme){S.theme=g.theme;S.themeSel=g.theme;S.isel=null;go('issues');}
     else if(g.topic)gotoTopic(g.topic);
-    else go(g.screen||'home');},
+    else{if(g.screen==='tools'&&g.tab)S.toolTab=g.tab;go(g.screen||'home');}},
   /* ログ */
   'log-src':e=>{S.log.src=e.dataset.v;render();},
   'log-lv':e=>{S.log.lv=e.dataset.v;render();},
   'log-reset':()=>{S.log.lv='all';S.log.q='';render();},
-  'log-copy':e=>{const L=S.log;const lines=L.src==='host'?D().hostLogs:(D().logs[L.p]||[]);const l=lines[+e.dataset.i];const tx=l&&l.diag||'';copyText(tx);toast('診断をコピーしました');},
+  'log-copy':e=>{const L=S.log;const lines=L.src==='host'?D().hostLogs:(D().logs[L.p]||[]);const l=lines[+e.dataset.i];const tx=l&&l.diag||'';copyText(tx,'診断をコピーしました');},
   'diag-export':()=>toast('診断を書き出しました（~/.gwt/diagnostics/gwt-diag-20261204-1342.zip）'),
   /* ブランチ */
   'br-p':e=>{S.brP=e.dataset.v;S.fsSel=null;render();},
+  'wt-view':e=>{S.fsWt[S.brP]=e.dataset.v;S.fsSel=null;render();setTimeout(()=>document.getElementById('fsview')?.scrollIntoView({block:'start'}),30);},
   'wt-clean':e=>{const r=D().repos[S.brP];const w=r.wts.find(x=>x.dir===e.dataset.v);if(!w||!wtState(S.brP,w).ok)return;r.wts=r.wts.filter(x=>x!==w);render();toast(`${r.path}/${w.dir} を片付けました`);},
   'fs-dir':e=>{const k=S.brP+':'+e.dataset.v;S.fsOpen.has(k)?S.fsOpen.delete(k):S.fsOpen.add(k);render();},
   'fs-file':e=>{S.fsSel=e.dataset.v;render();},
-  'fs-copy':e=>{copyText(e.dataset.v);toast('パスをコピーしました');},
+  'fs-copy':e=>{copyText(e.dataset.v,'パスをコピーしました');},
   'mig-open':()=>{S.mig={step:'confirm',prog:0};S.sheet={t:'migrate'};renderOverlay();},
   'mig-go':()=>{const d=D();S.mig={step:'run',prog:0};const ns=d.sessions.filter(s=>s.p==='ns');const prev=ns.map(s=>s.st);ns.forEach(s=>{s.st='paused';s.why='移行のため一時停止しています';});render();
     const t=setInterval(()=>{S.mig.prog+=5;if(S.mig.prog>=100){clearInterval(t);const r=d.repos.ns;r.kind='bare';r.migratedAt=NOW;
@@ -3217,15 +3314,19 @@ const ACT={
       ns.forEach((s,k)=>{s.st=prev[k];s.why=prev[k]==='decide'?'判断を待っています：新しい API への切り替え時期':null;});S.mig.step='done';render();if(!S.sheet)toast('notes-sync を Bare＋Worktree に移行しました');}
       else if(S.sheet&&S.sheet.t==='migrate')renderOverlay();},150);},
   /* リリース */
-  'rel-check':()=>{S.rel.st='checking';render();setTimeout(()=>{S.rel.st='avail';S.rel.checkedAt=NOW;S.rel.open.add('9.5.0');
+  'rel-check':()=>{const R=S.rel;R.st='checking';render();setTimeout(()=>{R.checkedAt=NOW;
+    if(R.ver==='9.5.0'){R.st='latest';render();return;}
+    R.st='avail';R.open.add('9.5.0');
     const d=DN;if(!d.notes.find(n=>n.id==='n-upd'))d.notes.unshift({id:'n-upd',cat:'info',p:'*',f:'tsumugi',t:'gwt 9.5.0 の更新があります',at:NOW,day:'今日',unread:true,go:{screen:'release'}});render();},1200);},
   'rel-stoprun':()=>{S.rel.stopRun=!S.rel.stopRun;render();},
   'rel-open':e=>{const v=e.dataset.v;S.rel.open.has(v)?S.rel.open.delete(v):S.rel.open.add(v);render();},
   'rel-apply':()=>{const R=S.rel;const busy=busyAgents();if(busy.length&&!R.stopRun)return;
     R.paused=busy.length;busy.forEach(s=>{s.st='paused';s.why='更新の適用のため一時停止しています';});R.st='applying';R.prog=0;S.sheet={t:'update'};render();
-    const t=setInterval(()=>{R.prog+=10;if(R.prog>=100){clearInterval(t);R.ver='9.5.0';R.st='latest';R.applied=NOW+':00';R.stopRun=false;busy.forEach(s=>{s.st='run';s.why=null;});render();}else if(S.sheet&&S.sheet.t==='update')renderOverlay();},300);},
+    const t=setInterval(()=>{R.prog+=10;if(R.prog>=100){clearInterval(t);R.ver='9.5.0';R.st='latest';R.applied=NOW+':00';R.stopRun=false;R.resumed=R.paused||0;R.reserved=false;busy.forEach(s=>{s.st='run';s.why=null;});render();}else if(S.sheet&&S.sheet.t==='update')renderOverlay();},300);},
+  'rel-reserve':()=>{S.rel.reserved=true;render();toast('次回起動時に 9.5.0 へ更新します');},
+  'rel-unreserve':()=>{S.rel.reserved=false;render();toast('次回起動時の更新を取り消しました');},
   /* 稼働指標 */
-  'url-copy':()=>{copyText('http://127.0.0.1:17337');toast('URL をコピーしました');},
+  'url-copy':()=>{copyText('http://127.0.0.1:17337','URL をコピーしました');},
   'proc-open':()=>{S.sheet={t:'proc'};renderOverlay();},
   'proc-sort':e=>{S.procSort=e.dataset.v;renderOverlay();},
   'proc-go':e=>{S.monView='sess';S.ssel=e.dataset.v;go('monitor');if(isMobile()){S.sheet={t:'sess',v:e.dataset.v};renderOverlay();}},
@@ -3265,6 +3366,7 @@ function assignPm(newId){
   const tp=d.plan[old];d.plan[old]=d.plan[newId]||[];d.plan[newId]=tp||[];
   if(!d.pmEnv.some(id=>(d.envs.find(e=>e.id===id)||{}).tool===nw.tool)){const c=d.envs.filter(e=>e.tool===nw.tool).map(e=>e.id);if(c.length)d.pmEnv=c;}
   d.pm=newId;
+  const t0=(d.topics||[]).find(t=>(t.scope||[]).includes('*')&&!t.resolved)||(d.topics||[]).find(t=>(t.scope||[]).includes('*'));if(t0)t0.msgs.push({f:'sys',t:`PM が ${an(old)} から ${an(newId)} に交代しました`});
   const ps=d.sessions.find(s=>s.role==='PM');if(ps){const e=d.envs.find(x=>x.id===d.pmEnv[0]);if(e)ps.env=e.name;ps.out.push(`${NOW} ${an(old)}から PM を引き継ぎました`);}
   if(d.notes)d.notes.unshift({id:'n-pm'+Date.now(),cat:'info',p:'*',f:newId,t:`PM を${an(old)}から${an(newId)}に替えました`,at:NOW,day:'今日',unread:false,go:{screen:'settings'}});
 }
@@ -3281,7 +3383,7 @@ Object.assign(ACT,{
   'pm-pick-go':()=>{if(!S.pmPick)return;S.pmConfirm=S.pmPick;S.sheet={t:'pm-confirm'};renderOverlay();},
   'ag-pm':e=>{if(e.dataset.v===D().pm)return;S.pmConfirm=e.dataset.v;S.sheet={t:'pm-confirm'};renderOverlay();},
   'pm-assign-go':()=>{const id=S.pmConfirm;assignPm(id);S.pmConfirm=null;S.pmPick='';S.sheet=null;render();toast(`${an(id)}を PM に指名しました`);},
-  'ag-out':e=>{const d=D();const id=e.dataset.v;const s=d.sessions.find(x=>x.a===id&&x.role!=='PM')||(id===d.pm?d.sessions.find(x=>x.role==='PM'):null);if(!s)return;S.termIn='';S.sheet={t:'out',v:s.id};renderOverlay();},
+  'ag-out':e=>{const d=D();const id=e.dataset.v;const s=sess(id)||d.sessions.find(x=>x.a===id&&x.role!=='PM')||(id===d.pm?d.sessions.find(x=>x.role==='PM'):null);if(!s)return;S.sheet={t:'out',v:s.id};renderOverlay();},
   'ag-move':e=>{const a=D().agents;const i=+e.dataset.i,j=i+(+e.dataset.d);if(j<0||j>=a.length)return;[a[i],a[j]]=[a[j],a[i]];render();
     document.querySelector(`[data-act=ag-move][data-i="${j}"][data-d="${e.dataset.d}"]`)?.focus();},
   'ord-move':e=>{const a=ordArr(e.dataset.k);const i=+e.dataset.i,j=i+(+e.dataset.d);if(!a||j<0||j>=a.length)return;[a[i],a[j]]=[a[j],a[i]];render();},
@@ -3290,7 +3392,7 @@ Object.assign(ACT,{
   /* エージェント */
   'agent-add-go':()=>{const f=S.agentForm;if(!f.name.trim())return;const d=D();const id='ag'+Date.now();AG[id]=f.name.trim();
     const env=(d.envs.find(e=>e.tool===f.tool)||{}).id||'e1';
-    d.agents.push({id,name:f.name.trim(),role:'実装',tool:f.tool,env,effort:'std',speed:'std',persona:'',envPri:null});d.idle.push(id);S.sheet=null;render();toast(`${f.name.trim()}を登録しました`);},
+    d.agents[f.pos==='top'?'unshift':'push']({id,name:f.name.trim(),role:'実装',tool:f.tool,env,effort:'std',speed:'std',persona:'',envPri:null});d.idle.push(id);S.sheet=null;render();toast(`${f.name.trim()}を登録しました。開始待ちの課題に割り当てられるようになりました`);},
   'agent-edit':e=>{const ag=agentOf(e.dataset.v);if(!ag)return;S.agentEdit=ag.id;
     S.agentEditForm={tool:ag.tool,effort:ag.effort||'std',speed:ag.speed||'std',persona:ag.persona||'',envPri:ag.envPri?[...ag.envPri]:null,avatar:ag.avatar?{...ag.avatar}:null};S.sheet={t:'agent-edit'};renderOverlay();},
   'ae-av':e=>{const f=S.agentEditForm;f.avatar=e.dataset.v===''?null:{c:+e.dataset.v};renderOverlay();},
@@ -3305,7 +3407,13 @@ Object.assign(ACT,{
   'agent-del-go':()=>{const d=D();const ag=agentOf(S.agentEdit);if(!ag||ag.id===d.pm||d.sessions.some(s=>s.a===ag.id))return;
     d.agents=d.agents.filter(a=>a!==ag);d.idle=d.idle.filter(x=>x!==ag.id);delete d.plan[ag.id];S.agentEdit=null;S.sheet=null;render();toast(`${ag.name}を削除しました`);},
   /* アカウント */
-  'acc-add':()=>{S.accWiz={step:1,kind:null,key:'',signed:false,who:'',name:'',installing:false,signing:false};S.sheet={t:'acc-add'};renderOverlay();},
+  'acc-add':()=>{S.accWiz={step:1,kind:null,key:'',signed:false,who:'',name:'',installing:false,signing:false,check:'',mkEnv:true};S.sheet={t:'acc-add'};renderOverlay();},
+  'env-add':()=>{S.envForm={name:'',prov:'grok',tool:'gb',spec:''};S.sheet={t:'env-add'};renderOverlay();},
+  'env-add-go':()=>{const f=S.envForm||{};const d=D();const k=kindOf(f.prov);const tname=(d.tools.find(t=>t.id===f.tool)||{}).name||'';const nm=f.name.trim()||((k?k.n:f.prov)+' プール');
+    d.envs.push({id:'e'+Date.now(),name:nm,via:tname?tname+' 経由':'',spec:f.spec.trim()||'モデル 既定',prov:f.prov,tool:f.tool,on:true});if(!d.provs[f.prov]&&k)d.provs[f.prov]=k.n;
+    S.sheet=null;S.envForm=null;S.toolTab='envs';render();toast(`実行環境「${nm}」を作りました`);},
+  'wiz-check':()=>{const w=S.accWiz;if(!w||w.key.trim().length<8)return;const key=w.key;w.check='checking';renderOverlay();setTimeout(()=>{if(S.accWiz!==w||w.key!==key||w.check!=='checking')return;w.check=w.key.trim().length>=12?'ok':'fail';if(S.sheet&&S.sheet.t==='acc-add')renderOverlay();},800);},
+  'wiz-mkenv':e=>{if(S.accWiz)S.accWiz.mkEnv=e.target.checked;},
   'wiz-kind':e=>{const w=S.accWiz;if(w.kind!==e.dataset.v)Object.assign(w,{kind:e.dataset.v,key:'',signed:false,who:'',name:''});renderOverlay();},
   'wiz-back':()=>{S.accWiz.step=Math.max(1,S.accWiz.step-1);renderOverlay();},
   'wiz-next':()=>{const w=S.accWiz;const d=D();if(w.step===3&&!w.name){const k=kindOf(w.kind);const n=d.accounts.filter(a=>a.prov===k.id).length+1;w.name=`${(d.provs[k.id]||k.n).replace(/（.*）/,'')} ${n}`;}w.step=Math.min(4,w.step+1);renderOverlay();},
@@ -3313,8 +3421,10 @@ Object.assign(ACT,{
     setTimeout(()=>{const nm=TOOLK[k.tool]?TOOLK[k.tool].n:k.n;if(!d.tools.some(t=>t.id===k.tool))d.tools.push({id:k.tool,name:nm,ver:k.ver||'1.0.0',latest:k.ver||'1.0.0'});d.installable=d.installable.filter(x=>x.name!==nm);w.installing=false;if(S.sheet&&S.sheet.t==='acc-add')renderOverlay();toast(`${nm} を導入しました`);},900);},
   'wiz-sign':()=>{const w=S.accWiz;w.signing=true;renderOverlay();setTimeout(()=>{w.signing=false;w.signed=true;w.who=kindOf(w.kind).id==='copilot'?'7th-dev':'dev4@7th.example';if(S.sheet&&S.sheet.t==='acc-add')renderOverlay();},900);},
   'wiz-add':()=>{const w=S.accWiz;const d=D();const k=kindOf(w.kind);if(!w.name.trim())return;const key=k.conn==='key';
-    d.accounts.push({id:'a'+Date.now(),prov:k.id,name:w.name.trim(),sign:'ok',use:key?null:0,reset:key?null:'明日 09:00',conn:key?'key':'oauth',keyTail:key?w.key.trim().slice(-4):null,who:key?null:w.who});
-    if(!d.provs[k.id])d.provs[k.id]=k.n;S.sheet=null;S.accWiz=null;render();toast(`${w.name.trim()} を追加しました`);},
+    d.accounts.push({id:'a'+Date.now(),prov:k.id,name:w.name.trim(),sign:'ok',use:key?null:0,reset:key?null:'明日 09:00',conn:key?'key':'oauth',keyTail:key?w.key.trim().slice(-4):null,who:key?null:w.who,unv:key&&w.check!=='ok'});
+    if(!d.provs[k.id])d.provs[k.id]=k.n;
+    let madeEnv='';if(w.mkEnv!==false&&!d.envs.some(e=>e.prov===k.id)){madeEnv=k.n+' プール';d.envs.push({id:'e'+Date.now(),name:madeEnv,via:((TOOLK[k.tool]||{}).n||k.n)+' 経由',spec:'モデル 既定',prov:k.id,tool:k.tool,on:true});}
+    S.sheet=null;S.accWiz=null;S.toolTab='accounts';render();toast(`${w.name.trim()} を追加しました${madeEnv?`（実行環境「${madeEnv}」も作りました）`:''}${key&&w.check!=='ok'?'（接続は未検証です）':''}`);},
   'acc-det':e=>{const a=D().accounts.find(x=>x.id===e.dataset.v);if(!a)return;S.accDet=a.id;S.accDetName=a.name;S.accDetKey='';S.sheet={t:'acc-det'};renderOverlay();},
   'acc-rename':()=>{const a=D().accounts.find(x=>x.id===S.accDet);const n=S.accDetName.trim();if(!a||!n)return;a.name=n;render();toast('表示名を変更しました');},
   'acc-signout':()=>{const a=D().accounts.find(x=>x.id===S.accDet);if(!a)return;a.sign='need';a.use=null;render();toast(a.conn==='key'?`${a.name} のキーを外しました`:`${a.name} からサインアウトしました`);},
@@ -3335,8 +3445,13 @@ Object.assign(ACT,{
     L.on=true;L.st='checking';render();setTimeout(()=>{L.st=L.tries===0?'fail':'ok';L.tries++;render();},900);},
   'login-retry':()=>{const L=S.loginItem;L.on=true;L.st='checking';render();setTimeout(()=>{L.st='ok';L.tries++;render();toast('ログイン項目に登録しました');},900);},
   'logs-host':()=>{S.log.src='host';S.log.lv='all';S.log.q='';go('logs');},
+  'pair-show':()=>{S.pairShow=true;S.pairAt=NOW;render();},
+  'pair-hide':()=>{S.pairShow=false;render();},
   'pair-new':()=>{S.pairCode=String(100+Math.floor(Math.random()*900))+' '+String(100+Math.floor(Math.random()*900));S.pairAt=NOW;render();toast('ペアリングのコードを作り直しました');},
-  'dev-revoke':e=>{const d=D();const v=d.devices.find(x=>x.id===e.dataset.v);d.devices=d.devices.filter(x=>x!==v);render();if(v)toast(`${v.name} の接続を失効させました`);},
+  'dev-revoke':e=>{S.sheet={t:'devrevoke',v:e.dataset.v};renderOverlay();},
+  'dev-revoke-go':()=>{const d=D();const v=d.devices.find(x=>x.id===(S.sheet&&S.sheet.v));d.devices=d.devices.filter(x=>x!==v);S.sheet=null;render();if(v)toast(`${v.name} の接続を失効させました`);},
+  'pair-approve':e=>{const v=S.pairPending.find(x=>x.id===e.dataset.v);if(!v)return;S.pairPending=S.pairPending.filter(x=>x!==v);D().devices.unshift({id:'dv'+Date.now(),name:v.name,st:'接続中',at:'たった今'});render();toast(`${v.name} の接続を承認しました`);},
+  'pair-deny':e=>{const v=S.pairPending.find(x=>x.id===e.dataset.v);S.pairPending=S.pairPending.filter(x=>x!==v);render();if(v)toast(`${v.name} の接続を拒否しました`);},
   'met-on':()=>{const m=S.metrics;m.on=!m.on;if(!m.on)m.offAt=NOW;render();toast(m.on?'常時計測を再開しました':'常時計測を止めました');},
   'met-auto':()=>{S.metrics.budget='';render();toast('予算を自動に戻しました');},
   /* 配布・フック */
@@ -3345,7 +3460,8 @@ Object.assign(ACT,{
   'dist-keep':e=>{const x=D().dist.find(y=>y.id===e.dataset.v);if(!x)return;x.st='ok';x.gen=x.want;x.why=null;x.what+='（手元を優先）';S.distOpen.delete(x.id);render();toast('手元の内容を優先にしました');},
   'hook-audit':()=>{const h=D().hooks;h.audit.at=NOW;render();toast(h.audit.issues?`監査しました：問題 ${h.audit.issues}件`:'監査しました：問題はありません');},
   'hook-repair':()=>{const h=D().hooks;h.skew=null;h.audit.issues=Math.max(0,h.audit.issues-1);if(!h.audit.issues)h.audit.st='ok';render();toast('フックを修復しました');},
-  'hook-trust':e=>{const h=D().hooks;const t=h.trust.find(x=>x.tool===e.dataset.v);if(t)t.st='ok';h.audit.issues=Math.max(0,h.audit.issues-1);if(!h.audit.issues)h.audit.st='ok';render();toast('フックを信頼しました');},
+  'hook-trust-ask':e=>{S.sheet={t:'hooktrust',v:e.dataset.v};renderOverlay();},
+  'hook-trust-go':()=>{const h=D().hooks;const t=h.trust.find(x=>x.tool===(S.sheet&&S.sheet.v));if(t)t.st='ok';h.audit.issues=Math.max(0,h.audit.issues-1);if(!h.audit.issues)h.audit.st='ok';S.sheet=null;render();toast('フックを信頼しました');},
   'hook-toggle':e=>{const h=D().hooks;const u=h.user.find(x=>x.id===e.dataset.v);if(!u)return;u.on=!u.on;render();toast(u.on?'スクリプトを有効にしました':'スクリプトを無効にしました');},
   'hook-del':e=>{const h=D().hooks;h.user=h.user.filter(x=>x.id!==e.dataset.v);h.slow=h.slow.filter(x=>x.id!==e.dataset.v);render();toast('スクリプトを削除しました');},
   'hook-add':()=>{const f=S.hookForm;const p=f.path.trim();if(!p)return;D().hooks.user.push({id:'h'+Date.now(),timing:f.timing,path:p,on:true});f.path='';render();toast('スクリプトを追加しました');},
@@ -3357,6 +3473,7 @@ Object.assign(ACT,{
   /* 不具合の報告 */
   'bug-open':e=>{const ctx=e.dataset.v;const n=+e.dataset.n||null;S.bug={tab:'new',ctx,n,what:ctx==='monitor'?`#${n} のセッションが起動できず、自動の再試行を続けても直りません。`:'',sending:false};S.sheet={t:'bug',front:ctx==='monitor'};renderOverlay();},
   'bug-tab':e=>{S.bug.tab=e.dataset.v;if(e.dataset.v==='hist')S.bug.ctx=S.bug.ctx==='monitor'?'monitor-h':S.bug.ctx;renderOverlay();},
+  'bug-att':e=>{S.bugOff[e.dataset.v]=!S.bugOff[e.dataset.v];renderOverlay();},
   'bug-send':()=>{const b=S.bug;const d=D();if(!b.what.trim()||b.sending)return;b.sending=true;renderOverlay();
     setTimeout(()=>{d.bugs.unshift({id:'bg'+Date.now(),t:b.what.trim().split('\n')[0].slice(0,40),at:'今日 '+NOW,st:'sent',ref:'gwt #'+(8302+d.bugs.length)});Object.assign(b,{sending:false,what:'',tab:'hist',ctx:b.ctx==='monitor'?'monitor-h':b.ctx});if(S.sheet&&S.sheet.t==='bug')renderOverlay();toast('報告を送りました');},900);},
   'bug-resend':e=>{const x=D().bugs.find(y=>y.id===e.dataset.v);if(!x)return;x.st='sent';x.ref='gwt #8301';renderOverlay();toast('送り直しました');},
@@ -3387,27 +3504,30 @@ document.addEventListener('click',ev=>{
 document.addEventListener('input',ev=>{
   const el=ev.target;const k=el.dataset.in;if(!k)return;
   if(k==='draft'){S.draft.text=el.value;syncComposer();el.style.height='auto';el.style.height=Math.min(el.scrollHeight,200)+'px';}
-  else if(k==='free'){const id=el.dataset.q;S.free[id]=el.value;const can=S.choice[id]!=null||el.value.trim();
-    document.querySelectorAll(`[data-act=answer][data-q="${id}"]`).forEach(b=>b.disabled=!can);document.querySelectorAll(`[data-reason="${id}"]`).forEach(r=>r.hidden=!!can);}
+  else if(k==='free'){const id=el.dataset.q;S.free[id]=el.value;if(el.value.trim()&&S.choice[id]!=null){delete S.choice[id];document.querySelectorAll(`[data-act=opt][data-q="${id}"]`).forEach(b=>b.setAttribute('aria-checked','false'));}
+    const can=S.choice[id]!=null||el.value.trim();
+    document.querySelectorAll(`[data-act=answer][data-q="${id}"]`).forEach(b=>b.disabled=!can);document.querySelectorAll(`[data-reason="${id}"]`).forEach(r=>r.hidden=!!can);
+    document.querySelectorAll(`[data-sendans="${id}"]`).forEach(x=>x.textContent=el.value.trim()||(S.choice[id]!=null&&qitem(id)?qitem(id).opts[S.choice[id]]:'—'));}
   else if(k==='iq'){S.iq=el.value;const pos=el.selectionStart;render();const n=document.querySelector('[data-in=iq]');n.focus();n.setSelectionRange(pos,pos);}
   else if(k==='breply'){S.breply[el.dataset.v]=el.value;const b=el.closest('.rbox').querySelector('[data-act=breply-send]');b.disabled=!el.value.trim();}
-  else if(k==='bnew-t'){S.bnew.t=el.value;document.querySelectorAll('[data-act=bpost]').forEach(b=>b.disabled=!el.value.trim());}
+  else if(k==='bnew-t'){S.bnew.t=el.value;document.querySelectorAll('[data-act=bpost]').forEach(b=>b.disabled=!el.value.trim()||!S.bnew.p);}
   else if(k==='specq'){S.specQ=el.value;const pos=el.selectionStart;render();const n=document.querySelector('[data-in=specq]');if(n){n.focus();n.setSelectionRange(pos,pos);}}
-  else if(k==='ag-name'){S.agentForm.name=el.value;document.querySelectorAll('[data-act=agent-add-go]').forEach(b=>b.disabled=!el.value.trim());}
+  else if(k==='ag-name'){if(S.agentForm){S.agentForm.name=el.value;document.querySelectorAll('[data-act=agent-add-go]').forEach(b=>b.disabled=!el.value.trim());}}
   else if(k==='set-ev-k'||k==='set-ev-v'){if(k==='set-ev-k')S.evK=el.value;else S.evV=el.value;document.querySelectorAll('[data-act=set-envvar-add]').forEach(b=>b.disabled=!(S.evK.trim()&&S.evV.trim()));}
   else if(k==='set-dis-v'){S.disV=el.value;document.querySelectorAll('[data-act=set-disabled-add]').forEach(b=>b.disabled=!el.value.trim());}
   else if(k==='set-prof-name'){S.profName=el.value;document.querySelectorAll('[data-act=set-prof-add]').forEach(b=>b.disabled=!el.value.trim());}
-  else if(k==='term-in'){S.termIn=el.value;document.querySelectorAll('[data-act=term-send]').forEach(b=>b.disabled=!el.value.trim());}
-  else if(k==='pj-name'){S.projForm.name=el.value;document.querySelectorAll('[data-act=proj-add-go]').forEach(b=>b.disabled=!el.value.trim());}
-  else if(k==='pj-path'){S.projForm.path=el.value;}
+  else if(k==='term-in'){S.termDrafts[el.dataset.v]=el.value;document.querySelectorAll('[data-act=term-send]').forEach(b=>b.disabled=!el.value.trim());}
+  else if(k==='pj-name'){S.projForm.name=el.value;const ok=el.value.trim()&&S.projForm.path.trim();document.querySelectorAll('[data-act=proj-add-go]').forEach(b=>b.disabled=!ok);document.querySelectorAll('[data-pj-why]').forEach(r=>r.hidden=!!ok);}
+  else if(k==='pj-path'){S.projForm.path=el.value;const ok=el.value.trim()&&S.projForm.name.trim();document.querySelectorAll('[data-act=proj-add-go]').forEach(b=>b.disabled=!ok);document.querySelectorAll('[data-pj-why]').forEach(r=>r.hidden=!!ok);}
   else if(k==='srchq'||k==='logq'||k==='setup-pmname'){if(k==='srchq')S.srch.q=el.value;else if(k==='logq')S.log.q=el.value;else S.setup.pmName=el.value;if(ev.isComposing)return;const pos=el.selectionStart;render();const n=document.querySelector(`[data-in=${k}]`);if(n){n.focus();n.setSelectionRange(pos,pos);}}  else if(k==='set-datadir'){S.settings.dataDir=el.value;}
   else if(k==='set-wtroot'){S.settings.wtRoot=el.value;}
   else if(k==='set-timeout'){S.settings.timeout=el.value;}
   else if(k==='set-retry'){S.settings.retry=el.value;}
   else if(k==='set-model'){S.settings.model=el.value;}
   else if(k==='set-hostmax'){const v=+el.value;if(v>=1)S.hostMax=v;}
-  else if(k==='wiz-key'||k==='wiz-name'){const w=S.accWiz;if(k==='wiz-key')w.key=el.value;else w.name=el.value;
-    const ok=k==='wiz-key'?w.key.trim().length>=8:!!w.name.trim();document.querySelectorAll('[data-act=wiz-next],[data-act=wiz-add]').forEach(b=>b.disabled=!ok);document.querySelectorAll('[data-wiz-why]').forEach(r=>r.hidden=ok);}
+  else if(k==='wiz-key'||k==='wiz-name'){const w=S.accWiz;if(!w)return;if(k==='wiz-key'){const st=w.check;w.key=el.value;if(st){w.check='';const pos=el.selectionStart;renderOverlay();const n=document.querySelector('[data-in=wiz-key]');if(n){n.focus();n.setSelectionRange(pos,pos);}}}else w.name=el.value;
+    const ok=k==='wiz-key'?w.key.trim().length>=8:!!w.name.trim();document.querySelectorAll('[data-act=wiz-next],[data-act=wiz-add]').forEach(b=>b.disabled=!ok);document.querySelectorAll('[data-wiz-why]').forEach(r=>r.hidden=ok);
+    if(k==='wiz-key')document.querySelectorAll('[data-act=wiz-check]').forEach(b=>b.disabled=!(w.key.trim().length>=8&&w.check!=='checking'));}
   else if(k==='acc-name'){S.accDetName=el.value;const a=D().accounts.find(x=>x.id===S.accDet);document.querySelectorAll('[data-act=acc-rename]').forEach(b=>b.disabled=!(el.value.trim()&&a&&el.value.trim()!==a.name));}
   else if(k==='acc-key'){S.accDetKey=el.value;document.querySelectorAll('[data-act=acc-key-save]').forEach(b=>b.disabled=el.value.trim().length<8);}
   else if(k==='ae-persona'){S.agentEditForm.persona=el.value;const n=[...el.value].length;const over=n>PERSONA_MAX;const pc=document.getElementById('pcount');
@@ -3425,6 +3545,8 @@ document.addEventListener('input',ev=>{
     const pv=document.querySelector('[data-bug-prev]');if(pv)pv.innerHTML=ok?esc(el.value):'<span class="faint">（まだ書かれていません）</span>';}
   else if(k==='iedit'){if(S.iedit)S.iedit.t=el.value;document.querySelectorAll('[data-act=iedit-save]').forEach(b=>b.disabled=!el.value.trim());}
   else if(k==='icomment'){S.icomment[el.dataset.v]=el.value;document.querySelectorAll(`[data-act=icomment-post][data-v="${el.dataset.v}"]`).forEach(b=>b.disabled=!el.value.trim());}
+  else if(k==='env-name'){if(S.envForm)S.envForm.name=el.value;}
+  else if(k==='env-spec'){if(S.envForm)S.envForm.spec=el.value;}
 });
 let composing=false;
 document.addEventListener('compositionstart',()=>{composing=true;});
@@ -3436,14 +3558,21 @@ document.addEventListener('change',ev=>{
   else if(k==='bnew-p'){S.bnew.p=el.value;S.sheet?renderOverlay():render();}
   else if(k==='bnew-type'){S.bnew.type=el.value;}
   else if(k==='acc-prov'){S.accProv=el.value;}
-  else if(k==='ln-a'){S.launchForm.a=el.value;}
-  else if(k==='ln-p'){S.launchForm.p=el.value;}
+  else if(k==='ln-a'){S.launchForm.a=el.value;renderOverlay();}
+  else if(k==='ln-p'){S.launchForm.p=el.value;S.launchForm.n='';renderOverlay();}
+  else if(k==='ln-branchname'){S.launchForm.branchName=el.value;}
   else if(k==='ln-target'){S.launchForm.target=el.value;renderOverlay();}
   else if(k==='ln-n'){S.launchForm.n=el.value;}
   else if(k==='ln-where'){S.launchForm.where=el.value;}
-  else if(k==='ln-branch'){S.launchForm.branch=el.value;}
-  else if(k==='ag-tool'){S.agentForm.tool=el.value;}
-  else if(k==='ag-env'){S.agentForm.env=el.value;}
+  else if(k==='ln-branch'){S.launchForm.branch=el.value;renderOverlay();}
+  else if(k==='ag-tool'){if(S.agentForm){S.agentForm.tool=el.value;renderOverlay();}}
+  else if(k==='ag-pos'){if(S.agentForm)S.agentForm.pos=el.value;}
+  else if(k==='issue-agent'){if(el.value)S.issueAgent[el.dataset.v]=el.value;else delete S.issueAgent[el.dataset.v];}
+  else if(k==='env-name'){if(S.envForm)S.envForm.name=el.value;}
+  else if(k==='env-prov'){if(S.envForm)S.envForm.prov=el.value;}
+  else if(k==='env-tool'){if(S.envForm)S.envForm.tool=el.value;}
+  else if(k==='env-spec'){if(S.envForm)S.envForm.spec=el.value;}
+  else if(k==='ag-env'){if(S.agentForm)S.agentForm.env=el.value;}
   else if(k==='ae-tool'){if(S.agentEditForm)S.agentEditForm.tool=el.value;}
   else if(k==='ae-env'){if(S.agentEditForm)S.agentEditForm.env=el.value;}
   else if(k==='set-shell'){S.settings.shell=el.value;}
@@ -3466,7 +3595,7 @@ document.addEventListener('change',ev=>{
 document.addEventListener('keydown',ev=>{
   if(ev.key==='Escape'){if(S.menu){S.menu=null;render();}else if(S.sheet){S.sheet=null;renderOverlay();}}
   if(ev.key==='Enter'&&(ev.metaKey||ev.ctrlKey)&&ev.target.dataset.in==='draft'){ev.preventDefault();ACT.send();}
-  if((ev.key==='Enter'||ev.key===' ')&&ev.target.getAttribute&&ev.target.getAttribute('role')==='button'&&ev.target.dataset.act&&ev.target.tagName!=='BUTTON'){ev.preventDefault();ev.target.click();}
+  if((ev.key==='Enter'||ev.key===' ')&&ev.target.dataset&&ev.target.dataset.act&&!['BUTTON','INPUT','TEXTAREA','SELECT','A'].includes(ev.target.tagName)&&((ev.target.getAttribute&&ev.target.getAttribute('role')==='button')||(ev.target.hasAttribute&&ev.target.hasAttribute('tabindex')))){ev.preventDefault();ev.target.click();}
   if(ev.key==='Enter'&&ev.target.dataset&&ev.target.dataset.in==='term-in'){ev.preventDefault();const b=document.querySelector('[data-act=term-send]');if(b&&!b.disabled)b.click();}
 });
 let wasMobile=isMobile();
