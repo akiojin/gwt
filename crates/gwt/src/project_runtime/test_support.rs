@@ -847,15 +847,19 @@ impl OwnerRuntimeProbe {
             .capability_token
             .as_ref()
             .expect("captured agent bearer");
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-        let _url = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let _url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             self.issuer.hook_forward_url(),
         );
-        let _token =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, token);
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _token = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            token,
+        );
+        let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             gwt_agent::runtime_state_path(&gwt_core::paths::gwt_sessions_dir(), &session.id),
         );

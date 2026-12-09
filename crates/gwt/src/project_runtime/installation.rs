@@ -2617,9 +2617,10 @@ pub fn local_issue_monitor_fallback_commit_count() -> usize {
 }
 pub fn local_issue_monitor_fallback_projection_timeout() -> std::time::Duration {
     #[cfg(any(test, feature = "test-gh-guard"))]
-    if let Some(timeout) = std::env::var_os("GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS")
-        .and_then(|value| value.to_string_lossy().parse::<u64>().ok())
-        .filter(|timeout| *timeout <= 60_000)
+    if let Some(timeout) =
+        gwt_core::env::var_os("GWT_TEST_ISSUE_MONITOR_FALLBACK_PROJECTION_TIMEOUT_MS")
+            .and_then(|value| value.to_string_lossy().parse::<u64>().ok())
+            .filter(|timeout| *timeout <= 60_000)
     {
         return std::time::Duration::from_millis(timeout);
     }

@@ -2551,7 +2551,7 @@ fn leave_owner_fresh_activated_before_projection_commit(fixture: &OwnerFreshLaun
         )
         .unwrap();
     probe.with_agent_environment(|| {
-        let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
+        let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
         probe
             .issuer
             .promote_prepared(&token, &fixture.pending.binding)
@@ -4102,7 +4102,7 @@ fn fresh_execution_prevalidation_conflict_leaves_work_writable_and_retains_candi
     let mut pending = fixture.pending.clone();
     pending.request.principal_id = "mismatched-process-local-principal".into();
     let result = probe.with_agent_environment(|| {
-        let token = std::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
+        let token = gwt_core::env::var(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV).unwrap();
         gwt::project_runtime::continuation::finalize_fresh_execution_launch(
             &pending,
             probe.active_session.as_ref(),
