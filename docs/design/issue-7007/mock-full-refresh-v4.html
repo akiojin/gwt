@@ -1703,8 +1703,9 @@ S.themeMode=(()=>{try{return localStorage.getItem('gwt-v4-theme')}catch(e){retur
 const D=()=>S.mode==='empty'?DE:DN;
 const down=p=>S.mode==='error'&&p==='ns';            // 取得できないプロジェクト
 const inF=p=>p==='*'?true:(S.filter==='all'?!S.projClosed.includes(p):S.filter===p);
-const scopeIn=sc=>S.filter==='all'||sc.includes('*')||sc.includes(S.filter);
+const scopeIn=sc=>S.filter==='all'?sc.some(inF):sc.includes('*')||sc.includes(S.filter);
 const sess=id=>D().sessions.find(s=>s.id===id);
+const busyOf=a=>D().sessions.find(s=>s.a===a.id&&s.role!=='PM'&&['run','decide','input','env'].includes(s.st));
 const issue=n=>D().issues.find(i=>i.n===n);
 const qitem=id=>D().queue.find(q=>q.id===id);
 const qdone=id=>D().answered.find(q=>q.id===id);
@@ -2124,7 +2125,7 @@ function issueDetail(i){
     ${done&&th?`<div class="sub-h">親テーマ</div><button class="qi parent" data-act="theme-open-from" data-v="${th.id}">${ic('layers','s14')}<span>${esc(th.t)}<br><span class="faint"><span class="mono">${esc(pn(th.p))} #${th.gh}</span>・テーマの詳細へ</span></span></button>`:''}
     ${done?`<div class="sub-h">配下</div><p class="faint" style="font-size:12px">子課題は、この課題の本文のチェックリストで管理しています${tasks.length?`（${tasks.length}件中 ${tDone}件完了）`:''}。</p>`:''}
     ${ss.length?`<div class="sub-h">担当<span class="faint" style="font-weight:400">${ss.length>1?'同居 '+ss.length+'人':''}</span></div>
-      <div class="asg">${ss.map(x=>`<div class="ar">${av(x.a)}<div class="a1"><b style="font-weight:500">${esc(an(x.a))}</b><span class="faint">${esc(x.role)}</span>${toolTag(agentTool(x.a))}<span style="flex:1"></span>${stTag(x.st)}</div><div class="a2">${x.why?esc(x.why):'<span class="mono">'+esc(x.id)+'</span>'}<button class="btn sm ghost" data-act="ag-out" data-v="${x.a}">${ic('term','s12')}出力と入力</button></div></div>`).join('')}
+      <div class="asg">${ss.map(x=>`<div class="ar">${av(x.a)}<div class="a1"><b style="font-weight:500">${esc(an(x.a))}</b><span class="faint">${esc(x.role)}</span>${toolTag(agentTool(x.a))}<span style="flex:1"></span>${stTag(x.st)}</div><div class="a2">${x.why?esc(x.why):'<span class="mono">'+esc(x.id)+'</span>'}<button class="btn sm ghost" data-act="ag-out" data-v="${x.id}">${ic('term','s12')}出力と入力</button></div></div>`).join('')}
       ${res?`<div class="res-line">${ic('device','s14')}${esc(res.name)}：${esc(an(sess(res.holder).a))}が使用中${res.waiting.length?'・'+res.waiting.map(w=>esc(an(sess(w).a))).join('、')+'が待ち':''}</div>`:''}</div>`:''}
     ${qs.length?`<div class="sub-h">未解決の疑問<span class="faint" style="font-weight:400">${qs.length}件</span></div><div class="qidx">${qs.map(b=>`<button class="qi" data-act="goto-post" data-v="${b.id}">${stSvg('wait')}<span>${esc(b.t)}<br><span class="faint">${esc(an(b.a))}・${esc(b.ago)}</span></span></button>`).join('')}</div>`:''}
     ${(()=>{const links=specLinksOf(i);return `<div class="sub-h">仕様<span class="faint" style="font-weight:400">関連する仕様</span></div>${links.length?`<div class="qidx">${links.map(sp=>`<button class="qi" data-act="goto-spec" data-v="${sp.id}" data-p="${i.p}" data-n="${i.n}">${ic('clip','s14')}<span>${esc(sp.title)}<br><span class="faint"><span class="mono">${esc(sp.id)}</span>・v${sp.ver}</span></span></button>`).join('')}</div>`:'<p class="faint" style="font-size:12px">この課題に出典の仕様はありません。</p>'}`;})()}
@@ -2291,7 +2292,7 @@ function vBoard(){
   const nb=S.bnew;
   const newForm=`<div class="newpost"><div class="fieldrow"><select class="sel" data-in="bnew-p" aria-label="投稿先のプロジェクト">${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>`<option value="${p.id}" ${nb.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><select class="sel" data-in="bnew-type" aria-label="投稿の種類">${['疑問','所見','報告'].map(t=>`<option ${nb.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
     <textarea class="free" rows="4" data-in="bnew-t" placeholder="エージェントに共有したいこと" aria-label="投稿の本文">${esc(nb.t)}</textarea>
-    <button class="btn primary" data-act="bpost" ${nb.t.trim()?'':'disabled'}>${esc(pn(nb.p))} に投稿する</button>
+    <button class="btn primary" data-act="bpost" ${nb.t.trim()&&nb.p?'':'disabled'}>${nb.p?esc(pn(nb.p))+' に投稿する':'投稿先のプロジェクトがありません'}</button>
     ${nb.t.trim()?'':'<p class="reason">本文を書くと投稿できます。</p>'}
     ${down(nb.p)?`<p class="reason pending">${ic('clock','s14')}notes-sync に接続できないため、送信待ちとして預かります。</p>`:''}</div>`;
   return `<div class="board"><div class="bmain" data-sk="bmain">
@@ -3028,16 +3029,16 @@ function renderOverlay(){
       ${s.st==='paused'?'<p class="reason" style="padding:0 14px 12px">一時停止中です。入力を送ると、同じ会話の続きから再開します。</p>':''}`;}
     else if(sh.t==='launch'){title='エージェントを起動';const d=D();const f=S.launchForm;
       const waitIssues=d.issues.filter(i=>issueSt(i)==='wait'&&!S.projClosed.includes(i.p));
-      const busyOf=a=>d.sessions.find(s=>s.a===a.id&&s.role!=='PM'&&['run','decide','input','env'].includes(s.st));
+      const lnAg=d.agents.find(a=>a.id===f.a&&a.id!==d.pm&&!busyOf(a));
       body=`<div style="display:flex;flex-direction:column;gap:12px">
-      <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">エージェント<select class="sel" data-in="ln-a">${d.agents.filter(a=>a.id!==d.pm).map(a=>{const b=busyOf(a);return `<option value="${a.id}" ${f.a===a.id?'selected':''} ${b?'disabled':''}>${esc(a.name)}${b?`（担当中：#${b.n}）`:''}</option>`;}).join('')}</select></label>
+      <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">エージェント<select class="sel" data-in="ln-a">${f.a?'':'<option value="" selected disabled>起動できるエージェントがいません</option>'}${d.agents.filter(a=>a.id!==d.pm).map(a=>{const b=busyOf(a);return `<option value="${a.id}" ${f.a===a.id?'selected':''} ${b?'disabled':''}>${esc(a.name)}${b?`（担当中：#${b.n}）`:''}</option>`;}).join('')}</select></label>
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">対象<select class="sel" data-in="ln-target"><option value="free" ${f.target==='free'?'selected':''}>単発の作業（課題なし）</option><option value="issue" ${f.target==='issue'?'selected':''}>課題を指定する</option></select></label>
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">プロジェクト<select class="sel" data-in="ln-p">${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>`<option value="${p.id}" ${f.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
       ${f.target==='issue'?`<label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">課題<select class="sel" data-in="ln-n">${waitIssues.filter(i=>i.p===f.p).map(i=>`<option value="${i.p}:${i.n}" ${f.n===i.p+':'+i.n?'selected':''}>${esc(pn(i.p))} #${i.n} ${esc(i.t)}</option>`).join('')||'<option value="">開始待ちの課題はありません</option>'}</select></label>`:''}
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">実行場所<select class="sel" data-in="ln-where"><option value="host" ${f.where==='host'?'selected':''}>この端末（Host）</option><option value="docker" ${f.where==='docker'?'selected':''}>Docker</option></select></label>
       <label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">ブランチ<select class="sel" data-in="ln-branch"><option value="new" ${f.branch==='new'?'selected':''}>新規に作る</option><option value="existing" ${f.branch==='existing'?'selected':''}>既存のブランチで続ける</option></select></label>
       ${f.branch==='existing'?`<label style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">ブランチ名<select class="sel" data-in="ln-branchname">${((d.repos&&d.repos[f.p]&&d.repos[f.p].branches)||[{name:'develop'},{name:'main'}]).map(b=>`<option value="${esc(b.name)}" ${f.branchName===b.name?'selected':''}>${esc(b.name)}</option>`).join('')}</select></label>`:''}
-      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="launch-go">起動する</button></div></div>`;}
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="launch-go" ${lnAg?'':'disabled'}>起動する</button></div></div>`;}
     else if(sh.t==='hooktrust'){const h=D().hooks;const t=h.trust.find(x=>x.tool===sh.v);title='フックを信頼する';
       body=t?`<div class="stack"><p class="prose">${esc(TOOLK[t.tool].n)} のフックを信頼しますか？</p><p class="prose muted" style="font-size:13px">対象：<span class="mono">${esc(t.where)}</span><br>信頼すると、このツールのフック（コマンドの実行前後に差し込まれる処理）が、この端末で動くようになります。内容に心当たりがない場合は、信頼しないでください。</p>
         <div class="sheet-foot"><button class="btn" data-act="sheet-close">やめる</button><button class="btn primary" data-act="hook-trust-go">信頼する</button></div></div>`:'';}
@@ -3114,7 +3115,7 @@ function renderOverlay(){
 function vBoardForm(){const nb=S.bnew;
   return `<div class="newpost"><div class="fieldrow"><select class="sel" data-in="bnew-p" aria-label="投稿先のプロジェクト">${PROJ.filter(p=>!S.projClosed.includes(p.id)).map(p=>`<option value="${p.id}" ${nb.p===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select><select class="sel" data-in="bnew-type" aria-label="投稿の種類">${['疑問','所見','報告'].map(t=>`<option ${nb.type===t?'selected':''}>${t}</option>`).join('')}</select></div>
   <textarea class="free" rows="5" data-in="bnew-t" placeholder="エージェントに共有したいこと" aria-label="投稿の本文">${esc(nb.t)}</textarea>
-  <button class="btn primary lg" data-act="bpost" ${nb.t.trim()?'':'disabled'}>${esc(pn(nb.p))} に投稿する</button>${nb.t.trim()?'':'<p class="reason">本文を書くと投稿できます。</p>'}</div>`;}
+  <button class="btn primary lg" data-act="bpost" ${nb.t.trim()&&nb.p?'':'disabled'}>${nb.p?esc(pn(nb.p))+' に投稿する':'投稿先のプロジェクトがありません'}</button>${nb.t.trim()?'':'<p class="reason">本文を書くと投稿できます。</p>'}</div>`;}
 
 /* ======================================================================
    操作
@@ -3221,7 +3222,7 @@ const ACT={
   bconsult:e=>{const b=D().board.find(x=>x.id===e.dataset.v);consultQuote(`掲示板・${pn(b.p)}${b.n?' #'+b.n:''} ${an(b.a)}の${b.type}：${b.t}`,[b.p]);},
   'goto-post':e=>{S.btab='all';S.bflash=e.dataset.v;S.sheet=null;go('board');setTimeout(()=>{document.getElementById('post-'+e.dataset.v)?.scrollIntoView({block:'center'});},30);setTimeout(()=>{S.bflash=null;render();},1600);},
   'bnew-sheet':()=>{S.sheet={t:'bnew'};renderOverlay();},
-  bpost:()=>{const nb=S.bnew;if(!nb.t.trim())return;const d=D();const post={id:'p'+Date.now(),p:nb.p,type:nb.type,a:'me',n:null,ago:NOW,t:nb.t.trim(),replies:[]};
+  bpost:()=>{const nb=S.bnew;if(!nb.t.trim()||!nb.p||S.projClosed.includes(nb.p))return;const d=D();const post={id:'p'+Date.now(),p:nb.p,type:nb.type,a:'me',n:null,ago:NOW,t:nb.t.trim(),replies:[]};
     if(down(nb.p)){d.pending.unshift(post);toast('送信待ちとして預かりました');}else{d.board.unshift(post);toast('投稿しました');}
     S.bnew={p:nb.p,type:nb.type,t:''};S.sheet=null;
     const vis=S.btab==='all'||S.btab===nb.type||(S.btab==='open'&&nb.type==='疑問');
@@ -3241,7 +3242,6 @@ const ACT={
   'spec-issue':e=>{srchGo({go:{p:'gwt',n:+e.dataset.v}});},
   'back-issue':()=>{const f=S.specFrom;S.specFrom=null;if(f)srchGo({go:{p:f.p,n:f.n}});else go('issues');},
   'agent-add':()=>{S.agentForm={name:'',tool:S.settings.defTool,env:'e1'};S.sheet={t:'agent-add'};renderOverlay();},
-  'agent-add-go':()=>{const f=S.agentForm;if(!f.name.trim())return;const d=D();const id='ag'+Date.now();AG[id]=f.name.trim();const rec={id,name:f.name.trim(),role:'実装',tool:f.tool,env:f.env};if(f.pos==='top')d.agents.unshift(rec);else d.agents.push(rec);d.idle.push(id);S.sheet=null;render();toast(`${f.name.trim()}を登録しました。開始待ちの課題に割り当てられるようになりました`);},
   'goto-agents':()=>{S.sheet=null;S.toolTab='agents';go('tools');},
   'agent-add-env':()=>{S.sheet=null;S.toolTab='envs';go('tools');toast('実行環境の画面を開きました');},
   'agent-edit':e=>{const ag=D().agents.find(x=>x.id===e.dataset.v);if(!ag)return;S.agentEdit=ag.id;S.agentEditForm={tool:ag.tool,env:ag.env};S.sheet={t:'agent-edit'};renderOverlay();},
@@ -3262,9 +3262,9 @@ const ACT={
   'pm-reboot':()=>{const pm=D().sessions.find(s=>s.role==='PM');if(pm)pm.out.push(NOW+' PM を再起動しました（会話と判断待ちは引き継がれています）');S.pmReboot=NOW;render();toast('PM を再起動しました');},
   'pm-reports':()=>{S.btab='報告';go('board');},
   'pr-auto':e=>{const pr=D().prs[e.dataset.v];if(!pr)return;pr.auto=!pr.auto;render();toast(pr.auto?'自動マージをオンにしました':'自動マージをオフにしました');},
-  'launch-open':()=>{const d=D();S.launchForm={a:(d.idle[0]||(d.agents[0]||{}).id||''),p:S.filter!=='all'?S.filter:'gwt',target:'free',n:'',where:'host',branch:'new',branchName:''};S.sheet={t:'launch'};renderOverlay();},
+  'launch-open':()=>{const d=D();S.launchForm={a:(d.idle[0]||(d.agents.find(a=>a.id!==d.pm&&!busyOf(a))||{}).id||''),p:S.filter!=='all'?S.filter:'gwt',target:'free',n:'',where:'host',branch:'new',branchName:''};S.sheet={t:'launch'};renderOverlay();},
   'launch-for-agent':e=>{const d=D();const p=S.filter!=='all'?S.filter:'gwt';const w=d.issues.find(i=>i.p===p&&issueSt(i)==='wait');S.launchForm={a:e.dataset.v,p,target:'issue',n:w?p+':'+w.n:'',where:'host',branch:'new',branchName:''};S.sheet={t:'launch'};renderOverlay();},
-  'launch-go':()=>{const f=S.launchForm;const d=D();const ag=d.agents.find(a=>a.id===f.a);if(!ag)return;let p=f.p,n=null;if(f.target==='issue'){const w=d.issues.filter(i=>issueSt(i)==='wait');const sel=f.n||(w[0]?w[0].p+':'+w[0].n:'');if(sel){const [ip,inn]=sel.split(':');p=ip;n=+inn;}}
+  'launch-go':()=>{const f=S.launchForm;const d=D();const ag=d.agents.find(a=>a.id===f.a);if(!ag||ag.id===d.pm||busyOf(ag))return;let p=f.p,n=null;if(f.target==='issue'){const w=d.issues.filter(i=>i.p===f.p&&issueSt(i)==='wait'&&!S.projClosed.includes(i.p));const it=w.find(i=>f.n===i.p+':'+i.n)||w[0];if(it)n=it.n;}
     const envN=(d.envs.find(e=>e.id===ag.env)||{}).name||ag.env;
     const id='s-'+Date.now();d.sessions.push({id,a:ag.id,p,n,role:'実装',st:'run',tpm:0.6,env:envN,out:[`起動しました（${f.where==='docker'?'Docker':'この端末'}／ブランチは${f.branch==='new'?'新規':'既存'}）`]});d.idle=d.idle.filter(x=>x!==ag.id);S.ssel=id;S.sheet=null;render();toast(`${ag.name}を起動しました`);},
   'proj-view':e=>{const p=PROJ.find(x=>x.id===e.dataset.v);if(!p)return;S.filter=p.id;S.menu=null;go('home');toast(`${p.name} の表示に切り替えました`);},
@@ -3273,8 +3273,8 @@ const ACT={
   'proj-open-recent':e=>{const r=RECENT_PROJS.find(x=>x.name===e.dataset.v);if(!r)return;const d=D();const id='p'+Date.now();PROJ.push({id,name:r.name});if(d.auto)d.auto[id]={on:false,max:2};if(d.pset)d.pset[id]={intake:'label',label:'',excl:[],mon:{interval:5,batch:10,retry:3,stale:30}};if(d.boardSrc)d.boardSrc[id]='GitHub Discussions';S.projFresh=id;render();toast(`プロジェクト「${r.name}」を開きました`);},
   'pset-retry':e=>{const d=D();const id=e.dataset.v;if(d.pset&&!d.pset[id])d.pset[id]={intake:'label',label:'',excl:[],mon:{interval:5,batch:10,retry:3,stale:30}};if(d.auto&&!d.auto[id])d.auto[id]={on:false,max:2};S.projFresh=id;render();toast('プロジェクトの設定を読み込みました');},
   'proj-close':e=>{S.projCloseId=e.dataset.v;S.sheet={t:'proj-close'};renderOverlay();},
-  'proj-close-go':e=>{const d=D();if(e.dataset.v==='stop'){d.sessions.forEach(s=>{if(s.p===S.projCloseId&&s.st==='run'){s.st='paused';s.why='プロジェクトを閉じたため停止しました';}});}if(!S.projClosed.includes(S.projCloseId))S.projClosed.push(S.projCloseId);if(S.filter===S.projCloseId)S.filter='all';if(S.brP===S.projCloseId)S.brP='gwt';S.sheet=null;render();toast('プロジェクトを閉じました');},
-  'proj-reopen':e=>{S.projClosed=S.projClosed.filter(x=>x!==e.dataset.v);render();toast('プロジェクトを開きました');},
+  'proj-close-go':e=>{const d=D();if(e.dataset.v==='stop'){d.sessions.forEach(s=>{if(s.p===S.projCloseId&&s.st==='run'){s.st='paused';s.why='プロジェクトを閉じたため停止しました';}});}if(!S.projClosed.includes(S.projCloseId))S.projClosed.push(S.projCloseId);if(S.filter===S.projCloseId)S.filter='all';if(S.brP===S.projCloseId)S.brP='gwt';if(S.bnew.p===S.projCloseId)S.bnew.p=(PROJ.find(p=>!S.projClosed.includes(p.id))||{}).id||'';S.sheet=null;render();toast('プロジェクトを閉じました');},
+  'proj-reopen':e=>{S.projClosed=S.projClosed.filter(x=>x!==e.dataset.v);if(!S.bnew.p)S.bnew.p=e.dataset.v;render();toast('プロジェクトを開きました');},
   'tool-add-go':e=>{const d=D();const nm=e.dataset.v;const t=d.installable.find(x=>x.name===nm);d.installable=d.installable.filter(x=>x!==t);d.tools.push({id:'t'+Date.now(),name:t.name,ver:t.ver,latest:t.ver});S.sheet=null;render();toast(`${t.name} を導入しました`);},
   /* 検索 */
   'srch-mode':e=>{S.srch.mode=e.dataset.v;render();},
@@ -3383,7 +3383,7 @@ Object.assign(ACT,{
   'pm-pick-go':()=>{if(!S.pmPick)return;S.pmConfirm=S.pmPick;S.sheet={t:'pm-confirm'};renderOverlay();},
   'ag-pm':e=>{if(e.dataset.v===D().pm)return;S.pmConfirm=e.dataset.v;S.sheet={t:'pm-confirm'};renderOverlay();},
   'pm-assign-go':()=>{const id=S.pmConfirm;assignPm(id);S.pmConfirm=null;S.pmPick='';S.sheet=null;render();toast(`${an(id)}を PM に指名しました`);},
-  'ag-out':e=>{const d=D();const id=e.dataset.v;const s=d.sessions.find(x=>x.a===id&&x.role!=='PM')||(id===d.pm?d.sessions.find(x=>x.role==='PM'):null);if(!s)return;S.sheet={t:'out',v:s.id};renderOverlay();},
+  'ag-out':e=>{const d=D();const id=e.dataset.v;const s=sess(id)||d.sessions.find(x=>x.a===id&&x.role!=='PM')||(id===d.pm?d.sessions.find(x=>x.role==='PM'):null);if(!s)return;S.sheet={t:'out',v:s.id};renderOverlay();},
   'ag-move':e=>{const a=D().agents;const i=+e.dataset.i,j=i+(+e.dataset.d);if(j<0||j>=a.length)return;[a[i],a[j]]=[a[j],a[i]];render();
     document.querySelector(`[data-act=ag-move][data-i="${j}"][data-d="${e.dataset.d}"]`)?.focus();},
   'ord-move':e=>{const a=ordArr(e.dataset.k);const i=+e.dataset.i,j=i+(+e.dataset.d);if(!a||j<0||j>=a.length)return;[a[i],a[j]]=[a[j],a[i]];render();},
@@ -3392,7 +3392,7 @@ Object.assign(ACT,{
   /* エージェント */
   'agent-add-go':()=>{const f=S.agentForm;if(!f.name.trim())return;const d=D();const id='ag'+Date.now();AG[id]=f.name.trim();
     const env=(d.envs.find(e=>e.tool===f.tool)||{}).id||'e1';
-    d.agents.push({id,name:f.name.trim(),role:'実装',tool:f.tool,env,effort:'std',speed:'std',persona:'',envPri:null});d.idle.push(id);S.sheet=null;render();toast(`${f.name.trim()}を登録しました。開始待ちの課題に割り当てられるようになりました`);},
+    d.agents[f.pos==='top'?'unshift':'push']({id,name:f.name.trim(),role:'実装',tool:f.tool,env,effort:'std',speed:'std',persona:'',envPri:null});d.idle.push(id);S.sheet=null;render();toast(`${f.name.trim()}を登録しました。開始待ちの課題に割り当てられるようになりました`);},
   'agent-edit':e=>{const ag=agentOf(e.dataset.v);if(!ag)return;S.agentEdit=ag.id;
     S.agentEditForm={tool:ag.tool,effort:ag.effort||'std',speed:ag.speed||'std',persona:ag.persona||'',envPri:ag.envPri?[...ag.envPri]:null,avatar:ag.avatar?{...ag.avatar}:null};S.sheet={t:'agent-edit'};renderOverlay();},
   'ae-av':e=>{const f=S.agentEditForm;f.avatar=e.dataset.v===''?null:{c:+e.dataset.v};renderOverlay();},
@@ -3412,7 +3412,7 @@ Object.assign(ACT,{
   'env-add-go':()=>{const f=S.envForm||{};const d=D();const k=kindOf(f.prov);const tname=(d.tools.find(t=>t.id===f.tool)||{}).name||'';const nm=f.name.trim()||((k?k.n:f.prov)+' プール');
     d.envs.push({id:'e'+Date.now(),name:nm,via:tname?tname+' 経由':'',spec:f.spec.trim()||'モデル 既定',prov:f.prov,tool:f.tool,on:true});if(!d.provs[f.prov]&&k)d.provs[f.prov]=k.n;
     S.sheet=null;S.envForm=null;S.toolTab='envs';render();toast(`実行環境「${nm}」を作りました`);},
-  'wiz-check':()=>{const w=S.accWiz;if(!w||w.key.trim().length<8)return;w.check='checking';renderOverlay();setTimeout(()=>{if(S.accWiz!==w)return;w.check=w.key.trim().length>=12?'ok':'fail';if(S.sheet&&S.sheet.t==='acc-add')renderOverlay();},800);},
+  'wiz-check':()=>{const w=S.accWiz;if(!w||w.key.trim().length<8)return;const key=w.key;w.check='checking';renderOverlay();setTimeout(()=>{if(S.accWiz!==w||w.key!==key||w.check!=='checking')return;w.check=w.key.trim().length>=12?'ok':'fail';if(S.sheet&&S.sheet.t==='acc-add')renderOverlay();},800);},
   'wiz-mkenv':e=>{if(S.accWiz)S.accWiz.mkEnv=e.target.checked;},
   'wiz-kind':e=>{const w=S.accWiz;if(w.kind!==e.dataset.v)Object.assign(w,{kind:e.dataset.v,key:'',signed:false,who:'',name:''});renderOverlay();},
   'wiz-back':()=>{S.accWiz.step=Math.max(1,S.accWiz.step-1);renderOverlay();},
@@ -3507,10 +3507,10 @@ document.addEventListener('input',ev=>{
   else if(k==='free'){const id=el.dataset.q;S.free[id]=el.value;if(el.value.trim()&&S.choice[id]!=null){delete S.choice[id];document.querySelectorAll(`[data-act=opt][data-q="${id}"]`).forEach(b=>b.setAttribute('aria-checked','false'));}
     const can=S.choice[id]!=null||el.value.trim();
     document.querySelectorAll(`[data-act=answer][data-q="${id}"]`).forEach(b=>b.disabled=!can);document.querySelectorAll(`[data-reason="${id}"]`).forEach(r=>r.hidden=!!can);
-    document.querySelectorAll(`[data-sendans="${id}"]`).forEach(x=>x.textContent=el.value.trim()||'—');}
+    document.querySelectorAll(`[data-sendans="${id}"]`).forEach(x=>x.textContent=el.value.trim()||(S.choice[id]!=null&&qitem(id)?qitem(id).opts[S.choice[id]]:'—'));}
   else if(k==='iq'){S.iq=el.value;const pos=el.selectionStart;render();const n=document.querySelector('[data-in=iq]');n.focus();n.setSelectionRange(pos,pos);}
   else if(k==='breply'){S.breply[el.dataset.v]=el.value;const b=el.closest('.rbox').querySelector('[data-act=breply-send]');b.disabled=!el.value.trim();}
-  else if(k==='bnew-t'){S.bnew.t=el.value;document.querySelectorAll('[data-act=bpost]').forEach(b=>b.disabled=!el.value.trim());}
+  else if(k==='bnew-t'){S.bnew.t=el.value;document.querySelectorAll('[data-act=bpost]').forEach(b=>b.disabled=!el.value.trim()||!S.bnew.p);}
   else if(k==='specq'){S.specQ=el.value;const pos=el.selectionStart;render();const n=document.querySelector('[data-in=specq]');if(n){n.focus();n.setSelectionRange(pos,pos);}}
   else if(k==='ag-name'){if(S.agentForm){S.agentForm.name=el.value;document.querySelectorAll('[data-act=agent-add-go]').forEach(b=>b.disabled=!el.value.trim());}}
   else if(k==='set-ev-k'||k==='set-ev-v'){if(k==='set-ev-k')S.evK=el.value;else S.evV=el.value;document.querySelectorAll('[data-act=set-envvar-add]').forEach(b=>b.disabled=!(S.evK.trim()&&S.evV.trim()));}
@@ -3525,7 +3525,7 @@ document.addEventListener('input',ev=>{
   else if(k==='set-retry'){S.settings.retry=el.value;}
   else if(k==='set-model'){S.settings.model=el.value;}
   else if(k==='set-hostmax'){const v=+el.value;if(v>=1)S.hostMax=v;}
-  else if(k==='wiz-key'||k==='wiz-name'){const w=S.accWiz;if(!w)return;if(k==='wiz-key')w.key=el.value;else w.name=el.value;
+  else if(k==='wiz-key'||k==='wiz-name'){const w=S.accWiz;if(!w)return;if(k==='wiz-key'){const st=w.check;w.key=el.value;if(st){w.check='';const pos=el.selectionStart;renderOverlay();const n=document.querySelector('[data-in=wiz-key]');if(n){n.focus();n.setSelectionRange(pos,pos);}}}else w.name=el.value;
     const ok=k==='wiz-key'?w.key.trim().length>=8:!!w.name.trim();document.querySelectorAll('[data-act=wiz-next],[data-act=wiz-add]').forEach(b=>b.disabled=!ok);document.querySelectorAll('[data-wiz-why]').forEach(r=>r.hidden=ok);
     if(k==='wiz-key')document.querySelectorAll('[data-act=wiz-check]').forEach(b=>b.disabled=!(w.key.trim().length>=8&&w.check!=='checking'));}
   else if(k==='acc-name'){S.accDetName=el.value;const a=D().accounts.find(x=>x.id===S.accDet);document.querySelectorAll('[data-act=acc-rename]').forEach(b=>b.disabled=!(el.value.trim()&&a&&el.value.trim()!==a.name));}
@@ -3558,8 +3558,8 @@ document.addEventListener('change',ev=>{
   else if(k==='bnew-p'){S.bnew.p=el.value;S.sheet?renderOverlay():render();}
   else if(k==='bnew-type'){S.bnew.type=el.value;}
   else if(k==='acc-prov'){S.accProv=el.value;}
-  else if(k==='ln-a'){S.launchForm.a=el.value;}
-  else if(k==='ln-p'){S.launchForm.p=el.value;renderOverlay();}
+  else if(k==='ln-a'){S.launchForm.a=el.value;renderOverlay();}
+  else if(k==='ln-p'){S.launchForm.p=el.value;S.launchForm.n='';renderOverlay();}
   else if(k==='ln-branchname'){S.launchForm.branchName=el.value;}
   else if(k==='ln-target'){S.launchForm.target=el.value;renderOverlay();}
   else if(k==='ln-n'){S.launchForm.n=el.value;}
