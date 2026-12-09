@@ -971,6 +971,7 @@ where
         return summary;
     }
     let mut store = WorkEventsIntakeStore::open(state_path);
+    let mut retired = RetiredSources::load(state_path);
     summary.state_sources = store.source_count();
     summary.state_bytes = store.stored_bytes();
     phases.mark("state_load");
@@ -1142,7 +1143,7 @@ where
                     )
                 })
                 .collect();
-            match group_additions(&mut store, &group.name, &discovered) {
+            match group_additions(&mut store, &group.name, &discovered, Some(&mut retired)) {
                 Some(keys) => {
                     summary.sources_skipped += discovered.len() - keys.len();
                     new_local_keys.extend(keys.into_iter().map(str::to_owned));
@@ -1492,7 +1493,9 @@ where
             for name in &vanished_groups {
                 store.remove_group(name);
             }
-            save_intake_store(&mut store, &mut summary);
+            if save_intake_store(&mut store, &mut summary) {
+                retired.forget_resolved();
+            }
             phases.mark("state_save");
             return summary;
         }
@@ -1678,7 +1681,9 @@ where
                 );
             }
             store.record(SOURCE_LIST, discovered_source_list_fingerprint);
-            save_intake_store(&mut store, &mut summary);
+            if save_intake_store(&mut store, &mut summary) {
+                retired.forget_resolved();
+            }
             if summary.state_bytes_written > 0 {
                 if let Some(new_corpus) = new_corpus {
                     new_corpus.save(&local_payload_file);
@@ -1756,41 +1761,150 @@ impl SourceSetFingerprint {
 /// The fingerprints `discovered` adds to `group`, or `None` when a source
 /// the store holds changed or disappeared, or the group's history is
 /// unreadable. Either way a rebuild is required.
+///
+/// Issue #8121: a source an execution recovery retired is the one
+/// disappearance that is not a rebuild. Its fingerprint is dropped here, by
+/// the ingest, on the recovery's own record (`retired`), never on what the
+/// archive directory happens to hold.
 fn group_additions<'a>(
     store: &mut WorkEventsIntakeStore,
     group: &str,
     discovered: &'a BTreeMap<String, String>,
+    retired: Option<&mut RetiredSources>,
 ) -> Option<Vec<&'a str>> {
-    let previous = store.group_sources(group);
-    if previous.is_none() {
+    let Some(previous) = store.group_sources(group) else {
         tracing::info!(group, "work events ingest: known sources unreadable");
+        store.evict_clean_group_sources(group);
+        return None;
+    };
+    let (changed, missing) = known_source_differences(previous, discovered);
+    let mut retired_keys = Vec::new();
+    if changed == 0 && missing > 0 {
+        let missing_keys = previous
+            .keys()
+            .filter(|key| !discovered.contains_key(*key))
+            .cloned()
+            .collect::<Vec<_>>();
+        if retired
+            .as_deref()
+            .is_some_and(|retired| retired.covers(group, &missing_keys))
+        {
+            retired_keys = missing_keys;
+        }
     }
-    let additions = previous.and_then(|previous| {
-        let (changed, missing) = known_source_differences(previous, discovered);
-        if changed + missing > 0 {
-            // Issue #8121: which kind of difference turns a pass into a full
-            // rebuild. Every known source differing points at the group's
-            // container context; a few point at the files themselves.
-            tracing::info!(
-                group,
-                known = previous.len(),
-                discovered = discovered.len(),
-                changed,
-                missing,
-                "work events ingest: known sources differ"
-            );
+    if changed + missing > retired_keys.len() {
+        // Issue #8121: which kind of difference turns a pass into a full
+        // rebuild. Every known source differing points at the group's
+        // container context; a few point at the files themselves.
+        tracing::info!(
+            group,
+            known = previous.len(),
+            discovered = discovered.len(),
+            changed,
+            missing,
+            "work events ingest: known sources differ"
+        );
+        store.evict_clean_group_sources(group);
+        return None;
+    }
+    let additions = discovered
+        .keys()
+        .filter(|key| !previous.contains_key(*key))
+        .map(String::as_str)
+        .collect();
+    if let Some(retired) = retired {
+        retired.resolve_absent(group, discovered);
+    }
+    if !retired_keys.is_empty() {
+        let dropped = store.remove_group_sources(group, &retired_keys);
+        tracing::info!(
+            group,
+            dropped,
+            "work events ingest: retired sources dropped without a rebuild"
+        );
+    }
+    store.evict_clean_group_sources(group);
+    Some(additions)
+}
+
+/// The recovery's list of sources it moved out of a worktree store, and the
+/// rows this pass has settled (Issue #8121).
+struct RetiredSources {
+    state_path: PathBuf,
+    rows: HashSet<gwt_core::work_events_intake::RetiredWorktreeSource>,
+    resolved: HashSet<gwt_core::work_events_intake::RetiredWorktreeSource>,
+}
+
+impl RetiredSources {
+    fn load(state_path: &Path) -> Self {
+        Self {
+            state_path: state_path.to_path_buf(),
+            rows: gwt_core::work_events_intake::read_retired_worktree_sources(state_path),
+            resolved: HashSet::new(),
+        }
+    }
+
+    /// The row a source key of `group` would have been retired under.
+    fn row(
+        worktree: &Path,
+        group: &str,
+        key: &str,
+    ) -> Option<gwt_core::work_events_intake::RetiredWorktreeSource> {
+        let relative = key.strip_prefix(group)?.trim_start_matches(['/', '\\']);
+        Some(gwt_core::work_events_intake::RetiredWorktreeSource::new(
+            worktree, relative,
+        ))
+    }
+
+    fn worktree(&self, group: &str) -> Option<PathBuf> {
+        if self.rows.is_empty() {
             return None;
         }
-        Some(
-            discovered
-                .keys()
-                .filter(|key| !previous.contains_key(*key))
-                .map(String::as_str)
-                .collect(),
-        )
-    });
-    store.evict_clean_group_sources(group);
-    additions
+        dunce::canonicalize(group.strip_prefix(SOURCE_WORKTREE)?).ok()
+    }
+
+    /// Whether the recovery recorded every one of `keys`.
+    fn covers(&self, group: &str, keys: &[String]) -> bool {
+        let Some(worktree) = self.worktree(group) else {
+            return false;
+        };
+        keys.iter()
+            .all(|key| Self::row(&worktree, group, key).is_some_and(|row| self.rows.contains(&row)))
+    }
+
+    /// Settle the rows of `group` whose file is gone: held ones are being
+    /// dropped by this pass, the others were never folded from this store.
+    /// A row whose file is still there (the recovery stopped before removing
+    /// it) stays listed.
+    fn resolve_absent(&mut self, group: &str, discovered: &BTreeMap<String, String>) {
+        let Some(worktree) = self.worktree(group) else {
+            return;
+        };
+        let worktree = worktree.display().to_string();
+        for row in &self.rows {
+            if row.worktree != worktree {
+                continue;
+            }
+            let present = [
+                format!("{group}/{}", row.path),
+                format!("{group}\\{}", row.path.replace('/', "\\")),
+            ]
+            .iter()
+            .any(|key| discovered.contains_key(key));
+            if !present {
+                self.resolved.insert(row.clone());
+            }
+        }
+    }
+
+    fn forget_resolved(&self) {
+        if let Err(error) = gwt_core::work_events_intake::forget_retired_worktree_sources(
+            &self.state_path,
+            &self.resolved,
+        ) {
+            tracing::warn!(%error, "work events ingest: retired source list was not pruned");
+        }
+    }
 }
 
 /// How many known sources were rediscovered with another fingerprint, and how
@@ -1896,13 +2010,23 @@ fn record_rebuilt_groups(
     }
 }
 
-fn save_intake_store(store: &mut WorkEventsIntakeStore, summary: &mut WorkEventsIngestSummary) {
-    match store.save() {
-        Ok(report) => summary.state_bytes_written = report.bytes_written,
-        Err(error) => tracing::warn!(%error, "work events ingest: state save failed"),
-    }
+fn save_intake_store(
+    store: &mut WorkEventsIntakeStore,
+    summary: &mut WorkEventsIngestSummary,
+) -> bool {
+    let saved = match store.save() {
+        Ok(report) => {
+            summary.state_bytes_written = report.bytes_written;
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "work events ingest: state save failed");
+            false
+        }
+    };
     summary.state_sources = store.source_count();
     summary.state_bytes = store.stored_bytes();
+    saved
 }
 
 /// One fetched origin ref and the snapshot of its event trees.
@@ -1996,7 +2120,7 @@ fn read_ref_batch(
                     sources.insert(key.clone(), fingerprint);
                     oid_by_key.insert(key, oid);
                 }
-                match group_additions(store, &scan.group, &sources) {
+                match group_additions(store, &scan.group, &sources, None) {
                     Some(keys) => {
                         for key in keys {
                             new_oids.insert(oid_by_key[key].to_string());
@@ -4616,6 +4740,156 @@ mod tests {
             .work_items
             .iter()
             .any(|item| item.id == "work-future-opaque"));
+    }
+
+    /// Issue #8121 fixture: a repo whose store holds `ids` as folded shards.
+    fn repo_with_folded_shards(
+        temp: &Path,
+        ids: &[&str],
+    ) -> (PathBuf, PathBuf, PathBuf, Vec<PathBuf>) {
+        let repo = temp.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        init_repo(&repo);
+        let shards = ids
+            .iter()
+            .map(|id| write_shard(&repo, id, &format!("work-{id}")))
+            .collect::<Vec<_>>();
+        let works = temp.join("state/works.json");
+        let state = temp.join("state/work-events-intake.json");
+        assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+        (repo, works, state, shards)
+    }
+
+    /// What an execution recovery does to an untracked shard: record the
+    /// removal in the retired-source list, then remove the file.
+    fn retire_shard(repo: &Path, state: &Path, shard: &Path, remove: bool) {
+        let worktree = dunce::canonicalize(repo).expect("canonical worktree");
+        let relative = dunce::canonicalize(shard)
+            .expect("canonical shard")
+            .strip_prefix(&worktree)
+            .expect("shard below worktree")
+            .to_string_lossy()
+            .into_owned();
+        gwt_core::work_events_intake::retire_worktree_source(
+            state,
+            &gwt_core::work_events_intake::RetiredWorktreeSource::new(&worktree, &relative),
+        )
+        .expect("retired source row");
+        if remove {
+            std::fs::remove_file(shard).expect("remove retired shard");
+        }
+    }
+
+    fn retired_rows(state: &Path) -> usize {
+        gwt_core::work_events_intake::read_retired_worktree_sources(state).len()
+    }
+
+    /// Issue #8121 (owner decision 2026-12-09, option A): a shard the recovery
+    /// retired is dropped from the intake cache by the next pass, on the
+    /// recovery's own record. The pass stays incremental and the projection
+    /// keeps what it had folded.
+    #[test]
+    fn shard_retired_by_recovery_drops_its_fingerprint_without_a_rebuild() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-retired"]);
+        let folded = folded_work_items(&works);
+        let held = WorkEventsIntakeStore::open(&state).source_count();
+
+        retire_shard(&repo, &state, &shards[1], true);
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(
+            !summary.projection_rebuilt,
+            "must stay incremental: {summary:?}"
+        );
+        assert!(summary.rebuild_trigger.is_none(), "{summary:?}");
+        assert_eq!(WorkEventsIntakeStore::open(&state).source_count(), held - 1);
+        assert_eq!(retired_rows(&state), 0, "a settled row leaves the list");
+        assert_eq!(folded_work_items(&works), folded, "folded history is kept");
+
+        let again = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!again.projection_rebuilt, "{again:?}");
+        assert_eq!(again.sources_ingested, 0, "{again:?}");
+    }
+
+    /// Issue #8121: the recovery can retire a shard while a pass that already
+    /// compared its group is still running. That pass saves the fingerprint;
+    /// the row survives it, so the following pass drops the fingerprint.
+    #[test]
+    fn shard_retired_while_a_pass_runs_keeps_the_following_pass_incremental() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-retired-mid-pass"]);
+        write_shard(&repo, "evt-added", "work-evt-added");
+
+        let running = {
+            let (repo, state, shard) = (repo.clone(), state.clone(), shards[1].clone());
+            ingest_project_work_events_paths_with_before_intake(
+                &repo.clone(),
+                &works,
+                &state.clone(),
+                move || retire_shard(&repo, &state, &shard, true),
+            )
+        };
+        assert!(!running.projection_rebuilt, "{running:?}");
+        assert_eq!(
+            retired_rows(&state),
+            1,
+            "the running pass must not settle it"
+        );
+
+        let following = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(!following.projection_rebuilt, "{following:?}");
+        assert!(following.rebuild_trigger.is_none(), "{following:?}");
+        assert_eq!(retired_rows(&state), 0);
+    }
+
+    /// Issue #8121: only the recovery's record spares the rebuild. A source
+    /// that disappears next to a retired one still rebuilds.
+    #[test]
+    fn shard_missing_without_a_retired_row_still_rebuilds() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-retired", "evt-lost"]);
+
+        retire_shard(&repo, &state, &shards[1], true);
+        std::fs::remove_file(&shards[2]).expect("unrecorded deletion");
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(summary.projection_rebuilt, "{summary:?}");
+        let trigger = summary.rebuild_trigger.as_ref().expect("recorded trigger");
+        assert_eq!(trigger.cause, WorkEventsRebuildCause::WorktreeSourceChanged);
+    }
+
+    /// Issue #8121: the recovery records the row before it removes the file.
+    /// When it stopped in between, the file is still a source: nothing is
+    /// dropped and the row waits for the removal.
+    #[test]
+    fn retired_row_whose_shard_is_still_present_drops_nothing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (repo, works, state, shards) =
+            repo_with_folded_shards(temp.path(), &["evt-kept", "evt-listed-only"]);
+        let held = WorkEventsIntakeStore::open(&state).source_count();
+
+        retire_shard(&repo, &state, &shards[1], false);
+        write_shard(&repo, "evt-added", "work-evt-added");
+        let summary = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(!summary.projection_rebuilt, "{summary:?}");
+        assert_eq!(WorkEventsIntakeStore::open(&state).source_count(), held + 1);
+        assert_eq!(retired_rows(&state), 1, "the row waits for the removal");
+
+        std::fs::remove_file(&shards[1]).expect("the recovery finishes later");
+        let later = ingest_project_work_events_paths(&repo, &works, &state);
+        assert!(!later.projection_rebuilt, "{later:?}");
+        assert_eq!(WorkEventsIntakeStore::open(&state).source_count(), held);
+        assert_eq!(retired_rows(&state), 0);
     }
 
     #[test]

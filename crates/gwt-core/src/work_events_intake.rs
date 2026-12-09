@@ -2159,6 +2159,24 @@ impl WorkEventsIntakeStore {
         }
     }
 
+    /// Drop `keys` from `group` and clear its snapshot, so the next scan
+    /// compares the remaining fingerprints per source. Returns how many
+    /// fingerprints were held and dropped.
+    pub fn remove_group_sources(&mut self, group: &str, keys: &[String]) -> usize {
+        let Some(mut sources) = self.group_sources(group).cloned() else {
+            return 0;
+        };
+        let held = sources.len();
+        for key in keys {
+            sources.remove(key);
+        }
+        let removed = held - sources.len();
+        if removed > 0 {
+            self.set_group(group, None, sources);
+        }
+        removed
+    }
+
     pub fn remove_group(&mut self, group: &str) {
         if self.index.groups.remove(group).is_some() {
             self.removed_groups.insert(group.to_string());
@@ -2313,6 +2331,113 @@ fn remove_file_if_present(path: &Path) {
     }
 }
 
+/// Worktree sources an execution recovery moved out of their event store
+/// (Issue #8121). The recovery appends a row before it removes the file; the
+/// ingest, still the only writer of the intake cache, drops the fingerprint
+/// of a listed source it no longer finds instead of rebuilding for it.
+const RETIRED_SOURCES_FILE: &str = "retired-sources.jsonl";
+
+/// One retired source: the canonical worktree and the store-relative path
+/// (`/` separated) the recovery removed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RetiredWorktreeSource {
+    pub worktree: String,
+    pub path: String,
+}
+
+impl RetiredWorktreeSource {
+    pub fn new(worktree: &Path, relative: &str) -> Self {
+        Self {
+            worktree: worktree.display().to_string(),
+            path: relative.replace('\\', "/"),
+        }
+    }
+}
+
+pub fn retired_worktree_sources_path(state_path: &Path) -> PathBuf {
+    state_path.with_extension("").join(RETIRED_SOURCES_FILE)
+}
+
+/// Record that `source` is about to leave its store. One locked append per
+/// row, so writers in several processes never interleave.
+pub fn retire_worktree_source(
+    state_path: &Path,
+    source: &RetiredWorktreeSource,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = retired_worktree_sources_path(state_path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    // The row starts on its own line even after a writer died mid-row.
+    let mut line = vec![b'\n'];
+    serde_json::to_writer(&mut line, source).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    let written = file.write_all(&line).and_then(|()| file.sync_data());
+    let _ = fs2::FileExt::unlock(&file);
+    written
+}
+
+/// The retired sources still waiting for an ingest. A missing file is empty
+/// and an unreadable row is skipped: the worst outcome is the rebuild the
+/// list exists to avoid.
+pub fn read_retired_worktree_sources(state_path: &Path) -> HashSet<RetiredWorktreeSource> {
+    let Ok(body) = std::fs::read(retired_worktree_sources_path(state_path)) else {
+        return HashSet::new();
+    };
+    body.split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect()
+}
+
+/// Drop the rows an ingest resolved, after its cache was saved. Rows appended
+/// meanwhile are kept: the file is re-read under the writers' lock.
+pub fn forget_retired_worktree_sources(
+    state_path: &Path,
+    resolved: &HashSet<RetiredWorktreeSource>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    if resolved.is_empty() {
+        return Ok(());
+    }
+    let path = retired_worktree_sources_path(state_path);
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    fs2::FileExt::lock_exclusive(&file)?;
+    let rewritten = (|| {
+        let mut body = Vec::new();
+        file.read_to_end(&mut body)?;
+        let mut kept = Vec::with_capacity(body.len());
+        for line in body.split(|byte| *byte == b'\n') {
+            let Ok(row) = serde_json::from_slice::<RetiredWorktreeSource>(line) else {
+                continue;
+            };
+            if !resolved.contains(&row) {
+                kept.extend_from_slice(line);
+                kept.push(b'\n');
+            }
+        }
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&kept)?;
+        file.sync_data()
+    })();
+    let _ = fs2::FileExt::unlock(&file);
+    rewritten
+}
+
 /// Content sha256 used as the fingerprint for filesystem sources (git blob
 /// oids serve the same purpose for ref sources).
 pub fn content_fingerprint(content: &str) -> String {
@@ -2325,6 +2450,32 @@ pub fn content_fingerprint(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #8121: a writer that died mid-row leaves a broken tail. It is
+    /// skipped, and neither the next row nor a prune is lost to it.
+    #[test]
+    fn retired_source_list_survives_a_broken_tail_row() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = temp.path().join("work-events-intake.json");
+        let row = |name: &str| RetiredWorktreeSource::new(Path::new("/wt"), name);
+        retire_worktree_source(&state, &row("a.jsonl")).expect("first row");
+        let list = retired_worktree_sources_path(&state);
+        let mut body = std::fs::read(&list).expect("list");
+        body.extend_from_slice(b"{\"worktree\":\"/wt\",\"pa");
+        std::fs::write(&list, body).expect("broken tail");
+
+        retire_worktree_source(&state, &row("b.jsonl")).expect("row after the broken tail");
+        assert_eq!(
+            read_retired_worktree_sources(&state),
+            HashSet::from([row("a.jsonl"), row("b.jsonl")])
+        );
+
+        forget_retired_worktree_sources(&state, &HashSet::from([row("a.jsonl")])).expect("prune");
+        assert_eq!(
+            read_retired_worktree_sources(&state),
+            HashSet::from([row("b.jsonl")])
+        );
+    }
 
     /// Issue #8121: judging validated rows before their full decode must keep
     /// exactly the rows the full decode followed by the same filter keeps.

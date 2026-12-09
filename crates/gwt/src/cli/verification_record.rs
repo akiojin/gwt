@@ -2902,6 +2902,15 @@ pub(crate) fn archive_untracked_work_events_for_recovery(worktree: &Path) -> io:
                 "Work event changed during execution recovery",
             ));
         }
+        // Issue #8121: the ingest folded this shard from the worktree store.
+        // Tell it the removal is ours before the file goes, so the missing
+        // source drops its fingerprint instead of forcing a full rebuild.
+        if let Err(error) = gwt_core::work_events_intake::retire_worktree_source(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(worktree),
+            &gwt_core::work_events_intake::RetiredWorktreeSource::new(worktree, &dirty.path),
+        ) {
+            tracing::warn!(%error, path = %source.display(), "retired Work event source was not recorded");
+        }
         fs::remove_file(&source)?;
         archived += 1;
     }
@@ -15780,6 +15789,25 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         assert_eq!(fs::read(archive).unwrap(), original);
         assert!(!source.exists());
+        // Issue #8121: the removal, and only it, is recorded for the ingest.
+        let retired = gwt_core::work_events_intake::read_retired_worktree_sources(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(
+                &fixture.repo,
+            ),
+        )
+        .into_iter()
+        .collect::<Vec<_>>();
+        let [retired] = retired.as_slice() else {
+            panic!("exactly the archived shard is retired: {retired:?}");
+        };
+        let worktree = dunce::canonicalize(&fixture.repo).unwrap();
+        assert_eq!(retired.worktree, worktree.display().to_string());
+        assert_eq!(
+            dunce::canonicalize(source.parent().unwrap())
+                .unwrap()
+                .join(source.file_name().unwrap()),
+            worktree.join(&retired.path)
+        );
         assert!(fixture.event_shard_path("invalid-event").exists());
         assert!(fixture.event_shard_path(&staged.id).exists());
         assert_eq!(
