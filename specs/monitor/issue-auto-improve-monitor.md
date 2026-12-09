@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -139,7 +139,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-012: 同一 Issue に有効な他者 claim が存在する場合、Monitor は auto launch せず Inbox に blocked-by-claim 状態を表示しなければならない
 - FR-013: project default agent profile、migration、AI 設定、既存同一 Issue Work のいずれかが起動を阻止する場合、Monitor は起動せず理由を Inbox に保存し、queue 処理を継続しなければならない
 - FR-014: Monitor の daemon broadcast／frontend protocol は serde contract test で後方互換の snake_case event shape を保証しなければならない
-- FR-015: Monitor が起動する Work は通常の Agent window として表示されるが、provider tool permission prompt で停止してはならない。Issue Monitor launch は effective `skip_permissions=true` を強制するか、provider/custom agent がそれを表現できない場合は claim/launch 前に block しなければならない。user approval、PR/user verification、merge gate は bypass してはならない。（Background 配置への読み替えは FR-056）
+- FR-015: Monitor が起動する Work は通常の Agent window として表示されるが、provider tool permission prompt で停止してはならない。Issue Monitor launch は effective `skip_permissions=true` を強制するか、provider/custom agent がそれを表現できない場合は claim/launch 前に block しなければならない。user approval、PR/user verification、merge gate は bypass してはならない。（Background 配置への読み替えは FR-056）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-016: Operator Status Strip は Issue Monitor window の有無に関係なく `MONITOR` cell を表示し、disabled でも `Off` を表示しなければならない
 - FR-017: `MONITOR` cell は Issue Monitor status を compact に表示し、error/auth_required では alert 表示と hover title に詳細を含めなければならない
 - FR-018: `MONITOR` cell のクリックは Issue Monitor window を open/focus するだけで、Start/Stop/Configure などの状態変更操作を直接実行してはならない。
@@ -227,9 +227,9 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 ### キュー依存とバンドル実行（FR-085〜FR-093）
 
-- FR-085: Monitor は Issue body の構造化セクションから `Blocked-by:` / `Bundle-with:` マーカーを決定論的に解析しなければならない（AC チェックボックス解析と同様の deterministic parser。ローカルキャッシュの body でも動作し、追加 API 呼び出しを要しない）。マーカーを持たない Issue の挙動は変更してはならない。
+- FR-085: Monitor は Issue body の構造化セクションから `Blocked-by:` / `Bundle-with:` マーカーを決定論的に解析しなければならない（AC チェックボックス解析と同様の deterministic parser。ローカルキャッシュの body でも動作し、追加 API 呼び出しを要しない）。マーカーを持たない Issue の挙動は変更してはならない。（廃止済み：設計正本 #7007 項目 147 の決定「依存している課題を仕組みで機械的に止めることはせず」により、この行のうち「依存での機械的停止・優先度の自動ルール」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-086: 起動選定は「先頭 pop」から「ready-scan」に変更しなければならない。queue 先頭から順に走査し、blocker 未解決（FR-087）または bundled member（FR-089）を飛ばして最初の ready な Issue を起動する。飛ばされた Issue の queue 位置は維持する。
-- FR-087: `Blocked-by:` の blocker がすべて Done 相当（merge 検知・Merged/Released 状態・completed probe・GitHub close のいずれか）になるまで、その Issue を起動してはならない。blocked 中は inbox に `BlockedByDependency` と blocker 番号（および blocker の hold 状態）を表示する。判定不能時は fail-open（既存 completed_probe と同思想）。
+- FR-087: `Blocked-by:` の blocker がすべて Done 相当（merge 検知・Merged/Released 状態・completed probe・GitHub close のいずれか）になるまで、その Issue を起動してはならない。blocked 中は inbox に `BlockedByDependency` と blocker 番号（および blocker の hold 状態）を表示する。判定不能時は fail-open（既存 completed_probe と同思想）。（廃止済み：設計正本 #7007 項目 147 の決定「依存している課題を仕組みで機械的に止めることはせず」により、この行のうち「依存での機械的停止・優先度の自動ルール」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-088: 循環依存を検知した場合、当該循環に含まれる依存を無効化して通常キュー扱いとし、Issue サーフェスに循環警告を表示しなければならない。自己参照マーカーは無視する
 - FR-089: `Bundle-with:` を持つ Primary の起動は、(1) 1つの active スロットのみ消費、(2) ブランチは `work/issue-{primary}`、(3) claim は Primary と全 bundled member 分を just-in-time 取得（1件でも他者 claim 済みなら bundle 全体を blocked-by-claim とし部分起動しない）、(4) 全メンバーをキューから除去、(5) 起動プロンプトに bundle 全番号を伝達、しなければならない。bundled member の単独起動は抑止し `BundledWith` 状態で表示する。
 - FR-090: bundle 実行の PR merge 検知時、Monitor は全メンバーへ fan-out しなければならない: 全員を Merged（persisted）にし、bundled member へ「Primary の PR で解決」クロスリンクコメントを投稿して close する。PR body には `Closes` を併記してよいが完了検知の正は Monitor の fan-out とする。fan-out の一部失敗はリトライ対象として残し、silent skip してはならない。
@@ -363,12 +363,12 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4213-2: Reclaim an old error pane when the same Issue has a live successor, without closing the successor or an active execution
 - FR-4213-3: Recheck max_active against latest occupied slots when committing an acquired claim. Compensate a claim that no longer fits using exact ReleaseClaim. Expose the admission count and its constituents in status.
 - FR-4213-4: Reclaim Monitor-owned prompt-ready implementation panes with Completed/Blocked executions even after the launch binding was removed, in ordinary Monitor mode as well as autonomous opt-in. Keep current executions, foreign tabs and stale snapshots protected.
-- FR-4158-1（#4158 project-local label allow-list admission）: project-local IssueMonitorPrefs に allowed_labels を永続化する。未設定/空配列はラベル制限なし。trim・空要素除去・大小文字を無視した重複除去を行い、照合も大小文字を無視する。固定ラベル名は持たない。
+- FR-4158-1（#4158 project-local label allow-list admission）: project-local IssueMonitorPrefs に allowed_labels を永続化する。未設定/空配列はラベル制限なし。trim・空要素除去・大小文字を無視した重複除去を行い、照合も大小文字を無視する。固定ラベル名は持たない。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4158-2: 一致しない open Issue は実効キュー/新 claim/自動補充/urgent admission から静かに除外し、needs_human に追加しない。実行中 launch の binding と active slot は保持する。hold/readiness の既存除外も維持する。
 - FR-4158-3: live snapshot の全 Issue を closure reconciliation に渡す。許可リストは fetch の母集団を切り詰めず、complete-live absence を偽造しない。
 - FR-4158-4: 明示 terminal queue の保存された選択は維持し、ラベル不一致の選択を実効 projection と launch queue から外す。次スキャンで一致すれば復帰する。未選択 Issue の投入は既存 auto-refill 設定に従う。空設定は既存キュー方式を bypass しない。
 - FR-4158-5: issue.monitor.config.set と GUI から allowed_labels を追加/削除/空配列へ更新できる。GUI 専用の ON 制限は許可ラベルには適用しない。daemon/GUI の disk rebase で設定を保全する。
-- FR-4158-6: GUI/agent status に allowed_labels、label_excluded_count、label_excluded_issues を同じ観測から返す。除外番号は open Issue のラベル不一致を表し、実行中 Issue の将来の再 admission 除外も含む。
+- FR-4158-6: GUI/agent status に allowed_labels、label_excluded_count、label_excluded_issues を同じ観測から返す。除外番号は open Issue のラベル不一致を表し、実行中 Issue の将来の再 admission 除外も含む。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4158-7: 通常 scan の live listing がラベル追加/削除を反映する。手動 issue.view refresh は不要
 - FR-5080-1（#5080 queue-label inbox completeness）: REST `state=open&labels=gwt-queued` の HTTP continuation を終端まで読む。一般 Issue 一覧の10ページ予算は維持し、queue label の完全集合だけを合成する。一般一覧が capped の場合は全open集合の LiveIncomplete provenance を維持する。途中失敗は部分集合をcompleteにせず、full refreshのfreshnessを進めない。
 - FR-5080-2: scan は queue-labelled open Issue を membership の有無にかかわらず state row として観測する。未admitted行は既存 Skipped と exclusion_reason で説明し、launch queue/claim/needs_human を増やさない。hold/readiness/実行中binding/terminal state と既存 claim owner/expiry/reason を保持する。
@@ -409,7 +409,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4383-2: An operator requeue may recover a launched row that still holds a slot only when an authenticated current canvas observation proves its bound window absent. Preserve live or uncertain worktree-process vetoes, registration grace, observation ordering, pending delivery protection, and the durable operator release fence.
 - FR-4383-3: Unknown-issue stop refusals retain the existing explicit issue.monitor.requeue recovery guidance. Restore launch failures retain both the linked Issue number and window ID in errors.list target, including failures before PTY registration.
 - FR-4862-R1（#4862 Missing-pane recovery）: After two scan cycles with fresh ordered canvas observations showing the bound pane absent, automatically release and requeue the open unfinished row without incrementing or resetting attempts. Reuse existing release fences so stale preferences cannot resurrect it. Retain registration grace, live/uncertain worktree process protection, valid surviving implementation panes, and project/launch provenance. Replaying the same canvas observation does not establish a second absence.
-- FR-4862-R2: A Monitor launch_failed or agent_failed row is displayed as its existing failed state in Backlog with its failure reason, even when cached Work data still claims active agents. Keep the existing four-column layout and controls.
+- FR-4862-R2: A Monitor launch_failed or agent_failed row is displayed as its existing failed state in Backlog with its failure reason, even when cached Work data still claims active agents. Keep the existing four-column layout and controls.（廃止済み：設計正本 #7007 項目 142→167 の決定「「未着手」という区分は作らず、すべて「開始待ち」で出す」により、この行のうち「Backlog」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4862-R3: Reconcile restored persisted missing-pane bindings through the same observation-based recovery on startup scans. Preserve delivered/closed owners and real restored panes.
 - FR-4862-R4: Regression coverage includes restart without a restored pane, ended/blocked missing panes, pre-pane launch failure projection, and cross-Issue duplicate binding repair. Use injected observations, not real agent panes or wall-clock waits.
 - FR-4862-R5（#4862 Deliberate hold）: A reasoned operator stop uses the existing durable stopped marker, displays Held with its reason rather than an error, and by default removes the Issue from this host launch queue, retaining other hosts and failure diagnostics. Existing deliberate stops are recognized after reload.
@@ -999,3 +999,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v2 r2（2026-12-08、#8149）：原典の受け入れシナリオ 129 件（番号つき 87 件、見出しつき 42 件、22 節）を、原典の節と番号を保持した ID（`AS-<節の識別子>-<原典の番号>`）と原典の文面で、受け入れ基準の節の末尾に足した。既存の行（要件、AC-001〜AC-046、ID つきの受け入れ基準 58 件）は変えていない。
 - v3 r1（2026-12-09、#8149）：原典（Issue #3165 の spec コメント 7215200774）で ID つきの定義の直後（空行なし）に続き、仕様のどこにも無かった規範的な行 7 行（「Acceptance:」4 行、「Out of scope:」1 行、「Non-goals / untouched:」1 行、「Diagnostics/recovery:」1 行）を、直前の ID の行（FR-4157-4、FR-3642-2、FR-4241-2、FR-5002-3、AC-3165-AR4 の 5 件）の末尾へ原文のまま戻した。これらは当該 ID 群（Issue 節）全体に掛かる受け入れ条件・対象外・診断と復旧の記述で、原典の並びどおり群の最後の ID の行に置いた。ID・既存の文面・ほかの行は変えていない。
 - v4 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #3165 の spec コメント 7215199631／7215199956／7215200350／7215200774／7215201147 と、sections 索引が指す spec/issue-7365＝コメント 6964325432、spec/issue-8088＝コメント 7236107065）と照合した。要約になっていた成功基準の受け入れ基準 5 行（AC-014・AC-016・AC-018・AC-019・AC-021）を原典の全文に差し替えた。原典の Addendum・子 Issue の節にあって仕様に無かった規範的な箇条 233 件を、原典の文面のまま追加した（機能要件 84 件：ID なしの要件 FR-176〜FR-253 の 78 件と、原典が ID を付けていた AR1-OBS-001〜AR1-OBS-006 の 6 件。受け入れ基準 AC-047〜AC-135 の 89 件：Addendum の成功基準と、子 Issue の節の ID なしのシナリオ・検証条件。「対象外」へ 31 件、「振る舞い」へユーザーストーリー 1 件と Edge Cases 28 件）。子 Issue の節の「Acceptance」「Out of scope」「Non-goals」で始まる段落は収録していない（扱いは判断待ち）。AC-001〜AC-013・AC-022〜AC-045 の集約の行、非機能要件、既存の ID は変えていない。
+- v5 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 6 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-4158-1、FR-4158-6、FR-085、FR-087、FR-015、FR-4862-R2。文面は変えていない。

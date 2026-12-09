@@ -2,8 +2,8 @@
 id: frontend-protocol
 title: フロントエンドプロトコル — WebSocket イベント契約・トランスポート・状態同期
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -70,14 +70,14 @@ supersedes_issues:
 2. Given: ターミナルウィンドウ "tab1::shell-1" の PTY プロセスが出力を生成する / When: PTY から stdout データが読み取られる / Then: バックエンドは全クライアントに `{"kind": "terminal_output", "id": "tab1::shell-1", "data_base64": "<base64>"}` をブロードキャストする。
 3. Given: ターミナルウィンドウ "tab1::shell-1" の PTY プロセスが終了する / When: プロセスの終了が検出される / Then: バックエンドは全クライアントに `TerminalStatus`（status: "exited"、detail: 終了コード情報）と更新された `WorkspaceState` をブロードキャストする。
 
-### US-4: プロジェクトタブ操作 (P0) -- planned
+### US-4: プロジェクトタブ操作 (P0) -- planned（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ユーザーとして、プロジェクトタブの選択・追加・クローズを行い、各タブが独立したワークスペース（ウィンドウ群とビューポート）を持つ。
 
-1. Given: 複数のプロジェクトタブが存在する / When: フロントエンドが `{"kind": "select_project_tab", "tab_id": "project-2"}` を送信する / Then: バックエンドはアクティブタブを切り替え、全クライアントに `WorkspaceState` をブロードキャストする。
-2. Given: プロジェクトタブ一覧の「最近のプロジェクト」にパスが表示されている / When: フロントエンドが `{"kind": "reopen_recent_project", "path": "/Users/user/project"}` を送信する / Then: バックエンドは指定パスのプロジェクトをタブとして開き、全クライアントに `WorkspaceState` をブロードキャストする。
-3. Given: フロントエンドでプロジェクト追加 UI を開く / When: フロントエンドが `{"kind": "open_project_dialog"}` を送信する / Then: バックエンドはネイティブのフォルダ選択ダイアログを表示し、選択されたパスでプロジェクトタブを作成する。
-4. Given: プロジェクトタブ "project-2" が存在する / When: フロントエンドが `{"kind": "close_project_tab", "tab_id": "project-2"}` を送信する / Then: バックエンドはタブと関連ウィンドウ・プロセスを全て終了し、全クライアントに `WorkspaceState` をブロードキャストする。
+1. Given: 複数のプロジェクトタブが存在する / When: フロントエンドが `{"kind": "select_project_tab", "tab_id": "project-2"}` を送信する / Then: バックエンドはアクティブタブを切り替え、全クライアントに `WorkspaceState` をブロードキャストする。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+2. Given: プロジェクトタブ一覧の「最近のプロジェクト」にパスが表示されている / When: フロントエンドが `{"kind": "reopen_recent_project", "path": "/Users/user/project"}` を送信する / Then: バックエンドは指定パスのプロジェクトをタブとして開き、全クライアントに `WorkspaceState` をブロードキャストする。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+3. Given: フロントエンドでプロジェクト追加 UI を開く / When: フロントエンドが `{"kind": "open_project_dialog"}` を送信する / Then: バックエンドはネイティブのフォルダ選択ダイアログを表示し、選択されたパスでプロジェクトタブを作成する。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+4. Given: プロジェクトタブ "project-2" が存在する / When: フロントエンドが `{"kind": "close_project_tab", "tab_id": "project-2"}` を送信する / Then: バックエンドはタブと関連ウィンドウ・プロセスを全て終了し、全クライアントに `WorkspaceState` をブロードキャストする。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### US-5: ビューポート・配置操作 (P1) -- planned
 
@@ -209,10 +209,10 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 ### FrontendEvent（フロントエンド → バックエンド、17 種）
 
 - **FR-001**: `FrontendReady` — ペイロードなし。フロントエンドが接続後に送信し、初期同期を要求する。バックエンドはリクエスト元クライアントのみに `WorkspaceState`, `TerminalStatus`, `TerminalSnapshot`, `LaunchWizardState` を返す。
-- **FR-002**: `OpenProjectDialog` — ペイロードなし。ネイティブのフォルダ選択ダイアログを表示し、選択されたパスでプロジェクトタブを追加する。ダイアログキャンセル時はイベントなし。
-- **FR-003**: `ReopenRecentProject` — ペイロード：`path: String`。最近のプロジェクト一覧から選択されたパスでプロジェクトタブを再オープンする。
-- **FR-004**: `SelectProjectTab` — ペイロード：`tab_id: String`。アクティブなプロジェクトタブを切り替える。
-- **FR-005**: `CloseProjectTab` — ペイロード：`tab_id: String`。指定タブとその全ウィンドウ・プロセスを終了する。
+- **FR-002**: `OpenProjectDialog` — ペイロードなし。ネイティブのフォルダ選択ダイアログを表示し、選択されたパスでプロジェクトタブを追加する。ダイアログキャンセル時はイベントなし。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-003**: `ReopenRecentProject` — ペイロード：`path: String`。最近のプロジェクト一覧から選択されたパスでプロジェクトタブを再オープンする。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-004**: `SelectProjectTab` — ペイロード：`tab_id: String`。アクティブなプロジェクトタブを切り替える。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-005**: `CloseProjectTab` — ペイロード：`tab_id: String`。指定タブとその全ウィンドウ・プロセスを終了する。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-006**: `CreateWindow` — ペイロード：`preset: WindowPreset`。アクティブタブに新しいウィンドウを作成する。WindowPreset は `shell`, `claude`, `codex`, `agent`, `file_tree`, `branches`, `settings`, `memo`, `profile`, `logs`, `issue`, `spec`, `board`, `pr` のいずれか（差異注記：`memo` は #2016 で除去済みで legacy 互換値としてのみ残る）。
 - **FR-007**: `FocusWindow` — ペイロード：`id: String`。ウィンドウ ID は `<tab_id>::<raw_id>` 形式。指定ウィンドウにフォーカスを移動し、z_index を最前面に更新する。
 - **FR-008**: `CycleFocus` — ペイロード：`direction: FocusCycleDirection`, `bounds: WindowGeometry`。`direction` は `forward` または `backward`。z_index 順でフォーカスを巡回する。
@@ -228,7 +228,7 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 
 ### BackendEvent（バックエンド → フロントエンド、10 種）
 
-- **FR-018**: `WorkspaceState` — ペイロード：`workspace: AppStateView`。`AppStateView` は `{tabs: ProjectTabView[], active_tab_id: Option<String>, recent_projects: RecentProjectView[]}`。各 `ProjectTabView` は `{id, title, project_root, kind, workspace: WorkspaceView}`。`WorkspaceView` は `{viewport: CanvasViewport, windows: PersistedWindowState[]}`。
+- **FR-018**: `WorkspaceState` — ペイロード：`workspace: AppStateView`。`AppStateView` は `{tabs: ProjectTabView[], active_tab_id: Option<String>, recent_projects: RecentProjectView[]}`。各 `ProjectTabView` は `{id, title, project_root, kind, workspace: WorkspaceView}`。`WorkspaceView` は `{viewport: CanvasViewport, windows: PersistedWindowState[]}`。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-019**: `TerminalOutput` — ペイロード：`id: String`, `data_base64: String`。PTY プロセスからの差分出力を base64（standard alphabet、パディングあり）でエンコードした文字列。リアルタイムストリーミング用。
 - **FR-020**: `TerminalSnapshot` — ペイロード：`id: String`, `data_base64: String`。vt100 スクリーンバッファの全内容を base64 エンコードした文字列。`FrontendReady` 時の初期同期専用で、接続要求元クライアントのみに送信する。snapshot 生成は直前の geometry shrink で right-edge wide glyph が収まらなくなった場合でも panic してはならず、収まらない glyph は省略されてもよい。
 - **FR-021**: `TerminalStatus` — ペイロード：`id: String`, `status: WindowProcessStatus`, `detail: Option<String>`。`status` は `starting`, `running`, `ready`, `exited`, `error` のいずれか。`detail` はプロセスのコマンドライン情報や終了理由。
@@ -291,14 +291,14 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 - **FR-057**: Host native paths may be referenced directly only when they are valid regular files and the active agent can read the same host path. Otherwise, gwt must copy bytes into `.gwt/drop-files/` under the session worktree and inject the agent-visible copied path（注記：2026-05-28 Amendment の FR-067 で Host native 経路も copy へ統一された）。
 - **FR-058**: Multiple attachments from one drop must be injected as one terminal input payload with no trailing newline, so the user can review or edit before submitting.
 - **FR-059**: Attachment storage must sanitize filenames, avoid collisions with a generated token, and reject empty or over-limit inline payloads. The default inline/copy limit follows the existing binary content limit unless a later settings SPEC makes it configurable.
-- **FR-060**: Terminal D&D affordances must not interfere with existing Kanban D&D, window tab docking D&D, canvas pan, or terminal text selection/copy behavior.
+- **FR-060**: Terminal D&D affordances must not interfere with existing Kanban D&D, window tab docking D&D, canvas pan, or terminal text selection/copy behavior.（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### Browser Agent-window file drop regression（2026-05-28 Amendment）
 
 - **FR-061**: Browser/headless file drop handling must accept files dropped anywhere in a running Codex / Claude / Agent window body, not only directly over `.terminal-root`.
 - **FR-062**: Browser/headless file drop handling must keep using the existing inline `attach_files` payload. It must not treat browser `File.name` as an absolute host path.
 - **FR-063**: Browser/headless file drop failures must be visible to the user through an alert. Success must remain non-blocking: the injected terminal input is the success signal.
-- **FR-064**: Browser/headless file drop handlers must ignore non-file drags so Kanban D&D, window-tab docking, canvas pan, and terminal text selection/copy remain unaffected.
+- **FR-064**: Browser/headless file drop handlers must ignore non-file drags so Kanban D&D, window-tab docking, canvas pan, and terminal text selection/copy remain unaffected.（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### Unified drop-file storage（2026-05-28 Amendment）
 
@@ -446,3 +446,4 @@ BackendEvent の例：
 
 - v1（2026-12-04、#8148）：Issue #2012 から転記。本体に US-10／US-11 と 2026-05-25／05-28（2件）／06-01／06-04／07-06 の各 Amendment を含む。`memo` preset の除去（#2016）を差異注記として記録し、原典 artifact の重複断片（SC-010 末尾）と US-2 のシナリオ番号の乱れを転記時に整理した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目159（全ての操作は gwtd 経由とし、PM は全ての変更が可能とする）を統合し、FR-086〜FR-088・AC-038 を追記した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 12 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-060、FR-064、US-4、（ID なし）、FR-002、FR-003、FR-004、FR-005、FR-018。文面は変えていない。
