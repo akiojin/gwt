@@ -208,7 +208,11 @@ fn issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor() {
     fs::write(&runtime_path, "{}").unwrap();
     let _runtime = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
     let project = fixture.project_root.clone();
+    // The operator CLI runs on its own thread and must see this fixture's home,
+    // pane URL and capability token, which are pinned per thread.
+    let fixture_env = gwt_core::env::overrides();
     let recovery = thread::spawn(move || {
+        let _fixture_env = fixture_env.install();
         let mut env = gwt::cli::TestEnv::new(project.clone());
         let requeued = gwt::cli::run(
             &mut env,
