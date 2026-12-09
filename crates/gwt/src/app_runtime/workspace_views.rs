@@ -5877,6 +5877,17 @@ impl AppRuntime {
                             &prepared.project_root,
                         )
                 });
+            // Issue #8121: a run a newer request overtook is thrown away
+            // whole, whatever it built. Count those and what they cost
+            // before deciding whether to stop such a run early.
+            tracing::info!(
+                target: "gwt.frontend.timing",
+                superseded = project.latest_generation != prepared.generation,
+                built = matches!(prepared.result, Ok(Some(_))),
+                projection_ms = prepared.profile.projection_ms,
+                serialization_ms = prepared.profile.serialization_ms,
+                "Active Work projection run finished"
+            );
             project.running_generation = None;
             let next = project.pending.take();
             project.running_generation = next.as_ref().map(|(generation, _)| *generation);
