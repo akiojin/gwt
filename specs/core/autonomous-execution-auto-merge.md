@@ -3,7 +3,7 @@ id: autonomous-execution-auto-merge
 title: 自動実行を CI 通過による自動マージまで完結させる — 配信の最終ゲートを自動テストへ移す
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -11,6 +11,7 @@ issues:
 supersedes_issues:
   - 4326
   - 4327
+  - 4217
 ---
 
 # 自動実行を CI 通過による自動マージまで完結させる — 配信の最終ゲートを自動テストへ移す
@@ -61,6 +62,8 @@ supersedes_issues:
 - **FR-D4**: UI 変更を含む manual / autonomous の双方で、人間の確認の不在のみを PR 作成・Ready の拒否理由にしない。`User Verification Result` は任意の記録欄で、オーナーが明示的に確認を要求した時のみ workflow 上必須にする。自動テスト・fresh 証跡・UI の実測 headed Chromium dark/light PASS・Agent Visual Check・CI/レビュー保護は維持する。agent の確認を人間の confirmed と偽らない。本要件は旧 AC-007 の一律な manual confirmed 必須を上書きする。
 - **FR-D5**: 登録済み PM が既存 Draft を検出した時、当該 PR の正確な head/owner/worktree に結びつく fresh で完全な検証証跡を使って `pr.ready` を実行できる。証跡の session が PM 本人と異なることだけでは拒否しない。通常 agent や別 head の証跡には権限を広げない。
 - **FR-D6**: Draft-first を要求する回復案内を撤去し、未検証作業はローカルで修復・検証してから非 Draft を作成する。AGENTS.md と配信 skill/generated guidance を Draft 禁止に揃える。
+- **FR-007**: 起動経路を実行側が確実に判別できる。判定を環境変数（`GWT_AUTONOMOUS_EXECUTION` / `GWT_CONTINUE_WORK_READY_TOKEN`）の有無に依存させず、起動経路を実行記録に持たせる（元 Issue #4217 の FR-002）。
+- **FR-008**: 視覚検証が省かれた PR は、その事実が PR 本文と実行記録に明示される。「確認した」と偽らない（元 Issue #4217 の FR-003。原典の「`confirmed` とも `n/a` とも区別できる第 3 の値」の部分は、FR-001 と食い違うため収録していない）。
 
 ## 受け入れ基準
 
@@ -78,6 +81,8 @@ supersedes_issues:
 - **AC-012**: 人間の UI 確認が無いことだけでは Draft 化・配信拒否をせず、任意の `User Verification Result` と独立した自動/実測 headed UI ゲートを維持する。オーナー明示要求時の確認 workflow は残る（検証方法：原典 AC-D4）。
 - **AC-013**: PM は正確な対象 PR の fresh 証跡で既存 Draft を Ready にでき、別 session 所有だけで拒否されない。不正・stale・別 head 証跡は拒否する（検証方法：原典 AC-D5）。
 - **AC-014**: AC-009〜AC-013 の回帰テストが PASS し、AGENTS.md/skill/generated guidance の Draft 関連記述が禁止へ統一される（検証方法：原典 AC-D6）。
+- **AC-015**: 起動経路を実行記録から判別できる。環境変数の有無に依存させない（検証方法：元 Issue #4217 の AC-2）。
+- **AC-016**: 視覚検証を省いた事実が PR 本文と実行記録に明示される。「確認した」と偽らない（検証方法：元 Issue #4217 の AC-3。第 3 の値の部分は収録していない）。
 
 ## 非機能要件
 
@@ -94,3 +99,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4326 から転記（#8148 第11弾）。2026-10-23 再オープン追加要件（FR-D1〜FR-D6・AC-009〜AC-014）を含む統合状態を転記し、重複 Issue #4327 を束ねた。
+- v1 r2（2026-12-08、#8149）：Issue #4217（launch_route と視覚検証ゲート）を束ね、起動経路の記録と判別（元 FR-002）、視覚検証を省いた事実の明示（元 FR-003 の一部）を FR-007・FR-008、AC-015・AC-016 として追記した（MIGRATION の再判定「統合、追記対象あり」）。元 FR-001（Draft PR で settle）と元 FR-004（deferred の PR は Ready にならない）は、FR-001・FR-002・FR-D1〜FR-D6 で廃止済みのため収録していない。未整理：元 FR-005／AC-5（deferred の PR を一覧できる）は、現行の `pr.list` の `deferred_user_verification` が自動実行の値では false を返すことと向きが合わないため、採否の判断が出るまで収録していない。
