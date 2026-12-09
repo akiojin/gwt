@@ -2,7 +2,7 @@
 id: terminal-execution-successor-path
 title: terminal な実行の後継経路 — 終了した Work の再開・引き継ぎを正規の経路で行う
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -15,7 +15,7 @@ supersedes_issues:
 
 # terminal な実行の後継経路 — 終了した Work の再開・引き継ぎを正規の経路で行う
 
-> 転記注記: 原典は Issue #4074 のコメント格納型 SPEC で、2 分割のコメント（ID 6354068707 / 6354068974、いずれも 2026-10-23 作成）に統合状態が格納されている。基本節（FR-001〜FR-007、AC-1〜AC-7）に、複数の追補 Issue の節が累積した構造である。機能要件は原典の ID と文面をそのまま保持する。受け入れ基準は原典 AC-1〜AC-20 を番号順に AC-001〜AC-020 へ対応づけ、出典 Issue 番号付きの ID（AC-5053、AC-5288-R1 など）は原典の ID のまま保持し、いずれも原典の文面で書く（原典のチェック欄は持ち越さない）。目的・対象外・用語・振る舞い・設計は、原典の「背景 / ユビキタス言語」「ユーザーシナリオと受け入れシナリオ」「Out of Scope」「調査で判明している事実」「terminal 化契機 × successor 経路」「成功基準」「Notes」および各追補節から書く。原典の検証証跡・配送記録・AC-7 再調査の証拠表は転記していない（原典コメントに残る）。原典に独立した非機能要件の節はないため「なし」と明記する。
+> 転記注記: 原典は Issue #4074 のコメント格納型 SPEC で、2 分割のコメント（ID 6354068707 / 6354068974、いずれも 2026-10-23 作成）に統合状態が格納されている。基本節（FR-001〜FR-007、AC-1〜AC-7）に、複数の追補 Issue の節が累積した構造である。機能要件は原典の ID と文面をそのまま保持する（FR-020〜FR-031 は、原典の #4734・#5254・#5288 の節にある ID なしの本文に転記時に付番したもの）。受け入れ基準は原典 AC-1〜AC-20 を番号順に AC-001〜AC-020 へ対応づけ、出典 Issue 番号付きの ID（AC-5053、AC-5288-R1 など）は原典の ID のまま保持し、いずれも原典の文面で書く（原典のチェック欄は持ち越さない）。目的・対象外・用語・振る舞い・設計は、原典の「背景 / ユビキタス言語」「ユーザーシナリオと受け入れシナリオ」「Out of Scope」「調査で判明している事実」「terminal 化契機 × successor 経路」「成功基準」「Notes」および各追補節から書く。原典の検証証跡・配送記録・AC-7 再調査の証拠表は転記していない（原典コメントに残る）。原典に独立した非機能要件の節はないため「なし」と明記する。
 >
 > **ID 衝突についての注記（改番しない）**: 原典には同一 ID の再定義が存在する。FR-015 は #4314 節と #4964 節で、FR-016 は #4314 追加監査節と #4964 節で、AC-15 は #4314 節と #4964 節で、それぞれ番号が同じで内容が異なる別要件・別基準である（AC-16 / AC-17 は #4314 節・追加監査節の基準）。原典の証跡テキストがこれらの ID を相互参照しているため、転記にあたって改番は行わず、出典節を併記して区別する。以下の FR-015 / FR-016 / AC-015 には出典を明示した。
 >
@@ -55,7 +55,7 @@ supersedes_issues:
 
 - （#4314 節）監査対象各 branch の実際の merge、branch/worktree 操作、close/reopen 新設、Work successor / dependency ready-scan。
 - （#5076 節）provider bootstrap、同 Session 移送、immutable history 編集、PM/queue policy 変更。
-- （#5053 節）PM の PR 手順、自動 PR 化、GUI 変更、設定可能な namespace の追加。
+- （#5053 節）PM の PR 手順、自動 PR 化、GUI 変更、設定可能な namespace の追加。他の SPEC 残件はこの配送 slice の完了に含めない。
 
 ## 用語
 
@@ -145,6 +145,21 @@ Discarded Work 追補（2026-09-14）の受け入れシナリオ:
 - **FR-5696-3**: （#5696 節）When a reopened/requeued owner has terminal Work, the Monitor must use the existing fresh-launch coordinator rather than accept an observation-only Resume as a successful producing launch. The exact terminal-Work predicate is shared with ordinary continuation. Preserve general observation-only Resume, live/native writer identity checks, and fail-closed answered handoff handling.
 - **FR-5713-1**: （#5713 節）A live registered PM may audit-supersede an exact dead invalid successor despite foreign historical Work owners, including completed owners. Prove one canonical local checkout and execution owner independently; preserve recorded owners/events and refuse foreign containers, unrelated lineage, duplicate identities and live/unprovable member runtimes.
 - **FR-5713-2**: （#5713 節）Authenticated fresh activation retains strict owner-conflict rejection and advertises the PM recovery operation. Readers follow an exact terminal supersession audit across the historical owner mismatch; fresh activation then publishes the existing owner-successor Start for a new lifetime.
+
+### ID なしの追補本文（原典の節の本文。転記時に付番、FR-020〜FR-031）
+
+- **FR-020**: （#4734 節・PM裁定 2026-09-28）認証済みcontinueが既存launch nonceをready再送として運び、既存fresh coordinatorへ委譲する。SessionStart nonce、Session CAS、Work external commitを迂回する直接activateは禁止。receipt無しPreparedの自動回収は旧Host死亡とactive-launch handshakeを共に証明できる場合のみ許可し、証明不能は回収せず記録する。Work containerがterminalのためbuild lifecycle記帳はPM裁定で省略、配送は継続する。（元は ID なし、転記時に付番）
+- **FR-021**: （#5254 節・Goal）Blocked/Completed predecessor の Monitor fresh launch が既存 successor transaction で非 terminal canonical Work と Assigned Session を得て、ensure/update を実行できる。reopen の ok は同じ実状態を保証する。（元は ID なし、転記時に付番）
+- **FR-022**: （#5254 節・要件と親 AC 対応）#5254 AC-1/5 → 親 AC-1/6、FR-008〜012: Monitor fresh preparation → authenticated readiness → 非 terminal Work/Assigned → workspace.ensure/update を Blocked/Completed・Discarded/Done の既存 fixture で検証する。旧 Work/Session の terminal 監査は保持する。（元は ID なし、転記時に付番）
+- **FR-023**: （#5254 節・要件と親 AC 対応）#5254 AC-2 → 親 AC-1/6: reopen は canonical Work が terminal または Session が Unassigned なら成功しない。正当な非 terminal/Assigned の復旧は受理する。拒否は ECR/Work/Session を変更せず、診断と実行可能な既存 recovery 操作を返す。（元は ID なし、転記時に付番）
+- **FR-024**: （#5254 節・要件と親 AC 対応）#5254 AC-3/5 → 親 AC-1/6: adopt → verify → reopen の間に recovery 自身が不要な Session 書換えを行わない。異なる ECR/authority への要求は HTTP500 でなく名前付き拒否。真の Session 変更に対する CAS は保持する。（元は ID なし、転記時に付番）
+- **FR-025**: （#5254 節・要件と親 AC 対応）#5254 AC-4 → 親 AC-1/6: terminal 案内が参照する #4074 の successor Work 経路と実際の launch/recovery 経路を一致させる。（元は ID なし、転記時に付番）
+- **FR-026**: （#5254 節・要件と親 AC 対応）#5254 AC-6: spec/plan/tasks に owner と親 AC-1/6 対応を登録し、他 owner の未完了項目を維持する。（元は ID なし、転記時に付番）
+- **FR-027**: （#5254 節・AC-1 root-cause finding 2026-10-10）Monitor fresh readiness correctly creates both Discarded and Done successors, but workspace.ensure automatic stale-container repair excludes only Discarded history. It detaches the Done predecessor container, breaking the provenance required by canonical successor resolution and refusing the new Assigned Session as noncanonical. Preserve all terminal predecessor container history during automatic ensure repair; continue repairing incomplete foreign Work refs. The two-case Monitor acceptance test reproduced this exact failure (Blocked/Discarded PASS; Completed/Done RED). This is within AC-1/4/5 and parent AC-1/6, not a fixture-isolation change.（元は ID なし、転記時に付番）
+- **FR-028**: （#5288 fresh launch recurrence 節）Issue #5288 AC-1 through AC-4 extend this terminal-recovery scope: six observed Work/history shapes must yield usable nonterminal Work, Assigned Session, and accepted ensure/update/verify.run after authenticated Monitor fresh readiness. Preserve terminal history. Settle exact startup-failure deliveries once and stop rematerialization. Recovery recommendations must advance state. Preserve typed adoption refusal diagnostics across the Host HTTP boundary.（元は ID なし、転記時に付番）
+- **FR-029**: （#5254 v9.116.0 recurrence 節 2026-10-13）Scope remains #5254 AC-1/AC-5 and parent AC-1/AC-6. A proven deterministic successor chain must remain current when a historical intermediate Work has no owner metadata and the known owners in that chain agree. Missing metadata does not authorize a competing known owner: a conflict between any known owners, including across an ownerless intermediate, must still stop lineage resolution. Keep exact Start/predecessor provenance, canonical branch/container checks, terminal history, and authenticated Session/owner checks intact. Do not rewrite historical Work or treat the diagnostic revival-record warning as mutation authority.（元は ID なし、転記時に付番）
+- **FR-030**: （#5288 再オープン節 2026-10-16・Goal）authenticated fresh launch が、死んだ同ownerまたはowner欠落の不整合 successor に塞がれず、新しい usable successor を得る。既存 terminal predecessor は不変。無効占有行は既存 Discard event で superseded の理由・決定的親リンク・canonical containerを監査し、DoneならDoneを保ち、その行の決定的 successor に進む。通常のDiscardだけをlineage権限にしない。（元は ID なし、転記時に付番）
+- **FR-031**: （#5288 canonical assignment recurrence 節 2026-10-16）A reserved authenticated successor supersession audit remains lineage authority after persisted container detachment removes the terminal intermediate Work's container refs. Read-only canonical resolution must follow that exact audit's branch container without restoring mutable refs or reopening history. Nonterminal, ordinary Discard, malformed reserved IDs, foreign containers and known owner conflicts remain fail-closed.（元は ID なし、転記時に付番）
 
 ## 受け入れ基準
 
@@ -269,3 +284,4 @@ Discarded Work 追補（2026-09-14）の受け入れシナリオ:
 - v1 r1（2026-12-04）：初版。Issue #4074 から転記（#8148 第10弾）。原典の ID 衝突（FR-015 / FR-016 / AC-15 の再定義）は改番せず出典併記で保持し、D8 裁定を差異注記として記録。
 - v1 r2（2026-12-04）：転記破損の修復。プレースホルダ文になっていた FR-013〜FR-019・FR-5053・FR-5288-R6〜R9・FR-5696-3・FR-5713-1／2 と対応する AC を、原典（Issue #4074 の spec コメント 6354068707 / 6354068974）の文面どおりに復元。あわせて原典 #4314 節の FR-016・AC-16・AC-17 の帰属を正し（AC-016 / AC-017 は #4964 節ではなく #4314 節・追加監査節の基準）、ID 衝突の注記を原典の実態に合わせて更新。要件の意味の変更なし。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #4074 のコメント 6354068707 / 6354068974）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001、FR-003〜FR-012、AC-001〜AC-012、目的・対象外・用語・振る舞い・依存仕様の参照。FR-002 は要約だった。設計節は無かった）。
+- v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行と ID なしの規範的な箇条を、原典（Issue #4074 の spec コメント 6354068707 / 6354068974）と箇条単位で照合した。既存の行はいずれも原典と同文で、差し替えは 0 件。原典の子 Issue の節にあって本ファイルのどこにも無かった ID なしの本文 12 件を、FR-020〜FR-031 として原文のまま追加した（#4734 節の PM 裁定 1 件、#5254 節の Goal・要件と親 AC 対応 5 箇条・AC-1 root-cause finding・v9.116.0 recurrence の 8 件、#5288 節の fresh launch recurrence・再オープンの Goal・canonical assignment recurrence の 3 件）。対象外の #5053 節の項目に、落ちていた末尾の 1 文を戻した。#5254 節・#5288 再オープン節の「Non-goals / untouched:」の段落は、付け先が未決のため追加していない。既存の ID の付け替えはない。
