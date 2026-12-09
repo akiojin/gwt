@@ -8030,18 +8030,12 @@ fn repair_resume_owner_bleed_paths_locked(
         .collect();
 
     if !contaminated_pairs.is_empty() {
-        let projection_updated_at = works.updated_at;
-        let mut all_events: Vec<WorkEvent> = Vec::new();
-        let mut eventless_items: Vec<WorkItem> = Vec::new();
-        for item in works.work_items.drain(..) {
-            if item.events.is_empty() {
-                eventless_items.push(item);
-                continue;
-            }
-            all_events.extend(item.events);
-        }
         let mut sanitized = 0usize;
-        for event in &mut all_events {
+        for event in works
+            .work_items
+            .iter_mut()
+            .flat_map(|item| item.events.iter_mut())
+        {
             let Some(pair) = bleed_identity_pair(event) else {
                 continue;
             };
@@ -8057,16 +8051,15 @@ fn repair_resume_owner_bleed_paths_locked(
                 sanitized += 1;
             }
         }
-        all_events.sort_by_key(|event| event.updated_at);
-        let mut rebuilt = WorkItemsProjection::empty(projection_updated_at);
-        for event in all_events {
-            rebuilt.apply_event_for_batch(event);
-        }
-        rebuilt.finalize_event_batch();
-        rebuilt.work_items.extend(eventless_items);
-        if projection_updated_at > rebuilt.updated_at {
-            rebuilt.updated_at = projection_updated_at;
-        }
+        // Issue #8121: a compacted Work holds only the newest inline events;
+        // its fields are the fold of the whole history. Folding every Work
+        // from its inline events alone dropped that state and the compaction
+        // boundary of every compacted Work, and the next close recovery then
+        // folded the entire machine-local history again. The intake refold
+        // replays the sanitized events onto each compacted Work's own base.
+        // The identity already folded into such a base stays as it is: the
+        // events that set it are gone.
+        let rebuilt = crate::work_events_intake::refold_work_events_projection(&works, Vec::new())?;
         save_workspace_work_items_projection_to_path(work_items_path, &rebuilt)?;
         report.sanitized_events = sanitized;
     }
