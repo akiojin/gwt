@@ -2,7 +2,7 @@
 id: development-build-profiles
 title: 開発・テストビルドの Cargo プロファイル（デバッグ情報の軽量化と rust-lld）
 area: ci
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -43,13 +43,15 @@ supersedes_issues: []
 
 ## 機能要件
 
-- **FR-001**: workspace メンバークレートは dev プロファイルで `debug = "line-tables-only"` を使う（test プロファイルは dev を継承する）。
-- **FR-002**: 依存クレートは `debug = false` でビルドする。
-- **FR-003**: `x86_64-pc-windows-msvc` ターゲットは rust-lld でリンクする。他のターゲットは既定のリンカを使う。`incremental = false` は変更しない。
+- **FR-001**: Workspace crates use `debug = "line-tables-only"`: backtraces retain source file and line locations, but full debugger variable/type information is omitted. The test profile inherits the development profile.
+- **FR-002**: Dependencies use `debug = false`. Dependency source locations and full debug information are deliberately omitted; workspace backtrace locations remain.
+- **FR-003**: `x86_64-pc-windows-msvc` uses the Rust toolchain's `rust-lld` linker. This target setting applies to release builds too. Other targets keep their default linker. The existing `incremental = false` setting is unchanged.
 - **FR-004**: プロファイル／リンカ変更の採用・維持は、ペアサンプルの中央値改善が両サンプルとも 10% 以上であることを条件とする。片方のサンプルでも悪化した候補は採用しない。
-- **FR-005**: プロファイル変更のローカル受け入れは、Windows フルテスト、`RUST_BACKTRACE=full` でのバックトレース位置確認（パニックのフレームが workspace のソース位置 file:line に解決すること）、release ビルドの3点を含む。
-- **FR-006**: CI 観測として、プロファイル／リンカ設定に触る変更では Linux Build と Windows Check の各ジョブが `scripts/measure-build-profile.py measure --base <base SHA>` を実行し（候補ビルドの後に設定を復元して比較する）、比較結果をジョブサマリへ出力し成果物として保存する。観測は15分上限の非ブロッキングであり、必須チェックを置き換えない。
-- **FR-007**: タイムアウト・失敗・不完全・復元漏れの比較は受け入れ証拠にしない。比較の解釈は `valid_for_comparison` が true で4つの run が全て揃った場合に限る（詳細記録へのリンクはジョブサマリに残す）。
+- **FR-005**: The local acceptance suite includes full Windows tests for `gwt-core` and `gwt` with all features, a workspace backtrace location check, and a release build to exercise the linker outside the development profile.
+- **FR-006**: Linux Build and Windows Check compare profile/configuration changes using `python scripts/measure-build-profile.py measure --base HEAD^`. On pull requests, the checkout is GitHub's merge commit and its first parent is the base branch. For another local comparison, pass an explicit baseline revision with `--base`. The script applies baseline profiles and Cargo configuration to the same current source and lockfile, uses independent empty target directories, and measures cold/warm `cargo test -p gwt --no-run --locked` time and target bytes for both settings. It restores the original file bytes, records toolchain/settings and exit codes, and removes only its own temporary directories. Results appear in the job summary and `build-profile-Linux` / `build-profile-Windows` artifacts. These observations have a 15-minute limit and are non-blocking. They add no test execution suite and do not replace the existing required checks on Linux, Windows, and macOS.
+- **FR-007**: A timed-out, failed, incomplete, or unrestored comparison is not acceptance evidence; inspect `valid_for_comparison` and all four runs.
+- **FR-008**: For a debugging session needing full symbols, temporarily override the relevant Cargo profile settings instead of making full dependency symbols the default.（元は ID なし、転記時に付番。原典 `docs/build-profiles.md` の「Settings and tradeoffs」）
+- **FR-009**: Each sample requires an actual, positive native timing and successful link; a cached Cargo invocation cannot qualify.（元は ID なし、転記時に付番。原典 `docs/build-profiles.md` の「Windows linker comparison」。リンカ比較のサンプルの条件）
 
 ## 受け入れ基準
 
@@ -89,3 +91,4 @@ supersedes_issues: []
 
 - v1 r1（2026-12-04）：`docs/build-profiles.md`（Issue #4824）から移行（初版）。原典に基準 ID がないため FR-001〜FR-007・AC-001〜AC-003 を転記時に付番した（対応は MIGRATION.md の対応表に記録）。
 - v2 r1（2026-12-08、#8149）：AC-001 と設計節の計測要約を原典（`docs/build-profiles.md`、CI 観測の証跡は Issue #4824 のコメント 5940385210・5940928533）から転記し直した。v1 の AC-001 のバックトレース位置（`test/unit/terminal.rs:106`／`:111`）と、設計節の日付 2026-07-12・候補 A〜E とその数値・PR #4827 は原典に無かった（原典は `crates/gwt/src/cli/hook/envelope.rs:178`／`:246`／`:360`、2026-10-02、候補 4 つとリンカ比較、PR #4893）。FR-001〜FR-007、AC-002・AC-003 は変えていない。
+- v3 r1（2026-12-09、#8149）：原典（`docs/build-profiles.md`）と箇条単位で照合し、和訳で原典の文が落ちていた 6 件（FR-001・FR-002・FR-003・FR-005・FR-006・FR-007）を原典の全文（英文のまま）へ差し替えた（FR-001・FR-002 のトレードオフの文、FR-003 の「This target setting applies to release builds too」、FR-005 の「for `gwt-core` and `gwt` with all features」と release ビルドの目的、FR-006 の `--base HEAD^`・計測スクリプトの動作・成果物名、FR-007 の原文。v2 の FR-007 の「詳細記録へのリンクはジョブサマリに残す」は原典に無い）。原典にあって本ファイルに無かった ID なしの規範文 2 件を FR-008・FR-009 として原文で追加した。FR-004 と AC-001〜AC-003 は変えていない。（差し替え 6 件、追加 2 件）
