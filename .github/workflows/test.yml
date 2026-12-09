@@ -53,6 +53,11 @@ jobs:
       base_only: ${{ steps.relation.outputs.base_only }}
       cancel_running: ${{ steps.relation.outputs.cancel_running }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      # Issue #5170 (pr-ci-throughput FR-020): every changed file is spec
+      # Markdown. Nothing built or tested here reads one, so every job below
+      # skips; the spec checks run in lint.yml. Unlike `docs_only`, required
+      # checks skip too and report under their protected names.
+      specs_only: ${{ steps.classify.outputs.specs_only }}
       # SPEC #4551 T-055: the cargo test targets the PR touched, as
       # `<crate>|test|<name>` / `<crate>|lib|` tokens, so the flake job repeats
       # only those. Crate granularity does not fit: measured on this runner
@@ -137,7 +142,8 @@ jobs:
               [ "$(git rev-parse --verify --quiet 'HEAD^2')" = "$PR_HEAD" ]; then
               files=$(git diff --name-only --no-renames 'HEAD^1...HEAD^2') || files=""
             fi
-            [ -n "$files" ] || files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename')
+            # Both sides of a rename: the old path left the tree it was in.
+            [ -n "$files" ] || files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
           fi
           # Documentation is Markdown anywhere plus docs/. Markdown the binaries
           # embed is code: CHANGELOG.md (include_str! in gwt-core) and
@@ -185,13 +191,17 @@ jobs:
           while IFS= read -r target; do
             [ -z "$target" ] || add_target "$target"
           done <<<"$suite_targets"
+          specs_only=$(python3 scripts/ci_specs_only.py <<<"$files" | sed -n 's/^specs_only=//p')
           if [ "$conservative" = true ]; then
             docs_only=false
+            specs_only=false
           fi
           echo "$files"
           echo "docs_only=$docs_only"
           echo "flake_targets=$flake_targets"
+          echo "specs_only=$specs_only"
           echo "docs_only=$docs_only" >>"$GITHUB_OUTPUT"
+          echo "specs_only=$specs_only" >>"$GITHUB_OUTPUT"
           echo "flake_targets=$flake_targets" >>"$GITHUB_OUTPUT"
           if grep -Fxq 'crates/gwt/src/daemon_subscriber.rs' <<<"$files"; then
             echo "quit_subscriber_changed=true" >>"$GITHUB_OUTPUT"
@@ -201,7 +211,7 @@ jobs:
 
   test:
     name: Test (Rust workspace ${{ matrix.shard }}/6)
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     needs: source-sync
     # Issue #5564: warm builds take ~160s, but serial execution takes ~720s.
     # Six slices keep fixture execution serial on each isolated runner.
@@ -434,7 +444,7 @@ jobs:
   # Issue #4821: infrastructure regressions run beside the workspace suite.
   test-linux-infrastructure:
     name: Test (Linux infrastructure)
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     needs: source-sync
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-linux-infrastructure
@@ -517,7 +527,7 @@ jobs:
     # Result and inventory aggregation needs only Bash, Git and Python.
     runs-on: ubuntu-slim
     needs: [test, test-linux-infrastructure, source-sync]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     steps:
       - name: Require Rust verification
         env:
@@ -556,7 +566,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-flake-detection
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' && needs.source-sync.outputs.flake_targets != '' }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' && needs.source-sync.outputs.flake_targets != '' && needs.source-sync.outputs.specs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -624,7 +634,7 @@ jobs:
 
   test-python-runner:
     name: Test (Python runner)
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     needs: source-sync
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-python-runner
@@ -737,7 +747,7 @@ jobs:
   # Issue #5565: compile one core feature set, then share the same harnesses.
   test-windows-core-build:
     name: Build Windows core test artifacts
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     needs: source-sync
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-core-build
@@ -888,7 +898,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-rust
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -1060,7 +1070,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-rust-lib
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -1219,7 +1229,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-warm
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -1260,7 +1270,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-required
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: [test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, source-sync]
-    if: ${{ always() }}
+    if: ${{ always() && needs.source-sync.outputs.specs_only != 'true' }}
     # This job only evaluates the completed Windows results.
     runs-on: ubuntu-slim
     steps:
@@ -1286,7 +1296,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-agent-launch-e2e
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' && needs.source-sync.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -1438,7 +1448,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-frontend
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
