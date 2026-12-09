@@ -2,7 +2,7 @@
 id: monolith-file-decomposition
 title: gwt 本体のモノリス・ファイル分解 — runtime / app_runtime の god-module 解消
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -15,73 +15,73 @@ supersedes_issues:
 
 # gwt 本体のモノリス・ファイル分解 — runtime / app_runtime の god-module 解消
 
-> 転記注記：出典は Issue #3064 の本文に格納された SPEC 本体（`artifact:spec`、本文格納型、ステータス completed）。原典に ID 付きの受け入れ基準はないため、受け入れシナリオ 1〜5（Phase 別）を AC-001〜AC-005 へ、成功基準（フェーズ別ゲート）を AC-006〜AC-009 へ対応づけた。FR-001〜FR-006 は原典 ID を保持する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の plan / tasks 節は転記対象外。本 SPEC は Phase 1 が PR #3067、Phase 2〜5 が PR #3069 で配信され、2026-06-20 に Done クローズされた。
+> 転記注記: 原典は Issue #3064 の本文格納型 SPEC（spec=本文、tasks=本文、plan=コメント ID 4690319789。Issue 作成 2026-06-12、最終更新 2026-06-20）。原典の題名は「SPEC: app_runtime / launch_wizard / app.js の責務分割 — モノリスファイルの段階的解体」。FR-001〜FR-006 は原典の ID と文面を保持する。原典に ID 付きの受け入れ基準（AC）の節はないため、「Acceptance Scenarios」1〜5 を番号順に AC-001〜AC-005 へ、「成功基準」の 4 項目（Phase 1、Phase 2、Phase 3、全フェーズ）を記載順に AC-006〜AC-009 へ対応づけて原典の文面で転記した。原典の Acceptance Scenarios と成功基準にチェック欄はない。原典の「背景」は目的と対象範囲へ、「Out of Scope (v1)」は対象外へ、「ユビキタス言語」は用語へ、「Primary User Story」は振る舞いへ、「Related Artifacts」は依存仕様へ転記した。原典に独立した非機能要件の節はないため「なし」と明記する。原典の tasks と plan は転記対象外。状態注記: Issue は completed でクローズ（2026-06-20、Done クローズのコメント ID 4756020875）。原典の tasks は全件チェック済みで、Phase 1 は PR #3073（2026-06-13）、Phase 2 は PR #3070（2026-06-12）、Phase 3 は PR #3074（2026-06-13）のマージを記録している。
 
 ## 目的と対象範囲
 
-2026-06-10 の gwt-arch-review で gwt 本体に 3 つの god-module が確認された。`crates/gwt/src/runtime.rs`（11,438 行・pub fn 1,044 件・pub struct 190 件、外部 25 ファイルに高 fan-in、Critical C4）、`crates/gwt/src/app_runtime.rs`（7,700 行超に成長、Critical C5）、`crates/gwt/src/runtime/session_engine.rs`（3,800 行超、Medium M5）。加えて `src/agent/runtime_adapter.rs`（Medium M7）、`src/runtime/board.rs`（Medium M8）、`src/app_runtime/workspace_commands.rs`（High H3）が指摘されている。
+2026-06-10 の gwt-arch-review（Critical 所見 C1 / High 所見 H4 / Medium 所見 M5・M6）で、複雑性が少数の巨大ファイルに集中していることを確認した。`crates/gwt/src/app_runtime/mod.rs`（約 10,300 行。`AppRuntime` の 2 巨大 impl ブロックに約 200 関数）、`crates/gwt/src/launch_wizard.rs`（約 9,000 行）、フロントエンドの `crates/gwt/web/app.js`（15,840 行 — 周辺 JS が 170〜880 行に分割されている中で一極集中）である。1 ファイルが agent のコンテキストに収まらず、変更影響の見積もりと並行作業を阻害している。
 
-runtime 系は外部から高 fan-in を受ける型供給層になっているが、単一ファイル内ではドメイン型・DTO・永続化型・コマンド入出力が混在し、変更理由が判読不能である。app_runtime は「画面の状態と描画」と「コマンド実行」の 2 つの責任が同一ファイルに同居している。CLI 側（board-entry-domain-api、#3046）はドメイン API 化で分離できたが、gwt 本体側には同様の型供給層としての規律がない。
+リポジトリには既に分割の前例がある。app_runtime は `board.rs` / `wizard.rs` / `persist_dispatcher.rs` / `workspace.rs` 等のサブモジュールへ「`impl AppRuntime` の拡張ブロック」方式で切り出されており（SPEC-2077 Phase A ほか）、launch_wizard は `quick_start.rs`、フロントエンドは surface 単位の独立 JS + `web/__tests__/`（59 テストファイル）という慣行が確立している。本 SPEC はこの確立済みパターンを残りのモノリスへ段階適用するもので、新しい設計を発明しない。
 
-本仕様は、公開 API の意味と挙動を一切変えずに、フェーズ制で 1 ファイルずつ (a) テストを分離し、(b) 型を責務クラスタへ分割し、(c) 公開パスを再エクスポートで維持する。「テスト全通過をゲートに次のフェーズへ進む」という制約により、各 PR を小さく保ち、失敗時の切り戻しを容易にする。
+挙動・公開 API・UI 表示は一切変えない。各フェーズは単独で配信可能なスライスとして個別 PR で届ける。
 
 ## 対象外
 
-原典の Out of Scope (v1) をそのまま保持する：
+原典の Out of Scope (v1):
 
-- 公開 API の整理・縮小（pub の削減、deprecated 化）— 分割後の後続 SPEC
-- 公開型のリネーム・統合（runtime-daemon、#2077 の runtime / runtime_impl との型統合など）
-- 挙動変更を伴うリファクタリング全般（分割は「移動 + 可視性最小昇格」のみ）
-- gwt-core / gwt-agent 側ファイルの分割（workspace-projection-split、#3063 の領域）
-- フロントエンド（JS）ファイルの分割
+- 関数本体のリファクタ・重複排除・API 整理（移動のみ。ロジック改善は後続 SPEC）
+- `main.rs`（7,060 行）と `workspace_projection.rs` の分割（後者は SPEC-3063 が担当）
+- フロントエンドのフレームワーク導入・ビルドパイプライン変更
+- PTY / ターミナル層の再設計（H4 は module doc 追記のみ既存対応済み）
+- CSS 分割（M5 の残り — 規模に応じ後続）
 
 ## 用語
 
-- **god-module**: 変更理由が異なる複数の責務を同居させ、ファイルサイズと fan-in の両方が過大なモジュール。
-- **フェーズ**: 1 対象ファイルの分解を 1 PR で完結させる作業単位。フェーズ間に順序制約はあるが、PR は各フェーズ単独でマージ可能。
-- **責務クラスタ**: 型・関数を分割する単位（ドメイン型 / DTO / 永続化型 / コマンド入出力など）。
-- **パス互換層**: 分割後の `mod.rs` に置く `pub use` 再エクスポート。従来の公開パスを全て解決可能に保つ。
+- **責務クラスタ**: モノリス内で同一の関心事（例: agent 起動、添付・画像、ウィンドウ配置、workspace 剪定）に属する関数・型のまとまり。
+- **impl 拡張ブロック方式**: `app_runtime/<cluster>.rs` に `impl AppRuntime { ... }` の続きを置く既存の分割慣行（board.rs / wizard.rs が前例）。
+- **surface 単位 JS**: フロントエンドの 1 画面・1 機能ごとの独立 JS ファイル（board-surface.js / launch-controls.js 等が前例）。ES modules で import される。
+- **段階的解体**: フェーズごとに 1 モノリスを対象とし、各フェーズを独立の Ready PR として配信する方式。
 
 ## 振る舞い
 
-gwt の開発者として、runtime / app_runtime の変更箇所が責務別サブモジュールに収まり、変更の影響半径をファイル単位で読めるようになってほしい。巨大ファイルの全文ロードなしに局所編集でき、agent による改修のレビュー可能性が上がるためである。
+Primary User Story: gwt の開発者（および gwt 上で動く agent）として、agent 起動・添付処理・ウィンドウ配置などの機能を変更するとき、対象クラスタのファイルだけを読めば済むようにしたい。10,000 行超のファイルを読み込まずに済むことで、変更の精度と並行作業性が上がるためである。
 
-1. **Phase 1（テスト分離）**: `runtime.rs` の `#[cfg(test)]` 巨大テストモジュール（約 6,000 行）が `runtime/tests.rs` 等へ分離され、テスト本体の内容は不変、行数は半分以下になる。
-2. **Phase 2（runtime 型分割）**: `runtime.rs` の公開型が責務クラスタ別サブモジュール（types / dto / persistence 等）へ分割され、外部 25 ファイルの利用箇所は import 変更なしでコンパイル・テスト通過する。
-3. **Phase 3（app_runtime 分離）**: `app_runtime.rs` が「画面状態・描画」と「コマンド実行」のサブモジュールへ分離され、GUI の表示・挙動は不変である。
-4. **Phase 4（session_engine 分離）**: `runtime/session_engine.rs` が責務別サブモジュールへ分離され、セッション生成・監視の挙動は不変である。
-5. **Phase 5（残りモジュール）**: `agent/runtime_adapter.rs`、`runtime/board.rs`、`app_runtime/workspace_commands.rs` が同様に分離され、挙動は不変である。
+原典の Acceptance Scenarios 1〜5 は、受け入れ基準 AC-001〜AC-005 に原典の文面で転記した。
 
 ## 機能要件
 
-- **FR-001**: 各フェーズは「テスト分離 → 型分割 → パス互換の再エクスポート」の順で実施し、関数本体の書き換えを伴わない（移動 + 可視性最小昇格のみ）。
-- **FR-002**: 分割後の各ファイルは、テストファイルを除き概ね 2,000 行以下を目安とする（2026-06-10 アーキテクチャ・レビューの基準）。
-- **FR-003**: 公開パス互換を `mod.rs` の `pub use` で維持し、利用側クレートの import 変更をゼロにする。
-- **FR-004**: 各フェーズ完了時に `cargo test --workspace --all-features` / `cargo clippy --workspace --all-targets --all-features -- -D warnings` / `cargo fmt --all -- --check` が全て通過することをゲートとする。
-- **FR-005**: テスト分離時はテスト内容（アサーション・テスト名）を変更しない。
-- **FR-006**: フェーズの実施順序は #3063（workspace-projection-split）のマージ完了後に開始し、Phase 1 → 2 → 3 → 4 → 5 の順とする（並行する他 SPEC の PR との競合を避けるため）。
+- **FR-001**: Phase 1 として `app_runtime/mod.rs` の `AppRuntime` impl 群を責務クラスタ単位のサブモジュール（impl 拡張ブロック方式、既存の board.rs 等と同形式）へ切り出す。候補クラスタ: agent 起動・終了、画像・ファイル添付、ウィンドウ配置・ジオメトリ、workspace 剪定・整理、フロントエンドイベント入口。クラスタ境界は実装時のコード調査で確定し、tasks に記録する。
+- **FR-002**: Phase 1 で `IMAGE_PASTE_SEQUENCE` / `AGENT_LAUNCH_STAGE_COUNTER` を `AppRuntime` のフィールドへ移す。連番・相関 ID の意味は変えない。
+- **FR-003**: Phase 2 として `launch_wizard.rs` をステップ / フェーズ単位のサブモジュールへ分割する（`launch_wizard/` ディレクトリモジュール化、公開パス不変）。
+- **FR-004**: Phase 3 として `web/app.js` から独立性の高い機能クラスタを surface 単位 JS へ切り出す（ES module、既存の分割 JS と同じ配置・命名慣行）。
+- **FR-005**: すべてのフェーズで挙動・公開 API・UI 表示・WebSocket プロトコルを変更しない。テストは移動を除き無修正で GREEN を維持する。
+- **FR-006**: 各フェーズの PR 本文に、切り出したクラスタと行数の前後比較を記載する。
 
 ## 受け入れ基準
 
-- **AC-001**: 受け入れシナリオ 1（Phase 1（テスト分離））の期待結果を満たす。
-- **AC-002**: 受け入れシナリオ 2（Phase 2（runtime 型分割））の期待結果を満たす。
-- **AC-003**: 受け入れシナリオ 3（Phase 3（app_runtime 分離））の期待結果を満たす。
-- **AC-004**: 受け入れシナリオ 4（Phase 4（session_engine 分離））の期待結果を満たす。
-- **AC-005**: 受け入れシナリオ 5（Phase 5（残りモジュール））の期待結果を満たす。
-- **AC-006**: Phase 1 完了時点で `runtime.rs` の行数が分割前（11,438 行）の半分以下になっている（原典 成功基準（フェーズ別ゲート））。
-- **AC-007**: Phase 2〜5 の各フェーズ完了時点で、対象ファイルがサブモジュール化され、各ファイルが概ね 2,000 行以下になっている（原典 成功基準（フェーズ別ゲート））。
-- **AC-008**: 各フェーズの PR は利用側の import 変更を含まない（検証方法：`git diff` の import 行変更ゼロ）（原典 成功基準（フェーズ別ゲート））。
-- **AC-009**: 全フェーズ完了時点で `cargo test --workspace --all-features` が GREEN（原典 成功基準（フェーズ別ゲート））。
+- **AC-001**: **Phase 1（app_runtime）**: `app_runtime/mod.rs` が概ね 3,000 行以下になり、切り出されたクラスタが既存慣行どおり `app_runtime/<cluster>.rs` の impl 拡張ブロックとして存在する。`cargo test --workspace --all-features` は既存テスト無修正で GREEN（検証方法：原典 Acceptance Scenarios 1）。
+- **AC-002**: **Phase 1（グローバル状態）**: `IMAGE_PASTE_SEQUENCE` / `AGENT_LAUNCH_STAGE_COUNTER` のプロセス全域 static が `AppRuntime` のフィールド（または所有が明確な構造体）へ移り、`static .*Atomic` の宣言が app_runtime 配下から消える（検証方法：原典 Acceptance Scenarios 2）。
+- **AC-003**: **Phase 2（launch_wizard）**: `launch_wizard.rs` が概ね 3,000 行以下になり、ステップ・フェーズ単位のサブモジュールへ分割される。既存テスト無修正で GREEN（検証方法：原典 Acceptance Scenarios 3）。
+- **AC-004**: **Phase 3（app.js）**: `web/app.js` が概ね 5,000 行以下になり、切り出された機能が surface 単位 JS（ES module）として `index.html` / 既存 import 網に組み込まれる。`web/__tests__/` の既存テストは無修正で GREEN、`scripts/check-frontend-bundle.sh` 通過、視覚回帰（Playwright スナップショット）に差分なし（検証方法：原典 Acceptance Scenarios 4）。
+- **AC-005**: **配信単位**: 各フェーズが独立の PR としてマージされ、どのフェーズの後でも既存機能・表示・操作が不変である（検証方法：原典 Acceptance Scenarios 5）。
+- **AC-006**: Phase 1: `wc -l crates/gwt/src/app_runtime/mod.rs` ≤ 約 3,000 行 / `grep -rn "static .*Atomic" crates/gwt/src/app_runtime/` ヒットゼロ / `cargo test --workspace --all-features` GREEN（検証方法：原典 成功基準 Phase 1）。
+- **AC-007**: Phase 2: `wc -l crates/gwt/src/launch_wizard*` の最大ファイル ≤ 約 3,000 行 / 同上 GREEN（検証方法：原典 成功基準 Phase 2）。
+- **AC-008**: Phase 3: `wc -l crates/gwt/web/app.js` ≤ 約 5,000 行 / `bash scripts/run-frontend-unit-tests.sh` GREEN / `bash scripts/check-frontend-bundle.sh` 通過 / Playwright 視覚回帰差分ゼロ（検証方法：原典 成功基準 Phase 3）。
+- **AC-009**: 全フェーズ: `cargo clippy --workspace --all-targets --all-features -- -D warnings` / `cargo fmt --all -- --check` / rustdoc ゲート通過（検証方法：原典 成功基準 全フェーズ）。
 
 ## 非機能要件
 
-なし（原典に非機能要件の節はない）。
+なし（原典に独立した非機能要件の節はない）。
 
 ## 依存仕様
 
-- workspace-projection-split（#3063）：先行 SPEC。分割手法（ディレクトリモジュール化 + pub use パス互換）の前例であり、本仕様はそのマージ完了後に着手する（FR-006）。
-- その他の参照（front matter の depends_on には入れない）：runtime-daemon（#2077、runtime / runtime_impl の型供給の前例）、board-entry-domain-api（#3046、CLI 側のドメイン API 化の前例）、arch-review レポート 2026-06-10（所見 C4 / C5 / H3 / M5 / M7 / M8）。
+- workspace-projection-split（Issue #3063）: 原典の SPEC-3063。workspace_projection 分割 — 同方式の隣接 SPEC。`workspace_projection.rs` の分割は SPEC-3063 が担当する（対象外）。
+- その他の参照（原典の Related Artifacts。front matter の depends_on には入れない）:
+  - arch-review レポート 2026-06-10 Improvement Proposal 5（所見 C1 / H4 / M5 / M6）`tasks/arch-review-2026-06-10.md`
+  - SPEC-2077 Phase A（app_runtime/board.rs 切り出しの前例）
+  - `crates/gwt/src/app_runtime/mod.rs` / `crates/gwt/src/launch_wizard.rs` / `crates/gwt/web/app.js`
 
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3064 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
+- v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3064 の本文）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-006 の全件、AC-001〜AC-009 のうち 8 件（AC-009 だけが原典の成功基準と部分的に一致していた）、および目的と対象範囲・対象外・用語・振る舞い・依存仕様。v1 が対象とした `runtime.rs` などの 5 フェーズは原典に無く、原典は `app_runtime/mod.rs`・`launch_wizard.rs`・`web/app.js` の 3 フェーズ）。
