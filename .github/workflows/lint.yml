@@ -22,13 +22,57 @@ on:
 # running on 2026-09-07). Keyed by workflow + PR number so a new push cancels
 # only this PR's older run of this workflow. Pinned by
 # crates/gwt/tests/ci_concurrency_contract_test.rs.
+# Issue #5170: develop pushes share one group per workflow and never cancel the
+# run in progress, so GitHub keeps the tree under test plus the newest pending
+# tree and drops the pending ones between them (71 of 136 queued runs were
+# per-commit push runs on 2026-12-09). The newest tree contains every push it
+# replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # Issue #5170 (pr-ci-throughput FR-020..FR-022): a change whose files are
+  # all spec Markdown skips the jobs that never read a spec file. Deciding
+  # needs the file list, and so a runner. Only a pull request titled as a spec
+  # change pays for it: for every other run this job resolves as skipped at
+  # once and the jobs below start without queueing behind it (one queue hop
+  # cost a median of 59 minutes on 2026-12-09). The title only admits the
+  # check; the files decide. Other events carry no title, so the job skips
+  # for them. A failed or skipped decision runs everything. Pinned by
+  # crates/gwt/tests/ci_concurrency_contract_test.rs.
+  specs-only:
+    name: Classify specs-only change
+    if: ${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      specs_only: ${{ steps.classify.outputs.specs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit under test and its parents.
+          fetch-depth: 2
+          sparse-checkout: scripts/ci_specs_only.py
+          sparse-checkout-cone-mode: false
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        run: |
+          # The first parent of the tested merge commit is the current base
+          # tip. Any other checkout shape lists nothing, which is not
+          # specs-only. --no-renames lists both paths of a renamed file.
+          files=""
+          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=""
+          fi
+          echo "$files"
+          python3 scripts/ci_specs_only.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
+
   audit:
     name: Cargo Deny (advisories + sources)
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -134,9 +178,18 @@ jobs:
             CHANGELOG.md
       - name: Validate SKILL.md frontmatter
         run: bash scripts/validate-skill-frontmatter.sh
+      # specs/core/spec-management.md AC-001 / AC-002: the format and
+      # consistency checks for specs/<area>/<id>.md. It runs in this required
+      # job so a spec pull request cannot merge with a malformed file.
+      - name: Test spec validation
+        run: node --test scripts/validate-specs.test.mjs
+      - name: Validate specs (spec-validate)
+        run: node scripts/validate-specs.mjs
 
   lint-windows:
     name: Clippy (Windows)
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -171,6 +224,8 @@ jobs:
   # is warmed for it by cache-warm.yml.
   lint-macos:
     name: Clippy (macOS)
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -239,7 +294,7 @@ jobs:
           fi
 
   report-post-merge-failure:
-    needs: [audit, lint, lint-windows, lint-macos, commitlint]
+    needs: [specs-only, audit, lint, lint-windows, lint-macos, commitlint]
     if: ${{ github.event_name == 'push' && failure() }}
     permissions:
       issues: write

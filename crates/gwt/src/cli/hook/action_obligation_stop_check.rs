@@ -82,7 +82,7 @@ pub(crate) fn handle_user_prompt_submit_with_context(
         return;
     }
     let resolved = gwt_core::paths::resolve_current_worktree_root(worktree);
-    let Some(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let Some(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -274,8 +274,6 @@ mod tests {
     /// obligations persisted before its arming exemption was installed.
     #[test]
     fn the_resident_pm_never_blocks_on_execution_obligations() {
-        // GWT_SESSION_ID is process-global; without this these two tests race
-        // each other and whichever loses reads the other's session id.
         let _env = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -285,8 +283,10 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let pm_worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
         std::fs::create_dir_all(pm_worktree.join(".gwt")).unwrap();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
 
         for prompt in [
             "劣化箇所の洗い出しからやってください",
@@ -323,8 +323,10 @@ mod tests {
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let pm = crate::pm_registry::pm_worktree_path_for_repo_path(home.path());
         std::fs::create_dir_all(pm.join(".gwt")).unwrap();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
 
         handle_user_prompt_submit(
             &pm,
@@ -362,8 +364,10 @@ mod tests {
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let pm = crate::pm_registry::pm_worktree_path_for_repo_path(home.path());
         std::fs::create_dir_all(pm.join(".gwt")).unwrap();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
         let tick = format!(
             "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close). {} {} {}{}1): Issue #5790 を更新して",
             crate::pm_registry::PM_STEERING_WAKE_CLAUSE,
@@ -409,8 +413,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = mk_worktree();
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "review-sess");
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "review-sess",
+        );
         // A review request reads as a producing `pr` prompt to the classifier —
         // which is exactly the trap: the review window cannot run `pr.*`.
         let prompt = serde_json::json!({ "prompt": "PR #4000 の AC を検証して verdict を返して" })
@@ -462,7 +468,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = mk_worktree();
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "sess-ordinary",
         );
@@ -500,7 +506,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let session = "completed-follow-up";
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
         let dir = mk_worktree();
         let worktree = dir.path();
         execution_state::materialize_at_launch(

@@ -1871,6 +1871,7 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
         issue_monitor_autonomous_handoff: None,
         issue_monitor_autonomous_submit_started: false,
         issue_monitor_review_dispatch: false,
+        pending_review_dispatch: None,
     };
 
     let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
@@ -1944,6 +1945,7 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
         issue_monitor_autonomous_handoff: None,
         issue_monitor_autonomous_submit_started: false,
         issue_monitor_review_dispatch: false,
+        pending_review_dispatch: None,
     };
     let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,

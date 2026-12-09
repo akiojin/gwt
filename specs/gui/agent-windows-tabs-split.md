@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 1
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -28,6 +28,12 @@ supersedes_issues:
 - Issue 本文と受け入れ基準の閲覧（issue-kanban-queue-surface の AC-023 で扱う）
 - 段（tier）の決定ロジック（agent-tier-auto-selection）
 - Kanban の列構成そのもの（issue-kanban-queue-surface）
+- primary guard/resolver/registry/UI/schema/migration・profile順序や設定、live/history、Work/ECR、LC修復、既Windows受入を変更しない。原c21未push・f351 Windows FAIL/restore UNKNOWN/旧期限は保持。根拠はT-23 plan/tasks、ROコメント6565609116、PM c405dc2b。CLEARは本有限計画の準備だけで、実装開始や親AC完了ではない。（原典「Out of Scope / Related Artifacts」の本文）
+- No new cache/store/permission/generation mechanism, blanket refresh prohibition, Rust lifecycle or snapshot/parser rewrite, R1/VI3 hunk changes, whole-parent acceptance, branch/worktree creation, new Work/ECR, authority regeneration or wait-cap reset. Explicit live empty, unknown/unavailable, foreign-project, Session/incarnation replacement and stale observations keep their existing guards. Retained presentation is never new process or input authority. Initial mount/unfit terminal, real resize, pending output/refresh, snapshot restoration, readonly previews, input/focus/scroll and owned cleanup remain required.（補完 2026-12-10：原典 spec コメント 6919195972 134 行、「T4 Works reactivation continuity — bounded owner addendum (2026-11-01)」の「Non-goals / untouched:」段落）
+- 新timer/watchdog/永続operation ledger/query/automaticretry/一般Input refactor/transportbackpressure再実装、PM17AC/26tasks大feature。Related artifacts reference-only: closed3315/PR3333/779faa0(v9.70)、SPEC2012 FR075/077 SC022/031、SPEC2359既transport。既Primary4777はPM明示裁定で保持し新Issueを作らない。過去3315のlossy terminal event機序が再発したとは断定せず、今回のsend/owner ACK/target/UI retirement機序を区別する。（補完 2026-12-10：原典 spec コメント 6919195972 223 行、「受け入れ基準 — 有限添付 Queued 修復」の「Out of Scope:」段落。直前の ID は AC-88）
+- UI、各memberのtool自動変更、通常割当のprimary方針、権限や容量、親SPECの他AC/Windows復元、別ownerのPA未配信source。変更境界はschedule.rs/issue_monitor.rs/必要時tiers.rsのみ。既存記録の過去PASSを今回の変更後PASSに流用しない。（補完 2026-12-10：原典 spec コメント 6919195972 261 行、「Issue #6749: 明示予約先の固定toolによる起動（PM be9391bc、2026-11-07反映）」の「Out of Scope:」段落。直前の ID は FR-6749）
+- re-enabling legacy Codex booleans, changing provider/model/native binary to obtain green, weakening admission/Host authority, changing timeouts/retries/skips, altering other agents' Fast behavior, and Windows headed proof. Keep parent SPEC4777 OPEN and unrelated unproven AC unchecked.（補完 2026-12-10：原典 spec コメント 6919196346 25 行、「Codex explicit speed and owner admission interoperability (2026-11-12 amendme」の「Out of scope:」段落。直前の ID は AC-SI1）
+- forcing CSI3J, replacing provider/model/version, artificial resize or viewport changes, relaxed counts/deadlines/retries, product renderer changes without a demonstrated defect, general ANSI parser/framework, general human PM workflow proof, a complete historical duplication diagnosis, and Windows headed proof. Parent4777 remains OPEN and other unproven AC stay unchecked.（補完 2026-12-10：原典 spec コメント 6919196346 46 行、「Native renderer reentry paint completion (2026-11-12 amendment)」の「Out of scope:」段落。直前の ID は AC-NRP1）
 
 ## 用語
 
@@ -43,6 +49,8 @@ supersedes_issues:
 - 編集領域は 2 つに分割でき、各面は開く対象を独立に選べ、同じ対象を両面で開ける。
 - Works 面で行を選ぶとそのエージェントの端末が全画面で開き、入力は各エージェント自身の入力欄へそのまま打つ（gwt 独自の送信欄は持たない）。
 - Agents 面では登録メンバーの名前・tool・model・推論レベル等をその場で編集でき、変更は次の新規起動から適用される。
+- ユーザーとして、Issuesを選んだら独立したIssue一覧・Kanbanを見たい。Project Settingsでは設定内容を扱いたい。（原典「User Story T24-US1」のユーザーストーリー）
+- User Stories: T25-US1=人物の登録・名前/保存設定のinline編集、T25-US2=PM eligibility/選択/引継ぎ、T25-US3=既存Works全情報を保つ承認構成、T25-US4=Work Board全履歴/返信/未読/PM横断read、T25-US5=実catalog/互換移行/実processと保存/live/historyの区別。（原典「T25 approved UX integration / 6410787337」の「User Stories:」の段落）
 
 ## 機能要件
 
@@ -51,9 +59,66 @@ supersedes_issues:
 - **FR-003**: 製品の文言は英語とする。モックの日本語は検討用であり、実装時に英語文言を確定する（元は ID なし、転記時に付番。原典 参照節）。
 - **FR-6749**: AssignedByYou 予約から exact pending delivery への引継ぎも含め、admission と手動/Auto の profile 解決が同じ member の登録 tool を尊重する。別 tool や未選択 member へ自動 fallback せず、host、busy、pending claim/delivery、switch pin、permission、quota の既存防御を維持する。schema、UI、registry、pool 設定や順序を変更しない（Issue #6749）。
 - **FR-SI1**: selected-member と requested-tier の freshness check は、Codex の legacy generic fast_mode を wizard と同じ実効 false へ正規化する。明示的な codex_speed、model、reasoning、runtime target と既存の owner/claim fence は厳密比較を保ち、実際の stale 設定と speed 変更は拒否する。他のエージェントの Fast 契約は保持する（2026-11-12 amendment）。
-- **FR-SI2**: 共有保存 core は legacy boolean を互換データとして保持してよいが、それ単独では Codex Fast を有効化しない。明示的な共有 speed は永続化された Session launch_args と実際の provider argv へ届かなければならない（2026-11-12 amendment）。
-- **FR-NRP1**: native renderer の reentry 時に、browser receive boundary と同一 runtime の snapshot accepted/applied カウンタを ready/drained 状態とともに原子的に取得し、settled baseline から測る。既存 xterm node と開いている接続を boundary で固定し、置換は fail closed とする。freshness は自らの post-boundary の terminal_output / terminal_snapshot のみで判定し、accepted カウンタの増加と観測した自 snapshot receipt を正確に対応づけ、最新の accepted snapshot が完全に applied されていることを要求する（2026-11-12 amendment。要旨）。
-- **FR-NRP2**: reentry 時の自 sent grid を独立に観測し、正の有限な cols/rows と現在の frontend metrics の一致を要求する。この小さな witness は reentry で reset/arm する。物理 resize ACK を主張しない（2026-11-12 amendment。要旨）。
+- **FR-SI2**: the shared saved core may retain the legacy boolean as compatibility data; it alone never activates Codex Fast. Explicit shared speed must reach persisted Session launch_args and actual provider argv. Do not assume Session has a separately serialized codex_speed field.（2026-11-12 amendment）。
+- **FR-NRP1**: capture the browser receive boundary and same-runtime snapshot accepted/applied counters with ready/drained state atomically immediately before reentry, from a settled baseline. Pin the existing xterm node before hiding it and the open connection at the boundary; replacement fails closed. Inspect own post-boundary terminal_output and terminal_snapshot only, retaining an intact receipt range. Correlate the accepted-counter increase exactly with observed own snapshot receipts and require the latest accepted snapshot to be fully applied. A fresh baseline is either a complete synchronized own native paint with literal Ask Codex after its last display erase and synchronization start, or a newly received/accepted/applied own snapshot. After the newest snapshot, any newer display erase must be followed by a complete composer paint or a still-newer applied snapshot; reject a trailing incomplete synchronized update, erase or unfinished CSI/ESC control prefix. Never combine native paint evidence across completed segments. Old/cursor-only content, missing receipt ranges, uncorrelated/reset counters, unapplied snapshots and changed runtime/connection cannot establish freshness. Require the composer in the current physical rows, not historical or boundary-wrapped text. Existing internal owner/incarnation/stream-position fences are the transport premise; do not claim direct physical byte completeness or a resize ACK.（2026-11-12 amendment）。
+- **FR-NRP2**: independently observe the reentry own sent grid with finite positive cols/rows and require current frontend metrics to match. Reset/arm this small witness at reentry. Do not depend on bounded best-effort diagnostics, require a dimension delta, or claim a physical resize ACK. Preserve output/snapshot drained, visible composer, exactly64 history markers in full order with no duplicates, single exact controlled input, native response markers exactly01-64 once, no-tool, identity/version/hash, all later scroll/Works/snapshot checks, ownership and exact cleanup.（2026-11-12 amendment）。
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B18）
+
+- **FR-004**: プロジェクト側のエージェント画面（担当の履歴・予定）には、プロジェクトに関わる情報だけを出す。各カードに、エージェントのマスタ属性（推論・速度・性格のチップ）と環境変数のチップは出さない（マスタ属性はエージェント設定で、環境変数はプロジェクト設定で見るもの）。実行環境の表示と、それに付随する使用量の表示は残す（#7007 項目129）
+- **FR-005**: プロジェクト側のエージェント履歴は、PM を含む全員分を横断で見る形とし、エージェント履歴には PM の行を含める。担当予定の方は、PM は課題を持たないため対象外とする（#7007 項目169。項目68の「エージェント履歴から PM の行を外す」部分を置き換える）
+- **FR-006**: プロジェクト側のエージェント画面の見出しは「エージェント履歴・予定」とし、エージェント台帳と名前を分ける。エージェント履歴の表の列名は「ツール」ではなく「実行環境」とする（#7007 項目140の是正単位 (a)）
+
+### T-27 addendum: PM launch editing in Agents (PM Board ruling, 2026-10-31)（原典）
+
+- **FR-T27-PM1**: Reuse the existing PM profile writer and PM settings snapshot rather than adding a shadow store. The current canonical PM setting remains project-state/pm.json, settings.launch_profile. set_pm_launch_profile validates current ProjectContext and supported PM tools, normalizes fields, writes under the existing lock and returns pm_status. A common Agents surface must route mutations to the exact project; its current unqualified PM snapshot is not sufficient for cross-project editing. Global member registration does not turn project PM settings into one global value.
+- **FR-T27-PM2**: Preserve configured/running and pending-change presentation. Saved values apply to the next NEW PM launch. Existing or restored PM Sessions retain their recorded profile; editing must neither stop/restart a PM nor hot-swap its model/reasoning. Keep conversation/status on the old PM surface and remove duplicate model/reasoning editors once the Agents editor is delivered.
+- **FR-T27-PM3**: Use actual provider catalogs/capabilities and the canonical writer path. The current backend validates the PM tool but does not validate model catalog membership; model is currently free text and reasoning is normalized. Do not claim unsupported-combination rejection is already covered. Resolve the capability contract before implementing refusal tests; do not hard-code a model catalog or silently replace saved values. Read/catalog failures need field diagnostics and retry. A missing catalog entry alone is not an unsupported combination. Preserve legitimate existing custom profiles; investigate and explicitly define the canonical capability-validation boundary before changing writer semantics. This is not authority for a blanket catalog-membership gate.
+- **FR-T27-PM4**: Moving an editor does not itself require a new persisted schema. Preserve existing project PM profiles, unset-profile defaults and unknown historical running values. Any legacy migration or conflict handling needed by the global roster must be idempotent, resumable and project/identity qualified; never merge by name, overwrite a conflicting profile silently, or rebind a live Session.
+
+### PA 有限範囲: 予定保存と起動受付の静的適合性（PM c405dc2b、2026-11-02 JST） ＞ Requirements / Edge Cases（原典）
+
+- **FR-PA1**: 既存のlock/CAS/権限・source reservation検証を維持し、target memberを実際に変更する予約保存の前に現行の静的適合条件を検査する。同fileの最小private判定を共有してよいが、別policy/store/public APIを作らない。
+- **FR-PA2**: queue_order/unreserved のprimary/provider条件は維持する。PM裁定be9391bc（Issue #6749）により、明示的なAssignedByYou予約とそのexact pending deliveryは、選択済み予約先member自身の登録providerに一致するprofileで解決する。未選択profileやmember/tool不一致は許可せず、静的不適合を従来のbusy/assignment待ちと区別して返す。既存のString error/reason契約を使用し、UI/wire/schemaを変更しない。
+- **FR-PA3**: legacy unbound poolは現行経路を維持する。foreign host/project、休止者、switch pin、pending claim/deliveryとexact member replayの既存防御を保持する。permission/model/runtimeを診断へ丸ごと出さない。 境界: 先頭だけ異なるprovider、同providerでもmember profileが未選択、保存後のprimary選択変更により不適合となった旧予約を扱う。busy・quota・stale CAS・別projectの同じIssue番号を同じ理由へ畳み込まない。
+
+### 有限追補: 添付 Queued100% の正しい操作完了（PM ff27260f / ebc06ef6）（原典）
+
+- **FR-AQ-1**: 新clientはupload/nativepath開始前にknown current activity+一致workspaceからtargetを一度捕捉し、send直前も同値を確認する。変更/不明なら置換せず拒否。expected_targetは既認証project/current native ownerに対する比較値だけで権限を生やさない。添付入力はgeneric reconnect queueへ入れない。
+- **FR-AQ-2**: handler前の共通project/context拒否を含め、admitted/rejected operationは相関付きの正直な結果へ到達する。stagingから既owner completionまで元targetをcarryし、attachment専用typed physical receipt/attempted境界でだけAttachedを返す。ordinary Input queue受理を成功にしない。通常入力の既権限/queue/予約契約は変更しない。
+- **FR-AQ-3**: frontendは既operation/controllerとhost/currentoperationを分離して照合し、retired/terminal後の遅いQueued・wrongtarget・oldtimerが現surfaceを再表示/変更/隠すことを防ぐ。Attachedだけ既700ms dwell後hide、Failed/Unknownは正直な理由を残し次の明示操作で置換。再入場/再接続/receiptだけでは再注入しない。
+- **FR-AQ-4**: legacy構文はdeserialize可能に保ち、expected target/op契約を満たさないlegacy/raw pasteはvisible reload理由付き拒否でwriteしない。新clientと旧backendのmetadata欠落はAttachedにせずUnknownへ。unsafe成功経路との二重実装は作らない。既3315で配送済みのlossless ClientScopedSnapshot/coalesce operation/hardcap/terminal dirty repair、既drop-files/Unicode/本文整形を維持する。
+
+### PM設定の Agents 統合 — Board c8c47598 の明示追補（2026-11-03）（原典）
+
+- **FR-PM-AGENTS-ONLY**: PM専用の人間向け設定dialog/tabを廃止し、Agentsを共通設定先とする。共通 name/model/reasoning と PM担当可は既shared modelを使い、project PM autoStart/loop interval/pause/restart等は同面の対象projectが明示された欄へ移す。PM実行pane・会話・履歴は閉じず、既設定を保持する。
+
+### 原典の ID なしの規範的な箇条（2026-12-09 照合、転記時に付番）
+
+- **FR-007**: AC-16〜AC-22 で定義した「動作中の全エージェントのリスト＋全画面端末」は、Agents 面ではなく新設する **Works 面**に置く。内容（PM を含む行、全画面端末、トークン・残量・活動グラフ、PR 非表示）は変えない。（元は ID なし、転記時に付番。原典「既存 AC の改訂」の箇条）
+- **FR-008**: SPEC #2359 W-40 と Issue #3824 AC-2 の「名前は agent の生存期間中だけ維持する」は、本節の AC-25 で「プロジェクト単位で永続するメンバー名」に置き換える（後の契約変更なので古い受入を改める）。（元は ID なし、転記時に付番。原典「既存 AC の改訂」の箇条）
+- **FR-009**: PM delivery2077a847-5e45-4f79-8bee-aa0efdb94432で伝達されたユーザー指示を同PRに含める。PM surfaceには名前が無く、Works/Agents側に名前だけがあるため同一人物と認識できない点を修復する。以前の「PMだけ」という表示と旧mockのPMidentity非表示より、この追補を優先する。PMが実装member pool/max_activeの外である契約は変更しない。（元は ID なし、転記時に付番。原典「追加ユーザー要件: PMの名前と役割を3面で一致させる（2026-10-25）」の本文）
+- **FR-010**: ユーザー指示を受けたPMコメント6407155685に従い、名簿の人物と利用ツールを固定の対応にする。サイドバーAC37–39の実装・実headed確認を終えた後に着手する。登録済みエージェントの人物選択が起動対象を決め、その属性からツールを解決する。モデル等の既存launch profile設定は保持する。新しい権限・課金・外部接続の追加は対象外。（元は ID なし、転記時に付番。原典「PM追補3: 登録エージェントの利用ツール固定（2026-10-26）」の本文）
+- **FR-011**: この明示指示は、旧T-6cの「初期設定窓の既定Issues tabを維持し、実表示sectionへrailを合わせる」という構成判断を上書きする。過去の配送・受け入れ履歴はその時点の記録として保持する。今回のPrimary Execution Ownerは本Issue。Issue #4499のKanban機能、Issue #5016の共有状態モデル、Issue #5322 / Issue #3200の設定導線はreference-onlyとして再利用する。新しい依存マーカーや別ownerを追加しない。（元は ID なし、転記時に付番。原典「2026-10-26 ユーザー追補: IssuesをProject Settingsから独立させる（T-24）」の本文）
+- **FR-012**: 設計: Project settings > Launch control の Max active 行（Auto/Manualセレクタ、数値入力、APPLYと同行専用の容量説明/配分表示）を撤去する。Launch controlには既存のAutonomousとMonitoringを残し、意味と保存先を分離したまま使う。登録メンバー数の設定は既存Agents名簿の登録/休止/編集へ集約する。自動起動を有効にするAutonomousと、廃止する容量選択Autoを混同しない。（元は ID なし、転記時に付番。原典「2026-10-30 ユーザー追補: Project settings の重複した Max active 操作を廃止（T-26）」の「設計:」の段落）
+- **FR-013**: 本追補はAC-45の「capacity設定をProject Settingsにも置く」部分と旧Max active入力UIの受入だけを後の明示ユーザー指示として改訂する。現行AC-27の『登録人数とmachine max_activeは独立』は維持する。裏側のAuto/Manual machine安全方針・保存値・資源測定・provider制限・Monitor slot/claim/identity/review gatesを削除/変更する依頼ではない。画面を開いたことを契機に既存人数/上限を変更しない。（元は ID なし、転記時に付番。原典「2026-10-30 ユーザー追補: Project settings の重複した Max active 操作を廃止（T-26）」の本文）
+- **FR-014**: Primary Execution Owner: 既存Issue #4777。Spec Status: ALIGNED（人間が旧project-local登録をgwt全体登録へ明示改訂）。現在のmachine/Homeにおけるgwt全体が共有範囲であり、クラウド同期や複数端末の同時稼働上限はこの改訂から推測追加しない。Issue #1921はツールcatalog、Issue #3165 / Issue #3200は既存Monitor/admission、Issue #3431はPM、Issue #5016は共有modelをreference-onlyで継承する。（元は ID なし、転記時に付番。原典「2026-10-30 最新ユーザー改訂: Agentsをgwt全体の共通名簿へ（T-27）」の本文）
+- **FR-015**: 改訂関係: 2026-10-24承認の『プロジェクトごとの永続名簿』を置換する。Agents/Worksの分離、永続名・履歴/Past、inline編集、相互リンクという既決要件は継承する。AC-25/26のproject-local identity/前回担当keyは本改訂のglobal identity＋repository/project-qualified ownerへ更新し、旧checkedの配送証跡は当時の履歴として残す。AC-27の登録人数とmachine安全上限を区別する契約は維持。T-26のProject settings重複容量操作撤去を継承する。（元は ID なし、転記時に付番。原典「2026-10-30 最新ユーザー改訂: Agentsをgwt全体の共通名簿へ（T-27）」の「改訂関係:」の段落）
+- **FR-016**: Agents画面自体をgwt共通surfaceとする。project切替で別名簿に変わらず、同じ登録・名前・tool/profile・enabled/resting状態を管理する。projectごとの登録画面を複製せず、共通entryから利用する。（元は ID なし、転記時に付番。原典「選択した設計」の箇条）
+- **FR-017**: 起動数は端末全体の共有予算で制御する。上限4の実装枠ならproject A 2＋B 2で合計4とし、project別の上限を足し上げて超過しない。利用可能名簿人数と実際の安全admissionの双方を満たす場合だけ起動する。登録しただけで全員を起動したり安全上限を引き上げない。PM/独立reviewも共通machine観測と既存予約/安全予算へ含め、UIでは実装枠と監督/review予約の対象を明示し、名簿外の無制限起動を作らない。（元は ID なし、転記時に付番。原典「選択した設計」の箇条）
+- **FR-018**: 共通Agentsに各人の担当project、現在Issue/作業、状態、全projectの担当履歴を表示する。project側にはそのprojectの担当Agentsが見え、共通名簿の同じassignmentから導出する。両向きの選択/Works遷移は正しいprojectとSessionへ到達し、project filterは見え方だけを変え、別名簿を作らない。（元は ID なし、転記時に付番。原典「選択した設計」の箇条）
+- **FR-019**: 共有するのは登録と割当の管理であり、provider会話・worktree・project trust・実行中Sessionの設定/permissionを混ぜない。既存profile変更の次NEW launch適用と、live/過去snapshot保持を継承する。（元は ID なし、転記時に付番。原典「選択した設計」の箇条）
+- **FR-020**: 既存project-local名簿は一度だけ、再開可能/冪等な移行で共通名簿へ取り込む。旧project/member identityからglobal identityへの明示対応を保存し、名前だけの自動統合・履歴の上書き・live assignmentの強制再bindを禁止する。同名やUUID衝突は別identityの出自を保持して識別/解決し、根拠のない同一人物推定や『ミドリ2』のような機械的同名suffixで隠さない。旧履歴とlive世代は不変のまま参照を維持する。（元は ID なし、転記時に付番。原典「選択した設計」の箇条）
+- **FR-021**: 現checkoutではagent_names.rsのread/mutate/reserve/bind/releaseがproject prefsに名簿を保存し、assignmentはproject identityを明示保持していない。GUI Agentsとproject schedule、protocol views、過去担当集計、全launch/restore/cleanup経路を一緒に調査/変更する必要がある。名前のstore移動だけを完了としない。global registryとproject execution ownerの責任を分け、既存のauthority/CAS/lease機構を再利用する。全体schedulerの作り直し・実行プロセスの自動停止・会話共有・安全gate撤廃は追加しない。（元は ID なし、転記時に付番。原典「調査から計画への引継ぎ」の本文）
+- **FR-022**: Goal: Keep already rendered Works content and the same terminal runtime continuous when the user activates the surface again for the same project, Session/runtime incarnation and layout. Activation alone must not clear visible output or present an apparent absence of running Agents. This is the existing Issue #4777 T4 lifecycle, assigned to Hikaru by PM Board c21a70e7. It is independent from pending VI3 higher-callback evidence and the frozen CI-R1 Rust fixture.（元は ID なし、転記時に付番。原典「T4 Works reactivation continuity — bounded owner addendum (2026-11-01)」の「Goal:」の段落）
+- **FR-023**: PM裁定ebc06ef6が採用した既登録保持の表示不具合。Goal: 登録済み無効/非稼働memberがAgents Teamから消えず、履歴/保存設定/同stableIDを確認できる。Non-goals: 登録削除/復元/自動有効化、cap/admission変更、schema/PMrole/新優先度feature。無効は将来の新規担当を止める状態で、登録解除やPast移動ではない。（元は ID なし、転記時に付番。原典「無効メンバー一覧保持の有限修復（2026-11-03、ユズ・アサノ）」の本文）
+- **FR-024**: 根因: agents-surface.js::syncがenabledまたはliveWorkだけに絞り、memberRowが非live休止者をWaitingとして扱う。表示用cacheを増やさずcanonical roster.membersをその順で描画し、enabled/census/capacityは既正本で計測する。（元は ID なし、転記時に付番。原典「無効メンバー一覧保持の有限修復（2026-11-03、ユズ・アサノ）」の本文）
+- **FR-025**: 実効値説明は既sourceの経路別契約とする。登録manual NEWはmember UUIDの 最新global coreをproject候補に投影、Auto NEWは既明示tier、一般manual Workは 現在フォーム/当該toolの既previous preference、PM NEWは当該project pm.jsonの configured profileを使う。未指定は各経路の既defaultへ委譲する。全経路共通の 優先順位を新設・断定せず、保存でlive Sessionをhot-swapしない。（元は ID なし、転記時に付番。原典「PM設定の Agents 統合 — Board c8c47598 の明示追補（2026-11-03）」の「実効値説明」の段落）
+- **FR-026**: T-27 の「共通名簿の一人を同時に複数projectへ割り当てない」を撤回する。共有するのは名簿（名前・stable ID・tool/profile・enabled/resting）と表示であり、担当の排他ではない。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
+- **FR-027**: 同じ member が project A と project B で同時に担当を持てる。理由: 排他にすると、成績の良い member が 1 project に占有され、他 project で使えなくなる。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
+- **FR-028**: 各 project 内では従来どおり 1 member 1 担当とし、project をまたいだ同時担当だけを許す。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
+- **FR-029**: 端末共通の起動上限（AC-68 前半）は維持する。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
+- **FR-030**: Agents の行は、同じ member の複数 project の担当をすべて並べて表示する（AC-69 の両向き表示を複数担当に拡張）。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
 
 ## 受け入れ基準
 
@@ -66,95 +131,179 @@ supersedes_issues:
 - **AC-007**: 既存の自由配置キャンバスからの移行方針が決まっている（残す / 段階的に外す / 即時に外す のいずれかを本仕様で裁定する）（検証方法：原典 AC-7）。
 - **AC-008**: 実 Chromium の headed E2E（dark / light 両テーマ）で AC-001〜AC-006 を実測し、console / page error がゼロであることを示す（検証方法：原典 AC-8）。
 - **AC-009**: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --workspace --all-targets --all-features -- -D warnings` が PASS する（検証方法：原典 AC-9）。
-- **AC-010**: Agents 面の Columns（横に並べるエージェント数）の設定が保存され、面の再表示・GUI の再読み込み・アプリの再起動の後も同じ値で表示される（検証方法：原典 AC-10。2026-10-24 改訂で本 AC は取り下げられ、Agents 面から Columns の指定そのものが撤去された）。
-- **AC-011**: レールの各面は自分の窓だけを表示する。PM 面に出すのは PM 窓と、PM 面から開いた補助窓（Settings など）だけで、実装エージェント・Start Work の窓・名前未確定（`Naming…`）の窓は Agents 面にだけ出す。再起動・自動復元・更新適用の後も、復元された窓が元の面に戻り PM 面に紛れ込まないこと（検証方法：原典 AC-11、2026-10-15 追加）。
-- **AC-012**: Agents 面のカード見出しとタブの窓タイトルを 1 行に固定し、折り返さない。収まらない部分は見出しの中で横スクロールでき、全文はホバーとキーボードフォーカスで読める。名前は常に先頭に見えていること（検証方法：原典 AC-12、2026-10-15 追加）。
-- **AC-013**: PM 面と Shell 面はレールに固定された面であり、閉じる・移動する・リサイズするなどのキャンバス窓 chrome（× を含む）を持たない。PM 面から PM のセッションを止めたり、画面上から消したりする操作は存在しない（検証方法：原典 AC-13、2026-10-22 再オープン）。
+- **AC-010**: Agents 面の Columns（横に並べるエージェント数）の設定が保存され、面の再表示・GUI の再読み込み・アプリの再起動の後も同じ値で表示される（ユーザー指摘 2026-10-13: 現状は `agents-surface.js` が毎回既定値 2 で始まり、どこにも保存していない）。範囲外の保存値（0・5 以上・数値以外）は 1〜4 に丸めて表示する。headed E2E で「3 に変更 → 再読み込み → 3 のまま」を確かめる。（検証方法：原典 AC-10。2026-10-24 改訂で本 AC は取り下げられ、Agents 面から Columns の指定そのものが撤去された）。
+- **AC-011**: レールの各面は自分の窓だけを表示する。PM 面に出すのは PM 窓と、PM 面から開いた補助窓（Settings など）だけで、実装エージェント・Start Work の窓・名前未確定（`Naming…`）の窓は Agents 面にだけ出す。GUI の再起動・自動復元・更新適用の後も、復元された窓が元の面に戻り、PM 面に紛れ込まないこと。headed E2E（dark / light）で、PM 窓 1 つと実装窓 2 つと Start Work 窓 1 つを置き、再読み込みと復元の後に PM 面へ PM 窓以外のエージェント窓が出ないことを確かめる（検証方法：原典 AC-11、2026-10-15 追加）。
+- **AC-012**: Agents 面のカード見出しとタブの窓タイトルを 1 行に固定し、折り返さない。収まらない部分は見出しの中で横スクロールできる（ホバーやフォーカスで流れる表示でもよい）。全文はホバーとキーボードフォーカスで読める（AC-6 と同じ仕組み）。名前（AC-5 / #3824）は常に先頭に見えていること。見出しの高さは長いタイトルでも 1 行分のままで、端末出力の表示領域を削らないこと。headed E2E（dark / light）で、100 文字を超えるタイトルの窓が 1 行で表示され、スクロールまたはホバーで全文を読めることを確かめる（検証方法：原典 AC-12、2026-10-15 追加）。
+- **AC-013**: PM 面と Shell 面はレールに固定された面であり、閉じる・移動する・リサイズするなどのキャンバス窓 chrome（× を含む）を持たない。PM 面から PM のセッションを止めたり、画面上から消したりする操作は存在しない。headed E2E（dark / light）で、PM 面のヘッダに閉じる操作が無いこと、キーボードとポインタのどちらでも閉じられないことを確かめる。（検証方法：原典 AC-13、2026-10-22 再オープン）。
 - **AC-014**: 旧キャンバスの窓 chrome（close/minimize/geometry/group）は、すべての面から撤去されている。エージェント面のタブの close は AC-003 の改訂どおり「画面を閉じるだけ」の操作として残す。コード上にキャンバス配置用の geometry/camera/group の描画経路が残っていないことを grep ベースの構造テストで固定する（検証方法：原典 AC-14）。
 - **AC-015**: 再起動・自動復元・更新適用の後も、AC-013／AC-014 が成り立つ（復元で旧 chrome が戻らない）（検証方法：原典 AC-15）。
 - **AC-016**: Works 面は、PM と実装エージェントを区別せず、走っている全エージェントを 1 エージェント = 1 行の縦リストで表示する。PM の行は先頭に置く。行は状態（running / waiting / idle / error）を色の帯と状態表示で示し、名前・作業内容・Issue 番号（PM は「PM」）・provider・経過時間・モデル・警告数を持つ（検証方法：原典 AC-16、2026-10-24 再オープン）。
 - **AC-017**: 各行は担当エージェントの端末の最新出力を数行そのまま表示する（AC-001 と同じ内容をリストの行に載せる）（検証方法：原典 AC-17）。
-- **AC-018**: 行をクリック（またはキーボードで Enter / Space）すると、そのエージェントの端末が全画面で開く。全画面の中身はエージェント自身の端末そのもので、gwt 独自の送信欄は持たない。Esc を含むキー入力は端末へ渡し、全画面を閉じるのは「一覧に戻る」操作だけとする。全画面のまま前後のエージェントへ切り替えられる。閉じてもエージェントは止まらない（検証方法：原典 AC-18）。
+- **AC-018**: 行をクリック（またはキーボードで Enter / Space）すると、そのエージェントの端末が全画面で開く。全画面の中身はエージェント自身の端末そのもので、入力は Codex・Claude Code など各エージェントの入力欄にそのまま打つ。gwt 独自の送信欄は持たない。Esc を含むキー入力は端末へ渡し、全画面を閉じるのは「一覧に戻る」操作だけとする。全画面のまま前後のエージェントへ切り替えられる。閉じてもエージェントは止まらない。（検証方法：原典 AC-18）。
 - **AC-019**: 各行と全画面の見出しに、そのエージェントのトークン使用量（入力・キャッシュ・出力）とコンテキスト残量を表示する。値は provider が報告する実測値で、取得できないときは「—」と表示し、推定値を実測のように見せない。リストの上部に全エージェント合計のトークン使用量を表示する（検証方法：原典 AC-19）。
 - **AC-020**: 各行に、直近 30 分のトークン/分（または同等の活動量）を示す小さな時系列グラフを表示し、リスト上部に全エージェント合計のグラフを表示する。動いているエージェントと止まって待っているエージェントが、グラフの形と色で一目で区別できる。`prefers-reduced-motion` のときはアニメーションしない（検証方法：原典 AC-20）。
-- **AC-021**: 各行に、ブランチと develop からの先行コミット数、検証の状態（未実行 / 実行中 / 待ち とその見込み）、最後の操作とその時刻を表示する。個別 PR の情報・一覧は表示しない。日次着地 PR 数は AC-035 の集計として表示する（検証方法：原典 AC-21）。
+- **AC-021**: 各行に、ブランチと develop からの先行コミット数、検証の状態（未実行 / 実行中 / 待ち とその見込み）、最後の操作とその時刻を表示する。個別PRの情報・一覧は表示しない（ユーザー指示 c280bf09）。日次着地PR数はAC35の集計として表示する。（検証方法：原典 AC-21）。
 - **AC-022**: 旧端末面の All agents / 個別 agent タブ列、grid、Columns 指定 UI が撤去されている。再起動・自動復元・更新適用後も戻らない。Agents 名簿の「チーム」「これまでの担当（実データ）」タブは承認モックどおり保持する（検証方法：原典 AC-22）。
 - **AC-023**: 実 Chromium の headed E2E（dark / light 両テーマ）で AC-016〜AC-022 を実測し、console / page error がゼロであることを示す。幅 400px 前後でも行が崩れず横スクロールが出ない（検証方法：原典 AC-23）。
 - **AC-024**: 左レールに Works 面と Agents 面が別々にある。Works は動作中の作業（AC-016〜AC-022）を出し、Agents はこのプロジェクトのエージェント名簿を出す（検証方法：原典 AC-24、2026-10-24 再オープン）。
-- **AC-025**: エージェントは gwt 全体共通の永続メンバーとして保存され、project 切替でも同じ UUID/名前を使う（検証方法：原典 AC-25。原典では未チェック — 最新の T-27／AC-066〜AC-072 の共通化は未実装と記録）。
-- **AC-026**: repository/project-qualified な同 SPEC/Issue の前回担当が共通名簿で idle/eligible なら優先する。他 project の同番号や名前だけで割り当てず、busy member を二重使用しない（検証方法：原典 AC-26。原典では未チェック。2026-11-09 追補で担当順序の 2 番目として具体化された）。
-- **AC-027**: 登録人数は machine max_active と独立。登録/PM 可チェックで global 容量を増やさない。enabled 実装候補から現在 PM を除き、Monitor の既存 slot/capacity 規則で admit する（検証方法：原典 AC-27。原典では未チェック）。
+- **AC-025**: エージェントはgwt全体共通の永続メンバーとして保存され、project切替でも同じUUID/名前を使う。旧project-local checked受入は当時の履歴として保持し、最新T-27/AC-66〜72の共通化は未実装。（検証方法：原典 AC-25。原典では未チェック — 最新の T-27／AC-066〜AC-072 の共通化は未実装と記録）。
+- **AC-026**: repository/project-qualifiedな同SPEC/Issueの前回担当が共通名簿でidle/eligibleなら優先する。他projectの同番号や名前だけで割り当てず、busy memberを二重使用しない。旧project-local受入は歴史として保持する。（検証方法：原典 AC-26。原典では未チェック。2026-11-09 追補で担当順序の 2 番目として具体化された）。
+- **AC-027**: 登録人数はmachine max_activeと独立。登録/PM可チェックでglobal容量を増やさない。enabled実装候補から現在PMを除き、Monitorの既存slot/capacity規則でadmitする。旧「roster人数=max_active」対応はこの明示承認で改訂。（検証方法：原典 AC-27。原典では未チェック）。
 - **AC-028**: 名簿の行に名前、現在の作業、状態 pill（Works で稼働中 #Issue／待機中／追加直後で次の Issue 待ち）、担当 Issue 数・着地数・稼働時間・tokens を表示する。選択した右詳細に provider/model/在籍開始、同じ 4 集計、担当履歴、Works で端末を開く/休止操作を置く。値は実測し、未取得は「—」（検証方法：原典 AC-28）。
 - **AC-029**: メンバーを選ぶと、担当してきた Issue の履歴（日時、Issue 番号、作業内容、結果）を新しい順に表示する。稼働中のメンバーは、そこから Works の端末を開ける。PR は表示しない（検証方法：原典 AC-29）。
 - **AC-030**: 「これまでの担当（実データ）」にこの project の担当実績 KPI と、名前・実装/レビュー種別・担当 Issue・UTC 期間・投稿数の表を置く。一回限りの legacy 名も含め、曖昧な同名を同一 member にしない。sample 人数/Issue を固定せず、実データが無ければ「—」（検証方法：原典 AC-30）。
-- **AC-031**: 実 Chromium の headed E2E（dark / light 両テーマ）で AC-024〜AC-030 を実測し、console / page error がゼロであることを示す。幅 400px 前後でも崩れない（検証方法：原典 AC-31）。
-- **AC-032**: Works と Agents を相互に移動できるようにする（Works の名前はリンクにして Agents ウィンドウを開く、Agents ウィンドウの現在のタスクをクリックすると Works が開く）（検証方法：原典 AC-32、2026-10-24 追加）。
-- **AC-033**: Agents 面の各メンバーに、現在のタスクの次に担当する予定の Issue（queue の割り当て予定）を表示する。予定はメンバーごとに 1 件以上を割り当ての理由（同じ SPEC の続き／queue の順番）とあわせて出す。ユーザーは Agents 面で、予定の Issue を別のメンバーに付け替えたり、稼働中のメンバーの作業を予定の Issue に切り替えたりできる。切り替えでは、いまの作業を区切ってから（commit/push と記録を残して）次へ移り、作業は失われない（検証方法：原典 AC-33、2026-10-24 追加）。
-- **AC-034**: 「Active」の件数が、いまこの端末で動いているエージェント数と一致する（検証方法：原典 AC-34、2026-10-24 追加）。
-- **AC-035**: Agents は固定名簿＋Team/Past tabs・人数/容量バー・選択詳細/履歴・追加/休止、Works は PM 先頭の 1 agent 1 行＋直近 3 行・状態件数・当日 tokens/$/着地 PR・全体 tokens/min・native fullscreen とする。相互リンクは選択 member と exact 現作業へ到達する。構成・項目・操作は承認 mock に合わせる。取得不能値は欄を保ち「—」、サンプル値で埋めない（検証方法：原典 AC-35、承認モックの一致）。
-- **AC-036**: 正規 PM Session に結び付いた同じ assigned agent_name と PM role badge を、PM surface の header、Works の先頭行、Agents の先頭の PM identity 行に表示する。名前未取得時は PM 役割を保持し架空の名前を生成しない（検証方法：原典 AC-36、2026-10-25 追加）。
-- **AC-037**: sidebar に Stop all agents の項目や flyout は無い。既存の個別 agent の stop/restart 操作と command-palette の stop-all は機能し続ける（検証方法：原典 AC-37、2026-10-26 の user rail revisions）。
-- **AC-038**: sidebar に List windows ボタン、window-count badge、window-list panel は無い。専用の frontend 描画・開閉・list 専用状態・styles・models を除去する。共有 window catalog と backend pane/window API は他機能が使う範囲で残す（検証方法：原典 AC-38）。
-- **AC-039**: Add Window ダイアログと plus ボタン（#add-button）は除去する。Logs、Index、Profile は既存の create_window/navigation 経路を使う直接の sidebar 項目を持つ。sidebar の高さが不足する場合は縦スクロールし、全項目へ到達できる（検証方法：原典 AC-39）。
-- **AC-040**: member は stable UUID と保存済み provider/model/reasoning/runtime/permissions 設定を持ち、登録後も対応能力の範囲で編集できる。現 live Session の実設定と過去 snapshot は別 fact として保持する（検証方法：原典 AC-40、2026-10-26 PM 追補 3。旧契約「人物と tool 永久固定」は本 AC で改訂）。
+- **AC-031**: 実 Chromium の headed E2E（dark / light 両テーマ）で AC-24〜AC-30 を実測し、console / page error がゼロであることを示す。幅 400px 前後でも崩れない。名簿の永続と同時実行数の連動は、再起動をまたぐテストで確認する。（検証方法：原典 AC-31）。
+- **AC-032**: Works と Agents を相互に移動できるようにする。 Works の各行と全画面端末の見出しにあるエージェント名はリンクとし、押すと Agents 面でそのメンバーを選んだ状態で開く。 Agents 面の各メンバーの「現在のタスク」（行と履歴の「いま」の両方）はリンクとし、押すと Works 面でその作業の端末を全画面で開く。待機中のメンバーには「現在のタスク」のリンクを出さない。どちらのリンクも、キーボード（Enter）でも同じ動作になる。（検証方法：原典 AC-32、2026-10-24 追加）。
+- **AC-033**: Agents 面の各メンバーに、現在のタスクの次に担当する予定の Issue（queue の割り当て予定）を表示する。予定はメンバーごとに 1 件以上、割り当ての理由（同じ SPEC の続き／queue の順番）とあわせて出す。ユーザーは Agents 面で、予定の Issue を別のメンバーに付け替えたり、稼働中のメンバーの作業を予定の Issue に切り替えたりできる。切り替えでは、いまの作業を区切ってから（commit/push と記録を残して）次へ移り、作業は失われない。付け替えと切り替えは queue と Monitor の割り当てに反映され、再起動後も保たれる。（検証方法：原典 AC-33、2026-10-24 追加）。
+- **AC-034**: 「Active」の件数が、いまこの端末で動いているエージェント数と一致する。現行の `issueQueueColumn`（knowledge-kanban-surface.js）は、次のいずれかに当たる Issue を Active に数えている。生きた窓がある／monitor_state が launching・launched／Work 記録の active_agents が 1 以上（終了した窓の古い記録を含む）。そのため、動いている窓が 5 でも 18 と出た。 Active は、この端末で生きている窓に結びついた Issue だけにする。終了した窓の Work 記録と、別端末が担当中の Issue は、それと分かる別の表示（例:「別端末で稼働」「記録のみ」）に分ける。 Kanban・Works・Agents の 3 面で、稼働数が同じ値になる。 2026-10-25 補足: 起動失敗/queued/IDLEの古いWorkやwindow記録だけではActive・`FOCUS WINDOW`・`Shown in Agents`を表示しない。Focus/Shown/terminal faceは、backendが実childとcurrent incarnationを確認したlocal-live集合と、現在projectの実窓がwindow_id+session_idで一致する場合だけ出す。Issue #4499/#5016の古い記録19件、実paneがIssue #4777+PMのみのケースで、人数2（Issue1/PM1）・Activeカード1件と一致する。（検証方法：原典 AC-34、2026-10-24 追加）。
+- **AC-035**: Agentsは固定名簿＋Team/Past tabs・人数/容量バー・選択詳細/履歴・追加/休止、WorksはPM先頭の1agent1行＋直近3行・状態件数・当日tokens/$/着地PR・全体tokens/min・native fullscreenとする。相互リンクは選択memberとexact現作業へ到達する。構成・項目・操作は承認mockに合わせ、色/フォント/余白は既存themeへ合わせてよい。UI PRはmockと同じ面の実装画像を並べ、欠落/別形の理由と次taskを記す。無言の差分は未完了。取得不能値は欄を保ち「—」、サンプル値で埋めない。（検証方法：原典 AC-35、承認モックの一致）。
+- **AC-036**: 正規PM Sessionに結び付いた同じassigned agent_nameとPM role badgeを、PM surfaceのheader、Worksの先頭行、Agentsの先頭のPM identity行に表示する。PMという役割だけで実名を失わず、実名だけで役割を失わない。AgentsのPM identity行は実装memberの追加/予定/休止/人数/容量に含めない。名前未取得時はPM役割を保持し架空の名前を生成しない。実GUI/実headed dark/lightでPM1＋実装4を起動し、3面の同名＋PM badgeの一致、PM currenttask/provider/runtime state/実測Claude usage/model/graph/実Gitbranch、reload/restart後の継続、console/page error0を確認し3面を並置したscreenshotを残す。（検証方法：原典 AC-36、2026-10-25 追加）。
+- **AC-037**: The sidebar has no Stop all agents item or flyout. Existing individual-agent stop/restart controls and command-palette stop-all remain functional. Existing positive sidebar Stop-all structural/rail tests become absence contracts.（検証方法：原典 AC-37、2026-10-26 の user rail revisions）。
+- **AC-038**: The sidebar has no List windows button, window-count badge or window-list panel. Remove the dedicated frontend rendering/open/close/list-only state/styles/models; shared window catalog and backend pane/window APIs remain where other features use them. Settings/Board remain reachable from existing sidebar items and agents through Works/Agents.（検証方法：原典 AC-38）。
+- **AC-039**: The Add Window dialog and plus button (#add-button) are removed. Logs, Index and Profile have direct sidebar entries using existing create_window/navigation routes; Issues, Board and Settings are not duplicated. When available sidebar height is insufficient, the sidebar scrolls vertically so every item remains reachable. Actual headed dark/light verifies absence, each surviving/new route, low-height scrolling and zero console/page errors.（検証方法：原典 AC-39）。
+- **AC-040**: memberはstable UUIDと保存済みprovider/model/reasoning/runtime/permissions設定を持ち、登録後も対応能力の範囲で編集できる。人物とtool永久固定という旧契約は最新の「エージェント設定も変更可」で改訂。現live Sessionの実設定と過去snapshotは別factとして保持。（検証方法：原典 AC-40、2026-10-26 PM 追補 3。旧契約「人物と tool 永久固定」は本 AC で改訂）。
 - **AC-041**: Issue Settings は登録人物を選択する。Agents でその人物の名前と設定を常時 inline 編集できる。既存 catalog/対応 model 候補を取得し、インストール/認証は共通 Tools へ接続する。provider fixture の固定出荷は禁止（検証方法：原典 AC-41。2026-11-09 追補で Issue Settings が登録人物を選択する部分は廃止された）。
 - **AC-042**: 保存設定の変更は次の NEW launch から適用し、live Work/実プロセスを即時変更しない。旧 Session 再開は元 tool を保持し、利用不能時の理由と回復導線を示して別 tool へ黙って切替しない（検証方法：原典 AC-42）。
-- **AC-043**: 既存名簿/profile から保存設定へ冪等移行する。名前/設定/選択/履歴を失わず再読込・再起動して保持する（検証方法：原典 AC-43。原典では未チェック）。
+- **AC-043**: 既存名簿/profileから保存設定へ冪等移行。名前/設定/選択/履歴を失わず再読込・再起動して保持。旧固定providerを実装済みとした証跡は歴史として残し、本改訂の新受入は未完了に戻す。（検証方法：原典 AC-43。原典では未チェック）。
 - **AC-044**（T-24）: 左レールの Issues は独立した Issues host を開き、見出し・選択状態・実際の内容が Issues で一致する。Settings 見出しや Settings sidebar を伴わない（検証方法：原典 AC-44、2026-10-26 の T-24）。
 - **AC-045**（T-24）: Project Settings は設定内容を表示し、Issue 一覧・Kanban・Issue 詳細本体を含めない。Monitor/capacity/refill/labels/registered-agent 設定は、設定用と分かる入口から引き続き操作できる（検証方法：原典 AC-45）。
 - **AC-046**（T-24）: Issues と Settings を同時 split しても各 host・選択 section・入力・focus を奪い合わず、一方の navigation が他方の内容を切り替えない（検証方法：原典 AC-46）。
 - **AC-047**（T-24）: Issues の検索/filter/selection/scroll/preview と Settings の編集中入力・focus を既存保持契約に従い維持する。共通状態モデルと既存 Kanban・設定制御を再利用し、重複 store や polling を追加しない（検証方法：原典 AC-47）。
 - **AC-048**（T-24）: rail/keyboard/command/Issue リンク/設定 deep-link/reload/アプリ restore の各入口が正しい面へ到達する。旧 settingsSection:issues と旧 split 保存状態は、独立 Issues と Settings 設定欄へ互換移行できる（検証方法：原典 AC-48）。
-- **AC-049**（T-24）: headed Chromium の dark/light、通常幅と約 400px で AC-044〜AC-048（T-24）を実測し、console/page error がゼロ（検証方法：原典 AC-49）。
+- **AC-049**（T-24）: headed Chromiumのdark/light、通常幅と約400pxでAC44–48を実測し、console/page errorがゼロ。queue操作・状態件数・native terminal/preview・設定保存・project分離の既存回帰を保持する。（検証方法：原典 AC-49）。
 - **AC-050**（T-25）: 新規登録で自由な表示名と対応 agent/provider/model/reasoning 等を選択できる。登録後 rename は同 member ID/担当履歴/進行中 Work を保持し、現在の表示名を関連表示へ追随させる。空名・正規化重複名（休止者を含む）を拒否し勝手な連番追加をしない。監査履歴は当時名 snapshot を保持する（検証方法：原典 AC-50）。
 - **AC-051**（T-25）: 登録済み member の編集は Edit/Save ボタンを挟まず inline autosave。IME 未確定・空/重複/無効 draft は canonical 値を破壊せず field error を表示する。saving/saved/error と retry、非同期応答の逆転/revision conflict を扱い、最新有効値を誤上書きしない。新規登録の Register 操作は維持する（検証方法：原典 AC-51）。
 - **AC-052**（T-25）: stable member ID / 保存 config revision / live Session actual launch config / immutable historical snapshot を区別し表示する。current Work と対応履歴/Past 表を分け、Issue・role・結果・開始/終了・当時 name/provider/model を保持する。取得不能は「—/不明」で埋め、捏造や実測 0 への置換をしない（検証方法：原典 AC-52）。
-- **AC-053**（T-25）: 登録/inline 編集に「PM として利用可能」を設け、eligible=true から PM 担当 1 名を選択する。選択 PM は実装担当と同時選択できず、PM は実装 slot 外。登録人数変更でも machine 上限は維持する（検証方法：原典 AC-53。原典では未チェック）。
-- **AC-054**（T-25）: PM 交代は singleton を保ち、current status/reports/decisions/pending asks の durable brief を新 PM へ引継ぐ。provider 変更時は新 native 会話で開始し、異 provider へ元 native 会話を移植するとは約束しない（検証方法：原典 AC-54。原典では未チェック）。
-- **AC-055**（T-25）: Issue Settings は上部 PM 担当、enabled 実装候補、queue/対象ラベル/自動登録/同時実行ポリシーをまとめる。人物固有の設定は Agents、install/auth は Tools に集約する（検証方法：原典 AC-55。原典では未チェック。2026-11-09 追補で Issue Settings で担当者や優先度を選ぶ部分は廃止された）。
-- **AC-056**（T-25）: Works の既存 RUNNING/WAITING/IDLE/ERROR/Active、Today total/input/cache/output/cost/landed PR、Fleet/各行 30 分 tokens/min graph を 1 項目も削除しない。PM は同じ一人一行一覧の先頭に名前/PM role/現在作業/次の動き/user action を追加する（検証方法：原典 AC-56。原典では未チェック）。
-- **AC-057**（T-25）: Works 各行に名前/役割/目的/Issue/provider/model/経過/警告、実際のターミナル原文の抜粋（Settings の整数 3〜10 行・既定 3・即時反映/永続）、Input/Cache/Output、Context remaining、Branch/Ahead、Verification、Last action を保持する（検証方法：原典 AC-57。原典では未チェック）。
-- **AC-058**（T-25）: 全体刷新せず現行 tokens/spacing/radii/共通部品と Mona Sans/Hubot Sans/JetBrains Mono を再利用する。dark/light・PC/mobile・狭幅で到達可能（検証方法：原典 AC-58。原典では未チェック）。
-- **AC-059**（T-25）: Works から既存 canonical Work lane/filter の Board を直接開く。正本 Board 全履歴と既存 pagination を用い、最新 50 件 board_refs だけに限定しない（検証方法：原典 AC-59。原典では未チェック）。
-- **AC-060**（T-25）: Work Board でも mention/To/reply/未読/General と PM の all:true 横断 read/blocked/handoff 監督を維持する（検証方法：原典 AC-60。原典では未チェック）。
+- **AC-053**（T-25）: 登録/inline編集に「PMとして利用可能」を設け、eligible=trueからPM担当1名を選択。現在PMにもPMとPM可を別factで併記。選択PMは実装担当と同時選択できず、PMは実装slot外。登録人数変更でもmachine上限は維持。（検証方法：原典 AC-53。原典では未チェック）。
+- **AC-054**（T-25）: PM交代はsingletonを保ち、currentstatus/reports/decisions/pending asksのdurable briefを新PMへ引継ぐ。provider変更時は新native会話で開始し、異providerへ元native会話を移植するとは約束しない。途中失敗で依頼/責任が消えず、既存PM回復/再試行に到達できる。（検証方法：原典 AC-54。原典では未チェック）。
+- **AC-055**（T-25）: Issue Settingsは上部PM担当、enabled実装候補、queue/対象ラベル/自動登録/同時実行ポリシーをまとめる。人物固有の設定はAgents、install/authはToolsに集約。Issueヘッダーの既存自動実行・補充隣接操作とqueue正本を維持。（検証方法：原典 AC-55。原典では未チェック。2026-11-09 追補で Issue Settings で担当者や優先度を選ぶ部分は廃止された）。
+- **AC-056**（T-25）: Worksの既存RUNNING/WAITING/IDLE/ERROR/Active、Today total/input/cache/output/cost/landedPR、Fleet/各行30分tokens/min graphを1項目も削除しない。未取得graphはunknownのまま。PMは同じ一人一行一覧の先頭に名前/PM role/現在作業/次の動き/user actionを追加し、別巨大カードで既存情報を縮小しない。（検証方法：原典 AC-56。原典では未チェック）。
+- **AC-057**（T-25）: Works各行の名前/役割/目的/Issue/provider/model/経過/警告、実際のターミナル原文の抜粋（Settingsの整数3〜10行・既定3・即時反映/永続）、Input/Cache/Output、Context remaining、Branch/Ahead、Verification、Last actionを保持。Open terminal/戻る/前後Work/入力と既存リンクの意味を保つ。per-PR一覧へ置換しない。（検証方法：原典 AC-57。原典では未チェック）。
+- **AC-058**（T-25）: 全体刷新せず現行tokens/spacing/radii/共通部品とMona Sans/Hubot Sans/JetBrains Monoを再利用。承認mockの情報階層/操作/項目を実装基準とし、実データ・共通部品との接続に必要な調整でも既存情報を削らない。dark/light・PC/mobile・狭幅で到達可能。（検証方法：原典 AC-58。原典では未チェック）。
+- **AC-059**（T-25）: Worksから既存canonical Work lane/filterのBoardを直接開く。正本Board全履歴と既存paginationを用い、最新50件board_refsだけに限定しない。Session再開/agent交代のsuccessor系譜を越え同じ経緯を読める。（検証方法：原典 AC-59。原典では未チェック）。
+- **AC-060**（T-25）: Work Boardでもmention/To/reply/未読/GeneralとPMのall:true横断read/blocked/handoff監督を維持。表示scopeは新しい秘密/認可境界ではなく、ログ分断やPM督励消失を起こさない。（検証方法：原典 AC-60。原典では未チェック）。
 - **AC-061**（T-25）: provider/model 候補は実 catalog と対応能力に追随する。unsupported 組合せ・非同期候補取得失敗に field error/再試行を示し、保存済み値を無断に別候補へ置換しない。mock の例データを本番候補や実ログとして出荷しない（検証方法：原典 AC-61）。
 - **AC-062**（T-26）: Project settings > Launch control に Max active 行、Auto/Manual セレクタ、数値入力、APPLY、同行専用の容量説明/配分表示がなく、重複した人数設定操作を提供しない（検証方法：原典 AC-62、2026-10-30）。
 - **AC-063**（T-26）: Project settings の Autonomous 切替と Monitoring の開始/停止は既存の正規操作・保存・再読込で動作し、両者の状態を互いに変更しない（検証方法：原典 AC-63）。
-- **AC-064**（T-26）: 人数変更は既存 Agents 名簿の正規操作に集約され、Project settings の open/remount/status 受信では名簿や machine 容量の書込みを発生させない（検証方法：原典 AC-64）。
-- **AC-065**（T-26）: 実 app の headed Chromium で dark/light、約 400px、同時 host と再読込を確認し、console/page error ゼロを示す（検証方法：原典 AC-65）。
+- **AC-064**（T-26）: 人数変更は既存Agents名簿の正規操作に集約され、Project settingsのopen/remount/status受信では名簿やmachine容量の書込みを発生させない。既存登録者・保存人数・live Session・安全admission境界を保持する。（検証方法：原典 AC-64）。
+- **AC-065**（T-26）: 実appのheaded Chromiumでdark/light、約400px、同時hostと再読込を確認し、撤去箇所・残す二操作・Agents人数操作の実状態整合、console/page errorゼロを示す。既存制御回帰を残し、旧UIを前提としたtestだけを新契約へ整合する。（検証方法：原典 AC-65）。
 - **AC-066**（T-27）: Agents 画面と登録名簿は gwt 全体で共通となり、project A/B 切替・同時表示・再読込/再起動でも同一 UUID の人物・保存設定・enabled 状態が一致する。project 未選択でも共通名簿を管理できる（検証方法：原典 AC-66。原典では未チェック）。
-- **AC-067**（T-27）: 人数/登録の操作は共通 Agents に集約され、Project settings の重複操作は T-26 どおり撤去される。Autonomous/Monitoring は project ごとの既存状態を維持する（検証方法：原典 AC-67。原典では未チェック）。
-- **AC-068**（T-27）: 二つの project/GUI/Monitor から同時に admission しても端末共通上限を超えない。同じ名前の member が複数 project で同時に担当を持つことは許可し、二重割当を理由に起動を止めない（検証方法：原典 AC-68、2026-11-10 改訂後の文面。旧文は「同じ member の二重割当を防ぐ」）。
-- **AC-069**（T-27）: 共通 Agents の担当 project/owner/作業状態と、各 project の担当 Agents 表示が同じ確定 assignment を表し、開始・終了・移動時に一致して更新される（検証方法：原典 AC-69。原典では未チェック）。
-- **AC-070**（T-27）: 担当履歴/Past は project 名と repository-qualified owner を含めて保持し、共通一覧と project 絞込みを往復できる。取得不能を 0 や架空の担当で埋めない（検証方法：原典 AC-70。原典では未チェック）。
-- **AC-071**（T-27）: 既存 project 名簿の移行は冪等・再開可能で、登録/保存 profile/履歴/旧 identity 対応を失わない（検証方法：原典 AC-71。原典では未チェック）。
-- **AC-072**（T-27）: 共通登録・二 project 同時 admission・共通上限・両向き担当表示・project 切替/閉じる/再起動・移行を既存 unit/native 回帰と実 headed dark/light・約 400px で検証する。現在は全て未実装とし、旧 project-local PASS を新契約の証明に転用しない（検証方法：原典 AC-72。原典では未チェック）。
-- **AC-073**（T-27 追補）: Agents は PM role と担当 project を明示し、PM と実装担当の tool/model/reasoning を同じ editor component/共有 view model で編集する（検証方法：原典 AC-73、2026-10-31。原典では未チェック）。
-- **AC-074**（T-27 追補）: PM の保存は既存の project-qualified canonical profile と writer を使い、reload/restart を生き延び、次の NEW launch で適用される。無断の PM stop/restart/hot-swap/live Session rebind はしない（検証方法：原典 AC-74。原典では未チェック）。
-- **AC-075**（T-27 追補）: 実 provider catalog/capability の扱いは、非対応の tool/model/reasoning 組合せを actionable なエラー/再試行つきで拒否し、取得失敗時に保存済み値を保持し、Agent/project 間の漏れを防ぐ（検証方法：原典 AC-75。原典では未チェック）。
-- **AC-076**（T-27 追補）: legacy/unset/conflicting profile と project 切替は、元の設定と identity を冪等・回復可能な扱いで保持する。unknown な稼働値は unknown のままにする（検証方法：原典 AC-76。原典では未チェック）。
-- **AC-077**（T-27 追補）: 既存 unit/native テストと実 headed Chromium dark/light（desktop と約 400px）で PM/実装担当の保存、現在値と設定値の区別、次回 NEW launch への反映、project 切替/reload、漏れなし、console/page error ゼロを検証する（検証方法：原典 AC-77。原典では未チェック）。
+- **AC-067**（T-27）: 人数/登録の操作は共通Agentsに集約され、Project settingsの重複Auto/Manual・数値・APPLYはT-26どおり撤去される。Autonomous/Monitoringはprojectごとの既存状態を維持する。（検証方法：原典 AC-67。原典では未チェック）。
+- **AC-068**（T-27）: （2026-11-10 改訂）二つのproject/GUI/Monitorから同時にadmissionしても端末共通上限を超えない。同じ名前のmemberが複数projectで同時に担当を持つことは許可し、二重割当を理由に起動を止めない。busy/live/unknownの既存identity・安全判定とPM/review予約を維持し、project closeや古いreceiptが他projectのactive割当を解放しない。（旧文: 同じmemberの二重割当を防ぐ）（検証方法：原典 AC-68、2026-11-10 改訂後の文面。旧文は「同じ member の二重割当を防ぐ」）。
+- **AC-069**（T-27）: 共通Agentsの担当project/owner/作業状態と、各projectの担当Agents表示が同じ確定assignmentを表し、開始・終了・移動時に一致して更新される。リンクはexact project/work/Sessionへ到達する。（検証方法：原典 AC-69。原典では未チェック）。
+- **AC-070**（T-27）: 担当履歴/Pastはproject名とrepository-qualified ownerを含めて保持し、共通一覧とproject絞込みを往復できる。取得不能を0や架空の担当で埋めず、表示名/Issue番号だけで履歴を混同しない。（検証方法：原典 AC-70。原典では未チェック）。
+- **AC-071**（T-27）: 既存project名簿の移行は冪等・再開可能で、登録/保存profile/履歴/旧identity対応を失わない。同名/UUID衝突、途中失敗、live/unknown割当を含む回帰で誤統合・強制再bind・他owner解放が起きないことを示す。（検証方法：原典 AC-71。原典では未チェック）。
+- **AC-072**（T-27）: 共通登録・二project同時admission・共通上限・両向き担当表示・project切替/閉じる/再起動・移行を既存unit/native回帰と実headed dark/light・約400pxで検証し、console/page error0と実画像比較を記録する。現在は全て未実装とし、旧project-local PASSを新契約の証明に転用しない。（検証方法：原典 AC-72。原典では未チェック）。
+- **AC-073**（T-27 追補）: Agents explicitly shows the PM role and assigned project, and edits PM and implementation tool/model/reasoning through the same editor component/shared view model while preserving different per-Agent values.（検証方法：原典 AC-73、2026-10-31。原典では未チェック）。
+- **AC-074**（T-27 追補）: PM saves use the existing project-qualified canonical profile and writer, survive reload/restart, and apply on the next NEW launch; configured/running/pending remain distinct, with no unsolicited PM stop, restart, hot-swap or live Session rebind.（検証方法：原典 AC-74。原典では未チェック）。
+- **AC-075**（T-27 追補）: Real provider catalog/capability handling rejects unsupported tool/model/reasoning combinations with actionable errors/retry, preserves saved values on retrieval failure and prevents cross-Agent/project leakage. Catalog absence alone does not prove a legitimate existing custom model unsupported. T-27f must establish the canonical writer/capability-validation boundary, including the current free-form model contract, and prove both unsupported rejection and legitimate-value preservation before acceptance.（検証方法：原典 AC-75。原典では未チェック）。
+- **AC-076**（T-27 追補）: Legacy/unset/conflicting profiles and project switching preserve source settings and identity with idempotent/recoverable handling; the common surface routes to the exact project rather than an unqualified snapshot. Unknown running values stay unknown.（検証方法：原典 AC-76。原典では未チェック）。
+- **AC-077**（T-27 追補）: Existing unit/native tests and real headed Chromium dark/light at desktop and about 400px verify PM/implementation saves, current versus configured values, next NEW launch reflection, project switching/reload and no cross-Agent leakage or console/page errors. The PM conversation/status remains available and duplicate model/reasoning editors are removed.（検証方法：原典 AC-77。原典では未チェック）。
 - **AC-078**（PA-1）: target member を実際に変更する Reassign では、その member 自身の登録 provider に一致する選択 profile のない target を保存前に明確な理由で拒否し、schedule revision/予約/roster/registry/prefs を変えず、claim/launch を発生させない（検証方法：原典 AC-78、2026-11-02 の PA 節。#6749 裁定で変更後 AC-78〜AC-080 は再検証前として未チェックへ戻された）。
-- **AC-079**（PA-2）: 自身の登録 provider に一致する profile が選択済みの正当な target への再割当は AssignedByYou と exact member を保持して成功する（検証方法：原典 AC-79）。
-- **AC-080**（PA-3）: 旧不適合予約を削除・自動再割当せず、通常予約の primary 不一致と明示予約先の登録 provider/profile 不一致または profile 不足の原因を表示する（検証方法：原典 AC-80）。
+- **AC-079**（PA-2）: 自身の登録providerに一致するprofileが選択済みの正当なtargetへの再割当はAssignedByYouとexact memberを保持して成功する。busyだけを新しい保存拒否条件にせず、provider/model/reasoning/runtime/permissions/pool順序を変更しない。（検証方法：原典 AC-79）。
+- **AC-080**（PA-3）: 旧不適合予約を削除・自動再割当せず、通常予約のprimary不一致と明示予約先の登録provider/profile不一致またはprofile不足の原因を表示する。fresh 3 CAS付きの既存schedule.reassignを利用でき、正常な明示操作で回復する。（検証方法：原典 AC-80）。
 - **AC-081**（PA-4）: provider 適合以外の既存 host/project・busy/rest・switch pin・pending claim/delivery・exact replay 防御と legacy unbound pool の挙動を維持する（検証方法：原典 AC-81）。
 - **AC-082**（PA-5）: 既存 fixture を使う最小の拒否/不変性・理由表示回帰と正当保存の負例、既存 schedule/固定 tool 移行・復元テストで検証する。新 suite・実共有ホストの再割当・大きなテスト行列を作らない（検証方法：原典 AC-82）。
-- **AC-083**: canonical roster に存在する無効 member は live 割当が無くても Team に同 stable ID/順序で残り、Resting を示す。selection・履歴・保存設定は保持し、表示のための登録/設定 mutation を送らない。実 canonical roster から消えた member を過去 cache から復活させない（検証方法：原典 AC-83、2026-11-03 追補）。
-- **AC-084**: 登録総数、有効人数、Active、並行 capacity を区別する。休止者を新規担当候補/有効人数へ加えず、休止中に残る既 live 割当は従来どおり Works から確認できる（検証方法：原典 AC-84）。
-- **AC-085**（添付修復節）: 既 unit 回帰の RED→GREEN/独立 review と、既 works-agents headed Chromium dark/light・約 400px・reload/切断再同期・console/page error ゼロで AC-083／AC-084 を実測する（検証方法：原典 AC-85、2026-11-03。原典では未チェック）。
-- **AC-086**（添付修復節）: 元 target/operation を保った正常添付は一つの physical body write だけを行い、実 owner receipt 成功後だけ Attached となって既定の表示後に隠れる。queue 受理・upload 100%・空 event vector だけでは成功にならない（検証方法：原典 AC-86。原典では未チェック）。
+- **AC-083**: canonical rosterに存在する無効memberはlive割当が無くてもTeamに同stableID/順序で残り、Restingを示す。selection・履歴・保存設定はreadback/切断再同期/画面reloadで保持し、表示のための登録/設定mutationを送らない。実canonical rosterから消えたmemberを過去cacheから復活させない。（検証方法：原典 AC-83、2026-11-03 追補）。
+- **AC-084**: 登録総数、有効人数、Active、並行capacityを区別する。休止者を新規担当候補/有効人数へ加えず、休止中に残る既live割当は従来どおりWorksから確認できる。実census終了後も登録memberの行を消さず、起動・停止・再割当・容量変更を表示更新から発火しない。（検証方法：原典 AC-84）。
+- **AC-085**（添付修復節）: 既unit回帰のRED→GREEN/独立reviewと、既works-agents headed Chromium dark/light・約400px・reload/切断再同期・console/page error0でAC83/84を実測する。既Issueのfinal-head/Windows/CI/coverage/base包含も通常gateであり、局所unitやlistを実headed/配送PASSへ換算しない。 検証はplanの既commandを用いる。新store/backend/schema/permission契約は無い。保存/監査policyの新機能や大きいAgent優先/三粒度割当draftとは分離する。（検証方法：原典 AC-85、2026-11-03。原典では未チェック）。
+- **AC-086**（添付修復節）: 元target/operationを保った正常添付は一つのphysical body writeだけを行い、実owner receipt成功後だけAttachedとなって既700ms表示後に隠れる。queue受理・upload100%・空event vectorだけでは成功にならず、他member/別Session/currentworkを変更しない。（検証方法：原典 AC-86。原典では未チェック）。
 - **AC-087**（添付修復節）: missing window/tab/Session、handler 前 ProjectContext 不在/foreign 拒否、staging 中の target 置換、owner refusal/timeout/接続喪失、legacy 不足契約は同 operation へ Failed または正直な Unknown を返し、100% Queued に無限滞留せず、自動再送/二重 write/置換 Session への注入を行わない（検証方法：原典 AC-87。原典では未チェック）。
-- **AC-088**（添付修復節）: 完了/retired operation の遅い Queued、wrong target の receipt、旧 operation の success/timer、reentry/reconnect が current operation の surface を再表示/上書き/隠すことも再注入することもない（検証方法：原典 AC-88。原典では未チェック）。
-- **AC-044**（2026-11-09 追補、メンバー設定編集）: Agents の選択メンバー詳細で、名前に加えて利用 tool（Claude Code / Codex 等）、model、推論レベル（reasoning effort）、Fast Mode をその場で編集・保存できる。選択肢は tool ごとの実対応範囲から出し、対応しない項目は理由つきで無効表示にする（#4108 / #4228 の回帰を起こさない）（検証方法：原典 AC-44（2026-11-09 追補）。原典では未チェック。T-24 の AC-044 とは別内容）。
+- **AC-088**（添付修復節）: 完了/retired operationの遅いQueued、wrong targetのreceipt、旧operationのsuccess/timer、reentry/reconnectがcurrentoperationのsurfaceを再表示/上書き/隠すことも再注入することもない。既clipboard/drop・backend owner completion testsと最終同headの実headed dark/light/約400px/keyboard・console/page error0で確認する。（検証方法：原典 AC-88。原典では未チェック）。
+- **AC-044**（2026-11-09 追補、メンバー設定編集）: Agents の選択メンバー詳細で、名前に加えて利用 tool（Claude Code / Codex 等）、model、推論レベル（reasoning effort）、Fast Mode をその場で編集・保存できる。選択肢は tool ごとの実対応範囲から出し、対応しない項目は理由つきで無効表示にする（例: 非対応 model に reasoning/fast を出さない。#4108 / #4228 の回帰を起こさない）。（検証方法：原典 AC-44（2026-11-09 追補）。原典では未チェック。T-24 の AC-044 とは別内容）。
 - **AC-045**（2026-11-09 追補）: Codex の Ultrafast モードは、その Codex アカウントで利用可能と判定できるとき（例: Pro 500 プラン）だけ選択肢に出す。利用可否はプラン名の固定表ではなく、Codex 側の実際の可否で判定する。利用不可・判定不能のときは選択肢を出さず、理由を表示する（検証方法：原典 AC-45（2026-11-09 追補）。原典では未チェック）。
-- **AC-046**（2026-11-09 追補）: Fast / Ultrafast は tool ごとに独立した設定として保存し、別 tool へ伝播しない（#4228）。保存した設定は AC-042 どおり次の新規起動から反映され、実 headed E2E（dark/light）と launch 引数の検証テストで確かめる（検証方法：原典 AC-46（2026-11-09 追補）。原典では未チェック）。
+- **AC-046**（2026-11-09 追補）: Fast / Ultrafast は tool ごとに独立した設定として保存し、別 tool へ伝播しない（#4228）。保存した設定は AC-42 どおり次の新規起動から反映され、起動したエージェントの実際の起動引数・設定に反映されたことを、実 headed E2E（dark/light）と launch 引数の検証テストで確かめる。（検証方法：原典 AC-46（2026-11-09 追補）。原典では未チェック）。
 - **AC-085**（2026-11-09 追補、担当割り当て規則）: Issue Settings に、担当エージェントの選択や優先度を設定する欄が存在しない。担当の候補と優先順位は Agents ウィンドウの一覧（有効なメンバー）の並び順だけで決まる。Agents 一覧で並び順を変えると、保存・再読込・再起動の後も、その順が次の割り当てに使われる（検証方法：原典 AC-85（2026-11-09 追補）。原典では未チェック。添付修復節の AC-085 とは別内容）。
 - **AC-086**（2026-11-09 追補）: Issue の担当は次の順で決まる。(1) Issue 側に担当エージェントが明示指定されていれば、その人。(2) 明示指定が無ければ、同じ project・同じ SPEC/Issue の前回担当（AC-026 の条件どおり、共通名簿で idle かつ eligible のとき）。(3) どちらも無ければ、Agents 一覧の上から順に最初の空いている有効メンバー。明示指定された人が作業中・休止中のときは、その Issue は待機し、別の人には回さない。待機の理由を Issue と Agents に表示する（検証方法：原典 AC-86（2026-11-09 追補）。原典では未チェック）。
 - **AC-087**（2026-11-09 追補）: Issue 側で担当エージェントを明示指定・解除する操作がある（Issues の Kanban カード/詳細から）。明示指定の有無と指定先は Issue 上と Agents の「次の担当予定」（AC-033）に表示される。明示指定が無い Issue に、PM や Monitor が勝手に担当を固定しない（検証方法：原典 AC-87（2026-11-09 追補）。原典では未チェック）。
 - **AC-088**（2026-11-09 追補）: (1)〜(3) の各経路と、明示指定先が作業中で待機する場合、前回担当が作業中で一覧順に回る場合を、既存の schedule の回帰テストで正例・負例として確認する（検証方法：原典 AC-88（2026-11-09 追補）。原典では未チェック）。
 - **AC-83a**: Team 一覧の休止 member 行に「復帰」操作があり、押すとその member だけが enabled に戻る（同じ stable ID・名前・tool・履歴を保持する）。人数を増やす操作で別の休止 member が戻ることはない（検証方法：原典 AC-83a、2026-11-10 追記）。
-- **AC-83b**: 新規登録が既存の休止 member の名前と衝突したとき、エラー文はその member を名指しし、Team 一覧の該当行へ移動できる。利用者は、その member の復帰か、AC-050 の rename かを選べる（検証方法：原典 AC-83b）。
+- **AC-83b**: 新規登録が既存の休止 member の名前と衝突したとき、エラー文はその member を名指しし（例: 「小田 洋平（grok）が休止中で同じ名前を使っています」）、Team 一覧の該当行へ移動できる。利用者は、その member の復帰か、AC-50 の rename かを選べる。（検証方法：原典 AC-83b）。
 - **AC-83c**: AC-83a / 83b を、休止 member を含む roster を入力にした unit 回帰と、実 headed（dark / light）で検証する（検証方法：原典 AC-83c）。
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B18）
+
+- **AC-089**: プロジェクト側のエージェント画面の各カードに、推論・速度・性格のチップと環境変数のチップが無く、実行環境と使用量の表示がある（検証方法：画面の表示確認）（#7007 項目129）。
+- **AC-090**: エージェント履歴に PM の行が含まれ、担当予定には PM が現れない。画面の見出しが「エージェント履歴・予定」であり、履歴の表の列名が「実行環境」である（検証方法：画面の表示確認）（#7007 項目169・項目140の是正単位 (a)）。
+
+### 再オープン: キャンバス状態とコードの撤去（2026-10-23 PM 裁定、comment6364456462）（原典）
+
+- **AC-R1**: ウィンドウの位置・サイズ・viewport・camera を保持する状態（WindowCanvasState / PersistedWindowCanvasState / CanvasViewport / canvas_bounds）を製品コードから削除し、タブ／分割の配置はそれ自身のモデルだけで表現される。
+- **AC-R2**: 既存の保存データ（旧 canvas geometry を含む）を読み込んでも起動・復元が失敗せず、旧フィールドは無視または一度だけ移行される（migration テストで固定）。
+- **AC-R3**: フロントエンドに off-canvas placement / world-space 境界の分岐が残らない（構造契約テストで canvas 由来の配置分岐が 0 件であることを固定）。
+- **AC-R4**: 内部名の canvas_ready 等の準備通知は、意味を表す名前へ改名するか、残すなら理由を README/コードコメントに明記する。
+- **AC-R5**: 既存の unit / E2E（headed dark/light）/ 復元テストが通る。
+
+### 2026-10-26 最新人間要求: Works表示行数設定（T25受入補正）（原典）
+
+- **AS-T25-WORKS-LINES**: 3/中間/10を選択でき、無効値をcanonical設定へ保存せず、設定変更が通常Works/readonly previewへ即時反映しreload/native restart後も保持される。旧設定無しは3。
+- **AS-T25-WORKS-RAW**: 実Session/runtimeの実解析terminal文字・改行・順序を保持し、表示例やAI要約を出荷しない。入力/footerを勝手に削除せず、previewとnative inputを区別する。
+- **AS-T25-WORKS-KEEP**: 既存全Works情報・Fleet/各Work graph・履歴/Past・PM/PM可・Open terminal/戻る/前後Work/native inputを保持。通常/readonly split、狭幅、dark/lightで到達可能、ログ選択/scroll/resizeをterminal誤遷移にしない。
+
+### Issue #4777 delivery prerequisite — refresh broker eligibility and host admission (PM 0460 supplement)（原典）
+
+- **AC-4777-IC-1**: Preserve the ManualRefreshBrokerClock, old-deadline/before-rest None assertions, the full 30-second quiet reset, exact rest progression, repository identity, desired_epoch and payload assertions. At the eligible post-deadline instant, observe successful host admission using the existing bounded fixture mechanism without advancing the injected clock, adding another submission, or changing production code, thread count, process deadline, thresholds, or hook behavior. Prefer an existing causal event; where no public admission event exists, document why the existing bounded condition observer is needed and keep its existing watchdog bound. An absent claim must still fail.
+- **AC-4777-IC-2**: Record the original hook/default failures and review the exact two-hunk candidate independently before editing. Prove that the chosen observation cannot admit a semantically premature/wrong-repository/wrong-epoch claim or hide a genuinely absent claim. Record admission uncertainty separately from clock eligibility; do not assert the unmeasured original root cause as proven.
+- **AC-4777-IC-3**: Register and run the two exact cases and three consecutive identical default-parallel whole index_coordinator module executions with retries zero, preserving existing ignored tests and hygiene/fmt/scoped Clippy. Retain actual platform/commands/source fingerprint and every failure. Then pass ordinary commit hooks, the original #4777 final-HEAD canonical matrix/real headed checks and mandatory CI/coverage; confirm normal base inclusion before claiming delivery. These checks do not authorize production performance experiments or weaken existing acceptance.
+- **AC-4777-IC-4**: Before implementation, copy this bounded scope and acceptance into the canonical Issue #4777 spec/plan/tasks, read each changed section back, and obtain independent exact review. Stop at a specific owner decision if the minimal repair requires production broker changes, broader infrastructure, another writer's hunk, or a native scope refusal. Do not bypass the Issue Monitor, manufacture a new Work/ECR, repeat the failed comparison beyond its exhausted cap, force/skip hooks, or relabel old failures.
+
+### T27b.4b/c PM2048298e finite fleet caller repair and visual provenance investigation (2026-11-01, Hikaru)（原典）
+
+- **AC-4777-FC-1**: Preserve the original registered-PM, predecessor Session, PID:start and missing-runtime negatives and final physical-close assertions. Measure a private fixture prefs-lock refusal as pre-effect WouldBlock and verify the exact target Session/ArcPTY/PID:start/current/live/claims are unchanged; release that owned lock before an identical request can succeed. No operational host lock or verification lease is manipulated.
+- **AC-4777-FC-2**: Connect the exact final positive-close caller to control_fleet_request_after_prefs_contention. Preserve its existing hang guard, strict refusal prefix/request/target match, unchanged action, authority checks and original positive outcome. Preserve original CI job124779785519 RED, provenance and uncertainty; independently review the precise test-only patch before applying it.
+- **AC-4777-FC-3**: Run the existing exact caller and related existing pane-control cases, hygiene/fmt/scoped Clippy; then ordinary commit hooks and fresh final-HEAD original full matrix/headed, required CI/scoped coverage/normal base. Provide immutable base/head/patch SHA/file-function-hunk, owner no-collision ACK and raw RED/GREEN packet to the authorized Issue #6622 integrator; no whole donor/wholefile/dirty import or whole-parent dependency.
+- **AC-4777-VI-1**: One original T20a reproduction theme, original scenario, original timeouts and retries zero. Capture actual operation IDs, request digests and non-secret mode/resume/context differences with old/new Session/PID/window and FIFO/OFF/ON/dispatch order. Preserve raw failure and cleanup. Do not log full env, credentials, arbitrary serialized command bodies, or manufacture values from the removed original fixture home.
+- **AC-4777-VI-2**: Attribute the actual differing field and caller, separating identical captured replay from separate preparation and the new successor operation. Keep original all29 PASS, original unexpected visual finding and prior-occurrence packet distinct. A healthy successor alone does not classify the predecessor refusal as expected.
+- **AC-4777-VI-3**: If the shared adapter produces the conflicting request, repair only its proven owner hunk and reverify a new HEAD. If the existing Issue #4735 seam also reproduces on a verified baseline and violates none of this slice's actual AC, retain the explicit #4735 residual and continue #4777 delivery. If this slice requires absence of that error, keep the bounded repair as a prerequisite despite prior occurrence. Missing evidence remains unmeasured; no blind full-matrix repetition or generic human/PM approval wait.
+
+### T4 Works reactivation continuity — bounded owner addendum (2026-11-01)（原典）
+
+- **AC-4777-WR-1**: Repeated Works → another surface → Works activation with existing output and the same exact identity/size preserves the row, selection, native root/runtime, preview content and scroll state; no active Works frame becomes empty merely due to activation. Observe frames/mutations and actual output, not only the final DOM.
+- **AC-4777-WR-2**: Initial mount/unready/unfit, actual layout/grid change, pending output/refresh and snapshot recovery continue to render and synchronize correctly. Reuse existing eligibility/refresh primitives; do not remove their guards or extend timeouts to pass.
+- **AC-4777-WR-3**: Current live empty still removes retired entries; unknown is distinct from zero. Foreign/stale/new-generation metadata cannot restore prior terminal access or input. Background metadata updates preserve valid same-identity presentation without certifying stale process state.
+- **AC-4777-WR-4**: Existing list/full/split/read-only navigation, input/focus/scroll and preview-settings behavior remains correct. Fresh canonical headed Chromium dark/light proves continuity and assertions, zero console/page errors and owned cleanup; record User Verification Result: n/a (autonomous) and separate Agent Visual Check. Full finalHEAD/CI/scoped coverage/normal-base delivery remains unfulfilled until actually achieved.
+
+### PA 有限範囲: 予定保存と起動受付の静的適合性（PM c405dc2b、2026-11-02 JST） ＞ User Stories / Acceptance Scenarios（原典）
+
+- **AS-PA1**: target memberを実際に変更する再割当では、3 CASが正しくてもtarget自身の登録providerに一致する選択profileのないtargetを保存前に拒否し、関連canonical bytesとrevisionは変わらない。
+- **AS-PA2**: 自身の登録providerに一致するprofileが選択済みの正当なtargetは従来どおり保存でき、busyだけで拒否されない。
+- **AS-PA3**: 旧予約を保持したまま、通常予約のprimary不一致と、明示予約先の登録provider/profile不一致または選択profile不足を区別できる。
+- **AS-PA4**: fresh schedule snapshotの3 CASと正しいsource memberを使い、適合するtargetへの既存issue.monitor.schedule.reassignで修復できる。別member/toolへの自動書換えはしない。
+
+### 2026-11-10 追記: Works の全行を Agents に対応させる（ユーザー指摘）（原典）
+
+- **AC-WR1**: Works に出る稼働中の行（実装・独立レビュー・PM を含む）は、すべて Agents 上の行と 1 対 1 で対応し、相互に移動できる。名簿にいないエージェント名だけが Works に出る状態を作らない。
+- **AC-WR2**: 独立レビュー窓の身元は、次のどちらかで名簿と整合させる。(a) 名簿の idle な member を、実装担当とは別人として割り当てる。(b) 名簿とは別の「レビュー」区分として Agents に表示し、レビュー対象 Issue と実装担当を示す。どちらを採るかは設計で決め、採らなかった案の理由を plan に記録する。
+- **AC-WR3**: 独立レビュー窓を含む Works / Agents の対応を、unit 回帰と実 headed（dark / light）で検証する。
+
+### 2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）（原典）
+
+- **AC-SH1**: 同じ member を project A と B で同時に担当させても起動が拒否されず、Agents の同じ行に両方の担当（project 名・Issue・状態）が出る。project 内での二重担当は従来どおり防ぐ。
+- **AC-SH2**: AC-SH1 を、二 project 同時 admission の unit 回帰と実 headed（dark / light）で検証する。
+
+### Codex explicit speed and owner admission interoperability (2026-11-12 amendment)（原典）
+
+- **AC-SI1**: both existing Rust regressions prove normalized matching admission and explicit-speed stale rejection; T20a passes in both themes from ordinary launch through restart, force requeue and Works. Require fresh complete AC-derived canonical evidence at the source head and final pushed head plus mandatory CI before finite delivery (PM ruling f1b46c2f, 2026-11-14).
+
+### Native renderer reentry paint completion (2026-11-12 amendment)（原典）
+
+- **AC-NRP1**: the existing configured-native renderer E2E passes both themes with a fresh complete-paint or correlated fully-applied own-snapshot baseline, safe subsequent output, the same xterm/connection, a physical current-screen composer and the own sent/current-grid witness. Preserve exactly64 genuine ordered history lines without duplicates, the single exact input/native response, no tools, native identity/version/hash, all later reading/scroll/Works/snapshot/input checks and exact cleanup. Require actual headed dark/light console/page errors0 and fresh complete AC-derived canonical PASS at the source head and final pushed head before Ready/delivery (PM ruling f1b46c2f, 2026-11-14).
+
+### 原典の ID なしの規範的な箇条（2026-12-09 照合、転記時に付番）
+
+- **AC-091**: 既存AC-7/T-6の最終移行として、起動・project切替復元、settings:open、focusOrSpawnPreset、frameWindow、通知/リンク遷移をrailの単一/2面hostに統一する。旧座標・viewport・groupは表示に使用せず保存データ互換性を保つ。world grid/stage/minimap/pan/zoom/窓drag/resize/ungroupをDOM/JS/CSSから撤去。Settings/Board/Issuesを初期focusにした旧データ復元と各入口をdark/light実headed Chromium、console/page errorゼロで検証する。Issue #5595のAC-1〜5が本sliceの受け入れ基準。（元は ID なし、転記時に付番。原典「Issue #5595: キャンバス撤去の受け入れ補足」の本文）
+- **AC-092**: IssuesからSettingsへ移動して戻る場合、Issues/Settingsを同時にsplitする場合、旧Settings-Issues状態をreload/restoreする場合のいずれも、選択中の面・見出し・内容が一致する。単にSettingsの見出しを隠す変更は独立化の完了としない。Kanbanと設定の既存モデル・保存操作・project分離を保持する。（元は ID なし、転記時に付番。原典「Requirements / Acceptance Scenarios」の本文）
+- **AC-093**: Windows実環境追加受入（コメント6410707340）: 旧AC19/20/35のfixture/過去証跡は保持するが、v9.145.0/Windowsの欠測原因を解消した証拠として流用しない。T21.6c/d/eは実環境計測・根因修復・再検証まで未完了。unknown/partialを0にせず、対象agentを黙って除外せず、native conversation重複を二重計上しない。（元は ID なし、転記時に付番。原典「T25 approved UX integration / 6410787337」の「Windows実環境追加受入」の段落）
+- **AC-094**: User scenario: In Agents, identify the PM role and its exact assigned project, edit its tool/model/reasoning through the same editor component and shared view model used for implementation Agents, then distinguish the configured profile from the currently running profile. Return to the project PM surface for conversation/status. Change projects and verify that edits affect only the selected exact role/member/project.（元は ID なし、転記時に付番。原典「T-27 addendum: PM launch editing in Agents (PM Board ruling, 2026-10-31)」の「User scenario:」の段落）
+- **AC-095**: source==targetのno-opは従来のCAS/source/pin/in-flight/enabled/local検証と無変更readbackを保持し、新しい静的保存拒否を追加しない。その成功は起動可能性を意味せず、旧不適合の理由は既存launch_exclusionから取得する。不変性は既存の正常preflightで初期化済みcanonical prefs/registryに対する再割当actionの前後を同じ境界で比較する。初期import/mirror replayの仕組み・既存条件は変更しない。（元は ID なし、転記時に付番。原典「受け入れ基準（PA-1〜5との対応。全件未実装）」のAC の後の段落）
+- **AC-096**: 実装時は既存関連testのbaseline後、PA回帰の意図したRED→最小GREEN→既存module確認を行う。候補コマンドは plan のvalidation節に示す。今回のplanningでは実行しない。各コマンドは対象test実行件数・exit0を確認し、0件選択をPASSにしない。通常のfresh verify.plan/verify.run・レビュー・必須CI/スコープ別coverage・auto-merge・base包含を別途満たすまで配送を認定しない。（元は ID なし、転記時に付番。原典「Success Criteria / Verification」の本文）
+- **AC-097**: 成功基準: 既pm-chat Node fixture・既work_projection/owner/transport contract・既file-drop-attachments headedを使い上記正負が実PASS。実コマンド/期待はplan/tasksの既最終matrixへ統合し、0 selectedを成功にしない。User Verification Result: n/a (autonomous)、Agent Visual Checkは実測別行。旧incidentとのsamefile/op/producerとwheel直接因果はUNKNOWNのまま、元Windows FAIL/必須CI13/scopedcoverage/正常base配送のgateを保持する。（元は ID なし、転記時に付番。原典「受け入れ基準 — 有限添付 Queued 修復」の「成功基準:」の段落）
+- **AC-098**: 受入解釈（AC-73/74/76/77を置換しない）: 旧gear/commandと復元済Settingsの PM宛て経路もAgentsへ到達し、空の専用tabを残さない。global member既定と project PMprofileを混同せず、現/復元Workのrecorded値は変更しない。保存後に 再読・project切替・次NEWで実効設定を確認する。不完全/不明/foreign応答では 直前の既知own操作設定を保持してunavailable/disabledを示し、正本値を捏造しない。 profile tokenやconfigured memberが無いことだけで、正当なown ops snapshotまで 未知にしない。書込handlerも同じown ops条件で送信を拒否する。（元は ID なし、転記時に付番。原典「PM設定の Agents 統合 — Board c8c47598 の明示追補（2026-11-03）」の「受入解釈」の段落）
+- **AC-099**: User story: enabledかつassignment=Noneの選択済みmemberへ明示予約したIssueは、GUI再起動とstopped Session削除後でも次scanで同じmember自身のprofile/providerを使って起動できる。別の選択済みmemberへfresh CASでreassignした場合も同様である。通常のqueue_order/unreservedは従来primary制約を保つ。（元は ID なし、転記時に付番。原典「Issue #6749: 明示予約先の固定toolによる起動（PM be9391bc、2026-11-07反映）」の「User story:」の段落）
+- **AC-100**: User scenario: project B saves the same member's explicit Codex speed and model/reasoning. Project A can launch its assigned queued Issue through ordinary Issues while retaining A's permissions/routing and the member identity. Matching effective settings must not be falsely rejected as stale.（元は ID なし、転記時に付番。原典「Codex explicit speed and owner admission interoperability (2026-11-12 amendment)」の「User scenario:」の段落）
+- **AC-101**: Success criteria: use the existing owner_rejects_stale_fresh_selected_member_tuning and issue_7016_owner_admission_revalidates_same_decision_prefs_churn tests for RED/GREEN matching admission from the actual wizard with legacy true plus explicit speed. Preserve their stale-speed rejection. Existing T20a headed dark/light retains saved legacy true and explicitly shares Fast; positively assert effective legacy false and speed options in persisted launch_args and actual argv. Preserve identity, model/reasoning, project permissions/routing, launch counts, restart, force requeue, Works, cleanup and zero console/page errors. The complete canonical matrix derived from the current acceptance criteria, including all required native and headed scenarios, is mandatory at both the source head and final pushed head for finite delivery (PM ruling f1b46c2f, 2026-11-14).（元は ID なし、転記時に付番。原典「Codex explicit speed and owner admission interoperability (2026-11-12 amendment)」の「Success criteria:」の段落）
+- **AC-102**: User scenario: return from Works to the same owned native PM, preserve the genuine history and current physical-screen composer on the fitted grid, and prove a fresh settled baseline through a complete own native content paint or a newly applied authoritative own snapshot with safe subsequent output.（元は ID なし、転記時に付番。原典「Native renderer reentry paint completion (2026-11-12 amendment)」の「User scenario:」の段落）
+- **AC-103**: Success criteria: the saved real full07 dark/light snapshot-repaired reentry and real native full/partial paint pass the candidate contract. Old/missing/unapplied/uncorrelated snapshots, missing receipt ranges, changed runtime/connection, history-only composer, trailing incomplete updates and newer destructive output without later content paint or snapshot repair fail. Preserve the original native paint rejections for cross-completed-frame mixing and composer-before-last-erase. Correlated same-runtime application proves freshness; physical current rows prove composer placement; existing native rollout equality and exact64 ordered history checks prove genuine content; own sent/current dimensions prove the fitted frontend grid. The existing actual-native headed command must pass all12 tests in dark/light under checkout/freshHOME/Node22 with unchanged provider/model,400px, console/page errors0 and exact cleanup. These offline checks supplement actual existing E2E RED/GREEN, never replace it. Keep all of these acceptance behaviors in the current AC-derived canonical matrix; the historical 81/16 command count is superseded by PM ruling f1b46c2f (2026-11-14). Repetitions explicitly required by an acceptance criterion remain mandatory.（元は ID なし、転記時に付番。原典「Native renderer reentry paint completion (2026-11-12 amendment)」の「Success criteria:」の段落）
 
 ## 非機能要件
 
@@ -177,3 +326,9 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4777 から転記（#8148 第12弾）。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目129・169 と項目140の是正単位 (a) を統合し、FR-004〜FR-006・AC-089・AC-090 を追記した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-08、#8149）：機能要件 3 行・受け入れ基準 52 行（計 55 行）の文面を、原典（Issue #4777 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・ほかの節は変更なし。行末の注記は、FR-NRP1／FR-NRP2 の「要旨」の表記と、AC-032 の原典の箇条を要約した括弧書き（全文への差し替えに伴って外した）を除き変更なし。
+- v2 r2（2026-12-08、#8149）：原典（Issue #4777 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 12 行・受け入れ基準 33 行（計 45 行：AC-R 系 5、AS-T25-WORKS- 系 3、FR-T27-PM 系 4、AC-4777- 系 14、AS-PA 系 4、FR-PA 系 3、FR-AQ- 系 4、FR-PM- 系 1、AC-WR 系 3、AC-SH 系 2、AC-SI 系 1、AC-NRP 系 1）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典でユーザーストーリーの行の途中に書かれている AS-PA1〜AS-PA4 は、定義ごとに行を分けた。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-WR1〜AC-WR3）。
+- v3 r1（2026-12-09、#8149）：原典（Issue #4777 の spec コメント 6919195972、「Requirements / Edge Cases」）で FR-PA3 の直後に続き、仕様のどこにも無かった「境界: …」の行（FR-PA1〜FR-PA3 が扱う境界条件。1 行）を、FR-PA3 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
+- v4 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #4777 の spec コメント 6919194962／6919195504／6919195972／6919196346）と箇条単位で照合した。差し替え 1 件（AC-085 の 1 つ目〔原典の「無効メンバー一覧保持の有限修復」節の AC-85。行の括弧書きは「添付修復節」のまま〕：原典で AC-85 の直後に空行なしで続く「検証はplanの既commandを用いる。…」の 1 行が落ちていた）。原典の ID なしの規範的な箇条で仕様のどこにも無かった 40 件を、原典の文面のまま追加した（機能要件 FR-007〜FR-030 の 24 件：既存 AC の改訂・追補の本文・T-26／T-27 の設計と改訂関係・2026-11-10 改訂の箇条など。受け入れ基準 AC-091〜AC-103 の 13 件：ID なしのシナリオ・成功基準・受入の段落。「対象外」へ PA 節の Out of Scope 1 件、「振る舞い」へ T-24／T-25 のユーザーストーリー 2 件）。既存の ID の付け替えはない。原典で要件の群の後ろに空行をはさんで付く「Out of Scope:」「Non-goals:」「受入は…」の段落は、付け先が未決のため追加していない。
+- v5 r1（2026-12-10、#8149）：段落単位の欠け 5 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 5 行（「Out of scope:」「Non-goals:」の段落）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。

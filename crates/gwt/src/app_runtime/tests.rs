@@ -1481,6 +1481,7 @@ fn wait_for_active_work_projection(runtime: &mut AppRuntime) -> gwt::ActiveWorkP
             Instant::now() < deadline,
             "background Active Work projection did not commit before the deadline"
         );
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -1628,6 +1629,20 @@ fn wait_for_test_pty_stop_settlement(
     }
 }
 
+/// SPEC #4740: a fixture that runs the managed SessionStart hook in-process
+/// then waits for the owner to apply that exact event. Hook-live is fail-open,
+/// so a spent delivery deadline drops the event and leaves the fixture waiting
+/// for a status that never comes. Here the deadlines only guard a wedged owner.
+#[must_use = "the pins are released when the guards drop"]
+pub(super) fn pin_fixture_hook_live_delivery(
+) -> [gwt_core::deadline_budget::ScopedDeadlineBudget; 2] {
+    [
+        &gwt::daemon_runtime::HOOK_LIVE_ATTEMPT_BUDGET,
+        &gwt::daemon_runtime::HOOK_LIVE_READINESS_BUDGET,
+    ]
+    .map(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard)
+}
+
 /// Synchronous tests drive the authenticated actor on a short-lived caller
 /// executor. The harness owns a separate executor for its entire fixture life.
 pub(super) fn owner_fixture_block_on<T: Send>(
@@ -1637,7 +1652,7 @@ pub(super) fn owner_fixture_block_on<T: Send>(
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let clock = gwt_core::operation_deadline::ScopedOperationClock::current();
     let fixture_env = gwt::project_runtime::test_support::capture_owner_fixture_env();
-    let wake_budget = gwt::project_runtime::pm_delivery::PM_WAKE_DELIVERY_BUDGET.resolve();
+    let wake_budget = gwt::project_runtime::test_support::fixture_wake_budget();
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -2526,6 +2541,7 @@ fn wait_for_recorded_event_with_timeout(
         if Instant::now() >= deadline {
             break;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         std::thread::sleep(Duration::from_millis(25));
     }
     let snapshot = events.lock().expect("event log").clone();
@@ -2559,6 +2575,7 @@ fn wait_for_knowledge_view_dispatch(
                 }
             }
         }
+        // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
         std::thread::sleep(Duration::from_millis(25));
     }
     let snapshot = events.lock().expect("event log").clone();
@@ -3459,6 +3476,7 @@ fn issue_monitor_feedback(issue_number: u64) -> LaunchFeedbackContext {
         issue_monitor_autonomous_handoff: None,
         issue_monitor_autonomous_submit_started: false,
         issue_monitor_review_dispatch: false,
+        pending_review_dispatch: None,
     }
 }
 
@@ -3793,6 +3811,18 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
         feedback.issue_monitor_project_root = Some(repo.clone());
         feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
         feedback.issue_monitor_review_dispatch = case == "review";
+        if case == "review" {
+            feedback.pending_review_dispatch = Some(Arc::new(gwt::AutonomousReviewDispatch {
+                issue_number: 42,
+                pr_number: 99,
+                reviewed_sha: "reviewed-head".into(),
+                required_criteria: Vec::new(),
+                diff: String::new(),
+                merged_evidence: None,
+                linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                slice: None,
+            }));
+        }
         if case == "review" || case == "restored_review" {
             config
                 .env_vars
@@ -3845,6 +3875,15 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
                     .issue_monitor_review_dispatch_windows
                     .contains(&combined_window_id("tab-1", &windows[0].id)));
                 assert!(runtime.pending_workspace_resume_contexts.is_empty());
+            }
+            if case == "review" {
+                let snapshot = runtime
+                    .issue_monitor_window_snapshot_for_tab_cached("tab-1", &now.to_rfc3339())
+                    .unwrap();
+                assert!(
+                    snapshot.windows.is_empty(),
+                    "a pending dispatch must keep its review reservation unbound"
+                );
             }
         }
         assert!(runtime.runtimes.is_empty());
@@ -10576,6 +10615,7 @@ fn wait_for_active_work_prepare_completions(
         if count >= expected || Instant::now() >= deadline {
             return count;
         }
+        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -12471,6 +12511,13 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
     // the real isolated HOME namespace, including this Host's runtime PID.
     runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
     let runtime_path = probe.with_agent_environment(|| {
+        // Issue #8238: this scope writes the process environment. Unserialized,
+        // a sibling fixture's hook target replaces this one and the readiness
+        // notification below reaches the wrong owner.
+        assert!(
+            env_test_lock().held_by_current_thread(),
+            "the agent environment scope must serialize its process environment writes"
+        );
         PathBuf::from(
             std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
                 .expect("captured native PM runtime path"),
@@ -12508,6 +12555,7 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
             "session_id": format!("pm-fixture-{}", uuid::Uuid::new_v4()),
         })
         .to_string();
+        let _hook_live = pin_fixture_hook_live_delivery();
         gwt::daemon_runtime::handle_runtime_state("SessionStart", &input)
             .expect("managed native PM readiness hook");
     });

@@ -872,7 +872,9 @@ fn linux_infrastructure_regressions_run_beside_the_workspace_suite() {
     assert!(job.contains("cargo-nextest@"));
     assert!(job.contains("scripts/ci-apt.sh gtk-deps"));
     assert!(job.contains("needs: source-sync"));
-    assert!(job.contains("if: ${{ !cancelled() }}"));
+    assert!(
+        job.contains("if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}")
+    );
     let prepare = job
         .find("cargo test -p gwt --all-features --lib --test cli_contracts --no-run")
         .expect("a fresh job must build the guarded gwtd and stress harness");
@@ -938,7 +940,8 @@ node() {
     let required = job_body(&workflow, "  test-rust-required:");
     assert!(required.contains("name: Test (Rust)\n"));
     assert!(required.contains("needs: [test, test-linux-infrastructure, source-sync]"));
-    assert!(required.contains("if: ${{ !cancelled() }}"));
+    assert!(required
+        .contains("if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}"));
     assert!(required.contains("RUST_RESULT: ${{ needs.test.result }}"));
     assert!(required.contains("INFRA_RESULT: ${{ needs.test-linux-infrastructure.result }}"));
     assert!(required.contains("test \"$RUST_RESULT\" = success"));

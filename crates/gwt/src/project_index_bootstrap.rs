@@ -1376,6 +1376,40 @@ mod tests {
 
     use super::IndexRebuildScope;
 
+    /// How often a fixture re-reads a condition that has no notification. The
+    /// loop around it is bounded by the hang guard; no verdict depends on this
+    /// value.
+    // test-hygiene: allow-short-duration Polling interval inside hang-guard loops; the observed condition decides.
+    const POLL: Duration = Duration::from_millis(10);
+
+    /// Retry delay handed to the service under test. It only sets how soon the
+    /// service looks again; the released in-flight slot decides the outcome.
+    // test-hygiene: allow-short-duration Retry delay the service under test consumes; the released slot decides.
+    const RETRY_DELAY: Duration = Duration::from_millis(5);
+
+    /// Settle window for negative assertions: nothing is emitted to wait for,
+    /// and load can only delay a wrongly scheduled action, so a correct
+    /// service never fails on it.
+    // test-hygiene: allow-short-duration Settle window for a negative assertion; load cannot turn it into a failure.
+    const SETTLE: Duration = Duration::from_millis(50);
+
+    /// Wait for `observe` to yield a value. A value that never arrives is a
+    /// hang, not a slow run, so the only bound is the hang guard.
+    fn wait_for<T>(what: &str, mut observe: impl FnMut() -> Option<T>) -> T {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(value) = observe() {
+                return value;
+            }
+            assert!(
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed condition decides the verdict.
+                started.elapsed() < gwt_core::deadline_budget::HANG_GUARD,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
     #[test]
     fn auto_repair_backs_off_and_stops_three_unchanged_results() {
         let service = super::ProjectIndexBootstrapService::new_for_test_with_bootstrap_cooldown(
@@ -1536,9 +1570,9 @@ mod tests {
         expected_project_root: &str,
         expected_state: gwt::ProjectIndexStatusState,
     ) -> gwt::ProjectIndexStatusView {
-        for _ in 0..100 {
+        wait_for("project index status", || {
             let recorded = events.lock().expect("events");
-            if let Some(status) = recorded.iter().find_map(|event| match event {
+            recorded.iter().find_map(|event| match event {
                 UserEvent::ProjectIndexStatus {
                     project_root,
                     status,
@@ -1546,13 +1580,8 @@ mod tests {
                     Some((**status).clone())
                 }
                 _ => None,
-            }) {
-                return status;
-            }
-            drop(recorded);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("timed out waiting for project index status");
+            })
+        })
     }
 
     fn wait_for_project_status_detail(
@@ -1560,23 +1589,23 @@ mod tests {
         expected_project_root: &str,
         expected_detail: &str,
     ) -> gwt::ProjectIndexStatusView {
-        for _ in 0..100 {
-            let recorded = events.lock().expect("events");
-            if let Some(status) = recorded.iter().find_map(|event| match event {
-                UserEvent::ProjectIndexStatus {
-                    project_root,
-                    status,
-                } if project_root == expected_project_root && status.detail == expected_detail => {
-                    Some((**status).clone())
-                }
-                _ => None,
-            }) {
-                return status;
-            }
-            drop(recorded);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("timed out waiting for project index status detail {expected_detail}");
+        wait_for(
+            &format!("project index status detail {expected_detail}"),
+            || {
+                let recorded = events.lock().expect("events");
+                recorded.iter().find_map(|event| match event {
+                    UserEvent::ProjectIndexStatus {
+                        project_root,
+                        status,
+                    } if project_root == expected_project_root
+                        && status.detail == expected_detail =>
+                    {
+                        Some((**status).clone())
+                    }
+                    _ => None,
+                })
+            },
+        )
     }
 
     #[test]
@@ -1632,9 +1661,7 @@ mod tests {
                 move |_project_root: &Path| {
                     first_call_count.fetch_add(1, Ordering::SeqCst);
                     started_tx.send(()).expect("signal bootstrap start");
-                    release_rx
-                        .recv_timeout(Duration::from_secs(5))
-                        .expect("release bootstrap");
+                    gwt_core::test_support::recv_event(&release_rx, "bootstrap release");
                     Ok(())
                 },
                 |_project_root| {
@@ -1642,9 +1669,7 @@ mod tests {
                 },
             )
         });
-        started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("background bootstrap should start");
+        gwt_core::test_support::recv_event(&started_rx, "background bootstrap start");
 
         let second = service.spawn_with(
             proxy,
@@ -1819,9 +1844,10 @@ mod tests {
                 startup_started_tx
                     .send(())
                     .expect("signal startup bootstrap start");
-                release_startup_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("release startup bootstrap");
+                gwt_core::test_support::recv_event(
+                    &release_startup_rx,
+                    "startup bootstrap release",
+                );
                 Ok(())
             },
             |_project_root| {
@@ -1832,9 +1858,10 @@ mod tests {
             },
         );
         assert_eq!(startup, super::ProjectIndexBootstrapRequest::Spawned);
-        startup_started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("startup bootstrap should hold the in-flight key");
+        gwt_core::test_support::recv_event(
+            &startup_started_rx,
+            "startup bootstrap holding the in-flight key",
+        );
 
         let full = service.spawn_full_status_refresh_with_retry(
             proxy.clone(),
@@ -1845,12 +1872,13 @@ mod tests {
                 full_probe_tx.send(()).expect("signal full probe");
                 gwt::ProjectIndexStatusView::new(gwt::ProjectIndexStatusState::Ready, "full table")
             }),
-            Duration::from_millis(5),
+            RETRY_DELAY,
         );
         assert_eq!(full, super::ProjectIndexBootstrapRequest::AlreadyRunning);
         assert!(
             full_probe_rx
-                .recv_timeout(Duration::from_millis(50))
+                // test-hygiene: allow-wall-clock-deadline Settle window for a negative assertion; load cannot turn it into a failure.
+                .recv_timeout(SETTLE)
                 .is_err(),
             "full status probe must not run until the startup bootstrap releases"
         );
@@ -1861,9 +1889,10 @@ mod tests {
         let startup_status =
             wait_for_project_status_detail(&events, &expected_project_root, "startup current");
         assert_eq!(startup_status.state, gwt::ProjectIndexStatusState::Ready);
-        full_probe_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("queued full status probe should run after startup");
+        gwt_core::test_support::recv_event(
+            &full_probe_rx,
+            "queued full status probe after startup",
+        );
         let full_status =
             wait_for_project_status_detail(&events, &expected_project_root, "full table");
         assert_eq!(full_status.state, gwt::ProjectIndexStatusState::Ready);
@@ -1892,23 +1921,25 @@ mod tests {
             temp.path().to_path_buf(),
             Arc::new(move |_project_root: &Path| {
                 full_started_tx.send(()).expect("signal full refresh start");
-                release_full_rx_for_closure
-                    .lock()
-                    .expect("release receiver")
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("release full refresh");
+                gwt_core::test_support::recv_event(
+                    &release_full_rx_for_closure
+                        .lock()
+                        .expect("release receiver"),
+                    "full refresh release",
+                );
                 Ok(())
             }),
             Arc::new(move |_project_root: &Path| {
                 first_probe_calls.fetch_add(1, Ordering::SeqCst);
                 gwt::ProjectIndexStatusView::new(gwt::ProjectIndexStatusState::Ready, "full table")
             }),
-            Duration::from_millis(5),
+            RETRY_DELAY,
         );
         assert_eq!(first, super::ProjectIndexBootstrapRequest::Spawned);
-        full_started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("first full refresh should hold the in-flight slot");
+        gwt_core::test_support::recv_event(
+            &full_started_rx,
+            "first full refresh holding the in-flight slot",
+        );
 
         let duplicate_probe_calls = full_probe_calls.clone();
         let duplicate = service.spawn_full_status_refresh_with_retry(
@@ -1922,7 +1953,7 @@ mod tests {
                     "duplicate full table",
                 )
             }),
-            Duration::from_millis(5),
+            RETRY_DELAY,
         );
         assert_eq!(
             duplicate,
@@ -1933,7 +1964,10 @@ mod tests {
         let full_status =
             wait_for_project_status_detail(&events, &expected_project_root, "full table");
         assert_eq!(full_status.state, gwt::ProjectIndexStatusState::Ready);
-        std::thread::sleep(Duration::from_millis(50));
+        // A collapsed duplicate emits nothing to wait for. Load can only delay
+        // a wrongly queued second probe, so this window never fails a correct
+        // service.
+        std::thread::sleep(SETTLE);
         assert_eq!(
             full_probe_calls.load(Ordering::SeqCst),
             1,
@@ -1973,16 +2007,15 @@ mod tests {
                         "unchanged full table",
                     )
                 }),
-                Duration::from_millis(5),
+                RETRY_DELAY,
             );
             assert_eq!(request, expected_request);
             wait_for_project_status_detail(&events, &expected_project_root, "unchanged full table");
-            for _ in 0..100 {
-                if service.full_status_is_idle_for_test(temp.path()) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_for("full status refresh to go idle", || {
+                service
+                    .full_status_is_idle_for_test(temp.path())
+                    .then_some(())
+            });
         }
 
         assert_eq!(
@@ -2037,16 +2070,15 @@ mod tests {
                         &detail_for_probe,
                     )
                 }),
-                Duration::from_millis(5),
+                RETRY_DELAY,
             );
             assert_eq!(request, super::ProjectIndexBootstrapRequest::Spawned);
             wait_for_project_status_detail(&events, &expected_project_root, &detail);
-            for _ in 0..100 {
-                if service.full_status_is_idle_for_test(temp.path()) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_for("full status refresh to go idle", || {
+                service
+                    .full_status_is_idle_for_test(temp.path())
+                    .then_some(())
+            });
             service.invalidate_full_status_for_test(temp.path());
         }
 
@@ -2083,9 +2115,8 @@ mod tests {
         );
         assert!(status.detail.contains("synthetic bootstrap failure"));
 
-        let mut retry = super::ProjectIndexBootstrapRequest::AlreadyRunning;
-        for _ in 0..100 {
-            retry = service.spawn_with(
+        wait_for("the failed bootstrap to release its in-flight slot", || {
+            let retry = service.spawn_with(
                 proxy.clone(),
                 temp.path().to_path_buf(),
                 |_project_root: &Path| Ok(()),
@@ -2096,12 +2127,8 @@ mod tests {
                     )
                 },
             );
-            if retry == super::ProjectIndexBootstrapRequest::Spawned {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert_eq!(retry, super::ProjectIndexBootstrapRequest::Spawned);
+            (retry == super::ProjectIndexBootstrapRequest::Spawned).then_some(())
+        });
         let status = wait_for_project_status(
             &events,
             &expected_project_root,
@@ -2248,14 +2275,9 @@ mod tests {
 
     #[test]
     fn rebuild_for_same_cell_is_coalesced_while_other_keys_run_in_parallel() {
-        // Long timeouts intentionally tolerate slow CI hosts: every blocking
-        // recv waits up to 60s, every "completed" channel waits up to 30s,
-        // and the post-release retry loop polls for up to 30s. Real failures
-        // surface as in-flight semantics regressions, not timing flakes.
-        const RECV_TIMEOUT: Duration = Duration::from_secs(60);
-        const DONE_TIMEOUT: Duration = Duration::from_secs(30);
-        const RETRY_TIMEOUT: Duration = Duration::from_secs(30);
-
+        // Every wait below is for an event that must happen; the only bound
+        // is the shared hang guard. Real failures surface as in-flight
+        // semantics regressions, not timing flakes.
         let service = super::ProjectIndexBootstrapService::new_for_test();
         let temp = tempdir().expect("tempdir");
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
@@ -2279,9 +2301,7 @@ mod tests {
             Some("wtA".to_string()),
             move || {
                 files_calls_handle.fetch_add(1, Ordering::SeqCst);
-                block_files_rx
-                    .recv_timeout(RECV_TIMEOUT)
-                    .expect("release files");
+                gwt_core::test_support::recv_event(&block_files_rx, "files release");
                 let _ = files_exited_tx.send(());
             },
         );
@@ -2316,9 +2336,7 @@ mod tests {
             None,
             move || {
                 specs_calls_handle.fetch_add(1, Ordering::SeqCst);
-                block_specs_rx
-                    .recv_timeout(RECV_TIMEOUT)
-                    .expect("release specs");
+                gwt_core::test_support::recv_event(&block_specs_rx, "specs release");
                 let _ = specs_exited_tx.send(());
             },
         );
@@ -2331,9 +2349,7 @@ mod tests {
             project_root.clone(),
             move |_project_root: &Path| {
                 bootstrap_calls_handle.fetch_add(1, Ordering::SeqCst);
-                block_bootstrap_rx
-                    .recv_timeout(RECV_TIMEOUT)
-                    .expect("release bootstrap");
+                gwt_core::test_support::recv_event(&block_bootstrap_rx, "bootstrap release");
                 let _ = bootstrap_exited_tx.send(());
                 Ok(())
             },
@@ -2352,47 +2368,36 @@ mod tests {
         assert_eq!(bootstrap, super::ProjectIndexBootstrapRequest::Spawned);
 
         // The wtB task is unblocked and should complete on its own.
-        other_worktree_done_rx
-            .recv_timeout(DONE_TIMEOUT)
-            .expect("wtB rebuild should run in parallel");
+        gwt_core::test_support::recv_event(
+            &other_worktree_done_rx,
+            "wtB rebuild running in parallel",
+        );
         assert_eq!(other_worktree_calls.load(Ordering::SeqCst), 1);
 
         // Release the blocked tasks so threads exit cleanly. We then wait
         // for the explicit "exited" signal from each closure: by the time
         // those signals fire, the closures have returned and the
         // InFlightGuard drops are scheduled. Polling for the slot to be
-        // released afterwards is bounded but typically immediate.
+        // released afterwards is typically immediate.
         block_files_tx.send(()).expect("release files");
         block_specs_tx.send(()).expect("release specs");
         block_bootstrap_tx.send(()).expect("release bootstrap");
-        files_exited_rx
-            .recv_timeout(DONE_TIMEOUT)
-            .expect("files closure should exit");
-        specs_exited_rx
-            .recv_timeout(DONE_TIMEOUT)
-            .expect("specs closure should exit");
-        bootstrap_exited_rx
-            .recv_timeout(DONE_TIMEOUT)
-            .expect("bootstrap closure should exit");
+        gwt_core::test_support::recv_event(&files_exited_rx, "files closure exit");
+        gwt_core::test_support::recv_event(&specs_exited_rx, "specs closure exit");
+        gwt_core::test_support::recv_event(&bootstrap_exited_rx, "bootstrap closure exit");
 
         // After the first files rebuild completes, a new one can be queued.
-        // The retry loop bounds wall time by RETRY_TIMEOUT to absorb any
-        // residual gap between closure return and InFlightGuard drop.
-        let started = std::time::Instant::now();
-        let mut retry = super::ProjectIndexBootstrapRequest::AlreadyRunning;
-        while started.elapsed() < RETRY_TIMEOUT {
-            retry = service.spawn_rebuild_with(
+        // The retry loop absorbs any residual gap between closure return and
+        // InFlightGuard drop.
+        wait_for("the released wtA files slot to accept a rebuild", || {
+            (service.spawn_rebuild_with(
                 project_root.clone(),
                 IndexRebuildScope::Files,
                 Some("wtA".to_string()),
                 || {},
-            );
-            if retry == super::ProjectIndexBootstrapRequest::Spawned {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(retry, super::ProjectIndexBootstrapRequest::Spawned);
+            ) == super::ProjectIndexBootstrapRequest::Spawned)
+                .then_some(())
+        });
         assert_eq!(files_calls.load(Ordering::SeqCst), 1);
         assert_eq!(specs_calls.load(Ordering::SeqCst), 1);
         assert_eq!(bootstrap_calls.load(Ordering::SeqCst), 1);
