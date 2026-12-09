@@ -695,11 +695,11 @@ fn path_with_tool_parent(tool: &Path) -> OsString {
     std::env::join_paths(paths).expect("join PATH")
 }
 
-fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvVar {
-    ScopedEnvVar::set("PATH", path_with_tool_parent(tool))
+fn prepend_tool_parent_to_path(tool: &Path) -> ScopedEnvOverride {
+    ScopedEnvOverride::set("PATH", path_with_tool_parent(tool))
 }
 
-fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvVar {
+fn prepend_fake_gh_to_path(fake_gh: &Path) -> ScopedEnvOverride {
     prepend_tool_parent_to_path(fake_gh)
 }
 

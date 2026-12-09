@@ -764,7 +764,7 @@ fn is_spec_issue(snapshot: &IssueSnapshot) -> bool {
 }
 
 fn gh_executable() -> std::ffi::OsString {
-    if let Some(path) = std::env::var_os("GWT_TEST_GH") {
+    if let Some(path) = gwt_core::env::var_os("GWT_TEST_GH") {
         return path;
     }
     std::ffi::OsString::from("gh")
