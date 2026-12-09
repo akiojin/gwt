@@ -411,12 +411,49 @@ pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnap
     decision_snapshot(repo)
 }
 
+/// Issue #8121: the bridge decodes the whole report journal, and every page
+/// asks for the decision counts each five seconds. Its outcome depends only
+/// on the report journal and the queue, so it is skipped while both files are
+/// the ones the last completed bridge left behind. The journal is stamped
+/// before the bridge reads it and the queue after the bridge wrote it: a
+/// report that lands during the bridge, or a queue write by anyone else, is
+/// bridged by the next call.
 fn sync_decisions(repo: &Path) {
-    if let Err(error) = gwt_core::decision_queue::sync_pm_report_decisions(repo) {
+    static BRIDGED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<SourceStamp>>>,
+    > = std::sync::OnceLock::new();
+    let bridged = BRIDGED.get_or_init(Default::default);
+    let queue = gwt_core::decision_queue::queue_path(repo);
+    let mut stamps = Vec::new();
+    let stamped = stamp(&gwt_core::pm_report::reports_path(repo), &mut stamps).is_ok()
+        && stamp(&queue, &mut stamps).is_ok();
+    if stamped
+        && bridged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(repo)
+            == Some(&stamps)
+    {
+        return;
+    }
+    #[cfg(test)]
+    tests::observe_decision_bridge();
+    let result = gwt_core::decision_queue::sync_pm_report_decisions(repo);
+    if let Err(error) = &result {
         tracing::warn!(
             error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
             "PM report decisions could not be bridged into the decision queue"
         );
+    }
+    stamps.truncate(1);
+    let mut bridged = bridged
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A failed bridge or an unreadable stamp is retried by the next call.
+    if stamped && result.is_ok() && stamp(&queue, &mut stamps).is_ok() {
+        bridged.insert(repo.to_owned(), stamps);
+    } else {
+        bridged.remove(repo);
     }
 }
 
@@ -613,6 +650,65 @@ mod tests {
 
     fn reports_part_loads() -> usize {
         REPORTS_PART_LOADS.with(std::cell::Cell::get)
+    }
+
+    thread_local! {
+        static DECISION_BRIDGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn observe_decision_bridge() {
+        DECISION_BRIDGES.with(|bridges| bridges.set(bridges.get() + 1));
+    }
+
+    fn decision_bridges() -> usize {
+        DECISION_BRIDGES.with(std::cell::Cell::get)
+    }
+
+    /// Issue #8121: every page asks for the decision counts each five
+    /// seconds. With no new report and no queue write, the answer comes from
+    /// the queue alone; the report journal is not decoded again.
+    #[test]
+    fn decision_counts_poll_bridges_only_after_a_report_or_queue_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let post = |body: &str| {
+            gwt_core::pm_report::post_report(
+                &repo,
+                gwt_core::pm_report::PmReportKind::Decision,
+                body,
+                None,
+            )
+            .unwrap();
+        };
+        post("first choice");
+
+        let first = load_decisions(&repo).unwrap();
+        assert_eq!(first.waiting_count, 1);
+        let bridges = decision_bridges();
+        assert_eq!(load_decisions(&repo).unwrap(), first);
+        assert_eq!(
+            decision_bridges(),
+            bridges,
+            "unchanged stores are not bridged"
+        );
+
+        post("second choice");
+        let second = load_decisions(&repo).unwrap();
+        assert_eq!(second.waiting_count, 2, "a new report is bridged");
+        assert_eq!(decision_bridges(), bridges + 1);
+
+        gwt_core::decision_queue::defer(&repo, &second.items[0].id).unwrap();
+        let deferred = load_decisions(&repo).unwrap();
+        assert_eq!(deferred.waiting_count, 2);
+        assert_eq!(
+            decision_bridges(),
+            bridges + 2,
+            "a queue write by anyone else is bridged again"
+        );
+        assert_eq!(load_decisions(&repo).unwrap(), deferred);
+        assert_eq!(decision_bridges(), bridges + 2);
     }
 
     #[test]
