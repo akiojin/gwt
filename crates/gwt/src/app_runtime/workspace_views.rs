@@ -313,6 +313,24 @@ struct ActiveWorkProjectionPrepareInput {
     /// Shared with the project's refresh state so it survives across
     /// prepares; a capture replaces it with the manifest it produced.
     dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
+    /// The project's newest requested generation, shared with its refresh
+    /// state, and the generation this input runs as (#8121). `None` outside
+    /// the refresh broker.
+    latest_generation: Arc<std::sync::atomic::AtomicU64>,
+    run_generation: Option<u64>,
+}
+
+impl ActiveWorkProjectionPrepareInput {
+    /// Issue #8121: a newer request arrived after this run started. The
+    /// broker discards whatever such a run produces, so the run stops at its
+    /// next phase boundary instead of building a result nobody receives.
+    fn overtaken(&self) -> bool {
+        self.run_generation.is_some_and(|generation| {
+            self.latest_generation
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != generation
+        })
+    }
 }
 
 // Diagnosis also observes live processes/Git and health has time-based expiry.
@@ -670,6 +688,8 @@ struct ActiveWorkProjectionProjectRefresh {
     close_cache_current: bool,
     local_activity_refresh: Arc<Mutex<LocalAgentActivityRefresh>>,
     dependency_manifest: Arc<Mutex<Option<Arc<ActiveWorkProjectionDependencyManifest>>>>,
+    /// Mirrors `latest_generation` for the worker that is running (#8121).
+    latest_generation_signal: Arc<std::sync::atomic::AtomicU64>,
     /// The PM status file state the last PM-driven rebuild was requested for
     /// (#8121). `None` until the first PM notification of this project.
     pm_status_stamp: Option<PmStatusFileStamp>,
@@ -3544,6 +3564,9 @@ fn prepare_active_work_projection_with_identities(
     local_activity: Option<gwt::LocalAgentActivityView>,
     repo_identities: &gwt_core::repo_hash::RepoIdentityMemo,
 ) -> gwt_core::error::Result<Option<PreparedActiveWorkProjection>> {
+    if input.overtaken() {
+        return Ok(None);
+    }
     let sessions = input.sessions.iter().collect::<Vec<_>>();
     // The stability window includes the load, including synthesized empty
     // Work state whose Arc identity can legitimately change on every read.
@@ -3584,6 +3607,9 @@ fn prepare_active_work_projection_with_identities(
             && memo.diagnosis_dependencies.unchanged()
             && repo_identities.dependencies_unchanged()
     }) {
+        return Ok(None);
+    }
+    if input.overtaken() {
         return Ok(None);
     }
     #[cfg(test)]
@@ -3646,18 +3672,25 @@ fn prepare_active_work_projection_with_identities(
             .collect::<Vec<_>>();
         let session_index = work_session_index(agent_sessions.iter().map(Arc::as_ref));
         let resume_branches = ResumeBranchIndex::scanned(input.work_known_branch_refs.as_ref());
-        let workspaces = work_items
+        // The per-Work views are the longest phase of a build; an overtaken
+        // run leaves it at the next Work.
+        let Some(workspaces) = work_items
             .work_items
             .iter()
             .map(|item| {
-                workspace_work_item_view_from_item_with_owner_ledgers(
-                    item,
-                    &session_index,
-                    resume_branches,
-                    Some(&owner_ledgers),
-                )
+                (!input.overtaken()).then(|| {
+                    workspace_work_item_view_from_item_with_owner_ledgers(
+                        item,
+                        &session_index,
+                        resume_branches,
+                        Some(&owner_ledgers),
+                    )
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
         let mut view = active_work_projection_from_saved_with_journal(
             projection,
             journal_entries,
@@ -5548,12 +5581,13 @@ impl AppRuntime {
         profile_context: Option<RuntimeHookProjectionProfileContext>,
     ) -> ActiveWorkProjectionPrepareInput {
         let project_root = tab.project_root.clone();
-        let (local_activity_refresh, dependency_manifest) = {
+        let (local_activity_refresh, dependency_manifest, latest_generation) = {
             let mut broker = self.active_work_projection_refresh.borrow_mut();
             let project = broker.projects.entry(project_root.clone()).or_default();
             (
                 project.local_activity_refresh.clone(),
                 project.dependency_manifest.clone(),
+                project.latest_generation_signal.clone(),
             )
         };
         ActiveWorkProjectionPrepareInput {
@@ -5572,6 +5606,8 @@ impl AppRuntime {
             local_agent_owner: self.local_agent_activity_owner(&tab.id),
             local_activity_refresh,
             dependency_manifest,
+            latest_generation,
+            run_generation: None,
             sessions_dir: self.sessions_dir.clone(),
             issue_link_cache_dir: self.issue_link_cache_dir.clone(),
             session_ledger_cache: self.active_work_session_ledger_cache.clone(),
@@ -5667,8 +5703,10 @@ impl AppRuntime {
     fn spawn_active_work_projection_prepare(
         &self,
         generation: u64,
-        input: ActiveWorkProjectionPrepareInput,
+        mut input: ActiveWorkProjectionPrepareInput,
     ) {
+        input.run_generation = Some(generation);
+        let latest_generation = Arc::clone(&input.latest_generation);
         let project_root = input.project_root.clone();
         let tab_id = input.tab_id.clone();
         let proxy = self.proxy.clone();
@@ -5703,7 +5741,10 @@ impl AppRuntime {
             complete_active_work_projection_playwright_rendezvous(&task_project_root);
             let profile = result.as_ref().ok().and_then(Option::as_ref).map_or_else(
                 || ActiveWorkProjectionProfile {
-                    cache_hit: matches!(result, Ok(None)),
+                    // A run that stopped because it was overtaken reused nothing.
+                    cache_hit: matches!(result, Ok(None))
+                        && latest_generation.load(std::sync::atomic::Ordering::Relaxed)
+                            == generation,
                     ..fallback_profile
                 },
                 |prepared| prepared.dispatch.profile,
@@ -5771,6 +5812,9 @@ impl AppRuntime {
                     .and_then(|(_, pending)| pending.profile_context);
             }
             project.latest_generation = generation;
+            project
+                .latest_generation_signal
+                .store(generation, std::sync::atomic::Ordering::Relaxed);
             project.pending = Some((generation, input));
             if project.running_generation.is_some() {
                 None
@@ -8704,6 +8748,8 @@ mod projection_fingerprint_manifest_tests {
             profile_context: None,
             memo: None,
             dependency_manifest: Arc::new(Mutex::new(None)),
+            latest_generation: Arc::default(),
+            run_generation: None,
         }
     }
 

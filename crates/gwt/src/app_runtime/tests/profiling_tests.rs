@@ -393,6 +393,48 @@ fn issue_5404_unchanged_projection_inputs_skip_rebuild_and_changed_work_refreshe
 }
 
 #[test]
+fn issue_8121_a_run_a_newer_request_overtook_builds_nothing() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedEnvVar::set("HOME", temp.path());
+    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".gwt")).expect("fixture settings");
+    fs::write(repo.join(".gwt/external-skill-roots.json"), "[]").expect("isolated skill roots");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    super::super::workspace_views::reset_full_active_work_projection_builds();
+
+    // The first request's run is queued; the second arrives before it starts.
+    runtime.refresh_active_work_projection_for_project_root(&repo);
+    runtime.refresh_active_work_projection_for_project_root(&repo);
+    let overtaken = run_queued_projection_prepare(&tasks, &events);
+    assert_eq!(
+        super::super::workspace_views::full_active_work_projection_builds(),
+        0,
+        "the result of an overtaken run is discarded, so it must not be built",
+    );
+    let commit = runtime.handle_active_work_projection_prepared(*overtaken);
+    assert!(commit.prepared_dispatch.is_none());
+
+    let latest = run_queued_projection_prepare(&tasks, &events);
+    let commit = runtime.handle_active_work_projection_prepared(*latest);
+    assert!(
+        commit.prepared_dispatch.is_some(),
+        "the newest request still builds and publishes",
+    );
+    assert_eq!(
+        super::super::workspace_views::full_active_work_projection_builds(),
+        1
+    );
+}
+
+#[test]
 #[ignore = "Issue #5404 same-fixture GUI occupancy measurement"]
 fn issue_5404_gui_occupancy_measurement() {
     let temp = tempdir().expect("fixture");
