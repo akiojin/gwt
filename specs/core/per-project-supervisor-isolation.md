@@ -2,7 +2,7 @@
 id: per-project-supervisor-isolation
 title: pane / session 監督のプロジェクト単位プロセス分離
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -14,7 +14,7 @@ supersedes_issues:
 
 # pane / session 監督のプロジェクト単位プロセス分離
 
-> 転記注記: 原典は Issue #4735 のコメント格納型 SPEC（コメント ID 6562243344）。FR-001〜FR-016・FR-016a／FR-016b／FR-016c・AS-01〜AS-11 は原典 ID を保持し、原典 AC-1〜AC-9 を AC-001〜AC-009 へ対応づけた（原典のチェック欄は持ち越さない）。Issue #7619 節の要件は原典で番号なしの「FR」と記されていたため転記時に FR-017 を付番した（MIGRATION.md の付番対応表に記録。内容・確定状態は変えない）。子 Issue 節（#5113・#6934・#7015・#6767・#6992・#6946・#7619）の受け入れは各 owner Issue が保持する。原典の成功基準は設計節へ転記した。前提補正（原典の 2026-09-28 実装前調査）: 現在の Issue Monitor worker/authority は既に gwtd daemon が所有する。GUI AppRuntime に残る pane/PTY と Session launch/capability を既存 daemon のプロジェクト所有境界へ移し、supervisor と既存 daemon に同じ資源を二重所有させない。状態注記: Issue は open のまま。本体の配送は PR #6608 で 2026-11-01 に develop へマージされたが、親の正式な独立受入は未完として Issue は open を維持している。原典の Dependencies は Blocked-by: #6622（未転記）。
+> 転記注記: 原典は Issue #4735 のコメント格納型 SPEC（コメント ID 6562243344）。FR-001〜FR-016・FR-016a／FR-016b／FR-016c・AS-01〜AS-11 は原典 ID を保持し、原典 AC-1〜AC-9 を AC-001〜AC-009 へ対応づけた（原典のチェック欄は持ち越さない）。Issue #7619 節の要件は原典で番号なしの「FR」と記されていたため転記時に FR-017 を付番した（MIGRATION.md の付番対応表に記録。内容・確定状態は変えない）。同じ節の ID なしの「受け入れシナリオ」と「更新時には…」の箇条は、v3 r1 で AS-12・FR-018 を付番して原文のまま収録した（MIGRATION.md の付番対応表には未記載）。子 Issue 節（#5113・#6934・#7015・#6767・#6992・#6946・#7619）の受け入れは各 owner Issue が保持する。原典の成功基準は設計節へ転記した。前提補正（原典の 2026-09-28 実装前調査）: 現在の Issue Monitor worker/authority は既に gwtd daemon が所有する。GUI AppRuntime に残る pane/PTY と Session launch/capability を既存 daemon のプロジェクト所有境界へ移し、supervisor と既存 daemon に同じ資源を二重所有させない。状態注記: Issue は open のまま。本体の配送は PR #6608 で 2026-11-01 に develop へマージされたが、親の正式な独立受入は未完として Issue は open を維持している。原典の Dependencies は Blocked-by: #6622（未転記）。
 
 ## 目的と対象範囲
 
@@ -44,12 +44,13 @@ gwt は 1 台のマシンで複数プロジェクトを同時に開くが、pane
 - **AS-03**（観測面がプロジェクト単位で読める）: 複数プロジェクトでエラーが記録されているとき、`errors.list` を project_root で絞り込むと他プロジェクト由来の行が混ざらない。`issue.monitor.status` の last_error も同様に他プロジェクト由来を返さない。
 - **AS-04**（孤児 supervisor を回収できる）: プロジェクトを閉じたが supervisor が生存しているとき、横断 UI からその状態を観測でき、孤児として表示され、回収でき、回収理由が errors.list から読める。
 - **AS-05**（#5113）: 複数の gated pane を起動し一部を閉じると、閉じた pane の gate/tree が終了し、残る gate 数が残る live pane 数と一致する。復元経路でも同じである。自然終了では gate が agent の終了状態を伝え、残る子孫も回収する。
-- **AS-06**（#7015）: failed Starting placeholder と live agent が 1 つあるとき、drain を塞ぐのは live agent だけである。それが終われば通常の連続 quiet 観測と grace が適用される。
-- **AS-07**（#6767）: reader が READY の後・最終 quota 通知の前に停まっているとき、確認済みの exit があっても reader 完了まで当該 pane を正確に保持する。reader を解放すると Waiting と元の provider 会話が保たれる。
-- **AS-08**（#6992）: live owner が繰り返しタイムアウトすると Wedged になり、診断成果物が自動保存される。キャンセルでは再起動を送らない。確認すると診断の後に、捕捉した一致する daemon だけを止め、既存 supervisor が後継を起動する。回復済み・交代済みの owner が古い確認で kill されることはない。
-- **AS-09**（#6946）: live provider と GUI 管理 owner が 1 つあるとき、明示 Quit で GUI が終了し、owner が drain され、provider が回収される。接続中の GUI が 2 つある場合、Standalone owner、通常の切断は既存の寿命規則を保つ。
-- **AS-10**（#6946）: 完了した initializer が保留中の間に Quit しても、新しく復元された runtime を継承しない。subscriber の最初の resolver barrier で Quit しても、応答可能な既存の GUI 管理 Continue owner は解放される。通常の stop、他の接続中 GUI、Standalone owner は既存規則を保つ。
+- **AS-06**（#7015）: With failed Starting placeholders and one live agent, only the live agent blocks drain. Once it ends, the normal consecutive quiet observations and grace permit apply. Direct owner Issue #7015 records AC-1 unit proof, AC-2 real update log proof, and AC-3 source cleanup independently; no unit result substitutes for real update application.
+- **AS-07**（#6767）: With the reader parked after READY and before the final quota notice, a confirmed exit must retain the exact pane until reader completion. Releasing the reader preserves Waiting and the original provider conversation. Direct execution owner Issue #6767 records deterministic ordering, Linux ordinary/coverage evidence and develop delivery.
+- **AS-08**（#6992）: A live owner that times out repeatedly becomes Wedged; diagnostic artifacts are saved automatically. Cancel sends no restart. Confirm stops only the captured matching daemon after diagnostics; the existing supervisor starts its replacement. A recovered or replaced owner is never killed by stale confirmation. Primary direct execution owner: Issue #6992 (PM Board cde5f408-42ea).
+- **AS-09**（#6946）: With a live provider and one GUI-managed owner, explicit Quit terminates the GUI, drains the owner and reaps its provider. Two connected GUIs, Standalone owners and ordinary disconnect retain their existing lifetime rules. Direct owner Issue #6946 records acceptance and delivery independently.
+- **AS-10**（#6946）: Quit while a completed initializer is still pending must not inherit a newly restored runtime. Quit at the subscriber's first resolver barrier must still release a responsive existing GUI-managed Continue owner. Ordinary stop, other connected GUIs and Standalone owners retain their existing rules. Unreachable owners retain the FR-015 recovery boundary.
 - **AS-11**（#6946）: A が Quit しても B が接続中のままなら、B が後で通常切断（C への交代後を含む）しても Quit drain を継承しない。Quit した GUI 自身の background lease の detach は drain を許可する。ブロックされた初期 resolver が bounded fallback を妨げない。通知予算の間に最初は到達不能で後に公開された pending endpoint は認証済み Quit を受け取る。
+- **AS-12**（#7619 の受け入れシナリオ。元は ID なし、転記時に付番）: 旧 daemon が `needs_human` を報告した後の SIGTERM は有限時間で正常終了する。次の owner は記録上の識別情報を読み取り専用で再照合する。未確認の対象への明示的な終了シグナルは送らず、旧プロセスの識別情報から終了権限を復元しない。
 
 ## 機能要件
 
@@ -72,7 +73,8 @@ gwt は 1 台のマシンで複数プロジェクトを同時に開くが、pane
 - **FR-016a**（#6946）: Bootstrap は、GUI runtime が所有権を取る前に shell や登録済み PM を物理的に復元してはならない。保存された Continue work はその引継ぎの直後に（browser を待たずに）自動で再開する。最初の接続前に明示 Quit を受けた subscriber は、既存の一致する owner へ bounded な認証済み通知を 1 回だけ行う。その通知の間に daemon を ensure、spawn、scan、kill してはならない。
 - **FR-016b**（#6946）: 明示 Quit は認証済み GUI instance の lease 群に属する。別の GUI が後で通常切断したり接続を置き換えたりしても、Continue や reconnect grace を上書きしない。Quit した GUI 自身の background lease は、その GUI の協調 drain を許可する。GUI instance ID は lease 群を識別するもので認証権限ではない。ID を持たない旧 client は独立接続のままである。
 - **FR-016c**（#6946）: endpoint discovery はキャンセルをブロックしたり既存の Quit 通知 deadline を破ったりしてはならない。Quit 配送前に新しい GUI ensure work を止め、その deadline の中で existing-only discovery を再試行して、配送中に公開された pending endpoint を含める。owner の作成、プロセスの scan、応答しない owner の kill、exit backstop の延長はしない。bounded な配送 deadline を超えて到達不能な owner は FR-015 の fail-closed 境界を保つ。
-- **FR-017**（#7619。元は番号なし、転記時に付番）: SIGTERM や最後の認証済み GUI からの Quit では従来の exact drain を実行する。再試行済みで `needs_human` の retirement だけが残る場合、対象と照合用の識別情報をプロジェクト領域に永続化して owner の終了を許可する。次の owner は記録上の識別情報を読み取り専用で再照合し、未確認の対象への明示的な終了シグナルは送らず、旧プロセスの識別情報から終了権限を復元しない。更新時には Issue #7541 の旧 daemon 退役から同じ drain を使う。
+- **FR-017**（#7619。元は番号なし、転記時に付番）: SIGTERM や最後の認証済み GUI からの Quit では従来の exact drain を実行する。再試行済みで `needs_human` の retirement だけが残る場合、対象と照合用の識別情報をプロジェクト領域に永続化して owner の終了を許可する。
+- **FR-018**（#7619。元は ID なし、転記時に付番）: 更新時には Issue #7541 の旧 daemon 退役から同じ drain を使う。公開版と他ホストでの更新実測は Issue #7541 が扱う。
 
 ## 受け入れ基準
 
@@ -128,3 +130,4 @@ Local canonical vrr-78b5379c89ca407b967bb0fa80f5f83d は実27/27 exit0、derived
 - v1 r1（2026-12-04）：初版。Issue #4735 から転記（#8148 第12弾）。
 - v1 r2（2026-12-04）：転記破損の修復。ファイル末尾に残っていた欠落マーカー（truncated 表記、5,576 字分）を除去し、原典（Issue #4735 の spec コメント 6562243344）と全文突き合わせて欠けていた記録を復元した：背景の一次証跡、FR-009 / AC-008 一次証跡の実測内訳の全量、AC-7 検証証跡、2026-10-29 の Final v12 local acceptance evidence と First PR full-CI failure evidence、PR #6608 Final delivery の全記録。要件・受け入れ基準の意味の変更なし。
 - v2 r1（2026-12-08、#8149）：機能要件 3 行・受け入れ基準 0 行（計 3 行）の文面を、原典（Issue #4735 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #4735 の spec コメント 6562243344、2026-11-18 更新）と照合した。英語の原文から後続の文が落ちていた受け入れシナリオ 5 行（AS-06〜AS-10）を原典の全文に差し替えた。FR-017（Issue #7619 節）は原典の「FR」の箇条に「受け入れシナリオ」と「更新時には…」の箇条の一部を言い換えてつないだ文になっていたため、原典の「FR」の箇条の文面に戻し、同じ節の ID なしの 2 箇条を AS-12・FR-018 として原文のまま追加した（v2 に無かった「旧 daemon が `needs_human` を報告した後の SIGTERM は有限時間で正常終了する。」と「公開版と他ホストでの更新実測は Issue #7541 が扱う。」を含む）。既存の ID の付け替えはない。ほかの行は変更なし。
