@@ -634,6 +634,7 @@ impl WorkItemsProjection {
     /// after the batch. Deferring only derived-summary synthesis and stable
     /// collection sorting keeps the state transition semantics identical
     /// while avoiding a full growing-history rescan for every event.
+    #[cfg(test)]
     pub(crate) fn apply_event_for_batch(&mut self, event: WorkEvent) -> WorkEventApplyOutcome {
         self.apply_event_inner(event, true)
     }

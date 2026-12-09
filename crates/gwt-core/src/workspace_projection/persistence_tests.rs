@@ -15626,6 +15626,90 @@ fn repair_resume_owner_bleed_sanitizes_cross_item_stamp() {
     assert!(!second.cleared_current);
 }
 
+// Issue #8121: the repair runs after every ingest. A compacted Work keeps only
+// the newest inline events, so re-deriving it from those alone would drop its
+// folded state and its compaction boundary; the next close recovery would then
+// fold the whole machine-local history again.
+#[test]
+fn repair_resume_owner_bleed_keeps_compacted_work_state_and_boundary() {
+    let _guard = lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work_items_path = temp.path().join("works.json");
+    let current_path = temp.path().join("current.json");
+    let ledger = temp.path().join("work-events-closed.jsonl");
+    let now = UtcTimestamp::from_unix_seconds(30_000).unwrap();
+
+    let mut projection = WorkItemsProjection::empty(now);
+    for (index, branch) in ["work/a", "work/b", "work/c"].iter().enumerate() {
+        let work_id = format!("work-{}-0000000{index}", branch.replace('/', "-"));
+        projection.apply_event(bleed_backfill_event(&work_id, branch, index as i64));
+        projection.apply_event(bleed_resume_event(&work_id, index as i64));
+    }
+    let mut local = Vec::new();
+    for index in 0..(MAX_INLINE_WORK_EVENTS as i64 * 2) {
+        let mut event = WorkEvent::new(
+            match index {
+                0 => WorkEventKind::Start,
+                1 => WorkEventKind::Pause,
+                2 => WorkEventKind::Resume,
+                _ => WorkEventKind::Update,
+            },
+            "work-compacted",
+            UtcTimestamp::from_unix_seconds(1_000 + index).unwrap(),
+        );
+        event.id = format!("compacted-{index}");
+        if index == 0 {
+            event.title = Some("Long running work".to_string());
+            event.owner = Some("#8121".to_string());
+        }
+        projection.apply_event(event.clone());
+        local.push(event);
+    }
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("save works");
+    append_workspace_work_events_to_path(&ledger, &local).expect("local lifecycle log");
+    let compacted = |projection: &WorkItemsProjection| {
+        projection
+            .work_items
+            .iter()
+            .find(|item| item.id == "work-compacted")
+            .cloned()
+            .expect("compacted Work")
+    };
+    let before = compacted(
+        &load_workspace_work_items_from_path(&work_items_path)
+            .expect("load works")
+            .expect("projection exists"),
+    );
+    assert!(before.events_compacted_through().is_some());
+    assert_eq!(before.owner.as_deref(), Some("#8121"));
+
+    let report =
+        repair_resume_owner_bleed_paths(&work_items_path, &current_path, now).expect("repair");
+    assert_eq!(report.sanitized_events, 3, "the three resume stamps");
+
+    let mut repaired = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    assert_eq!(
+        compacted(&repaired),
+        before,
+        "an uncontaminated compacted Work survives the repair unchanged"
+    );
+    for item in repaired
+        .work_items
+        .iter()
+        .filter(|item| item.id != "work-compacted")
+    {
+        assert_eq!(item.owner, None, "owner cleared for {}", item.id);
+    }
+    assert!(
+        !recover_unprojected_workspace_work_events_locked(&mut repaired, &work_items_path, &ledger)
+            .expect("close recovery"),
+        "the repair must not make close recovery refold the local history"
+    );
+}
+
 // #3065: two work items legitimately sharing the same owner/title (e.g.
 // two branches working one SPEC) stay untouched — the signature requires
 // 3+ distinct work items.
