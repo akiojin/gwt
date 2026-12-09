@@ -2,7 +2,7 @@
 id: self-improvement-feedback-loop
 title: Self-Improvement Feedback Loop（自己改善ループ）
 area: core
-version: 2
+version: 3
 revision: 1
 status: retired
 depends_on: []
@@ -134,11 +134,11 @@ This amendment registers no transcript scanner and creates no new owner-resoluti
 
 ### 2026-07-07 Addendum: Workflow Failure Auto-Capture
 
-- FR-018: gwt は hook/policy コード向けの内部ヘルパーを公開し、高確度の workflow contract violation を、手動報告と同じ検証・sanitize・dedupe・store・Board-status 経路で capture できなければならない（原典注記: 本 FR は原典の投稿時点で本文中間が欠落している。欠落箇所には workflow gate 連携と #3248 側 addendum への owner 委譲の記述があったことが残存文から読み取れるが、原文の復元はしない）。FR-019〜FR-024 の定義は原典に存在しない
+- FR-018: gwt must expose an internal helper for hook/policy code to capture high-confidence workflow contract violations through the same validation, sanitization, dedupe, storage, and Board-status path a…1046 tokens truncated…（原典注記: 本 FR は原典の投稿時点で本文中間が欠落しており、原典の文面は上の切り詰めの印で途切れる。欠落箇所には workflow gate 連携と #3248 側 addendum への owner 委譲の記述があったことが残存文から読み取れるが、原文の復元はしない）。FR-019〜FR-024 の定義は原典に存在しない
 
 ### 2026-07-13 Addendum: Evidence-Gated Unattended Durable Owner Resolution
 
-- FR-025: gwt は typed eligibility を維持しなければならない。deterministic な候補は 1 件で、解釈依存の候補は異なる 2 session の発生で eligible になる（2026-09-05 Retirement で producer registry としては失効）
+- FR-025: Promotion Eligibility must be typed and deterministic. One allowlisted gate-emitted violation with a revision-pinned routing basis is sufficient; interpretive evidence requires structured capture from two distinct sessions with the same fingerprint. Each source store must generate a random 256-bit Source Scope Nonce independent of repo identity; the opaque occurrence key combines that nonce, trusted producer identity, and stable event/session replay key. Unattended capture rejects arbitrary untrusted ids. Same-source event retries and Stop loops do not increase corroboration; different sources never collide solely because producer ids match.（2026-09-05 Retirement で producer registry としては失効）
 - FR-026: Candidate storage must live under the source repository's machine-local project directory (`~/.gwt/projects/<repo-hash>/improvements/`) so its worktrees share one store while unrelated repositories remain isolated. All read-modify-write operations must use a cross-process lock and atomic persistence.
 - FR-027: Initialization must rescan registered git worktrees and gwt session-recorded worktree paths for legacy `<worktree>/.gwt/improvements/` stores. It must import each source idempotently using a synthetic legacy fingerprint derived from normalized legacy fields, preserve `legacy_occurrence_count` without fabricating events, copy readable evidence into a digest-addressed canonical evidence directory, record missing/malformed/symlink diagnostics, and never delete a source automatically.
 - FR-028: Improvement Fingerprint must be derived from typed subsystem, contract id, normalized failure code, target artifact, and contract schema revision. Sanitized summary text and legacy `dedupe_key` may aid search/migration but must not be the canonical identity of new evidence.
@@ -167,7 +167,7 @@ This amendment registers no transcript scanner and creates no new owner-resoluti
 
 ### 基本ループ（原典 AS-1〜AS-7・SC-001〜SC-015）
 
-- AC-001:（原典 AS-1）agent の作業中に gwt-caused の摩擦が発生したとき、型付きの Improvement Candidate として store に記録される
+- AC-001:（原典 AS-1 — Agent failure becomes a local candidate）Given an agent reports a skill/AGENTS.md/hook/verification contract violation with structured evidence, when `improvement.capture` is called, then gwt stores a deduplicated Improvement Candidate with typed identity, local evidence pointer, confidence, target artifact, and eligibility state.
 - AC-002:（原典 AS-2 — Target project gwt issue routes upstream）Given a gwt-managed target project hits a gwt-caused contract violation, when automatic owner resolution or manual fallback promotion runs, then gwt links or creates the Durable Owner in `akiojin/gwt`, not in the target project, and every public mutation contains only the typed sanitized projection.
 - AC-003:（原典 AS-3 — Low evidence does not create public noise）Given a candidate lacks minimum evidence or confidence, when capture runs, then gwt keeps it in the Improvement Inbox as `needs-evidence` and does not create a public Issue until typed evidence satisfies eligibility; manual action cannot bypass safety gates.
 - AC-004:（原典 AS-4 — High confidence blocks only unresolved unsafe state）Given the gwt repository direct self-improvement Stop hook sees an eligible high-confidence candidate, when bounded Owner Resolution remains blocked, then gwt blocks completion with the exact failed gate and retry/remediation action. A candidate that already has a readback-verified Durable Owner does not wait for manual approval. The shared gwt Managed Hooks path in a non-gwt target project still does not run this hard block.
@@ -287,3 +287,4 @@ Retirement の削除対象（原典 2026-09-05 Addendum。原典は「正本は 
 
 - 2026-12-04: Issue #3164 から転記（version 1, revision 1）。Retirement Addendum により retired として登録
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3164 のコメント 4898984616）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-017・FR-026〜FR-042、AC-002〜AC-043、AC-047〜AC-048 の欠落句、目的・対象外・用語・振る舞い・依存仕様。原典に無い NF-001〜NF-003 は削除）。FR-018・FR-025・AC-001・AC-044〜AC-046・AC-049〜AC-051 は v1 のまま。
+- v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（AC-001〜AC-051）と ID なしの規範的な箇条を、原典（Issue #3164 の spec コメント 4898984616、2026-09-05 更新）と箇条単位で照合した。要約になっていた 2 行（AC-001＝原典 AS-1、FR-025）を原典の全文（英語）に差し替え、FR-018 を、和訳に原典の欠落部分の推測（「手動報告と同じ」）が入っていたため、原典に残る原文（切り詰めの印まで）に差し替えた（差し替え 3 件、追加 0 件）。ほかの行は変更なし。
