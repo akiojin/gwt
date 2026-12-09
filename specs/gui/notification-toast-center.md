@@ -2,8 +2,8 @@
 id: notification-toast-center
 title: 通知トースト統一 — 共有 toast-host primitive と通知センター
 area: gui
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on:
   - operator-design-system
@@ -123,7 +123,7 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 - **AC-001**: alerts 単一スタック（v1・実装済み）— 完了 / 注意 / メンションのトーストが同時に発火しても、右下の単一の管理スタックに newest-on-top で積まれ、手動オフセットに起因する重なりが発生しない（原典 受け入れシナリオ 1）。
 - **AC-002**: 通知センター履歴（v2）— すべての通知（completion / attention / board mention / autonomous イベント）が通知センターに newest-on-top で累積し、件数 cap 超過は古いものから落として dropped 数を保持し、per-item dismiss と clear-all ができる（原典 受け入れシナリオ 2）。
-- **AC-003**: 挙動保存 — attention の error=sticky / done=8s / needs_input=14s、completion=12s + 離席 gating、board-mention=8s、各 jump-to アクション、per-toast の aria role/live、level→accent rim、ウィンドウ単位 dedup が移行後も不変である。error sticky は v2 でも右下に残る（原典 受け入れシナリオ 3）。
+- **AC-003**: 挙動保存 — attention の error=sticky / done=8s / needs_input=14s、completion=12s + 離席 gating、board-mention=8s、各 jump-to アクション、per-toast の aria role/live、level→accent rim、ウィンドウ単位 dedup が移行後も不変である。error sticky は v2 でも右下に残る(即対応が必要な失敗を見逃さない)（原典 受け入れシナリオ 3）。
 - **AC-004**: controller 不変 — `createAgentCompletionNotifier` / `createAgentAttentionToaster` の dedup / gating ロジックは toast-host に移されず、`showToast` を注入したまま動作する（原典 受け入れシナリオ 4）。
 - **AC-005**: 未読バッジ（v2）— ドロワーが閉じている間に通知が届くと未読件数がベルに表示され、未読に error が含まれる場合は強調される。ドロワーを開くと既読化される（原典 受け入れシナリオ 5）。
 - **AC-006**: 右上 region 廃止（v2）— autonomous イベントは右上 floating スタックに表示されず、通知センター履歴（+ Issue Monitor カード内 inline toast）に集約される。画面を長時間覆う floating 永続 UI が存在しない（原典 受け入れシナリオ 6）。
@@ -136,11 +136,14 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - **AC-013**: browser-check：Issue ウィンドウで Monitor スキャン失敗と rate limit を発生させ、赤帯が出ず compact インジケータ + 通知センター履歴（dedup 回数付き）になること、解消で自動既読になること（FR-017）（原典 成功基準。compact インジケータの扱いは #5284 節の差異注記を参照）。
 - **AC-014**: #5284 AC-6 — Capacity and current Monitor errors reach the bell center, use one keyed item per source, update that item, and badges reach the exact item with keyboard or pointer（Issue #5284 節、2026-10-12）。
 - **AC-015**: #5284 AC-7 — Remove Issue-owned inline warning/error detail blocks; inventory other windows and publish the remaining locations on #5284 without migrating them in this slice. Current load/render failure placeholders become one-line linked status badges so failure is still distinguishable from an empty list（Issue #5284 節）。
-- **AC-016**: #3852 — four identical launch requests for Issue #3852 yield one history row; Issue #3853 remains separate; an error and a typed transition for the same Issue remain visible; dismissal/Clear all permits a subsequent request. The existing Operator tokens, shared drawer and accessibility contract remain unchanged（原典 AC-3852。検証は notification fanout/center Node tests と isolated-checkout toast-host Playwright scenario、headed Chromium dark/light、console/page error ゼロ）。
+- **AC-025**: #5284 — existing Node monitor and notification-center suites; isolated checkout headed dark/light for the one-line badge, keyed notification replacement, collapsed/expanded diagnostics, severity changes, real errors, correct item focus, zero console/page errors. Keep Rust stop/persistence/producer regressions and required CI/auto-merge（原典 Issue #5284 節の Verification 段落。元は ID なし、転記時に付番）。
+- **AC-016**: #3852 — four identical launch requests for Issue #3852 yield one history row; Issue #3853 remains separate; an error and a typed transition for the same Issue remain visible; dismissal/Clear all permits a subsequent request. The existing Operator tokens, shared drawer and accessibility contract remain unchanged. Verification uses notification fanout/center Node tests and the existing isolated-checkout toast-host Playwright scenario in headed Chromium dark/light with zero console/page errors. Runtime recovery and authority behavior remain owned by the existing execution/Monitor specifications and already delivered repairs（原典 AC-3852。検証は notification fanout/center Node tests と isolated-checkout toast-host Playwright scenario、headed Chromium dark/light、console/page error ゼロ）。
+- **AC-024**: #3852 — The scoped launch-request notification behavior above passes Node and isolated headed dark/light checks and is delivered to develop（原典 AC-3852 の行の本文。AC-016 は同じ節の Acceptance 段落。原典で完了）。
 - **AC-017**: #6659 — Unmounted and mounted removed-window attention is dismissed, repeated error snapshots stay deduplicated, restoration/removal cycles retain history, and isolated headed Chromium dark/light passes with zero console/page errors; delivery is confirmed against origin/develop（原典 AC-6659）。
 - **AC-018**: #6729 — Timeout/retry recovery, foreign persisted Error with Monitor Off, and one hour of real-machine headed operation retain zero spurious/unresolved recovered error toasts, with true local errors still visible and grouped. Owner Issue #6729 AC-1..3 remain the delivery source of truth（原典 AC-6729）。
 - **AC-019**: #6932 — Issue #6932 AC-1 through AC-5 are implemented, verified in focused Node tests and isolated headed Chromium dark/light with zero console/page errors, and delivered into origin/develop（原典 AC-6932。原典時点で未完了）。
 - **AC-020**: #7520 — The steering aggregation above passes focused Node tests and isolated headed Chromium dark/light with zero console/page errors, and is delivered into origin/develop（原典 AC-7520。原典時点で未完了）。
+- **AC-023**: #7520 — steering requests (1), (2), (3) for the same Issue and reason yield one row with count 3 and the latest text; another reason, another Issue and another level keep their own rows. No protocol, persistence or Monitor change is needed（原典 Issue #7520 節の Acceptance 段落。元は ID なし、転記時に付番）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
@@ -165,3 +168,4 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 - v1（2026-12-04、#8148）：Issue #3206 から転記。受け入れシナリオ・成功基準・後続 Issue 節の受け入れへ AC 番号を対応づけた。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目211 と項目140の是正単位 (k) を統合し、FR-022・FR-023・AC-021・AC-022 を追記した。対応表は specs/MIGRATION.md を参照。
+- v2 r1（2026-12-08、#8149）：原典（Issue #3206 のコメント 5520078025）と箇条単位で照合し、後続の文・括弧書きが落ちていた受け入れ基準 2 件（AC-003・AC-016）の文面を原典の全文へ差し替え、仕様に無かった Issue 節の受け入れ 3 件（Issue #7520 節の Acceptance → AC-023、原典 AC-3852 の行 → AC-024、Issue #5284 節の Verification → AC-025）を足した。
