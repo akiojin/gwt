@@ -502,7 +502,7 @@ fn report_operation_refusal(operation: &str, error: &str, requested_project_root
         gwt_core::paths::operation_project_store()
             .map(|store| store.project_root.display().to_string())
     });
-    let session_id = std::env::var(GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
