@@ -6735,7 +6735,7 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
     }
     let recovery_source = crate::process::windows_recovery::capture_source();
     gwt_agent::validate_session_id_path_component(session_id).map_err(|_| denied())?;
-    let path = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let path = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .map(PathBuf::from)
         .ok_or_else(denied)?;
     let host_pid = path
@@ -6932,7 +6932,7 @@ struct VerificationCommandActivity {
 impl VerificationCommandActivity {
     fn start(worktree: Option<&Path>, command_pid: u32) -> Option<Self> {
         let worktree = worktree?;
-        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+        let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
         let context =
             VerificationCommandActivityContext::capture(worktree, &session_id, command_pid)?;
         #[cfg(test)]
@@ -7359,7 +7359,7 @@ pub(super) fn autonomous_confirmation_refusal(
     let source = match execution_state::session_launch_route(session_id) {
         Some(gwt_agent::LaunchRoute::Autonomous) => "launch_route: autonomous",
         Some(gwt_agent::LaunchRoute::Manual) => return None,
-        None if std::env::var_os(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV)
+        None if gwt_core::env::var_os(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV)
             .is_some() =>
         {
             "legacy GWT_AUTONOMOUS_EXECUTION"
@@ -10792,7 +10792,7 @@ fn default_integration_test_builds_a_guarded_binary() {
 
         assert!(record.all_passed, "{transcript}");
         assert_eq!(
-            std::env::var("GWT_AUTONOMOUS_EXECUTION").as_deref(),
+            gwt_core::env::var("GWT_AUTONOMOUS_EXECUTION").as_deref(),
             Ok("1")
         );
         assert_eq!(std::env::var("GWT_AUTONOMOUS_ISSUE").as_deref(), Ok("4878"));

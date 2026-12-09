@@ -367,7 +367,7 @@ pub fn github_writer_for_session(
 
 /// Resolve the ambient Session's writer. A missing name leaves the body unchanged.
 pub fn current_github_writer(repo: &Path) -> Option<GithubWriter> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     let session_id = session_id.trim();
     if session_id.is_empty() {
         return None;

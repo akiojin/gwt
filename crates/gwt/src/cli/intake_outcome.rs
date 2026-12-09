@@ -241,7 +241,7 @@ pub(super) fn run<E: CliEnv>(
                     "unknown outcome kind '{kind}' — expected issue_created, issue_updated, spec_created, spec_updated, or no_action"
                 ))));
             };
-            let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
