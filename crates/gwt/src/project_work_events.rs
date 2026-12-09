@@ -1256,12 +1256,28 @@ where
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             for name in vanished_refs {
-                if store.group(&name).is_some_and(|group| group.sources > 0)
-                    && (rebuild_required
-                        || !vanished_ref_is_redundant(project_root, &mut store, &name, &ref_scans))
-                {
-                    rebuild_required = true;
-                    summary.note_rebuild_trigger(WorkEventsRebuildCause::RefVanished, Some(&name));
+                if store.group(&name).is_some_and(|group| group.sources > 0) {
+                    let state = if rebuild_required {
+                        VanishedRef::Gone
+                    } else {
+                        vanished_ref_state(project_root, &mut store, &name, &ref_scans)
+                    };
+                    match state {
+                        VanishedRef::Redundant => {}
+                        // Issue #8121: a landed branch vanishes while its
+                        // newest sources survive in the ref that merged it.
+                        // Its group stays in the ledger, still folded, until
+                        // two folded refs hold every source or a rebuild
+                        // required for another reason drops it.
+                        VanishedRef::Awaited => continue,
+                        VanishedRef::Gone => {
+                            rebuild_required = true;
+                            summary.note_rebuild_trigger(
+                                WorkEventsRebuildCause::RefVanished,
+                                Some(&name),
+                            );
+                        }
+                    }
                 }
                 vanished_groups.push(name);
             }
@@ -2153,73 +2169,144 @@ fn read_ref_batch(
 /// Surviving refs consulted for a vanished ref's sources.
 const VANISHED_REF_WITNESSES: usize = 4;
 
+/// What the surviving refs say about a vanished ref's sources.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VanishedRef {
+    /// Every source is still folded from two refs: dropping the group leaves
+    /// the fold unchanged.
+    Redundant,
+    /// Every source survives, but not yet twice among folded refs — a landed
+    /// branch whose newest sources are in the ref that merged it. The group
+    /// stays in the ledger, still folded, until it becomes redundant.
+    Awaited,
+    /// Some source survives nowhere: only a rebuild removes it from the fold.
+    Gone,
+}
+
 /// Whether dropping the vanished ref `group` leaves the fold unchanged. A ref
 /// source resolves the same from every ref, and identical copies beyond the
 /// second never change the fold, so the group is redundant once every source
 /// it held is still held twice. The largest surviving refs are the ones that
-/// merged it; anything short of proof keeps the rebuild.
-fn vanished_ref_is_redundant(
+/// merged it; anything short of proof keeps the group or the rebuild.
+fn vanished_ref_state(
     project_root: &Path,
     store: &mut WorkEventsIntakeStore,
     group: &str,
     survivors: &[RefScan],
-) -> bool {
+) -> VanishedRef {
     let Some(refname) = group.strip_prefix(SOURCE_REF) else {
-        return false;
+        return VanishedRef::Gone;
     };
-    // Only a ref folded at its current commit is a witness: its copies are
-    // already part of the projection whatever happens later in this pass.
-    let mut witnesses = survivors
+    // Only a ref folded at its current commit is a witness of redundancy: its
+    // copies are already part of the projection whatever happens later in
+    // this pass. A ref that moved is folded by this pass, so it can show that
+    // a source survives, but not yet that the fold already counts it.
+    let mut folded = Vec::new();
+    let mut moved = Vec::new();
+    for scan in survivors {
+        let Some(held) = store.group(&scan.group) else {
+            continue;
+        };
+        if held.snapshot.as_deref() == Some(scan.snapshot.as_str()) {
+            folded.push((held.sources, scan));
+        } else {
+            moved.push((held.sources, scan));
+        }
+    }
+    for witnesses in [&mut folded, &mut moved] {
+        witnesses.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.refname.cmp(&right.1.refname))
+        });
+        witnesses.truncate(VANISHED_REF_WITNESSES);
+    }
+    // An awaited group is asked again on every pass. The answer depends only
+    // on the witnesses, so an unchanged witness set is not listed again.
+    static AWAITED: OnceLock<Mutex<HashMap<(PathBuf, String), [u8; 32]>>> = OnceLock::new();
+    let awaited = || {
+        AWAITED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let asked = {
+        let mut hash = Sha256::new();
+        for (witnesses, kind) in [(&folded, b'f'), (&moved, b'm')] {
+            for (_, scan) in witnesses {
+                hash.update([kind]);
+                hash.update(scan.refname.as_bytes());
+                hash.update([0]);
+                hash.update(scan.commit.as_bytes());
+                hash.update([0]);
+            }
+        }
+        <[u8; 32]>::from(hash.finalize())
+    };
+    let awaited_key = (project_root.to_path_buf(), group.to_string());
+    if awaited().get(&awaited_key) == Some(&asked) {
+        return VanishedRef::Awaited;
+    }
+    let commits = folded
         .iter()
-        .filter_map(|scan| {
-            let held = store.group(&scan.group)?;
-            (held.snapshot.as_deref() == Some(scan.snapshot.as_str()))
-                .then_some((held.sources, scan))
-        })
-        .collect::<Vec<_>>();
-    witnesses.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.refname.cmp(&right.1.refname))
-    });
-    witnesses.truncate(VANISHED_REF_WITNESSES);
-    let commits = witnesses
-        .iter()
+        .chain(&moved)
         .map(|(_, scan)| scan.commit.clone())
         .collect::<Vec<_>>();
     let context = container_context(origin_ref_execution_container(refname).as_ref());
     let Some(held) = store.group_sources(group) else {
-        return false;
+        return VanishedRef::Gone;
     };
-    let mut copies = HashMap::<&str, usize>::with_capacity(held.len());
+    // Per source: copies among folded witnesses, copies among all witnesses.
+    let mut copies = HashMap::<&str, (usize, usize)>::with_capacity(held.len());
     let listed = gwt_git::blob::work_event_blobs_batch(
         project_root,
         &commits,
         EVENTS_TREE_PATH,
         EVENTS_TREE_DIR,
         |descriptors_by_ref| {
-            for descriptor in descriptors_by_ref.iter().flatten() {
-                let key = format!("{group}:{}", descriptor.path);
-                if let Some((key, fingerprint)) = held.get_key_value(&key) {
-                    if *fingerprint == source_fingerprint_in_context(&descriptor.oid, &context) {
-                        *copies.entry(key.as_str()).or_default() += 1;
+            for (index, descriptors) in descriptors_by_ref.iter().enumerate() {
+                for descriptor in descriptors {
+                    let key = format!("{group}:{}", descriptor.path);
+                    if let Some((key, fingerprint)) = held.get_key_value(&key) {
+                        if *fingerprint == source_fingerprint_in_context(&descriptor.oid, &context)
+                        {
+                            let seen = copies.entry(key.as_str()).or_default();
+                            seen.0 += usize::from(index < folded.len());
+                            seen.1 += 1;
+                        }
                     }
                 }
             }
             HashSet::new()
         },
     );
-    let redundant = listed.is_ok() && held.keys().all(|key| copies.get(key.as_str()) >= Some(&2));
+    let seen = |key: &String| copies.get(key.as_str()).copied().unwrap_or_default();
+    let state = if listed.is_err() {
+        VanishedRef::Gone
+    } else if held.keys().all(|key| seen(key).0 >= 2) {
+        VanishedRef::Redundant
+    } else if held.keys().all(|key| seen(key).1 >= 1) {
+        VanishedRef::Awaited
+    } else {
+        VanishedRef::Gone
+    };
     tracing::info!(
         group,
         sources = held.len(),
-        witnesses = commits.len(),
-        redundant,
+        witnesses = folded.len(),
+        moved_witnesses = moved.len(),
+        redundant = state == VanishedRef::Redundant,
+        awaited = state == VanishedRef::Awaited,
         "work events ingest: vanished ref checked against surviving refs"
     );
     store.evict_clean_group_sources(group);
-    redundant
+    if state == VanishedRef::Awaited {
+        awaited().insert(awaited_key, asked);
+    } else {
+        awaited().remove(&awaited_key);
+    }
+    state
 }
 
 /// A fetched Git object is immutable, but a ref can move while its payloads
@@ -5180,9 +5267,123 @@ mod tests {
         );
     }
 
-    /// One surviving copy is not proof: the fold counts the second copy.
+    /// Issue #8121: a landed PR deletes its branch while `develop` advances to
+    /// the same history in the same fetch. The branch's newest events then
+    /// survive in `develop` alone, and the pass must still stay incremental
+    /// (R26 gate: `origin/work/issue-3032`, landed four minutes before launch,
+    /// forced an 84 s full rebuild).
     #[test]
-    fn vanished_ref_with_a_single_surviving_copy_still_rebuilds() {
+    fn landed_branch_vanishing_as_develop_advances_keeps_the_pass_incremental() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        repo_with_origin_refs_sharing_one_source(&repo, &["develop", "work/other"]);
+        // The landing branch: the shared history plus one event of its own.
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "work/shared-origin-legacy"])
+            .current_dir(&repo));
+        let hash = format!("{:x}", sha2::Sha256::digest(b"evt-landing-branch"));
+        let shard = repo
+            .join(EVENTS_TREE_DIR)
+            .join(&hash[..2])
+            .join(format!("{hash}.jsonl"));
+        std::fs::create_dir_all(shard.parent().unwrap()).expect("bucket dir");
+        std::fs::write(
+            &shard,
+            format!(
+                "{}\n",
+                event_line(
+                    "evt-landing-branch",
+                    "work-landing-branch",
+                    "Landing branch",
+                    "2026-08-12T07:00:00Z",
+                )
+            ),
+        )
+        .expect("landing shard");
+        run(gwt_core::process::hidden_command("git")
+            .args(["add", EVENTS_TREE_DIR])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["commit", "-m", "landing branch event"])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["update-ref", "refs/remotes/origin/work/landing", "HEAD"])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["checkout", "main"])
+            .current_dir(&repo));
+        let work_items_path = temp.path().join("state/works.json");
+        let state_path = temp.path().join("state/work-events-intake.json");
+        assert!(
+            ingest_project_work_events_paths(&repo, &work_items_path, &state_path)
+                .projection_rebuilt
+        );
+
+        // One fetch: develop fast-forwards to the landed history, the branch is gone.
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "refs/remotes/origin/develop",
+                "refs/remotes/origin/work/landing",
+            ])
+            .current_dir(&repo));
+        run(gwt_core::process::hidden_command("git")
+            .args(["update-ref", "-d", "refs/remotes/origin/work/landing"])
+            .current_dir(&repo));
+        let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(
+            !summary.projection_rebuilt && summary.rebuild_trigger.is_none(),
+            "a landed branch must not force a full rebuild: {summary:?}"
+        );
+        let held = folded_work_items(&work_items_path);
+        assert!(
+            held.as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == "work-landing-branch")),
+            "the landed branch's Work stays folded: {held}"
+        );
+        let again = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(
+            !again.projection_rebuilt && again.rebuild_trigger.is_none(),
+            "the retained group does not rebuild later passes either: {again:?}"
+        );
+
+        // A second ref merges develop: every source is held twice, so the
+        // retained group leaves the ledger and the state equals a derivation
+        // that never saw the branch.
+        run(gwt_core::process::hidden_command("git")
+            .args([
+                "update-ref",
+                "refs/remotes/origin/work/other",
+                "refs/remotes/origin/develop",
+            ])
+            .current_dir(&repo));
+        let merged = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(!merged.projection_rebuilt, "{merged:?}");
+        let settled = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+        assert!(!settled.projection_rebuilt, "{settled:?}");
+        assert!(
+            WorkEventsIntakeStore::open(&state_path)
+                .group("ref:refs/remotes/origin/work/landing")
+                .is_none(),
+            "two surviving copies release the retained group"
+        );
+        let fresh_items = temp.path().join("fresh/works.json");
+        let fresh_state = temp.path().join("fresh/work-events-intake.json");
+        ingest_project_work_events_paths(&repo, &fresh_items, &fresh_state);
+        assert_eq!(
+            folded_work_items(&work_items_path),
+            folded_work_items(&fresh_items),
+            "the settled state equals a derivation that never saw the branch"
+        );
+    }
+
+    /// One surviving copy is not proof that dropping the group leaves the fold
+    /// unchanged (the fold counts the second copy), and it is not a reason to
+    /// derive everything again either: the group stays in the ledger, folded,
+    /// until a second copy appears.
+    #[test]
+    fn vanished_ref_with_a_single_surviving_copy_is_retained_without_a_rebuild() {
         let temp = tempfile::tempdir().expect("tempdir");
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
@@ -5190,7 +5391,7 @@ mod tests {
         let work_items_path = temp.path().join("state/works.json");
         let state_path = temp.path().join("state/work-events-intake.json");
         ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
-
+        let before = folded_work_items(&work_items_path);
         run(gwt_core::process::hidden_command("git")
             .args([
                 "update-ref",
@@ -5198,15 +5399,19 @@ mod tests {
                 "refs/remotes/origin/work/merged-and-deleted",
             ])
             .current_dir(&repo));
-        let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
-
-        assert!(summary.projection_rebuilt, "{summary:?}");
-        assert_eq!(
-            summary
-                .rebuild_trigger
-                .as_ref()
-                .map(|trigger| trigger.cause),
-            Some(WorkEventsRebuildCause::RefVanished)
+        for _ in 0..2 {
+            let summary = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
+            assert!(
+                !summary.projection_rebuilt && summary.rebuild_trigger.is_none(),
+                "{summary:?}"
+            );
+        }
+        assert_eq!(folded_work_items(&work_items_path), before);
+        assert!(
+            WorkEventsIntakeStore::open(&state_path)
+                .group("ref:refs/remotes/origin/work/merged-and-deleted")
+                .is_some_and(|group| group.sources > 0),
+            "the group waits in the ledger for a second surviving copy"
         );
     }
 
