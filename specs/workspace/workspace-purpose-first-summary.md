@@ -3,7 +3,7 @@ id: workspace-purpose-first-summary
 title: Work サマリーを PR タイトルから目的優先で表示する
 area: workspace
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -57,6 +57,10 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 
 差異注記（2026-06-17 Follow-up。原典 tasks 節と plan の Follow-up。spec 節の FR には反映されていない）: (1) External fallback noise suppression — external source lookup に既存 `is_summary_noise` を適用し、declared purpose は保持しつつ Merge/release/deps 系候補を `work_summary` に入れない（T-FU-007）。(2) Workspace detail progress summary — Workspace detail が目的だけでなく「これまで何をしていたか」の累積詳細を読めるようにする。表示時 AI 生成ではなく、作業中 Agent が `workspace.update` で保存した `progress_summary` を正本にする。既存 `summary` は Latest update/status snapshot として後方互換維持し、Board body 由来 `summary` で上書きされない（T-FU-009／T-FU-010）。
 
+差異注記（2026-06-15 Follow-up「Workspace branch fallback / merged cleanup visibility」。原典 tasks 節。spec 節の FR には反映されていない）: 画像確認で、title-summary が無い historical Workspace について以下の回帰が見つかった。 (1) branch を主見出し fallback として表示した場合に、subtitle/meta の branch 名が省略される。 (2) Git 上は `origin/develop` へ merge 済みの `work/*` Workspace が `Merged` / derived `Done` / `Clean Up` を表示しない。 (3) cleanup button 自体は `merged_into_base && branch` で既に実装済みなので、根本対応は branch-only / backfilled / grouped Workspace row へ merge-scan 結果を確実に投影すること。 対応の記録: `workspace-kanban-surface.js` を最小修正し、branch fallback row でも branch subtitle/meta を常に表示する。（T-FU-002）merge scan / projection 適用を表示 row と同じ branch universe に揃え、branch-only/backfilled/grouped row へ `merged_into_base` を投影する。（T-FU-004）
+
+差異注記（2026-06-17 Follow-up「Workspace detail progress summary / linked context layout」の残り。原典 tasks 節）: `board_reminder` に progress summary missing/stale の非ブロック通知 tests を追加し、Stop が block しないことを確認する。（T-FU-011）`RemindersState` と `board_reminder` に progress summary reminder を実装し、SessionStart/UserPromptSubmit/Stop で additionalContext/systemMessage を出す。（T-FU-012）Workspace detail layout を Progress Summary / Current State / Agents & Sessions / Linked Work / Lifecycle / Context に再構成し、Board chip から既存 Board focus へ遷移できるようにする。（T-FU-014）検証記録（2026-06-19）の末尾: Legacy Work rows without explicit `progress_summary` are deterministically backfilled from existing persisted event `summary`/`intent`/`next_action`/`title` data; explicit `progress_summary` remains authoritative.
+
 差異注記（2026-07-28 仕様継承メモ。Issue #3075 のコメント ID 5100941053）: 「FR-001 / FR-006 と 2026-06-17 Follow-up が定める work purpose の解決規則は、現時点でも corpus 内で唯一の正本」であり、SPEC #3214 FR-037 の Execution サーフェス再編にあたり、purpose の解決優先順・identifier 抑制・noise 抑制・非機能（git / network を hot path に載せず background-resolve + cache。offline / 未認証時は自動フォールバック）・`progress_summary` の正本性を、Execution サーフェス側の要件として明示的に引き継ぐよう求めている。
 
 ## 受け入れ基準
@@ -87,3 +91,4 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 
 - v1（2026-12-04、#8148）：Issue #3075 から転記。ユーザーストーリーの受け入れ・成功基準へ AC 番号を付番した。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3075 の本文）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-006、AC-001〜AC-008、目的と対象範囲・対象外・用語・振る舞い・依存仕様。FR-004〜FR-006 には原典の FR ではなく Follow-up 風の内容が入っていた）。
+- v2 r2（2026-12-09、#8149）：原典（Issue #3075 の本文）と箇条単位で照合した。FR-001〜FR-006、AC-001〜AC-008 は原典と同文で変更なし。原典 tasks 節の Follow-up のうち差異注記に無かった 2 件（2026-06-15 の branch fallback の副題表示と merge 済み Workspace の `Merged`／`Clean Up` 表示、2026-06-17 の progress summary の reminder・detail layout の再構成・legacy 行の backfill）を、原典の文面で差異注記に足した。ID つきの行の差し替え 0 件、追加 0 件。
