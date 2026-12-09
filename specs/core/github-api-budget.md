@@ -2,7 +2,7 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -41,9 +41,11 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - US-1: オーナーとして、Monitor scan / PM 周回 / agent の PR 操作が同時に走っても GitHub GraphQL が 1 時間の途中で枯渇せず、Monitor が止まらないでほしい。
 - US-2: PM として、`issue.monitor.status` から「今どの経路が何ポイント消費しているか」「backoff 中ならいつ明けるか」を読めてほしい。
 - US-3: 実装 agent として、SPEC の読み書き（`issue.spec.*`）が backoff window 中に他プロセスの予算を食い潰さないでほしい。
+- US-4308（Issue #4308 節）: PM は、変化しない Draft/CI 未起動 PR の周期読みで不要な per-PR API 消費を避けたい。
 - シナリオ 1（AS-1、大ページクエリの検知）: 1 呼び出しで 500 点以上消費する GraphQL クエリを scan が発行したとき、台帳が cost を記録し、reserve をポイント基準で評価する。残ポイントが reserve を下回る前に後続の非本質読みが抑止され、`issue.monitor.status` の `github_budget` に cost 内訳が出る。
 - シナリオ 2（AS-2、merged PR の差分取得）: merged PR が 1,500 件あるリポジトリで Monitor scan が 5 分ごとに走るとき、reconciliation が最後に観測した merge 以降だけを取得し、1 scan あたりの GitHub 消費が merged PR 総数に比例せず、上限が定数で固定される。
 - シナリオ 3（AS-3、単一ゲート）: `block.json` に GraphQL の refusal window が開いているとき、agent が `issue.spec.section` を呼ぶ（`gwt-github` の reqwest 経路）と、window 中は抑止（または cache 応答）され、その消費と refusal が台帳と window に反映される。
+- シナリオ 4（Issue #4308 節。元は ID なし、転記時に付番）: Given Draft30件・空rollup・updatedAt/SHA不変、When TTL後の通常読み、Then bulk list 1回、view 0回。更新時は対象PRのみ再取得する。
 - 子 Issue 節の振る舞い要約: #5730（失敗した Issue cache refresh は成功取得済みの一般 REST ページを 15 分 freshness 内で再利用し、成功 freshness は最古の寄与ページ取得時刻とする。予算の source 内訳は issue-cache.refresh / issue-monitor.open-issues / issue-monitor.queued-issues / Monitor PR inventories を区別する）。#5737（GraphQL 応答が示した低い remaining を、同一 reset window 内の REST rate_limit 観測で上書きしない。観測順序で window を再開しない）。#6746（completion readback は既存の per-readback 予算を使い launch reserve を保持する。bulk timeline の timeout では完了済みの timeline を保持し、未確認候補だけを遅延する）。
 
 ## 機能要件
@@ -111,7 +113,10 @@ Issue #5738 の契約（原典節の要約）: 専用 REST list-page cache へ�
 
 Issue #6954 の契約（原典節の要約）: launch-discovery の timeline 取得を scan あたり 1 小 GraphQL ページに bound し、完了した観測と pending pagination を scan を跨いで保持し、readback が劣化しても launch admission と既知の PR hold を保持する。budget により遅延した任意 readback は error ledger 行ではなく logs/metrics で観測可能にし、劣化が 3 回連続したら 1 回だけ warn し、復旧でリセットする。実装は PR #6973 で配信済み。運用受け入れ AC-1/AC-2 は稼働中バイナリでの 1 時間計測が未完のため owner Issue は open のまま。
 
+Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain bounded cached reads」節の冒頭にある ID なしの要件。原文のまま）: The current periodic scan TTL is already delivered by PR #6889. Automatic retries after rejected or failed scan proposals must use that same bounded read policy rather than promote themselves to explicit fresh-read requests. Explicit controls, ScanNow, live prelaunch confirmation, authority fences and deadlines remain unchanged. Preserve successfully acquired cache entries across proposal rejection; failed reads are not cached.
+
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4093 から転記（#8148 第11弾）。子 Issue 節（#4308・#5603・#5730・#5737・#5738・#6746・#6877・#6954）を含む統合状態を転記。
 - v2 r1（2026-12-08、#8149）：機能要件 6 行・受け入れ基準 1 行（計 7 行）の文面を、原典（Issue #4093 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（AC-001〜AC-012）を原典（Issue #4093 の spec コメント 6206262278、2026-11-13 更新）と照合し、いずれも原典と同文であることを確かめた（差し替えなし）。原典にあって本ファイルに無かった ID なしの箇条 3 件を原文のまま追加した（「振る舞い」へ Issue #4308 節のユーザーストーリー US-4308 と Given／When／Then のシナリオ、「設計」へ Issue #6877 節の冒頭にある ID なしの要件）。子 Issue の節の「Acceptance:」「Non-goals:」の段落は、受け入れ基準の節の方針（各 owner Issue が保持する）に従い収録していない。既存の行は変更なし。
