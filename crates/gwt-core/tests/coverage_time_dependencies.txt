@@ -17,13 +17,6 @@ crates/gwt-agent/src/prepare.rs|assert_completed_runner_probe_reaps_stdio_detach
 crates/gwt-agent/src/prepare.rs|public_prepare_bounds_a_hanging_direct_runner_probe|assert!(started.elapsed()<DIRECT_RUNNER_PROBE_TIMEOUT+std::time::Duration::from_secs(5),,started.elapsed())|1
 crates/gwt-agent/src/prepare.rs|runner_probe_deadline_includes_pipe_eof_and_kills_descendants|letdeadline=Instant::now()+Duration::from_secs(2)|1
 crates/gwt-agent/src/prepare.rs|runner_probe_rejects_completion_observed_after_absolute_deadline|assert!(started.elapsed()<Duration::from_millis(400),)|1
-crates/gwt-agent/src/session.rs|session_lease_contention_returns_retryable_timeout_then_succeeds|lease_acquired_rx.recv_timeout(std::time::Duration::from_secs(1)).expect()|1
-crates/gwt-agent/src/session.rs|session_lease_contention_returns_retryable_timeout_then_succeeds|let_=release_lease_rx.recv_timeout(Duration::from_secs(10))|1
-crates/gwt-agent/src/session.rs|session_lease_holds_epoch_rotation_until_authorized_operation_finishes|assert!(rotation_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),)|1
-crates/gwt-agent/src/session.rs|session_lease_holds_epoch_rotation_until_authorized_operation_finishes|lease_acquired_rx.recv_timeout(std::time::Duration::from_secs(1)).expect()|1
-crates/gwt-agent/src/session.rs|session_lease_holds_epoch_rotation_until_authorized_operation_finishes|letrotated=rotation_rx.recv_timeout(std::time::Duration::from_secs(1)).expect().expect()|1
-crates/gwt-config/src/settings.rs|persist_embedded_port_is_serialized_with_global_updates|Err(RecvTimeoutError::Timeout)=>done_rx.recv_timeout(Duration::from_secs(2)).map(|result|(false,result)).expect(),Ok(result)=>(true,result),Err(RecvTimeoutError::Disconnected)=>|1
-crates/gwt-config/src/settings.rs|persist_embedded_port_is_serialized_with_global_updates|letbefore_release=done_rx.recv_timeout(Duration::from_millis(250))|1
 crates/gwt-core/src/coordination.rs|prompt_board_tail_bounds_reads_with_twelve_thousand_entries|assert!(elapsed<Duration::from_millis(200),)|1
 crates/gwt-core/src/index_coordinator.rs|a_newcomer_queues_behind_the_waiter|granted_rx.recv_timeout(Duration::from_secs(30)).expect()|1
 crates/gwt-core/src/index_coordinator.rs|wait_until|assert!(Instant::now()<deadline,)|1
