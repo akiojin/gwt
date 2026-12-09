@@ -3065,7 +3065,7 @@ fn persist_authenticated_workspace_update(
         update,
         transaction.tracked_event_policy,
         transaction.terminal_session.map(|session| terminal_provenance(session, "workspace.update")),
-        |projection, _| {
+        |projection, work_items| {
             target_was_current.set(projection.id == transaction.target.work_id);
             if let Some(operation) = transaction.operation {
                 operation.require_unreserved().map_err(|error| {
@@ -3104,11 +3104,16 @@ fn persist_authenticated_workspace_update(
                     )
                 })?;
             }
-            let refreshed = resolve_authenticated_session_work_mutation_target(
+            let refreshed = resolve_authenticated_session_work_mutation_target_with_state(
                 transaction.authenticated_project_root,
                 transaction.authenticated_session_id,
                 transaction.observation,
                 transaction.authenticated_work_id.is_some(),
+                Some(LockedWorkState {
+                    project_state_root: &transaction.target.project_state_root,
+                    projection,
+                    work_items,
+                }),
             )
             .map_err(|error| {
                 revalidation_error_code = Some(error.code);
@@ -3623,25 +3628,69 @@ fn resolve_authenticated_session_work_mutation_target(
     observation: &AgentRuntimeObservation,
     require_single_session_assignment: bool,
 ) -> std::result::Result<SessionWorkMutationTarget, AgentWorkspaceUpdateError> {
+    resolve_authenticated_session_work_mutation_target_with_state(
+        authenticated_project_root,
+        session_id,
+        observation,
+        require_single_session_assignment,
+        None,
+    )
+}
+
+/// The current projection and WorkItems a transaction already read under the
+/// Work locks of `project_state_root`.
+struct LockedWorkState<'a> {
+    project_state_root: &'a Path,
+    projection: &'a gwt_core::workspace_projection::WorkspaceProjection,
+    work_items: &'a gwt_core::workspace_projection::WorkItemsProjection,
+}
+
+/// Resolve the Session-bound Work target. The Session ledger and the runtime
+/// are always read fresh. `locked` replaces only the read of the Work state,
+/// and only for the project-state root it was read from: under the Work locks
+/// the files cannot differ from it, so decoding them again adds nothing
+/// (Issue #8108).
+fn resolve_authenticated_session_work_mutation_target_with_state(
+    authenticated_project_root: &Path,
+    session_id: &str,
+    observation: &AgentRuntimeObservation,
+    require_single_session_assignment: bool,
+    locked: Option<LockedWorkState<'_>>,
+) -> std::result::Result<SessionWorkMutationTarget, AgentWorkspaceUpdateError> {
     let authority = resolve_authenticated_session_terminal_target(
         authenticated_project_root,
         session_id,
         observation,
     )?;
-    let work_id = resolve_unique_existing_work_id(
-        &authority.project_state_root,
-        &authority.work_event_root,
-        session_id,
-        &authority.branch_identity,
-        &authority.worktree_identity,
-        SessionWorkAuthorityExpectation {
-            owner: authority.owner.as_deref(),
-            agent_id: &authority.agent_id,
-            require_single_session_assignment,
-            allow_terminal: false,
-            require_exclusive_container: true,
-        },
-    )
+    let expected = SessionWorkAuthorityExpectation {
+        owner: authority.owner.as_deref(),
+        agent_id: &authority.agent_id,
+        require_single_session_assignment,
+        allow_terminal: false,
+        require_exclusive_container: true,
+    };
+    let work_id = match locked
+        .filter(|locked| locked.project_state_root == authority.project_state_root.as_path())
+    {
+        Some(locked) => resolve_existing_work_from_state(
+            locked.projection,
+            locked.work_items,
+            &authority.work_event_root,
+            session_id,
+            &authority.branch_identity,
+            &authority.worktree_identity,
+            expected,
+        )
+        .map(|resolved| resolved.work_id),
+        None => resolve_unique_existing_work_id(
+            &authority.project_state_root,
+            &authority.work_event_root,
+            session_id,
+            &authority.branch_identity,
+            &authority.worktree_identity,
+            expected,
+        ),
+    }
     .map_err(classify_target_error)?;
     Ok(SessionWorkMutationTarget {
         project_state_root: authority.project_state_root,
@@ -5651,7 +5700,9 @@ fn resolve_unique_existing_work(
         .ok_or_else(|| {
             workspace_ensure_error(session_id, "canonical Session assignment is missing")
         })?;
-    let agent = validate_work_session_assignment(&projection, session_id, &expected)?;
+    // Checked before works.json is read, so a refused assignment never pays
+    // for decoding it.
+    validate_work_session_assignment(&projection, session_id, &expected)?;
     let work_items_path =
         gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(work_items_root);
     let work_items = load_workspace_work_items_from_path(&work_items_path)
@@ -5664,9 +5715,9 @@ fn resolve_unique_existing_work(
         .ok_or_else(|| {
             workspace_ensure_error(session_id, "assigned WorkItems projection is missing")
         })?;
-    let resolved = resolve_existing_work_from_items(
+    let resolved = resolve_existing_work_from_state(
+        &projection,
         &work_items,
-        agent,
         work_event_root,
         session_id,
         branch_identity,
@@ -5677,6 +5728,27 @@ fn resolve_unique_existing_work(
         tracing::info!(target: "gwt.work_materialization_probe", stage = "work_lookup_complete");
     }
     resolved
+}
+
+fn resolve_existing_work_from_state(
+    projection: &gwt_core::workspace_projection::WorkspaceProjection,
+    work_items: &gwt_core::workspace_projection::WorkItemsProjection,
+    work_event_root: &Path,
+    session_id: &str,
+    branch_identity: &str,
+    worktree_identity: &Path,
+    expected: SessionWorkAuthorityExpectation<'_>,
+) -> Result<ResolvedExistingWorkAuthority> {
+    let agent = validate_work_session_assignment(projection, session_id, &expected)?;
+    resolve_existing_work_from_items(
+        work_items,
+        agent,
+        work_event_root,
+        session_id,
+        branch_identity,
+        worktree_identity,
+        expected,
+    )
 }
 
 fn validate_work_session_assignment<'a>(
@@ -12112,6 +12184,44 @@ mod tests {
                     .latest_agent_for_session(&session.id)
                     .and_then(|agent| agent.current_focus.as_deref()),
                 Some("host authority")
+            );
+        });
+    }
+
+    /// Issue #8108 (P14): one Host `workspace.update` reads `works.json` to
+    /// resolve the target and once more under the Work locks. The commit-time
+    /// revalidation runs under those same locks and must reuse what the
+    /// transaction already holds instead of decoding the whole file again.
+    #[test]
+    fn issue_8108_workspace_update_revalidates_against_the_locked_work_items() {
+        use gwt_core::workspace_projection::io_profile::{
+            ProjectionIoPhase, ProjectionIoProfileScope,
+        };
+
+        with_strict_target_fixture(|repo, session| {
+            let work_id = "work-issue-8108-load-count";
+            seed_unique_mutation_target(repo, repo, session, work_id);
+            let request = AgentWorkspaceUpdateRequest {
+                schema_version: AGENT_WORKSPACE_UPDATE_SCHEMA_VERSION,
+                claimed_session_id: session.id.clone(),
+                primary_provider_session_id: None,
+                observation: observe_agent_runtime(repo).expect("runtime observation"),
+                intent: AgentWorkspaceUpdateIntent {
+                    summary: Some("count projection loads".to_string()),
+                    ..AgentWorkspaceUpdateIntent::default()
+                },
+            };
+
+            let scope = ProjectionIoProfileScope::start();
+            let receipt = apply_authenticated_workspace_update(repo, &session.id, request)
+                .expect("authenticated update");
+            let totals = scope.finish();
+
+            assert_eq!(receipt.work_id, work_id);
+            assert_eq!(
+                totals.get(ProjectionIoPhase::Load).count,
+                2,
+                "target resolution and the locked transaction each read works.json once"
             );
         });
     }
