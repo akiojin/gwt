@@ -8898,27 +8898,38 @@ fn recover_unprojected_workspace_work_events_locked(
     // Only proof bound to the current Works bytes can rule out recovery.
     // If any event needs recovery, replay the entire original candidate set:
     // the chronological fold also needs earlier compacted lifecycle events.
-    if durable_events.is_empty()
-        || (durable_events
-            .iter()
-            .all(|event| filter.predates_compaction(event))
-            && load_matching_close_projection_snapshot(work_items_path)
-                .ok()
-                .flatten()
-                .is_some_and(|snapshot| {
-                    durable_events.iter().all(|event| {
-                        snapshot
-                            .events
-                            .get(&event.work_item_id)
-                            .and_then(|events| events.get(&event.id))
-                            .is_some_and(|digest| {
-                                close_event_projection_digest(event)
-                                    .is_ok_and(|actual| actual == *digest)
-                            })
-                    })
-                }))
-    {
+    if durable_events.is_empty() {
         return Ok(false);
+    }
+    // `None`: no proof is bound to the current Works bytes. Otherwise the
+    // candidates that proof does not hold with the same digest.
+    let mut unproven = None;
+    if durable_events
+        .iter()
+        .all(|event| filter.predates_compaction(event))
+    {
+        if let Some(snapshot) = load_matching_close_projection_snapshot(work_items_path)
+            .ok()
+            .flatten()
+        {
+            let missing = durable_events
+                .iter()
+                .filter(|event| {
+                    !snapshot
+                        .events
+                        .get(&event.work_item_id)
+                        .and_then(|events| events.get(&event.id))
+                        .is_some_and(|digest| {
+                            close_event_projection_digest(event)
+                                .is_ok_and(|actual| actual == *digest)
+                        })
+                })
+                .count();
+            if missing == 0 {
+                return Ok(false);
+            }
+            unproven = Some(missing);
+        }
     }
 
     let started = std::time::Instant::now();
@@ -8936,6 +8947,8 @@ fn recover_unprojected_workspace_work_events_locked(
     tracing::info!(
         candidates,
         past_compaction,
+        proof_bound = unproven.is_some(),
+        unproven = unproven.unwrap_or(0),
         changed,
         elapsed_ms = started.elapsed().as_millis() as u64,
         "work close recovery refolded the projection"
@@ -10365,6 +10378,7 @@ fn close_projection_history_for_publication(
     // replayable close identities are regenerated from the resulting fold.
     let mut accepted = BTreeMap::new();
     let mut previous_snapshot = None;
+    let mut previous_proof_bound = None;
     if let Some(previous) = previous {
         let decoded = match serde_json::from_slice::<WorkItemsProjection>(previous) {
             Ok(raw) => Some(raw),
@@ -10374,7 +10388,9 @@ fn close_projection_history_for_publication(
             },
         };
         let hash = close_projection_hash(previous);
-        let mut old = previous_proof(&hash).unwrap_or(CloseProjectionSnapshot {
+        let bound = previous_proof(&hash);
+        previous_proof_bound = Some(bound.is_some());
+        let mut old = bound.unwrap_or(CloseProjectionSnapshot {
             projection_hash: hash,
             events: BTreeMap::new(),
         });
@@ -10402,7 +10418,22 @@ fn close_projection_history_for_publication(
         }
         previous_snapshot = Some(old);
     }
+    // Issue #8121: whether a publication carried the compacted close history
+    // forward, and from what. A history that is not inherited is refolded by
+    // the next close recovery.
+    let count = |events: &ProjectedCloseEvents| events.values().map(BTreeMap::len).sum::<usize>();
+    let inherited = count(&accepted);
     collect_projected_close_events(projection, &mut accepted)?;
+    tracing::info!(
+        inherit,
+        previous_proof_bound = ?previous_proof_bound,
+        previous_proof_events = previous_snapshot
+            .as_ref()
+            .map_or(0, |snapshot: &CloseProjectionSnapshot| count(&snapshot.events)),
+        inherited,
+        accepted = count(&accepted),
+        "work close proof prepared for publication"
+    );
     Ok((accepted, previous_snapshot))
 }
 
