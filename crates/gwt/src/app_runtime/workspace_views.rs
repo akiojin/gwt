@@ -4525,6 +4525,78 @@ fn agent_roster_assignment_view(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static ROSTER_BOARD_HISTORY_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length and modification time of every file the Board history is read
+/// from: the segment manifest, the legacy single log and each segment.
+/// `None` when a store cannot be listed, so nothing is reused on its account.
+fn roster_board_history_stamp(project_root: &Path) -> Option<RosterBoardHistoryStamp> {
+    let file = |path: PathBuf| match std::fs::metadata(&path) {
+        Ok(metadata) => Some((path, Some((metadata.len(), metadata.modified().ok())))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+        Err(_) => None,
+    };
+    let mut stamp = vec![
+        file(gwt_core::coordination::coordination_events_manifest_path(
+            project_root,
+        ))?,
+        file(gwt_core::coordination::coordination_events_path(
+            project_root,
+        ))?,
+    ];
+    match std::fs::read_dir(gwt_core::coordination::coordination_events_segments_dir(
+        project_root,
+    )) {
+        Ok(segments) => {
+            let mut segments = segments
+                .map(|segment| file(segment.ok()?.path()))
+                .collect::<Option<Vec<_>>>()?;
+            segments.sort();
+            stamp.extend(segments);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(stamp)
+}
+
+type RosterBoardHistoryStamp = Vec<(PathBuf, Option<(u64, Option<std::time::SystemTime>)>)>;
+type RosterBoardHistory = Arc<Vec<gwt_core::coordination::BoardEntry>>;
+
+/// The whole Board history the roster attributes posts from.
+///
+/// Issue #8121: every roster refresh decoded the complete Board event log.
+/// The decoded history is kept per project and reused while the files it was
+/// read from are unchanged. They are stamped before the read: a post that
+/// lands during it is decoded by this call and once more by the next.
+fn roster_board_entries(project_root: &Path) -> gwt_core::error::Result<RosterBoardHistory> {
+    static HISTORIES: std::sync::OnceLock<
+        Mutex<HashMap<PathBuf, (RosterBoardHistoryStamp, RosterBoardHistory)>>,
+    > = std::sync::OnceLock::new();
+    let histories = HISTORIES.get_or_init(Default::default);
+    let stamp = roster_board_history_stamp(project_root);
+    if let Some(stamp) = &stamp {
+        if let Some((held, history)) = lock_recover(histories).get(project_root) {
+            if held == stamp {
+                return Ok(Arc::clone(history));
+            }
+        }
+    }
+    #[cfg(test)]
+    ROSTER_BOARD_HISTORY_LOADS.with(|loads| loads.set(loads.get() + 1));
+    let history = Arc::new(gwt_core::coordination::load_entries_since(
+        project_root,
+        gwt_core::timestamp::UtcTimestamp::MIN,
+    )?);
+    if let Some(stamp) = stamp {
+        lock_recover(histories).insert(project_root.to_owned(), (stamp, Arc::clone(&history)));
+    }
+    Ok(history)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn agent_roster_view_from_snapshot(
     context: &ProjectContext,
@@ -4965,10 +5037,7 @@ impl AppRuntime {
                 let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()?;
                 let prefs = snapshot.project_snapshot(&context_owned.project_key)?;
                 let sessions = gwt_agent::session_ledger::load_sessions_shared(&sessions_dir)?;
-                let entries = gwt_core::coordination::load_entries_since(
-                    &context_owned.project_root,
-                    gwt_core::timestamp::UtcTimestamp::MIN,
-                );
+                let entries = roster_board_entries(&context_owned.project_root);
                 let complete = entries.is_ok();
                 agent_roster_view_from_snapshot(
                     &context_owned,
@@ -5159,10 +5228,7 @@ impl AppRuntime {
             let event = if let Some(prefs) = prefs {
                 match gwt_agent::session_ledger::load_sessions_shared(&sessions_dir) {
                     Ok(sessions) => {
-                        let entries = gwt_core::coordination::load_entries_since(
-                            &context_owned.project_root,
-                            gwt_core::timestamp::UtcTimestamp::MIN,
-                        );
+                        let entries = roster_board_entries(&context_owned.project_root);
                         let complete = entries.is_ok();
                         let view = if tuning {
                             agent_roster_view_from_snapshot(
@@ -8901,5 +8967,60 @@ mod projection_fingerprint_manifest_tests {
                 .any(|(path, stamp)| *path == gone.join(".claude") && stamp.is_some()),
             "an existing root is stamped path by path"
         );
+    }
+}
+
+#[cfg(test)]
+mod roster_board_history_tests {
+    use super::*;
+    use gwt_core::coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind};
+
+    fn loads() -> usize {
+        ROSTER_BOARD_HISTORY_LOADS.with(std::cell::Cell::get)
+    }
+
+    /// Issue #8121: a roster refresh attributes posts from the whole Board
+    /// history. The history is decoded again only after the Board changed.
+    #[test]
+    fn roster_decodes_the_board_history_only_after_a_post() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let post = |body: &str| {
+            post_entry(
+                &repo,
+                BoardEntry::new(
+                    AuthorKind::Agent,
+                    "agent",
+                    BoardEntryKind::Status,
+                    body,
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            )
+            .unwrap();
+        };
+        post("first");
+
+        let first = roster_board_entries(&repo).unwrap();
+        assert_eq!(first.len(), 1);
+        let before = loads();
+        let again = roster_board_entries(&repo).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(loads(), before, "an unchanged Board is not decoded again");
+
+        post("second");
+        let changed = roster_board_entries(&repo).unwrap();
+        assert_eq!(
+            changed
+                .iter()
+                .map(|entry| entry.body.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"],
+        );
+        assert_eq!(loads(), before + 1, "a new post is decoded");
     }
 }
