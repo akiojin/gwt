@@ -359,7 +359,7 @@ impl CliEnv for DefaultCliEnv {
         // guard. Legacy callers without an execution still need passing,
         // integrity-checked evidence, not just a SHA saved by a failed run.
         if crate::cli::execution_state::load(&self.repo_path)?.is_none() {
-            let session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+            let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
             let evidence =
                 crate::cli::verification_record::evaluate_evidence(&self.repo_path, &session, None);
             if evidence != crate::cli::verification_record::EvidenceStatus::Fresh {
