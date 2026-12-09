@@ -2,7 +2,7 @@
 id: review-window-launch-failure-visibility
 title: レビュー窓が hook 実行前に死んだとき、起動失敗として inbox に出る
 area: monitor
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -69,7 +69,7 @@ B  reconcile が死んだ review pane も束縛し、hook 前の死を launch fa
 
 - **FR-001**: daemon が、launch binding を持たない review window を、review ledger / snapshot の `review_dispatch` 観測から Issue へ解決できるようにする（元は ID なし、転記時に付番。原典の修正案 A）。
 - **FR-002**: reconcile が、初回から死亡した review pane も束縛し、hook 前の死を launch failure として書き込む。通知と snapshot の両到着順で重複計上を防ぎ、生存 pane を先に束縛し、古い死亡 pane で現在の review を閉じない（元は ID なし、転記時に付番。原典の修正案 B と配送記録の確認内容）。
-- **FR-003**: 失敗の文言は、本番の配送経路を通って inbox の行に現れることを受理の条件とする。テスト専用経路で直接書いた記録は受理しない（元は ID なし、転記時に付番。原典 AC-3 の規範内容）。
+- **FR-003**: 上記の経路が**本番の配信経路**で成立する。テストが `record_launch_failed_at` へ直接注入する形では受理しない（元は ID なし、転記時に付番。原典 AC-3 の規範内容）。
 
 ## 受け入れ基準
 
@@ -97,3 +97,4 @@ B  reconcile が死んだ review pane も束縛し、hook 前の死を launch fa
 
 - v1 r1（2026-12-04）：初版。Issue #4923 から転記（#8148 第13弾）。転記時に FR-001〜FR-003 を付番。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #4923 の本文）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（AC-001〜AC-005 の全文、振る舞いの「3 つの機序」、目的の `workspace.ensure failed`・`done` 表示の記述、対象外の Issue #4933、FR-003 の出典付記「原典 AC-4」）。FR-001・FR-002 の文面は変えていない。
+- v3 r1（2026-12-09、#8149）：原典（Issue #4923 の本文、spec 節）と箇条単位で照合し、言い換えで識別子 `record_launch_failed_at` が落ちていた FR-003 を原典 AC-3 の全文へ差し替えた（1 件）。追加 0 件。FR-001・FR-002、AC-001〜AC-005 とほかの節は変えていない。
