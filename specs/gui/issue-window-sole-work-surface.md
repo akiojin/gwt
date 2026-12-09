@@ -2,7 +2,7 @@
 id: issue-window-sole-work-surface
 title: Issue ウィンドウを唯一の作業面とする — Workspace カンバンの廃止と Issue 中心への一本化
 area: gui
-version: 2
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -15,56 +15,157 @@ supersedes_issues:
 
 # Issue ウィンドウを唯一の作業面とする — Workspace カンバンの廃止と Issue 中心への一本化
 
-> 転記注記: 原典は Issue #3885 のコメント格納型 SPEC（spec=コメント ID 5519897681、2026-09-03）。FR-001〜FR-025 と FR-003a は原典 ID を保持する（原典では FR-013・FR-010 が FR-025 の後に置かれている。ID の並びは原典どおりとし、内容は変更しない）。原典の受け入れ基準は文書出現順が AC-1, AC-2, AC-2a, AC-3〜AC-8, AC-11, AC-12, AC-14〜AC-28, AC-13, AC-9, AC-10 と乱れているため、出現順に AC-001〜AC-029 へ対応づけ、各行に原典 ID を併記した（原典のチェック欄は持ち越さない）。原典末尾の「Issue #6141」節は #6141 側の受け入れ（AC-1〜AC-3）を持つため参照に留める。原典に独立した非機能要件の節はないため「なし」と明記する。状態注記: Issue は not_planned でクローズされているが、クローズ理由は不採用ではない。最終 PM 記録（2026-09-07、コメント ID 5564810975）によれば、Monitor の launch 対象から外すためのクローズであり、「設計・plan・tasks の正本としての役割は変わらず、実装は #4082 が Phase ごとに進める」。Phase 1 と Phase 2b（PR #4010）は配信済み。本転記はこの状態をそのまま保持する。
+> 転記注記: 原典は Issue #3885 のコメント格納型 SPEC（spec=コメント ID 5519897681、作成 2026-09-03、最終更新 2026-10-23）。機能要件 FR-001〜FR-025 と FR-003a（26 件）は原典の ID と文面を保持する。原典での並びは FR-001〜FR-009、FR-011、FR-012、FR-014〜FR-025、FR-013、FR-010 の順（FR-003a は FR-003 の直後）であり、本ファイルもその並びのまま置く。原典の受け入れ基準（29 件）は文書出現順が AC-1, AC-2, AC-2a, AC-3〜AC-8, AC-11, AC-12, AC-14〜AC-28, AC-13, AC-9, AC-10 であり、この出現順に AC-001〜AC-029 へ対応づけた（原典 AC-1・AC-2・AC-2a・AC-3〜AC-8 → AC-001〜AC-009、原典 AC-11・AC-12 → AC-010・AC-011、原典 AC-14〜AC-28 → AC-012〜AC-026、原典 AC-13 → AC-027、原典 AC-9 → AC-028、原典 AC-10 → AC-029）。各行に原典 ID を併記する。原典由来の FR・AC・振る舞いの文中にある「AC-12」「FR-021」などの番号は原典の番号である。原典のチェック欄は持ち越さない（2026-12-08 時点の原典では 29 件すべて未チェック）。原典の成功基準と、原典末尾の「Issue #6141: CLOSED と残存セッションの整合」節（ID を持たない箇条書き）は「振る舞い」に原文のまま収めた。FR-026〜FR-045 と AC-030〜AC-038 は原典コメントではなく Issue #7007 の設計項目から後で統合したものである。原典に独立した非機能要件の節はないため「なし」と明記する。状態注記: Issue は not_planned でクローズされているが、クローズ理由は不採用ではない。最終 PM 記録（2026-09-07、コメント ID 5564810975）によれば、Monitor の launch 対象から外すためのクローズであり、「設計・plan・tasks の正本としての役割は変わらず、実装は #4082 が Phase ごとに進める」。Phase 1 と Phase 2b（PR #4010）は配信済み。本転記はこの状態をそのまま保持する。
 
 ## 目的と対象範囲
 
-gwt の作業面は Issue ウィンドウと Workspace カンバン（ブランチ単位）の 2 系統に分かれており、同じ作業が 2 つの面に分散して表示される。本仕様は Workspace カンバンを廃止し、Issue ウィンドウを唯一の作業面として一本化する。Workspace タブが持っていた情報（ブランチの状態・lane 分類）は、Issue 一覧のフィルタとセクションとして再構成する。#3671（Issue ウィンドウを主面とする）の上に立つ仕様であり、その中核は維持する。
+v9.85.0 時点の GUI には、作業対象を並べる面が 2 つある。
+
+- **Issue タブ**: GitHub Issue を単位とした一覧。Issue Monitor の queue / active / autonomous の操作、REGISTER & LAUNCH、選択した Issue の詳細（branch / work / session、CONTINUE WORK / RESUME / LAUNCH AGENT / WINDOWIZE）、および #3671 で追加された自動起動 agent のターミナルプレビューを持つ。
+- **Workspace タブ**: ブランチ（worktree）を単位としたカンバン。lane は running / paused / needs_attention / remote / closed。branch cleanup、Issue に紐づかないブランチの Start Work、resume picker を持つ。
+
+ユーザー評価（2026-09-01、v9.85.0 出荷直後）:
+
+- 「Issue や Workspace が異様に使い勝手や見た目がわかりにくい」「Workspace は不要」
+- 「今のプレビュー表示もかなりわかりにくい」
+- 「Issue を選択状態にしないと、どれが起動しているのかもわからない。リスト表示されている段階でプレビュー表示された方が良い」
+
+インタビューで確定した主因:
+
+1. ターミナルが Issue 詳細ペインに埋め込まれていて、何の窓かが把握しづらい
+2. バッジとボタンが多すぎて状態が読めない（LAUNCHED / AUTO-MERGE / GWT-SPEC / Active / RUNNING / CONTINUE WORK / RESUME / LAUNCH AGENT / WINDOWIZE が同時に並ぶ）
+3. どの agent がどこにいるかの全体像が無い（6 件稼働していても 1 件ずつ Issue を開かないと見えない）
+
+本仕様は、Workspace タブを Issue ウィンドウへ統合して Issue ウィンドウを唯一の作業面とし、稼働中 agent の状態を一覧の段階で読めるようにする（原典の題は「Issue ウィンドウを唯一の作業面にする — Workspace タブ統合とリスト内 agent プレビュー」）。原典は本仕様を、Issue #3671（Issue Monitor 自動起動をキャンバス外プレビューにする。出荷済み）の可視化と面の統合と位置づける。
 
 ## 対象外
 
-- プレビュー配置そのもの（`WindowPlacement::IssuePreview`）の廃止。#3671 の中核は維持する。
-- Issue に紐づかないブランチの扱いの全面再設計（Start Work 経路は既存のものを維持する）。
+- Issue Monitor の起動ロジック（queue / max_active / quota hold）の変更
+- プレビュー配置そのもの（`WindowPlacement::IssuePreview`）の廃止。#3671 の中核は維持する
+- Board / Work の運用ルール
 
 ## 用語
 
-- **Issue ウィンドウ**: Issue 詳細と操作可能ターミナルを組にした窓。主バッジ・タイトル・状態依存の操作を持つ。
-- **セクション**: Issue 一覧を state 別に分けた表示単位（稼働中 / 要対応 / キュー / 完了）。
+- **Issue 行**: 一覧に並ぶ 1 Issue。primary unit。
+- **Work**: その Issue に対する起動（branch / worktree / session を束ねる）。用語裁定は既存どおり Workspace=ブランチの場 / Work=起動 / Session=会話。
+- **status row**: リスト表示の各 Issue 行に常時出る軽量表示。agent 名・状態（RUNNING / IDLE / WAITING / ERROR）・最終出力 1 行・経過時間。読み取り専用で xterm を埋め込まない。
+- **agent terminal**: 操作可能なターミナル。キー入力・ペースト・スクロールを受け付け、キャンバス上のウィンドウと同じ PTY に接続する。**分割表示の組と、切り出した Issue ウィンドウにだけ置く**（リスト行には置かない）。旧称「プレビュー」は使わない。
+- **Other**: Issue に紐づかないブランチの折り畳み群。
+- **Issue ウィンドウ（分離時）**: WINDOWIZE で一覧から切り出したときにキャンバスに出る、**Issue の詳細と agent ターミナルを 1 枚に組んだウィンドウ**。agent ターミナルだけの裸のウィンドウは Issue 起点の作業には使わない。
 
 ## 振る舞い
 
-- シナリオ 1: ユーザーは Issue 一覧から作業対象を選び、Issue ウィンドウで詳細確認とターミナル操作を完結できる。Workspace カンバンを経由する必要はない。
-- シナリオ 2: 旧 Workspace カンバンの lane（running / paused / needs_attention / remote / closed）で絞っていた作業は、Issue 一覧のフィルタで同じ絞り込みができる。
-- シナリオ 3: Issue 一覧は稼働中 1 件・needs_human 1 件・queued 2 件・merged 1 件・closed 1 件の fixture で、セクションが 稼働中 → 要対応 → キュー → 完了 の順に並び件数が一致する。
+原典のユーザーシナリオと受け入れシナリオ（US-1〜US-16。並びは原典どおり）。
+
+- **US-1: 一覧を見るだけで、どの Issue で agent が動いているか分かる**
+  - Given: Issue Monitor が 3 件を自動起動している
+  - When: Issue ウィンドウを開く（何も選択しない）
+  - Then: 稼働中の 3 行に status row が表示され、agent 名・状態（RUNNING / IDLE / WAITING / ERROR）・最終出力行が一覧の段階で読める。入力したいときは分割表示に切り替えるか、その行を切り出す
+- **US-2: 1 つの面で Issue と非 Issue ブランチの両方を扱える**
+  - Given: Issue に紐づく worktree が 5 つ、紐づかないブランチ（手動 Start Work、detached、remote のみ）が 3 つある
+  - When: Issue ウィンドウを開く
+  - Then: 5 つは各 Issue 行に branch / work / session として展開され、3 つは一覧末尾の「Other」群に折り畳まれて表示される。Workspace タブは存在しない
+- **US-3: 状態と次の操作が一目で分かる**
+  - Given: 任意の Issue 行
+  - When: 行を見る
+  - Then: 状態は 1 つの主バッジ（例: RUNNING / QUEUED / NEEDS HUMAN / MERGED）で表され、操作ボタンはその状態で意味を持つ 1〜2 個だけが表示される。AUTO-MERGE / GWT-SPEC などの属性は主バッジと視覚的に区別された副情報として表示される
+- **US-4: 稼働 agent をキャンバスに出したいときだけ出せる**
+  - Given: 分割表示で稼働中の agent
+  - When: preview の WINDOWIZE を押す
+  - Then: 通常のキャンバスウィンドウとして開き、ミニマップにも描画される。分割表示側は「キャンバスで表示中」の状態表示に変わり、入力はキャンバス側で受ける（同一 PTY への二重入力を起こさない）
+- **US-7: リスト表示と分割表示を切り替えられる**
+  - Given: 稼働中の Issue が 3 件ある Issue ウィンドウ
+  - When: 表示モードをリストから分割に切り替える
+  - Then: 3 件が「Issue 詳細＋操作可能なターミナル」の組として並び、その場で入力できる。リストに戻すと status row の一覧に戻り、PTY 接続は維持される
+- **US-6: 切り出したときも Issue と agent が 1 枚で見える**
+  - Given: 一覧で稼働中の Issue 行
+  - When: WINDOWIZE で切り出す
+  - Then: キャンバスに出るのは agent ターミナル単体ではなく、上部に Issue の主バッジ・タイトル・状態依存の操作、下部に操作可能なターミナルを持つ **1 枚の Issue ウィンドウ**。一覧に戻すと同じ行に折り畳まれる（同一 PTY、スクロールバック保持）
+- **US-5: Workspace タブにしか無かった操作が失われない**
+  - Given: branch cleanup / 非 Issue ブランチの Start Work / resume picker
+  - When: Issue ウィンドウ（Other 群のメニュー、または行のオーバーフローメニュー）から実行する
+  - Then: 同じ結果が得られる
+- **US-8: 今見るべき Issue が一覧の先頭に集まっている**
+  - Given: 稼働中 1 件、needs_human 1 件、queued 2 件、merged 1 件、closed 1 件がある
+  - When: Issue ウィンドウを開く（OPEN フィルタ）
+  - Then: 稼働中 → 要対応 → キュー の順にセクションが並び、各見出しに件数が出る。ALL に切り替えると完了が 4 番目に現れ、CLOSED では完了だけが表示される
+- **US-9: キューの順番がそのまま見える**
+  - Given: queue_position 1〜3 の Issue がある
+  - When: キューセクションを見る
+  - Then: 行が queue_position 順に並び、↑↓ はキューの行にだけあり、押すと `reorder_issue_monitor_issues` の順序が変わって一覧も追従する
+- **US-10: SPEC の子 Issue が親の下にまとまる**
+  - Given: gwt-spec Issue #A と、本文の Related SPECs が #A を指す子 Issue が 3 件（2 件は #A と同じキュー、1 件は稼働中）
+  - When: 一覧を見る
+  - Then: キューでは #A の直下に 2 件が入れ子で表示され折り畳める。稼働中の 1 件は稼働中セクションに出て隠れない。#A の開閉ボタンに「3 件: 稼働中 1 / キュー 2」が示され、折り畳みは reload 後も維持される
+- **US-11: 横並びでも同じ分類で見られる**
+  - Given: Sections レイアウトの Issue ウィンドウ
+  - When: Columns に切り替える
+  - Then: 稼働中 / 要対応 / キュー / 完了 の 4 列が横に並び、各行は同じ表示（バッジ・副情報・操作・status row）のまま。reload 後も Columns が維持される
+- **US-12: 稼働中だけが詳しく、他は 1 行**
+  - Given: 稼働中 1 件とキュー 5 件
+  - When: 一覧を見る
+  - Then: 稼働中の行だけ status row 付きで展開され、他の 5 行は 1 行の compact 表示になる。どの行も主バッジ 1・副情報 2 以下・操作 2 以下
+- **US-13: 操作帯が 2 段で、一覧が主役になる**
+  - Given: Monitor 稼働中（Active 1/3、Queue 6）で Issue ウィンドウを既定サイズで開く
+  - When: 操作帯を見る
+  - Then: 操作帯は 2 段（Issue 操作 / Monitor 帯）だけで、一覧に 400px 以上の高さが残る。設定内容は ⚙ の tooltip、cached 件数は ↻ の tooltip で読める。エラーは操作帯に行として現れず、Monitor 帯の状態ピルが ⚠ になる
+- **US-14: 新規 Issue の登録がポップオーバーで完結する**
+  - Given: Issue ウィンドウ
+  - When: 「＋ New」を押して title を入れ Register & launch を押す
+  - Then: ポップオーバーが閉じ、登録した Issue がキューセクションに現れる。常時表示の入力欄は無い
+- **US-15: 詳細ペインで受け入れ基準と次の操作が最初に見える**
+  - Given: 稼働中の Issue 行を選択
+  - When: 詳細ペインを見る
+  - Then: 番号＋ブランチ、タイトル、Running ピル（agent 名・PR・CI）、操作帯（Open window / Move to top / ⋯）、AC 進捗（3 / 7）とチェックリストがスクロール無しで見え、本文は見出しだけ折り畳まれ、Related work が末尾にある
+- **US-16: ウィンドウの大きさと分割を自分で決められる**
+  - Given: Issue ウィンドウを初めて開く
+  - When: 分割ハンドルをドラッグし、ウィンドウを 900px 未満まで縮める
+  - Then: 既定 960×640 で開き、720×480 未満には縮まず、分割比率が reload 後も維持され、900px 未満では一覧 / 詳細がタブ切替になる
+
+原典の成功基準。
+
+- Issue ウィンドウを開いた直後（無選択）に、稼働中 agent の一覧と各 agent の最終出力行が読める。分割表示または切り出しでその場で入力できる。
+- Workspace タブが存在せず、旧タブの全操作が Issue ウィンドウから到達できる。
+- Issue 行あたりの同時表示バッジが主 1 ＋副 2 以下、ボタンが 2 個以下になる。
+- ミニマップに「見えないウィンドウ」が描画されない。
+- Issue 起点で稼働している agent について、キャンバス上に Issue 情報を持たない裸のターミナルウィンドウが存在しない。
+- 本 SPEC の受け入れシナリオを headed ブラウザ E2E（dark / light）で全件通過する。
+
+原典末尾の「Issue #6141: CLOSED と残存セッションの整合」節。
+
+- CLOSED / merged / released でも生存 agent session がある Issue は Active に表示し、Closed 副情報と回収待ちの理由を示す。生存していない Issue は Done に残す。強制終了は行わない。
+- Monitor 帯の Active 分子は、現在の Active 列に分類される Issue 件数と同じ集合から計算する。agent capacity の上限と実稼働集計は維持し、説明に区別を明記する。
+- ERROR 主バッジの hover / 詳細には Issue Monitor の具体的な error_message を示し、原因が無い場合は未提供であることを明示する。
+- 受け入れ: Issue #6141 AC-1〜AC-3 を frontend regression と実 Chromium headed dark/light、console/page error ゼロで検証する。
 
 ## 機能要件
 
-- **FR-001**: Workspace カンバンを廃止し、Issue ウィンドウを唯一の作業面とする。
-- **FR-002**: Workspace タブの表示を撤去する。
-- **FR-003**: ブランチ単位の情報は Issue を経由して参照できる形に再構成する。
-- **FR-003a**: （原典の枝番 ID を保持）FR-003 の補足。移行時に既存のブランチ関連操作（branch cleanup 等）の到達経路を失わない。
-- **FR-004**: Issue 一覧が作業の入口として完結する。
-- **FR-005**: Issue ウィンドウは Issue 詳細と操作可能ターミナルを組として表示する。
-- **FR-006**: Issue ウィンドウの操作は Issue の状態に依存して出し分けられる。
+- **FR-001**: Workspace タブを削除し、Issue ウィンドウのタブは Issue のみとする（RUN ボタンは維持）。
+- **FR-002**: Issue 一覧の各行に、その Issue で稼働中の agent の status row（agent 名・状態・最終出力 1 行・経過時間）を選択状態に依存せず常時表示する。リスト行には xterm を埋め込まない（描画コストとフォーカス混乱の回避）。
+- **FR-003**: 操作可能な agent terminal は分割表示の組（FR-014）と切り出した Issue ウィンドウ（FR-011）にだけ置く。キー入力・ペースト・スクロールを受け付け、拡大・縮小で PTY 接続とスクロールバックを失わない。
+- **FR-003a**: 分割表示の組と切り出した Issue ウィンドウが同一 PTY を表示するとき、入力を受けるのはフォーカスのある 1 面だけとし、もう一方は表示のみに切り替わる。
+- **FR-004**: Issue に紐づかないブランチ（worktree / remote / detached）は一覧末尾の「Other」群に折り畳んで表示する。既定は折り畳み。
+- **FR-005**: Workspace タブの branch cleanup / 非 Issue ブランチの Start Work / resume picker を、Other 群のメニューまたは行のオーバーフローメニューへ移設する。
+- **FR-006**: Issue 行の状態表示を「主バッジ 1 つ＋副情報」に整理し、操作ボタンは現在の状態で有効なものだけを表示する。
 - **FR-007**: Workspace カンバンの lane（running / paused / needs_attention / remote / closed）は Issue 一覧のフィルタとして提供する。
-- **FR-008**: フィルタの分類は monitor 状態から一意に決まる。
-- **FR-009**: Issue に紐づかないブランチの Start Work 経路を維持する。
-- **FR-010**: （原典では FR-025 の後に配置）既存の resume picker の経路を維持する。
-- **FR-011**: WINDOWIZE の出力を「Issue ウィンドウ」（主バッジ・タイトル・状態依存の操作＋操作可能ターミナル）に置き換える。`PersistedWindowState.linked_issue_number` を placement から独立した恒久フィールドとして追加する。
-- **FR-012**: 非 Issue session の裸ターミナルを維持する（`linked_issue_number` が None の窓はヘッダを持たない）。
-- **FR-013**: （原典では FR-025 の後に配置）一覧とウィンドウの間の状態引き継ぎで PTY・スクロールバック・選択状態を失わない。
-- **FR-014**: Issue ウィンドウはリスト表示と分割表示の 2 モードを持ち、ユーザーが切り替えられる。リスト表示は Issue 一覧（各行に status row）で、これは廃止しない。分割表示は稼働中の Issue ごとに「Issue 詳細＋ターミナル」の組を並べて表示する。切り替えで PTY・スクロールバック・選択状態を失わない。
-- **FR-015**: Issue 一覧の行は状態に応じた表示（status row）を持つ。
-- **FR-016**: Issue 一覧は state 別の 4 セクション（稼働中 / 要対応 / キュー / 完了）にこの順で分けて表示する。所属は monitor 状態・Work attention・agent face・Issue state から一意に決め（`issueSectionKey`）、優先順位は 稼働中 > 要対応 > キュー > 完了。GitHub 上で closed の Issue は常に完了に置く。行コンテキスト計算は `issueRowContext` に集約し、セクション描画は見出し＋件数を持ち、空セクションは非表示とする。
-- **FR-017**: セクションの分類と件数は表示と一致する。
-- **FR-018**: Monitor 帯は状態ピル・Active・Queue・Autonomous トグル・Max stepper・Start⇄Stop・設定（⚙）を 1 段に集約する。
-- **FR-019**: 操作帯は 2 段構成とし、状態表示と操作を分ける。
-- **FR-020**: 設定コピーと status は tooltip へ移し、常時表示の情報量を抑える。
-- **FR-021**: 操作帯の再構成後も既存の操作（Start/Stop・Autonomous 切替・Max 変更）が全て到達可能である。
-- **FR-022**: 行・詳細・Monitor 帯で状態の副情報の生成を共通化する。
-- **FR-023**: hook 由来の `last_activity_at` を Monitor inbox から Knowledge projection へ配信し、稼働中の順序に使えるようにする。
-- **FR-024**: 状態表示の語彙（`MONITOR_STATE_VIEWS` の label）を統一し、行・詳細・Monitor 帯が同じ関数を使う。
-- **FR-025**: 本仕様の移行で既存の Issue 操作（cleanup / Start Work / resume / child close / remote dedup）の到達性を失わない。
+- **FR-008**: `IssuePreview` 配置のウィンドウはミニマップに通常ウィンドウとして描画しない。WINDOWIZE 後のウィンドウは描画する。
+- **FR-009**: ステータスバーの RUNNING 件数からプレビュー配置の内訳が判別できる。
+- **FR-011**: WINDOWIZE で切り出すウィンドウは Issue 詳細（主バッジ・タイトル・状態依存の操作 2 個以下）と agent ターミナルを 1 枚に組んだ「Issue ウィンドウ」とし、agent ターミナル単体の裸ウィンドウは Issue 起点の作業では生成しない。
+- **FR-012**: 一覧の行と分離した Issue ウィンドウは同じ Issue の 2 つの表示形態であり、状態・PTY・スクロールバックを共有する。分離 → 一覧への戻しで情報を失わない。
+- **FR-014**: Issue ウィンドウは **リスト表示** と **分割表示** の 2 モードを持ち、ユーザーが切り替えられる。リスト表示は Issue 一覧（各行に status row）で、これは廃止しない。分割表示は稼働中の Issue ごとに「Issue 詳細＋ターミナル」の組を並べて表示する。切り替えで PTY・スクロールバック・選択状態を失わない。
+- **FR-015**: agent ウィンドウのタイトルバーから「agent 停止」ボタンを撤去する。同じ位置に **最小化** ボタン（Issue プレビューへ戻す）を置き、押すとウィンドウがキャンバスから消えて元の Issue 行の inline preview（status row）に戻る。PTY・スクロールバック・選択状態は保持し、AC-12 と同じ経路を使う。**Issue ポップアップ** ボタンは最小化ボタンの隣に置き、押すとその agent が担当する Issue の詳細を開く。agent の停止は Issue 行の ⋯ メニューからのみ行える（ユーザー指示 2026-09-03）。
+- **FR-016**: Issue 一覧は state 別の 4 セクション（稼働中 / 要対応 / キュー / 完了）にこの順で分けて表示する。所属は monitor 状態・Work attention・agent face・Issue state から一意に決め（`issueSectionKey`）、優先順位は 稼働中 > 要対応 > キュー > 完了。GitHub 上で closed の Issue は常に完了に置く。
+- **FR-017**: キューセクションは Issue Monitor の queue_position 順に並べ、↑↓ の並べ替えはキューセクションの行にだけ表示する。稼働中は最終活動（Work updated_at / runtime state 変化時刻）降順、要対応は深刻度（failed > needs_human > blocked > Work attention）→受信順、完了は受信順（サーバ sort または検索関連度）とし、検索中もセクション分けを維持する。
+- **FR-018**: Issue 本文「## Related SPECs」の先頭参照から `parent_spec` を導出し、同一セクションに親 gwt-spec 行があるときは子 Issue をその直下に入れ子（折り畳み可能、既定は展開）で表示する。親が別セクションにある子は自分の state のセクションにそのまま表示し、親行は子の件数と内訳（稼働中 / キュー / 完了）を開閉ボタンに示す。折り畳み状態は viewer ごとに永続化する。
+- **FR-019**: 同じ 4 セクションを横並びの列として描画する Columns レイアウトを持ち、Sections ⇄ Columns の切替を OPEN / CLOSED / ALL の隣に置く。選択は viewer ごとに永続化し、既定は Sections。行の DOM は両レイアウトで同一とし、列間の drag & drop は提供しない。
+- **FR-020**: status row を持つ行（agent face のある稼働中の行）だけを展開表示し、それ以外の行は 1 行の compact 表示（主バッジ・タイトル・副情報 2 以下・操作 2 以下 ＋ オーバーフロー）とする。FR-006 の上限は両表示で不変。
+- **FR-021**: Issue ウィンドウの操作帯を 2 段に固定する。1 段目は 見出し / 検索 / OPEN・CLOSED・ALL / Sections⇄Columns / 「＋ New」 / ↻、2 段目は Monitor 帯（状態ピル: running / stopped / quota hold / ⚠ error、Active x/y、Queue n、Autonomous トグル、Max active stepper、Start⇄Stop、⚙ Agent settings）とする。監視 summary 行・settings copy 行・quick register 行・error alert 行・status 行は常時表示から撤去し、settings copy は ⚙ の tooltip、status（cached 件数・refreshed 時刻）は ↻ の tooltip に移す。未設定時のみ Monitor 帯に「Set up agent」ボタンを出す（ユーザー裁定 2026-09-03）。
+- **FR-022**: Quick register は「＋ New」ボタンのポップオーバー（title 入力、auto-merge チェック、Register / Register & launch）に移し、常時表示の入力欄を持たない。Issue ウィンドウ内の error alert 行は撤去し、エラーは SPEC #3206 FR-017 の集約通知へ送る。Monitor 帯の状態ピルが ⚠ になり hover で最新エラー 1 行を表示する。
+- **FR-023**: 詳細ペインは 3 層見出し（番号＋ブランチ → タイトル 2 行まで → 状態ピル 1 つ＋補助: PR / CI / ラベル）、状態別の操作帯 1 本（最大 3 ＋ ⋯: queue = Launch now / Move to top / ⋯、running = Open window / Move to top / ⋯(Requeue, Stop)、done = Open PR）、受け入れ基準ブロック（進捗 done/total ゲージ付き）を先頭、本文セクションは見出しのみ折り畳み（Summary だけ既定展開）、Related work（PR / window / worktree を 1 行ずつ）を末尾、の順で構成する。空状態は「Select an Issue」と 1 行のヒント。状態ピルの語は行の主バッジと同一語彙を使う。
+- **FR-024**: 状態語彙を行・詳細・Monitor 帯で統一する。queued → キュー順の数字「#n」、not_ready → Missing AC、hold_excluded → Held（副情報に理由）、launching / launched → Running（副情報に agent 名・経過時間・PR）、needs_human → Needs you（副情報に決める事項）、blocked_by_claim → Waiting on #N、launch_failed / agent_failed → Failed（副情報に launch / agent と理由 1 行）、merged / released → Done（副情報に Merged vX / Released vX）、skipped → Skipped。ボタン語は Start → Start monitor、Autonomous: OFF → トグル「Autonomous」、⚡ Register & Launch → ＋ New。表示は英語のまま。
+- **FR-025**: Issue ウィンドウの既定サイズを 960×640、最小サイズを 720×480 とし（`preset.rs` に Issue 面固有の既定を持つ）、一覧 / 詳細の分割をドラッグ可能（一覧 320px / 詳細 360px を下限）にして比率を viewer ごとに永続化する。幅 900px 未満では一覧 / 詳細のタブ切替（行クリックで詳細タブへ、← で一覧へ）に落とす。初期配置は前回 geometry の復元を維持し、初回のみキャンバス左上に寄せて agent ウィンドウの既定位置と重ねない。
+- **FR-013**: Issue に紐づかない session（Other 群から起動したもの）は従来どおり agent ターミナル単体のウィンドウでよい。
+- **FR-010**: 全 UI は Operator Design System の token のみで実装し、dark / light 両テーマで headed ブラウザ E2E を通す。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B12）
 
@@ -74,7 +175,7 @@ gwt の作業面は Issue ウィンドウと Workspace カンバン（ブラン�
 - **FR-027**: セッションの状態・活動（活動ドット＋Tokens/min）・出力への導線は、課題の一覧の行と課題詳細に持たせる。ターミナル表示の導線は「課題詳細」と「エージェント画面」の2系統とする（#7007 項目137）
 - **FR-028**: 待ち行列（開始待ち）は課題側に置く。課題の優先度＝待ち行列の順序とし、開始待ちの課題は課題一覧の中でその状態として見える形にする。手動で待ち行列に入れる導線も課題の一覧・詳細に置く（#7007 項目137）
 - **FR-029**: 課題の段階とセッションの状態は語彙を統一する（段階の「待ち」は「開始待ち」、「実装中」は「実行中」とし、見出し集計・段階・フィルタ・バッジの対応が読める形にする）（#7007 項目137）
-- **FR-030**: 課題一覧では、全課題と全セッションの状態が見える形とする（#7007 項目136の要件の引き継ぎ）。子課題のセッションの見せ方は、課題一覧では所属テーマの表示（項目115）＋行クリックで扱う（カンバン前提の論点は、カンバン自体の廃止で消滅する）（#7007 項目137）
+- **FR-030**: 課題一覧では、全課題と全セッションの状態が見える形とする（#7007 項目136の要件の引き継ぎ）。絞り込みは並び順とフィルタで行い、存在自体を隠さない。開始待ち（待ち行列）・実行中・入力待ち・止まっている・完了のいずれの状態もたどれるようにする（#7007 項目136 の文。v4 で補った）。子課題のセッションの見せ方は、課題一覧では所属テーマの表示（項目115）＋行クリックで扱う（カンバン前提の論点は、カンバン自体の廃止で消滅する）（#7007 項目137）
 - **FR-031**: ターミナル表示は入力できる実ターミナルとし、課題ごとに現行セッションは1つとする。過去のセッションは課題の履歴とエージェント履歴から開く（#7007 項目137の項目192・193による補足。項目192・193自体はバッチ B17 で変換される）
 - **FR-032**: 課題の一覧の行と課題詳細（その課題のターミナル表示を含む）に、その課題を担当しているエージェント名を表示する（アバターを併記する）。課題・担当エージェント・ターミナル表示の関係が分かる形にする。PM は担当表示の対象にしない（項目68）（#7007 項目61）
 - **FR-033**: 一本化後の課題画面は、基本を一覧（リスト）とし、カンバン形式にこだわらない。課題の行にセッションの状態・活動を持たせる（#7007 項目139）
@@ -98,35 +199,35 @@ gwt の作業面は Issue ウィンドウと Workspace カンバン（ブラン�
 
 ## 受け入れ基準
 
-- **AC-001**: Workspace カンバンが廃止され、Issue ウィンドウが唯一の作業面になる（検証方法：原典 AC-1）。
-- **AC-002**: Workspace タブが表示されない（検証方法：原典 AC-2）。
-- **AC-003**: ブランチ情報が Issue 経由で参照できる（検証方法：原典 AC-2a）。
-- **AC-004**: Issue 一覧から作業が完結する（検証方法：原典 AC-3）。
-- **AC-005**: Issue ウィンドウに詳細とターミナルが組で表示される（検証方法：原典 AC-4）。
-- **AC-006**: 状態依存の操作出し分けが機能する（検証方法：原典 AC-5）。
-- **AC-007**: 旧 lane が Issue 一覧のフィルタとして機能する（検証方法：原典 AC-6）。
-- **AC-008**: フィルタ分類が monitor 状態から一意に決まる（検証方法：原典 AC-7）。
-- **AC-009**: Issue に紐づかないブランチの Start Work が機能する（検証方法：原典 AC-8）。
-- **AC-010**: WINDOWIZE の出力が Issue ウィンドウに置き換わる（検証方法：原典 AC-11）。
-- **AC-011**: 非 Issue session の裸ターミナルが維持される（検証方法：原典 AC-12）。
-- **AC-012**: リスト表示と分割表示が切り替えでき、状態が保持される（検証方法：原典 AC-14）。
-- **AC-013**: Issue 一覧の行に status row が表示される（検証方法：原典 AC-15）。
-- **AC-014**: セクションが 稼働中 → 要対応 → キュー → 完了 の順に並び件数が一致する（検証方法：原典 AC-16）。
-- **AC-015**: 空セクションが非表示になる（検証方法：原典 AC-17）。
-- **AC-016**: closed の Issue が常に完了セクションに置かれる（検証方法：原典 AC-18）。
-- **AC-017**: Monitor 帯に状態ピル・Active・Queue・Autonomous・Max・Start⇄Stop・⚙ が集約される（検証方法：原典 AC-19）。
-- **AC-018**: 操作帯が 2 段構成になる（検証方法：原典 AC-20）。
-- **AC-019**: 設定コピーと status が tooltip へ移る（検証方法：原典 AC-21）。
-- **AC-020**: 既存の操作が全て到達可能である（検証方法：原典 AC-22）。
-- **AC-021**: 操作帯の再構成が contract test で固定される（検証方法：原典 AC-23）。
-- **AC-022**: 状態の副情報生成が共通化される（検証方法：原典 AC-24）。
-- **AC-023**: `last_activity_at` が Knowledge projection へ配信される（検証方法：原典 AC-25）。
-- **AC-024**: 状態語彙が統一され行・詳細・Monitor 帯が同じ関数を使う（検証方法：原典 AC-26）。
-- **AC-025**: 既存の Issue 操作の到達性が失われない（検証方法：原典 AC-27）。
-- **AC-026**: 移行後も既存テストが回帰なく通る（検証方法：原典 AC-28）。
-- **AC-027**: `linked_issue_number` が None の窓に Issue ヘッダが付かない（検証方法：原典 AC-13）。
-- **AC-028**: セクション所属の優先順位（稼働中 > 要対応 > キュー > 完了）が fixture で確認できる（検証方法：原典 AC-9）。
-- **AC-029**: 分割表示で稼働中 Issue ごとに詳細＋ターミナルの組が並ぶ（検証方法：原典 AC-10）。
+- **AC-001**: Issue ウィンドウのタブから Workspace が消え、Issue タブのみになっていることを headed E2E で確認する。（検証方法：原典 AC-1）
+- **AC-002**: 自動起動 3 件の状態で Issue ウィンドウを開き、無選択のまま 3 行に status row（agent 名・状態・最終行・経過時間）が表示され、リスト行に xterm が埋め込まれていないことを確認する。（検証方法：原典 AC-2）
+- **AC-003**: 分割表示の組と切り出した Issue ウィンドウで同じ PTY を表示しているとき、入力を受けるのはフォーカスのある 1 面だけで、二重入力が発生しないことを確認する。（検証方法：原典 AC-2a）
+- **AC-004**: Issue に紐づかないブランチが「Other」群に折り畳まれ、展開すると branch cleanup と Start Work が実行できることを確認する。（検証方法：原典 AC-3）
+- **AC-005**: 旧 Workspace の resume picker が Issue ウィンドウから到達でき、同じ結果になることを確認する。（検証方法：原典 AC-4）
+- **AC-006**: 任意の Issue 行で主バッジが 1 つ、副情報が 2 つ以下、操作ボタンが 2 個以下であることを確認する。（検証方法：原典 AC-5）
+- **AC-007**: 旧 lane（running / paused / needs_attention / remote / closed）が Issue 一覧のフィルタとして機能することを確認する。（検証方法：原典 AC-6）
+- **AC-008**: `IssuePreview` 配置のウィンドウがミニマップに描画されず、WINDOWIZE 後は描画されることを確認する。（検証方法：原典 AC-7）
+- **AC-009**: ステータスバーの RUNNING 表示からプレビュー配置の内訳が判別できることを確認する。（検証方法：原典 AC-8）
+- **AC-010**: 稼働中の Issue 行を WINDOWIZE すると、Issue 詳細と操作可能なターミナルを 1 枚に組んだ Issue ウィンドウがキャンバスに出ることを確認する。裸のターミナルウィンドウが生成されないこと。（検証方法：原典 AC-11）
+- **AC-011**: 分離した Issue ウィンドウを一覧へ戻したとき、同じ行に折り畳まれ、PTY 接続とスクロールバックが保持されることを確認する。（検証方法：原典 AC-12）
+- **AC-012**: Issue ウィンドウでリスト表示と分割表示を切り替えられ、分割表示では稼働中 agent のターミナルが操作可能で、リスト表示では status row が出ること、、切り替え前後で PTY・スクロールバック・選択状態が保持されることを確認する。リスト表示が既定であること。（検証方法：原典 AC-14）
+- **AC-013**: agent ウィンドウのタイトルバーに停止ボタンが無く、同位置の最小化ボタンで元の Issue 行の inline preview に戻ること（PTY / スクロールバック / 選択状態が保持される）、隣の Issue ポップアップボタンで担当 Issue の詳細が開くこと、停止が ⋯ メニューからのみ行えることを headed E2E（dark / light）で確認する。（検証方法：原典 AC-15）
+- **AC-014**: 稼働中 1 / needs_human 1 / queued 2 / merged 1 / closed 1 の fixture で、セクションが 稼働中 → 要対応 → キュー → 完了 の順に並び件数が一致すること、CLOSED では完了のみ、ALL では 4 セクションになることを確認する。（検証方法：原典 AC-16）
+- **AC-015**: キューセクションの行が queue_position 順であり、↑↓ がキューの行にだけ存在し、押下で送られる `reorder_issue_monitor_issues.issue_numbers` がキュー順であることを確認する。（検証方法：原典 AC-17）
+- **AC-016**: 親 gwt-spec と同じセクションの子 Issue が親の直下に入れ子表示され折り畳めること、別セクションの子は自セクションに表示され親行の開閉ボタンに件数と内訳が出ること、折り畳み状態が reload 後も維持されることを確認する。（検証方法：原典 AC-18）
+- **AC-017**: Columns 切替で 4 列が横に並び、行の DOM 構造（`.knowledge-row > .knowledge-row-select` / `> .knowledge-row-actions`）が Sections と同一であること、選択が reload 後も維持されることを確認する。（検証方法：原典 AC-19）
+- **AC-018**: agent face を持つ行だけが `.issue-agent-status` 付きの展開表示、それ以外は 1 行の compact 表示であり、全行で主バッジ 1・副情報 2 以下・操作 2 以下が保たれることを確認する。（検証方法：原典 AC-20）
+- **AC-019**: 検索中（semantic 結果表示中）もセクション分けとキュー順が維持されることを確認する。（検証方法：原典 AC-21）
+- **AC-020**: セクション / Columns / 入れ子 / compact の新規 CSS が Operator token のみで構成され、dark / light 両テーマの headed E2E で console / page error が無いことを確認する。（検証方法：原典 AC-22）
+- **AC-021**: 既定サイズで開いた Issue ウィンドウの操作帯が 2 段（`.workspace-toolbar` と `.knowledge-monitor-bar`）だけであり、summary 行 / settings copy 行 / quick register 行 / error alert 行 / status 行が DOM に常時存在しないこと、⚙ と ↻ の tooltip に設定内容と cached 件数・refreshed 時刻が入ることを確認する（FR-021）。（検証方法：原典 AC-23）
+- **AC-022**: 「＋ New」のポップオーバーから Register / Register & launch ができ、監視エラー発生時に操作帯へ行が追加されず、Monitor 帯の状態ピルが ⚠ になり hover で最新エラー 1 行が出ること、エラー本文が #3206 の集約通知に届くことを確認する（FR-022）。（検証方法：原典 AC-24）
+- **AC-023**: 詳細ペインが 番号＋ブランチ → タイトル → 状態ピル＋補助 → 操作帯（≤3 ＋ ⋯、状態別の組） → AC 進捗ゲージ＋チェックリスト → 折り畳み本文（Summary のみ展開） → Related work の順で描画され、queue / running / done の 3 状態で操作帯の組が仕様どおりであることを確認する（FR-023）。（検証方法：原典 AC-25）
+- **AC-024**: 12 の monitor 状態すべてについて行の主バッジ・詳細の状態ピル・Monitor 帯の語が FR-024 の表と一致し、副情報に規定の内容（理由 / agent 名 / #N / バージョン）が出ることを contract test で固定する（FR-024）。（検証方法：原典 AC-26）
+- **AC-025**: Issue ウィンドウが既定 960×640 で開き 720×480 未満にリサイズできないこと、分割ハンドルのドラッグで比率が変わり reload 後も維持されること、幅 900px 未満で一覧 / 詳細のタブ切替になり行クリックで詳細タブへ遷移することを headed E2E（dark / light）で確認する（FR-025）。（検証方法：原典 AC-27）
+- **AC-026**: 操作帯 / ポップオーバー / 詳細ペイン / 分割ハンドル / タブ切替の新規 CSS が Operator token と共有 primitive（ポップオーバーは `.modal-*` 契約）のみで構成され、dark / light 両テーマで console / page error が無いことを確認する。（検証方法：原典 AC-28）
+- **AC-027**: Other 群から起動した非 Issue session は従来の agent ターミナル単体ウィンドウで開くことを確認する（FR-013）。（検証方法：原典 AC-13）
+- **AC-028**: dark / light 両テーマで headed ブラウザ E2E を実行し、console / page error が無いことを確認する。（検証方法：原典 AC-9）
+- **AC-029**: 新規 CSS が raw hex / rgb を含まず Operator token のみで構成されていることを contract test で確認する。（検証方法：原典 AC-10）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B12）
 
@@ -151,6 +252,7 @@ gwt の作業面は Issue ウィンドウと Workspace カンバン（ブラン�
 
 - issue-window-primary-surface（#3671）: Issue ウィンドウを主面とする中核仕様。本仕様はその上に立ち、中核は維持する。
 - 参照: Issue #6141（原典末尾の節。受け入れ AC-1〜AC-3 は #6141 が保持する）、Issue #4082（本仕様の実装を Phase ごとに進める後継）、Issue #4559（操作帯再構成の実装先）。
+- 原典の Related Artifacts: Issue #3884（fix(gui): プレビュー配置がミニマップに描画され誤解を招く — 本 SPEC の Phase 1 として吸収）、`crates/gwt/web/workspace-kanban-surface.js` / `workspace-render-sync.js` / `workspace-resume-picker-modal.js`（統合対象）、`crates/gwt/web/launch-wizard-surface.js`（Issue タブ側）、用語裁定: Workspace=ブランチの場 / Work=起動 / Session=会話（変更しない）。FR-022 のエラー送り先は SPEC #3206 FR-017 の集約通知。
 
 ## 変更履歴
 
@@ -158,3 +260,5 @@ gwt の作業面は Issue ウィンドウと Workspace カンバン（ブラン�
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B12 として、項目61・117・137・139・154・167・168 を統合し、FR-026〜FR-038・AC-030〜AC-034 を追記した。項目137は項目59・116の置き換え後の確定形で取り込み、項目113・127の申し送り（行の表示形式の細部）を FR-034 で消化した。対応表は specs/MIGRATION.md を参照。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B13 として、項目214・218・223・235 を統合し、FR-039〜FR-045・AC-035〜AC-038 を追記した。状態語彙と「対応待ち」との関係（意味変更表 D5）の確定はバッチ B30 で行う。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-05）：意味変更（変換計画の別表 D5）。#7007 設計項目の変換バッチ B30 として、状態語彙と入口名称「対応待ち」の関係の確定に追随した。本節の前提注記と FR-045 を確定形に改め、本画面の状態表示は状態語彙（6種）に従い「対応待ち」を状態名称として使わないことを明記した。関係の定義の正本は specs/core/work-item-model-unification.md の FR-017（同バッチで v2 へ版上げ）。根拠はオーナー決定（2026-12-04 15:12、DECISIONS.md「入口の名前」）。対応表は specs/MIGRATION.md を参照。
+- v3 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3885 のコメント 5519897681）から転記し直した。v2 の文面は、番号は原典と同じだが内容が原典と異なっていた（原典由来の FR-001〜FR-025・FR-003a の 26 件のうち別物 19 件・要約 4 件、AC-001〜AC-029 のうち別物 22 件・要約 6 件。原典の tasks 節の文が FR に入っていた箇所と、番号のずれを含む。目的・対象外・用語・振る舞いも原典の節から書き直した）。FR-026〜FR-045・AC-030〜AC-038（Issue #7007 由来）とその節の前書きは変更していない。
+- v4 r1（2026-12-09、#8149）：#7007 設計正本との照合で、項目136 の「絞り込みは並び順とフィルタで行い、存在自体を隠さない」と、状態の列挙がどの要件にも無かったので、FR-030 に補った。

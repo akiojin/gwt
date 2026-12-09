@@ -8656,6 +8656,69 @@ fn session_bound_update_runs_pre_persist_hook_before_any_surface_mutation() {
     );
 }
 
+/// PR #8221: the Host revalidation may judge the Session assignment from the
+/// snapshot this transaction read under the Work locks. A writer that bypasses
+/// those locks and changes current.json after the snapshot must still stop the
+/// commit, before an obligation is reserved or any surface is published.
+#[test]
+fn session_bound_update_rejects_a_current_assignment_changed_after_the_locked_snapshot() {
+    let _guard = lock_test_env();
+    let home = tempfile::tempdir().expect("home");
+    let _home = ScopedHome::set(home.path());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let fixture = t812_seed_session_bound_fixture(temp.path());
+    let current_before = fs::read(&fixture.current_path).unwrap();
+    let works_before = fs::read(&fixture.work_items_path).unwrap();
+    let reserved = std::cell::Cell::new(false);
+    let mut bypassed = Vec::new();
+
+    let result = update_workspace_projection_with_journal_for_resolved_work_target(
+        &fixture.target,
+        WorkspaceProjectionUpdate {
+            title: None,
+            status_category: None,
+            status_text: None,
+            owner: None,
+            next_action: None,
+            summary: Some("must not publish against a changed assignment".to_string()),
+            progress_summary: None,
+            agent_session_id: Some(T812_SESSION_ID.to_string()),
+            agent_current_focus: None,
+            agent_title_summary: None,
+        },
+        TrackedWorkEventPolicy::Persist,
+        |projection, _| {
+            let mut unassigned = projection.clone();
+            unassigned
+                .agents
+                .retain(|agent| agent.session_id != T812_SESSION_ID);
+            bypassed = serde_json::to_vec_pretty(&unassigned).unwrap();
+            fs::write(&fixture.current_path, &bypassed).unwrap();
+            Ok(())
+        },
+        |_, _| {
+            reserved.set(true);
+            Ok(())
+        },
+    );
+
+    assert_ne!(bypassed, current_before, "the fixture assigns the Session");
+    assert!(
+        result.is_err(),
+        "a current assignment changed after the snapshot must be refused"
+    );
+    assert!(
+        !reserved.get(),
+        "the refusal precedes the pre-persist reservation"
+    );
+    assert_eq!(fs::read(&fixture.current_path).unwrap(), bypassed);
+    assert_eq!(fs::read(&fixture.work_items_path).unwrap(), works_before);
+    assert!(!pending_workspace_state_transaction_path(&fixture.current_path).exists());
+    assert!(
+        !pending_workspace_state_transaction_path_for_work_items(&fixture.work_items_path).exists()
+    );
+}
+
 #[test]
 fn session_bound_update_persists_identity_rewritten_by_pre_persist_recovery() {
     let _guard = lock_test_env();
@@ -15371,6 +15434,80 @@ fn repair_resume_owner_bleed_sanitizes_cross_item_stamp() {
         .expect("repair rerun");
     assert_eq!(second.sanitized_events, 0, "second run is a no-op");
     assert!(!second.cleared_current);
+}
+
+// Issue #8121: the repair runs after every ingest. A compacted Work keeps only
+// the newest inline events, so re-deriving it from those alone would drop its
+// folded state and its compaction boundary, and every later reader would take
+// the whole machine-local history for unfolded.
+#[test]
+fn repair_resume_owner_bleed_keeps_compacted_work_state_and_boundary() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work_items_path = temp.path().join("works.json");
+    let current_path = temp.path().join("current.json");
+    let now = UtcTimestamp::from_unix_seconds(30_000).unwrap();
+
+    let mut projection = WorkItemsProjection::empty(now);
+    for (index, branch) in ["work/a", "work/b", "work/c"].iter().enumerate() {
+        let work_id = format!("work-{}-0000000{index}", branch.replace('/', "-"));
+        projection.apply_event(bleed_backfill_event(&work_id, branch, index as i64));
+        projection.apply_event(bleed_resume_event(&work_id, index as i64));
+    }
+    for index in 0..(MAX_INLINE_WORK_EVENTS as i64 * 2) {
+        let mut event = WorkEvent::new(
+            match index {
+                0 => WorkEventKind::Start,
+                1 => WorkEventKind::Pause,
+                2 => WorkEventKind::Resume,
+                _ => WorkEventKind::Update,
+            },
+            "work-compacted",
+            UtcTimestamp::from_unix_seconds(1_000 + index).unwrap(),
+        );
+        event.id = format!("compacted-{index}");
+        if index == 0 {
+            event.title = Some("Long running work".to_string());
+            event.owner = Some("#8121".to_string());
+        }
+        projection.apply_event(event);
+    }
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("save works");
+    let compacted = |projection: &WorkItemsProjection| {
+        projection
+            .work_items
+            .iter()
+            .find(|item| item.id == "work-compacted")
+            .cloned()
+            .expect("compacted Work")
+    };
+    let before = compacted(
+        &load_workspace_work_items_from_path(&work_items_path)
+            .expect("load works")
+            .expect("projection exists"),
+    );
+    assert!(before.events_compacted_through().is_some());
+    assert_eq!(before.owner.as_deref(), Some("#8121"));
+
+    let report =
+        repair_resume_owner_bleed_paths(&work_items_path, &current_path, now).expect("repair");
+    assert_eq!(report.sanitized_events, 3, "the three resume stamps");
+
+    let repaired = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    assert_eq!(
+        compacted(&repaired),
+        before,
+        "an uncontaminated compacted Work survives the repair unchanged"
+    );
+    for item in repaired
+        .work_items
+        .iter()
+        .filter(|item| item.id != "work-compacted")
+    {
+        assert_eq!(item.owner, None, "owner cleared for {}", item.id);
+    }
 }
 
 // #3065: two work items legitimately sharing the same owner/title (e.g.

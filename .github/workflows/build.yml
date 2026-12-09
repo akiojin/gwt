@@ -22,11 +22,53 @@ on:
 # running on 2026-09-07). Keyed by workflow + PR number so a new push cancels
 # only this PR's older run of this workflow. Pinned by
 # crates/gwt/tests/ci_concurrency_contract_test.rs.
+# Issue #5170: develop pushes share one group per workflow and never cancel the
+# run in progress, so GitHub keeps the tree under test plus the newest pending
+# tree and drops the pending ones between them (71 of 136 queued runs were
+# per-commit push runs on 2026-12-09). The newest tree contains every push it
+# replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # Issue #5170 (pr-ci-throughput FR-020..FR-022): a change whose files are
+  # all spec Markdown skips the jobs that never read a spec file. Deciding
+  # needs the file list, and so a runner. Only a pull request titled as a spec
+  # change pays for it: for every other run this job resolves as skipped at
+  # once and the jobs below start without queueing behind it (one queue hop
+  # cost a median of 59 minutes on 2026-12-09). The title only admits the
+  # check; the files decide. Other events carry no title, so the job skips
+  # for them. A failed or skipped decision runs everything. Pinned by
+  # crates/gwt/tests/ci_concurrency_contract_test.rs.
+  specs-only:
+    name: Classify specs-only change
+    if: ${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      specs_only: ${{ steps.classify.outputs.specs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit under test and its parents.
+          fetch-depth: 2
+          sparse-checkout: scripts/ci_specs_only.py
+          sparse-checkout-cone-mode: false
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        run: |
+          # The first parent of the tested merge commit is the current base
+          # tip. Any other checkout shape lists nothing, which is not
+          # specs-only. --no-renames lists both paths of a renamed file.
+          files=""
+          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=""
+          fi
+          echo "$files"
+          python3 scripts/ci_specs_only.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
+
   # Issue #4134 AC-3: this job is redundant on Linux. `cargo test --workspace
   # --all-features` in test.yml compiles the same crates with the same features
   # and links the `gwt` binaries too, because the integration tests reach them
@@ -41,6 +83,8 @@ jobs:
   # queue slots (#4119), not wall clock — build.yml runs beside test.yml.
   build:
     name: Build
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -115,6 +159,8 @@ jobs:
 
   check-windows:
     name: Check (Windows)
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -161,6 +207,8 @@ jobs:
 
   check-macos:
     name: Check (macOS)
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -196,7 +244,7 @@ jobs:
         timeout-minutes: 15
 
   report-post-merge-failure:
-    needs: [build, check-windows, check-macos]
+    needs: [specs-only, build, check-windows, check-macos]
     if: ${{ github.event_name == 'push' && failure() }}
     permissions:
       issues: write
