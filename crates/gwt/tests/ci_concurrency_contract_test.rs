@@ -29,6 +29,9 @@ use std::path::PathBuf;
 const WORKFLOWS: &str = ".github/workflows";
 const TEST_WORKFLOW: &str = "test.yml";
 const RELEASE_WORKFLOW: &str = "release.yml";
+/// The workflows that run post-merge CI on a develop push (Issue #5169).
+const POST_MERGE_CALLERS: &[&str] = &["test.yml", "lint.yml", "build.yml", "coverage-ci.yml"];
+const PUSH_KEEPS_RUNNING: &str = "${{ github.event_name != 'push' }}";
 /// Issue #5170: the file classification lives in the one Test gate job. A
 /// separate gate job waited for its own runner and enqueued the jobs reading
 /// it behind the rest of the run, which put the long ones at the queue's tail.
@@ -494,10 +497,20 @@ fn pull_request_workflows_cancel_the_superseded_run_of_the_same_pr() {
             group.contains("github.event.pull_request.number"),
             "{name}: concurrency group must be keyed by the PR number, got {group:?}"
         );
-        assert!(
-            cancel_in_progress(&name, &block),
-            "{name}: pull request runs must set cancel-in-progress: true"
-        );
+        if POST_MERGE_CALLERS.contains(&name.as_str()) {
+            // True for every event except a develop push, which queues
+            // behind the running tree instead (see the post-merge test).
+            assert_eq!(
+                block.get("cancel-in-progress").and_then(Value::as_str),
+                Some(PUSH_KEEPS_RUNNING),
+                "{name}: pull request runs must cancel their superseded run"
+            );
+        } else {
+            assert!(
+                cancel_in_progress(&name, &block),
+                "{name}: pull request runs must set cancel-in-progress: true"
+            );
+        }
         if name == TEST_WORKFLOW {
             assert!(
                 group.contains("github.run_id"),
@@ -632,31 +645,51 @@ fn changed_files_on_develop_push_use_the_push_commit_range() {
     );
 }
 
+/// Issue #5170 (2026-12-09): 71 of 136 queued runs were develop pushes, 17-19
+/// per workflow, because each pushed tree had its own group. One group per
+/// workflow keeps the running tree and only the newest pending one: GitHub
+/// replaces an older pending run of the group. The running tree is never
+/// cancelled, so a merge stream cannot starve post-merge detection, and the
+/// newest tree contains every push it replaced.
 #[test]
-fn post_merge_runs_do_not_cancel_other_develop_trees_or_their_coverage() {
-    for name in [
-        "test.yml",
-        "lint.yml",
-        "build.yml",
-        "coverage.yml",
-        "coverage-ci.yml",
-        "post-merge-ci.yml",
-    ] {
+fn develop_pushes_keep_one_running_and_one_pending_run_per_workflow() {
+    for name in POST_MERGE_CALLERS {
         let doc = workflow(name);
         let policy = concurrency(name, &doc);
         let group = policy["group"].as_str().unwrap();
         assert!(
-            group.contains("github.sha") || group.contains("github.run_id"),
+            group.contains("github.event_name == 'push' && 'push'"),
+            "{name}: develop pushes must share one group per workflow, got {group:?}"
+        );
+        assert!(
+            !group.contains("github.sha"),
+            "{name}: a per-commit group stacks one run per merge, got {group:?}"
+        );
+        assert_eq!(
+            policy.get("cancel-in-progress").and_then(Value::as_str),
+            Some(PUSH_KEEPS_RUNNING),
+            "{name}: a newer push must not cancel the develop tree under test"
+        );
+    }
+}
+
+/// Work admitted for one pushed tree stays independent of other trees: the
+/// workflow group above bounds admission, not these.
+#[test]
+fn admitted_post_merge_work_is_keyed_by_its_own_tree() {
+    for name in ["coverage.yml", "post-merge-ci.yml"] {
+        let doc = workflow(name);
+        let policy = concurrency(name, &doc);
+        let group = policy["group"].as_str().unwrap();
+        assert!(
+            group.contains("github.sha"),
             "{name}: push trees need independent groups"
         );
-        if name == TEST_WORKFLOW {
-            for (_, body) in jobs(&doc) {
-                let group = body["concurrency"]["group"].as_str().unwrap();
-                assert!(
-                    group.contains("github.event_name == 'push'") && group.contains("github.sha")
-                );
-            }
-        }
+    }
+    let doc = workflow(TEST_WORKFLOW);
+    for (_, body) in jobs(&doc) {
+        let group = body["concurrency"]["group"].as_str().unwrap();
+        assert!(group.contains("github.event_name == 'push'") && group.contains("github.sha"));
     }
 }
 

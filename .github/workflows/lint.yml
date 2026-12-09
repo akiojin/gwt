@@ -22,9 +22,14 @@ on:
 # running on 2026-09-07). Keyed by workflow + PR number so a new push cancels
 # only this PR's older run of this workflow. Pinned by
 # crates/gwt/tests/ci_concurrency_contract_test.rs.
+# Issue #5170: develop pushes share one group per workflow and never cancel the
+# run in progress, so GitHub keeps the tree under test plus the newest pending
+# tree and drops the pending ones between them (71 of 136 queued runs were
+# per-commit push runs on 2026-12-09). The newest tree contains every push it
+# replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   audit:
