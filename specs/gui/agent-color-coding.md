@@ -2,8 +2,8 @@
 id: agent-color-coding
 title: エージェント色分け — AgentId 既定色による 4 サーフェスの色分け表示
 area: gui
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on:
   - workspace-persistence
@@ -102,7 +102,7 @@ supersedes_issues:
 - **FR-006**: Board サーフェスは本 SPEC の範囲で最小レンダリング (`BoardEntry` のリスト表示) を配線し、各エントリ行の先頭に丸形ドットで `origin_agent_id` の色を表示する
 - **FR-007**: `PersistedWindowState` (`crates/gwt/src/persistence.rs`) に `agent_id: Option<String>` を追加し、serde `#[serde(default, skip_serializing_if = "Option::is_none")]` によって後方互換を保つ
 - **FR-008**: window 系 `BackendEvent` DTO (`crates/gwt/src/protocol.rs`) に `agent_color: Option<AgentColor>` を追加し、フロントはその値から CSS 変数名を決定する
-- **FR-009**: `LaunchWizardOptionView` (`crates/gwt/src/launch_wizard.rs`) に `color: Option<AgentColor>` を追加する
+- **FR-009**: `LaunchWizardOptionView` (`crates/gwt/src/launch_wizard.rs:81-100`) に `color: Option<AgentColor>` を追加する
 - **FR-010**: `CustomCodingAgent` にカラー設定フィールドを追加しない (custom agent は一律 Gray)。※ Custom agent は #7026 で除去済み。
 - **FR-011**: `preset.Claude` → `AgentId::ClaudeCode`、`preset.Codex` → `AgentId::Codex` の固定マッピング helper を提供する (`preset.rs`)。`preset.Agent` の具体 AgentId は永続化された `agent_id` に依存し、未指定時は色なし
 - **FR-012**: `BoardEntry::origin_agent_id` (String) から `AgentId` への正規化 helper を `crates/gwt-core/src/coordination.rs` または近傍に提供し、Board レンダリングで使用する
@@ -138,3 +138,4 @@ supersedes_issues:
 
 - v1（2026-12-04、#8148）：Issue #2133 から転記。シナリオと成功基準へ AC 番号を付番し、Custom agent 除去（#7026）との差異を注記した。
 - v1 r2（2026-12-08、#8149）：AC-001〜AC-004 が参照するシナリオ 1〜4 の本文を、原典（Issue #2133 の本文）どおりに戻した。v1 r1 ではシナリオ 1〜4 が 1 文に縮約され、前提・操作と期待結果の大半が欠けていた。意味の変更はない。
+- v2 r1（2026-12-09、#8149）：FR-009 の参照位置を、原典（Issue #2133 の本文）どおり `crates/gwt/src/launch_wizard.rs:81-100` へ戻した（行範囲 `:81-100` が落ちていた。1 件）。ほかの FR（FR-001〜FR-008、FR-011、FR-012 は原典と同文。FR-010 は原典の文に除去済みの注記が付くだけ）は変えていない。
