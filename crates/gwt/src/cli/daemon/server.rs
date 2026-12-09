@@ -6089,7 +6089,7 @@ mod profiles_patch_contract_tests {
             let mut accepted = AcceptedIssueMonitorControl::new(control);
             fs::write(path.with_extension("parent-sync-fail-once"), b"fail once")
                 .expect("sync failure trigger");
-            let _failure = gwt_core::test_support::ScopedEnvVar::set(
+            let _failure = gwt_core::test_support::ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &path,
             );
@@ -6862,7 +6862,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
             b"fail once",
         )
         .unwrap();
-        let _failure = gwt_core::test_support::ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &receipt_path,
         );
@@ -11972,7 +11972,7 @@ mod authority_recovery_contract_tests {
     use super::test_monitor_with_prefs;
     use std::fs;
 
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
 
     #[test]
@@ -11983,7 +11983,8 @@ mod authority_recovery_contract_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         let repo = fs::canonicalize(repo).expect("canonical repo");
@@ -12069,7 +12070,7 @@ mod authority_recovery_contract_tests {
 #[test]
 fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownership() {
     use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
     let _env_lock = crate::env_test_lock()
         .lock()
@@ -12078,8 +12079,8 @@ fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownersh
     let temp = TempDir::new().unwrap();
     let _home = ScopedGwtHome::set(temp.path().join("home"));
     let _session_env = [
-        ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-        ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
     ];
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -12287,7 +12288,7 @@ mod scan_failure_contract_tests {
         use gwt_core::operation_deadline::{
             self, ScopedNamedLockContentionObserver, ScopedOperationClock,
         };
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::ScopedGwtHome;
 
         let _env = crate::env_test_lock()
             .lock()
@@ -12305,7 +12306,7 @@ mod scan_failure_contract_tests {
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
         let machine_path = crate::machine_agent_settings::path();
         let marker = machine_path.with_extension("parent-sync-fail-once");
-        let _fault = ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &machine_path,
         );
@@ -15228,7 +15229,7 @@ exit 0
         let control = decode_issue_monitor_control(payload).expect("decode admitted control");
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -15894,7 +15895,7 @@ exit 0
         .unwrap();
         let first = super::AcceptedIssueMonitorControl::new(control);
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
-        let _fault = ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             crate::machine_agent_settings::path(),
         );
@@ -16009,7 +16010,7 @@ exit 0
             });
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -25461,7 +25462,7 @@ exit 1
         );
         let fail_once = temp.path().join("fail-fence-parent-sync-once");
         fs::write(&fail_once, b"fail once").expect("seed failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_FENCE_PARENT_SYNC_ONCE",
             &fail_once,
         );
@@ -28305,7 +28306,7 @@ exit 1
             .clone()];
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let failure = ScopedEnvVar::set(
+        let failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
