@@ -2,8 +2,8 @@
 id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
-version: 1
-revision: 3
+version: 2
+revision: 1
 status: current
 depends_on:
   - gwt-cli
@@ -128,24 +128,24 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 
 ## 受け入れ基準
 
-- **AC-001**: シナリオ 1（macOS Finder 起動）の期待結果を満たす。
-- **AC-002**: シナリオ 2（terminal `gwt`）の期待結果を満たす。
-- **AC-003**: シナリオ 3（Open click）の期待結果を満たす。
-- **AC-004**: シナリオ 4（About click）の期待結果を満たす。
-- **AC-005**: シナリオ 5（autostart opt-in）の期待結果を満たす。
-- **AC-006**: シナリオ 6（autostart opt-out）の期待結果を満たす。
-- **AC-007**: シナリオ 7（Linux SNI 非対応 DE fallback）の期待結果を満たす。
-- **AC-008**: シナリオ 8（CI / Playwright 用途）の期待結果を満たす。
-- **AC-009**: シナリオ 9（single-instance）の期待結果を満たす。
-- **AC-010**: シナリオ 10（クロスプラットフォーム migration）の期待結果を満たす。
-- **AC-011**: シナリオ 11（macOS 表示名 (Login Items / Background)）の期待結果を満たす。
+- **AC-001**: **macOS Finder 起動**: Given `/Applications/GWT.app` をユーザーが Finder からダブルクリック、When `gwt` プロセスが起動、Then menubar に tray icon が出現し、Dock にアイコンは出ず、Cmd-Tab にも GWT は登場しない (`LSUIElement=true`)。Tray menu には `Open in browser` / `About GWT` / `Quit` のみが並び、browser は自動では開かない（原典 Acceptance Scenarios 1）。
+- **AC-002**: **terminal `gwt`**: Given terminal で `gwt` (引数なし) を実行、When 既に同一ユーザーで tray-resident process が動いている、Then 新規プロセスは tray を二重に作らず単純に exit し、stderr に既存 server の URL を出力する。動いていない場合は tray を起動して foreground に張り付き、Ctrl-C / SIGTERM で graceful shutdown する。いずれの経路でも browser は自動では開かない（原典 Acceptance Scenarios 2）。
+- **AC-003**: **Open click**: Given tray icon の `Open` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザ (macOS: `open` / Windows: `cmd /C start "" <url>` / Linux: `xdg-open`) が起動し `http://127.0.0.1:<port>/` を開く。同じ URL を 2 回以上開いた場合でも tray-resident process は影響を受けず動作継続する（原典 Acceptance Scenarios 3）。
+- **AC-004**: **About click**: Given tray icon の `About GWT` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザで `http://127.0.0.1:<port>/#about` を開き、browser UI は既存 Version / Release Notes surface を About context として表示する。macOS / Windows / Linux の全 OS で同じ WebSocket / browser surface を使い、OS native About ダイアログには依存しない（原典 Acceptance Scenarios 4）。
+- **AC-005**: **autostart opt-in**: Given browser UI の Settings > System で `Launch GWT at login` を ON にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp で login item を register (System Settings「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」が表示される)、macOS 12 以下は `~/Library/LaunchAgents/GWT.plist`、Windows は `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT`、Linux は `~/.config/autostart/GWT.desktop` を install する。次回 OS ログイン時に `gwt` が自動起動し、tray icon のみ出現、browser は自動では開かない（原典 Acceptance Scenarios 5）。
+- **AC-006**: **autostart opt-out**: Given Settings > System で `Launch GWT at login` を OFF にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp を unregister、macOS 12 以下および Windows / Linux は上記 install されたファイル / レジストリ値を uninstall し、次回ログイン時に gwt は起動しない（原典 Acceptance Scenarios 6。原典で番号 6 が 2 件あるうちの 1 件目）。
+- **AC-007**: **Linux SNI 非対応 DE fallback**: Given GNOME 標準 (AppIndicator extension 未導入) で `gwt` を起動、When SNI host が検知できない、Then tray icon は表示されないが embedded server は起動し続け、stderr に `gwt browser URL: http://127.0.0.1:<port>/` を出力する。`gwt open` を別 terminal で実行すると同 URL を `xdg-open` で開ける。`~/.local/share/applications/gwt.desktop` shortcut から application menu 経由でも `gwt` を起動できる（原典 Acceptance Scenarios 6。原典で番号 6 が 2 件あるうちの 2 件目）。
+- **AC-008**: **CI / Playwright 用途**: Given CI runner で `gwt --no-tray --no-open` を実行、When プロセスが起動、Then tray icon 生成を試みず embedded server だけを serve し、`gwt browser URL: ...` を stderr に出力、`--bind` / `--port` フラグで bind 先を制御できる。`GWT_BROWSER_URL_FILE` 環境変数の handoff 契約は維持される（原典 Acceptance Scenarios 7）。
+- **AC-009**: **single-instance**: Given 同一ユーザーで `gwt` が複数同時に起動された場合、When 後続プロセスが起動、Then `(gwt_home, 'tray', user_id)` 単位の lock を取得失敗し、stderr に既存 server の URL を出して exit 0 する。Project の startup_dir はロックキーから外れ、ユーザー単位で唯一の tray を保証する（原典 Acceptance Scenarios 8）。
+- **AC-010**: **クロスプラットフォーム migration**: Given v9.x ユーザーが v10.0.0 にアップグレード、When 初回起動、Then tray icon が即時表示され、native window が出ないことを stderr / log に明示記録する。`gwt serve` を呼ぶ既存スクリプトは exit code 2 + usage hint (`gwt --no-tray --no-open を使ってください`) を出力する（原典 Acceptance Scenarios 9）。
+- **AC-011**: **macOS 表示名 (Login Items / Background)**: Given macOS 13+ で autostart を ON にした状態で System Settings >「ログイン項目と機能拡張」を開く、When 一覧を確認、Then アイコン付きで **アプリ名「GWT」** が表示され、開発者署名チーム名 (例: 個人 Developer ID の「Akio Jinsenji」) では表示されない。旧バージョンが残した legacy LaunchAgent (`~/Library/LaunchAgents/GWT.plist`) は SMAppService 経路有効時に install / status で検出・除去され、「バックグラウンドでのアクティビティ」側に署名チーム名の重複 entry が残らない（原典 Acceptance Scenarios 10）。
 - **AC-012**: `cargo build -p gwt --bin gwt --bin gwtd` が成功し、`Cargo.lock` から `wry` / `tao` / `muda` が消えている (`grep -E '^name = "(wry|tao|muda)"' Cargo.lock` が空)（原典 成功基準）。
 - **AC-013**: `cargo test -p gwt -p gwt-core --all-features` が GREEN。tray-icon menu handler / autostart wrapper / `gwt open` CLI / single-instance tray lock / `gwt --no-tray --no-open` の自動テストを含む（原典 成功基準）。
 - **AC-014**: `cargo clippy --all-targets --all-features -- -D warnings` が GREEN（原典 成功基準）。
 - **AC-015**: `cargo fmt --check` が GREEN（原典 成功基準）。
-- **AC-016**: macOS: `target/release/gwt` を Finder から起動して menubar に tray icon が表示され、Dock にアイコンが出ない（原典 成功基準）。
+- **AC-016**: macOS: `target/release/gwt` を Finder から起動して menubar に tray icon が表示され、Dock にアイコンが出ない (`ps aux | grep gwt` で `gwt` プロセス確認 + `osascript -e 'tell application "System Events" to get name of every menu bar item of menu bar 1 of process "GWT"'` で tray 確認)（原典 成功基準）。
 - **AC-017**: macOS 13+: Settings > System で `Launch GWT at login` を ON にすると SMAppService.mainApp が register され、System Settings >「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」(開発者名ではない) が表示され、再ログインで `gwt` が自動起動する。OFF で unregister される。旧 legacy `~/Library/LaunchAgents/GWT.plist` が存在した場合は migration で除去される。macOS 12 以下: 従来どおり `~/Library/LaunchAgents/GWT.plist` の install / uninstall で動作する（原典 成功基準）。
-- **AC-018**: Windows: MSI install 後に Start Menu から `gwt` を起動し、notification area に tray icon が現れる。Settings > System の `Launch GWT at login` toggle で `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT` に値が install / uninstall される（原典 成功基準）。
+- **AC-018**: Windows: MSI install 後に Start Menu から `gwt` を起動し、notification area に tray icon が現れる。Settings > System の `Launch GWT at login` toggle で `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT` に値が install / uninstall される (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v GWT` で確認)（原典 成功基準）。
 - **AC-019**: Linux KDE Plasma: `gwt` を起動して system tray にアイコンが現れる。`gwt open` で browser が起動する。Settings > System の `Launch GWT at login` toggle で `~/.config/autostart/GWT.desktop` が install / uninstall される（原典 成功基準）。
 - **AC-020**: Linux GNOME (AppIndicator extension 未導入): `gwt` を起動して tray は出ないが embedded server は起動、stderr に `gwt browser URL: http://127.0.0.1:<port>/` が出力される。`gwt open` で同 URL が `xdg-open` 経由で開く（原典 成功基準）。
 - **AC-021**: Tray menu: `Copy URL` を選ぶと clipboard に `gwt browser URL: ...` と同じ root URL がコピーされ、続けて貼り付けた文字列が完全一致する。clipboard helper が利用できない環境では warning log が残り、tray process は継続する（原典 成功基準）。
@@ -165,6 +165,10 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 
 - **AC-8132-1**: macOS で通常とエラーの画像を単色で区別でき、明暗は AppKit が決める。エラー解消時は通常アイコンに戻る。
 - **AC-8132-2**: Dock/Finder のアプリアイコンと他 OS のトレイ表示に対する変更がない。
+
+### Issue #4306 — Windows dependency compatibility（2026-09-14）
+
+- **AC-030**: Acceptance for this maintenance slice is tracked by Issue #4306 AC-1 through AC-4: both Windows binaries build with 0.100, the error API and Clippy pass, existing autostart tests pass without adding behavior tests, and the separate dependency PRs #4301/#4304 are redundant or green after landing（原典 2026-09-14 Windows dependency compatibility 節の Acceptance、Issue #4306。元は ID なし、転記時に付番）。
 
 ## 非機能要件
 
@@ -199,3 +203,4 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v1（2026-12-04、#8148）：Issue #2920 から転記。受け入れシナリオ（原典の番号重複 6 を文書順に一意化）・成功基準・Issue #5219 の受け入れ基準へ AC 番号を付番した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目94 を統合し、FR-017・AC-029 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r3（2026-12-08、#8149）：原典（Issue #2920 の spec コメント 4561691795）の現行版に ID つきの定義行があり本ファイルに無かった 3 件（FR-8132-1・AC-8132-1・AC-8132-2、「Issue #8132 — macOS メニューバーアイコン」節）を、原典の ID と文面のまま追加した。既存の行は変更なし。
+- v2 r1（2026-12-08、#8149）：原典（Issue #2920 の spec コメント 4561691795、2026-12-06 更新）と箇条単位で照合した。差し替え 13 件（AC-001〜AC-011：シナリオ番号と題名だけの要約を、原典の受け入れシナリオの全文（Given / When / Then）へ。AC-016・AC-018：成功基準の末尾にある確認コマンドの括弧書きが落ちていた）、原典にあって本ファイルに無かった受け入れ基準の追加 1 件（AC-030：2026-09-14 Windows dependency compatibility 節の Acceptance の全文。設計節では「AC-1 through AC-4」までで切れていた）。ほかの行は変更なし。
