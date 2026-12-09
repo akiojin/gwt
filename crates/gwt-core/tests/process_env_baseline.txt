@@ -424,8 +424,6 @@ process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_keeps_board_context_when_runtime_writer_deadline_expires
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_live_notification_observes_verified_delivery
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|warm_hook_p95
-process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|exact_target_user_prompt_submit_verifies_the_delivery_receipt
-process-env-write|crates/gwt/src/cli/hook/pm_loop_stop_check.rs|issue_3706_grok_prompt_hook_cannot_ack_a_later_blocked_turn
 process-env-write|crates/gwt/src/cli/index/mod.rs|cancel_issues_records_request_without_bootstrapping_python
 process-env-write|crates/gwt/src/cli/index/mod.rs|run_rebuild_coordinates_and_reports_per_action_result
 process-env-write|crates/gwt/src/cli/index/runtime.rs|issues_rebuild_selects_incremental_only_with_a_healthy_manifest
