@@ -254,6 +254,11 @@ fn rebuild_invocations(log: &Path, action_marker: &str) -> Vec<String> {
         .collect()
 }
 
+/// How often a fixture re-reads a condition that has no notification. Each
+/// loop carries its own bound; no verdict depends on this value.
+// test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
+const POLL: Duration = Duration::from_millis(10);
+
 /// Poll the runner log until at least `minimum` invocations of the rebuild
 /// action appear; the queued repair runs on a detached coordinator thread,
 /// so the log is the only observable completion signal.
@@ -275,7 +280,7 @@ fn wait_for_rebuild_invocations(
              of {action_marker} within {deadline:?} (FR-097 repair admission \
              before typed not-ready), got {invocations:#?}"
         );
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -943,7 +948,7 @@ fn concurrent_non_blocking_searches_coalesce_into_one_repair_admission() {
             break;
         }
         assert!(Instant::now() < deadline, "repair did not finish: {state}");
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(POLL);
     }
 
     for result in results {
@@ -1240,7 +1245,7 @@ fn wait_for_pid_file(path: &Path, deadline: Duration) -> u32 {
             "descendant pid file was not written at {}",
             path.display()
         );
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -1260,7 +1265,7 @@ fn wait_for_process_exit(pid: u32, deadline: Duration) {
             started.elapsed() < deadline,
             "process {pid} survived the deadline-driven tree termination"
         );
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(POLL);
     }
 }
 

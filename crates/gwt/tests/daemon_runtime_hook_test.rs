@@ -39,7 +39,7 @@ struct CaptureServer {
     // Pin both to make the verdict independent of how slow the host is.
     _attempt_budget: ScopedDeadlineBudget,
     _readiness_budget: ScopedDeadlineBudget,
-    runtime: Runtime,
+    _runtime: Runtime,
     shutdown_tx: Option<oneshot::Sender<()>>,
     rx: mpsc::Receiver<(String, Value)>,
     url: String,
@@ -68,7 +68,7 @@ impl CaptureServer {
         Self {
             _attempt_budget: ScopedDeadlineBudget::hang_guard(&HOOK_LIVE_ATTEMPT_BUDGET),
             _readiness_budget: ScopedDeadlineBudget::hang_guard(&HOOK_LIVE_READINESS_BUDGET),
-            runtime,
+            _runtime: runtime,
             shutdown_tx: Some(shutdown_tx),
             rx,
             url: format!("http://127.0.0.1:{}/internal/hook-live", addr.port()),
@@ -91,8 +91,6 @@ impl Drop for CaptureServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.runtime
-            .block_on(async { tokio::time::sleep(Duration::from_millis(25)).await });
     }
 }
 

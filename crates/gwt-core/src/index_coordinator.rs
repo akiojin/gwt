@@ -2660,7 +2660,7 @@ impl HeavyLease {
             project_root: project_root.to_path_buf(),
             action: action.to_string(),
             qos: qos.to_string(),
-            session_id: std::env::var("GWT_SESSION_ID")
+            session_id: crate::env::var("GWT_SESSION_ID")
                 .ok()
                 .filter(|session| !session.is_empty()),
             artifact_lock: None,

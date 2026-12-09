@@ -728,6 +728,7 @@ mod tests {
             // resolve without depending on OS-thread scheduling or a fixed sleep.
             tokio::time::timeout(Duration::from_secs(3), async {
                 while *calls.lock().unwrap() < 1 {
+                    // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -757,6 +758,7 @@ mod tests {
                     delivered = true;
                     break;
                 }
+                // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert!(
@@ -869,6 +871,7 @@ mod tests {
                     stale_sessions_observed = true;
                     break;
                 }
+                // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert!(
@@ -897,6 +900,7 @@ mod tests {
                 if publisher.publish("board", event.clone()) > 0 {
                     break;
                 }
+                // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
 
@@ -914,6 +918,7 @@ mod tests {
                     delivered = true;
                     break;
                 }
+                // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert!(

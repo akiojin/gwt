@@ -2591,6 +2591,7 @@ fn issue5596_native_answer_source(
                 &pending.readiness_nonce,
             )
         });
+        let _hook_live = pin_fixture_hook_live_delivery();
         gwt::daemon_runtime::handle_runtime_state("SessionStart", &hook).unwrap();
         gwt::daemon_runtime::handle_forward_for_event("SessionStart", &hook).unwrap();
     });

@@ -34,6 +34,7 @@ use tempfile::TempDir;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
+// test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 struct Fixture {

@@ -1109,7 +1109,7 @@ where
 
 /// [`pm_session_from_env`] against the process environment.
 pub fn pm_session_active() -> bool {
-    pm_session_from_env(|name| std::env::var(name).ok())
+    pm_session_from_env(|name| gwt_core::env::var(name).ok())
 }
 
 /// Issue #4442: does this session get the PM's exemption from the Agent
