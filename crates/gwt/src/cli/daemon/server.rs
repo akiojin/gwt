@@ -6089,7 +6089,7 @@ mod profiles_patch_contract_tests {
             let mut accepted = AcceptedIssueMonitorControl::new(control);
             fs::write(path.with_extension("parent-sync-fail-once"), b"fail once")
                 .expect("sync failure trigger");
-            let _failure = gwt_core::test_support::ScopedEnvVar::set(
+            let _failure = gwt_core::test_support::ScopedEnvOverride::set(
                 "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
                 &path,
             );
@@ -6862,7 +6862,7 @@ fn issue_5876_runtime_only_wait_survives_stale_writer_for_exact_native_holder() 
             b"fail once",
         )
         .unwrap();
-        let _failure = gwt_core::test_support::ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &receipt_path,
         );
@@ -11972,7 +11972,7 @@ mod authority_recovery_contract_tests {
     use super::test_monitor_with_prefs;
     use std::fs;
 
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
 
     #[test]
@@ -11983,7 +11983,8 @@ mod authority_recovery_contract_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path().join("home"));
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         let repo = fs::canonicalize(repo).expect("canonical repo");
@@ -12069,7 +12070,7 @@ mod authority_recovery_contract_tests {
 #[test]
 fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownership() {
     use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
     let _env_lock = crate::env_test_lock()
         .lock()
@@ -12078,8 +12079,8 @@ fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownersh
     let temp = TempDir::new().unwrap();
     let _home = ScopedGwtHome::set(temp.path().join("home"));
     let _session_env = [
-        ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV),
-        ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
     ];
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -12287,7 +12288,7 @@ mod scan_failure_contract_tests {
         use gwt_core::operation_deadline::{
             self, ScopedNamedLockContentionObserver, ScopedOperationClock,
         };
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::ScopedGwtHome;
 
         let _env = crate::env_test_lock()
             .lock()
@@ -12305,7 +12306,7 @@ mod scan_failure_contract_tests {
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
         let machine_path = crate::machine_agent_settings::path();
         let marker = machine_path.with_extension("parent-sync-fail-once");
-        let _fault = ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &machine_path,
         );
@@ -12989,29 +12990,28 @@ mod tests {
         ));
 
         fs::remove_file(&endpoint_path).expect("simulate descriptor loss");
-        let restored = tokio::time::timeout(HANG_GUARD, async {
-            loop {
-                if let Ok(payload) = fs::read(&endpoint_path) {
-                    if let Ok(candidate) = serde_json::from_slice::<DaemonEndpoint>(&payload) {
-                        if candidate.pid == endpoint.pid
-                            && candidate.auth_token == endpoint.auth_token
-                            && candidate.bind == endpoint.bind
-                        {
-                            break candidate;
-                        }
+        // The heal loop keeps running until shutdown below, so the restored
+        // descriptor is awaited itself; a loop that never heals is reported
+        // by the per-test timeout.
+        let restored = loop {
+            if let Ok(payload) = fs::read(&endpoint_path) {
+                if let Ok(candidate) = serde_json::from_slice::<DaemonEndpoint>(&payload) {
+                    if candidate.pid == endpoint.pid
+                        && candidate.auth_token == endpoint.auth_token
+                        && candidate.bind == endpoint.bind
+                    {
+                        break candidate;
                     }
                 }
-                tokio::time::sleep(POLL).await;
             }
-        })
-        .await
-        .expect("self-heal must restore a usable endpoint descriptor");
+            tokio::time::sleep(POLL).await;
+        };
         assert_eq!(restored.pid, endpoint.pid);
         assert_eq!(restored.auth_token, endpoint.auth_token);
         assert_eq!(restored.bind, endpoint.bind);
 
         shutdown.request();
-        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = task.await;
     }
 
     #[test]
@@ -13725,16 +13725,13 @@ exit 0
         what: &str,
         mut attempt: impl FnMut() -> std::io::Result<T>,
     ) -> T {
-        let started = Instant::now();
         loop {
             match attempt() {
                 Ok(value) => return value,
+                // The refusal clears when the forked child execs, so it is
+                // waited out with no bound of its own: a writer that outlives
+                // a fork window is a leak, and the per-test timeout reports it.
                 Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    assert!(
-                        started.elapsed() < HANG_GUARD,
-                        "{what}: still refused as busy after {HANG_GUARD:?}; \
-                         a writer that outlives a fork window is a leak, not a race"
-                    );
                     std::thread::sleep(POLL);
                 }
                 Err(error) => panic!("{what}: {error}"),
@@ -13742,7 +13739,10 @@ exit 0
         }
     }
 
+    /// Wait for a marker file that a fake `gh` or a daemon effect in another
+    /// process creates. No notification exists for it, so it is re-read.
     async fn wait_for_path(path: &Path) -> bool {
+        // test-hygiene: allow-wall-clock-deadline No event exists for a file another process creates. Callers hold a scan or an effect blocked while they wait and report this result with their diagnostics; a regression would otherwise wait for the release that follows.
         tokio::time::timeout(HANG_GUARD, async {
             while !path.exists() {
                 tokio::time::sleep(POLL).await;
@@ -13812,6 +13812,7 @@ exit 0
                         format!("read active owner root {}: {error}", active_root.display());
                 }
             }
+            // test-hygiene: allow-wall-clock-deadline No event exists for an owner marker another process renames into place. The fake gh stays blocked until the caller releases it, so only a bound turns a missing owner into the recorded last observation.
             if started.elapsed() >= HANG_GUARD {
                 return Err(format!(
                     "fake gh did not publish a live owner within {HANG_GUARD:?}; \
@@ -13961,7 +13962,6 @@ exit 0
         /// `block` mode never removes the ready marker before it is released,
         /// and a child that exited will not publish anything later.
         async fn wait_until_ready(&mut self) {
-            let started = Instant::now();
             while !self.markers.ready.exists() {
                 if let Some(status) = self.child.try_wait().expect("poll blocking fake gh") {
                     self.reaped = true;
@@ -13972,12 +13972,6 @@ exit 0
                     );
                     return;
                 }
-                assert!(
-                    started.elapsed() < HANG_GUARD,
-                    "{} fake gh is still running after {HANG_GUARD:?} \
-                     without publishing its markers",
-                    self.markers.name
-                );
                 tokio::time::sleep(POLL).await;
             }
         }
@@ -14188,7 +14182,6 @@ exit 0
     /// Wait until `pid` is an unreaped zombie. Only the caller reaps it, so the
     /// state is terminal once reached and load can only delay this wait.
     async fn wait_until_zombie(pid: u32) {
-        let started = Instant::now();
         loop {
             let output = gwt_core::process::hidden_command("ps")
                 .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -14200,10 +14193,6 @@ exit 0
             {
                 return;
             }
-            assert!(
-                started.elapsed() < HANG_GUARD,
-                "killed fake gh must remain unreaped for the test"
-            );
             tokio::time::sleep(POLL).await;
         }
     }
@@ -14629,7 +14618,11 @@ exit 0
         // like from the daemon's side.
         drop(client);
 
+        // The workload ends by itself after 120 seconds, so an unbounded wait
+        // would pass without any reclamation. The bound is the verdict.
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the daemon reclaims the workload long before its own 120 second lifetime ends.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        // test-hygiene: allow-wall-clock-deadline Reads the reclamation bound declared above.
         while alive(accepted.pid) && std::time::Instant::now() < deadline {
             tokio::time::sleep(POLL).await;
         }
@@ -14806,13 +14799,10 @@ exit 0
         );
 
         drop(materializer);
-        tokio::time::timeout(HANG_GUARD, async {
-            while hub.issue_monitor_materializer_connected() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("materializer lease released after EOF");
+        // The connection task releases the lease when it reads EOF.
+        while hub.issue_monitor_materializer_connected() {
+            tokio::task::yield_now().await;
+        }
         assert!(
             !hub.issue_monitor_materializer_connected(),
             "observer connections must not keep the materializer lease alive"
@@ -15239,7 +15229,7 @@ exit 0
         let control = decode_issue_monitor_control(payload).expect("decode admitted control");
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -15905,7 +15895,7 @@ exit 0
         .unwrap();
         let first = super::AcceptedIssueMonitorControl::new(control);
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
-        let _fault = ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             crate::machine_agent_settings::path(),
         );
@@ -16020,7 +16010,7 @@ exit 0
             });
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -22228,6 +22218,7 @@ exit 0
     /// markers, so a test can observe repeated fake-gh invocations rather than
     /// only the first one.
     async fn wait_for_marker_count(path: &Path, expected: usize) -> bool {
+        // test-hygiene: allow-wall-clock-deadline No event exists for lines a fake gh in another process appends. Callers hold the current scan blocked while they wait for the next one and report this result with their diagnostics; a regression would otherwise wait for the release that follows.
         tokio::time::timeout(HANG_GUARD, async {
             loop {
                 if fs::read_to_string(path).unwrap_or_default().lines().count() >= expected {
@@ -22787,6 +22778,7 @@ exit 0
             Ok(receipt) => {
                 // OFF denies the permit before it commits. Observe its durable
                 // fence before releasing the executor, without awaiting its ACK.
+                // test-hygiene: allow-wall-clock-deadline Contract under test: OFF writes its durable fence while the denied executor is still held. A regression waits for the release below.
                 let _ = tokio::time::timeout(HANG_GUARD, async {
                     while crate::load_issue_monitor_prefs(&prefs_path)
                         .is_ok_and(|prefs| prefs.enabled)
@@ -23491,6 +23483,7 @@ exit 1
         })
         .await
         .expect("worker accepts autonomous OFF");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: OFF queues the compensation while the arm command is still held. A regression waits for the arm release below.
         tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load OFF prefs");
@@ -23518,18 +23511,15 @@ exit 1
             wait_for_path(&disarm_done).await,
             "compensating disarm must run after the stale arm result"
         );
-        tokio::time::timeout(HANG_GUARD, async {
-            loop {
-                let prefs =
-                    crate::load_issue_monitor_prefs(&prefs_path).expect("load settled prefs");
-                if prefs.pending_effects.is_empty() {
-                    break;
-                }
-                tokio::time::sleep(POLL).await;
+        // The disarm has run and nothing is held any more: its result settles
+        // the exact journal tuple, so that state is awaited itself.
+        loop {
+            let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load settled prefs");
+            if prefs.pending_effects.is_empty() {
+                break;
             }
-        })
-        .await
-        .expect("disarm result must settle exact journal tuple");
+            tokio::time::sleep(POLL).await;
+        }
         let settled = crate::load_issue_monitor_prefs(&prefs_path).expect("reload settled prefs");
         let calls = fs::read_to_string(&effect_calls).expect("read effect calls");
         assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["arm", "disarm"]);
@@ -25472,7 +25462,7 @@ exit 1
         );
         let fail_once = temp.path().join("fail-fence-parent-sync-once");
         fs::write(&fail_once, b"fail once").expect("seed failure trigger");
-        let _failure = ScopedEnvVar::set(
+        let _failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_FENCE_PARENT_SYNC_ONCE",
             &fail_once,
         );
@@ -28316,7 +28306,7 @@ exit 1
             .clone()];
         let fail_once = prefs_path.with_extension("parent-sync-fail-once");
         fs::write(&fail_once, b"fail once").expect("seed parent sync failure trigger");
-        let failure = ScopedEnvVar::set(
+        let failure = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &prefs_path,
         );
@@ -30762,6 +30752,7 @@ exit 1
             .expect("OFF publisher joins")
             .expect("durable OFF commit is acknowledged");
 
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the OFF commit and its compensation are durable while the in-flight effect is still held. A regression waits for the effect release below.
         let committed = tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");

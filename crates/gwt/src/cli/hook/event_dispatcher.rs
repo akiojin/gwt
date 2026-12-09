@@ -505,7 +505,7 @@ fn handle_autonomous_answer_receipt(worktree_root: &Path, input: &str) -> Result
             Ok(root) => root,
             Err(_) => return Ok(false),
         };
-    let issue_number = std::env::var(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV)
+    let issue_number = gwt_core::env::var(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV)
         .ok()
         .and_then(|value| value.parse::<u64>().ok());
     let resolved_worktree = gwt_core::paths::resolve_current_worktree_root(worktree_root);

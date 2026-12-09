@@ -2,7 +2,7 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 1
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -68,13 +68,15 @@ Historical Baseline（2026-08-07）の前提（原典）: Project identity は I
 
 Primary User Story（原典）: 複数プロジェクトで並行して Agent を走らせているオペレーターとして、各プロジェクトを別々のブラウザタブ（固有 URL）で開き、ブラウザのタブ・ブックマーク・タブ復元・マルチモニターをそのまま使ってプロジェクトを並べて監視したい。あるタブでプロジェクト A を操作しても別タブのプロジェクト B の表示は変わらず、明示 Continue なら画面を閉じた後も承認済仕事は継続し、未選択の切断では Work を失わず選択未確認を確認でき、gwt 再起動後も同じ URL へ戻れる。どのプロジェクトに作業（RUN）や要対応（BLOCK/未読/error）があるかは、各タブの title/favicon・OS 通知・システムトレイの `Projects ▸` submenu とトレイアイコンから一望できる。プロジェクトを開くのは、ブラウザのホームボタン（ハブ）からでも、システムトレイの `Projects ▸` からでも、`gwt open <path>` からでもできる。
 
+2026-10-19 配信実績と起動復元契約の照合（normative、原典）: Issue #4535 末尾の PM 裁定は AC-5 の読みを「workspace 復元それ自体が Agent PTY を spawn しない」に確定した。「startup auto-resume queue の撤去」は不採用であり、follow-up 不要。FR-033 / SC-007 / NFR-007 / AS-23 / T-022・T-023 はこの境界で解釈する。資格・admission を検証する既存の Session auto-resume、更新回復、PM 復元は維持する。 coverage の判定は現行 AGENTS.md / CI の outer-shell 除外後 90%（gwt-core + gwt）/80%（他 domain crates）の2ゲートを用い、旧 quickstart/T-902 の workspace 一律90%記述で再判定しない。（本仕様の番号では SC-007 は AC-031、NFR-007 は NF-007、AS-23 は AC-023 に当たる。）
+
 2026-10-15 改訂（normative、原典）: ユーザー指示（2026-10-15）により、FR-005 と FR-027 の旧記述はこの改訂が優先する。システムトレイメニューから `About GWT` を廃止する。各プロジェクトタブのヘッダーにある `⌂ Hub` リンクを撤去する。代わりに、トレイメニューへ `Open Project…` と `Clone from GitHub…` を追加する。どちらも、ハブの該当ページ（フォルダ選択 / GitHub clone モーダル）を既定ブラウザで直接開く。ハブ（root `/`）そのものは残す。トレイの `Open in browser`、`gwt open`（引数なし）、Recent / open 中プロジェクト一覧の入口として使い続ける。
 
 2026-09-23 Addendum: Remaining project ownership（#4647、原典）: merged-branch cache、parsed Work cache、active Work view/payload caches、PM session と pending PM state、pending wizard materializations、scheduled-scan gates は ProjectRuntimeState に属する。A を reopen / close しても open 中の project B を mutate せずにそれらの状態を解放する。Host settings/autostart data は明示的に global-eligible であり、request replies は client-scoped のままである。Host updater ownerless toasts は documented dedicated-constructor exception として残る。source inventory は新しい direct All-target producers を検出しなければならない。Acceptance は #4647 AC-1〜AC-6 で、URL/Hub UI は #4538 が所有する。
 
 2026-09-23 #4540 aggregate delivery boundary（原典）: PM ruling aaa52e98-5593-4e25-be36-f57afbdf1611 は #4540 を AC-1/2/5/6 へ狭める。RUN/BLOCK/error と metadata attention marker は hidden や Issue Preview windows を含み Shell を除く current agent-window state を投影する。Waiting、Stopped、Error は BLOCK に寄与し、provider Idle は Work completion を決して含意しない。restored baseline は unread attention を作らない。Typed Work notification semantics と native permission/delivery は #4665 のままで、この window projection から推測しない。Unread acknowledgement は exact current server-issued Project revision、bound Project scope、visible focused client を要求する。Project generations と globally increasing revisions が古い acknowledgements を fence し、acknowledgements は reconnects をまたいで queue されない。full sync は requesting client にのみ reply し、その後の aggregate changes はその Project に bound された全 clients へ届く。Hub metadata は固定のままで、Project favicon colors は Operator semantic tokens から導出する。
 
-Issue #4665 notification input / permission boundary（PM 2026-09-23、原典）: 本 bounded slice は owner #4665 AC-1..6 と PM a1ab3263-7eca-4d6a-ae5d-3688f1426a44 に従う。Runtime Stopped/Error は既存の WindowProcessStatus stream を使い、Monitor NeedsHuman は window のない issues を含め既存 notice stream 内の explicit typed marker を使う。Idle は completion evidence を決して供給しない。Session Interrupted はここでは除外する（Resume Picker は historical snapshot であり live Session transition stream ではない）。この例外は Waiting や blocked strings から代替を捏造しない。既存の browser runtime notice は、attention が離れた状態で 5 分連続の Running が観測された後に qualify する。non-Running state、window removal、reconnect は observation を reset し、repeated Running frames は開始時点を保持する。本 slice は disconnects をまたぐ server-owned timing を主張しない。Monitor NeedsHuman には捏造された Running timer はなく、その既存 notice は immediate で、1 transition は 1 history entry を生む。Inbox snapshots は別の notification を作らない。Native permission querying は macOS authorization、Windows notification settings、Linux unsupported authorization を区別する。explicit grant のみが delivery を許可し、unknown/default/denied/query failure は許可しない。Linux GetCapabilities は server capability であって consent ではない。自動 permission request はしない。Query adapters は parent-wide zero-tab native delivery/click migration（T-500..504）とは別に配信され、後者は unclaimed のままである。Validation は policy/transport/browser tests と signed-bundle/native host checks を区別する。実施されていない macOS signed-bundle positive paths と Windows/Linux native interaction は unverified と label しなければならない。
+Issue #4665 notification input / permission boundary（PM 2026-09-23、原典）: 本 bounded slice は owner #4665 AC-1..6 と PM a1ab3263-7eca-4d6a-ae5d-3688f1426a44 に従う。Runtime Stopped/Error は既存の WindowProcessStatus stream を使い、Monitor NeedsHuman は window のない issues を含め既存 notice stream 内の explicit typed marker を使う。Idle は completion evidence を決して供給しない。Session Interrupted はここでは除外する（Resume Picker は historical snapshot であり live Session transition stream ではない）。この例外は Waiting や blocked strings から代替を捏造しない。既存の browser runtime notice は、attention が離れた状態で 5 分連続の Running が観測された後に qualify する。non-Running state、window removal、reconnect は observation を reset し、repeated Running frames は開始時点を保持する。本 slice は disconnects をまたぐ server-owned timing を主張しない。Monitor NeedsHuman には捏造された Running timer はなく、その既存 notice は immediate で、1 transition は 1 history entry を生む。Inbox snapshots は別の notification を作らない。Native permission querying は macOS authorization、Windows notification settings、Linux unsupported authorization を区別する。explicit grant のみが delivery を許可し、unknown/default/denied/query failure は許可しない。Linux GetCapabilities は server capability であって consent ではない。自動 permission request はしない。Query adapters は parent-wide zero-tab native delivery/click migration（T-500..504）とは別に配信され、後者は unclaimed のままである。Validation は policy/transport/browser tests と signed-bundle/native host checks を区別する。実施されていない macOS signed-bundle positive paths と Windows/Linux native interaction は unverified と label しなければならない。 Do not delete these boundaries because a debug executable cannot prove them.
 
 2026-10-16 Notification delivery contract（T-500..504、原典）: PM scope-change ruling は server-owned/zero-tab delivery を本 launch に含める。既存 AppRuntime 内の 1 つの process-local coordinator が browser lifetime から独立に notification timing を所有する。Canonical composed Agent Running は同じ runtime incarnation 内で 300 秒継続して初めて Stopped/Error が qualify する。Raw PTY liveness、restored Stopped、Idle、Waiting は notification authority ではない。Explicit typed Monitor NeedsHuman は stable source transition id ごとに 1 回、immediately qualify する。Interrupted は権威ある Session transition stream が存在しないため prior ruling の下で除外のままである。その Project に bound された visible+focused browser が 1 件でもあれば OS delivery を抑止する。そうでなければ server receive sequence が最新の connected granted browser のみを選出する。browser clients が 0 件の場合は、同じ process の last-known browser grant と独立した current native OS grant の双方を要求する。後の non-granted report、explicit close、Project generation change は保持された native authority を revoke する。native query の後と send の直前に capability と live Project browsers の不在を再検証する。permission を自動 request せず、failure 時に別 channel へ retry しない。全ての qualifying intent は OS delivery とは独立に既存 unread revision を進める。exact-current-revision/current-Project/visible+focused ACK behavior を保持する。Notification text は constant/redacted で paths や terminal payloads を含まない。Browser click は既存 tab を focus し、native click は既存 browser launcher で stable /p/<ProjectKey> URL を開く。desktop intents から notification history を重複させない。Policy/adapter tests と real headed Chromium dark/light は別レイヤーを検証する。Signed macOS/installed Windows positive OS display/click は明示的に UNVERIFIED のままで、Linux unsupported authorization は native sends を抑止する。これらの制限は manual native acceptance の完了を主張せず、parent は OPEN のままである。
 
@@ -91,8 +93,8 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-003**: システムは root ハブを全プロジェクトの Agent 状態集約ダッシュボードにしてはならない。v1 ではハブをピッカーに限定しなければならない。
 - **FR-004**: システムは `/p/<repo-hash>` アクセスに対しサーバーをクラッシュさせず決定的に応答しなければならない。repo-hash から該当プロジェクトを解決できる場合は（未 open であっても）サーバー側で open して表示し、解決できない場合はハブへ誘導するか明示的な「プロジェクトが見つからない」表示を返さなければならない。
 - **FR-005**（2026-10-15 改訂）: システムはハブ内のプロジェクトリンクを、新規ブラウザタブ（`target=_blank` 相当）で対象 URL を開くよう実装しなければならない。プロジェクトタブのヘッダーに Hub への遷移ボタンを置いてはならない（FR-038）。
-- **FR-006**: システムはサーバーグローバル単一値 `active_tab_id` を廃止し、active project を WebSocket 接続（`client_id`）単位の per-client 状態として管理しなければならない。
-- **FR-007**: システムはプロジェクト状態の配信を、そのプロジェクトを active project とする client 集合のみへスコープする「プロジェクト単位 broadcast」として実装しなければならない。無関係なプロジェクトを見る client へ配信してはならず、`workspace_state_broadcast()` の全クライアント一斉 broadcast をプロジェクト単位配信へ置換しなければならない。
+- **FR-006**: システムはサーバーグローバル単一値 `active_tab_id`（`app_runtime/mod.rs:476`）を廃止し、active project を WebSocket 接続（`client_id`）単位の per-client 状態として管理しなければならない。
+- **FR-007**: システムはプロジェクト状態の配信を、そのプロジェクトを active project とする client 集合のみへスコープする「プロジェクト単位 broadcast」として実装しなければならない。無関係なプロジェクトを見る client へ配信してはならず、`workspace_state_broadcast()`（`mod.rs:2649`）の全クライアント一斉 broadcast をプロジェクト単位配信へ置換しなければならない。
 - **FR-008**: client が per-project URL で接続し `frontend_ready` を送ったとき、システムは既存の reply-scoped 配信（`OutboundEvent::reply` / `DispatchTarget::Client`）を用いて、その client にのみ該当プロジェクトの full sync を配信しなければならない。
 - **FR-009**: システムは同一 per-project URL を bind する複数 client に対し、同一プロジェクト状態を各 client へミラー配信しなければならない。
 - **FR-010**: client の WebSocket が切断・再接続した場合、システムは per-client bind を URL（`/p/<repo-hash>`）から再確立し、切断中に発生したプロジェクト状態を再接続 client へ full sync しなければならない。
@@ -103,24 +105,24 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-015**（2026-11-03 PW1 改訂）: 複数 client では単一 view close を project 停止と混同しない。明示 project-wide Stop は全対象へ Draining/結果を通知し、実停止後にだけ閉鎖状態へ遷移する。Continue では同じ Work を保ち choice/状態を再同期する。
 - **FR-016**: システムはページ内の Project Tabs バー、`Projects ▾` ドロップダウン、およびプロジェクト切替ショートカット `Shift+Cmd+↑/↓` と `Shift+Cmd+P` を撤去し、SPEC-2013 の in-page 切替系 UI（US-6, US-9）を supersede しなければならない。
 - **FR-017**: システムはプロジェクト内 window focus cycle ショートカット `Shift+Cmd+←/→` を維持しなければならず、FR-016 の撤去で回帰させてはならない。
-- **FR-018**: システムは各プロジェクトタブの `document.title` に、そのタブが開いているプロジェクトの名称と Agent 集約状態（RUN/BLOCK 数・未読）を反映し、状態変化時に動的更新しなければならない。固定文字列 `gwt — Operator` を維持してはならない。
+- **FR-018**: システムは各プロジェクトタブの `document.title` に、そのタブが開いているプロジェクトの名称と Agent 集約状態（RUN/BLOCK 数・未読）を反映し、状態変化時に動的更新しなければならない。固定文字列 `gwt — Operator`（`web/index.html:6`）を維持してはならない。
 - **FR-019**: システムは各プロジェクトタブに favicon を設定し、そのプロジェクトの Agent 集約状態（RUN/BLOCK・未読）を反映し、状態変化時に動的更新しなければならない（favicon は新設）。
-- **FR-020**: システムは既存の Agent 完了 OS 通知（SPEC-2013 US-8: 5 分以上 Running かつ非表示/focus 外）を維持しなければならない。ただし通知の発火主体は、該当プロジェクトのブラウザタブの有無に依存せず発火できるものとしなければならない（page-scoped な発火依存を解消し、トレイ常駐プロセスまたは service worker 等のタブ非依存な発火経路を用いる。具体機構は plan で確定する）。
+- **FR-020**: システムは既存の Agent 完了 OS 通知（SPEC-2013 US-8: 5 分以上 Running かつ非表示/focus 外、`web/agent-completion-notifications.js`）を維持しなければならない。ただし通知の発火主体は、該当プロジェクトのブラウザタブの有無に依存せず発火できるものとしなければならない（page-scoped な発火依存を解消し、トレイ常駐プロセスまたは service worker 等のタブ非依存な発火経路を用いる。具体機構は plan で確定する）。
 - **FR-021**: システムは Agent 完了 OS 通知のクリック時、該当プロジェクトのタブが存在すればそれを `window.focus` 相当で前面化し、存在しなければ該当プロジェクトの per-project URL を新規ブラウザタブで開かなければならない。
 - **FR-022**: ブラウザの通知 permission が未許可（denied/default）の場合、システムは OS 通知送出を抑止し、title/favicon 反映・トレイ表示・その他機能を継続しなければならず、機能全体を停止してはならない。
 - **FR-023**: システムはトレイメニューに `Projects ▸` submenu を追加し、open 中プロジェクトおよび Recent projects を running/error 数付きで動的表示しなければならない。
-- **FR-024**: システムはトレイ `Projects ▸` の各項目クリック時、対応するプロジェクトの per-project URL を既定ブラウザで開かなければならない。
+- **FR-024**: システムはトレイ `Projects ▸` の各項目クリック時、対応するプロジェクトの per-project URL を既定ブラウザで開かなければならない（`cli/tray/mod.rs open_browser_for_url` を利用）。
 - **FR-025**: システムはいずれかの open 中プロジェクトに error があるときトレイアイコン自体を error 状態へ変化させ、error が解消されたとき通常アイコンへ戻さなければならない。
-- **FR-026**: システムは open/close/状態変化に応じてトレイ Projects submenu を動的 rebuild しなければならず、menu-id→project-path マップを rebuild と同時に更新して stale な id が古いプロジェクトを指さないようにしなければならない。
+- **FR-026**: システムは open/close/状態変化に応じてトレイ Projects submenu を動的 rebuild しなければならず（muda `Submenu` の `append`/`remove`/`set_text` と `TrayIcon::set_menu`）、menu-id→project-path マップを rebuild と同時に更新して stale な id が古いプロジェクトを指さないようにしなければならない。
 - **FR-027**（2026-10-15 改訂）: システムはトレイメニューを `Open in browser` / `Copy URL` / `Open Project…` / `Clone from GitHub…` / `Projects ▸` / `Quit` で構成しなければならない。`About GWT` 項目を置いてはならない。SPEC-2920 のミニマル原則（1 階層の submenu まで）は維持する。
-- **FR-028**: システムは embedded server が初回確保した bind port を `~/.gwt` 設定に保存し、以後の起動で同じ port を再利用しなければならない（ephemeral port 依存を置換）。
+- **FR-028**: システムは embedded server が初回確保した bind port を `~/.gwt` 設定に保存し、以後の起動で同じ port を再利用しなければならない（`main.rs:7181` の `port=0` ephemeral 依存を置換）。
 - **FR-029**: システムは保存済み port が占有されている場合、別の空き port へフォールバックして bind し、保存を新しい port に更新し、フォールバックした旨の警告ログを出力しなければならない。
 - **FR-030**: システムは CLI の `--port` 明示指定を保存済み port より優先しなければならず、`--port` 指定時に保存済み port を bind 決定へ用いてはならず、保存値を上書きしてはならない。`--port` は常に transient として扱い、保存値が未存在の初回起動時であっても保存値を seed してはならない。安定 port の保存は `--port` 非指定時の初回確保でのみ行わなければならない。
 - **FR-031**: システムは `gwt open [path]` を提供しなければならない。`path` 指定時は該当プロジェクトの per-project URL を既定ブラウザで開き、そのプロジェクトが未 open ならサーバー側で open してから開かなければならない。
 - **FR-032**: システムは `gwt open` を引数なしで実行した場合、従来どおり tray lock file（`TrayLockFile.url`）のハブ URL（root `/`）を既定ブラウザで開かなければならない。
 - **FR-033**: システムは gwt 起動時、前回 open していたプロジェクト群を `session.json` 踏襲でサーバー側に自動ロードしなければならない。workspace 復元処理自体は Agent PTY を spawn しない。Issue #4535 AC-5 の PM 裁定に従い、別の資格・admission 検証を行う既存 Session auto-resume、更新回復、PM 復元は維持する。
 - **FR-034**: システムは手動起動・autostart のいずれでもブラウザを自動オープンしてはならない（SPEC-2920 FR-012 の原則を維持）。
-- **FR-035**: システムは `session.json` を移行しなければならない。サーバーグローバル `active_tab_id` を廃し、`tabs` を open 中プロジェクト集合へ写像する後方互換の読み込みを提供し、旧形式の `session.json` からエラーなくロードできなければならない。
+- **FR-035**: システムは `session.json` を移行しなければならない。サーバーグローバル `active_tab_id`（`persistence.rs:184` `PersistedSessionState.active_tab_id`）を廃し、`tabs`（`PersistedSessionTabState`, `persistence.rs:176`）を open 中プロジェクト集合へ写像する後方互換の読み込みを提供し、旧形式の `session.json` からエラーなくロードできなければならない。
 - **FR-036**: システムはハブ（root `/`）タブの `document.title` と favicon を、プロジェクトタブ（FR-018/FR-019）とは別に規定しなければならない。ハブタブは固定 title（例: `gwt — Hub`）と既定 favicon を用い、特定プロジェクトの Agent 集約状態を反映してはならない。
 - **FR-037**: システムはトレイの `Open Project…` クリックで、ハブのフォルダ選択（Open Folder）画面を、`Clone from GitHub…` クリックで、ハブの GitHub clone 画面を、それぞれ既定ブラウザで直接開かなければならない（例: root `/` に開く画面を指定する query/hash を付けた URL）。ハブを経由して追加のクリックを要求してはならない。
 - **FR-038**: システムはプロジェクトタブのヘッダーから `⌂ Hub` リンク（`aria-label="Open the gwt Hub in a new tab"`）を撤去しなければならない。
@@ -214,6 +216,14 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-060**（原典 AC-PW-014、US-PW-03/FR-PW-004..008）: --no-tray 及び通常 resident で、Continue 未完 lineage/停止完了/未継続 last view のとき、明示 Continue 仕事だけ runtime 継続、未継続終了契約を維持。機械全体の daemon 常設や別 project 自動開始を作らない。
 - **AC-061**（原典 #4647 AC-1〜AC-6）: Remaining project ownership の受け入れは #4647 AC-1〜AC-6 による（ProjectRuntimeState への caches / PM session / pending 状態の帰属、A の close/reopen が B を mutate しないこと、source inventory による direct All-target producers の検出）。詳細は原典 Issue #4647 を正本とする。
 
+### 2026-12-06 追記: native 実機確認を受け入れ基準として明示（non-behavioral） ＞ 受け入れ基準（原典）
+
+下の基準は既存の義務を同じ内容で写したものである。`(host-verification)` は、実装 PR ではなく対象 OS 実機での人間による確認で満たすことを示す。実施 OS・build の署名 / インストール形態・手順・結果を記録した時点でのみ `[x]` にする。ブラウザ・mock・自動 E2E の成功、および自動実行の `User Verification Result: n/a (autonomous)` は代替にならない。checkout の adhoc 署名 build では macOS の native 通知 positive 表示を証明できない。
+
+- **AC-NV-1**: (host-verification) [SC-016 / T-504 / FR-020, FR-021] 署名済み macOS と installed Windows の実機で、Project の全クライアントが非 focus のとき native / browser 通知が実際に 1 回表示され、該当タブが存在すればクリックで focus、同一プロセスで許可済みクライアントが切断した後の 0 タブ状態ではクリックで per-project URL が新規タブに開く。focus 中タブでの抑止と browser permission 未許可時の degrade も同じ実機で確認し、未対応 platform のリスクを明記する。
+- **AC-NV-2**: (host-verification) [SC-015 / T-604 / FR-023, FR-024, FR-025] macOS・Windows・SNI 対応 Linux の実機で、トレイ `Projects ▸` submenu が open 中 + Recent を running / error 数付きで表示し、再構築後も項目クリックで正しい per-project URL が既定ブラウザで開き、error 発生でトレイアイコンが変化して解消で戻る。OS ごとの結果を記録する。
+- **AC-NV-3**: (host-verification) [T-904] 上記の tray / 通知シナリオについて、対象 OS ごとの User Verification Result を実ユーザーの回答だけから記録する。表示がブロックされた場合に自動 skip しない。
+
 ## 非機能要件
 
 - **NF-001**（原典 NFR-001 isolation）: project-scoped state、terminal input、snapshot、status、projection、migration、close result は ClientScope と Project generation を検証し、別 Project client へ配送・適用しない。
@@ -248,3 +258,6 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 ## 変更履歴
 
 - 2026-12-04: Issue #3287 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：機能要件 8 行・受け入れ基準 0 行（計 8 行）の文面を、原典（Issue #3287 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
+- v2 r2（2026-12-08、#8149）：原典（Issue #3287 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 0 行・受け入れ基準 3 行（計 3 行：AC-NV- 系 3）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-NV-1〜AC-NV-3）。
+- v3 r1（2026-12-08、#8149）：原典（Issue #3287 の現行 spec コメント 7456064949・7456065166、2026-12-06）の ID なしの規範的な記述のうち、仕様に無かった 3 箇所を原文のまま足した（2026-10-19 照合節の Issue #4535 AC-5 の読みと coverage 判定の決まり、Issue #4665 境界の末尾 1 文、2026-12-06 追記の `(host-verification)` の定義）。ID つきの行の差し替え・追加は 0 件（転記時に付番した AC-001〜AC-061・NF-001〜NF-008 の 69 行は原典と照合済みで変更なし）。

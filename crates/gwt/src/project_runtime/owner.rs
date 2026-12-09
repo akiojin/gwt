@@ -2241,9 +2241,17 @@ impl OwnerState {
                         // retry can never succeed while nobody drains its
                         // output (Issue #8121). Release the descriptors now;
                         // the child handle and exit status stay available
-                        // for the retry.
-                        if let Retirement::Pane { pane, .. } = &captured {
-                            pane.pty().release_descriptors();
+                        // for the retry. Agent captures hold their prepared
+                        // pane the same way, so they release it too
+                        // (Issue #8128).
+                        match &captured {
+                            Retirement::Pane { pane, .. } => {
+                                pane.pty().release_descriptors();
+                            }
+                            Retirement::Agent { success, .. } => {
+                                success.pane.pty().release_descriptors();
+                            }
+                            _ => {}
                         }
                         self.retirements
                             .insert((id.clone(), incarnation), Some(captured));
@@ -14341,6 +14349,8 @@ mod tests {
         caller.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
         let token = state.issuer.issue(root.path(), &caller.id).unwrap().token;
         let grant = state.issuer.grant_for_test(&token).unwrap();
+        // The requester stays connected, so acceptance proceeds as before.
+        state.clients.register_pane_for_test("origin".into());
         state.dispatch_agent_frontend(
             "origin".into(),
             grant,
@@ -16034,6 +16044,488 @@ mod tests {
         );
         assert!(!issuer.authenticates_token(&token));
     }
+
+    /// Issue #8128: the descriptor counts below are process-wide, and the
+    /// other PTY tests of this binary open and close terminals concurrently
+    /// under an in-process `cargo test`. Each counting test therefore
+    /// re-executes itself alone in a child process. Returns `true` only
+    /// inside that child, where the body may measure the fd table.
+    #[cfg(unix)]
+    fn runs_alone_for_tty_fd_count(test: &str) -> bool {
+        const ISOLATED_ENV: &str = "GWT_OWNER_TTY_FD_TEST_ISOLATED";
+        if std::env::var_os(ISOLATED_ENV).is_some() {
+            return true;
+        }
+        let output = gwt_core::process::resolved_command(
+            gwt_core::process::ProcessPlanRequest::new(std::env::current_exe().unwrap()),
+        )
+        .unwrap()
+        .args(["--exact", test, "--nocapture"])
+        .env(ISOLATED_ENV, "1")
+        .output()
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{test} must run and pass alone\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    #[cfg(unix)]
+    fn open_tty_fds() -> usize {
+        gwt_core::fd_limit::open_tty_fd_count().expect("unix exposes an fd table")
+    }
+
+    /// Let background reaper threads finish before measuring the fd table.
+    #[cfg(unix)]
+    fn settle_tty_fds() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
+    /// Kill a fixture child whose termination authority was deliberately
+    /// disarmed, then reap it through its own handle.
+    #[cfg(unix)]
+    fn kill_disarmed_test_child(pty: &PtyHandle) {
+        if let Some(pid) = pty.process_id() {
+            // SAFETY: pid is this test's own PTY session leader; its group
+            // holds only the fixture shell and its children.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        // test-hygiene: allow-wall-clock-deadline Bounds reaping the killed fixture child; the exit status is the completion proof.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while pty.try_wait().unwrap().is_none() {
+            // test-hygiene: allow-wall-clock-deadline Expiry check of the reap bound above; the exit status is the completion proof.
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Poll Health until the owner's failed cleanup is exhausted.
+    #[cfg(unix)]
+    async fn await_needs_human(handle: &OwnerHandle) {
+        // test-hygiene: allow-wall-clock-deadline Bounds the real reconcile retry; needs_human is the completion proof, not a latency verdict.
+        tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            loop {
+                let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+                if health["reconciliation_needs_human"] == true {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Issue #8121/#8128 regression: a pane whose retirement fails is kept
+    /// for reconcile retries, but it must not keep its PTY descriptors.
+    /// Before the fix, every failed capture held master+writer forever and
+    /// the process-wide /dev/ptmx count grew without bound.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_pane_retirement_releases_descriptors_while_retained() {
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::failed_pane_retirement_releases_descriptors_while_retained",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (state, receiver, handle) = owner_fixture(root.path());
+        let owner = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        settle_tty_fds();
+        let baseline = open_tty_fds();
+
+        // An uninstalled pane: it produced output and stays alive, but no
+        // output thread will ever drain it.
+        let id = "fd-retirement".to_string();
+        let pane = Pane::new(
+            id.clone(),
+            "/bin/sh".into(),
+            vec!["-c".into(), "echo gwt-8128-probe-output; sleep 120".into()],
+            80,
+            24,
+            HashMap::new(),
+            Some(root.path().to_path_buf()),
+        )
+        .unwrap();
+        let pty = pane.shared_pty();
+        // Termination authority was relinquished (the shutdown-handoff
+        // state), so the finalizer can never prove exit: kill_and_reap
+        // errors while the child stays alive. This is the deterministic
+        // form of the macOS output_unconsumed retirement failure.
+        pty.disarm_termination().unwrap();
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline + 2,
+            "a live pane holds its master and writer descriptors"
+        );
+
+        let (reply, completion) = oneshot::channel();
+        handle
+            .sender
+            .send(OwnerMessage::Prepared {
+                id: id.clone(),
+                incarnation: 1,
+                pane: Ok(Box::new(pane)),
+                reply: Some(reply),
+                operation_id: None,
+                initial_prompt_file: None,
+            })
+            .ok()
+            .unwrap();
+        let result = completion.await.unwrap();
+        assert!(
+            result.is_err(),
+            "a cancelled preinstall pane must report its failed cleanup: {result:?}"
+        );
+        let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+        assert_eq!(health["reconciliation_required"], true);
+        assert!(
+            health["reconciliation"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["id"] == id && entry["incarnation"] == 1),
+            "the failed retirement stays captured for reconciliation"
+        );
+        assert!(
+            !pty.tree_exit_confirmed(),
+            "descriptor release must not kill or reap the captured child"
+        );
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline,
+            "a retained failed retirement must not hold PTY descriptors"
+        );
+
+        // The scheduled reconcile retry fails the same way and exhausts to
+        // needs_human; the descriptor count must not move.
+        handle
+            .test_tick_reconciliation(
+                // test-hygiene: allow-wall-clock-deadline Advances the injected owner tick; the retry outcome is observed through Health.
+                std::time::Instant::now() + std::time::Duration::from_secs(31),
+            )
+            .await
+            .unwrap();
+        await_needs_human(&handle).await;
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline,
+            "repeated failed retirements must not accumulate PTY descriptors"
+        );
+
+        // Lifecycle contrast: a second pane whose retirement succeeds
+        // drains back to the same baseline and is not retained.
+        let ok_id = "fd-retirement-ok".to_string();
+        let ok_pane = Pane::new(
+            ok_id.clone(),
+            "/bin/cat".into(),
+            Vec::new(),
+            80,
+            24,
+            HashMap::new(),
+            Some(root.path().to_path_buf()),
+        )
+        .unwrap();
+        let ok_pty = ok_pane.shared_pty();
+        let (reply, completion) = oneshot::channel();
+        handle
+            .sender
+            .send(OwnerMessage::Prepared {
+                id: ok_id.clone(),
+                incarnation: 1,
+                pane: Ok(Box::new(ok_pane)),
+                reply: Some(reply),
+                operation_id: None,
+                initial_prompt_file: None,
+            })
+            .ok()
+            .unwrap();
+        let _ = completion.await.unwrap();
+        assert!(ok_pty.tree_exit_confirmed());
+        let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+        assert_eq!(
+            health["reconciliation"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["id"] == ok_id)
+                .count(),
+            0,
+            "a successful retirement is not retained"
+        );
+        // The success path releases descriptors by dropping the handle;
+        // this test's own Arc is the last reference keeping them open.
+        drop(ok_pty);
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline,
+            "a successful retirement returns the fd table to baseline"
+        );
+
+        kill_disarmed_test_child(&pty);
+        handle.shutdown().await;
+        owner.join().unwrap();
+    }
+
+    /// Issue #8128: a failed agent abandon re-stores its prepared pane the
+    /// same way as a failed pane retirement; its descriptors must be
+    /// released while the capture is retained for reconciliation.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_agent_retirement_releases_descriptors_while_retained() {
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::failed_agent_retirement_releases_descriptors_while_retained",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        settle_tty_fds();
+        let baseline = open_tty_fds();
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let pty = pane.shared_pty();
+        // Force abandon_agent_launch to fail at its first step: with
+        // termination authority relinquished, kill_and_reap errors while
+        // the prepared child stays alive.
+        pty.disarm_termination().unwrap();
+        let issuer = state.issuer.clone();
+        let token = issuer.issue(root.path(), &snapshot.id).unwrap().token;
+        let (reply, completion) = oneshot::channel();
+        state.pending.insert("pane".into(), 1);
+        state.agent_operations.insert(
+            "operation".into(),
+            AgentOperation {
+                pane_create_timer: None,
+                session_id: None,
+                early_events: VecDeque::new(),
+                request: json!(null),
+                id: "pane".into(),
+                incarnation: 1,
+                current: Arc::new(AtomicBool::new(false)),
+                replies: vec![reply],
+                cancel_replies: Vec::new(),
+                cancellation_cleaned: false,
+                stale_monitor_cleanup: None,
+                manual_predecessor_stopped: None,
+                retained_manual_failure: None,
+                pending_continue: None,
+                failed_session: None,
+                result: None,
+            },
+        );
+        let input = InstallAgentLaunchInput {
+            auto_resume_source_session_id: None,
+            auto_resume_source_snapshot: None,
+            current: Arc::new(AtomicBool::new(false)),
+            failure_session: None,
+            physical_spawn_started: false,
+            failed_launch: None,
+            had_window: true,
+            is_continue_work: false,
+            issue_link_cache_dir: root.path().into(),
+            launch_feedback_context: None,
+            live_pm_session_ids: Default::default(),
+            materializer_id: "host".into(),
+            origin: gwt_agent::SessionLaunchOrigin::Launch,
+            pending_continue_work: None,
+            pending_fresh_execution: None,
+            pending_pm_project_root: None,
+            project_root: root.path().into(),
+            removed_genesis_session: None,
+            sessions_dir: sessions.clone(),
+            stage_id: 1,
+            tab_id: "project".into(),
+            window_id: "pane".into(),
+            workspace_resume_context: None,
+            incarnation: 1,
+        };
+        let success = PreparedAgentLaunchSuccess {
+            project_root: root.path().into(),
+            active_session: active_fixture(root.path(), &snapshot),
+            pane,
+            incarnation: 1,
+            initial_prompt_file: None,
+            capability_token: Some(token.clone()),
+            member_reservation: None,
+            pending_fresh_execution: None,
+            pending_continue_work: None,
+            workspace_projection_updated: false,
+            pm_registration: None,
+            cached_session: Some(snapshot.clone()),
+            session_snapshot: Some(snapshot.clone()),
+            predecessor_session_id: None,
+            materialized_genesis: None,
+        };
+        let owner = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        handle
+            .sender
+            .send(OwnerMessage::AgentPrepared(Box::new(AgentPrepared {
+                monitor_failure_committed: false,
+                launch_failure: None,
+                restore: None,
+                registry_cleanup: None,
+                retirement_reason: None,
+                cancelled_cleanup: false,
+                stale_monitor_cleanup: None,
+                durable_candidate_removed: false,
+                purpose_title: None,
+                operation_id: "operation".into(),
+                input,
+                result: Ok(success),
+            })))
+            .ok()
+            .unwrap();
+        assert!(completion.await.unwrap().is_err());
+        assert!(
+            issuer.authenticates_token(&token),
+            "failed cleanup must retain exact capability evidence"
+        );
+        let health = handle.request(request(OwnerCommand::Health)).await.unwrap();
+        assert_eq!(health["reconciliation_required"], true);
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline,
+            "a retained failed agent retirement must not hold PTY descriptors"
+        );
+        handle
+            .test_tick_reconciliation(
+                // test-hygiene: allow-wall-clock-deadline Advances the injected owner tick; the retry outcome is observed through Health.
+                std::time::Instant::now() + std::time::Duration::from_secs(31),
+            )
+            .await
+            .unwrap();
+        await_needs_human(&handle).await;
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline,
+            "repeated failed agent retirements must not accumulate PTY descriptors"
+        );
+        kill_disarmed_test_child(&pty);
+        handle.shutdown().await;
+        owner.join().unwrap();
+    }
+
+    /// Issue #8128: an unproven pane retirement that survives an owner
+    /// shutdown is handed off as a durable record only. The next owner
+    /// observes it without allocating a PTY or respawning the pane, no
+    /// matter how often reconciliation ticks.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_handoff_records_unproven_pane_retirement_without_reallocating_on_restart() {
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::shutdown_handoff_records_unproven_pane_retirement_without_reallocating_on_restart",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        settle_tty_fds();
+        let baseline = open_tty_fds();
+        let id = "fd-restore".to_string();
+        let pane = Pane::new(
+            id.clone(),
+            "/bin/sh".into(),
+            vec!["-c".into(), "echo gwt-8128-probe-output; sleep 120".into()],
+            80,
+            24,
+            HashMap::new(),
+            Some(root.path().to_path_buf()),
+        )
+        .unwrap();
+        let pty = pane.shared_pty();
+        pty.disarm_termination().unwrap();
+        let pid = pty.process_id().unwrap();
+
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        state.retirements.insert(
+            (id.clone(), 1),
+            Some(Retirement::Pane {
+                pane: Box::new(pane),
+                operation_id: None,
+                _initial_prompt_file: None,
+            }),
+        );
+        state.reconciliation.attempts.insert(
+            ReconciliationTarget::Retirement(id.clone(), 1),
+            ReconciliationAttempt::Attempted,
+        );
+        let owner = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        await_needs_human(&handle).await;
+        handle.shutdown().await;
+        owner.join().unwrap();
+        // The last handle is gone: the first owner's teardown released the
+        // descriptors even though the disarmed child could not be proven
+        // exited and may still be alive.
+        drop(pty);
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline,
+            "owner teardown must not leave the unproven pane's descriptors behind"
+        );
+
+        let (mut state, receiver, restarted) = owner_fixture(root.path());
+        state.host_instance_id = "replacement-host".into();
+        let owner = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        let health = restarted
+            .request(request(OwnerCommand::Health))
+            .await
+            .unwrap();
+        assert_eq!(health["panes"], 0);
+        assert_eq!(health["reconciliation_required"], false);
+        let batch = &health["previous_shutdown_retirements"][0];
+        assert_eq!(batch["host_instance_id"], "host");
+        let record = &batch["retirements"][0];
+        assert_eq!(record["id"], id);
+        assert_eq!(record["incarnation"], 1);
+        assert_eq!(record["kind"], "pane");
+        assert_eq!(record["child_pid"], pid);
+        assert_eq!(record["observation"], "unconfirmed");
+        restarted
+            .test_tick_reconciliation(
+                // test-hygiene: allow-wall-clock-deadline Advances the injected owner tick; restore must stay observation-only.
+                std::time::Instant::now() + std::time::Duration::from_secs(31),
+            )
+            .await
+            .unwrap();
+        restarted
+            .test_tick_reconciliation(
+                // test-hygiene: allow-wall-clock-deadline Advances the injected owner tick again; restore must stay observation-only.
+                std::time::Instant::now() + std::time::Duration::from_secs(62),
+            )
+            .await
+            .unwrap();
+        settle_tty_fds();
+        assert_eq!(
+            open_tty_fds(),
+            baseline,
+            "restart observation must not allocate or respawn a PTY for the unproven record"
+        );
+        // SAFETY: pid is this test's own PTY session leader; its group
+        // holds only the fixture shell and its children. The child was
+        // disarmed before handoff, so signal it directly.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+        restarted.shutdown().await;
+        owner.join().unwrap();
+    }
     #[tokio::test]
     async fn issue7619_shutdown_preserves_live_child_and_restarts_observation() {
         let root = tempfile::tempdir().unwrap();
@@ -17038,6 +17530,105 @@ mod tests {
         assert!(
             owner_retained_pane,
             "unaccepted self-close transferred the live pane"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_peer_close_is_not_run_after_its_requester_disconnects() {
+        use super::super::agent_frontend::{
+            set_owner_agent_dispatch_test_hook, OwnerAgentDispatchTestStage,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, receiver, handle) = owner_fixture(root.path());
+        state.project_key = gwt_core::paths::project_scope_hash(root.path()).to_string();
+        let id = format!("{}::pane", state.project_key);
+        let registry = state.agent_registry.as_ref().unwrap();
+        let row = super::super::agent_dispatch::owned_process_window_state(
+            root.path(),
+            &id,
+            Some(&snapshot),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        super::super::agent_dispatch::publish_owned_process_window(
+            registry,
+            root.path(),
+            &id,
+            None,
+            row,
+            &AtomicBool::new(true),
+        )
+        .map_err(|error| error.detail)
+        .unwrap();
+        state.refresh_registry_projection();
+        state
+            .install_pane(id.clone(), 1, pane, Arc::new(AtomicBool::new(true)))
+            .unwrap();
+        let caller = gwt_agent::Session::new(
+            root.path(),
+            "main",
+            gwt_agent::AgentId::Custom("caller".into()),
+        );
+        caller.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let token = state.issuer.issue(root.path(), &caller.id).unwrap().token;
+        let grant = state.issuer.grant_for_test(&token).unwrap();
+        let requester = "expired-peer-close";
+        state.clients.register_pane_for_test(requester.into());
+        let (entered, wait_for_worker) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel::<()>();
+        let _hook = set_owner_agent_dispatch_test_hook(
+            &grant,
+            OwnerAgentDispatchTestStage::BeforeDispatch,
+            move || {
+                let _ = entered.send(());
+                let _ = wait_for_release.recv();
+            },
+        );
+        state.dispatch_agent_frontend(
+            requester.into(),
+            grant,
+            crate::agent_capability::AgentFrontendRequest::CloseWindow {
+                id: id.clone(),
+                request_id: None,
+                responder: None,
+            },
+        );
+        gwt_core::test_support::recv_event(&wait_for_worker, "peer close worker entered");
+        // The requester gave up while the worker was stalled before acceptance.
+        state.clients.unregister(requester);
+        drop(release);
+        let completion = loop {
+            match receiver
+                // test-hygiene: allow-wall-clock-deadline Hang guard for the real dispatch completion, not an elapsed-time assertion.
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+            {
+                OwnerMessage::AgentDispatchFinished(completion) => break completion,
+                _ => continue,
+            }
+        };
+        let accepted = completion
+            .close
+            .as_ref()
+            .is_some_and(|close| close.accepted);
+        state.agent_dispatch_finished(*completion);
+        let owner_retained_pane =
+            state.runtimes.contains_key(&id) && !state.closing.contains_key(&id);
+        let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture shutdown after releasing the worker.
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.shutdown())
+            .await
+            .unwrap();
+        actor.join().unwrap();
+        assert!(!accepted, "abandoned peer close ran after its deadline");
+        assert!(
+            owner_retained_pane,
+            "abandoned peer close took the live pane from the Owner"
         );
     }
 

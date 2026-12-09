@@ -178,9 +178,11 @@ impl Arena {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn fake heavy process");
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // The fixture either writes its marker or exits, and both are
+        // observed here; one that does neither is reported by the per-test
+        // timeout.
         while !ready.exists() {
-            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            if child.try_wait().unwrap().is_some() {
                 kill(child);
                 panic!("development test command did not become ready");
             }
@@ -307,13 +309,13 @@ impl CanonicalRun {
     }
 
     fn wait_until_ready(&mut self, ready: &Path) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // The run either starts its command or exits, and both are observed
+        // here; one that does neither is reported by the per-test timeout.
         while !ready.exists() {
             if self.child.as_mut().unwrap().try_wait().unwrap().is_some() {
                 let (_, output) = collect_gwtd(self.child.take().unwrap());
                 panic!("canonical run exited before its command started: {output}");
             }
-            assert!(Instant::now() < deadline, "canonical command did not start");
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -339,9 +341,11 @@ fn canonical_command_parks() {
     let ready = std::env::var_os("ADMISSION_READY").unwrap();
     let release = PathBuf::from(std::env::var_os("ADMISSION_RELEASE").unwrap());
     std::fs::write(ready, "ready").unwrap();
+    // test-hygiene: allow-wall-clock-deadline This body runs in a spawned fixture process that is never told its test ended. The bound is how a fixture orphaned by a failed or killed test stops holding the verification lease.
     let deadline = Instant::now() + Duration::from_secs(30);
     while !release.exists() {
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Reads the orphan bound declared above.
             Instant::now() < deadline,
             "canonical test command was not released"
         );
@@ -463,17 +467,15 @@ fn assert_killed_runner_is_recorded(signal: i32) {
     assert_eq!(running["all_passed"], false);
     assert_eq!(running["lifecycle"]["status"], "running");
     let mirror_path = arena.repo.join(".gwt/tmp/verify-run.json");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // The host records the reaped runner on its own; the record is awaited
+    // itself, and a termination that is never recorded is reported by the
+    // per-test timeout.
     let interrupted = loop {
         let record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&mirror_path).unwrap()).unwrap();
         if record["lifecycle"]["status"] == "interrupted" {
             break record;
         }
-        assert!(
-            Instant::now() < deadline,
-            "runner termination was not recorded: {record}"
-        );
         std::thread::sleep(Duration::from_millis(100));
     };
     assert_eq!(interrupted["record_id"], running["record_id"]);
@@ -555,7 +557,9 @@ fn wait_for_attempt(
     status: &str,
     reserved: bool,
 ) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // Every caller waits for a transition its own attempt must make, so the
+    // status is awaited itself; an attempt that never gets there is reported
+    // by the per-test timeout.
     loop {
         let (ok, output) = arena.run_in(worktree, &attempt_envelope("verify.status", attempt_id));
         let record = ok
@@ -566,10 +570,6 @@ fn wait_for_attempt(
                 return record;
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "attempt did not become {status}, reservation={reserved}: {output}"
-        );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -662,18 +662,10 @@ esac
         .exists());
 }
 
-fn collect_cancelled_runner(mut child: Child) -> (bool, String) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            return collect_gwtd(child);
-        }
-        if Instant::now() >= deadline {
-            kill(child);
-            panic!("cancelled verification runner did not exit");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+// The runner's exit is awaited itself; a cancelled runner that never exits is
+// reported by the per-test timeout.
+fn collect_cancelled_runner(child: Child) -> (bool, String) {
+    collect_gwtd(child)
 }
 
 // Issue #5103: readiness is the durable reservation, and release is the trusted
@@ -801,13 +793,12 @@ fn cancellation_command_tree_parks() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // The descendant either writes its marker or exits, and both are observed.
     while !descendant_ready.exists() {
         assert!(
             descendant.try_wait().unwrap().is_none(),
             "descendant exited before readiness"
         );
-        assert!(Instant::now() < deadline, "descendant did not become ready");
         std::thread::sleep(Duration::from_millis(100));
     }
     gwt_core::atomic_file::write_atomic(
@@ -817,8 +808,11 @@ fn cancellation_command_tree_parks() {
             .as_bytes(),
     )
     .unwrap();
+    // test-hygiene: allow-wall-clock-deadline This body runs in a spawned fixture process that is never told its test ended. The bound is how a fixture orphaned by a failed or killed test stops, taking its descendant with it.
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !release.exists() {
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Reads the orphan bound declared above.
             Instant::now() < deadline,
             "cancellable command was not released"
         );
@@ -861,11 +855,13 @@ fn caller_cancellation_reclaims_its_command_tree_and_preserves_an_unrelated_proc
         !output.contains("verify: PASS") && !output.contains("verify: FAIL"),
         "{output}"
     );
+    // test-hygiene: allow-wall-clock-deadline Contract under test: cancellation reclaims the tree well before the descendant's own 120 second lifetime ends. Without the bound a surviving tree would pass once it expired by itself.
     let deadline = Instant::now() + Duration::from_secs(30);
     while fixture_process_is_running(tree["command"].as_u64().unwrap())
         || fixture_process_is_running(tree["descendant"].as_u64().unwrap())
     {
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Reads the reclamation bound declared above.
             Instant::now() < deadline,
             "owned command tree survived cancellation: {tree}"
         );
@@ -902,8 +898,10 @@ fn continuation_fixture(role: &str, park: bool) {
     // ready/release and the observed queue decide ordering, never this delay.
     std::thread::sleep(Duration::from_millis(250));
     let work_ms = work.elapsed().as_millis();
+    // test-hygiene: allow-wall-clock-deadline This body runs in a spawned fixture process that is never told its test ended. The bound is how a fixture orphaned by a failed or killed test stops holding the Heavy slot.
     let deadline = Instant::now() + Duration::from_secs(30);
     while park && !signals.join(format!("{role}.release")).exists() {
+        // test-hygiene: allow-wall-clock-deadline Reads the orphan bound declared above.
         assert!(Instant::now() < deadline, "{role} fixture was not released");
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -971,13 +969,12 @@ fn continuation_state(worktree: &Path, file: &str) -> serde_json::Value {
 }
 
 fn continuation_wait_ready(run: &mut CanonicalRun, signals: &Path, role: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // The run either starts the fixture or exits, and both are observed.
     while !signals.join(format!("{role}.ready")).exists() {
         if run.child.as_mut().unwrap().try_wait().unwrap().is_some() {
             let (_, output) = collect_gwtd(run.child.take().unwrap());
             panic!("continuation run exited before {role}: {output}");
         }
-        assert!(Instant::now() < deadline, "{role} did not start");
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -1093,7 +1090,7 @@ fn measure_two_worktree_continuation(reregister_plan: bool) -> serde_json::Value
         )),
         release: signals.join("b-heavy.release"),
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // The contender either reserves its place or exits, and both are observed.
     loop {
         let (ok, status) = arena.run_in(&arena.repo, STATUS);
         assert!(ok, "lease status: {status}");
@@ -1111,7 +1108,6 @@ fn measure_two_worktree_continuation(reregister_plan: bool) -> serde_json::Value
                 .is_none(),
             "sibling contender exited before reserving admission"
         );
-        assert!(Instant::now() < deadline, "sibling did not queue: {status}");
         std::thread::sleep(Duration::from_millis(100));
     }
     // B's FIFO reservation must precede A's second Heavy occurrence.
