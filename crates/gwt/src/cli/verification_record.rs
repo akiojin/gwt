@@ -8005,11 +8005,13 @@ pub(crate) mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        // test-hygiene: allow-wall-clock-deadline A deadlocked child emits no completion event; the bound kills it so it cannot outlive this test.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let timed_out = loop {
             if child.try_wait().unwrap().is_some() {
                 break false;
             }
+            // test-hygiene: allow-wall-clock-deadline The watchdog comparison that turns a deadlock into a failure with the child's output.
             if std::time::Instant::now() >= deadline {
                 child.kill().unwrap();
                 break true;
@@ -9115,9 +9117,11 @@ pub(crate) mod tests {
                 .env("GWT_VERIFY_TIMEOUT_GRANDCHILD", "1")
                 .spawn()
                 .unwrap();
+            // test-hygiene: allow-wall-clock-deadline This fixture body runs in its own process and is never told the test failed; the bound keeps it from orphaning.
             let safety = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while !directory.join("grandchild.pid").exists() {
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process when its grandchild never starts.
                     std::time::Instant::now() < safety,
                     "grandchild did not start"
                 );
@@ -9132,7 +9136,9 @@ pub(crate) mod tests {
             // Leave the grandchild to the bounded runner's completion cleanup.
             std::process::exit(0);
         }
+        // test-hygiene: allow-wall-clock-deadline The fixture's own lifetime is the contract: outliving it writes fixture-deadline-elapsed for the tests to assert on.
         let safety = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process; no test can signal it after being killed.
         while !directory.join("release").exists() && std::time::Instant::now() < safety {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -9255,9 +9261,7 @@ pub(crate) mod tests {
                 if clock_calls == 1 {
                     return started;
                 }
-                let safety = Instant::now() + Duration::from_secs(30);
                 while !root.join("ready").exists() {
-                    assert!(Instant::now() < safety, "the fixture did not start");
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 started + Duration::from_secs(60)
@@ -9272,8 +9276,7 @@ pub(crate) mod tests {
             .trim()
             .parse::<u32>()
             .unwrap();
-        let safety = Instant::now() + Duration::from_secs(30);
-        while crate::process::is_process_alive(grandchild) && Instant::now() < safety {
+        while crate::process::is_process_alive(grandchild) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(result.0, 124, "{}", result.2);
@@ -9401,10 +9404,8 @@ pub(crate) mod tests {
             .trim()
             .parse::<u32>()
             .unwrap();
-        let safety = Instant::now() + Duration::from_secs(45);
         while crate::process::is_process_alive(grandchild)
             && !root.join("fixture-deadline-elapsed").exists()
-            && Instant::now() < safety
         {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -9412,7 +9413,7 @@ pub(crate) mod tests {
         let survived = crate::process::is_process_alive(grandchild)
             || root.join("fixture-deadline-elapsed").exists();
         fs::write(root.join("release"), "release").unwrap();
-        while crate::process::is_process_alive(grandchild) && Instant::now() < safety {
+        while crate::process::is_process_alive(grandchild) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(result.0, 0, "{}", result.2);
@@ -9681,8 +9682,8 @@ pub(crate) mod tests {
                 None,
             )
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !worktree.path().join("entered").exists() && std::time::Instant::now() < deadline {
+        // The build script enters, or Cargo exits without reaching it.
+        while !worktree.path().join("entered").exists() && !child.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let entered = worktree.path().join("entered").exists();
@@ -10422,7 +10423,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let directory = PathBuf::from(directory);
         if std::env::var_os("GWT_VERIFY_OUTPUT_GRANDCHILD").is_some() {
             fs::write(directory.join("holding"), "ready").unwrap();
+            // test-hygiene: allow-wall-clock-deadline This grandchild is a separate process that is never told the test failed; the bound keeps it from orphaning.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            // test-hygiene: allow-wall-clock-deadline Self-termination of the output-holding grandchild when no release ever arrives.
             while !directory.join("release").exists() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -10441,9 +10444,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .env("GWT_VERIFY_OUTPUT_GRANDCHILD", "1")
             .spawn()
             .unwrap();
+        // test-hygiene: allow-wall-clock-deadline This fixture body runs in its own process and is never told the test failed; the bound keeps it from orphaning.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !directory.join("holding").exists() {
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process when its grandchild never starts.
                 std::time::Instant::now() < deadline,
                 "grandchild did not start"
             );
@@ -10472,6 +10477,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         });
         // Release only AFTER observing completion (or the failure deadline).
         // Thus no sleep duration determines when the grandchild closes output.
+        // test-hygiene: allow-wall-clock-deadline The bound is the contract: the grandchild self-releases after 60s, so an unbounded wait would pass a runner that waited for its EOF.
         let result = receiver.recv_timeout(std::time::Duration::from_secs(45));
         fs::write(directory.path().join("release"), "release").unwrap();
         runner.join().unwrap();
@@ -11318,7 +11324,8 @@ fn default_integration_test_builds_a_guarded_binary() {
         let holder = std::thread::spawn(move || {
             crate::cli::trusted_store::with_write_lease(&worktree, || {
                 acquired_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+                // Held until both writers returned; a dropped sender also releases.
+                let _ = release_rx.recv();
                 Ok(())
             })
             .unwrap();
@@ -13021,16 +13028,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .write(true)
             .open(coordinator.heavy_lock_path())
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while let Err(error) = fs2::FileExt::try_lock_exclusive(&probe) {
             assert_eq!(
                 error.raw_os_error(),
                 fs2::lock_contended_error().raw_os_error(),
                 "heavy release probe failed: {error}"
-            );
-            assert!(
-                std::time::Instant::now() < deadline,
-                "legacy heavy lock still held after release"
             );
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
