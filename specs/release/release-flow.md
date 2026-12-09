@@ -2,8 +2,8 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -211,6 +211,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **AC-016**: develop へ PR が 1 つマージされると、そのマージに対応する RC リリースが 1 つ作られる。（検証方法：ワークフローの実行結果の確認）（Issue #8213）
 - **AC-017**: RC リリースが、正式リリースの最新版として取得されない。正式のチャンネルを向く利用者には、RC が更新の候補として出ない。（検証方法：RC を出した後の、正式チャンネルでの更新確認の結果）（Issue #8213）
 - **AC-018**: RC リリースの版番号から、元になったマージ（またはビルド）を 1 つに特定できる。（検証方法：版番号とコミットの突き合わせ）（Issue #8213）
+- **AC-019**: release workflow contract tests plus real Git fixture tests pass. One real versioned-head release merges while develop receives further merges, with unchanged release head and successful publication.（検証方法：テスト実行と実リリースの証跡確認。原典 Issue #5177 追補の Success criteria、元は ID なし、転記時に付番）
 
 ## 非機能要件
 
@@ -235,3 +236,4 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - 束ね記録（2026-12-04、#8148 第15弾）: Issue #1302（自動更新のレースコンディション修正。原典の仕様 ID は SPEC-1238）を本仕様へ束ねた。照合結果: #1302 の FR-001（GitHub Release をドラフトとして作成し、全アセットのアップロード後にドラフトを解除する）は、本仕様 FR-022（ビルド成果物を GitHub Release にアップロードし、draft 状態を解除）に引き継がれている。FR-003（アセットが存在するキャッシュは 24 時間 TTL）は、installer-and-update（#2041）の FR-001・FR-010（24h TTL キャッシュ）の契約と一致する。FR-002（アセットなしキャッシュの 5 分 TTL）は、ドラフト方式の採用により「アセットのない新バージョンが /releases/latest に見える」状態が通常経路では発生しなくなったため、前提の消滅により引き継がない。#1302 は 2026-03-09 に「Superseded by Unity migration #1553」で閉じられたが、Unity 移行系列（#1539〜#1557）は不採用のため束ね先とはならず、現行仕様である本仕様を束ね先とする（目視判定）。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-1（GitHub Release および bunx/npx 経由で gwt を配布する、BUILD ドメイン）を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメント（BUILD／DOCKER／DESIGN／SEARCH の 4 ドメインへの分割）で、本仕様の転記注記にも「#1927（インフラ SPEC）のビルド配布部分を継承・拡張したもの」と明記されている。#1927 の残りの US も全て後継が確定している（US-2 は docker-devcontainer-ui、US-3〜US-7 は skill-system-and-hooks、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。
 - v1 r2（2026-12-08、#8149）：オーナー指示（2026-12-05、Issue #8213）を反映し、develop へのマージで RC リリースを出す定め（FR-RC1〜FR-RC3、AC-016〜AC-018）を追加した。実施は再設計・再構築の後。版番号の形、チャンネルの実体、現行の Release PR の流れとの関係は未整理（本文に記録）。変更要求ドラフトであり、決定の原文（DECISIONS.md「リリース方式」）との突き合わせは未了。
+- v2 r1（2026-12-09、#8149）：原典（Issue #1932 の spec コメント 5014660946）と箇条単位で照合し、仕様のどの行にも当たらなかった Issue #5177 追補の Success criteria 1 件を AC-019 として原文のまま追加した（差し替え 0 件、追加 1 件）。既存の行は変更なし。
