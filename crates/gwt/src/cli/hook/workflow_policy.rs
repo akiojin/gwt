@@ -166,7 +166,7 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
 }
 
 fn load_session_from_env() -> Option<Session> {
-    let session_id = std::env::var(GWT_SESSION_ID_ENV).ok()?;
+    let session_id = gwt_core::env::var(GWT_SESSION_ID_ENV).ok()?;
     let session_path = gwt_sessions_dir().join(format!("{session_id}.toml"));
     Session::load_and_migrate(&session_path).ok()
 }

@@ -1007,7 +1007,7 @@ impl HolderDiagnostics {
                 self_hold: holder_is_self(
                     status,
                     caller_target,
-                    std::env::var("GWT_SESSION_ID").ok().as_deref(),
+                    gwt_core::env::var("GWT_SESSION_ID").ok().as_deref(),
                 ),
             };
         };
@@ -1043,7 +1043,7 @@ impl HolderDiagnostics {
                 && holder_is_self(
                     status,
                     caller_target,
-                    std::env::var("GWT_SESSION_ID").ok().as_deref(),
+                    gwt_core::env::var("GWT_SESSION_ID").ok().as_deref(),
                 ),
         }
     }

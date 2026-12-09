@@ -3215,7 +3215,7 @@ fn issue_owner_check(
 
 fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, CliParseError> {
     Ok(optional_string(params, "agent_session")?
-        .or_else(|| std::env::var(GWT_SESSION_ID_ENV).ok())
+        .or_else(|| gwt_core::env::var(GWT_SESSION_ID_ENV).ok())
         .filter(|value| !value.trim().is_empty()))
 }
 

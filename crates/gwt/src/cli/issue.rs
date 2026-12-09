@@ -1959,7 +1959,7 @@ fn run_monitor_switch_ack<E: CliEnv>(
     resume_condition: Option<crate::issue_monitor::AgentSwitchResumeCondition>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| {
@@ -6320,7 +6320,7 @@ fn monitor_wait_invalidator(explicit: Option<&str>) -> String {
     if let Some(by) = explicit.map(str::trim).filter(|by| !by.is_empty()) {
         return by.to_string();
     }
-    match std::env::var("GWT_SESSION_ID") {
+    match gwt_core::env::var("GWT_SESSION_ID") {
         Ok(session) if !session.trim().is_empty() => format!("session:{}", session.trim()),
         _ => format!("pid:{}", std::process::id()),
     }

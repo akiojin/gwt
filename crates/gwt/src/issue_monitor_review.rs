@@ -560,7 +560,7 @@ where
 
 /// [`review_dispatch_session_from_env`] against the process environment.
 pub fn review_dispatch_session_active() -> bool {
-    review_dispatch_session_from_env(|name| std::env::var(name).ok())
+    review_dispatch_session_from_env(|name| gwt_core::env::var(name).ok())
 }
 
 #[cfg(test)]
