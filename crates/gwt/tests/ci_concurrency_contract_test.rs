@@ -933,3 +933,388 @@ fn required_checks_are_never_gated_by_the_path_filter() {
         "every develop required status check must still be produced by a workflow job; missing: {missing:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// specs/ci/pr-ci-throughput.md FR-020..FR-022 (Issue #5170): a change that
+// touches only spec Markdown runs the spec checks and skips the jobs that
+// never read a spec file. 51 of 200 merged pull requests were such changes
+// and each ran 37 jobs for 276 runner minutes (median of 12, 2026-12-10).
+// ---------------------------------------------------------------------------
+
+const SPECS_ONLY_SCRIPT: &str = "scripts/ci_specs_only.py";
+const SPECS_GATE_JOB: &str = "specs-only";
+/// Deciding from the file list needs a runner. Only a pull request titled as
+/// a spec change pays for it; every other run resolves the gate as skipped at
+/// once, so its jobs do not queue behind a gate (a queue hop cost a median of
+/// 59 minutes on 2026-12-09).
+const SPECS_TITLE_PREFILTER: &str = "startsWith(github.event.pull_request.title, 'docs(specs)')";
+
+/// `(workflow, gate job, jobs that skip on a specs-only change)`.
+const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
+    (
+        "test.yml",
+        CHANGES_JOB,
+        &[
+            "test",
+            "test-linux-infrastructure",
+            "test-rust-required",
+            "flake-detection",
+            "test-python-runner",
+            "test-windows-core-build",
+            "test-windows-rust",
+            "test-windows-rust-lib",
+            "test-windows-warm",
+            "test-windows-required",
+            "test-windows-agent-launch-e2e",
+            "test-frontend",
+        ],
+    ),
+    (
+        "lint.yml",
+        SPECS_GATE_JOB,
+        &["audit", "lint-windows", "lint-macos"],
+    ),
+    (
+        "build.yml",
+        SPECS_GATE_JOB,
+        &["build", "check-windows", "check-macos"],
+    ),
+    (
+        "coverage.yml",
+        SPECS_GATE_JOB,
+        &["coverage-shard", "rust-coverage"],
+    ),
+];
+
+/// Files allowed to mention `specs/`. The spec checks (`validate-specs` and
+/// Markdownlint, both in the always-running `Clippy & Rustfmt` job) are the
+/// only readers of the repository's spec files; the rest name another
+/// project's directory or a retired path in a comment. A new entry means a
+/// new reader: keep its job running on specs-only changes before listing it.
+const SPECS_PATH_MENTIONS: &[&str] = &[
+    ".github/workflows/lint.yml",
+    "crates/gwt-core/runtime/test_chroma_index_runner.py",
+    "crates/gwt-git/src/repository.rs",
+    "crates/gwt-github/src/migration.rs",
+    "crates/gwt-skills/src/lib.rs",
+    "crates/gwt/src/index_search.rs",
+    "crates/gwt/tests/ci_concurrency_contract_test.rs",
+    "crates/gwt/tests/hook_exit_codes_test.rs",
+    "crates/gwt/tests/hook_types_test.rs",
+    "crates/gwt/web/__tests__/index-settings-panel.test.mjs",
+    "crates/gwt/web/__tests__/surface-naming.test.mjs",
+    "scripts/ci_specs_only.py",
+    "scripts/test_ci_specs_only.py",
+    "scripts/validate-specs.mjs",
+    "scripts/validate-specs.test.mjs",
+];
+
+/// `required_status_checks.contexts` of develop on 2026-12-10
+/// (`gh api repos/akiojin/gwt/branches/develop/protection`).
+const PROTECTED_CONTEXTS: &[&str] = &[
+    "Commit Message Lint",
+    "Clippy & Rustfmt",
+    "Test (Rust)",
+    "Build",
+    "Test (Python runner)",
+    "Test (Rust, Windows)",
+    "Cargo Deny (advisories + sources)",
+    "Check (Windows)",
+    "Check (macOS)",
+    "Test (Windows agent launch)",
+    "Flake detection (changed test targets)",
+    "coverage / Rust Coverage",
+    "Test (Frontend + WebView E2E)",
+];
+
+fn run_scripts(job: &Value) -> String {
+    job.get("steps")
+        .and_then(Value::as_sequence)
+        .map(|steps| {
+            steps
+                .iter()
+                .filter_map(|step| step.get("run").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// FR-021 / AC-023 (2): the skipped jobs read the gate's decision and run
+/// unless it is the literal `true`, so a failed or skipped gate runs them.
+#[test]
+fn a_specs_only_change_skips_the_jobs_that_never_read_a_spec() {
+    for (file, gate, skipped) in SPECS_SKIPPED_JOBS {
+        let doc = workflow(file);
+        let output = format!("needs.{gate}.outputs.specs_only != 'true'");
+        for id in *skipped {
+            let gated = jobs(&doc)
+                .get(*id)
+                .unwrap_or_else(|| panic!("{file} must keep the `{id}` job"));
+            assert!(
+                needs(gated).iter().any(|need| need == gate),
+                "{file}: `{id}` must declare `needs: {gate}`"
+            );
+            let condition = condition(gated);
+            assert!(
+                condition.contains(&output),
+                "{file}: `{id}` must skip only when `{output}` is false, got {condition:?}"
+            );
+            assert!(
+                condition.contains("!cancelled()") || condition.contains("always()"),
+                "{file}: `{id}` must still run when `{gate}` fails or is skipped, got {condition:?}"
+            );
+            // Outside test.yml the decision is the whole condition: one more
+            // clause on the gate's result would skip a required check, and so
+            // pass it, when the gate fails.
+            if *gate == SPECS_GATE_JOB {
+                let status = if *id == "rust-coverage" {
+                    "always()"
+                } else {
+                    "!cancelled()"
+                };
+                assert_eq!(
+                    condition,
+                    format!("${{{{ {status} && {output} }}}}"),
+                    "{file}: `{id}` must read nothing of `{gate}` but its decision"
+                );
+            }
+        }
+    }
+    for (file, doc) in workflows() {
+        for (id, body) in jobs(&doc) {
+            assert!(
+                !condition(body).contains("specs_only == 'true'"),
+                "{file}: `{id:?}` must not require the specs-only decision to run"
+            );
+        }
+    }
+
+    // These follow a skipped producer. A status function that ignored the
+    // skip would run them without their input and fail a specs-only change.
+    let test = workflow(TEST_WORKFLOW);
+    for (id, follows) in [
+        (
+            "test-windows-core-stability",
+            "needs.test-windows-core-build.result == 'success'",
+        ),
+        (
+            "test-windows-index-stability",
+            "needs.test-windows-core-build.result == 'success'",
+        ),
+        (
+            "test-index-e2e",
+            "needs.test-python-runner.outputs.e5_failed == 'true'",
+        ),
+    ] {
+        let condition = condition(job(&test, id));
+        assert!(
+            condition.contains(follows) && !condition.contains("always()"),
+            "{TEST_WORKFLOW}: `{id}` must skip with its producer, got {condition:?}"
+        );
+    }
+
+    // `coverage / Rust Coverage` is reported by a job of the called workflow.
+    // Skipping the caller job would leave that context unreported, so the
+    // caller stays unconditional and the called jobs skip under their names.
+    let caller = workflow("coverage-ci.yml");
+    let caller_job = job(&caller, "coverage");
+    assert!(
+        caller_job.get("if").is_none() && caller_job.get("needs").is_none(),
+        "coverage-ci.yml: `coverage` itself must always run so its inner checks report"
+    );
+}
+
+/// FR-021 / AC-023 (1): the jobs that check spec files and commit messages
+/// never read the decision.
+#[test]
+fn the_spec_checks_run_on_every_change() {
+    let doc = workflow("lint.yml");
+    for id in ["lint", "commitlint"] {
+        let always = job(&doc, id);
+        assert!(
+            !condition(always).contains("specs_only"),
+            "lint.yml: `{id}` must not condition on the specs-only decision"
+        );
+        assert!(
+            !needs(always).iter().any(|need| need == SPECS_GATE_JOB),
+            "lint.yml: `{id}` must not wait for `{SPECS_GATE_JOB}`"
+        );
+    }
+    let lint = job(&doc, "lint");
+    let scripts = run_scripts(lint);
+    for needle in [
+        "scripts/validate-specs.mjs",
+        "scripts/validate-specs.test.mjs",
+    ] {
+        assert!(
+            scripts.contains(needle),
+            "lint.yml: `lint` must run `{needle}`"
+        );
+    }
+    let markdownlint = lint
+        .get("steps")
+        .and_then(Value::as_sequence)
+        .expect("lint steps")
+        .iter()
+        .any(|step| {
+            step.get("uses")
+                .and_then(Value::as_str)
+                .is_some_and(|uses| uses.contains("markdown-cli"))
+        });
+    assert!(markdownlint, "lint.yml: `lint` must run Markdownlint");
+}
+
+/// FR-020: one implementation decides, from the changed files, in every
+/// workflow. Outside test.yml the gate job exists only for that decision.
+#[test]
+fn every_workflow_takes_the_specs_only_decision_from_one_script() {
+    let test = workflow(TEST_WORKFLOW);
+    let gate = job(&test, CHANGES_JOB);
+    let output = gate
+        .get("outputs")
+        .and_then(|outputs| outputs.get("specs_only"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        output.contains("steps.classify.outputs.specs_only"),
+        "{TEST_WORKFLOW}: `{CHANGES_JOB}` must expose `specs_only` from the classifier, got {output:?}"
+    );
+    assert!(
+        run_scripts(gate).contains(SPECS_ONLY_SCRIPT),
+        "{TEST_WORKFLOW}: the classifier must call `{SPECS_ONLY_SCRIPT}`"
+    );
+
+    for file in ["lint.yml", "build.yml", "coverage.yml"] {
+        let doc = workflow(file);
+        let gate = jobs(&doc)
+            .get(SPECS_GATE_JOB)
+            .unwrap_or_else(|| panic!("{file} must declare the `{SPECS_GATE_JOB}` job"));
+        let condition = condition(gate);
+        assert_eq!(
+            condition,
+            format!("${{{{ {SPECS_TITLE_PREFILTER} }}}}"),
+            "{file}: `{SPECS_GATE_JOB}` must take a runner only for a spec-titled pull request"
+        );
+        assert_eq!(
+            gate.get("runs-on").and_then(Value::as_str),
+            Some("ubuntu-slim"),
+            "{file}: `{SPECS_GATE_JOB}` only lists files"
+        );
+        let scripts = run_scripts(gate);
+        assert!(
+            scripts.contains(SPECS_ONLY_SCRIPT),
+            "{file}: `{SPECS_GATE_JOB}` must call `{SPECS_ONLY_SCRIPT}`"
+        );
+        assert!(
+            scripts.contains("git diff --name-only --no-renames 'HEAD^1' HEAD"),
+            "{file}: `{SPECS_GATE_JOB}` must list the tested merge commit's files, both paths of a rename included"
+        );
+        let output = gate
+            .get("outputs")
+            .and_then(|outputs| outputs.get("specs_only"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            output.contains("outputs.specs_only"),
+            "{file}: `{SPECS_GATE_JOB}` must expose `specs_only`, got {output:?}"
+        );
+    }
+}
+
+fn collect_specs_mentions(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+    const SKIPPED_DIRS: &[&str] = &[
+        "target",
+        "node_modules",
+        ".git",
+        "dist",
+        "test-results",
+        "playwright-report",
+    ];
+    const EXTENSIONS: &[&str] = &[
+        "rs", "py", "mjs", "cjs", "js", "ts", "sh", "ps1", "yml", "yaml", "toml",
+    ];
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if !SKIPPED_DIRS.contains(&name.as_str()) {
+                collect_specs_mentions(&path, root, found);
+            }
+            continue;
+        }
+        let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+        if !kind.is_file() || !EXTENSIONS.contains(&extension) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.contains("specs/") {
+            let relative = path.strip_prefix(root).expect("path under the repo root");
+            found.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+/// FR-022 / AC-023 (3): the skip is sound only while nothing built or tested
+/// reads a spec file. A new mention of `specs/` in code, scripts or workflows
+/// fails here until it is reviewed. This finds a reader that names the
+/// directory; it cannot find one that walks every tracked file (the frontend
+/// surface-naming test does, and excludes the directory by name).
+#[test]
+fn nothing_outside_the_reviewed_list_mentions_the_specs_directory() {
+    let root = repo_root();
+    let mut found = Vec::new();
+    for top in ["crates", "scripts", "tests", ".github", ".husky", ".config"] {
+        collect_specs_mentions(&root.join(top), &root, &mut found);
+    }
+    found.sort();
+    let unreviewed: Vec<&String> = found
+        .iter()
+        .filter(|path| !SPECS_PATH_MENTIONS.contains(&path.as_str()))
+        .collect();
+    assert!(
+        unreviewed.is_empty(),
+        "these files mention `specs/` but are not in SPECS_PATH_MENTIONS. If one reads a spec \
+         file, its job must keep running on specs-only changes: {unreviewed:?}"
+    );
+}
+
+/// AC-023 (4): every protected context is still the name of a job, so a
+/// skipped one reports under the name branch protection waits for.
+#[test]
+fn every_protected_context_is_still_reported_by_a_job() {
+    let mut names = Vec::new();
+    for (file, doc) in workflows() {
+        for (id, body) in jobs(&doc) {
+            let id = id.as_str().expect("job ids are strings");
+            let display = body.get("name").and_then(Value::as_str).unwrap_or(id);
+            names.push(display.to_string());
+            if file == "coverage-ci.yml" && body.get("uses").is_some() {
+                for (inner_id, inner) in jobs(&workflow("coverage.yml")) {
+                    let inner_id = inner_id.as_str().expect("job ids are strings");
+                    let inner = inner
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(inner_id);
+                    names.push(format!("{display} / {inner}"));
+                }
+            }
+        }
+    }
+    let missing: Vec<&&str> = PROTECTED_CONTEXTS
+        .iter()
+        .filter(|context| !names.iter().any(|name| name == **context))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no job reports these protected contexts: {missing:?}"
+    );
+}
