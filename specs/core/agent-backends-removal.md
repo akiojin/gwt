@@ -3,7 +3,7 @@ id: agent-backends-removal
 title: "Agent Backends（Backend Override）を廃止する — 全層実装済みだが JS 送信と起動側の消費が無く dead-end のため製品から撤去する"
 area: core
 version: 1
-revision: 2
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -58,20 +58,20 @@ Custom Agents 側の撤去は Issue #7026 が既にカバーしている（Setti
 
 ### Scope（Agent Backends 固有の撤去範囲）
 
-1. **Settings UI**：Agent Backends セクション／タブ（`settings-surface.js` の `renderAgentBackendsList` 等、list の送信・受信処理を含む）を撤去する。Custom Agents タブ側の「(moved to Agent Backends)」誘導ボタンは、誘導先の消滅に合わせて本 Issue で除去する（#7026 の Custom Agents 撤去と実装が重なる場合はどちらか一方で実施し、二重作業しない）。
-2. **WS／プロトコル**：Agent Backends の Req 5件＋Event 4件（list／add／update／delete／test および saved／deleted／error 等）を `protocol.rs` から撤去し、`agent_backend_dispatch.rs`、app_runtime の dispatch arm、Hub 許可リストの該当エントリを削除する。
-3. **サービス／永続化層**：`backend_service.rs`、`backend_store.rs`、`gwt-agent` の `backend.rs`（`AgentBackendProfile` と検証）を削除する。あわせて接続テスト（probe、`TestAgentBackendConnection`）の未配線コードも削除する。
-4. **起動経路**：`AgentLaunchBuilder.backend_profile` と env 注入コード（Claude Code 向け env 注入、Codex 向け CODEX_HOME 生成のうち Backend 専用の部分。他の用途があるものは残すこと）、セッションの `backend_id` の解決処理を撤去する。Launch Wizard のレガシー行拒否メッセージは、存在しないタブへ案内しない文面へ改める（または #7026 の移行警告に統合する）。
-5. **ドキュメント／コメント**：SPEC-1921 の FR-099〜FR-103 が現行機能であるかのような記述・JS コメント（FR-101 migration mirror の説明を含む）を、廃止済みであることが分かる形に整理する。README 等に Backend Override の記述があれば除去する。
+- **FR-001**: **Settings UI**：Agent Backends セクション／タブ（`settings-surface.js` の `renderAgentBackendsList` 等、list の送信・受信処理を含む）を撤去する。Custom Agents タブ側の「(moved to Agent Backends)」誘導ボタンは、誘導先の消滅に合わせて本 Issue で除去する（#7026 の Custom Agents 撤去と実装が重なる場合はどちらか一方で実施し、二重作業しない）。
+- **FR-002**: **WS／プロトコル**：Agent Backends の Req 5件＋Event 4件（list／add／update／delete／test および saved／deleted／error 等）を `protocol.rs` から撤去し、`agent_backend_dispatch.rs`、app_runtime の dispatch arm、Hub 許可リストの該当エントリを削除する。
+- **FR-003**: **サービス／永続化層**：`backend_service.rs`、`backend_store.rs`、`gwt-agent` の `backend.rs`（`AgentBackendProfile` と検証）を削除する。あわせて接続テスト（probe、`TestAgentBackendConnection`）の未配線コードも削除する。
+- **FR-004**: **起動経路**：`AgentLaunchBuilder.backend_profile` と env 注入コード（Claude Code 向け env 注入、Codex 向け CODEX_HOME 生成のうち Backend 専用の部分。他の用途があるものは残すこと）、セッションの `backend_id` の解決処理を撤去する。Launch Wizard のレガシー行拒否メッセージは、存在しないタブへ案内しない文面へ改める（または #7026 の移行警告に統合する）。
+- **FR-005**: **ドキュメント／コメント**：SPEC-1921 の FR-099〜FR-103 が現行機能であるかのような記述・JS コメント（FR-101 migration mirror の説明を含む）を、廃止済みであることが分かる形に整理する。README 等に Backend Override の記述があれば除去する。
 
 ## 受け入れ基準
 
-- [ ] AC-1: Settings のどこにも Agent Backends のセクション／タブが表示されず、他の面（Custom Agents 誘導ボタンを含む）から存在しないタブへの案内が残っていないことを検証する。
-- [ ] AC-2: Agent Backends の WS kind（Req／Event）がプロトコル・dispatch・Hub 許可リストから除去され、旧クライアント相当のリクエストでもエラー応答で処理されクラッシュしないことを検証する。
-- [ ] AC-3: `[builtinAgents.*.backends.*]` が保存済みの config.toml で起動すると、対象を名指しする警告が表示され、設定ファイルが変更されず、組み込みエージェントが既定の接続先で起動できることを検証する。
-- [ ] AC-4: `backend_id` を持つ保存済みセッションが、クラッシュせず backend を無視して再開できることを検証する。
-- [ ] AC-5: 組み込みエージェントの検出・起動、Supported Agents の Install／Update、roster の操作に回帰が無いことを検証する。
-- [ ] AC-6: コードベースとドキュメントに、Agent Backends が現行機能であるかのような記述（FR-101 migration mirror の説明コメントを含む）が残っていないことを確認する。
+- AC-1: Settings のどこにも Agent Backends のセクション／タブが表示されず、他の面（Custom Agents 誘導ボタンを含む）から存在しないタブへの案内が残っていないことを検証する。
+- AC-2: Agent Backends の WS kind（Req／Event）がプロトコル・dispatch・Hub 許可リストから除去され、旧クライアント相当のリクエストでもエラー応答で処理されクラッシュしないことを検証する。
+- AC-3: `[builtinAgents.*.backends.*]` が保存済みの config.toml で起動すると、対象を名指しする警告が表示され、設定ファイルが変更されず、組み込みエージェントが既定の接続先で起動できることを検証する。
+- AC-4: `backend_id` を持つ保存済みセッションが、クラッシュせず backend を無視して再開できることを検証する。
+- AC-5: 組み込みエージェントの検出・起動、Supported Agents の Install／Update、roster の操作に回帰が無いことを検証する。
+- AC-6: コードベースとドキュメントに、Agent Backends が現行機能であるかのような記述（FR-101 migration mirror の説明コメントを含む）が残っていないことを確認する。
 
 ## 非機能要件
 
@@ -91,4 +91,5 @@ Custom Agents 側の撤去は Issue #7026 が既にカバーしている（Setti
 
 ## 変更履歴
 
+- v1 r4（2026-12-08、#8149）：機能要件の節の番号つきの箇条に FR-001〜FR-005 を付番した（元は ID なし。文面は変えていない）。
 - v1 r1（2026-12-03）：Issue #7505 から移行（初版）

@@ -3348,7 +3348,9 @@ mod tests {
     fn frontend_timing_warns_for_receive_latency_without_logging_input() {
         use std::time::{Duration, Instant};
         let received = Instant::now();
+        // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
         let started = received + Duration::from_millis(50);
+        // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
         let completed = started + Duration::from_millis(5);
         let label = frontend_event_kind_label(&gwt::FrontendEvent::TerminalInput {
             id: "secret-window".to_string(),
@@ -3358,6 +3360,7 @@ mod tests {
             super::log_frontend_timing(label, received, started, completed, 9);
             super::log_frontend_timing(
                 label,
+                // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
                 received + Duration::from_millis(26),
                 started,
                 completed,
@@ -3365,6 +3368,7 @@ mod tests {
             );
             super::log_frontend_timing(
                 label,
+                // test-hygiene: allow-short-duration Scripted timestamps passed as data; nothing waits on them.
                 received + Duration::from_millis(25),
                 started,
                 completed,
@@ -5249,6 +5253,7 @@ mod tests {
                 Instant::now() < deadline,
                 "background Active Work projection did not commit before the deadline"
             );
+            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -5648,6 +5653,7 @@ mod tests {
                     return;
                 }
             }
+            // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
             std::thread::sleep(Duration::from_millis(25));
         }
         let snapshot = events.lock().expect("event log").clone();
@@ -10509,17 +10515,29 @@ fn apply_agent_frontend_dispatch_outcome(
 /// enumeration, the embedded server bind and the first render.
 static PROCESS_STARTED_AT: OnceLock<std::time::Instant> = OnceLock::new();
 
+/// Issue #8105: the moment the tray (or, without one, the published URL) lets a
+/// person open the browser UI. gwt opens no browser itself, so from here until
+/// a page is navigated the process is waiting for the person, not the reverse.
+static STARTUP_OPENABLE_AT: OnceLock<std::time::Instant> = OnceLock::new();
+
 /// Record the startup route exactly once per process.
 ///
 /// The frontend can report readiness again after a reconnect; only the first report
-/// is the startup a user experienced.
-fn record_startup_perf_route_once() {
+/// is the startup a user experienced. `navigation_ms` is that page's time since
+/// its navigation started; see [`gwt::perf::route::startup_route_wait`].
+fn record_startup_perf_route_once(navigation_ms: Option<f64>) {
     static RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if RECORDED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     if let Some(started) = PROCESS_STARTED_AT.get() {
-        gwt::perf::record_route(gwt::perf::PerfRoute::Startup, started.elapsed());
+        let openable = STARTUP_OPENABLE_AT
+            .get()
+            .map(|openable| openable.saturating_duration_since(*started));
+        gwt::perf::record_route(
+            gwt::perf::PerfRoute::Startup,
+            gwt::perf::route::startup_route_wait(started.elapsed(), openable, navigation_ms),
+        );
     }
 }
 
@@ -10643,6 +10661,20 @@ fn main() -> std::io::Result<()> {
         // the migration hint, so attach to the parent console for any
         // non-GUI route.
         attach_parent_console_for_cli();
+    }
+
+    // Issue #2791: help / version print to stdout and exit 0 before any GUI
+    // bootstrap.
+    match route {
+        runtime_support::FrontDoorRoute::Help => {
+            print!("{}", gwt::cli::tray::TRAY_HELP_TEXT);
+            std::process::exit(0);
+        }
+        runtime_support::FrontDoorRoute::Version => {
+            println!("gwt {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        _ => {}
     }
 
     // SPEC #2920 Q9: `gwt serve` / `gwt --headless` have been removed.
@@ -11210,6 +11242,7 @@ fn main() -> std::io::Result<()> {
     if tray_icon_handle.is_some() {
         gwt::perf::startup::mark(gwt::perf::startup::StartupPhase::TrayReady);
     }
+    let _ = STARTUP_OPENABLE_AT.set(std::time::Instant::now());
 
     // Mark the URL on the tray lock file so a concurrent `gwt`
     // launch and `gwt open` invocation can read it back. Best effort —
@@ -11598,7 +11631,10 @@ fn main() -> std::io::Result<()> {
                 // Issue #4145 AC-1: the frontend mounting its initial surfaces is the
                 // app's own definition of "ready", and the gate agent panes
                 // wait on, so it closes the startup route.
-                let surface_ready = matches!(event, FrontendEvent::StartupAutoResumeReady { .. });
+                let surface_ready = match &event {
+                    FrontendEvent::StartupAutoResumeReady { navigation_ms } => Some(*navigation_ms),
+                    _ => None,
+                };
                 // Phase 0 perf instrumentation (measure-first): time the handler
                 // on the main event-loop thread so a synchronous repo-scaling
                 // handler that freezes the GUI is diagnosable, and inter-event
@@ -11606,8 +11642,8 @@ fn main() -> std::io::Result<()> {
                 let dispatch_started = std::time::Instant::now();
                 let events = app.handle_frontend_event_in_scope(client_id, event, &scope);
                 let completed_at = std::time::Instant::now();
-                if surface_ready {
-                    record_startup_perf_route_once();
+                if let Some(navigation_ms) = surface_ready {
+                    record_startup_perf_route_once(navigation_ms);
                     board_daemon_subscribers.sync(app, proxy.clone());
                 }
                 log_frontend_timing(

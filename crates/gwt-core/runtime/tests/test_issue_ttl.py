@@ -886,9 +886,9 @@ class IssueTtlTests(unittest.TestCase):
 
             def omit_unchanged_issue(collection, *query_args, **query_kwargs):
                 found = query_collection(collection, *query_args, **query_kwargs)
-                if query_kwargs.get("where") == {"record_kind": "issue"}:
+                if query_kwargs.get("ids"):
                     keep = [index for index, meta in enumerate(found["metadatas"][0])
-                            if meta["number"] != 1]
+                            if meta.get("number") != 1]
                     for field in ("ids", "metadatas", "documents", "distances"):
                         found[field] = [[found[field][0][index] for index in keep]]
                 return found
@@ -919,6 +919,43 @@ class IssueTtlTests(unittest.TestCase):
                     with mock.patch.object(Collection, "get", invalid_vectors):
                         with self.assertRaises(ValueError):
                             runner._query_active_layers(db, "issues", "alpha", 5)
+
+    def test_member_top_k_selects_the_kind_by_ids_without_a_metadata_filter(self):
+        # Issue #8112: Chroma answers `ids` alone in milliseconds, but `ids`
+        # combined with `where` took 4 s for 4093 members. The verified
+        # member metadata already tells which records have the wanted kind.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            root = Path(tmp)
+            repo = "abc1234567890def"
+            cache = root / ".gwt/cache/issues" / repo
+            for number in (1, 2, 3):
+                self._write_cached_issue(cache, number, f"Alpha {number}", "alpha issue", [])
+            self._write_cached_issue(cache, 4, "Alpha spec", "body wrapper", ["gwt-spec"])
+            sections = cache / "4/sections"
+            sections.mkdir()
+            (sections / "spec.md").write_text(
+                "## Alpha\nalpha requirements\n## Omega\nalpha omega", encoding="utf-8")
+            args = dict(repo_hash=repo, project_root=tmp, db_root=root / "index")
+            self.assertTrue(runner.action_index_specs_v2(worktree_hash=None, **args)["ok"])
+            db = runner.resolve_db_path(repo, None, "issues", args["db_root"])
+            members = runner._active_issue_members(db)
+            expected = {
+                "issues": {members[key] for key in ("1", "2", "3")},
+                "specs": {value for key, value in members.items() if key.startswith("spec-4:")},
+            }
+            from chromadb.api.models.Collection import Collection
+            for scope, kind in (("issues", "issue"), ("specs", "spec")):
+                with self.subTest(scope=scope):
+                    with mock.patch.object(
+                        Collection, "query", autospec=True, side_effect=Collection.query
+                    ) as ann:
+                        items, count = runner._query_active_layers(db, scope, "alpha", 1)
+                    self.assertEqual(count, len(members))
+                    self.assertEqual(ann.call_count, 1, "top-k below the member count uses ANN")
+                    query = ann.call_args.kwargs
+                    self.assertNotIn("where", query)
+                    self.assertEqual(set(query["ids"]), expected[scope])
+                    self.assertEqual([item["metadata"]["record_kind"] for item in items], [kind])
 
     def test_old_issue_layout_is_not_served_as_a_unified_store(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):

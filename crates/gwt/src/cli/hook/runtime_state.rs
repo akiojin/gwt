@@ -86,7 +86,7 @@ pub(crate) fn current_hook_context(
     let identity = SessionExecutionIdentity::from_session(&session)
         .map_err(|_| Foreign)?
         .ok_or(Missing)?;
-    let path = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let path = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .map(PathBuf::from)
         .ok_or(Missing)?;
     let host_pid = path
@@ -429,7 +429,9 @@ fn capture_hook_source(worktree: &Path, ordinary_unbound: bool) -> Option<HookCo
     let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
     let id = GwtSessionId::from_env()?;
     gwt_agent::validate_session_id_path_component(id.as_str()).ok()?;
-    let path = PathBuf::from(std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)?);
+    let path = PathBuf::from(gwt_core::env::var_os(
+        gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
+    )?);
     let sessions = gwt_agent::sessions_dir_from_runtime_path(&path)?;
     let pid = path.parent()?.file_name()?.to_str()?.parse::<u32>().ok()?;
     if pid == 0 || path != gwt_agent::runtime_state_path_for_pid(&sessions, pid, id.as_str()) {
@@ -782,7 +784,8 @@ impl HookCompletionContext {
 
 #[cfg(test)]
 fn record_hook_event_completed_from_env() {
-    let Some(path) = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).map(PathBuf::from)
+    let Some(path) =
+        gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).map(PathBuf::from)
     else {
         return;
     };
@@ -798,7 +801,7 @@ fn record_hook_event_completed_from_env() {
 /// readable. Used to name the report target of a hook failure (Issue #3541).
 pub(crate) fn linked_issue_from_env() -> Option<u64> {
     let gwt_session_id = GwtSessionId::from_env()?;
-    let sessions_dir = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let sessions_dir = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .map(PathBuf::from)
         .map(|path| sessions_dir_for_runtime_path(&path))
         .unwrap_or_else(gwt_core::paths::gwt_sessions_dir);
@@ -914,7 +917,7 @@ fn sync_coordination_for_session(_session: &Session, _event: &str) {}
 /// sessions launched outside of gwt (e.g. a raw `claude` invocation) are
 /// not broken by a hook we shipped.
 pub fn handle(event: &str) -> Result<(), HookError> {
-    if std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
+    if gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV).is_none() {
         return Ok(());
     }
     let mut input = String::new();
@@ -946,7 +949,7 @@ pub(crate) fn handle_with_input_owned(
         // Preserve parsing and the supplied SessionStart identity postcondition,
         // but never downgrade an unknown aggregate source to a legacy writer.
         let hook_event = RawHookEvent::read_from_str(input)?;
-        let Some(path) = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV) else {
+        let Some(path) = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV) else {
             return Ok(None);
         };
         let path = PathBuf::from(path);
@@ -971,7 +974,7 @@ fn handle_with_input_inner(
     input: &str,
     completion: Option<&HookCompletionContext>,
 ) -> Result<Option<Session>, HookError> {
-    let Some(runtime_path) = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV) else {
+    let Some(runtime_path) = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV) else {
         return Ok(None);
     };
     let runtime_path = PathBuf::from(runtime_path);
@@ -1170,7 +1173,7 @@ fn timed_substage<T>(event: &str, handler: &'static str, work: impl FnOnce() -> 
 }
 
 pub(crate) fn session_start_agent_session_diagnostic(input: &str) -> Option<String> {
-    let runtime_path = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)?;
+    let runtime_path = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)?;
     let runtime_path = PathBuf::from(runtime_path);
     let sessions_dir = sessions_dir_for_runtime_path(&runtime_path);
     let gwt_session_id = GwtSessionId::from_env()?;
@@ -1224,7 +1227,7 @@ pub fn record_completed_stop_from_env() -> Result<(), HookError> {
     let Some(gwt_session_id) = GwtSessionId::from_env() else {
         return Ok(());
     };
-    let sessions_dir = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let sessions_dir = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .map(PathBuf::from)
         .map(|path| sessions_dir_for_runtime_path(&path))
         .unwrap_or_else(gwt_core::paths::gwt_sessions_dir);
@@ -1240,7 +1243,7 @@ pub fn record_blocked_stop_from_env() -> Result<(), HookError> {
     let Some(gwt_session_id) = GwtSessionId::from_env() else {
         return Ok(());
     };
-    let Some(runtime_path) = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV) else {
+    let Some(runtime_path) = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV) else {
         return Ok(());
     };
     let runtime_path = PathBuf::from(runtime_path);
@@ -1276,7 +1279,7 @@ mod tests {
     use fs2::FileExt;
     use gwt_agent::{AgentId, Session, GWT_SESSION_ID_ENV};
     use gwt_core::coordination::{coordination_events_segments_dir, load_snapshot};
-    use std::ffi::OsString;
+    use gwt_core::test_support::ScopedEnvOverride;
     use std::fs::OpenOptions;
     use std::time::Duration;
 
@@ -1306,46 +1309,12 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("env lock probe thread started");
         assert!(
+            // test-hygiene: allow-short-duration Negative observation window while this thread holds the lock; the probe cannot acquire it, so a longer window only slows the test.
             rx.recv_timeout(Duration::from_millis(50)).is_err(),
             "runtime_state tests must wait on the crate-wide env lock"
         );
         drop(global);
         handle.join().expect("env lock probe thread");
-    }
-
-    struct EnvGuard {
-        saved: Vec<(&'static str, Option<OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn new() -> Self {
-            Self { saved: Vec::new() }
-        }
-
-        fn set(&mut self, key: &'static str, value: impl Into<OsString>) {
-            if !self.saved.iter().any(|(saved, _)| *saved == key) {
-                self.saved.push((key, std::env::var_os(key)));
-            }
-            std::env::set_var(key, value.into());
-        }
-
-        fn unset(&mut self, key: &'static str) {
-            if !self.saved.iter().any(|(saved, _)| *saved == key) {
-                self.saved.push((key, std::env::var_os(key)));
-            }
-            std::env::remove_var(key);
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            while let Some((key, value)) = self.saved.pop() {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
     }
 
     fn assert_no_board_entries_or_events(root: &std::path::Path) {
@@ -1604,6 +1573,11 @@ mod tests {
                         env: [
                             ("HOME".into(), home.to_string_lossy().into_owned()),
                             ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
+                            (GWT_SESSION_ID_ENV.into(), session.id.clone()),
+                            (
+                                gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV.into(),
+                                path.to_string_lossy().into_owned(),
+                            ),
                             (
                                 "GWT_TEST_RAW_MONITOR_HOOK_ACTOR".into(),
                                 directory.to_string_lossy().into_owned(),
@@ -2263,9 +2237,9 @@ mod tests {
         runtime.child_pid = Some(pid);
         runtime.child_started_at = Some(started_at);
         runtime.save(&path).unwrap();
-        let mut env = EnvGuard::new();
-        env.set(GWT_SESSION_ID_ENV, &session.id);
-        env.set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
 
         assert_eq!(
             current_hook_context(&worktree).unwrap_err(),
@@ -2331,11 +2305,11 @@ mod tests {
     #[test]
     fn active_tool_calls_follow_identified_provider_lifecycle() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("runtime-state.json");
-        env.set(GWT_SESSION_ID_ENV, "tool-lifecycle");
-        env.set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "tool-lifecycle");
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
 
         for (event, id, expected) in [
             ("UserPromptSubmit", None, "null"),
@@ -2390,14 +2364,14 @@ mod tests {
     #[test]
     fn concurrent_tool_hooks_and_completion_share_the_runtime_writer_lease() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let mut session = Session::new(dir.path(), "work/issue-6622", AgentId::ClaudeCode);
         session.id = "parallel-tools".to_string();
         session.save(dir.path()).unwrap();
         let path = gwt_agent::runtime_state_path(dir.path(), "parallel-tools");
-        env.set(GWT_SESSION_ID_ENV, "parallel-tools");
-        env.set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "parallel-tools");
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
         write_for_event(&path, "SessionStart").unwrap();
         let ready = std::sync::Barrier::new(4);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -2411,6 +2385,9 @@ mod tests {
                         write_state_with_status(path, "PreToolUse", "Running", None, Some(id))
                             .unwrap();
                     } else {
+                        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "parallel-tools");
+                        let _runtime =
+                            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path);
                         record_hook_event_completed_from_env();
                     }
                     done.send(()).unwrap();
@@ -2437,9 +2414,8 @@ mod tests {
         std::fs::create_dir_all(&sessions_dir).unwrap();
         std::fs::write(sessions_dir.join("session-corrupt.toml"), "odex\"").unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, "session-corrupt");
-        let mut env = EnvGuard::new();
-        env.set(GWT_SESSION_ID_ENV, "session-corrupt");
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-corrupt");
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str(),
         );
@@ -2464,9 +2440,8 @@ mod tests {
         )
         .unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, "session-corrupt");
-        let mut env = EnvGuard::new();
-        env.set(GWT_SESSION_ID_ENV, "session-corrupt");
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-corrupt");
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str(),
         );
@@ -2482,17 +2457,17 @@ mod tests {
     #[test]
     fn session_start_rejects_failed_identity_commit_under_session_lease() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
-        env.unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        env.unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join("sessions");
         let mut session = Session::new(dir.path(), "work/issue-5102", AgentId::Codex);
         session.agent_session_id = Some("source-provider-5102".to_string());
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session.id);
-        env.set(GWT_SESSION_ID_ENV, &session.id);
-        env.set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
         // A held canonical lease rejects a nested writer deterministically;
         // no wall-clock ordering is needed to exercise persistence failure.
@@ -2514,15 +2489,15 @@ mod tests {
     #[test]
     fn session_start_diagnostic_rejects_a_different_persisted_provider_id() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join("sessions");
         let mut session = Session::new(dir.path(), "work/issue-5102", AgentId::ClaudeCode);
         session.agent_session_id = Some("source-provider-5102".to_string());
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session.id);
-        env.set(GWT_SESSION_ID_ENV, &session.id);
-        env.set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
         assert!(
             session_start_agent_session_diagnostic(r#"{"session_id":"provider-5102"}"#).is_some(),
@@ -2538,9 +2513,8 @@ mod tests {
         std::fs::create_dir_all(&sessions_dir).unwrap();
         std::fs::write(sessions_dir.join("session-corrupt.toml"), "169630Z\"").unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, "session-corrupt");
-        let mut env = EnvGuard::new();
-        env.set(GWT_SESSION_ID_ENV, "session-corrupt");
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-corrupt");
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str(),
         );
@@ -2604,7 +2578,6 @@ mod tests {
     fn claude_session_start_persists_agent_session_id_into_session_toml() {
         let _lock = env_lock();
         for aggregate in [false, true] {
-            let mut env = EnvGuard::new();
             let dir = tempfile::tempdir().unwrap();
             let sessions_dir = dir.path().join(".gwt").join("sessions");
             let worktree = dir.path().join("pm-worktree");
@@ -2620,8 +2593,8 @@ mod tests {
                 "a freshly registered Session starts without a resume handle"
             );
             let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-            env.set(GWT_SESSION_ID_ENV, session_id.clone());
-            env.set(
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
+            let _runtime = ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
                 runtime_path.as_os_str().to_os_string(),
             );
@@ -2673,13 +2646,12 @@ mod tests {
     #[test]
     fn sync_agent_session_id_persists_value_into_session_toml() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let session = Session::new(dir.path(), "feature/demo", AgentId::Codex);
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
-        env.set(GWT_SESSION_ID_ENV, session_id.clone());
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
         let gwt_session_id = GwtSessionId::from_env().unwrap();
 
         let agent_session_id = RawHookEvent::read_from_str(r#"{"session_id":"agent-123"}"#)
@@ -2720,7 +2692,6 @@ mod tests {
         // the hook fails open: it preserves the persisted id (never writing the
         // "agent-session" placeholder) and still records runtime state.
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let worktree = dir.path().join("repo");
@@ -2731,12 +2702,12 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        env.set(GWT_SESSION_ID_ENV, session_id.clone());
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
-        env.unset("CODEX_THREAD_ID");
+        let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
         handle_with_input("PreToolUse", r#"{"tool_name":"Bash"}"#)
             .expect("missing Codex hook session_id must fail open, not break the tool call");
@@ -2754,7 +2725,6 @@ mod tests {
     #[test]
     fn user_prompt_submit_session_bookkeeping_fails_open_under_lease_contention() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let worktree = dir.path().join("repo");
@@ -2764,8 +2734,8 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        env.set(GWT_SESSION_ID_ENV, session_id.clone());
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
@@ -2796,6 +2766,7 @@ mod tests {
         // keeps the lease is what proves the hook cannot have waited the
         // contended lease out — and it stays true on a loaded runner.
         assert!(
+            // test-hygiene: allow-short-duration Upper bound the production constant is compared against; nothing waits on it.
             HOOK_SESSION_METADATA_LEASE_WAIT <= Duration::from_millis(25),
             "the Session lease wait must stay clamped well under the contended \
              hold, otherwise UserPromptSubmit blocks on it: \
@@ -2814,7 +2785,6 @@ mod tests {
         // runtime state and leave agent_session_id unset (never the placeholder
         // or the blank value).
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let worktree = dir.path().join("repo");
@@ -2824,12 +2794,12 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        env.set(GWT_SESSION_ID_ENV, session_id.clone());
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
-        env.unset("CODEX_THREAD_ID");
+        let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
         handle_with_input("PostToolUse", r#"{"session_id":"   "}"#)
             .expect("blank Codex session_id must fail open");
@@ -2846,12 +2816,11 @@ mod tests {
     #[test]
     fn managed_runtime_state_rejects_missing_gwt_session_id() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, "missing-gwt-session");
-        env.unset(GWT_SESSION_ID_ENV);
-        env.set(
+        let _session = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
@@ -2874,7 +2843,6 @@ mod tests {
     #[test]
     fn non_codex_runtime_state_allows_missing_hook_session_id_for_compatibility() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let worktree = dir.path().join("repo");
@@ -2884,8 +2852,8 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        env.set(GWT_SESSION_ID_ENV, session_id);
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id);
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
@@ -2898,7 +2866,6 @@ mod tests {
     #[test]
     fn runtime_state_persists_hook_lifecycle_to_session_toml() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let worktree = dir.path().join("repo");
@@ -2908,8 +2875,8 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        env.set(GWT_SESSION_ID_ENV, session_id.clone());
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
@@ -2930,7 +2897,6 @@ mod tests {
     #[test]
     fn runtime_state_records_grok_payload_carrying_both_key_spellings() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let worktree = dir.path().join("repo");
@@ -2940,8 +2906,8 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        env.set(GWT_SESSION_ID_ENV, session_id.clone());
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
@@ -2968,7 +2934,6 @@ mod tests {
     #[test]
     fn runtime_state_records_completed_stop_as_clean_boundary() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join(".gwt").join("sessions");
         let worktree = dir.path().join("repo");
@@ -2978,8 +2943,8 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        env.set(GWT_SESSION_ID_ENV, session_id.clone());
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id.clone());
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str().to_os_string(),
         );
@@ -3001,7 +2966,6 @@ mod tests {
     #[test]
     fn late_hooks_preserve_explicit_close_until_relaunch() {
         let _lock = env_lock();
-        let mut env = EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let sessions_dir = dir.path().join("sessions");
         let mut session = Session::new(dir.path(), "work/closed", AgentId::ClaudeCode);
@@ -3009,8 +2973,8 @@ mod tests {
         session.save(&sessions_dir).unwrap();
         let path = sessions_dir.join(format!("{}.toml", session.id));
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session.id);
-        env.set(GWT_SESSION_ID_ENV, &session.id);
-        env.set(
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime = ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path.as_os_str(),
         );

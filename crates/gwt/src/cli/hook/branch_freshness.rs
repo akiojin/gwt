@@ -329,7 +329,7 @@ fn git_invocation(command: &str, cwd: &Path) -> Option<GitInvocation> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use serde_json::json;
 
     fn repository(path: &Path) {
@@ -724,7 +724,7 @@ mod tests {
         let recovery = advisory.lines().last().unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
         {
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
             assert_ne!(
                 crate::cli::dispatch_json_input(&mut env, "gwtd", recovery),
                 0
@@ -754,13 +754,13 @@ mod tests {
             Some(advisory.clone()),
         );
         {
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "other-session");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "other-session");
             assert_ne!(
                 crate::cli::dispatch_json_input(&mut env, "gwtd", recovery),
                 0
             );
         }
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         assert_eq!(
             crate::cli::dispatch_json_input(&mut env, "gwtd", recovery),
             0

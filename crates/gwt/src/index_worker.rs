@@ -18,8 +18,8 @@ use gwt_core::{
         runtime::{reconcile_repo, PythonRunnerSpawner, ReconcileOptions, RunnerSpawner},
     },
     index_coordinator::{
-        HeavyHolderContext, IndexCoordinator, JobAdmission, JobOutcome, JobPriority, TargetKey,
-        INDEX_HEAVY_LEASE_TTL,
+        HeavyHolderContext, HeavyWaitCause, IndexCoordinator, JobAdmission, JobOutcome,
+        JobPriority, TargetKey, INDEX_HEAVY_LEASE_TTL,
     },
     repo_hash::RepoHash,
     worktree_hash::compute_worktree_hash,
@@ -1081,6 +1081,11 @@ pub trait IndexRebuildSpawner: Send + 'static {
 pub type IndexRebuildRunnerFn =
     dyn Fn(&Path, IndexRebuildScope, Option<&str>) -> Result<(), String> + Send + Sync;
 
+/// Perf-log operation the index build phases are recorded under (Issue
+/// #8112 AC-1): `<scope>.total` for one rebuild request end to end, and
+/// `<scope>.heavy_wait[.<cause>]` for each lease wait inside it.
+const INDEX_REBUILD_PERF_OPERATION: &str = "index.rebuild";
+
 /// How long a caller waits for job admission metadata operations.
 const INDEX_JOB_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a job owner waits for the host-wide heavy lease. Rebuilds queue
@@ -1180,9 +1185,35 @@ fn run_coordinated_index_job_with_coordinator<T>(
                     } else {
                         INDEX_HEAVY_LEASE_TTL
                     };
-                    let mut heavy = guard
-                        .acquire_heavy_with_ttl(heavy_timeout, lease_ttl)
-                        .map_err(|err| format!("index heavy lease failed: {err}"))?;
+                    // Issue #8112 AC-1: the lease wait of this build round,
+                    // and the same wait under the holder that caused it.
+                    let wait_started = Instant::now();
+                    let acquired = guard.acquire_heavy_with_ttl(heavy_timeout, lease_ttl);
+                    let waited = wait_started.elapsed();
+                    let waited_behind = match &acquired {
+                        Ok(heavy) => heavy.waited_behind(),
+                        Err(_) => Some(
+                            coordinator
+                                .heavy_lease_status()
+                                .ok()
+                                .and_then(|status| status.wait_cause())
+                                .unwrap_or(HeavyWaitCause::Other),
+                        ),
+                    };
+                    crate::perf::record_operation_phase(
+                        INDEX_REBUILD_PERF_OPERATION,
+                        &format!("{scope_label}.heavy_wait"),
+                        waited,
+                    );
+                    if let Some(cause) = waited_behind {
+                        crate::perf::record_operation_phase(
+                            INDEX_REBUILD_PERF_OPERATION,
+                            &format!("{scope_label}.heavy_wait.{}", cause.as_str()),
+                            waited,
+                        );
+                    }
+                    let mut heavy =
+                        acquired.map_err(|err| format!("index heavy lease failed: {err}"))?;
                     if let Some(context) = holder_context {
                         heavy.record_runner_context(
                             &context.project_root,
@@ -1570,6 +1601,7 @@ pub fn rebuild_index_target(
     let coordinator_worktree = action
         .needs_worktree_hash
         .then(|| ctx.worktree_hash.clone());
+    let request_started = Instant::now();
     let qos = match priority {
         JobPriority::Background => "background",
         JobPriority::ManualRebuild | JobPriority::InteractiveSearch => "interactive",
@@ -1635,7 +1667,14 @@ pub fn rebuild_index_target(
             );
             Ok(BuildStep::Done(()))
         },
-    )?;
+    );
+    // A failed or coalesced request waited too, so it is recorded as well.
+    crate::perf::record_operation_phase(
+        INDEX_REBUILD_PERF_OPERATION,
+        &format!("{}.total", action.label),
+        request_started.elapsed(),
+    );
+    let run = run?;
     if let CoordinatedRun::Coalesced = run {
         tracing::info!(
             target: "gwt::index",
@@ -4937,14 +4976,14 @@ mod tests {
 
     #[test]
     fn aggregated_status_cache_recomputes_after_ttl_expires() {
-        let cache = AggregatedStatusCache::new(Duration::from_millis(0));
+        // An entry is fresh only while `elapsed < ttl`, which no elapsed time
+        // satisfies for a zero ttl: the entry is expired the moment it lands.
+        let cache = AggregatedStatusCache::new(Duration::ZERO);
         let temp = tempfile::tempdir().expect("tempdir");
 
         let _initial = cache.get_or_compute(temp.path(), |_| {
             ProjectIndexStatusView::new(ProjectIndexStatusState::Ready, "initial")
         });
-        // Sleep 1ms to ensure elapsed > ttl=0 in all environments.
-        std::thread::sleep(Duration::from_millis(1));
         let next = cache.get_or_compute(temp.path(), |_| {
             ProjectIndexStatusView::new(ProjectIndexStatusState::Ready, "next")
         });
@@ -5546,6 +5585,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(20);
             while guard.waiter_count().expect("waiter count") == 0 {
                 assert!(Instant::now() < deadline, "joiner never registered");
+                // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the registered joiner decides.
                 std::thread::sleep(Duration::from_millis(10));
             }
             guard.complete(JobOutcome::Completed).expect("complete");
@@ -5554,6 +5594,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !started.exists() {
             assert!(Instant::now() < deadline, "owner never started");
+            // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the start marker decides.
             std::thread::sleep(Duration::from_millis(10));
         }
         let run = run_coordinated_index_job_with_coordinator::<()>(

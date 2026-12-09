@@ -137,7 +137,7 @@ pub fn is_intent_boundary(event: &str) -> bool {
 }
 
 fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
     if !path.exists() {
         return None;
@@ -614,7 +614,11 @@ fn load_user_prompt_board_read_with(
         .map_or(local_deadline, |outer| outer.min(local_deadline));
     super::diagnostics::record_prompt_board_read();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    #[cfg(any(test, feature = "test-gh-guard"))]
+    let test_home = gwt_core::test_support::gwt_home_override();
     std::thread::spawn(move || {
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let _test_home = test_home.map(gwt_core::test_support::ScopedGwtHome::set);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
         let _ = sender.send(load());
     });
@@ -1818,7 +1822,11 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_inherits_deadline_and_fails_open() {
-        let outcome = load_user_prompt_board_read_with(|| {
+        let home = tempfile::tempdir().expect("test home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let expected_home = home.path().to_path_buf();
+        let outcome = load_user_prompt_board_read_with(move || {
+            assert_eq!(gwt_config::home::gwt_home_override(), Some(expected_home));
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
@@ -1837,30 +1845,38 @@ mod tests {
 
     #[test]
     fn user_prompt_board_read_returns_at_deadline_while_a_decoder_is_still_busy() {
-        let started = Instant::now();
-
-        let outcome = load_user_prompt_board_read_with(|| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+        let (release, busy) = std::sync::mpsc::channel();
+        let outcome = load_user_prompt_board_read_with(move || {
+            // The decoder can finish only after the caller observes the timeout.
+            // The watchdog lets a broken implementation fail without hanging.
+            // test-hygiene: allow-wall-clock-deadline Watchdog only if the parent incorrectly joins; the release send determines the assertion.
+            let _ = busy.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             Ok(PromptBoardRead::default())
         });
 
         assert!(!outcome.succeeded);
         assert_eq!(outcome.status, "timeout");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
-            "Board parent must not join a decoder past its bounded child budget",
-        );
+        release.send(()).expect("decoder must still be waiting");
     }
 
     #[test]
     fn user_prompt_reminder_state_write_requires_settlement_budget() {
+        // Both sides derive from the production minimum. Time passing between
+        // building a deadline and reading it only shrinks what is left, so the
+        // refusal cannot flip, and the accepted case leaves an hour of slack.
         assert!(!prompt_reminder_write_has_budget(
             "UserPromptSubmit",
-            Some(Instant::now() + std::time::Duration::from_millis(50)),
+            // test-hygiene: allow-wall-clock-deadline Synthetic deadline below the minimum; elapsed time only shrinks what is left.
+            Some(Instant::now() + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET / 2),
         ));
         assert!(prompt_reminder_write_has_budget(
             "UserPromptSubmit",
-            Some(Instant::now() + std::time::Duration::from_millis(150)),
+            Some(
+                // test-hygiene: allow-wall-clock-deadline Synthetic deadline an hour past the minimum.
+                Instant::now()
+                    + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
+                    + std::time::Duration::from_secs(3600)
+            ),
         ));
         assert!(prompt_reminder_write_has_budget(
             "SessionStart",

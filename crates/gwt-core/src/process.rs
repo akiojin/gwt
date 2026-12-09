@@ -663,6 +663,21 @@ pub fn get_command_version(cmd: &str) -> Result<String> {
 mod tests {
     use super::*;
 
+    const GIT_FIXTURE_CHILD: &str = "GWT_TEST_GIT_FIXTURE_CHILD";
+
+    fn run_git_fixture_child(test: &str, environment: &[(&str, &OsStr)]) {
+        let output = hidden_command(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(GIT_FIXTURE_CHILD, test)
+            .envs(environment.iter().copied())
+            .output()
+            .expect("run isolated Git fixture");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated Git fixture failed: {output:?}"
+        );
+    }
+
     #[test]
     fn git_stdin_keeps_failed_child_diagnostics_after_broken_pipe() {
         let _lock = crate::test_support::env_lock().lock().unwrap();
@@ -681,17 +696,24 @@ mod tests {
 
     #[test]
     fn test_commands_disable_git_credentials_and_preserve_inherited_config() {
-        let _lock = crate::test_support::env_lock().lock().unwrap();
-        let _key = crate::test_support::ScopedEnvVar::set("GIT_CONFIG_KEY_0", "test.retained");
-        let _value = crate::test_support::ScopedEnvVar::set("GIT_CONFIG_VALUE_0", "yes");
-        // Publish the count after its entries; drop it before those entries.
-        let _count = crate::test_support::ScopedEnvVar::set("GIT_CONFIG_COUNT", "1");
-        let _parameters = crate::test_support::ScopedEnvVar::set(
-            "GIT_CONFIG_PARAMETERS",
-            "'test.alsoRetained=kept'",
-        );
-        let _askpass =
-            crate::test_support::ScopedEnvVar::set("GIT_ASKPASS", "inherited-askpass-must-not-run");
+        let test =
+            "process::tests::test_commands_disable_git_credentials_and_preserve_inherited_config";
+        if std::env::var(GIT_FIXTURE_CHILD).as_deref() != Ok(test) {
+            run_git_fixture_child(
+                test,
+                &[
+                    ("GIT_CONFIG_COUNT", OsStr::new("1")),
+                    ("GIT_CONFIG_KEY_0", OsStr::new("test.retained")),
+                    ("GIT_CONFIG_VALUE_0", OsStr::new("yes")),
+                    (
+                        "GIT_CONFIG_PARAMETERS",
+                        OsStr::new("'test.alsoRetained=kept'"),
+                    ),
+                    ("GIT_ASKPASS", OsStr::new("inherited-askpass-must-not-run")),
+                ],
+            );
+            return;
+        }
         let mut command = hidden_command("git");
         let environment: std::collections::HashMap<_, _> = command.get_envs().collect();
         assert_eq!(
@@ -749,9 +771,12 @@ mod tests {
     /// "Unable to create index.lock: File exists".
     #[test]
     fn gwt_git_scans_do_not_take_the_optional_index_lock() {
-        let _lock = crate::test_support::env_lock().lock().unwrap();
-        // An inherited opt-in must not leak into gwt's own scans.
-        let _optional = crate::test_support::ScopedEnvVar::set("GIT_OPTIONAL_LOCKS", "1");
+        let test = "process::tests::gwt_git_scans_do_not_take_the_optional_index_lock";
+        if std::env::var(GIT_FIXTURE_CHILD).as_deref() != Ok(test) {
+            // An inherited opt-in must not leak into gwt's own scans.
+            run_git_fixture_child(test, &[("GIT_OPTIONAL_LOCKS", OsStr::new("1"))]);
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path();
         let git = |args: &[&str]| {
@@ -800,7 +825,18 @@ mod tests {
 
     #[test]
     fn fixture_git_init_cannot_reinitialize_an_inherited_bare_repository() {
-        let _lock = crate::test_support::env_lock().lock().unwrap();
+        let test =
+            "process::tests::fixture_git_init_cannot_reinitialize_an_inherited_bare_repository";
+        if std::env::var(GIT_FIXTURE_CHILD).as_deref() == Ok(test) {
+            let fixture = std::env::var_os("GWT_TEST_GIT_FIXTURE_DIR").unwrap();
+            let output = hidden_command("git")
+                .args(["init", "--quiet"])
+                .current_dir(fixture)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let bare = temp.path().join("shared.git");
         let fixture = temp.path().join("fixture");
@@ -816,19 +852,15 @@ mod tests {
             .unwrap()
             .success());
         let config = std::fs::read(bare.join("config")).unwrap();
-        let _git_dir = crate::test_support::ScopedEnvVar::set("GIT_DIR", &bare);
-        let _worktree =
-            crate::test_support::ScopedEnvVar::set("GIT_WORK_TREE", &inherited_worktree);
-        let _index =
-            crate::test_support::ScopedEnvVar::set("GIT_INDEX_FILE", bare.join("fixture-index"));
-
-        let output = hidden_command("git")
-            .args(["init", "--quiet"])
-            .current_dir(&fixture)
-            .output()
-            .unwrap();
-
-        assert!(output.status.success(), "{output:?}");
+        run_git_fixture_child(
+            test,
+            &[
+                ("GWT_TEST_GIT_FIXTURE_DIR", fixture.as_os_str()),
+                ("GIT_DIR", bare.as_os_str()),
+                ("GIT_WORK_TREE", inherited_worktree.as_os_str()),
+                ("GIT_INDEX_FILE", bare.join("fixture-index").as_os_str()),
+            ],
+        );
         assert!(
             fixture.join(".git/config").is_file(),
             "git init escaped the fixture"

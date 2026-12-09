@@ -1,4 +1,5 @@
 use super::*;
+use gwt::project_runtime::test_support::build_fixture_runtime;
 
 /// AC-6: one restarted Host must finalize all fresh launches behind the same
 /// startup intake lock, including owners with persisted Blocked history.
@@ -9,8 +10,6 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
@@ -27,7 +26,7 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
     .unwrap();
     configure_owner_fixture_tools(&repo, &["fixture"]);
     // The fresh actor has no inherited GUI runtime or capability registry.
-    let executor = TokioRuntime::new().unwrap();
+    let executor = build_fixture_runtime(&mut tokio::runtime::Builder::new_multi_thread()).unwrap();
     let owner = Arc::new(executor.block_on(production_owner_fixture(&repo)));
     let mut launches = Vec::new();
     for index in 0..6 {
@@ -54,7 +53,8 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
             index % 2 != 0,
         );
         let predecessor_binding = choice.expected_binding.clone();
-        let fixture_executor = TokioRuntime::new().unwrap();
+        let fixture_executor =
+            build_fixture_runtime(&mut tokio::runtime::Builder::new_multi_thread()).unwrap();
         let (fixture_owner, captured, pending) = fixture_executor.block_on(async {
             let owner = owner.clone();
             let checkpoint = owner.pause_next_agent_launch().await.unwrap();
@@ -220,6 +220,13 @@ fn restarted_host_finalizes_six_fresh_sessions_after_shared_work_lock_contention
             .unwrap();
         assert!(status.is_success(), "workspace.update: {status}: {body}");
         probe.with_agent_environment(|| {
+            // SPEC #4740: the test judges the Host's answer, not its latency.
+            let _probe_budget = gwt_core::test_support::ScopedEnvOverride::set(
+                "GWT_TEST_BUDGET_WORK_MATERIALIZATION_PROBE_MS",
+                gwt_core::deadline_budget::HANG_GUARD
+                    .as_millis()
+                    .to_string(),
+            );
             let mut env = gwt::cli::TestEnv::new(fixture.repo.clone());
             let code = gwt::cli::run(
                 &mut env,
@@ -288,8 +295,6 @@ fn fresh_execution_session_start_queues_io_and_deduplicates_readiness() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _process_home = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
     let fixture = owner_fresh_launch_fixture(
         temp.path(),
         "fresh-worker-readiness",
@@ -305,7 +310,8 @@ fn fresh_execution_session_start_queues_io_and_deduplicates_readiness() {
                 .probe(&fixture.captured.id, fixture.captured.incarnation),
         )
         .unwrap();
-    let authority_runtime = Arc::new(TokioRuntime::new().unwrap());
+    let authority_runtime =
+        Arc::new(build_fixture_runtime(&mut tokio::runtime::Builder::new_multi_thread()).unwrap());
     let waiting_runtime = authority_runtime.clone();
     let (entered, observed) = mpsc::channel();
     let (release, released) = mpsc::channel();
@@ -2106,6 +2112,10 @@ fn issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidat
                 .pending_launch_deliveries
                 .len(),
             1
+        );
+        // SPEC #4740: the test judges the committed control, not how fast it commits.
+        let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
         );
         gwt::daemon_publisher::publish_durable_issue_monitor_control(
             &fixture.repo,
@@ -4220,8 +4230,6 @@ fn fresh_execution_activated_response_loss_repairs_projection_pointer_and_worksp
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", temp.path());
-    let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", temp.path());
     let fixture = owner_fresh_launch_fixture(
         temp.path(),
         "fresh-activated-repair",
@@ -4243,10 +4251,8 @@ fn fresh_execution_activated_response_loss_repairs_projection_pointer_and_worksp
         probe.issuer.durable_authority(&grant),
         crate::embedded_server::AgentDurableAuthority::PendingActivation
     );
-    let waiting = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let waiting =
+        build_fixture_runtime(&mut tokio::runtime::Builder::new_current_thread()).unwrap();
     waiting.block_on(async {
         tokio::time::pause();
         let started = tokio::time::Instant::now();

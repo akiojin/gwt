@@ -6,14 +6,11 @@ When the discussion stabilizes, update the right artifacts in one batch.
 
 - Use [references/intake.md](intake.md) for search and routing discipline
 - Use [references/ddd-modeling.md](ddd-modeling.md) for Bounded Context and domain modeling
-- **Register the SPEC via `gwt-register-spec`** (sub-skill, SPEC-2784). The
-  caller prepares title + body file from this discussion's outcome; the
-  sub-skill validates, executes the canonical `issue.spec.create` →
-  `issue.spec.edit` → `issue.spec.section` roundtrip safely, and returns the new Issue number. Add
-  `Register Spec` to the Action Bundle. Use [references/registration.md](registration.md)
-  only when the sub-skill is unavailable; in that case follow its 2-step
-  flow manually and verify `issue.spec.section` returns non-empty content
-  before handoff.
+- Add `Register Spec` to the Action Bundle and pass the title and body file
+  to the design-required mode of `gwt-register-issue`. That mode validates
+  the body, runs `issue.spec.create` and `issue.spec.edit`, confirms the
+  result with `issue.spec.section`, and returns the new Issue number.
+  Use [references/registration.md](registration.md) for manual recovery.
 - Use [references/clarification.md](clarification.md) to remove high-impact
   `[NEEDS CLARIFICATION]` markers
 - Use [references/deepening.md](deepening.md) when the user asks for deeper analysis on an
@@ -30,13 +27,12 @@ When the discussion stabilizes, update the right artifacts in one batch.
 
 - Update the owner `spec` / `plan` / `issue` context as needed first
 - Return `Resume Build` in the `Action Bundle`
-- Let `gwt-build-spec` continue with the updated context
+- Let `gwt-execute #N` continue with the updated context
 
 #### If the result is narrower than a SPEC
 
 - Return `Update Issue` or `Write Memory` in the `Action Bundle`
-- Use `gwt-register-issue` or `gwt-fix-issue` when the GitHub Issue flow should
-  own the next step
+- Use `gwt-register-issue` for new work and `gwt-execute #N` when an existing Issue owns the next step
 
 ### Phase 5: Exit
 
@@ -70,7 +66,7 @@ Reason: <one sentence>
 - No Action
 ```
 
-`Register Spec` runs the `gwt-register-spec` sub-skill (SPEC-2784) to
+`Register Spec` runs the design-required mode of `gwt-register-issue` to
 materialize a new SPEC Issue safely. Use it instead of manual
 `issue.spec.create` whenever a fresh SPEC owner is needed.
 
@@ -124,10 +120,9 @@ autonomously after user approval, arm a runtime goal from the bundle
 ## Routing notes
 
 - Return `gwt-plan-spec` when design is stable but planning work remains
-- Return `gwt-build-spec` when implementation should continue
+- Return `gwt-execute #N` when an existing Issue owns implementation
 - Return `gwt-register-issue` when new work should become an Issue instead of a
   SPEC
-- Return `gwt-fix-issue` when an existing Issue owns the next step
 
 ## Anti-patterns
 

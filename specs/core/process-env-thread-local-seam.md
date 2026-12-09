@@ -3,7 +3,7 @@ id: process-env-thread-local-seam
 title: "ScopedEnvVar による process-global env 差し替えを variable 非依存の thread-local seam に一般化し、テストからの std::env::set_var を CI で禁止する"
 area: core
 version: 1
-revision: 2
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -67,9 +67,9 @@ supersedes_issues:
 
 ### #5339: 全体設定の実 HOME 保護
 
-#5322 のテストで Settings の HOME 直読みが既存 ScopedGwtHome を迂回し、実 config.toml を上書きした。FR-003 の読み手 seam 修正を config/core で共有し、事前 IO guard と番兵検証を追加する限定sliceとして #5339 で配送する。親の一般化 env guard・他変数の移行・AC-1〜9 全体の完了は含めない。成功基準は `python3 scripts/test-home-isolation.py` が指定3crate全テストと、実 config/番兵の内容・mtime の両 PASS を返すこと。
+\#5322 のテストで Settings の HOME 直読みが既存 ScopedGwtHome を迂回し、実 config.toml を上書きした。FR-003 の読み手 seam 修正を config/core で共有し、事前 IO guard と番兵検証を追加する限定sliceとして #5339 で配送する。親の一般化 env guard・他変数の移行・AC-1〜9 全体の完了は含めない。成功基準は `python3 scripts/test-home-isolation.py` が指定3crate全テストと、実 config/番兵の内容・mtime の両 PASS を返すこと。
 
-#5339 pending-update保護の補足: AC-11の事前guardはpending-updateのmanifest.lock作成より先に適用する。AC-13では既存pending-update/manifest.jsonも内容とmtimeを読み取り比較し、変更・復元しない。更新mockは隔離されたdirを受け取る既存*_in APIを使う。
+\#5339 pending-update保護の補足: AC-11の事前guardはpending-updateのmanifest.lock作成より先に適用する。AC-13では既存pending-update/manifest.jsonも内容とmtimeを読み取り比較し、変更・復元しない。更新mockは隔離されたdirを受け取る既存*_in APIを使う。
 
 ## 機能要件
 
@@ -95,20 +95,20 @@ supersedes_issues:
 
 ### 受け入れ条件
 
-- [ ] AC-1: 全 crate の `#[cfg(test)]` 領域と `tests/` から `ScopedEnvVar::set|unset(` および `std::env::set_var|remove_var(` の呼び出しが 0 件になる（allowlist 化した例外はコメントに Issue 番号と理由を持ち、guard テストの出力に列挙される）
-- [x] AC-2: `gwt_core::test_support` に変数名を引数に取る thread-local override guard と、production 側の対応する読み取り関数が存在し、`ScopedGwtHome` / `ScopedHookBin` がその上に実装される（別々の `thread_local!` を持たない）
-- [x] AC-3: `crates/gwt-core/src/paths.rs` の `gwt_home()` 以外に `env::var("HOME"|"USERPROFILE")` / `dirs::home_dir()` を直読みする production 経路が無い、または seam 経由に置換されている（#4060 の再現テストが default parallelism で 3 回連続 PASS）
-- [ ] AC-4: ad-hoc guard（`ScopedEnv` / `EnvGuard` / `EnvVarGuard` / crate ローカル `ScopedEnvVar`）11 個が削除され、canonical 実装のみ残る
-- [x] AC-5: workspace 横断の guard テストが存在し、任意 crate のテストに `std::env::set_var("X", ...)` を追加すると `cargo test --workspace` が失敗する（RED 確認をコミットに含める）
-- [ ] AC-6: `.github/workflows/test.yml` の `test-windows-default-parallel` が `cargo test -p gwt-core --lib --all-features` を 3 回連続 PASS で含む
-- [ ] AC-7: #3983 / #4060 の再現テストが本変更で PASS し、両 Issue が本 SPEC に fold される旨がそれぞれの Issue に記録される
-- [x] AC-8: `crates/gwt-agent/src/environment.rs` の PATH 専用 guard が一般化 guard に統合され、gwt-agent 単独の重複スキャンが残らない
-- [ ] AC-9: **エージェント窓の起動環境変数が漏れてもテストが落ちない。** `GWT_AUTONOMOUS_EXECUTION` と `GWT_PM_SCRATCH_DIR` が process env に設定された状態で `cargo nextest run --workspace --all-features` が PASS する。検証は CI だけでなく、**autonomous 起動した実際のエージェント窓の中で 1 回**行う（CI runner にはこれらの変数が無いため、CI 緑は本 AC の証拠にならない）
+- AC-1: 全 crate の `#[cfg(test)]` 領域と `tests/` から `ScopedEnvVar::set|unset(` および `std::env::set_var|remove_var(` の呼び出しが 0 件になる（allowlist 化した例外はコメントに Issue 番号と理由を持ち、guard テストの出力に列挙される）
+- AC-2: `gwt_core::test_support` に変数名を引数に取る thread-local override guard と、production 側の対応する読み取り関数が存在し、`ScopedGwtHome` / `ScopedHookBin` がその上に実装される（別々の `thread_local!` を持たない）
+- AC-3: `crates/gwt-core/src/paths.rs` の `gwt_home()` 以外に `env::var("HOME"|"USERPROFILE")` / `dirs::home_dir()` を直読みする production 経路が無い、または seam 経由に置換されている（#4060 の再現テストが default parallelism で 3 回連続 PASS）
+- AC-4: ad-hoc guard（`ScopedEnv` / `EnvGuard` / `EnvVarGuard` / crate ローカル `ScopedEnvVar`）11 個が削除され、canonical 実装のみ残る
+- AC-5: workspace 横断の guard テストが存在し、任意 crate のテストに `std::env::set_var("X", ...)` を追加すると `cargo test --workspace` が失敗する（RED 確認をコミットに含める）
+- AC-6: `.github/workflows/test.yml` の `test-windows-default-parallel` が `cargo test -p gwt-core --lib --all-features` を 3 回連続 PASS で含む
+- AC-7: #3983 / #4060 の再現テストが本変更で PASS し、両 Issue が本 SPEC に fold される旨がそれぞれの Issue に記録される
+- AC-8: `crates/gwt-agent/src/environment.rs` の PATH 専用 guard が一般化 guard に統合され、gwt-agent 単独の重複スキャンが残らない
+- AC-9: **エージェント窓の起動環境変数が漏れてもテストが落ちない。** `GWT_AUTONOMOUS_EXECUTION` と `GWT_PM_SCRATCH_DIR` が process env に設定された状態で `cargo nextest run --workspace --all-features` が PASS する。検証は CI だけでなく、**autonomous 起動した実際のエージェント窓の中で 1 回**行う（CI runner にはこれらの変数が無いため、CI 緑は本 AC の証拠にならない）
 
-- [x] AC-10 (#5339 AC-1): Settings::global_config_path を含む全体設定パスが ScopedGwtHome / Cargo test の隔離 HOME に向かい、config/core の解決先が一致する。
-- [x] AC-11 (#5339 AC-2): テストの実 HOME `.gwt` への書き込みをファイル変更前に panic で拒否し、親ディレクトリ・一時ファイルにも触れない。
-- [x] AC-12 (#5339 AC-3): gwt-config / gwt-core / gwt の全体設定・HOME 書き込みテストを監査し、隔離経路と実子プロセスの一覧を PR に記録する。
-- [x] AC-13 (#5339 AC-4): 実 HOME の番兵と既存 config.toml の内容・mtime が `cargo test -p gwt-core -p gwt -p gwt-config --all-features` 前後で不変と確認できる。
+- AC-10 (#5339 AC-1): Settings::global_config_path を含む全体設定パスが ScopedGwtHome / Cargo test の隔離 HOME に向かい、config/core の解決先が一致する。
+- AC-11 (#5339 AC-2): テストの実 HOME `.gwt` への書き込みをファイル変更前に panic で拒否し、親ディレクトリ・一時ファイルにも触れない。
+- AC-12 (#5339 AC-3): gwt-config / gwt-core / gwt の全体設定・HOME 書き込みテストを監査し、隔離経路と実子プロセスの一覧を PR に記録する。
+- AC-13 (#5339 AC-4): 実 HOME の番兵と既存 config.toml の内容・mtime が `cargo test -p gwt-core -p gwt -p gwt-config --all-features` 前後で不変と確認できる。
 
 ### Notes
 

@@ -675,6 +675,11 @@ pub fn managed_hook_config_is_git_tracked(path: &Path) -> bool {
         return false;
     };
     gwt_core::process::hidden_command("git")
+        .envs(
+            gwt_config::env::override_for("GIT_TRACE2_EVENT")
+                .flatten()
+                .map(|path| ("GIT_TRACE2_EVENT", path)),
+        )
         .arg("-C")
         .arg(parent)
         .args(["ls-files", "--error-unmatch", "-z", "--"])
@@ -784,7 +789,7 @@ fn path_to_string(path: PathBuf) -> Option<String> {
 }
 
 fn path_lookup(command: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
+    let paths = gwt_config::env::var_os("PATH")?;
     std::env::split_paths(&paths)
         .map(|dir| dir.join(command))
         .find(|candidate| candidate.is_file())
@@ -1769,9 +1774,9 @@ mod tests {
 
     #[test]
     fn managed_stop_chain_does_not_register_short_lived_skill_handlers() {
-        // Regression guard for FR-014s: gwt-register-issue / gwt-fix-issue /
-        // gwt-search (including the retired Issue-search entrypoint) must never
-        // have a Stop-check handler registered. We assert those hook names are not emitted anywhere.
+        // Short-lived plain Issue registration and search have no dedicated
+        // Stop-check handlers. The build and SPEC registration lifecycles
+        // use their own state-based checks.
         let dir = tempfile::tempdir().unwrap();
         generate_settings_local(dir.path()).unwrap();
         let content = fs::read_to_string(dir.path().join(".claude/settings.local.json")).unwrap();

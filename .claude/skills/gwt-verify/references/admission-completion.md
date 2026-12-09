@@ -150,7 +150,7 @@ exists, stop with `gwtd not found`.
 
 On `Overall: PASS`, the caller proceeds:
 
-- `gwt-build-spec` Phase 3 → Phase 4 (PR Flow via `gwt-manage-pr`) after fresh
+- `gwt-execute` Phase 3 → Phase 4 (PR Flow via `gwt-manage-pr`) after fresh
   automated PASS and any explicitly requested human handoff. User Verification
   Result is optional otherwise. Autonomous results remain `n/a (autonomous)`;
   legacy `deferred (autonomous execution)` stays compatible.

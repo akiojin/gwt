@@ -103,7 +103,7 @@ fn pending_pty_drop_cycles_do_not_leak_fds() {
     let (program, prefix) = gate_program();
     for _ in 0..30 {
         let pending = PtyHandle::spawn_pending(
-            gated_config("/bin/true"),
+            gated_config("/usr/bin/true"),
             program.clone(),
             prefix.clone(),
             "fd-test-nonce".to_string(),

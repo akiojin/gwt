@@ -1959,7 +1959,7 @@ fn run_monitor_switch_ack<E: CliEnv>(
     resume_condition: Option<crate::issue_monitor::AgentSwitchResumeCondition>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .ok()
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| {
@@ -6320,7 +6320,7 @@ fn monitor_wait_invalidator(explicit: Option<&str>) -> String {
     if let Some(by) = explicit.map(str::trim).filter(|by| !by.is_empty()) {
         return by.to_string();
     }
-    match std::env::var("GWT_SESSION_ID") {
+    match gwt_core::env::var("GWT_SESSION_ID") {
         Ok(session) if !session.trim().is_empty() => format!("session:{}", session.trim()),
         _ => format!("pid:{}", std::process::id()),
     }
@@ -15839,6 +15839,7 @@ mod tests {
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the shutdown signal decides.
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     }
@@ -16828,6 +16829,11 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn issue_4804_recovery_blocked_pm_can_disable_and_set_capacity() {
+        // SPEC #4740: the subject is the committed config, not how fast the
+        // control is published.
+        let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        );
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -22572,6 +22578,7 @@ command = "my-agent-cli"
                 let (stream, _) = match listener.accept() {
                     Ok(accepted) => accepted,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // test-hygiene: allow-short-duration Polling interval of a non-blocking accept; the connection or the shutdown signal decides.
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     }
@@ -22635,6 +22642,11 @@ command = "my-agent-cli"
     #[test]
     #[cfg(unix)]
     fn quota_hold_clear_fails_closed_when_the_live_daemon_rejects_the_release() {
+        // SPEC #4740: the verdict is how the daemon's reply is classified, not
+        // whether it arrives inside the production control deadline.
+        let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        );
         let tmp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -22689,6 +22701,11 @@ command = "my-agent-cli"
     #[test]
     #[cfg(unix)]
     fn quota_hold_clear_refuses_when_an_acking_daemon_does_not_adopt_the_release() {
+        // SPEC #4740: the verdict is how the daemon's reply is classified, not
+        // whether it arrives inside the production control deadline.
+        let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        );
         let tmp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");

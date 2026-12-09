@@ -382,6 +382,8 @@ gwt                                 # install tray + start embedded server (loop
 gwt --bind 0.0.0.0 --port 60745     # bind the embedded server to a LAN/VPN-reachable address
 gwt open                            # open the running tray's Hub URL in the OS default browser
 gwt open ~/src/my-repo              # open that project (opening it first if needed) at its /p/<hash> URL
+gwt --help                          # print usage and exit
+gwt --version                       # print version and exit
 ```
 
 `--bind <ip>` defaults to `127.0.0.1`. When `--port` is omitted and no port has
@@ -2054,7 +2056,6 @@ entrypoints are:
   `gwt-spec` Issues
 - `gwt-plan-spec` — implementation planning for an approved SPEC
 - `gwt-execute` — TDD-oriented implementation from `#N` or an approved task
-- `gwt-build-spec` / `gwt-fix-issue` — aliases that forward to `gwt-execute`
 - `gwt-manage-pr` — PR create/check/fix lifecycle
 - `gwt-arch-review` — architecture review and improvement routing
 - `gwt-search` — unified semantic search

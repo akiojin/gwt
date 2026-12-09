@@ -130,6 +130,9 @@ export async function installLiveGwtInitScript(
                 payload: unknown;
               }>;
               messages.push({ sequence, payload });
+              // The buffer below is bounded, so a burst of terminal frames can
+              // evict the newest workspace snapshot; keep it addressable.
+              if (payload?.kind === "workspace_state") (window as any).__gwtPlaywrightWorkspaceState = payload;
               if (messages.length > 256) messages.splice(0, messages.length - 256);
             } catch {
               /* non-JSON backend frames are irrelevant to the test bridge */

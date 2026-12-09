@@ -50,7 +50,7 @@ pub fn handle(event: &str) -> Result<(), HookError> {
 }
 
 fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
-    let session_id = std::env::var_os(GWT_SESSION_ID_ENV)?;
+    let session_id = gwt_core::env::var_os(GWT_SESSION_ID_ENV)?;
     let path = sessions_dir.join(format!("{}.toml", session_id.to_string_lossy()));
     if !path.exists() {
         return None;

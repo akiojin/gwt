@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fs, sync::mpsc, time::Duration};
+use std::{fs, sync::mpsc, time::Duration};
 
 use axum::{
     extract::State,
@@ -12,7 +12,11 @@ use gwt::daemon_runtime::{
     HOOK_LIVE_READINESS_BUDGET,
 };
 use gwt_agent::{runtime_state_path, AgentId, Session};
-use gwt_core::{deadline_budget::ScopedDeadlineBudget, paths::gwt_cache_dir};
+use gwt_core::{
+    deadline_budget::ScopedDeadlineBudget,
+    paths::gwt_cache_dir,
+    test_support::{ScopedEnvOverride, ScopedGwtHome},
+};
 use gwt_github::{CommentSnapshot, IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
 use serde_json::Value;
 use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
@@ -21,41 +25,6 @@ fn env_lock() -> gwt_core::test_support::EnvLockGuard {
     gwt_core::test_support::env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-struct EnvGuard {
-    saved: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        Self { saved: Vec::new() }
-    }
-
-    fn set(&mut self, key: &'static str, value: impl Into<OsString>) {
-        if !self.saved.iter().any(|(saved, _)| *saved == key) {
-            self.saved.push((key, std::env::var_os(key)));
-        }
-        std::env::set_var(key, value.into());
-    }
-
-    fn unset(&mut self, key: &'static str) {
-        if !self.saved.iter().any(|(saved, _)| *saved == key) {
-            self.saved.push((key, std::env::var_os(key)));
-        }
-        std::env::remove_var(key);
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        while let Some((key, value)) = self.saved.pop() {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -70,7 +39,7 @@ struct CaptureServer {
     // Pin both to make the verdict independent of how slow the host is.
     _attempt_budget: ScopedDeadlineBudget,
     _readiness_budget: ScopedDeadlineBudget,
-    runtime: Runtime,
+    _runtime: Runtime,
     shutdown_tx: Option<oneshot::Sender<()>>,
     rx: mpsc::Receiver<(String, Value)>,
     url: String,
@@ -99,7 +68,7 @@ impl CaptureServer {
         Self {
             _attempt_budget: ScopedDeadlineBudget::hang_guard(&HOOK_LIVE_ATTEMPT_BUDGET),
             _readiness_budget: ScopedDeadlineBudget::hang_guard(&HOOK_LIVE_READINESS_BUDGET),
-            runtime,
+            _runtime: runtime,
             shutdown_tx: Some(shutdown_tx),
             rx,
             url: format!("http://127.0.0.1:{}/internal/hook-live", addr.port()),
@@ -122,8 +91,6 @@ impl Drop for CaptureServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        self.runtime
-            .block_on(async { tokio::time::sleep(Duration::from_millis(25)).await });
     }
 }
 
@@ -161,11 +128,9 @@ fn sample_issue_snapshot(number: u64, title: &str, labels: Vec<&str>) -> IssueSn
 #[test]
 fn runtime_state_owner_forwards_live_event_to_loopback_target() {
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
     let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path().as_os_str().to_os_string());
-    env.set("USERPROFILE", home.path().as_os_str().to_os_string());
-    env.unset("CODEX_THREAD_ID");
+    let _home = ScopedGwtHome::set(home.path());
+    let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     let sessions_dir = home.path().join(".gwt").join("sessions");
     let worktree = home.path().join("repo");
@@ -176,13 +141,13 @@ fn runtime_state_owner_forwards_live_event_to_loopback_target() {
     let runtime_path = runtime_state_path(&sessions_dir, &session.id);
 
     let server = CaptureServer::start();
-    env.set("GWT_SESSION_ID", session.id.clone());
-    env.set(
+    let _session = ScopedEnvOverride::set("GWT_SESSION_ID", session.id.clone());
+    let _runtime = ScopedEnvOverride::set(
         "GWT_SESSION_RUNTIME_PATH",
         runtime_path.as_os_str().to_os_string(),
     );
-    env.set("GWT_HOOK_FORWARD_URL", server.url.clone());
-    env.set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
+    let _forward_url = ScopedEnvOverride::set("GWT_HOOK_FORWARD_URL", server.url.clone());
+    let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
 
     let input = serde_json::json!({
         "session_id": "agent-session-1",
@@ -206,13 +171,13 @@ fn runtime_state_owner_forwards_live_event_to_loopback_target() {
 
     // Issue #4905: losing runtime-state must not lose the transition when
     // the next successful handler is Forward (which has no status itself).
-    env.set("GWT_HOOK_FORWARD_URL", "unsupported://local");
+    let _forward_url = ScopedEnvOverride::set("GWT_HOOK_FORWARD_URL", "unsupported://local");
     handle_runtime_state("Stop", &input).unwrap();
     let health = gwt::daemon_runtime::hook_live_delivery_health(&runtime_path).unwrap();
     assert_eq!(health.consecutive_failures, 1);
     assert!(health.pending_runtime_state);
 
-    env.set("GWT_HOOK_FORWARD_URL", server.url.clone());
+    let _forward_url = ScopedEnvOverride::set("GWT_HOOK_FORWARD_URL", server.url.clone());
     handle_forward(&input).unwrap();
     let (_, recovered) = server.recv();
     assert_eq!(recovered["kind"], "runtime_state");
@@ -231,19 +196,11 @@ fn runtime_state_owner_forwards_live_event_to_loopback_target() {
 #[test]
 fn user_prompt_submit_journal_wait_preserves_transport_budget_and_ack() {
     use gwt::daemon_runtime::USER_PROMPT_SUBMIT_HOOK_LIVE_BUDGET;
-    use gwt_core::{
-        deadline_budget::HANG_GUARD, operation_deadline::ScopedOperationDeadline,
-        test_support::ScopedGwtHome,
-    };
+    use gwt_core::{deadline_budget::HANG_GUARD, operation_deadline::ScopedOperationDeadline};
     use std::time::Instant;
 
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
     let home = tempfile::tempdir().unwrap();
-    let _gwt_home = ScopedGwtHome::set(home.path().join(".gwt"));
-    env.set("HOME", home.path().as_os_str().to_os_string());
-    env.set("USERPROFILE", home.path().as_os_str().to_os_string());
-    env.unset("CODEX_THREAD_ID");
     let sessions_dir = home.path().join(".gwt/sessions");
     let worktree = home.path().join("repo");
     fs::create_dir_all(&worktree).unwrap();
@@ -266,11 +223,6 @@ fn user_prompt_submit_journal_wait_preserves_transport_budget_and_ack() {
 
     let server = CaptureServer::start();
     let profile_path = home.path().join("hook-profile.jsonl");
-    env.set("GWT_SESSION_ID", session.id.clone());
-    env.set("GWT_SESSION_RUNTIME_PATH", runtime_path.as_os_str());
-    env.set("GWT_HOOK_FORWARD_URL", server.url.clone());
-    env.set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
-    env.set("GWT_HOOK_PROFILE_PATH", profile_path.as_os_str());
     let input = serde_json::json!({
         "session_id": "provider-session-5542",
         "cwd": worktree,
@@ -278,7 +230,19 @@ fn user_prompt_submit_journal_wait_preserves_transport_budget_and_ack() {
     })
     .to_string();
     const LIVE_BUDGET: Duration = Duration::from_secs(1);
+    let worker_home = home.path().to_path_buf();
+    let worker_session = session.id.clone();
+    let worker_runtime = runtime_path.clone();
+    let worker_url = server.url.clone();
+    let worker_profile = profile_path.clone();
     let worker = std::thread::spawn(move || {
+        let _home = ScopedGwtHome::set(worker_home);
+        let _session = ScopedEnvOverride::set("GWT_SESSION_ID", worker_session);
+        let _runtime = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", worker_runtime);
+        let _forward_url = ScopedEnvOverride::set("GWT_HOOK_FORWARD_URL", worker_url);
+        let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
+        let _profile = ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", worker_profile);
+        let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let _attempt = ScopedDeadlineBudget::hang_guard(&HOOK_LIVE_ATTEMPT_BUDGET);
         let _readiness = ScopedDeadlineBudget::hang_guard(&HOOK_LIVE_READINESS_BUDGET);
         let _live = ScopedDeadlineBudget::pin(&USER_PROMPT_SUBMIT_HOOK_LIVE_BUDGET, LIVE_BUDGET);
@@ -340,11 +304,9 @@ fn user_prompt_submit_journal_wait_preserves_transport_budget_and_ack() {
 #[test]
 fn coordination_event_owner_forwards_live_event_to_loopback_target() {
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
     let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path().as_os_str().to_os_string());
-    env.set("USERPROFILE", home.path().as_os_str().to_os_string());
-    env.unset("CODEX_THREAD_ID");
+    let _home = ScopedGwtHome::set(home.path());
+    let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     let sessions_dir = home.path().join(".gwt").join("sessions");
     let worktree = home.path().join("repo");
@@ -365,15 +327,15 @@ fn coordination_event_owner_forwards_live_event_to_loopback_target() {
         .unwrap();
 
     let server = CaptureServer::start();
-    env.set("GWT_SESSION_ID", session.id.clone());
-    env.set(
+    let _session = ScopedEnvOverride::set("GWT_SESSION_ID", session.id.clone());
+    let _runtime = ScopedEnvOverride::set(
         "GWT_SESSION_RUNTIME_PATH",
         runtime_state_path(&sessions_dir, &session.id)
             .as_os_str()
             .to_os_string(),
     );
-    env.set("GWT_HOOK_FORWARD_URL", server.url.clone());
-    env.set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
+    let _forward_url = ScopedEnvOverride::set("GWT_HOOK_FORWARD_URL", server.url.clone());
+    let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
 
     handle_coordination_event("SessionStart", "{}").unwrap();
 
@@ -388,11 +350,9 @@ fn coordination_event_owner_forwards_live_event_to_loopback_target() {
 #[test]
 fn forward_owner_forwards_live_event_to_loopback_target() {
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
     let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path().as_os_str().to_os_string());
-    env.set("USERPROFILE", home.path().as_os_str().to_os_string());
-    env.unset("CODEX_THREAD_ID");
+    let _home = ScopedGwtHome::set(home.path());
+    let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     let sessions_dir = home.path().join(".gwt").join("sessions");
     let worktree = home.path().join("repo");
@@ -402,15 +362,15 @@ fn forward_owner_forwards_live_event_to_loopback_target() {
     session.save(&sessions_dir).unwrap();
 
     let server = CaptureServer::start();
-    env.set("GWT_SESSION_ID", session.id.clone());
-    env.set(
+    let _session = ScopedEnvOverride::set("GWT_SESSION_ID", session.id.clone());
+    let _runtime = ScopedEnvOverride::set(
         "GWT_SESSION_RUNTIME_PATH",
         runtime_state_path(&sessions_dir, &session.id)
             .as_os_str()
             .to_os_string(),
     );
-    env.set("GWT_HOOK_FORWARD_URL", server.url.clone());
-    env.set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
+    let _forward_url = ScopedEnvOverride::set("GWT_HOOK_FORWARD_URL", server.url.clone());
+    let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
 
     let input = serde_json::json!({
         "session_id": "agent-session-2",
@@ -434,11 +394,9 @@ fn forward_owner_forwards_live_event_to_loopback_target() {
 #[test]
 fn forward_owner_uses_persisted_agent_session_id_when_hook_session_id_is_missing() {
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
     let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path().as_os_str().to_os_string());
-    env.set("USERPROFILE", home.path().as_os_str().to_os_string());
-    env.unset("CODEX_THREAD_ID");
+    let _home = ScopedGwtHome::set(home.path());
+    let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     let sessions_dir = home.path().join(".gwt").join("sessions");
     let worktree = home.path().join("repo");
@@ -449,15 +407,15 @@ fn forward_owner_uses_persisted_agent_session_id_when_hook_session_id_is_missing
     session.save(&sessions_dir).unwrap();
 
     let server = CaptureServer::start();
-    env.set("GWT_SESSION_ID", session.id.clone());
-    env.set(
+    let _session = ScopedEnvOverride::set("GWT_SESSION_ID", session.id.clone());
+    let _runtime = ScopedEnvOverride::set(
         "GWT_SESSION_RUNTIME_PATH",
         runtime_state_path(&sessions_dir, &session.id)
             .as_os_str()
             .to_os_string(),
     );
-    env.set("GWT_HOOK_FORWARD_URL", server.url.clone());
-    env.set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
+    let _forward_url = ScopedEnvOverride::set("GWT_HOOK_FORWARD_URL", server.url.clone());
+    let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
 
     let input = serde_json::json!({
         "cwd": worktree.display().to_string(),
@@ -478,12 +436,11 @@ fn forward_owner_uses_persisted_agent_session_id_when_hook_session_id_is_missing
 #[test]
 fn forward_owner_is_fail_open_without_live_target_env() {
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
-    env.unset("GWT_SESSION_ID");
-    env.unset("GWT_SESSION_RUNTIME_PATH");
-    env.unset("CODEX_THREAD_ID");
-    env.unset("GWT_HOOK_FORWARD_URL");
-    env.unset("GWT_HOOK_FORWARD_TOKEN");
+    let _session = ScopedEnvOverride::unset("GWT_SESSION_ID");
+    let _runtime = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+    let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+    let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
 
     let input = serde_json::json!({
         "session_id": "agent-session-missing-target",
@@ -501,20 +458,19 @@ fn forward_owner_is_fail_open_without_live_target_env() {
 #[test]
 fn forward_owner_is_fail_open_when_live_target_is_unreachable() {
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
     let home = tempfile::tempdir().expect("isolated hook home");
     let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-    env.unset("GWT_SESSION_ID");
-    env.unset("GWT_SESSION_RUNTIME_PATH");
-    env.unset("CODEX_THREAD_ID");
+    let _session = ScopedEnvOverride::unset("GWT_SESSION_ID");
+    let _runtime = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve loopback port");
     let port = listener.local_addr().expect("listener addr").port();
     drop(listener);
-    env.set(
+    let _forward_url = ScopedEnvOverride::set(
         "GWT_HOOK_FORWARD_URL",
         format!("http://127.0.0.1:{port}/internal/hook-live"),
     );
-    env.set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
+    let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", "secret-token");
 
     let input = serde_json::json!({
         "session_id": "agent-session-unreachable-target",
@@ -537,7 +493,6 @@ fn live_forward_failure_is_fail_open_and_recorded_in_the_error_ledger() {
     use gwt_core::error_ledger::ErrorKind;
 
     let _lock = env_lock();
-    let mut env = EnvGuard::new();
     let home = tempfile::tempdir().expect("isolated home");
     let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(home.path().join(".gwt"));
     let worktree = home.path().join("repo");
@@ -549,15 +504,15 @@ fn live_forward_failure_is_fail_open_and_recorded_in_the_error_ledger() {
     const TOKEN_SENTINEL: &str = "LIVE_FORWARD_TOKEN_MUST_NOT_PERSIST_3541";
     const PAYLOAD_SENTINEL: &str = "LIVE_FORWARD_PAYLOAD_MUST_NOT_PERSIST_3541";
     const SESSION_ID: &str = "session-3541-live-forward";
-    env.set("GWT_SESSION_ID", SESSION_ID);
-    env.set(
+    let _session = ScopedEnvOverride::set("GWT_SESSION_ID", SESSION_ID);
+    let _forward_url = ScopedEnvOverride::set(
         "GWT_HOOK_FORWARD_URL",
         format!("http://127.0.0.1:{port}/internal/hook-live"),
     );
-    env.set("GWT_HOOK_FORWARD_TOKEN", TOKEN_SENTINEL);
-    env.unset("GWT_SESSION_RUNTIME_PATH");
-    env.unset("GWT_HOOK_PROFILE_PATH");
-    env.unset("CODEX_THREAD_ID");
+    let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", TOKEN_SENTINEL);
+    let _runtime = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _profile = ScopedEnvOverride::unset("GWT_HOOK_PROFILE_PATH");
+    let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     let input = serde_json::json!({
         "session_id": "provider-session-sensitive",

@@ -6,15 +6,12 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
 use super::ops::UpdateCliOps;
 use super::*;
+use gwt_core::test_support::ScopedEnvOverride;
 use gwt_core::update::{InstallerKind, PreparedPayload, UpdateState};
-
-// Mutex to serialize tests that mutate the process-global CI environment variable.
-static CI_ENV_MUTEX: Mutex<()> = Mutex::new(());
 
 struct FakeUpdateCliOps {
     is_ci: bool,
@@ -228,7 +225,7 @@ fn running_gui_dispatch_stages_the_requested_payload_and_authenticates() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
     let _home = ScopedGwtHome::set(home.path());
-    let _force = gwt_core::test_support::ScopedEnvVar::unset("GWT_FORCE_NEW_INSTANCE");
+    let _force = ScopedEnvOverride::unset("GWT_FORCE_NEW_INSTANCE");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut holder = crate::cli::tray::lock::acquire(&gwt_core::paths::gwt_home()).unwrap();
     holder
@@ -310,23 +307,15 @@ fn parse_flag_u32_parses_number() {
 
 #[test]
 fn run_check_only_returns_zero_in_ci() {
-    let _guard = CI_ENV_MUTEX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::env::set_var("CI", "true");
+    let _ci = ScopedEnvOverride::set("CI", "true");
     let code = run(UpdateRunMode::CheckOnly);
-    std::env::remove_var("CI");
     assert_eq!(code, 0);
 }
 
 #[test]
 fn run_apply_returns_zero_in_ci() {
-    let _guard = CI_ENV_MUTEX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::env::set_var("CI", "true");
+    let _ci = ScopedEnvOverride::set("CI", "true");
     let code = run(UpdateRunMode::Apply);
-    std::env::remove_var("CI");
     assert_eq!(code, 0);
 }
 

@@ -1,0 +1,136 @@
+---
+id: semantic-search-normalization
+title: セマンティック検索の正常化 — 全スコープが実際に検索でき、実機で end-to-end に検証される
+area: search
+version: 1
+revision: 1
+status: current
+depends_on: []
+issues:
+  - 5429
+supersedes_issues:
+  - 5429
+---
+
+# セマンティック検索の正常化 — 全スコープが実際に検索でき、実機で end-to-end に検証される
+
+> 転記注記: 原典は Issue #5429 のコメント格納型 SPEC（spec=コメント ID 6224049338、plan=コメント ID 6182926033）。原典は親 AC-1〜AC-4 と子 Issue ごとの FR（FR-5434-1 等の子番号付き ID）で構成されるため、転記時にファイル内 ID へ付け替えた（MIGRATION.md の付番対応表に原典 ID との対応を記録。内容・確定状態は変えない）。原典のチェック欄は持ち越さない（原典では AC-1〜AC-4 は全件確定済み）。子 Issue（#5430〜#5437・#5485・#5562・#5782）は本仕様の実装 Issue であり、個別の仕様ファイルは作らない。配送証跡の詳細は原典コメントに残し、本ファイルには確定した契約と要点のみを転記する。状態注記: Issue は完了クローズ（親 AC-1〜AC-4 は 2026-11-14 に全て確定）。
+
+## 目的と対象範囲
+
+セマンティック検索（メモリ・ソース・Issue・Board・SPEC・Discussions・Work・Docs・Reports）の全スコープが、実機で実際に検索でき、その状態を継続して検証するテストがあることを定める。発端はユーザー指摘（2026-10-14）を受けて PM が Windows v9.120.0 で全スコープを実測したところ、7 スコープすべての検索が 13〜32 秒かかったうえで失敗していたこと。完了条件は「全スコープが実機の Windows で検索でき、その状態を継続して検証するテストがある」こと。方針は「1 経路 1 Issue に分け、計測付きで早く merge する」。
+
+## 対象外
+
+- 検索モデルそのものの変更、検索順位の品質改善（本仕様は可用性と正常化が対象）
+- UI の新規 surface の追加
+- #5941（背景 build fixture の回帰。別 owner。本仕様の AC-3 が要求する CI 接続自体は維持されている）
+
+## 用語
+
+- **スコープ**: 検索対象の種別（specs / issues / files / files_docs / memory / board / discussions / works / reports）
+- **broker**: 索引の自動更新と build の調整を行う仕組み
+- **heavy lease**: モデルを使う重い処理のための排他リース
+- **常駐 worker**: 検索モデルを読み込んだまま再利用される検索 worker
+- **CAS**: content-addressed store。files 索引の重複排除と checkpoint 再開の基盤
+
+## 振る舞い
+
+原典が記録した不具合の機序:
+
+- issues の build 開始時に書く `BUILD_INCOMPLETE` の番兵が、build 中ずっと（kill された場合は永久に）`repair_stopped` と判定され、1 スコープの停止が複数スコープの検索全体を拒否していた。
+- 検索の heavy lease 待機は最大 10 秒だが、背景 build が lease を手放すのは 16 文書ごとの checkpoint（実測 17.6 秒）だったため、検索は必ず SEARCH_UNAVAILABLE になっていた。
+- files の base build（1,747 文書、1 文書約 1.1 秒）が時間枠内に終わらず公開されなかった。
+- broker が自動更新するのは files / files_docs / issues だけで、board / discussions / works / specs / memory は自動更新されず、health check は「ソースに文書があるのに索引が空」を検出しなかった。
+- 検索のたびに runner を新しく起動しモデルを読み込み直していた（13〜32 秒の大半）。
+- 実 runner で全スコープを end-to-end に検証する Windows のテストがなかった。
+
+確認済みの非問題: files は worktree ごとに全件を作っていない（git tree ごとに共有 base を 1 つ持ち、CAS で重複を排除し、worktree ごとには差分の overlay だけを持つ。その他のスコープは repo 単位で 1 つ）。
+
+正常化後の振る舞い:
+
+- 全スコープが自動で差分更新され、索引の件数は実ソースと一致する。1 スコープの異常は他のスコープの検索を止めない（部分成功）。
+- 検索は常駐 worker のモデルを再利用し、warm 状態では各スコープ 5 秒以内に応答する。背景 build は文書の永続化ごとに優先要求を確認し、検索へ譲渡する。
+- PM の Reports は投稿されると自動で索引に入り、他のスコープと同じ形で検索できる。
+
+## 機能要件
+
+検索モデルの常駐再利用（子 Issue #5434）:
+
+- **FR-001**: GUI と CLI の search-multi は同一 runtime / runner version のモデルを再利用し、各リクエストの索引は開き直す（原典 FR-5434-1）。
+- **FR-002**: 常駐 worker は最終リクエスト後 300 秒間使われなければ終了し、検索元の異常切断時も計算を続けない（原典 FR-5434-2）。
+
+全スコープの自動更新とソース整合性（子 Issue #5433）:
+
+- **FR-003**: broker は全8スコープを自動更新対象とし、repo 共有スコープのソース変更を検出して差分更新する（原典 FR-5433-1）。
+- **FR-004**: health は実ソースの文書数と索引数を比較し、非空ソースの空索引を unhealthy とする。works を model-free index.status に含める（原典 FR-5433-2）。
+- **FR-005**: board の staging/publication の件数不一致を再現して根本修正し、Windows 実 runner で board / discussions / works のソースと公開索引の一致を検証する（原典 FR-5433-3）。
+
+Windows の全スコープ実モデル E2E（子 Issue #5437）:
+
+- **FR-006**: Windows nightly で checkout の実 runner と実 E5 model を使い、全スコープを build して検索する。各スコープに関連文書と無関係文書を用意し、関連文書が上位3件に入り、warm 検索が5秒以内であることを検証する。cold 初期化時間は別記録する（原典 FR-5437-1）。
+- **FR-007**: 既存の実モデル背景 build・lease 譲渡・再開テストを同じ Windows nightly で必須実行する。失敗は既存 nightly 通知経路へ流す（原典 FR-5437-2）。
+
+runner 資源の計測境界（子 Issue #5435）:
+
+- **FR-008**: runner_tree はホスト上の index runner 自身とその子だけを集計し、GUI・agent pane・cargo 等の兄弟ツリーを除外する。runner が存在しない時は idle とする。再利用する常駐検索 worker も lease owner の親子関係に依存せず計測する（原典 FR-5435-1）。
+- **FR-009**: owner 全体の資源値を runner_tree として公開しない。JSON / CLI の既存フィールドを維持する（原典 FR-5435-2）。
+
+broker の owner 回収と empty tree 除外（子 Issue #5436）:
+
+- **FR-010**: scan/status は owner kernel lock が解放された Running/DirtyDuringRun を回収し、未完了の最新要求を再実行可能に戻す。PID の存在だけで所有権を判定しない（原典 FR-5436-1）。
+- **FR-011**: empty/unborn Git tree は Files base の対象として登録しない。repo 共有の他スコープ更新は継続する（原典 FR-5436-2）。
+- **FR-012**: running は有効な owner lock のある target のみを数える。read-only inspect 契約は維持する（原典 FR-5436-3）。
+
+query worker readiness（子 Issue #5485）:
+
+- **FR-013**: index.status は既存の常駐 query worker の model_state（cold / warming / warm）、PID、累積 model_load_ms を公開する。最初の model constructor/import の前に warming を公開し、正常終了後だけ warm にする。既に保持する revision の再利用は warm を維持する（原典 FR-5485-1）。
+- **FR-014**: worker の初期状態、idle 終了、異常終了後の残存 endpoint、読み込み失敗は cold とする。status はモデルの起動や検索を実行しない（原典 FR-5485-2）。
+
+SPEC / Issue の単一索引（子 Issue #5562）:
+
+- **FR-015**: repo 共有の issues 世代ストアに通常 Issue の1レコードと SPEC の見出しチャンクを格納する。gwt-spec ラベルの Issue は通常 Issue レコードから除き、SPEC の全文（sections/spec.md 優先、body fallback）をチャンク化する（原典 FR-5562-1）。
+- **FR-016**: 既存 scopes specs / issues は同じ索引への種別フィルターとする。既定検索は両種を含み、specResults / issueResults の既存 wire と各 skill の入口は維持する（原典 FR-5562-2）。
+- **FR-017**: 旧 separate store は新契約として信頼せず、cache から atomic generation を構築する。TTL / source-revision cache / source drift / incremental vector copy / checkpoint resume を同じ契約へ揃える（原典 FR-5562-3）。
+
+checkpoint と検索譲渡（子 Issue #5431。原典は FR 番号を持たず文章で定めるため、転記時に付番）:
+
+- **FR-018**: 背景の files v2 / legacy files full / issues build は1文書を永続化するごとに優先要求を確認し、検索へ譲渡しなければならない。foreground batching と CAS/staging 再開、model heavy lane の排他・burst fairness は維持する（元は ID なし、転記時に付番。原典 #5431 節の規範内容）。
+
+build 番兵と部分成功（子 Issue #5430。同上）:
+
+- **FR-019**: build 番兵は build の生存判定と中断時の回収を行い、停止した build が索引を永久に repair_stopped のままにしない。1 スコープの停止が複数スコープの検索全体を拒否せず、健全なスコープは部分成功として結果を返す（元は ID なし、転記時に付番。原典 #5430 節と背景の規範内容）。
+
+CAS checkpoint の再開（子 Issue #5432。同上）:
+
+- **FR-020**: CAS checkpoint は時間枠内に終わらない base build の未公開進捗を保存し、プロセスをまたいで再開できなければならない。CLI status は v2 の進捗を参照する（元は ID なし、転記時に付番。原典 #5432 節の規範内容）。
+
+ready 表示と検索可用性の再発修正（Issue #7493。原典の追補節）:
+
+- **FR-021**: runtime ready は query worker と admission の可用性を反映しなければならない。cold 起動では cached model のオンライン再確認を検索の必須依存にしない。HNSW が読めない scope は status でも unhealthy とし、別の健全な scope の結果を止めない。期限・retry・検索モデル・順位は変更しない（元は ID なし、転記時に付番。原典 #7493 節の規範内容）。
+
+## 受け入れ基準
+
+- **AC-001**: 子 Issue がすべて close している（検証方法：GitHub 上で子 Issue #5430〜#5437・#5485・#5562・#5782 の全 CLOSED を確認。2026-11-14 に確認済み）。
+- **AC-002**: Windows 実機で、全スコープ（specs / issues / files / files_docs / memory / board / discussions / works）の検索が、それぞれ 1 件以上の妥当な結果を 5 秒以内に返す（検証方法：Windows nightly の実 E5 E2E。PM 裁定により 5 秒契約は query/current background 両モデルが ready の場合とし、cold の所要時間は別記録する）。
+- **AC-003**: 上記を検証する end-to-end テストが CI（Windows）で継続して走る（検証方法：nightly の継続実行と失敗通知経路の接続）。
+- **AC-004**: PM の Reports（`pm.report.post` で投稿された digest・Q&A・指示の記録）を新しい検索スコープ `reports` として索引する。投稿されたら自動で索引に入り、`search` / `gwt-search` から他のスコープと同じ形で引ける。結果には投稿日時・種別（digest / qa）・関係する Issue 番号を出す。他プロジェクトの Reports は混ざらない。AC-002 の全スコープ検証に `reports` を加え、「過去に PM がユーザーに何と答えたか」を自然文で引けることを実機で確かめる。Windows / macOS の両方で、投稿から 1 分以内に検索結果へ出ること（検証方法：両 platform の実 E5 測定。原典の実測は macOS 40,342ms・Windows 44,007ms、いずれも上限 60,000ms 以内）。
+
+## 非機能要件
+
+- **NF-001**: warm 状態の検索応答は各スコープ 5 秒以内（AC-002 と同一の契約。測定条件は両モデル ready 時）。常駐 worker の再訪検索は model_load_ms=0 で、2 回目以降の応答は 2 秒以内を目標とする（原典 #5434 の受け入れシナリオ）。
+- **NF-002**: Reports の投稿から検索結果への反映は 1 分以内（AC-004 と同一の契約）。
+
+## 依存仕様
+
+なし（検索基盤の個別仕様とは別に、可用性の正常化を横断で定める親仕様）。
+
+## 設計
+
+- 配送は子 Issue 単位で行われた: #5430（PR #5472、番兵の生存判定・部分成功）、#5432（PR #5474、CAS checkpoint）、#5431（PR #5468 / #5477、checkpoint と warming 表示）、#5433（PR #5487、全スコープ自動更新）、#5434（PR #5473、常駐 worker。revision 別保持の修正は PR #5591、Windows 交互実測の CI 接続は PR #6129）、#5435（PR #5494、資源計測）、#5436（PR #5496、owner 回収）、#5437（PR #5492、Windows E2E）、Reports スコープ（PR #5555）、#5485（PR #5679、readiness）。
+- 5 秒契約の解釈（PM 裁定、#5431）: 5 秒は query/current background 両モデルが ready の場合の契約。background cold の warming 表示と 30 秒枠、query cold 所要時間の別記録が本仕様の範囲で、query worker readiness status は #5485 が担う。
+- #5434 の revision 別保持: 根本原因は shared scope の default revision と Files v2 の pinned revision を1枠で上書きしていたこと。revision 別の保持に改め、ピーク worker memory は保持 revision 分増え得るが既存の 300 秒 idle 終了で解放する。
+
+## 変更履歴
+
+- v1 r1（2026-12-04）: 初版。Issue #5429（コメント格納型 SPEC）から転記。原典の子番号付き FR（FR-5434-1 等）を FR-001〜FR-017 へ付け替え、FR 番号のなかった #5430／#5431／#5432／#7493 の規範内容に FR-018〜FR-021 を付番した。原典 AC-1〜AC-4 を AC-001〜AC-004 へ対応づけた。

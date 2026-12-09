@@ -1249,8 +1249,10 @@ pub struct IssueMonitorPrefs {
         deserialize_with = "deserialize_launching_issues"
     )]
     pub launching_issues: Vec<IssueMonitorLaunchingIssue>,
-    /// SPEC #3200 FR-052: launch deliveries remain durable until the GUI
-    /// returns the matching delivery id in a Launched/LaunchFailed ACK.
+    /// SPEC #3200 FR-052: replayable deliveries survive until the GUI returns
+    /// the matching Launched/LaunchFailed ACK. Expiry also retires a delivery
+    /// after the windowless deadline (Issue #5140) or with terminal pane
+    /// evidence after the claim TTL (SPEC #3590 AC-3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_launch_deliveries: Vec<PendingIssueMonitorLaunchDelivery>,
     /// SPEC #3165 FR-100/FR-101: one-shot strategy for an issue's next launch.
@@ -1990,6 +1992,7 @@ pub(crate) const MONITOR_DELIVERY_CLAIM_REFUSAL: &str =
 pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
     message.starts_with("Issues max_active reached (")
         || message.starts_with(MONITOR_SPAWN_HOLD_PREFIX)
+        || crate::machine_agent_admission::is_auto_capacity_hold(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
 }
 
@@ -2371,6 +2374,9 @@ pub struct IssueMonitorReleasedFailure {
 /// Issue #3734 FR-113: operator reset evidence is durable but cannot grow
 /// without bound while the Monitor runs unattended.
 const REQUEUE_AUDIT_CAP: usize = 100;
+
+const DELIVERED_VERIFICATION_HOLD_REASON: &str =
+    "delivered Issue is awaiting PM or main verification, or release verification";
 
 /// Issue #4228: how a persisted launch profile is decoded.
 ///
@@ -7903,7 +7909,7 @@ fn atomic_write(path: &Path, content: &[u8], sync_parent: bool) -> io::Result<()
         stage = "parent sync";
         stage_started = renamed;
         #[cfg(test)]
-        if std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
+        if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
             .is_some_and(|target| Path::new(&target) == path)
         {
             let fail_once = path.with_extension("parent-sync-fail-once");
@@ -12983,7 +12989,7 @@ impl IssueMonitorState {
         self.has_observed_monitor_runtime(issue_number)
     }
 
-    /// Include untracked Launched rows and open delivered owners still settling.
+    /// Include untracked Launched rows, missing holders, and open delivered owners still settling.
     pub fn execution_settlement_issue_numbers(&self) -> Vec<u64> {
         self.active_launches
             .iter()
@@ -12998,6 +13004,11 @@ impl IssueMonitorState {
                     || (item.issue.state == IssueMonitorIssueState::Open
                         && self.merged_deliveries.contains_key(&item.issue.number)))
                 .then_some(item.issue.number)
+            }))
+            .chain(self.failed_issues.iter().filter_map(|(number, message)| {
+                message
+                    .contains(crate::cli::execution_state::MISSING_MONITOR_HOLDER_DETAIL)
+                    .then_some(*number)
             }))
             .chain(self.window_snapshot.iter().flat_map(|snapshot| {
                 snapshot.windows.iter().filter_map(|window| {
@@ -15421,8 +15432,8 @@ impl IssueMonitorState {
     ///
     /// Issue #5140: a delivery with no created or observed window must release
     /// its slot after 120 seconds, even while its materializer is alive.
-    /// Created windows retain the ACK-driven contract: only a dead materializer
-    /// and an elapsed claim TTL allow the existing recovery path to requeue them.
+    /// Created windows retain the ACK grace period. After the claim TTL, a dead
+    /// materializer or a fresh terminal observation of its pane permits recovery.
     pub fn expire_stale_unbound_launches_with(
         &mut self,
         now: &str,
@@ -15457,25 +15468,7 @@ impl IssueMonitorState {
                 continue;
             }
             if let Some(diagnostic) = self.windowless_launch_stall_at(issue_number, now) {
-                if let Some(delivery) = self
-                    .pending_launch_deliveries
-                    .iter()
-                    .find(|delivery| delivery.issue_number == issue_number)
-                {
-                    // A scan rebase can replace the delivery while the local
-                    // claim identity still describes its predecessor.
-                    ensure_claim_release_effect(
-                        &mut self.pending_effects,
-                        self.effect_authority_epoch,
-                        &delivery.delivery_id,
-                        issue_number,
-                        &delivery.claim_id,
-                        &delivery.claim_owner,
-                    );
-                    self.claim_identities.remove(&issue_number);
-                } else {
-                    self.release_confirmed_claim_for_issue(issue_number);
-                }
+                self.release_expired_unbound_claim(issue_number);
                 self.clear_active_tracking(issue_number);
                 self.record_launch_failed_at(
                     issue_number,
@@ -15500,6 +15493,7 @@ impl IssueMonitorState {
                     .is_some_and(|pid| !is_process_alive(pid));
                 let stale = rfc3339_elapsed_secs(&delivery.created_at, now)
                     .is_some_and(|elapsed| elapsed >= ttl);
+                let terminal_pane = stale && self.observes_terminal_delivery_pane(delivery, now);
                 // Issue #4802 AC-1: a stale launch whose pane is running lost
                 // its ACK, not its launch. Bind the pane; never requeue an
                 // Issue that is already being worked.
@@ -15511,7 +15505,20 @@ impl IssueMonitorState {
                 {
                     continue;
                 }
-                if !(materializer_dead && stale) {
+                if !stale {
+                    continue;
+                }
+                if terminal_pane {
+                    self.release_expired_unbound_claim(issue_number);
+                    self.requeue_released_launch(
+                        issue_number,
+                        "materialized pane stopped before launch acknowledgement",
+                        now,
+                    );
+                    expired.push(issue_number);
+                    continue;
+                }
+                if !materializer_dead {
                     continue;
                 }
                 self.pending_launch_deliveries
@@ -15547,6 +15554,61 @@ impl IssueMonitorState {
             }
         }
         expired
+    }
+
+    fn observes_terminal_delivery_pane(
+        &self,
+        delivery: &PendingIssueMonitorLaunchDelivery,
+        now: &str,
+    ) -> bool {
+        let Some(window_id) = delivery.materialized_window_id.as_deref() else {
+            return false;
+        };
+        let Some((host_pid, _)) = self.window_snapshot_host else {
+            return false;
+        };
+        let Some(snapshot) = self.fresh_window_snapshot(now) else {
+            return false;
+        };
+        let Some((created_at, observed_at)) =
+            parse_rfc3339_utc(&delivery.created_at).zip(parse_rfc3339_utc(&snapshot.observed_at))
+        else {
+            return false;
+        };
+        delivery.materializer_window_id.as_deref() == Some(window_id)
+            && delivery.materializer_pid == Some(host_pid)
+            && created_at < observed_at
+            && parse_rfc3339_utc(now).is_some_and(|now| observed_at <= now)
+            && !self.has_observed_monitor_runtime(delivery.issue_number)
+            && self.monitor_canvas_windows().any(|pane| {
+                pane.window_id == window_id
+                    && pane.issue_number == Some(delivery.issue_number)
+                    && pane.monitor_owned
+                    && !pane.review_dispatch
+                    && !idle_window_is_alive(pane.status)
+            })
+    }
+
+    fn release_expired_unbound_claim(&mut self, issue_number: u64) {
+        if let Some(delivery) = self
+            .pending_launch_deliveries
+            .iter()
+            .find(|delivery| delivery.issue_number == issue_number)
+        {
+            // A scan rebase can replace the delivery while the local
+            // claim identity still describes its predecessor.
+            ensure_claim_release_effect(
+                &mut self.pending_effects,
+                self.effect_authority_epoch,
+                &delivery.delivery_id,
+                issue_number,
+                &delivery.claim_id,
+                &delivery.claim_owner,
+            );
+            self.claim_identities.remove(&issue_number);
+        } else {
+            self.release_confirmed_claim_for_issue(issue_number);
+        }
     }
 
     fn expire_saved_switch_resume(
@@ -16437,7 +16499,7 @@ impl IssueMonitorState {
         let occupied = self.occupied_slot_count();
         let free_slots = max_active
             .saturating_sub(occupied)
-            .saturating_sub(self.pending_claim_issue_numbers().len());
+            .saturating_sub(self.slot_reserving_claim_count());
         let rows = backlog
             .iter()
             .take(8)
@@ -17834,6 +17896,15 @@ impl IssueMonitorState {
             item.issue.body.as_deref().unwrap_or(""),
         );
         let declaration = self.verification_declaration(issue_number);
+        // An explicit verification requeue can launch. Once the claim consumes
+        // its release record, the pending delivery carries its requeue reason.
+        let operator_requeued = self
+            .released_failures
+            .get(&issue_number)
+            .is_some_and(|release| release.operator_requested)
+            || self.pending_launch_deliveries.iter().any(|delivery| {
+                delivery.issue_number == issue_number && delivery.requeue_reason.is_some()
+            });
         !criteria.unchecked.is_empty()
             && criteria.unchecked.iter().all(|id| {
                 let mut entries = criteria
@@ -17851,6 +17922,9 @@ impl IssueMonitorState {
                     });
                     text.contains("[main-verification]")
                         || text.contains("(main-verification)")
+                        || (!operator_requeued
+                            && (text.contains("[release-verification]")
+                                || text.contains("(release-verification)")))
                         || pm
                         || declaration.is_some_and(|declaration| {
                             declaration.criteria.iter().any(|criterion| {
@@ -19526,7 +19600,7 @@ impl IssueMonitorState {
             return self.review_dispatch_exclusion_reason(issue_number);
         }
         if self.delivered_verification_launch_held(issue_number) {
-            return Some("delivered Issue is awaiting PM or main verification".into());
+            return Some(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
         self.agent_schedule_launch_exclusion(issue_number)
             .map(|reason| format!("schedule admission: {reason}"))
@@ -22129,6 +22203,23 @@ impl IssueMonitorState {
             .collect()
     }
 
+    /// SPEC #3590 AC-3: pending claims the Project policy withholds. The
+    /// effect executor never submits them, so they are not live launches.
+    fn policy_withheld_claim_count(&self) -> usize {
+        self.pending_claim_issue_numbers()
+            .into_iter()
+            .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
+            .count()
+    }
+
+    /// Pending claims that reserve a `max_active` slot: every pending claim
+    /// except the ones the Project policy withholds.
+    fn slot_reserving_claim_count(&self) -> usize {
+        self.pending_claim_issue_numbers()
+            .len()
+            .saturating_sub(self.policy_withheld_claim_count())
+    }
+
     /// Shared by the claim planner and its row diagnostics. Delivery
     /// annotations deliberately do not appear here: they are not holds.
     fn claim_candidate_exclusions(&self, issue_number: u64) -> Vec<String> {
@@ -22142,7 +22233,7 @@ impl IssueMonitorState {
     fn claim_candidate_exclusions_without_dependencies(&self, issue_number: u64) -> Vec<String> {
         let mut reasons = Vec::new();
         if self.delivered_verification_launch_held(issue_number) {
-            reasons.push("delivered Issue is awaiting PM or main verification".into());
+            reasons.push(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
         if self.autonomous_record(issue_number).is_some_and(|record| {
             record.failed_review_veto() && !record.merged_evidence_reviews.is_empty()
@@ -22250,10 +22341,9 @@ impl IssueMonitorState {
         if !self.config.enabled || max_active == 0 {
             return (0, Vec::new());
         }
-        let pending_claims = self.pending_claim_issue_numbers();
         let available = max_active
             .saturating_sub(self.occupied_slot_count())
-            .saturating_sub(pending_claims.len());
+            .saturating_sub(self.slot_reserving_claim_count());
         if available == 0 {
             return (0, Vec::new());
         }
@@ -22332,6 +22422,11 @@ impl IssueMonitorState {
             return Ok(0);
         }
 
+        // SPEC #3590 AC-3: a claim the Project policy withholds takes no slot.
+        // It is still journaled so the row names the hold (#7665 AC-5), but
+        // at most `max_active` of them, so a refused queue cannot pile up.
+        let withheld_cap = self.effective_max_active_agents().min(active_cap);
+        let mut withheld_claims = self.policy_withheld_claim_count();
         let mut prepared = 0;
         for issue_number in candidates {
             if available == 0 {
@@ -22346,6 +22441,13 @@ impl IssueMonitorState {
             let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
                 continue;
             };
+            let withheld = self.wait_project_root.as_deref().is_some_and(|root| {
+                crate::project_execution_policy::admission(root, &[format!("issue:{issue_number}")])
+                    .is_err()
+            });
+            if withheld && withheld_claims >= withheld_cap {
+                continue;
+            }
             match completed_probe(issue_number)? {
                 // Issue #3928 AC-2: an unread candidate keeps its queue slot for
                 // the scan after the window instead of taking the pass down.
@@ -22381,7 +22483,11 @@ impl IssueMonitorState {
                 .is_some()
             {
                 prepared += 1;
-                available -= 1;
+                if withheld {
+                    withheld_claims += 1;
+                } else {
+                    available -= 1;
+                }
             }
         }
         Ok(prepared)
@@ -32755,11 +32861,14 @@ mod tests {
         );
     }
 
-    /// Issue #3712 AC-2: an already-created window keeps the ACK-driven
-    /// contract until the materializer dies and the claim TTL has lapsed.
+    /// Issue #3712 AC-2 and SPEC #3590 AC-3: preserve the ACK grace period and
+    /// recover a dead materializer or an exactly observed terminal pane.
     #[test]
-    fn a_pending_delivery_whose_materializer_died_expires_after_claim_ttl() {
-        let mut monitor = test_monitor(IssueMonitorConfig::default());
+    fn a_pending_delivery_with_a_dead_materializer_or_pane_expires_after_claim_ttl() {
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            max_active: 1,
+            ..IssueMonitorConfig::default()
+        });
         scan_queued_candidates(&mut monitor, &[issue(42)], "2026-07-02T00:00:00Z");
         assert!(monitor.apply_confirmed_claim(
             42,
@@ -32782,6 +32891,12 @@ mod tests {
             "gui-a",
             "tab-1::agent-42",
         ));
+        assert!(monitor.mark_launch_delivery_workspace_durable(
+            42,
+            "launch:effect-42",
+            "gui-a",
+            "tab-1::agent-42",
+        ));
         assert_eq!(monitor.active_count(), 1);
 
         // Before the TTL a dead materializer changes nothing: the GUI may be
@@ -32796,13 +32911,44 @@ mod tests {
             .expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |pid| pid == 101)
             .is_empty());
         assert_eq!(monitor.active_count(), 1);
+        assert!(!monitor.has_capacity_for_monitor_spawn(43, false));
 
-        // After the TTL with the materializer gone the slot is released.
+        let mut dead_materializer = monitor.clone();
         assert_eq!(
-            monitor.expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| false),
+            dead_materializer.expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| false),
+            vec![42]
+        );
+
+        // A foreign canvas cannot prove that the pane on the materializer stopped.
+        let stopped = live_pane_observation("tab-1::agent-42", 42, WindowState::Stopped);
+        monitor.record_window_snapshot_from_host(
+            pane_snapshot("2026-07-02T00:30:59Z", vec![stopped.clone()]),
+            202,
+            1,
+            BTreeSet::new(),
+        );
+        assert!(monitor
+            .expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| true)
+            .is_empty());
+
+        monitor.record_window_snapshot_from_host(
+            pane_snapshot("2026-07-02T00:30:59Z", vec![stopped]),
+            101,
+            1,
+            BTreeSet::new(),
+        );
+        // Even if the GUI is still running, its stopped pane holds no slot.
+        assert_eq!(
+            monitor.expire_stale_unbound_launches_with("2026-07-02T00:31:00Z", |_| true),
             vec![42]
         );
         assert_eq!(monitor.active_count(), 0, "slot released");
+        assert!(monitor.has_capacity_for_monitor_spawn(43, false));
+        assert!(!monitor.complete_active_launch_delivery(
+            42,
+            "tab-1::agent-42",
+            Some("launch:effect-42"),
+        ));
         assert!(
             monitor.prefs().pending_launch_deliveries.is_empty(),
             "the dead delivery is dropped, not replayed"
@@ -42257,7 +42403,11 @@ mod tests {
             "2026-09-05T00:00:00Z",
         );
         monitor.record_agent_issue_failed(42, generation_conflict_message(42, "Running"));
-        monitor.record_agent_issue_failed(43, generation_conflict_message(43, "Interrupted"));
+        monitor.record_agent_issue_failed(
+            43,
+            crate::cli::execution_state::missing_monitor_holder_refusal(43),
+        );
+        assert_eq!(monitor.execution_settlement_issue_numbers(), vec![43]);
 
         let first =
             monitor.release_stranded_generation_failures("2026-09-05T00:05:00Z", |issue_number| {
@@ -46962,6 +47112,67 @@ mod tests {
         assert!(!reason(42).contains("claim_withheld_by_project_policy"));
     }
 
+    /// SPEC #3590 AC-3: a claim the Project policy withholds is never
+    /// submitted, so it is not a live launch and holds no `max_active` slot.
+    /// The admitted Issue behind it is claimed in the same pass, and the
+    /// withheld reservations kept for the row reason stay bounded by the cap.
+    #[test]
+    fn claims_withheld_by_project_policy_hold_no_max_active_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        gwt_core::project_execution_policy::choose(
+            temp.path(),
+            &gwt_core::project_execution_policy::ChoiceRequest {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 0,
+                generation: 1,
+                choice: gwt_core::project_execution_policy::Choice::Continue,
+                consent_source_id: "human-continue".into(),
+                actor: "human".into(),
+                authorized_work_lineage: vec!["issue:99".into()],
+            },
+        )
+        .unwrap();
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            max_active: 2,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_wait_project_root(temp.path());
+        monitor.set_gui_connected(true);
+        scan_queued_candidates(
+            &mut monitor,
+            &[issue(43), issue(44), issue(45), issue(99)],
+            "2026-07-27T00:00:00Z",
+        );
+
+        monitor
+            .prepare_claim_effects_with_probe("host/session", "2026-07-27T00:00:01Z", 2, |_| false);
+        let pending = monitor.pending_claim_issue_numbers();
+        assert!(
+            pending.contains(&99),
+            "the admitted Issue is claimed behind withheld reservations: {pending:?}"
+        );
+        assert_eq!(
+            pending.iter().filter(|number| **number != 99).count(),
+            2,
+            "withheld reservations stay bounded by max_active: {pending:?}"
+        );
+        assert_ne!(
+            monitor.stall_reason_at("2026-07-27T00:00:02Z"),
+            Some(IssueMonitorStallReason::MaxActiveSaturated),
+            "withheld reservations do not saturate max_active"
+        );
+
+        monitor
+            .prepare_claim_effects_with_probe("host/session", "2026-07-27T00:00:03Z", 2, |_| false);
+        assert_eq!(
+            monitor.pending_claim_issue_numbers(),
+            pending,
+            "a later pass adds no further withheld reservation"
+        );
+    }
+
     #[test]
     fn scan_claim_planning_is_side_effect_free_and_deduplicated() {
         // Phase 7 T-140: the cloned scan may select candidates, but GitHub
@@ -47972,19 +48183,40 @@ mod tests {
             |_| false,
         ));
 
-        assert!(monitor.record_launch_failed_delivery(
-            42,
-            "exact autonomous launch failure",
-            Some("launch:effect-42"),
-            Some("gui-a"),
-        ));
-
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued)
+        let capacity_hold = format!(
+            "{} 3/3 live processes across projects. Wait for a process to exit.",
+            crate::machine_agent_admission::AUTO_CAPACITY_HOLD_PREFIX
         );
-        assert!(monitor.queue.contains(&42));
-        assert!(monitor.prefs().pending_launch_deliveries.is_empty());
+        for (message, attempts) in [
+            ("exact autonomous launch failure", 1),
+            (capacity_hold.as_str(), 0),
+        ] {
+            let mut monitor = monitor.clone();
+            assert!(monitor.record_launch_failed_delivery_at(
+                42,
+                message,
+                Some("launch:effect-42"),
+                Some("gui-a"),
+                true,
+                "2026-07-28T00:00:05Z",
+            ));
+
+            assert_eq!(
+                monitor.inbox_item(42).map(|item| item.state),
+                Some(MonitorInboxState::Queued)
+            );
+            assert!(monitor.queue.contains(&42));
+            assert!(monitor.prefs().pending_launch_deliveries.is_empty());
+            assert_eq!(monitor.attempt_count(42), attempts);
+            if attempts == 0 {
+                assert!(monitor.pending_effects().iter().any(|effect| matches!(
+                    &effect.payload,
+                    IssueMonitorEffectPayload::ReleaseClaim {
+                        issue_number: 42, claim_id, owner
+                    } if claim_id == "claim-42" && owner == "host/session"
+                )));
+            }
+        }
     }
 
     #[test]
@@ -57384,6 +57616,90 @@ mod tests {
             .push_str("- [ ] AC-3: 別の修正を実装する\n");
         monitor.record_candidate(candidate);
         assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 42);
+    }
+
+    #[test]
+    fn issue_8098_release_verification_holds_launch_after_bookkeeping() {
+        let repo = relaunch_repo();
+        let path = repo.path();
+        let branch = "work/issue-8086";
+        git_in(path, &["switch", "-c", branch]);
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_autonomous_mode(true);
+        monitor.set_gui_connected(true);
+        let mut candidate = checked_issue(8086);
+        candidate.body = Some("## 受け入れ条件\n- [x] AC-1: 修正する\n- [ ] AC-2: [release-verification] 確認主体: オーナー。配信後の実機で確認する\n".into());
+        let now = "2026-11-28T12:00:00Z";
+        scan_queued_candidates(&mut monitor, std::slice::from_ref(&candidate), now);
+        let merge_sha = git_in(path, &["rev-parse", "HEAD"]);
+        monitor.record_merged_issue_settlement(
+            8086,
+            8090,
+            Some(merge_sha.clone()),
+            MergedIssueSettlementAction::ContinueWork {
+                unmet: vec!["AC-2".into()],
+            },
+            now,
+        );
+        monitor.prioritize_launch_now(8086);
+        assert_eq!(
+            issue_monitor_owner_branch_delivery(path, "develop", branch),
+            OwnerBranchDelivery::Delivered
+        );
+        let before_bookkeeping = monitor.clone().next_launch_request(now);
+
+        std::fs::create_dir_all(path.join(".gwt/work")).unwrap();
+        std::fs::write(path.join(".gwt/work/events.jsonl"), "{}\n").unwrap();
+        git_in(path, &["add", ".gwt/work/events.jsonl"]);
+        git_in(path, &["commit", "-m", "chore(work): record settlement"]);
+        assert_eq!(
+            issue_monitor_owner_branch_delivery(path, "develop", branch),
+            OwnerBranchDelivery::Delivered
+        );
+        let mut restored = test_monitor_with_prefs(monitor.config.clone(), monitor.prefs());
+        restored.set_gui_connected(true);
+        scan_queued_candidates(&mut restored, std::slice::from_ref(&candidate), now);
+        restored.prioritize_launch_now(8086);
+        assert!(restored.next_launch_request(now).is_none());
+        assert!(before_bookkeeping.is_none());
+
+        let mut operator = restored.clone();
+        operator.record_merged_issue_settlement(
+            8086,
+            8090,
+            Some(merge_sha),
+            MergedIssueSettlementAction::AwaitVerification {
+                unmet: vec!["AC-2".into()],
+            },
+            now,
+        );
+        let verification_ready = "2026-11-29T00:00:00Z";
+        assert!(matches!(
+            operator.requeue_failed_issue(8086, "release is ready", verification_ready),
+            IssueMonitorRequeueOutcome::Requeued { .. }
+        ));
+        assert!(operator.apply_confirmed_claim(
+            8086,
+            "claim-8086",
+            "host/session",
+            "claim-effect-8086",
+            verification_ready,
+        ));
+        assert_eq!(operator.take_pending_launch_requests().len(), 1);
+
+        candidate
+            .body
+            .as_mut()
+            .unwrap()
+            .push_str("- [ ] AC-3: 別の修正を実装する\n");
+        restored.record_candidate(candidate);
+        assert_eq!(
+            restored.next_launch_request(now).unwrap().issue_number,
+            8086
+        );
     }
 
     #[test]

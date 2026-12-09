@@ -1,5 +1,5 @@
 //! `gwtd hook skill-build-spec-stop-check` — Stop-block handler for the
-//! `gwt-build-spec` skill (SPEC-1935 Phase 10, FR-014r).
+//! `gwt-execute` skill (SPEC-1935 Phase 10, FR-014r).
 //!
 //! Uses the shared state-file gate for `stop_hook_active`, session isolation,
 //! and fail-open policy. A stranded Blocked build whose abort is unreachable
@@ -16,13 +16,13 @@ use gwt_agent::GWT_SESSION_ID_ENV;
 use super::{HookError, HookOutput};
 
 pub const SKILL_NAME: &str = "build-spec";
-pub const SKILL_DISPLAY: &str = "gwt-build-spec";
+pub const SKILL_DISPLAY: &str = "gwt-execute";
 
 pub fn handle() -> Result<HookOutput, HookError> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
     let cwd = std::env::current_dir()?;
-    let current_session = std::env::var(GWT_SESSION_ID_ENV).ok();
+    let current_session = gwt_core::env::var(GWT_SESSION_ID_ENV).ok();
     Ok(handle_with_input(&cwd, &input, current_session.as_deref()))
 }
 
@@ -166,7 +166,7 @@ mod tests {
         assert_block_with(
             output,
             &[
-                "gwt-build-spec for SPEC-1935",
+                "gwt-execute for SPEC-1935",
                 "phase: red-green-refactor",
                 "build.complete",
             ],

@@ -357,6 +357,12 @@ pub enum FrontDoorRoute {
     /// variant first, writes the usage hint, and exits with code 2 — no
     /// embedded server is bootstrapped on this route anymore.
     LegacyServeUsageHint,
+    /// Issue #2791: `gwt --help` / `gwt -h`. `main()` prints the help text to
+    /// stdout and exits 0 before any GUI bootstrap.
+    Help,
+    /// Issue #2791: `gwt --version` / `gwt -V`. `main()` prints
+    /// `gwt <version>` to stdout and exits 0 before any GUI bootstrap.
+    Version,
 }
 
 pub fn front_door_route(argv: &[String]) -> FrontDoorRoute {
@@ -386,7 +392,18 @@ pub fn front_door_route(argv: &[String]) -> FrontDoorRoute {
             ));
             FrontDoorRoute::DetachedCli
         }
-        _ => FrontDoorRoute::Gui,
+        // Only the GUI launch shape reaches here; CLI verbs above keep their
+        // own `--help` handling.
+        _ => {
+            let flags = || argv.iter().skip(1).map(String::as_str);
+            if flags().any(|arg| matches!(arg, "--help" | "-h")) {
+                FrontDoorRoute::Help
+            } else if flags().any(|arg| matches!(arg, "--version" | "-V")) {
+                FrontDoorRoute::Version
+            } else {
+                FrontDoorRoute::Gui
+            }
+        }
     }
 }
 
@@ -425,10 +442,13 @@ pub fn run_cli(argv: &[String]) -> io::Result<()> {
             let mut env = gwt::cli::DefaultCliEnv::new_for_hooks();
             std::process::exit(gwt::cli::dispatch(&mut env, argv));
         }
-        // Gui and LegacyServeUsageHint are handled by `main()`
-        // after `run_cli` returns; `run_cli` itself only dispatches verbs
-        // that exit the process.
-        FrontDoorRoute::Gui | FrontDoorRoute::LegacyServeUsageHint => Ok(()),
+        // Gui, LegacyServeUsageHint, Help and Version are handled by
+        // `main()`; `run_cli` itself only dispatches verbs that exit the
+        // process.
+        FrontDoorRoute::Gui
+        | FrontDoorRoute::LegacyServeUsageHint
+        | FrontDoorRoute::Help
+        | FrontDoorRoute::Version => Ok(()),
     }
 }
 
@@ -839,6 +859,32 @@ mod tests {
                 "removed --headless must not fall through to CLI dispatch: {args:?}"
             );
         }
+    }
+
+    // Issue #2791: help / version flags must print and exit instead of
+    // reaching the tray argv parser (`--help` was an unknown flag, `-h` a
+    // positional that started the GUI).
+    #[test]
+    fn front_door_route_routes_help_and_version_flags_before_gui_launch() {
+        for args in [
+            argv(&["gwt", "--help"]),
+            argv(&["gwt", "-h"]),
+            argv(&["gwt", "--no-tray", "--help"]),
+        ] {
+            assert_eq!(front_door_route(&args), FrontDoorRoute::Help);
+        }
+        for args in [
+            argv(&["gwt", "--version"]),
+            argv(&["gwt", "-V"]),
+            argv(&["gwt", "--no-tray", "-V"]),
+        ] {
+            assert_eq!(front_door_route(&args), FrontDoorRoute::Version);
+        }
+        // CLI verbs keep their own `--help` handling.
+        assert_eq!(
+            front_door_route(&argv(&["gwt", "update", "--help"])),
+            FrontDoorRoute::DetachedCli
+        );
     }
 
     #[test]

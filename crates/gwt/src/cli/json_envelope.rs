@@ -142,6 +142,9 @@ pub(super) fn dispatch_input<E: CliEnv>(
     // this is a no-op in tests and in the argv path.
     let read_only = super::hook::workflow_policy::is_read_only_json_envelope_operation(&operation);
     let operation_started = std::time::Instant::now();
+    // Issue #8111 AC-1: attribute the Work projection I/O this process does
+    // for the operation; an operation that touches no projection adds nothing.
+    let projection_io = crate::perf::ProjectionIoPhases::for_operation(&operation);
     // Issue #4850: the warning sink is per thread; clear whatever an earlier
     // operation on this thread left behind before this one runs.
     super::operation_warnings::take();
@@ -218,6 +221,7 @@ pub(super) fn dispatch_input<E: CliEnv>(
     };
     let warnings = super::operation_warnings::take();
     crate::perf::record_operation(&operation, operation_started.elapsed(), read_only);
+    drop(projection_io);
     match outcome {
         Ok(result) => {
             let super::governance::GovernedCommandOutput {
@@ -498,7 +502,7 @@ fn report_operation_refusal(operation: &str, error: &str, requested_project_root
         gwt_core::paths::operation_project_store()
             .map(|store| store.project_root.display().to_string())
     });
-    let session_id = std::env::var(GWT_SESSION_ID_ENV)
+    let session_id = gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -3211,12 +3215,12 @@ fn issue_owner_check(
 
 fn agent_session_or_env(params: &Map<String, Value>) -> Result<Option<String>, CliParseError> {
     Ok(optional_string(params, "agent_session")?
-        .or_else(|| std::env::var(GWT_SESSION_ID_ENV).ok())
+        .or_else(|| gwt_core::env::var(GWT_SESSION_ID_ENV).ok())
         .filter(|value| !value.trim().is_empty()))
 }
 
 fn workspace_update_session(params: &Map<String, Value>) -> Result<String, CliParseError> {
-    let ambient = std::env::var(GWT_SESSION_ID_ENV)
+    let ambient = gwt_core::env::var(GWT_SESSION_ID_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or(CliParseError::MissingFlag("GWT_SESSION_ID"))?;
@@ -4191,13 +4195,11 @@ mod tests {
     /// and the documented shape must still be accepted.
     #[test]
     fn concern_measure_under_safe_intake_names_the_rejected_param() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         crate::save_issue_monitor_prefs(
@@ -4268,13 +4270,11 @@ mod tests {
 
     #[test]
     fn concern_roundtrip_requires_measurement_evidence_despite_closed_owners() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let mut env = TestEnv::new(repo.clone());
@@ -4361,13 +4361,11 @@ mod tests {
 
     #[test]
     fn concern_duplicate_report_returns_remeasurement_and_preserves_baseline() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = TestEnv::new(home.path().join("repo"));
         let created = concern_call(&mut env, "concern.create", concern_create_params());
         let mut report = concern_create_params();
@@ -4387,13 +4385,11 @@ mod tests {
 
     #[test]
     fn concern_escalates_after_ten_cycles_without_owner_progress() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = TestEnv::new(home.path().join("repo"));
         let created = concern_call(&mut env, "concern.create", concern_create_params());
         let id = created["concern"]["id"].clone();
@@ -4447,13 +4443,11 @@ mod tests {
 
     #[test]
     fn concern_definition_update_cannot_reuse_previous_verification() {
-        use gwt_core::test_support::ScopedEnvVar;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let mut env = TestEnv::new(home.path().join("repo"));
         let created = concern_call(&mut env, "concern.create", concern_create_params());
         let id = created["concern"]["id"].clone();
@@ -5687,7 +5681,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "session-1",
         );
@@ -5721,8 +5715,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
 
         match err(
             "workspace.update",
@@ -5741,7 +5736,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -5767,7 +5762,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "../escaped-session",
         );
@@ -5794,7 +5789,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -5821,8 +5816,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         let _provider_actor =
             gwt_core::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", RAW_PROVIDER_ACTOR_ID);
 
@@ -5844,7 +5840,7 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::session::GWT_SESSION_ID_ENV,
             "ambient-session",
         );
@@ -5909,8 +5905,10 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::session::GWT_SESSION_ID_ENV, "s");
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+            "s",
+        );
         for label in [
             "browser-check purpose overwrite guard",
             "Fix browser check",
@@ -5946,8 +5944,9 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+        );
         match err("workspace.update", json!({"current_focus": "x"})) {
             CliParseError::MissingFlag(flag) => assert_eq!(flag, "GWT_SESSION_ID"),
             other => panic!("unexpected error: {other:?}"),

@@ -81,10 +81,10 @@ impl ManagedHookHealthInput {
     pub fn new(worktree_root: impl AsRef<Path>) -> Self {
         Self {
             worktree_root: worktree_root.as_ref().to_path_buf(),
-            runtime_state_path: std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+            runtime_state_path: gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
                 .map(PathBuf::from),
             profile_path: None,
-            expected_hook_bin: std::env::var("GWT_HOOK_BIN")
+            expected_hook_bin: gwt_core::env::var("GWT_HOOK_BIN")
                 .ok()
                 .filter(|value| !value.is_empty()),
         }
@@ -1169,7 +1169,10 @@ fn watched_surface_paths(worktree: &Path) -> Vec<PathBuf> {
 
 fn surface_fingerprint(surface: &[PathBuf], dependencies: &[PathBuf]) -> SurfaceFingerprint {
     SurfaceFingerprint {
-        env: SURFACE_AUDIT_ENV.iter().map(std::env::var_os).collect(),
+        env: SURFACE_AUDIT_ENV
+            .iter()
+            .map(|key| gwt_core::env::var_os(key))
+            .collect(),
         files: surface
             .iter()
             .chain(dependencies)
@@ -1558,7 +1561,7 @@ fn audit_hook_binary(
 /// PATH-independent resolver, and only accept a hit that actually names the
 /// binary the hook asks for.
 fn resolve_bare_hook_binary(actual: &str) -> Option<PathBuf> {
-    if let Ok(resolved) = which::which(actual) {
+    if let Some(resolved) = crate::cli::gwtd_resolver::hook_binary_on_path(actual) {
         return Some(resolved);
     }
     crate::cli::gwtd_resolver::resolve_gwtd_path()
@@ -1932,7 +1935,7 @@ pub(super) mod browser_preflight_tests {
     };
     use gwt_core::{
         error_ledger::{ErrorKind, ErrorRecord, ErrorTarget},
-        test_support::{ScopedEnvVar, ScopedGwtHome},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
 
     pub(crate) fn with_source(
@@ -2010,8 +2013,8 @@ pub(super) mod browser_preflight_tests {
         runtime.last_completed_hook_outcome = Some(Normal);
         let path = gwt_agent::runtime_state_path(&sessions, &session.id);
         runtime.save(&path).unwrap();
-        let _sid = ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-        let _runtime = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &path);
+        let _sid = ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
+        let _runtime = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &path);
         let bin = std::env::current_exe().unwrap();
         let _bin = gwt_skills::settings_local::ScopedHookBin::set(&bin);
         gwt_skills::generate_settings_local(&worktree).unwrap();
@@ -2290,7 +2293,7 @@ pub(super) mod browser_preflight_tests {
             let arbitrary = input.worktree_root.join("arbitrary-runtime.json");
             runtime.save(&arbitrary).unwrap();
             {
-                let _path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &arbitrary);
+                let _path = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &arbitrary);
                 assert_eq!(
                     read_managed_browser_preflight(input).context,
                     PreflightContext::Foreign
@@ -2469,7 +2472,11 @@ pub(super) mod browser_preflight_tests {
                 PreflightConvergence::Blocked
             );
             let codex = tempfile::tempdir().unwrap();
-            let _codex = ScopedEnvVar::set("CODEX_HOME", codex.path());
+            let _codex = ScopedEnvOverride::set("CODEX_HOME", codex.path());
+            assert_eq!(
+                super::super::default_codex_config_path(),
+                Some(codex.path().join("config.toml"))
+            );
             gwt_skills::generate_codex_hooks(&input.worktree_root).unwrap();
             assert_eq!(
                 read_managed_browser_preflight(input).convergence,

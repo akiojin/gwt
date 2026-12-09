@@ -42,7 +42,8 @@ function fixture({ routeProjectKey = null } = {}) {
   const context = vm.createContext({
     URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, hubReconnectTimer: null, pendingHubMessages: [],
     pendingMessages: [], reconnectTimer: null, socketReceiveDispatcherGeneration: 0, socketInputHandoff: null,
-    startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [],
+    startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [], earlyReadySocket: null,
+    performance: { now: () => 0 },
     requestAnimationFrame(callback) { context.startupFrames.push(callback); return context.startupFrames.length; },
     cancelAnimationFrame() {},
     setTimeout(callback) { context.startupTimers.push(callback); return context.startupTimers.length; },
@@ -112,7 +113,7 @@ function fixture({ routeProjectKey = null } = {}) {
     generateId: () => `release-${++releaseRequestSequence}`,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["activeProjectTab", "websocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady"]) {
+  for (const name of ["activeProjectTab", "websocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "takeEarlyProjectSocket", "takeEarlyHubSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -271,6 +272,89 @@ test("route-bound Project tab connects its scope from the URL before any catalog
   context.receiveHubState({ app_version: "1", projects: [projectA, projectB], recent_projects: [] });
   assert.equal(context.activeProjectTab().id, projectB.id, "the catalog entry for the route becomes active");
   assert.equal(sockets.length, 2, "catalog updates never rebind the scope");
+});
+
+// Issue #8106: the entrypoint opens the Project connection and asks for the
+// snapshot before app.js loads. The app adopts it for its first connection.
+function earlyProjectSocket(context, { projectKey = projectA.project_key, open = true } = {}) {
+  const socket = new context.WebSocket(routeWebSocketUrl("http://localhost:1234/", projectKey));
+  const early = { projectKey, socket, events: [] };
+  const ready = () => socket.sent.push({ kind: "frontend_ready" });
+  if (open) { socket.readyState = 1; ready(); }
+  context.window.__gwtEarlyProjectSocket = early;
+  return { early, socket, ready };
+}
+
+test("Project tab adopts the connection its page opened early and replays what it buffered", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const { early, socket } = earlyProjectSocket(context);
+  early.events.push({ data: JSON.stringify({ kind: "workspace_state", workspace: {} }) },
+    { data: JSON.stringify({ kind: "terminal_status", id: "pane-a" }) });
+  context.connectSocket();
+  assert.equal(context.socket, socket);
+  assert.equal(sockets.filter(entry => new URL(entry.url).search).length, 1, "no second Project connection");
+  assert.deepEqual(socket.sent.filter(message => message.kind === "frontend_ready"), [{ kind: "frontend_ready" }],
+    "the snapshot is requested once");
+  assert.deepEqual(context.received.map(event => event.kind), ["workspace_state", "terminal_status"]);
+  assert.deepEqual(context.connectionStates, [false, true]);
+  socket.handlers.message({ data: JSON.stringify({ kind: "window_state" }) });
+  assert.equal(context.received.at(-1).kind, "window_state", "later frames arrive through the installed handlers");
+  assert.equal(context.window.__gwtEarlyProjectSocket, null);
+  assert.equal(early.events, null, "the page stops buffering once the app owns the connection");
+
+  socket.close();
+  context.reconnectCallbacks.shift()();
+  const next = sockets.at(-1);
+  assert.notEqual(next, socket);
+  next.open();
+  assert.equal(next.sent[0].kind, "frontend_ready", "a reconnect asks for its own snapshot");
+});
+
+test("Project tab adopts a still connecting early connection without asking twice", () => {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const { socket, ready } = earlyProjectSocket(context, { open: false });
+  context.connectSocket();
+  assert.equal(context.socket, socket);
+  ready(); // the page's own open listener runs first
+  socket.open();
+  assert.equal(socket.sent.filter(message => message.kind === "frontend_ready").length, 1);
+  assert.deepEqual(context.connectionStates, [false, true]);
+});
+
+test("Project tab adopts the Hub connection its page opened first without asking twice", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const hub = new context.WebSocket(routeWebSocketUrl("http://localhost:1234/", null));
+  hub.readyState = 1;
+  hub.sent.push({ kind: "frontend_ready" }); // the page's own open listener
+  context.window.__gwtEarlyHubSocket = { socket: hub, events: [] };
+  earlyProjectSocket(context);
+  context.connectSocket();
+  assert.equal(context.hubSocket, hub);
+  assert.deepEqual(sockets.map(entry => new URL(entry.url).search !== ""), [false, true],
+    "the Hub connection is still created before the Project connection, and neither twice");
+  assert.equal(hub.sent.filter(message => message.kind === "frontend_ready").length, 1);
+  assert.equal(context.window.__gwtEarlyHubSocket, null);
+
+  hub.close();
+  context.reconnectCallbacks.shift()();
+  const next = sockets.at(-1);
+  next.open();
+  assert.equal(next.sent[0].kind, "frontend_ready", "a reconnected Hub asks for its own state");
+});
+
+test("Project tab discards an early connection that closed or belongs to another Project", () => {
+  for (const prepare of [({ socket }) => { socket.readyState = 3; }, ({ early }) => { early.projectKey = projectB.project_key; }]) {
+    const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+    const page = earlyProjectSocket(context);
+    prepare(page);
+    context.connectSocket();
+    assert.notEqual(context.socket, page.socket);
+    assert.equal(page.socket.readyState, 3);
+    assert.equal(new URL(context.socket.url).searchParams.get("repo_hash"), projectA.project_key);
+    context.socket.open();
+    assert.equal(context.socket.sent[0].kind, "frontend_ready");
+    assert.equal(sockets.at(-1), context.socket);
+  }
 });
 
 test("route-bound Project tab reconnects to the same Project only", t => {
@@ -772,13 +856,15 @@ test("a queued startup notification ignores a route that became missing", () => 
       setTimeout() {}, clearTimeout() {}, cancelAnimationFrame() {},
       requestAnimationFrame(callback) { queued.push(callback); },
       send(message) { sent.push(message); },
+      performance: { now: () => 887.5 },
     });
     vm.runInContext(functionSource('sendStartupAutoResumeReady'), context);
     context.sendStartupAutoResumeReady();
     context.routeProjectMissing = missing;
     queued[0]();
     assert.equal(sent.length, missing ? 0 : 1);
-    if (!missing) assert.equal(sent[0].kind, 'startup_auto_resume_ready');
+    // Issue #8105: the page reports its own time since navigation with readiness.
+    if (!missing) assert.deepEqual({ ...sent[0] }, { kind: 'startup_auto_resume_ready', navigation_ms: 887.5 });
   }
 });
 

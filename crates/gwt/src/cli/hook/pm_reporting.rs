@@ -640,7 +640,7 @@ pub(crate) fn monitor_reminder(worktree: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
     #[test]
     fn candidate_record_read_bounds_growth_after_metadata_check() {
@@ -701,9 +701,9 @@ mod tests {
         worktree
     }
 
-    fn native_human_fixture(home: &Path, worktree: &Path, original: &str) -> ScopedEnvVar {
+    fn native_human_fixture(home: &Path, worktree: &Path, original: &str) -> ScopedEnvOverride {
         let native_home = home.join("qa-native");
-        let native = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &native_home);
+        let native = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native_home);
         let mut session = gwt_agent::Session::new(worktree, "pm", gwt_agent::AgentId::ClaudeCode);
         session.id = "pm-session".into();
         session.agent_session_id = Some("qa-conversation".into());
@@ -738,7 +738,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let original = "ログ画面に検索を付けて";
         let _native = native_human_fixture(home.path(), &worktree, original);
@@ -857,10 +857,10 @@ mod tests {
             )
         };
         {
-            let _other = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary");
+            let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary");
             assert!(crate::cli::pm::run(&mut env, none(), &mut String::new()).is_err());
         }
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         // An automatic prompt is no human turn: nothing to record, no gate.
         handle_user_prompt_submit(&worktree, r#"{"prompt":"$gwt-pm"}"#).unwrap();
         assert!(crate::cli::pm::run(&mut env, none(), &mut String::new()).is_err());
@@ -881,7 +881,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let directory = project_store(&worktree)
             .join("project-state/pm-reporting/intake-candidates")
@@ -943,7 +943,7 @@ mod tests {
             handle_user_prompt_submit(&worktree, input).unwrap();
         }
         {
-            let _foreign = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary");
+            let _foreign = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "ordinary");
             handle_user_prompt_submit(&worktree, r#"{"prompt":"foreign"}"#).unwrap();
         }
         handle_user_prompt_submit(home.path(), r#"{"prompt":"ordinary"}"#).unwrap();
@@ -957,7 +957,7 @@ mod tests {
         let mut prefs = crate::pm_registry::load_pm_prefs(&prefs_path).unwrap();
         prefs.registration.as_mut().unwrap().session_id = "next-pm".into();
         crate::pm_registry::save_pm_prefs(&prefs_path, &prefs).unwrap();
-        let _next = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "next-pm");
+        let _next = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "next-pm");
         handle_user_prompt_submit(&worktree, r#"{"prompt":"状況は？"}"#).unwrap();
         for (path, bytes) in saved {
             assert_eq!(fs::read(path).unwrap(), bytes);
@@ -977,7 +977,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         handle_user_prompt_submit(&worktree, r#"{"prompt":"$gwt-pm"}"#).unwrap();
         let receipt = receipt_path(&worktree, "pm-session");
@@ -1012,7 +1012,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let _native = native_human_fixture(home.path(), &worktree, "状況は？");
         let path = home
@@ -1067,7 +1067,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let _native = native_human_fixture(home.path(), &worktree, "状況は？");
         for _ in 0..2 {
@@ -1104,9 +1104,9 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let native_home = home.path().join("claude");
-        let _native = ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &native_home);
+        let _native = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native_home);
         let worktree = fixture(home.path());
         let original = "Enable automatic updates.";
         let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
@@ -1200,7 +1200,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let _native = native_human_fixture(home.path(), &worktree, "状況は？");
         let repo = home.path().join("repo");
@@ -1268,7 +1268,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let _native = native_human_fixture(home.path(), &worktree, "状況は？");
         let repo = home.path().join("repo");
@@ -1320,7 +1320,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let _native = native_human_fixture(home.path(), &worktree, "状況を教えて");
         handle_user_prompt_submit(&worktree, r#"{"prompt":"状況を教えて"}"#).unwrap();
@@ -1364,7 +1364,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let tick = format!(
             "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close). {} {} {}",
@@ -1450,7 +1450,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let pasted = |text: &str| {
             format!("\n\n<pasted_content id=\"c676\">\n{text}\n</pasted_content id=\"c676\">\n")
@@ -1529,7 +1529,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-session");
         handle_user_prompt_submit(home.path(), r#"{"prompt":"修正して"}"#).unwrap();
         assert!(capture_qa_turn(home.path()).unwrap().is_none());
         assert_eq!(
@@ -1548,7 +1548,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let _native = native_human_fixture(home.path(), &worktree, "状況は？");
         let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
@@ -1641,7 +1641,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let repo = home.path().join("repo");
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
@@ -1744,7 +1744,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let suffix = format!(
             " {} {} {}",
@@ -1804,7 +1804,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let _native = native_human_fixture(home.path(), &worktree, "状況は？");
         let repo = home.path().join("repo");

@@ -281,7 +281,7 @@ fn confirm_durable() -> io::Result<()> {
         .open(&path)?
         .sync_all()?;
     #[cfg(test)]
-    if std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
+    if gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE")
         .is_some_and(|target| Path::new(&target) == path)
     {
         let fail_once = path.with_extension("parent-sync-fail-once");
@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(load().unwrap(), None);
         let first = legacy("first", json!({"max_active_agents": 2}));
         fs::create_dir_all(path().parent().unwrap()).unwrap();
-        let _fault = gwt_core::test_support::ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             path(),
         );
@@ -623,7 +623,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let source = IssueMonitorMaxActiveChangeSource::JsonOperation;
         set_with_control_id(Some(5), source, "same-second", "a").unwrap();
-        let _fault = gwt_core::test_support::ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             path(),
         );
@@ -718,7 +718,7 @@ mod tests {
             source: IssueMonitorMaxActiveChangeSource::JsonOperation,
             max_active_agents_override: Some(7),
         };
-        let _fault = gwt_core::test_support::ScopedEnvVar::set(
+        let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             path(),
         );

@@ -114,17 +114,15 @@ pub(super) fn control_init_repo(project: &Path) {
     if !project.join(".git").exists() {
         init_repo(project);
     }
-    if !gwt_core::process::hidden_command("git")
+    if !fixture_git_command(project)
         .args(["rev-parse", "--verify", "HEAD"])
-        .current_dir(project)
         .output()
         .unwrap()
         .status
         .success()
     {
-        run_git(
-            project,
-            &[
+        let output = fixture_git_command(project)
+            .args([
                 "-c",
                 "user.name=Pane fixture",
                 "-c",
@@ -133,8 +131,10 @@ pub(super) fn control_init_repo(project: &Path) {
                 "--allow-empty",
                 "-qm",
                 "pane fixture",
-            ],
-        );
+            ])
+            .output()
+            .expect("commit pane fixture");
+        assert!(output.status.success(), "{output:?}");
     }
 }
 
@@ -1701,6 +1701,10 @@ fn stopped_monitor_pane_close_publishes_complete_own_project_canvas() {
     let (foreign_owner, foreign) = control_owner_agent(&foreign_project, "agent-foreign", 5251);
     let before = owner_monitor_read(&project, 5248);
     let source = before.launch_identity(5248);
+    // SPEC #4740: the test judges the committed control, not how fast it commits.
+    let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+    );
     gwt::daemon_publisher::publish_durable_issue_monitor_control(&project,
         gwt::runtime_daemon_events::issue_monitor_payload("control", serde_json::json!({"window_closed": {
             "window_id":target.id,"issue_number":5248,"claim_id":source.claim_id,"delivery_id":source.delivery_id,

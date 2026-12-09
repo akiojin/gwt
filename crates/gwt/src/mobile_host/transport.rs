@@ -8,6 +8,7 @@ use std::{sync::Arc, time::Instant};
 
 use str0m::{
     change::SdpOffer,
+    channel::{ChannelId, Reliability},
     crypto::{self, Fingerprint},
     Candidate, Event, IceConnectionState, Input, Output, Rtc,
 };
@@ -15,6 +16,9 @@ use uuid::Uuid;
 
 use super::signal::{MAX_CANDIDATES, MAX_PAYLOAD_BYTES};
 use crate::mobile_connection::{HostBinding, PeerBinding};
+
+/// Largest DataChannel frame the Host sends or receives.
+pub const MAX_FRAME_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HostWebRtcError {
@@ -26,6 +30,10 @@ pub enum HostWebRtcError {
     Transport,
     #[error("unusable mobile WebRTC candidate")]
     Candidate,
+    #[error("invalid mobile WebRTC data channel")]
+    Channel,
+    #[error("mobile WebRTC data channel frame exceeds the size limit")]
+    TooLarge,
 }
 
 /// Owns the RTC so callers cannot change its certificate verification policy.
@@ -37,6 +45,7 @@ pub struct HostWebRtcPeer {
     offered_mid: String,
     remote_candidates: usize,
     dtls_connected: bool,
+    channel_id: Option<ChannelId>,
 }
 
 impl HostWebRtcPeer {
@@ -79,6 +88,7 @@ impl HostWebRtcPeer {
 
         let mut rtc = Rtc::builder()
             .set_crypto_provider(Arc::new(crypto::from_feature_flags()))
+            .set_sctp_max_message_size(MAX_FRAME_BYTES as u32)
             .build(now);
         rtc.add_local_candidate(local_candidate)
             .ok_or(HostWebRtcError::Transport)?;
@@ -95,6 +105,7 @@ impl HostWebRtcPeer {
                 offered_mid,
                 remote_candidates,
                 dtls_connected: false,
+                channel_id: None,
             },
             answer.to_sdp_string(),
         ))
@@ -138,6 +149,25 @@ impl HostWebRtcPeer {
         })?;
         match &output {
             Output::Event(Event::Connected) => self.dtls_connected = true,
+            Output::Event(Event::ChannelOpen(id, _)) => {
+                if self.channel_id.is_some()
+                    || self.peer_binding().is_none()
+                    || !self.rtc.channel(*id).is_some_and(|channel| {
+                        channel.config().is_some_and(|config| {
+                            config.ordered && config.reliability == Reliability::Reliable
+                        })
+                    })
+                {
+                    self.close();
+                    return Err(HostWebRtcError::Channel);
+                }
+                self.channel_id = Some(*id);
+            }
+            Output::Event(Event::ChannelData(data)) if self.channel_id != Some(data.id) => {
+                self.close();
+                return Err(HostWebRtcError::Channel);
+            }
+            Output::Event(Event::ChannelClose(id)) if self.channel_id == Some(*id) => self.close(),
             Output::Event(
                 Event::Closed | Event::IceConnectionStateChange(IceConnectionState::Disconnected),
             ) => self.close(),
@@ -166,8 +196,27 @@ impl HostWebRtcPeer {
         .ok()
     }
 
+    /// Try once to enqueue a text frame on the verified, open channel.
+    /// Insufficient SCTP buffer space returns `Ok(false)` without accepting the frame.
+    /// The caller must hold the live authorization fence for the frame.
+    pub fn try_send_text(&mut self, frame: &str) -> Result<bool, HostWebRtcError> {
+        if frame.len() > MAX_FRAME_BYTES {
+            return Err(HostWebRtcError::TooLarge);
+        }
+        let id = self.channel_id.ok_or(HostWebRtcError::Channel)?;
+        let Some(mut channel) = self.rtc.channel(id) else {
+            self.close();
+            return Err(HostWebRtcError::Channel);
+        };
+        channel.write(false, frame.as_bytes()).map_err(|_| {
+            self.close();
+            HostWebRtcError::Transport
+        })
+    }
+
     pub fn close(&mut self) {
         self.dtls_connected = false;
+        self.channel_id = None;
         self.rtc.disconnect();
     }
 }
@@ -210,13 +259,14 @@ mod tests {
 
     use str0m::{
         change::SdpAnswer,
+        channel::{ChannelConfig, Reliability},
         media::{Direction, MediaKind},
         net::{Receive, Transmit},
-        Candidate, Input, Output, Rtc,
+        Candidate, Event, Input, Output, Rtc,
     };
     use uuid::Uuid;
 
-    use super::{HostWebRtcError, HostWebRtcPeer, MAX_CANDIDATES};
+    use super::{HostWebRtcError, HostWebRtcPeer, MAX_CANDIDATES, MAX_FRAME_BYTES};
     use crate::mobile_connection::{HostBinding, PeerBinding};
 
     fn host_identity() -> HostBinding {
@@ -256,43 +306,593 @@ mod tests {
     fn try_handshake(
         host: &mut HostWebRtcPeer,
         browser: &mut Rtc,
-        mut now: Instant,
+        now: Instant,
     ) -> Result<Option<PeerBinding>, HostWebRtcError> {
+        drive_until(host, browser, now, |host, browser, _| {
+            browser.direct_api().remote_dtls_fingerprint()?;
+            host.peer_binding()
+        })
+    }
+
+    fn drive_until<T>(
+        host: &mut HostWebRtcPeer,
+        browser: &mut Rtc,
+        now: Instant,
+        observe: impl FnMut(&mut HostWebRtcPeer, &mut Rtc, &Output) -> Option<T>,
+    ) -> Result<Option<T>, HostWebRtcError> {
+        drive_with_browser_events(host, browser, now, observe, |_| None)
+    }
+
+    fn drive_with_browser_events<T>(
+        host: &mut HostWebRtcPeer,
+        browser: &mut Rtc,
+        mut now: Instant,
+        mut observe: impl FnMut(&mut HostWebRtcPeer, &mut Rtc, &Output) -> Option<T>,
+        mut observe_browser: impl FnMut(Event) -> Option<T>,
+    ) -> Result<Option<T>, HostWebRtcError> {
         let observation_end = now + Duration::from_secs(5);
         // Initialize both ICE clocks before choosing the next deadline.
         host.handle_input(Input::Timeout(now))?;
         browser.handle_input(Input::Timeout(now)).unwrap();
         for _ in 0..256 {
-            if browser.direct_api().remote_dtls_fingerprint().is_some() {
-                if let Some(binding) = host.peer_binding() {
-                    return Ok(Some(binding));
-                }
+            let output = host.poll_output()?;
+            if let Some(result) = observe(host, browser, &output) {
+                return Ok(Some(result));
             }
-            let host_deadline = match host.poll_output()? {
+            let host_deadline = match output {
                 Output::Transmit(packet) => {
                     browser.handle_input(receive(now, &packet)).unwrap();
-                    continue;
+                    None
                 }
-                Output::Event(_) => continue,
-                Output::Timeout(deadline) => deadline,
+                Output::Event(_) => None,
+                Output::Timeout(deadline) => Some(deadline),
             };
-            match browser.poll_output().unwrap() {
-                Output::Transmit(packet) => host.handle_input(receive(now, &packet))?,
-                Output::Event(_) => {}
-                Output::Timeout(browser_deadline) => {
-                    now = now.max(host_deadline.min(browser_deadline));
-                    if now > observation_end {
-                        return Ok(None);
+            let browser_deadline = match browser.poll_output().unwrap() {
+                Output::Transmit(packet) => {
+                    host.handle_input(receive(now, &packet))?;
+                    None
+                }
+                Output::Event(event) => {
+                    if let Some(result) = observe_browser(event) {
+                        return Ok(Some(result));
                     }
-                    if host_deadline <= browser_deadline {
-                        host.handle_input(Input::Timeout(now))?;
-                    } else {
-                        browser.handle_input(Input::Timeout(now)).unwrap();
-                    }
+                    None
+                }
+                Output::Timeout(deadline) => Some(deadline),
+            };
+            if let (Some(host_deadline), Some(browser_deadline)) = (host_deadline, browser_deadline)
+            {
+                now = now.max(host_deadline.min(browser_deadline));
+                if now > observation_end {
+                    return Ok(None);
+                }
+                if host_deadline <= browser_deadline {
+                    host.handle_input(Input::Timeout(now))?;
+                } else {
+                    browser.handle_input(Input::Timeout(now)).unwrap();
                 }
             }
         }
         panic!("the RTC stacks did not reach the end of the observation window");
+    }
+
+    #[test]
+    fn admits_one_reliable_ordered_channel_and_retires_the_peer_on_close() {
+        assert_eq!(
+            observe_channels(&[ChannelConfig::default()]),
+            (1, Ok(Some(())), false)
+        );
+    }
+
+    #[test]
+    fn rejects_unordered_partially_reliable_and_additional_channels() {
+        for (configs, expected_opens) in [
+            (
+                vec![ChannelConfig {
+                    ordered: false,
+                    ..ChannelConfig::default()
+                }],
+                0,
+            ),
+            (
+                vec![ChannelConfig {
+                    reliability: Reliability::MaxRetransmits { retransmits: 1 },
+                    ..ChannelConfig::default()
+                }],
+                0,
+            ),
+            (vec![ChannelConfig::default(); 2], 1),
+        ] {
+            let (opens, outcome, still_bound) = observe_channels(&configs);
+            assert_eq!(opens, expected_opens);
+            assert_eq!(outcome, Err(HostWebRtcError::Channel));
+            assert!(!still_bound);
+        }
+    }
+
+    fn observe_channels(
+        configs: &[ChannelConfig],
+    ) -> (usize, Result<Option<()>, HostWebRtcError>, bool) {
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser.add_local_candidate(candidate(40000)).unwrap();
+        let mut changes = browser.sdp_api();
+        let mut first_browser_channel = None;
+        for (index, config) in configs.iter().cloned().enumerate() {
+            let channel = changes.add_channel_with_config(ChannelConfig {
+                label: format!("mobile-{index}"),
+                ..config
+            });
+            first_browser_channel.get_or_insert(channel);
+        }
+        let (offer, pending) = changes.apply().unwrap();
+        let (mut host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            candidate(40001),
+            now,
+        )
+        .unwrap();
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let mut opens = 0;
+        let mut close_requested = false;
+        let outcome = drive_until(&mut host, &mut browser, now, |host, browser, output| {
+            if matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                assert!(host.peer_binding().is_some());
+                opens += 1;
+            }
+            if configs.len() == 1 && opens == 1 && !close_requested {
+                let channel = first_browser_channel.unwrap();
+                if browser.channel(channel).is_some() {
+                    browser.direct_api().close_data_channel(channel);
+                    close_requested = true;
+                }
+            }
+            matches!(output, Output::Event(Event::ChannelClose(_))).then_some(())
+        });
+        (opens, outcome, host.peer_binding().is_some())
+    }
+
+    #[test]
+    fn delivers_a_frame_at_the_limit_and_retires_a_peer_that_exceeds_it() {
+        for heed_host_limit in [true, false] {
+            assert_eq!(
+                send_frame(MAX_FRAME_BYTES, heed_host_limit),
+                (Ok(Some(MAX_FRAME_BYTES)), true)
+            );
+        }
+        // The SCTP stack drops the oversized frame and ends the association.
+        assert_eq!(send_frame(MAX_FRAME_BYTES + 1, false), (Ok(None), false));
+    }
+
+    #[test]
+    fn sends_only_bounded_text_on_the_admitted_channel_and_reports_backpressure() {
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let mut frame = "é".repeat(MAX_FRAME_BYTES / 2);
+        frame.push('x');
+        assert_eq!(host.try_send_text("early"), Err(HostWebRtcError::Channel));
+
+        let received = drive_with_browser_events(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, output| {
+                if matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                    assert_eq!(host.try_send_text(&frame), Err(HostWebRtcError::TooLarge));
+                    let exact = &frame[..MAX_FRAME_BYTES];
+                    assert_eq!(host.try_send_text(exact), Ok(true));
+                    // With no packet pumping inside this callback, SCTP must
+                    // report its full buffer without accepting another frame.
+                    assert!((0..64).any(|_| !host.try_send_text(exact).unwrap()));
+                    assert_eq!(host.try_send_text(exact), Ok(false));
+                }
+                None
+            },
+            |event| match event {
+                Event::ChannelData(data) => Some(data),
+                _ => None,
+            },
+        )
+        .unwrap()
+        .expect("the browser should receive a text frame");
+        assert!(!received.binary);
+        assert_eq!(received.data, &frame.as_bytes()[..MAX_FRAME_BYTES]);
+
+        host.close();
+        assert_eq!(host.try_send_text("late"), Err(HostWebRtcError::Channel));
+    }
+
+    #[test]
+    fn sends_frames_only_while_the_read_scope_is_current() {
+        use std::{
+            cell::Cell,
+            sync::{Arc, RwLock},
+        };
+
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{
+                MobileReadDelivery, MobileReadError, MobileSnapshotDelivery, MobileSnapshotError,
+                SnapshotSendError,
+            },
+            pane_runtime::OUTPUT_BATCH_MAX_BYTES,
+            persistence::{default_workspace_state, ProjectKind},
+            project_transport::{ClientHub, ClientScope},
+            protocol::{BackendEvent, ProjectTabView, WorkspaceView},
+        };
+
+        const NOW: u64 = 1_000_000;
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let tab = ProjectTabView {
+            id: "tab-1".into(),
+            project_key: project.to_string(),
+            title: "Project".repeat(2_000),
+            project_root: "/project".into(),
+            project_scope: project.to_string(),
+            kind: ProjectKind::Git,
+            workspace: WorkspaceView {
+                windows: default_workspace_state().windows,
+                work_items: Vec::new(),
+            },
+            running_agent_count: 0,
+            running_agents: Vec::new(),
+            execution: None,
+        };
+        let allows_pane = |id: &str| id == "claude-1";
+        let snapshot = MobileSnapshotDelivery::new(
+            "1.0.0",
+            &tab,
+            "snapshot-1",
+            &project,
+            &project,
+            allows_pane,
+        )
+        .unwrap();
+        assert_eq!(snapshot.frame_count(), 2);
+        let terminal_event = BackendEvent::TerminalSnapshot {
+            id: "claude-1".into(),
+            data_base64: STANDARD.encode(vec![b'a'; 10_000]),
+        };
+        let terminal_snapshot = MobileSnapshotDelivery::from_terminal_snapshot(
+            &terminal_event,
+            "terminal-1",
+            &project,
+            &project,
+            allows_pane,
+        )
+        .unwrap();
+        assert_eq!(terminal_snapshot.frame_count(), 2);
+        let foreign_project = ProjectKey::parse("fedcba9876543210").unwrap();
+        assert!(matches!(
+            MobileSnapshotDelivery::from_terminal_snapshot(
+                &terminal_event,
+                "terminal-1",
+                &project,
+                &foreign_project,
+                allows_pane,
+            ),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        assert!(matches!(
+            MobileSnapshotDelivery::from_terminal_snapshot(
+                &terminal_event,
+                "terminal-1",
+                &project,
+                &project,
+                |_| false,
+            ),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+        assert!(matches!(
+            MobileSnapshotDelivery::from_terminal_snapshot(
+                &BackendEvent::TerminalOutput {
+                    id: "claude-1".into(),
+                    data_base64: "YQ==".into(),
+                },
+                "terminal-1",
+                &project,
+                &project,
+                allows_pane,
+            ),
+            Err(MobileSnapshotError::NotAllowed)
+        ));
+
+        let output_bytes: Vec<_> = (0..OUTPUT_BATCH_MAX_BYTES)
+            .map(|index| (index ^ (index >> 8)) as u8)
+            .collect();
+        let output_event = BackendEvent::TerminalOutput {
+            id: "claude-1".into(),
+            data_base64: STANDARD.encode(&output_bytes),
+        };
+        let prepare_output = |event, source, allows: fn(&str) -> bool| {
+            MobileReadDelivery::from_terminal_output(event, &project, source, allows)
+        };
+        let output = prepare_output(&output_event, &project, allows_pane).unwrap();
+        assert!(output.frame_count() > 1);
+        assert!(matches!(
+            prepare_output(&output_event, &foreign_project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_output(&output_event, &project, |_| false),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_output(&terminal_event, &project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        let oversized_output = BackendEvent::TerminalOutput {
+            id: "claude-1".into(),
+            data_base64: STANDARD.encode(vec![0; OUTPUT_BATCH_MAX_BYTES + 1]),
+        };
+        assert!(matches!(
+            prepare_output(&oversized_output, &project, allows_pane),
+            Err(MobileReadError::TooLarge)
+        ));
+
+        let preview_event = BackendEvent::TerminalPreview {
+            id: "claude-1".into(),
+            text: "端末\nready".into(),
+        };
+        let prepare_preview = |event, source, allows: fn(&str) -> bool| {
+            MobileReadDelivery::from_terminal_preview(event, &project, source, allows)
+        };
+        let preview = prepare_preview(&preview_event, &project, allows_pane).unwrap();
+        assert_eq!(preview.frame_count(), 1);
+        assert!(matches!(
+            prepare_preview(&preview_event, &foreign_project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_preview(&preview_event, &project, |_| false),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            prepare_preview(&output_event, &project, allows_pane),
+            Err(MobileReadError::NotAllowed)
+        ));
+        let oversized_preview = BackendEvent::TerminalPreview {
+            id: "claude-1".into(),
+            text: "\\".repeat(MAX_FRAME_BYTES / 2),
+        };
+        assert!(matches!(
+            prepare_preview(&oversized_preview, &project, allows_pane),
+            Err(MobileReadError::TooLarge)
+        ));
+
+        let clients = ClientHub::default();
+        clients.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = clients.capture_project_binding("phone").unwrap();
+        clients.register_scoped("closed".into(), ClientScope::Project(project.clone()));
+        let closed_client = clients.capture_project_binding("closed").unwrap();
+        clients.unregister("closed");
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+        let authenticate = |peer: &PeerBinding, connection_id| {
+            let session = {
+                let mut auth = authorization.write().unwrap();
+                auth.claim_reconnect(device.id(), connection_id, NOW)
+                    .unwrap();
+                let challenge = auth
+                    .challenge_peer_bound(device.id(), &project, peer, NOW)
+                    .unwrap();
+                let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                auth.authenticate_peer_bound(&challenge.id, peer, proof.as_ref(), NOW)
+                    .unwrap()
+            };
+            MobileConnection::new(authorization.clone(), session)
+        };
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let mut received = Vec::new();
+        drive_with_browser_events::<()>(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, host_output| {
+                if matches!(host_output, Output::Event(Event::ChannelOpen(_, _))) {
+                    let peer = host.peer_binding().unwrap();
+                    let connection = authenticate(&peer, host.connection_id);
+                    let foreign_id = Uuid::new_v4();
+                    let foreign_peer =
+                        PeerBinding::new(host_identity(), foreign_id, [1; 32], [2; 32]).unwrap();
+                    let foreign_connection = authenticate(&foreign_peer, foreign_id);
+                    let pane_allowed = Cell::new(true);
+                    let mut send_terminal = |index| {
+                        terminal_snapshot.try_send_frame(
+                            index,
+                            host,
+                            &connection,
+                            &client,
+                            || NOW,
+                            |id| pane_allowed.get() && allows_pane(id),
+                        )
+                    };
+                    assert_eq!(send_terminal(0), Ok(true));
+                    pane_allowed.set(false);
+                    assert_eq!(send_terminal(1), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    assert_eq!(send_terminal(1), Ok(true));
+
+                    let mut send_output = |index| {
+                        output.try_send_frame(
+                            index,
+                            host,
+                            &connection,
+                            &client,
+                            || NOW,
+                            |id| pane_allowed.get() && allows_pane(id),
+                        )
+                    };
+                    assert_eq!(send_output(0), Ok(true));
+                    pane_allowed.set(false);
+                    assert_eq!(send_output(1), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    for index in 1..output.frame_count() {
+                        assert_eq!(send_output(index), Ok(true));
+                    }
+
+                    let mut send_preview = || {
+                        preview.try_send_frame(
+                            0,
+                            host,
+                            &connection,
+                            &client,
+                            || NOW,
+                            |id| pane_allowed.get() && allows_pane(id),
+                        )
+                    };
+                    pane_allowed.set(false);
+                    assert_eq!(send_preview(), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    assert_eq!(send_preview(), Ok(true));
+
+                    pane_allowed.set(false);
+                    let mut send = |index, connection: &MobileConnection, client| {
+                        snapshot.try_send_frame(
+                            index,
+                            host,
+                            connection,
+                            client,
+                            || NOW,
+                            |id| {
+                                assert!(authorization.try_write().is_err());
+                                pane_allowed.get() && allows_pane(id)
+                            },
+                        )
+                    };
+                    assert_eq!(send(0, &connection, &client), Err(SnapshotSendError::Scope));
+                    pane_allowed.set(true);
+                    assert_eq!(
+                        send(0, &foreign_connection, &client),
+                        Err(SnapshotSendError::Authorization(
+                            AuthorizationError::WrongPeer
+                        ))
+                    );
+                    assert_eq!(
+                        send(0, &connection, &closed_client),
+                        Err(SnapshotSendError::Scope)
+                    );
+                    assert_eq!(send(0, &connection, &client), Ok(true));
+                    authorization.write().unwrap().revoke(device.id()).unwrap();
+                    assert_eq!(
+                        send(1, &connection, &client),
+                        Err(SnapshotSendError::Authorization(
+                            AuthorizationError::Revoked
+                        ))
+                    );
+                }
+                None
+            },
+            |event| {
+                if let Event::ChannelData(data) = event {
+                    assert!(!data.binary);
+                    assert!(data.data.len() <= MAX_FRAME_BYTES);
+                    received.push(serde_json::from_slice::<serde_json::Value>(&data.data).unwrap());
+                }
+                None
+            },
+        )
+        .unwrap();
+        assert_eq!(received.len(), 4 + output.frame_count());
+        let mut terminal_bytes = Vec::new();
+        for (index, frame) in received[..2].iter().enumerate() {
+            assert_eq!(frame["type"], "snapshot_chunk");
+            assert_eq!(frame["snapshot_id"], "terminal-1");
+            assert_eq!(frame["index"], index);
+            assert_eq!(frame["count"], 2);
+            STANDARD
+                .decode_vec(frame["data_base64"].as_str().unwrap(), &mut terminal_bytes)
+                .unwrap();
+        }
+        assert_eq!(terminal_bytes, serde_json::to_vec(&terminal_event).unwrap());
+        let (workspace_frame, terminal_frames) = received[2..].split_last().unwrap();
+        let (preview_frame, output_frames) = terminal_frames.split_last().unwrap();
+        assert_eq!(*preview_frame, serde_json::to_value(preview_event).unwrap());
+        assert_eq!(workspace_frame["type"], "snapshot_chunk");
+        assert_eq!(workspace_frame["snapshot_id"], "snapshot-1");
+        assert_eq!(workspace_frame["index"], 0);
+        assert_eq!(workspace_frame["count"], 2);
+        let mut restored_output = Vec::new();
+        for frame in output_frames {
+            assert_eq!(frame["kind"], "terminal_output");
+            assert_eq!(frame["id"], "claude-1");
+            STANDARD
+                .decode_vec(frame["data_base64"].as_str().unwrap(), &mut restored_output)
+                .unwrap();
+        }
+        assert_eq!(restored_output, output_bytes);
+    }
+
+    // A browser that heeds the Host answer cannot send an oversized frame, so
+    // the oversized case drops the advertised limit from the answer it sees.
+    fn send_frame(
+        len: usize,
+        heed_host_limit: bool,
+    ) -> (Result<Option<usize>, HostWebRtcError>, bool) {
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser.add_local_candidate(candidate(40000)).unwrap();
+        let mut changes = browser.sdp_api();
+        let channel = changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let (mut host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            candidate(40001),
+            now,
+        )
+        .unwrap();
+        let limit = format!("a=max-message-size:{MAX_FRAME_BYTES}\r\n");
+        assert!(answer.contains(&limit));
+        let answer = if heed_host_limit {
+            answer
+        } else {
+            answer.replace(&limit, "")
+        };
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let frame = vec![b'x'; len];
+        let mut sent = false;
+        let outcome = drive_until(&mut host, &mut browser, now, |_, browser, output| {
+            if !sent {
+                if let Some(mut channel) = browser.channel(channel) {
+                    sent = channel.write(false, &frame).unwrap();
+                }
+            }
+            match output {
+                Output::Event(Event::ChannelData(data)) => Some(data.data.len()),
+                _ => None,
+            }
+        });
+        (outcome, host.peer_binding().is_some())
     }
 
     fn offer_without_host_candidate(

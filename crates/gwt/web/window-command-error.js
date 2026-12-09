@@ -19,6 +19,14 @@ const PRESENTATIONS = {
     title: "Stop failed",
     message: "The window could not be stopped and may still be running. You can try stopping it again from the window.",
   },
+  // SPEC #3340 FR-012 / AS-08: a restart refusal is written for the user by
+  // the backend, so its reason is the headline rather than hidden details.
+  restart: {
+    title: "Restart failed",
+    message: "The agent was not restarted.",
+    reasonIsHeadline: true,
+    nextAction: "Resume the agent from its Work instead.",
+  },
 };
 
 const FALLBACK = {
@@ -28,10 +36,12 @@ const FALLBACK = {
 
 export function windowCommandErrorPresentation(event) {
   const presentation = PRESENTATIONS[event?.operation] || FALLBACK;
+  const details = event?.message ? String(event.message) : null;
+  const headline = presentation.reasonIsHeadline && details ? details : presentation.message;
   return {
     key: `window-command:${event?.id}:${event?.operation}`,
     title: presentation.title,
-    message: presentation.message,
-    details: event?.message ? String(event.message) : null,
+    message: presentation.nextAction ? `${headline} ${presentation.nextAction}` : headline,
+    details,
   };
 }

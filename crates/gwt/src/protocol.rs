@@ -584,7 +584,13 @@ pub enum FrontendEvent {
         #[serde(deserialize_with = "deserialize_agent_switch_action")]
         action: crate::issue_monitor::AgentSwitchAction,
     },
-    StartupAutoResumeReady {},
+    /// The page mounted its initial surfaces. `navigation_ms` is the page's
+    /// own time since its navigation started (Issue #8105); an older
+    /// frontend omits it.
+    StartupAutoResumeReady {
+        #[serde(default)]
+        navigation_ms: Option<f64>,
+    },
     /// Initial workspace has had a browser rendering opportunity (#3808).
     StartupFirstFrame {
         navigation_ms: f64,
@@ -5790,7 +5796,28 @@ mod tests {
         }))
         .expect("deserialize startup auto-resume readiness");
 
-        assert!(matches!(event, FrontendEvent::StartupAutoResumeReady {}));
+        assert!(matches!(
+            event,
+            FrontendEvent::StartupAutoResumeReady {
+                navigation_ms: None
+            }
+        ));
+    }
+
+    #[test]
+    fn frontend_event_startup_auto_resume_ready_carries_navigation_time() {
+        let event = serde_json::from_value::<FrontendEvent>(serde_json::json!({
+            "kind": "startup_auto_resume_ready",
+            "navigation_ms": 887.5
+        }))
+        .expect("deserialize startup auto-resume readiness");
+
+        assert!(matches!(
+            event,
+            FrontendEvent::StartupAutoResumeReady {
+                navigation_ms: Some(ms)
+            } if ms == 887.5
+        ));
     }
 
     #[test]

@@ -77,7 +77,7 @@ pub enum ComposeServiceStatus {
 }
 
 fn docker_binary() -> OsString {
-    std::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
+    gwt_core::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
 }
 
 // SPEC-2809 / SPEC-1924 Phase D-docker — per-spawn correlation id so the
@@ -164,7 +164,7 @@ where
 
 fn docker_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 5_000;
-    std::env::var("GWT_DOCKER_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -174,7 +174,7 @@ fn docker_timeout() -> Duration {
 
 fn docker_compose_up_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 300_000;
-    std::env::var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -184,7 +184,7 @@ fn docker_compose_up_timeout() -> Duration {
 
 fn docker_compose_exec_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-    std::env::var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -199,7 +199,7 @@ fn docker_compose_exec_timeout() -> Duration {
 /// saturated the CPU, aborting the whole agent launch).
 fn docker_status_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-    std::env::var("GWT_DOCKER_STATUS_TIMEOUT_MS")
+    gwt_core::env::var("GWT_DOCKER_STATUS_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -269,6 +269,7 @@ fn run_docker_with_timeout_in_dir_and_timeout(
         action,
         current_dir,
         timeout,
+        &[],
         |_, _| {},
     )
 }
@@ -332,6 +333,7 @@ fn run_docker_with_output_streaming_in_dir_and_timeout<F>(
     action: &str,
     current_dir: Option<&std::path::Path>,
     timeout: Duration,
+    envs: &[(String, String)],
     on_line: F,
 ) -> Result<Output>
 where
@@ -343,6 +345,7 @@ where
         action,
         current_dir,
         timeout,
+        envs,
         on_line,
     )
 }
@@ -353,6 +356,7 @@ fn run_container_runtime_with_output_streaming_in_dir_and_timeout<F>(
     action: &str,
     current_dir: Option<&std::path::Path>,
     timeout: Duration,
+    envs: &[(String, String)],
     on_line: F,
 ) -> Result<Output>
 where
@@ -372,6 +376,7 @@ where
     let mut command = gwt_core::process::hidden_command(runtime_binary);
     command
         .args(args)
+        .envs(envs.iter().map(|(key, value)| (key, value)))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = current_dir {
@@ -541,33 +546,7 @@ pub fn compose_up_with_files_output<F>(
 where
     F: FnMut(CommandOutputStream, &str),
 {
-    let mut args = vec!["compose".to_string()];
-    args.extend(compose_file_args(compose_files));
-    args.extend(["up".to_string(), "-d".to_string(), service.to_string()]);
-    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let output = run_docker_with_output_streaming_in_dir_and_timeout(
-        &arg_refs,
-        "docker compose up",
-        Some(compose_parent_dir_for_files(compose_files)),
-        docker_compose_up_timeout(),
-        on_line,
-    )?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(GwtError::Docker(if stderr.is_empty() {
-            "docker compose up failed".to_string()
-        } else {
-            stderr
-        }));
-    }
-    let compose_file = compose_files_label(compose_files);
-    debug!(
-        category = "docker",
-        service = service,
-        compose_file = compose_file,
-        "compose service started"
-    );
-    Ok(())
+    run_compose_up(compose_files, service, false, on_line)
 }
 
 /// Start a compose service in detached mode while forcing recreation and
@@ -593,26 +572,44 @@ pub fn compose_up_force_recreate_with_files_output<F>(
 where
     F: FnMut(CommandOutputStream, &str),
 {
+    run_compose_up(compose_files, service, true, on_line)
+}
+
+fn run_compose_up<F>(
+    compose_files: &[PathBuf],
+    service: &str,
+    force_recreate: bool,
+    mut on_line: F,
+) -> Result<()>
+where
+    F: FnMut(CommandOutputStream, &str),
+{
+    let action = if force_recreate {
+        "docker compose up --force-recreate"
+    } else {
+        "docker compose up"
+    };
+    let port_overrides = compose_host_port_overrides(compose_files, service, &mut on_line);
     let mut args = vec!["compose".to_string()];
     args.extend(compose_file_args(compose_files));
-    args.extend([
-        "up".to_string(),
-        "-d".to_string(),
-        "--force-recreate".to_string(),
-        service.to_string(),
-    ]);
+    args.extend(["up".to_string(), "-d".to_string()]);
+    if force_recreate {
+        args.push("--force-recreate".to_string());
+    }
+    args.push(service.to_string());
     let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = run_docker_with_output_streaming_in_dir_and_timeout(
         &arg_refs,
-        "docker compose up --force-recreate",
+        action,
         Some(compose_parent_dir_for_files(compose_files)),
         docker_compose_up_timeout(),
+        &port_overrides,
         on_line,
     )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(GwtError::Docker(if stderr.is_empty() {
-            "docker compose up --force-recreate failed".to_string()
+            format!("{action} failed")
         } else {
             stderr
         }));
@@ -622,9 +619,103 @@ where
         category = "docker",
         service = service,
         compose_file = compose_file,
-        "compose service recreated"
+        force_recreate = force_recreate,
+        "compose service started"
     );
     Ok(())
+}
+
+/// Issue #3032: Compose projects are per worktree but `${VAR:-3000}:3000`
+/// resolves to the same host port in all of them, so the second worktree's
+/// `compose up` dies with "port is already allocated". For each such port
+/// held by something other than this project, pick a free host port and
+/// return `VAR=<port>` for the `compose up` environment. A variable the user
+/// set (process environment or the project `.env`) is never overridden.
+fn compose_host_port_overrides<F>(
+    compose_files: &[PathBuf],
+    service: &str,
+    on_line: &mut F,
+) -> Vec<(String, String)>
+where
+    F: FnMut(CommandOutputStream, &str),
+{
+    let contents: Vec<String> = compose_files
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .collect();
+    let dotenv = std::fs::read_to_string(compose_parent_dir_for_files(compose_files).join(".env"))
+        .unwrap_or_default();
+    let allocator = crate::port::PortAllocator::new();
+    let mut search_from = 0;
+    let mut overrides = Vec::new();
+    for port in crate::port::variable_host_ports(&contents, service) {
+        if port_variable_is_pinned(&port.variable, &dotenv)
+            || crate::port::check_port_available(port.default_port)
+            || compose_project_publishes(compose_files, &port)
+        {
+            continue;
+        }
+        let Some(free_port) = allocator.find_available(search_from) else {
+            continue;
+        };
+        search_from = free_port.saturating_add(1);
+        let message = format!(
+            "gwt: host port {} is already in use; publishing {}:{} on host port {} ({}={})",
+            port.default_port,
+            port.service,
+            port.container_port,
+            free_port,
+            port.variable,
+            free_port
+        );
+        tracing::info!(category = "docker", "{message}");
+        on_line(CommandOutputStream::Stderr, &message);
+        overrides.push((port.variable, free_port.to_string()));
+    }
+    overrides
+}
+
+fn port_variable_is_pinned(variable: &str, dotenv: &str) -> bool {
+    gwt_core::env::var(variable).is_ok()
+        || dotenv.lines().any(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("export ")
+                .unwrap_or(line)
+                .trim_start()
+                .strip_prefix(variable)
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
+}
+
+/// Whether the busy default host port is held by this Compose project's own
+/// running service, which a restart or recreate will reuse.
+fn compose_project_publishes(
+    compose_files: &[PathBuf],
+    port: &crate::port::VariableHostPort,
+) -> bool {
+    let mut args = vec!["compose".to_string()];
+    args.extend(compose_file_args(compose_files));
+    args.extend([
+        "port".to_string(),
+        port.service.clone(),
+        port.container_port.to_string(),
+    ]);
+    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    run_docker_with_timeout_in_dir_and_timeout(
+        &arg_refs,
+        "docker compose port",
+        Some(compose_parent_dir_for_files(compose_files)),
+        docker_status_timeout(),
+    )
+    .is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .rsplit(':')
+                .next()
+                .and_then(|published| published.parse::<u16>().ok())
+                == Some(port.default_port)
+    })
 }
 
 fn compose_service_statuses(compose_file: &Path) -> Result<Vec<(String, ComposeServiceStatus)>> {
@@ -846,6 +937,7 @@ pub fn compose_exec_capture_with_resolved_runtime_args(
         "docker compose exec",
         Some(compose_parent_dir_for_files(compose_files)),
         docker_compose_exec_timeout(),
+        &[],
         |_, _| {},
     )
 }
@@ -1103,51 +1195,17 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_dir, script_path) = write_fake_docker(script_body);
-        let prev = std::env::var_os("GWT_DOCKER_BIN");
-        std::env::set_var("GWT_DOCKER_BIN", &script_path);
-        let result = f(&script_path);
-        match prev {
-            Some(value) => std::env::set_var("GWT_DOCKER_BIN", value),
-            None => std::env::remove_var("GWT_DOCKER_BIN"),
-        }
-        result
+        let _docker_bin = gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_BIN", &script_path);
+        f(&script_path)
     }
 
+    /// The docker call under test returns only after the fake docker exited,
+    /// so its log is complete by the time a test reads it. Issue #2349's empty
+    /// reads were a stray probe truncating the log (fixed by appending), which
+    /// no amount of waiting repairs; a retry here only hid a missing record.
     fn read_invocation(path: &PathBuf) -> String {
-        // Issue #2349: `compose_restart_invokes_docker_with_expected_arguments`
-        // (and a few sibling compose_* tests using the same fake-docker
-        // pattern) flake intermittently. The leading hypothesis is FS
-        // flush latency between the fake docker shell script's `> file`
-        // close and the parent test's read — kernels generally make
-        // writes-via-closed-fd visible to a subsequent read on the same
-        // host, but slow CI runners or APFS / tmpfs eventual-consistency
-        // edge cases occasionally observe an empty file.
-        //
-        // Retry up to 50 times × 10 ms (= 500 ms total) before giving
-        // up. The healthy path returns on the first attempt; the retry
-        // tail is invisible during normal runs and only kicks in when
-        // the file genuinely needs the OS a moment longer to settle.
-        for attempt in 0..50 {
-            match fs::read_to_string(path) {
-                Ok(content) if !content.is_empty() => return content,
-                Ok(_) => {
-                    // File exists but empty — fake docker may not have
-                    // flushed yet. Wait and retry.
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    // File doesn't exist yet — same FS flush window.
-                }
-                Err(err) => panic!(
-                    "read invocation log {} (attempt {attempt}): {err}",
-                    path.display()
-                ),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!(
-            "read invocation log: file at {} still empty / missing after 500ms",
-            path.display()
-        );
+        fs::read_to_string(path)
+            .unwrap_or_else(|err| panic!("read invocation log {}: {err}", path.display()))
     }
 
     fn invocation_lines_recorded(content: &str, expected: &str) -> bool {
@@ -1175,17 +1233,10 @@ mod tests {
     /// and this assertion checks that the expected invocation block was
     /// recorded rather than requiring it to be the only one.
     fn assert_invocation_recorded(path: &Path, expected: &str) {
-        for _ in 0..50 {
-            if let Ok(content) = fs::read_to_string(path) {
-                if invocation_lines_recorded(&content, expected) {
-                    return;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
         let content = fs::read_to_string(path).unwrap_or_default();
-        panic!(
-            "expected invocation {expected:?} not recorded at {} within 500ms; log: {content:?}",
+        assert!(
+            invocation_lines_recorded(&content, expected),
+            "expected invocation {expected:?} not recorded at {}; log: {content:?}",
             path.display()
         );
     }
@@ -1347,15 +1398,10 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"ps\" ]; then\n  sleep 1\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "50");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "50");
 
             let result = list_containers();
-
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
 
             let err = result.expect_err("list_containers should time out");
             assert!(
@@ -1377,26 +1423,18 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"compose\" ] && [ \"$4\" = \"up\" ]; then\n  sleep 0.05\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            let previous_compose_up_timeout = std::env::var_os("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS");
             // Issue #3021: keep the fake command longer than the default
             // timeout, while leaving broad margin under the compose-up timeout.
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "1");
-            std::env::set_var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS", "30000");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "1");
+            let _docker_compose_up_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS", "30000");
 
             let default_timeout = docker_timeout();
             let compose_up_timeout = docker_compose_up_timeout();
             let result = compose_up(&compose_path, "app");
 
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
-            match previous_compose_up_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_COMPOSE_UP_TIMEOUT_MS"),
-            }
-
+            // test-hygiene: allow-short-duration parsed override under comparison; nothing waits on it
             assert_eq!(default_timeout, std::time::Duration::from_millis(1));
             assert_eq!(compose_up_timeout, std::time::Duration::from_secs(30));
             result.expect("compose up should use compose-up timeout");
@@ -1415,21 +1453,12 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"compose\" ] && [ \"$4\" = \"ps\" ]; then\n  sleep 0.2\n  printf 'app\\trunning\\n'\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            let previous_status_timeout = std::env::var_os("GWT_DOCKER_STATUS_TIMEOUT_MS");
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "50");
-            std::env::set_var("GWT_DOCKER_STATUS_TIMEOUT_MS", "5000");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "50");
+            let _docker_status_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_STATUS_TIMEOUT_MS", "5000");
 
             let result = compose_service_status(&compose_path, "app");
-
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
-            match previous_status_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_STATUS_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_STATUS_TIMEOUT_MS"),
-            }
 
             assert_eq!(
                 result.expect("compose ps should use status timeout"),
@@ -1841,27 +1870,21 @@ mod tests {
         let script = "#!/bin/sh\nif [ \"$1\" = \"compose\" ] && [ \"$4\" = \"exec\" ]; then\n  sleep 0.05\n  printf 'ok\\n'\n  exit 0\nfi\nexit 0\n";
 
         with_fake_docker(script, |_| {
-            let previous_timeout = std::env::var_os("GWT_DOCKER_TIMEOUT_MS");
-            let previous_exec_timeout = std::env::var_os("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS");
             // Keep the fake command longer than the generic timeout while
             // leaving broad scheduling margin under the compose-exec timeout.
-            std::env::set_var("GWT_DOCKER_TIMEOUT_MS", "1");
-            std::env::set_var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS", "30000");
+            let _docker_timeout_ms =
+                gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "1");
+            let _docker_compose_exec_timeout_ms = gwt_core::env::ScopedEnvOverride::set(
+                "GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS",
+                "30000",
+            );
 
             let default_timeout = docker_timeout();
             let compose_exec_timeout = docker_compose_exec_timeout();
             let result =
                 compose_service_exec_capture(&compose_path, "app", None, &["true".to_string()]);
 
-            match previous_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_TIMEOUT_MS"),
-            }
-            match previous_exec_timeout {
-                Some(value) => std::env::set_var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS", value),
-                None => std::env::remove_var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS"),
-            }
-
+            // test-hygiene: allow-short-duration parsed override under comparison; nothing waits on it
             assert_eq!(default_timeout, std::time::Duration::from_millis(1));
             assert_eq!(compose_exec_timeout, std::time::Duration::from_secs(30));
             result.expect("compose exec capture should use compose-exec timeout");
@@ -1898,5 +1921,82 @@ mod tests {
         with_fake_docker(script, |_| {
             assert!(!compose_service_user_is_root(&compose_path, "app").expect("root probe"));
         });
+    }
+
+    const PORT_VARIABLE: &str = "GWT_TEST_HOST_PORT_3032";
+
+    /// Run `compose up` for a service publishing `${PORT_VARIABLE:-default}`
+    /// and return the value the fake docker saw for that variable. The fake
+    /// answers `compose port` with `port_reply` (empty = service not running).
+    fn compose_up_port_variable(
+        default_port: u16,
+        dotenv: Option<&str>,
+        port_reply: &str,
+    ) -> String {
+        let log_dir = tempfile::tempdir().expect("temp log dir");
+        let log_path = log_dir.path().join("port.txt");
+        let compose_dir = tempfile::tempdir().expect("temp compose dir");
+        let compose_path = compose_dir.path().join("docker-compose.yml");
+        fs::write(
+            &compose_path,
+            format!(
+                "services:\n  app:\n    image: nginx:latest\n    ports:\n      - ${{{PORT_VARIABLE}:-{default_port}}}:80\n"
+            ),
+        )
+        .expect("compose");
+        if let Some(dotenv) = dotenv {
+            fs::write(compose_dir.path().join(".env"), dotenv).expect("dotenv");
+        }
+        let script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = port ]; then\n    [ -n '{port_reply}' ] || exit 1\n    printf '%s\\n' '{port_reply}'\n    exit 0\n  fi\ndone\nprintf '%s' \"${{{PORT_VARIABLE}:-unset}}\" >> '{}'\n",
+            shell_script_path(&log_path)
+        );
+
+        with_fake_docker(&script, |_| {
+            compose_up(&compose_path, "app").expect("compose up");
+        });
+        read_invocation(&log_path)
+    }
+
+    fn occupied_port() -> (std::net::TcpListener, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied port");
+        let port = listener.local_addr().expect("local addr").port();
+        (listener, port)
+    }
+
+    #[test]
+    fn compose_up_moves_an_occupied_variable_host_port_to_a_free_port() {
+        let (_listener, port) = occupied_port();
+
+        let published = compose_up_port_variable(port, None, "");
+
+        let published: u16 = published
+            .parse()
+            .unwrap_or_else(|_| panic!("expected an injected port, got {published:?}"));
+        assert_ne!(published, port);
+    }
+
+    #[test]
+    fn compose_up_leaves_a_free_variable_host_port_untouched() {
+        let (listener, port) = occupied_port();
+        drop(listener);
+
+        assert_eq!(compose_up_port_variable(port, None, ""), "unset");
+    }
+
+    #[test]
+    fn compose_up_respects_a_port_variable_pinned_in_dotenv() {
+        let (_listener, port) = occupied_port();
+        let dotenv = format!("{PORT_VARIABLE}={port}\n");
+
+        assert_eq!(compose_up_port_variable(port, Some(&dotenv), ""), "unset");
+    }
+
+    #[test]
+    fn compose_up_keeps_a_host_port_held_by_its_own_service() {
+        let (_listener, port) = occupied_port();
+        let reply = format!("0.0.0.0:{port}");
+
+        assert_eq!(compose_up_port_variable(port, None, &reply), "unset");
     }
 }

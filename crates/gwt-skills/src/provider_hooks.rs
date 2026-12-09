@@ -396,7 +396,7 @@ pub fn hermes_is_configured_global() -> bool {
 /// The user's global HERMES_HOME (`$HERMES_HOME` or `~/.hermes`), without a
 /// worktree self-reference guard (the wizard reads global config only).
 fn hermes_global_home() -> Option<PathBuf> {
-    match env::var_os("HERMES_HOME") {
+    match gwt_core::env::var_os("HERMES_HOME") {
         Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
         _ => home_dir().map(|home| home.join(".hermes")),
     }
@@ -407,7 +407,7 @@ fn hermes_global_home() -> Option<PathBuf> {
 /// when it cannot be resolved or would point inside the worktree's managed
 /// `.gwt/` tree (self-reference guard against a leaked redirect).
 pub fn hermes_source_home(worktree: &Path) -> Option<PathBuf> {
-    let candidate = match env::var_os("HERMES_HOME") {
+    let candidate = match gwt_core::env::var_os("HERMES_HOME") {
         Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => home_dir()?.join(".hermes"),
     };

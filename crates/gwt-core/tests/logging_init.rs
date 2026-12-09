@@ -15,11 +15,7 @@ use gwt_core::process_console::ProcessKind;
 fn init_writes_tracing_events_as_jsonl_to_gwt_log() {
     // SAFETY: `init` installs a global subscriber, so this test must
     // be the only one in this crate binary that calls it.
-    // The launch environment may carry a target-specific RUST_LOG (for
-    // example `gwt_input_trace=debug`). This test exercises the explicit
-    // LoggingConfig default, so isolate this single-test process from that
-    // ambient override without depending on the `test-support` feature.
-    std::env::remove_var("RUST_LOG");
+    let _rust_log = gwt_core::env::ScopedEnvOverride::unset("RUST_LOG");
     let dir = tempfile::tempdir().expect("tempdir");
     let config = LoggingConfig {
         log_dir: dir.path().to_path_buf(),
@@ -72,6 +68,7 @@ fn init_writes_tracing_events_as_jsonl_to_gwt_log() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut content = std::fs::read_to_string(&log_path).unwrap_or_default();
     while !content.contains("hello from test") && Instant::now() < deadline {
+        // test-hygiene: allow-short-duration Polling interval while the flushed log becomes visible; the content decides.
         std::thread::sleep(Duration::from_millis(20));
         content = std::fs::read_to_string(&log_path).unwrap_or_default();
     }

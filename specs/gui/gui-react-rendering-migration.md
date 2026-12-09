@@ -3,7 +3,7 @@ id: gui-react-rendering-migration
 title: "GUI の描画層を React に移す — Issue #5016 の状態モデルを React で描画し、全 UI 面を宣言的コンポーネントへ段階移行する"
 area: gui
 version: 1
-revision: 2
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -94,19 +94,19 @@ React を採る理由:
 
 ### 受け入れ基準
 
-- [x] AC-1: React 19 系の安定版で描画される面が少なくとも 1 つあり、その面は Issue #5016 の状態モデルだけを入力にしている（push ペイロードを直接読まない）。
-- [x] AC-2: クリーンな checkout から、ロックファイル固定の依存でフロントエンド成果物を生成でき、2 回生成した成果物がバイト一致する。CI はソースと埋め込み成果物の不一致を検出して落ちる。
-- [ ] AC-3: 起動した gwt の GUI が、外部ネットワークへの JS / CSS 取得を 1 件も行わない（オフラインで全面が描画される）。macOS / Windows / Linux の配布物すべてで成り立つ。
-- [ ] AC-4: 未移行面と React 面が同時に存在する状態で、全面の既存 E2E が通る（段階移行の各 Phase で未移行面が壊れない）。
-- [ ] AC-5: React の再描画が起きても、xterm 端末ペインのスクロールバック・選択範囲・フォーカス・入力中の文字が失われない（headed E2E で実測）。
-- [ ] AC-6: 移行前の基準と同じ測り方で、端末入力から表示までの遅延と、高頻度 push 時の GUI の CPU 使用量が悪化していない。比較結果を記録する。
-- [ ] AC-7: 全 UI 面が React 面に移行し、未移行面の許可リストが空になる。
-- [x] AC-8: 状態モデルを経由しない DOM 直書き（React 外での `appendChild` / `innerHTML` 等を含む）を新規に追加した変更は CI で落ちる。
-- [x] AC-9: 依存パッケージのライセンス検査と脆弱性検査が CI の必須ゲートとして動き、許可しないライセンスや既知の重大な脆弱性があれば落ちる。
-- [ ] AC-10: 開発者向けドキュメントに React 面の追加手順・状態モデルの購読・命令的ホストの使い方が記載されている。
-- [x] AC-11: dark / light 両テーマで、移行した各面の headed E2E が通る。
-- [ ] AC-12: `cargo fmt` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo test -p gwt --all-features` とフロントエンドの全テストがワークスペース全体で通る。
-- [x] AC-UX1: 移行順の plan に、#7007 が作り直す面とその扱い（1 対 1 移植しない）が列挙され、最初の React 面の候補に #7007 の Home（判断待ち件数を最上部に出す面）が含まれている。
+- AC-1: React 19 系の安定版で描画される面が少なくとも 1 つあり、その面は Issue #5016 の状態モデルだけを入力にしている（push ペイロードを直接読まない）。
+- AC-2: クリーンな checkout から、ロックファイル固定の依存でフロントエンド成果物を生成でき、2 回生成した成果物がバイト一致する。CI はソースと埋め込み成果物の不一致を検出して落ちる。
+- AC-3: 起動した gwt の GUI が、外部ネットワークへの JS / CSS 取得を 1 件も行わない（オフラインで全面が描画される）。macOS / Windows / Linux の配布物すべてで成り立つ。
+- AC-4: 未移行面と React 面が同時に存在する状態で、全面の既存 E2E が通る（段階移行の各 Phase で未移行面が壊れない）。
+- AC-5: React の再描画が起きても、xterm 端末ペインのスクロールバック・選択範囲・フォーカス・入力中の文字が失われない（headed E2E で実測）。
+- AC-6: 移行前の基準と同じ測り方で、端末入力から表示までの遅延と、高頻度 push 時の GUI の CPU 使用量が悪化していない。比較結果を記録する。
+- AC-7: 全 UI 面が React 面に移行し、未移行面の許可リストが空になる。
+- AC-8: 状態モデルを経由しない DOM 直書き（React 外での `appendChild` / `innerHTML` 等を含む）を新規に追加した変更は CI で落ちる。
+- AC-9: 依存パッケージのライセンス検査と脆弱性検査が CI の必須ゲートとして動き、許可しないライセンスや既知の重大な脆弱性があれば落ちる。
+- AC-10: 開発者向けドキュメントに React 面の追加手順・状態モデルの購読・命令的ホストの使い方が記載されている。
+- AC-11: dark / light 両テーマで、移行した各面の headed E2E が通る。
+- AC-12: `cargo fmt` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo test -p gwt --all-features` とフロントエンドの全テストがワークスペース全体で通る。
+- AC-UX1: 移行順の plan に、#7007 が作り直す面とその扱い（1 対 1 移植しない）が列挙され、最初の React 面の候補に #7007 の Home（判断待ち件数を最上部に出す面）が含まれている。
 
 ## 非機能要件
 
@@ -119,7 +119,7 @@ React を採る理由:
 - Issue #4499（Issues の Kanban 化）
 - Issue #6476（モバイルから安全に gwt を操作する）
 - `crates/gwt/web/`、`crates/gwt/src/embedded_web_tests.rs`、`crates/gwt/playwright/tests/`
-- https://github.com/meta/astryx（参考: React 19 + StyleX のデザインシステム）
+- <https://github.com/meta/astryx>（参考: React 19 + StyleX のデザインシステム）
 
 ### 影響範囲（2026-11-09 PM 調査、origin/develop 2af1efd1c2 時点）
 

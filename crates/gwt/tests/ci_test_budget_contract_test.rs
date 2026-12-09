@@ -693,6 +693,52 @@ fn required_linux_shard_runs_t94418_in_both_themes() {
         .contains("test \"$RUST_RESULT\" = success"));
 }
 
+/// SPEC #3820 AC-4: the inventory routes inside their #3700 budget are gated
+/// in the required Linux matrix, so a regression fails before develop.
+#[test]
+fn required_linux_shard_gates_in_budget_perf_routes_in_both_themes() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
+    let steps = workflow["jobs"]["test"]["steps"].as_sequence().unwrap();
+    let position = |name: &str| steps.iter().position(|step| step["name"] == name);
+    let gate = position("Gate in-budget perf routes in both themes")
+        .expect("the route budget gate must run in the required Linux test matrix");
+    let restore = position("Build checkout binaries for the live Issues regression").unwrap();
+    let retain = position("Retain Issues operator hold evidence").unwrap();
+    assert!(restore < gate && gate < retain);
+    let step = &steps[gate];
+    assert_eq!(step["if"], "matrix.shard == 1");
+    assert_eq!(step["env"]["GWT_PLAYWRIGHT_ROUTE_BUDGET_GATE"], "1");
+    assert!(step["continue-on-error"].is_null());
+    let run = step["run"].as_str().unwrap();
+    for argument in [
+        "dbus-run-session -- xvfb-run -a",
+        "route-inventory-live.spec.ts",
+        "--grep 'in-budget inventory routes stay inside their #3700 budgets$'",
+        "--project=chromium-dark --project=chromium-light",
+        "--retries=0",
+        "--headed",
+        "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
+    ] {
+        assert!(
+            run.contains(argument),
+            "missing route budget gate requirement {argument}"
+        );
+    }
+    let paths = steps[retain]["with"]["path"].as_str().unwrap();
+    assert!(paths.contains("linux-route-budget-headed.json"));
+    let spec = read("crates/gwt/playwright/tests/route-inventory-live.spec.ts");
+    assert!(spec.contains("in-budget inventory routes stay inside their #3700 budgets"));
+    for target in [
+        "route:project.open",
+        "route:pane.create",
+        "route:pane.close",
+        "route:prompt.send",
+        "gwtd:board.post",
+    ] {
+        assert!(spec.contains(target), "the gate must drive {target}");
+    }
+}
+
 #[test]
 fn native_tray_measurement_runs_only_on_nightly_by_exact_name() {
     let nightly = read(NIGHTLY_WORKFLOW);
@@ -703,6 +749,51 @@ fn native_tray_measurement_runs_only_on_nightly_by_exact_name() {
     assert!(job.contains("if: always()"));
     let reporter = job_body(&nightly, "  report-nightly-failure:");
     assert!(reporter.contains("test-windows-startup-tray"));
+}
+
+/// SPEC #3820 AC-4: the real-model search route (inventory P08) is held to its
+/// #3700 budget every night, outside the pull-request path.
+#[test]
+fn nightly_gates_the_real_model_search_route_budget() {
+    let nightly = read(NIGHTLY_WORKFLOW);
+    let job = job_body(&nightly, "  test-search-route-budget:");
+    assert!(job.contains("ref: develop"));
+    assert!(
+        !job.lines().any(|line| line.trim_start().starts_with("if:")),
+        "the gate must not be skipped"
+    );
+    for (name, step) in named_steps(job) {
+        assert!(
+            !step.contains("continue-on-error:"),
+            "{name} must fail the nightly run"
+        );
+    }
+    assert!(job.contains("GWT_INDEX_FAKE_EMBEDDING: \"0\""));
+    assert!(
+        job.contains("$HOME/.gwt/runtime/venvs/chroma-venv-"),
+        "the gate reads the index venv from gwt's content-addressed path"
+    );
+    let test = "real_e5_search_route_stays_within_its_budget";
+    // `--exact` on a name that no longer exists runs nothing and passes.
+    assert!(
+        read("crates/gwt/tests/index_resource_harness_test.rs").contains(&format!("fn {test}()"))
+    );
+    let build = job
+        .find("cargo test -p gwt --test runtime_tests --no-run")
+        .expect("compile the runtime harness before the gate");
+    let gate = job
+        .find(&format!(
+            "cargo test -p gwt --test runtime_tests index_resource_harness_test::{test} -- --exact --ignored --test-threads=1 --nocapture"
+        ))
+        .expect("run the search route budget gate");
+    assert!(build < gate);
+    let reporter = job_body(&nightly, "  report-nightly-failure:");
+    let needs = reporter
+        .lines()
+        .find(|line| line.trim_start().starts_with("needs:"))
+        .expect("nightly failure dependencies");
+    assert!(needs.contains("test-search-route-budget"));
+    assert!(reporter.contains("search route budget"));
 }
 
 /// Issue #5437: Windows must exercise the real model across every search scope.

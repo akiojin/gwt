@@ -199,6 +199,27 @@ impl SpawnOptions {
         self
     }
 
+    fn with_scoped_path(self) -> Self {
+        let names_path = |key: &OsString| {
+            if cfg!(windows) {
+                key.to_string_lossy().eq_ignore_ascii_case("PATH")
+            } else {
+                key.as_os_str() == "PATH"
+            }
+        };
+        if !self.inherit_env
+            || self.envs.iter().any(|(key, _)| names_path(key))
+            || self.remove_env.iter().any(names_path)
+        {
+            return self;
+        }
+        match crate::env::override_for("PATH") {
+            Some(Some(path)) => self.env("PATH", path),
+            Some(None) => self.env_remove("PATH"),
+            None => self,
+        }
+    }
+
     pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
         self.remove_env.push(key.into());
         self
@@ -265,7 +286,13 @@ pub fn spawn_logged_blocking(
     }
     let program = program.into();
     let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
-    block_on_spawn(spawn_logged(hub, kind, program, &args, options))
+    block_on_spawn(spawn_logged(
+        hub,
+        kind,
+        program,
+        &args,
+        options.with_scoped_path(),
+    ))
 }
 
 /// Capture a `gh` child whose quota accounting is owned by the caller.
@@ -304,7 +331,12 @@ pub fn spawn_logged_blocking_with_deadline(
     let program = program.into();
     let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
     block_on_spawn(spawn_logged_with_deadline(
-        hub, kind, program, &args, options, deadline,
+        hub,
+        kind,
+        program,
+        &args,
+        options.with_scoped_path(),
+        deadline,
     ))
 }
 
@@ -2691,7 +2723,8 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_for_process_exit(pid: u32) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
+        let deadline = std::time::Instant::now() + crate::deadline_budget::HANG_GUARD;
         while std::time::Instant::now() < deadline {
             let status = crate::process::hidden_command("kill")
                 .args(["-0", &pid.to_string()])
@@ -2702,7 +2735,7 @@ mod tests {
             if !status.success() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(100));
         }
         panic!("process {pid} remained alive after deadline cleanup");
     }

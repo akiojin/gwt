@@ -26,7 +26,7 @@ pub enum GrokSessionStoreAvailability {
 }
 
 pub fn grok_home() -> Option<PathBuf> {
-    std::env::var_os("GROK_HOME")
+    crate::env::var_os("GROK_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| crate::paths::home_dir().map(|home| home.join(".grok")))

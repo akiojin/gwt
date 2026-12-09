@@ -25,6 +25,7 @@ use std::{
 use gwt::perf::{
     budget::PerfBudgets,
     global::PerfRuntime,
+    route::startup_route_wait,
     smoothing::ViolationSmoother,
     summary::{percentile, read_records_from_dir, summarize, PerfFilter, PerfLogRecord},
     PerfRoute,
@@ -237,6 +238,72 @@ fn an_in_budget_series_is_not_flagged() {
     assert_eq!(summary.violation_count, 0);
 }
 
+/// Issue #8105 AC-3: gwt never opens a browser itself, so the wall time from
+/// process entry to the first surfaces-ready report includes however long the
+/// person left the tray alone. The startup route must record only the time
+/// they waited on gwt: until it could be opened, plus from their navigation
+/// to ready. Recording the raw wall time again puts every late open over the
+/// budget, which is the 119-140 s series this Issue was filed for.
+#[test]
+fn startup_route_excludes_the_time_gwt_waited_for_a_page_to_be_opened() {
+    let budgets = PerfBudgets::default();
+    let openable = Duration::from_millis(150);
+    let navigation_to_ready = Duration::from_millis(900);
+
+    let records: Vec<PerfLogRecord> = [0, 120, 140, 380]
+        .into_iter()
+        .map(|left_alone_secs| {
+            let elapsed = openable + Duration::from_secs(left_alone_secs) + navigation_to_ready;
+            let wait = startup_route_wait(elapsed, Some(openable), Some(900.0));
+            let wait_ms = wait.as_secs_f64() * 1_000.0;
+            assert!(
+                (wait_ms - 1_050.0).abs() < 1.0,
+                "left alone for {left_alone_secs}s: the route must stay at 1050ms, got {wait_ms}ms"
+            );
+            sample_record(&PerfRoute::Startup.target(), wait_ms)
+        })
+        .collect();
+
+    let summary = summarize(&records, &budgets, None);
+    assert!(
+        !summary.targets[0].over_budget,
+        "p95 {} must stay inside the startup budget",
+        summary.targets[0].p95
+    );
+}
+
+/// Issue #8105: the exclusion must not hide a startup that really is slow, and
+/// time it cannot attribute to the person stays in the sample.
+#[test]
+fn startup_route_keeps_slow_and_unattributable_time() {
+    let budgets = PerfBudgets::default();
+    let budget = PerfRoute::Startup.budget_ms(&budgets);
+    let openable = Duration::from_millis(150);
+    let elapsed = Duration::from_secs(140);
+    let wait_ms = |navigation_ms| {
+        startup_route_wait(elapsed, Some(openable), navigation_ms).as_secs_f64() * 1_000.0
+    };
+
+    // The page itself took five seconds after the person opened it.
+    let slow = wait_ms(Some(5_000.0));
+    assert!((slow - 5_150.0).abs() < 1.0, "got {slow}ms");
+    assert!(slow > budget);
+
+    // A frontend that reports no navigation time, or a broken one.
+    for navigation_ms in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
+        assert_eq!(wait_ms(navigation_ms), 140_000.0, "{navigation_ms:?}");
+    }
+    // A tab that was already open when the process started waited throughout.
+    assert_eq!(wait_ms(Some(3_600_000.0)), 140_000.0);
+    // A page navigated before gwt was openable waited throughout as well.
+    assert_eq!(wait_ms(Some(139_900.0)), 140_000.0);
+    // Without the openable instant nothing can be attributed to the person.
+    assert_eq!(
+        startup_route_wait(elapsed, None, Some(900.0)),
+        Duration::from_secs(140)
+    );
+}
+
 /// Issue #4292: each CLI process sees only one measurement per target, so
 /// violations must survive real process exits, not only runtime recreation.
 #[test]
@@ -328,13 +395,16 @@ fn collecting_one_sample_stays_far_inside_the_ui_response_budget() {
     let _gwt_home = ScopedGwtHome::set(home.path());
     let mut runtime = PerfRuntime::from_config(&PerfConfig::default()).expect("perf runtime");
 
+    // test-hygiene: allow-short-duration Recorded sample value, not a wait; nothing sleeps for it.
+    let sample = Duration::from_millis(1);
+
     // Warm the daily file open and the first allocation out of the sample.
-    runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
+    runtime.record_route(PerfRoute::PromptSend, sample);
 
     let mut costs = Vec::with_capacity(500);
     for _ in 0..500 {
         let started = Instant::now();
-        runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
+        runtime.record_route(PerfRoute::PromptSend, sample);
         costs.push(started.elapsed().as_secs_f64() * 1_000.0);
     }
 

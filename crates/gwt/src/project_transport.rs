@@ -499,6 +499,7 @@ impl AsRef<str> for SharedOutboundPayload {
 /// (Issue #3315).
 pub struct PreparedOutbound {
     payload: SharedOutboundPayload,
+    source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
     kind: &'static str,
     coalesce_key: Option<String>,
     repair_pane_id: Option<String>,
@@ -585,6 +586,7 @@ fn prepare_outbound_with_payload(
     };
     PreparedOutbound {
         payload,
+        source_project: None,
         kind,
         coalesce_key,
         repair_pane_id,
@@ -594,10 +596,25 @@ fn prepare_outbound_with_payload(
     }
 }
 
+fn terminal_source_project(
+    outbound: &OutboundEvent,
+) -> Option<Arc<gwt_core::repo_hash::ProjectKey>> {
+    match (&outbound.target, &outbound.event) {
+        (
+            DispatchTarget::Project(project),
+            BackendEvent::TerminalOutput { .. }
+            | BackendEvent::TerminalSnapshot { .. }
+            | BackendEvent::TerminalPreview { .. },
+        ) => Some(Arc::new(project.clone())),
+        _ => None,
+    }
+}
+
 /// Serialize private Knowledge wire metadata without changing the public
 /// `BackendEvent` construction/destructuring shape.
 pub fn prepare_outbound_event(outbound: &OutboundEvent) -> PreparedOutbound {
     let mut prepared = prepare_outbound(&outbound.event);
+    prepared.source_project = terminal_source_project(outbound);
     prepared.stream_seq = outbound.terminal_stream_seq;
     let Some(metadata) = outbound.knowledge_wire_metadata.as_ref() else {
         return prepared;
@@ -652,6 +669,7 @@ fn prepare_owned_outbound(outbound: OutboundEvent) -> PreparedOutbound {
     if !defers_serialization(&outbound.event) || outbound.knowledge_wire_metadata.is_some() {
         return prepare_outbound_event(&outbound);
     }
+    let source_project = terminal_source_project(&outbound);
     let stream_seq = outbound.terminal_stream_seq;
     let event = outbound.event;
     // Issues #4411 / #5379: keep this exact event at its existing FIFO
@@ -664,12 +682,14 @@ fn prepare_owned_outbound(outbound: OutboundEvent) -> PreparedOutbound {
         SharedOutboundPayload::Deferred(Arc::new(LazyLock::new(Box::new(move || {
             serialize_backend_event(&event)
         }))));
+    prepared.source_project = source_project;
     prepared.stream_seq = stream_seq;
     prepared
 }
 
 struct QueuedOutbound {
     payload: SharedOutboundPayload,
+    source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
     kind: &'static str,
     coalesce_key: Option<String>,
     terminal_pane: Option<String>,
@@ -705,6 +725,9 @@ pub enum DrainStep {
     Message {
         payload: String,
         kind: &'static str,
+        /// Host-supplied Project of a Project-targeted terminal event. Consumers
+        /// still check the payload and current client authorization.
+        source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
         /// Panes whose streamed output was dropped while the queue was
         /// saturated; the session loop must request snapshot re-sends for
         /// them (SPEC-2359 W-17 FR-396).
@@ -775,6 +798,7 @@ impl ClientQueue {
                     .find(|entry| entry.kind == message.kind)
                 {
                     entry.payload = message.payload.clone();
+                    entry.source_project.clone_from(&message.source_project);
                 } else {
                     state.entries.push_back(Self::queued(message));
                 }
@@ -786,6 +810,7 @@ impl ClientQueue {
                     entry.kind == message.kind && entry.coalesce_key == message.coalesce_key
                 }) {
                     entry.payload = message.payload.clone();
+                    entry.source_project.clone_from(&message.source_project);
                     entry.stream_seq = message.stream_seq;
                 } else {
                     if state.entries.len() >= LOSSLESS_HARD_CAP {
@@ -827,6 +852,7 @@ impl ClientQueue {
     fn queued(message: &PreparedOutbound) -> QueuedOutbound {
         QueuedOutbound {
             payload: message.payload.clone(),
+            source_project: message.source_project.clone(),
             kind: message.kind,
             coalesce_key: message.coalesce_key.clone(),
             terminal_pane: message.terminal_pane.clone(),
@@ -927,6 +953,7 @@ impl ClientQueue {
         drop(state);
         Some(DrainStep::Message {
             payload: entry.payload.to_string(),
+            source_project: entry.source_project,
             kind: entry.kind,
             repair_panes,
         })
@@ -1447,6 +1474,7 @@ impl ClientHub {
         let kind = "active_work_projection";
         let prepared = PreparedOutbound {
             payload: SharedOutboundPayload::Serialized(payload),
+            source_project: None,
             kind,
             coalesce_key: None,
             repair_pane_id: None,
@@ -1763,13 +1791,21 @@ async fn workspace_update_handler(
     let session_id = principal.session_id().to_string();
     let mutation_project_root = project_root.clone();
     let result = tokio::task::spawn_blocking(move || {
-        crate::apply_bound_authenticated_workspace_update_with_operation_id(
+        // Issue #8111 AC-1: `gwtd:workspace.update` is measured in the gwtd
+        // process; the Host records how much of it was this mutation and how
+        // much of the mutation was Work projection I/O.
+        let started = std::time::Instant::now();
+        let projection_io = crate::perf::ProjectionIoPhases::for_host_operation("workspace.update");
+        let result = crate::apply_bound_authenticated_workspace_update_with_operation_id(
             &mutation_project_root,
             &session_id,
             &execution_binding,
             request,
             operation_id.as_deref(),
-        )
+        );
+        drop(projection_io);
+        crate::perf::record_operation_phase("workspace.update", "host_apply", started.elapsed());
+        result
     })
     .await;
 
@@ -2986,7 +3022,7 @@ async fn client_session_with_scope(
             }
             step = outbound.next() => {
                 match step {
-                    DrainStep::Message { payload, kind, repair_panes } => {
+                    DrainStep::Message { payload, kind, repair_panes, .. } => {
                         if !scope.refresh_agent_grant(&state.agent_capabilities) {
                             send_agent_fence_close(
                                 &mut sender,
@@ -3454,6 +3490,7 @@ impl ClientQueue {
     pub fn enqueue_workspace_for_test(&self, payload: Arc<str>) -> bool {
         self.enqueue(&PreparedOutbound {
             payload: SharedOutboundPayload::Serialized(payload),
+            source_project: None,
             kind: "workspace_state",
             coalesce_key: None,
             repair_pane_id: None,
@@ -4893,11 +4930,57 @@ mod tests {
     }
 
     #[test]
+    fn terminal_queue_keeps_source_project_with_the_materialized_payload() {
+        let hub = ClientHub::default();
+        let project = project_a();
+        let queue = hub.register_scoped("client".into(), ClientScope::Project(project.clone()));
+
+        let output = terminal_output("pane", "QQ==");
+        let snapshot = terminal_snapshot("pane", "QUJD");
+        let preview = |id: &str, text: &str| BackendEvent::TerminalPreview {
+            id: id.into(),
+            text: text.into(),
+        };
+        let expected = [
+            (&output, Some(&project)),
+            (&snapshot, Some(&project)),
+            (&preview("pane", "retained"), Some(&project)),
+            (&preview("other-pane", "replacement"), None),
+        ];
+
+        DEFERRED_SERIALIZATIONS.with(|count| count.set(0));
+        hub.dispatch(vec![
+            OutboundEvent::project(project.clone(), output.clone()),
+            OutboundEvent::project(project.clone(), snapshot.clone()),
+            OutboundEvent::project(project.clone(), preview("pane", "retained")),
+            OutboundEvent::project(project.clone(), preview("other-pane", "original")),
+            OutboundEvent::reply("client", preview("other-pane", "replacement")),
+        ]);
+        assert_eq!(DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get), 0);
+
+        for (event, project) in expected {
+            let Some(DrainStep::Message {
+                payload,
+                source_project,
+                ..
+            }) = queue.try_next()
+            else {
+                panic!("expected a terminal event");
+            };
+            assert_eq!(payload, serde_json::to_string(event).unwrap());
+            assert_eq!(source_project.as_deref(), project);
+        }
+        assert!(queue.try_next().is_none());
+        assert_eq!(DEFERRED_SERIALIZATIONS.with(std::cell::Cell::get), 1);
+    }
+
+    #[test]
     fn prepared_active_work_enqueue_reuses_the_background_payload_allocation() {
         let queue = ClientQueue::default();
         let payload: Arc<str> = Arc::from("x".repeat(4 * 1024 * 1024));
         let prepared = PreparedOutbound {
             payload: SharedOutboundPayload::Serialized(payload.clone()),
+            source_project: None,
             kind: "active_work_projection",
             coalesce_key: None,
             repair_pane_id: None,

@@ -32,6 +32,19 @@ use std::{
     sync::{LockResult, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
+/// Construct a Git fixture subprocess with global and system config disabled.
+pub fn fixture_git_command(repo: &Path) -> std::process::Command {
+    let mut command = crate::process::hidden_command("git");
+    command
+        .current_dir(repo)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 /// A short root for socket fixtures, independent of verification's nested TMPDIR.
 /// Windows fixtures retain the normal temporary directory for named pipes.
 pub fn socket_tempdir() -> std::io::Result<tempfile::TempDir> {
@@ -155,6 +168,12 @@ impl EnvLock {
     /// Mirrors `Mutex::is_poisoned`.
     pub fn is_poisoned(&self) -> bool {
         self.inner.is_poisoned()
+    }
+
+    /// Whether the current thread holds this lock. Fixtures that write the
+    /// process environment assert it instead of trusting a caller convention.
+    pub fn held_by_current_thread(&self) -> bool {
+        ENV_LOCK_DEPTH.with(Cell::get) > 0
     }
 }
 
@@ -1361,6 +1380,7 @@ mod tests {
                         // forked child only sleeps before it execs.
                         unsafe {
                             command.pre_exec(|| {
+                                // test-hygiene: allow-short-duration Widens the child's fork-to-exec window; no assertion reads it.
                                 std::thread::sleep(std::time::Duration::from_millis(2));
                                 Ok(())
                             });

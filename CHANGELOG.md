@@ -1,6 +1,497 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.186.0] - 2026-12-09
+
+### Bug Fixes
+
+- **capacity:** 自律実装の起動直前に Auto の機械上限を再確認する
+- **skills:** Gemini 残骸と追跡済み legacy index で worktree を汚さない (#2790)
+- **skills:** Legacy index の追跡確認を deadline に従わせ、target 無しでも Gemini 残骸を除外する (#2790)
+- **capacity:** Defer reviews at the auto process limit
+- **capacity:** Hold automatic review restore at the auto limit
+- **capacity:** Preserve review source during restore reconciliation
+- **hook:** Honor scoped Codex trust config path
+- **agent:** Codex の reasoning summary 指定を model_reasoning_summary に修正する (#8298)
+
+### Documentation
+
+- **specs:** #7007 変換バッチB1として廃止10件を記録する
+- **specs:** #7007 変換バッチB2として廃止10件を記録する
+- **specs:** #7007 変換バッチB3として廃止9件を記録する
+- **specs:** #7007 変換バッチB4として廃止8件を記録する
+- **specs:** #7007 変換バッチB5として廃止8件・スキップ2件を記録する
+- **specs:** #7007 変換バッチB6として廃止4件・分解1件を記録する
+- **specs:** #7007 変換バッチB7として統合9件を記録する
+- **specs:** #7007 変換バッチB8として統合10件を記録する
+- **specs:** #7007 変換バッチB9として統合8件を記録する
+- **specs:** #7007 変換バッチB10として統合10件を記録する
+- **specs:** #7007 変換バッチB11として統合10件を記録する
+- **specs:** #7007 変換バッチB12として統合10件を記録する
+- **specs:** #7007 変換バッチB13として統合10件を記録する
+- **specs:** #7007 変換バッチB14として統合10件を記録する
+- **specs:** #7007 変換バッチB15として統合10件を記録する
+- **specs:** #7007 変換バッチB16として統合10件を記録する
+- **specs:** #7007 変換バッチB17として統合10件を記録する
+- **specs:** #7007 変換バッチB18として統合8件を記録する
+- **specs:** #7007 変換バッチB19として統合4件を記録する
+- **specs:** #7007 変換バッチB20として新規10件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB21として新規10件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB22として新規10件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB23として新規10件と申し送り2件を記録する
+- **specs:** #7007 変換バッチB24として新規10件を記録する
+- **specs:** #7007 変換バッチB25として新規10件を記録する
+- **specs:** #7007 変換バッチB26として新規8件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB27として新規10件と申し送り2件を記録する
+- **specs:** #7007 変換バッチB28として新規6件を記録する
+- **specs:** #7007 変換バッチB29として意味変更D1・D2を確定し廃止4件と統合1件を記録する
+- **specs:** #7007 変換バッチB30として意味変更D3・D4・D5・D6を確定する
+- **specs:** 行頭の #7007 をエスケープし markdownlint MD018 を解消する（#8212）
+- **specs:** Board-window を Discussions 正本の前提へ改める変更要求ドラフト
+- **specs:** Github-issue-pr-browsing の PR ダッシュボード基準を欠番にする変更要求ドラフト
+- **specs:** Knowledge-bridge-window の段階のドラッグ変更を取り下げる変更要求ドラフト
+- **specs:** Spec-registration-skill に仕様ファイルへの登録を追加する（v2 r1）
+- **specs:** Console-window を retired にする変更要求ドラフト
+- **specs:** 議論モード（複数エージェントの協働）の仕様ドラフトを追加する
+- **specs:** 議論モード仕様へエージェント設定の決定（2026-12-08）を反映する（#8149）
+- **specs:** 議論モード仕様へ同居の許可と採用条件の決定（2026-12-03）を反映する（#8149）
+- **specs:** 未判定138件の再判定を対応表に記録し issue-spec-store を起草する（#8149）
+
+### Features
+
+- **skills:** 設計が要る登録に仕様ファイル＋PR の経路を追加する
+
+### Miscellaneous Tasks
+
+- **work:** Record Codex home fixture verification
+- **work:** Disk target 計測スライスの Work event を記録
+- **work:** Disk target 計測スライスの最終 Work event を記録
+- **work:** Record Issue 3200 post-merge settlement handoff
+- **work:** SPEC 3200 の受け入れ証跡同期を記録
+- **work:** Issue 3200 の Auto 機械上限スライスの Work 証跡を記録
+- **work:** Issue #2790 の Work event を記録する
+- **work:** SPEC 3200 の develop 配信精算を記録
+- **work:** SPEC 3200 の現世代の配信確認を記録
+- **work:** Issue 4740 の index / search スライスの Work 証跡を記録
+- **work:** #4740 統合テスト台帳スライスの Work イベントを記録する
+- **work:** #4740 統合テスト台帳スライス配信後の Work イベントを記録する
+- **work:** #4740 POLL-CLOCK スライス配信後の Work イベントを記録する
+- **work:** #4740 DEADLINE-READ スライス配信後の Work イベントを記録する
+- **work:** #4740 SHRINK-INVENTORY スライス配信後の Work イベントを記録する
+- **work:** Settle Hook settings refresh delivery
+- **work:** #4740 SHRINK-PM スライス配信後の Work イベントを記録する
+- **work:** #4740 SHRINK-LIB スライス配信後の Work イベントを記録する
+- **work:** #4740 SHRINK-REMEASURE スライス完了後の Work イベントを記録する
+- **work:** #4740 SKILLS-LOCK-EVENT スライスの Work イベントを記録する
+- **work:** Deliver pending Work event shards
+- **work:** #4740 SKILLS-LOCK-EVENT スライス配信後の Work イベントを記録する
+- **work:** #4740 LEASE-LOCK-EVENT スライスの Work イベントを記録する
+- **work:** Record PR 8293 settlement
+- **work:** Record pending goal fixture verification
+- **work:** #4740 SERVER-HANG-GUARD スライスの Work イベントを記録する
+- **work:** #4740 前スライス精算の Work イベントを記録する
+- **work:** #8298 の Work イベントを記録する
+- **work:** #4740 EMBEDDED-SOCKET-EVENT スライスの Work イベントを記録する
+
+### Testing
+
+- **assets:** Isolate synchronous Codex home fixtures
+- **daemon:** Daemon テストから短い実時間リテラルの台帳行を除く (#4740)
+- **artifacts:** Isolate ledger fixture home (#4072)
+- **index:** Index / search テストから短い実時間リテラルの台帳行を除く (#4740)
+- **workspace:** Isolate JSON dispatch fixture environment (#4072)
+- **hook:** Scope the pending Work-event Stop fixture
+- **hook:** Isolate Work event fixture Git configuration
+- **gwt:** 統合テストから短い実時間リテラルの台帳行を除く (#4740)
+- **hook:** Isolate two more Work-event Stop fixtures
+- **hook:** Pin file transport in the settlement fixture
+- **hook:** Isolate the public Stop settlement fixture
+- **gwt:** ポーリング間隔と Drop の sleep から短い実時間の台帳行を除く (#4740)
+- **hook:** Isolate the Stop execution lifecycle fixture
+- **hook:** Isolate two Stop regression fixtures
+- **gwt:** 期限そのものを読むテストから短い実時間の台帳行を除く (#4740)
+- **hook:** Isolate autonomous policy fixtures (#4072)
+- **hook:** Scope corrupt session fixture environments
+- **hook:** Isolate managed health fixture environments
+- **hook:** Scope branch freshness session fixture
+- **gwt:** 負荷モードで結果を判定するテストとフィクスチャへ期限を届ける (#4740)
+- **hook:** Isolate navigation session fixtures
+- **hook:** Scope delivery session fixtures
+- **hook:** Scope settings refresh hook binary
+- **gwt:** 負荷モードでフィクスチャの hook-live 配信と wake 配信の期限を届ける (#4740)
+- **hook:** Scope the Hermes refresh fixture
+- **hook:** Gate the Hermes fixture import on Unix
+- **gwt:** 負荷モードで残った lib と統合テストの 18 件に期限を届ける (#4740)
+- **hook:** Scope PM delivery receipt sessions
+- **hook:** Scope action obligation sessions
+- **skills:** Codex config lock のテストを競合の観測で待つ形に移す (#4740)
+- **hook:** Isolate the Codex tool-use session fixture
+- **agent:** Session lease と設定 lock のテストを競合の観測で待つ形に移す (#4740)
+- **hook:** Scope the invalid runtime event fixture
+- **daemon:** Server.rs のハング上限つき待ちを事象待ちへ移す (#4740)
+- **hook:** Isolate pending goal fixture environments
+- **server:** Embedded_server.rs の WebSocket 事象待ちから実時間の上限を外す (#4740)
+- **hook:** Isolate silent dispatch fixture environment
+- **cli:** Isolate skill exit CLI fixture environment
+- **daemon:** Server.rs の状態ポーリング待ちを読み分ける (#4740)
+
+### Ci
+
+- Specs/ の形式と整合性を検査する spec-validate を追加する
+
+## [9.185.0] - 2026-12-07
+
+### Bug Fixes
+
+- **workspace:** Read managed runtime path through the env seam
+- **perf:** 起動 route から、ページを開くまでの放置時間を除く (#8105)
+- **runtime:** Restart 拒否を要求元へ理由付きで通知する (#3340)
+- **monitor:** 起動確認前に停止した窓の予約枠を返す
+- **skills:** Retire the three legacy workflow aliases (#3273)
+- **gui:** Hub 接続も先に開いて接続の生成順を保つ (#8106)
+- **gui:** 引き継がれない先行接続のバッファを打ち切り P03 サンプルの欠落を検出する (#8106)
+- **deps:** Serde_json を 1.0.157 に更新して RUSTSEC-2026-0649・0650 を解消する
+- **gwt:** Gwt --help / --version を stdout に出力して exit 0 で終了する (#2791)
+
+### Documentation
+
+- **perf:** SPEC #3820 inventory の P01 更新を証跡に記録する (#8105)
+- **monitor:** 起動確認前の予約回収契約を明記する
+- **perf:** P03 の判定データを r14〜r16 に更新する (#8106)
+- **readme:** Gwt --help と gwt --version の起動例を分けて記載する (#2791)
+
+### Features
+
+- **mobile:** Send authorized live terminal output
+- **mobile:** Send authorized terminal previews
+- **core:** Close proof の root proof から base store の identity を落とす (#8111)
+- **mobile:** 端末イベントの Project 出所をキューで保持する
+- **installer:** Show progress and results for Windows MSI
+
+### Miscellaneous Tasks
+
+- **work:** Record terminal Work events for the TERMINAL-CLOCK slice (#4740)
+- **work:** Record Host bridge fixture delivery
+- **perf:** 独立レビューを再開させるため head を更新する (#8105)
+- **work:** Record PR 8188 delivery and SPEC 3590 AC-1 acceptance
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record mobile preview delivery
+- **work:** Record #4072 slice delivery
+- **work:** Publish #4072 successor history
+- **work:** Record Work events for the GITHUB-GIT-CLOCK slice (#4740)
+- **work:** Settle the workspace owner fixture delivery
+
+### Performance
+
+- **gui:** プロジェクト切替でアセットを再検証し Project 接続を先に開く (#8106)
+- **gui:** 最初の描画では最前面の端末だけを開き残りを後から開く (#8106)
+
+### Testing
+
+- **agent:** Take the gwt-agent tests off the wall clock (#4740)
+- **workspace:** Scope Host bridge environment fixtures
+- **workspace:** Scope legacy work identity fixture
+- **gui:** アセット再検証テストの型を別名に切り出す (#8106)
+- **gui:** Project 接続の先行を文書の解析中かどうかで判定する (#8106)
+- **workspace:** Scope legacy owner canonicalization fixtures
+- **workspace:** Serialize Git fixture setup with PATH overrides
+- **github:** Take the gwt-github and gwt-git deadline tests off the wall clock (#4740)
+- **frontend:** CI 未実行のフロントエンドテスト 7 件を配線し再発を検出する (#3143)
+- **core:** Gwt-core のテストから短い実時間リテラルの台帳行を除く (#4740)
+- **core:** Issue_refresh の POLL を unix 限定にして Windows の未使用定数を解消する (#4740)
+- **workspace:** Isolate shared host bridge fixtures
+- **pm:** Propagate wake deadline through fixture binding
+- **gwt:** Agent 環境スコープの process env 書き込みを自身で直列化する (#8238)
+
+## [9.184.0] - 2026-12-05
+
+### Bug Fixes
+
+- **test:** Honor scoped sessions in ready pr obligations
+- **specs:** Markdownlint と surface-naming の CI 失敗を直す
+- **core:** Close proof base store が却下済みの close を確認しないようにする (#8111)
+
+### Documentation
+
+- **design:** GUI刷新の最終版モック（v4）と仕様カバレッジ対応表を追加する
+- **specs:** 仕様のファイル管理の土台を追加する（#8148）
+- **specs:** 現行仕様18件を Issue から SPEC ファイルへ移行する（#8148）
+- **specs:** 転記形式を量産前の合意に合わせる（supersedes_issues一覧化・設計節・チェック欄なし）
+- **specs:** FR-010とFR-011の並びを番号順に直す
+- **specs:** 変換済み仕様から受け入れ基準のチェック欄を全て外す（#8148）
+- **specs:** IDなし7件に転記時の付番ルールを適用する（#8148）
+- **specs:** A の未転記分10件を処理（#8148 第2弾）
+- **specs:** A の未転記分10件を処理（#8148 第3弾）
+- **specs:** A の未転記分10件を処理（#8148 第4弾）
+- **specs:** A の未転記分10件を処理（#8148 第5弾）
+- **specs:** A の未転記分10件を処理（#8148 第6弾）
+- **specs:** A の未転記分10件を処理（#8148 第7弾）
+- **specs:** A の未転記分10件を処理（#8148 第8弾）
+- **specs:** A の未転記分10件を処理（#8148 第9弾）
+- **specs:** A の未転記分10件を処理（#8148 第10弾）
+- **specs:** A の未転記分10件を処理（#8148 第11弾）
+- **specs:** A の未転記分10件を処理（#8148 第12弾）
+- **specs:** A の未転記分10件を処理（#8148 第13弾）
+- **specs:** A の未転記分10件を処理（#8148 第14弾）
+- **specs:** B の未処理分10件を処理（#8148 第15弾）
+- **specs:** B の未処理分10件を処理（#8148 第16弾）
+- **specs:** 転記破損2件を原典どおりに修復する（#8148）
+- **specs:** B の未処理分10件を処理（#8148 第17弾）
+- **specs:** B の未処理分10件を処理（#8148 第18弾）
+- **specs:** B の未処理分10件を処理（#8148 第19弾）
+- **specs:** B の未処理分10件を処理（#8148 第20弾）
+- **specs:** B の未処理分10件を処理（#8148 第21弾）
+- **specs:** B の未処理分10件を処理（#8148 第22弾）
+- **specs:** B の未処理分10件を処理（#8148 第23弾）
+- **specs:** B の未処理分10件を処理（#8148 第24弾）
+- **specs:** B の未処理分10件を処理（#8148 第25弾）
+- **specs:** B の未処理分10件を処理（#8148 第26弾）
+- **specs:** B の未処理分10件を処理（#8148 第27弾）
+- **specs:** B の未処理分10件を処理（#8148 第28弾）
+- **specs:** B の未処理分10件を処理（#8148 第29弾）
+- **specs:** B の未処理分10件を処理（#8148 第30弾）
+- **specs:** B の未処理分10件を処理（#8148 第31弾）
+- **specs:** B の未処理分10件を処理（#8148 第32弾）
+- **specs:** B の未処理分10件を処理（#8148 第33弾）
+- **specs:** B の未処理分10件を処理（#8148 第34弾）
+- **specs:** B の未処理分10件を処理（#8148 第35弾）
+- **specs:** B の未処理分10件を処理（#8148 第36弾）
+- **specs:** B の未処理分10件を処理（#8148 第37弾）
+- **specs:** B の未処理分10件を処理（#8148 第38弾）
+- **specs:** B の未処理分10件を処理（#8148 第39弾）
+- **specs:** B の未処理分12件を処理（#8148 第40弾）
+- **specs:** B の残件整理として #1322 を未判定に記録し件数の3件差異を照合（#8148 残件整理）
+- **specs:** F 第1弾として docs/ 文書10件を判定し build-profiles を転記する（#8148 F 第1弾）
+- **specs:** F 第2弾として docs/perf 配下10件を判定し完了契約を転記（#8148 F 第2弾）
+- **specs:** F 第3弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第3弾）
+- **specs:** F 第4弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第4弾）
+- **specs:** F 第5弾として docs/perf 配下10件を判定し全件を G 記録とする（#8148 F 第5弾）
+- **specs:** F 第6弾として残り8件を判定し G 記録5件・対象外2件・未判定1件とする（#8148 F 第6弾）
+- **specs:** 第1弾の記録漏れ5件を補完し E 区分7件を判定して記録する（#8148 残件整理）
+- **perf:** Work projection I/O の配分の実測を記録する (#8111)
+
+### Features
+
+- **perf:** Work projection I/O の phase 計測を追加する (#8111)
+- **mobile:** Add bounded DataChannel text writes
+- **mobile:** Authorize each snapshot frame before sending
+- **perf:** Index heavy lease 待ちの原因種別と Issue member 検証の phase 計測を追加する (#8112)
+- **core:** Close proof の compaction 済み identity を Work 単位の base store に持つ (#8111)
+- **mobile:** Send authorized terminal snapshots
+
+### Miscellaneous Tasks
+
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal Work events for the PERF-CLOCK slice (#4740)
+- **work:** Record SPEC 4072 slice delivery for PR 8185
+- **work:** Record mobile snapshot PR delivery
+- **work:** Record mobile DataChannel PR delivery
+- **work:** Record pr 8191 delivery
+- **work:** Record workspace fixture slice
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal Work events for the DOCKER-CLOCK slice (#4740)
+- **work:** Record Work events for the TERMINAL-CLOCK slice (#4740)
+- **work:** Issue #8111 の Work event を記録する
+- **work:** Record terminal diagnosis fixture delivery
+- **work:** Settle mobile snapshot delivery
+- **work:** Issue #8111 の Work event を記録する
+
+### Performance
+
+- **core:** Work projection の保存で旧 publication の decode を 1 回にする (#8111)
+- **index:** Issue member の検索を ids だけの query にして種別絞り込みの数秒を除く (#8112)
+
+### Testing
+
+- **docker:** Take the gwt-docker fixture and probe tests off the wall clock (#4740)
+- **workspace:** Scope synchronous session fixtures
+- **terminal:** Use a true binary that exists on macOS in the gated fd test (#4740)
+- **terminal:** Take the gwt-terminal PTY tests off the wall clock (#4740)
+- **workspace:** Scope terminal diagnosis identity fixtures
+- **index:** Issue member 検証時間の比較を丸め誤差に耐える形にする (#8112)
+
+## [9.183.0] - 2026-12-04
+
+### Bug Fixes
+
+- **monitor:** Policy が差し止めた予約に max_active 枠を占有させない
+- **test:** Honor scoped managed build environment
+
+### Features
+
+- **mobile:** Bound workspace snapshot frames
+
+### Miscellaneous Tasks
+
+- **work:** Record terminal Work events for the HEALTH-TIMEOUT slice (#4740)
+- **work:** Record PR 8159 verification and delivery
+- **work:** Record SPEC 3590 AC-1 acceptance review
+- **work:** Record SPEC 3590 AC-3 withheld claim slice progress
+
+### Testing
+
+- **perf:** Take the detector wait and phase clock tests off the wall clock (#4740)
+- **env:** Isolate registry and settings sync fault fixtures
+- **env:** Isolate CLI update and instance lock fixtures
+- **env:** Isolate remaining agent registry sync faults
+- **env:** Isolate Board and knowledge bridge fixtures
+- **env:** Remove redundant PM Work process home guards
+- **env:** Isolate host contract caller fixtures
+- **env:** Isolate pane session and bridge fixtures
+- **env:** Isolate completion and verification session fixtures
+
+## [9.182.0] - 2026-12-03
+
+### Bug Fixes
+
+- **monitor:** Independent Review check の clippy 違反を解消する (#8041)
+- **mobile:** Enforce host data channel admission
+- **issue-monitor:** リリース確認待ちの Issue の再起動を防ぐ (#8098)
+- **launch:** Recover missing session holders with dead PTYs
+- **launch:** Retry missing session holds after recovery
+- **verify:** Pre-pr CI 契約が経路予算ゲートのステップを受け入れるようにする
+- **pm:** 性能見直しの起票に必要な最小証跡を定める (#3820)
+
+### Documentation
+
+- **perf:** PM による inventory の定期見直し手順を定める (#3820)
+- **perf:** 定期見直しの起票条件と起点の記録を揃える (#3820)
+
+### Features
+
+- **mobile:** Accept trickled ICE candidates on host peers
+- **monitor:** 独立レビュー判定を PR head の Independent Review check として発行する (#8041)
+- **mobile:** Bound host data channel frames to 16 KiB
+- **mobile:** Decode bounded mobile command frames
+- **mobile:** Scope outbound events to the authorized project
+- **pm:** 常駐ループに性能バジェットの定期見直しを追加する (#3820)
+- **mobile:** Build scoped project snapshots
+
+### Miscellaneous Tasks
+
+- **work:** SPEC #4072 の後継実行を記録する
+- **work:** Record host ICE candidate slice progress
+- **work:** Record linked search feedback
+- **work:** Issue #8041 の後継実行を記録する
+- **work:** SPEC #4072 T-8 execution_state スライスの進捗を記録する
+- **work:** HUB-SORT の Work イベントを記録する (#4740)
+- **work:** Issue #8098 の後継実行を記録する
+- **work:** Issue #8098 の検証進捗を記録する
+- **work:** #3590 AC-1 スライスの配送を記録する
+- **work:** #3590 AC-1 Session 欠落スライスの後継実行を記録する
+- **work:** Record #3590 launch recovery handoff
+- **work:** Issue #4072 の develop 配送確認を記録する
+- **work:** SPEC #4072 の後継実行を記録する
+- **work:** SPEC #4072 のマージ反映を記録する
+- **work:** SPEC #4072 の配送精算を記録する
+- **work:** T-003l2d の受信 frame 上限の進捗を記録する
+- **work:** SPEC #3820 Phase 4 の Work event を記録する
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** SPEC #3820 の Work event を記録する
+- **work:** Record SPEC 4072 slice delivery progress
+- **work:** Record SPEC 4072 delivery progress
+- **work:** SPEC #3820 Phase 5 slice の Work event を記録する
+- **work:** Record SPEC 4072 verified delivery boundary
+- **work:** Record terminal Work events for the USAGE-MTIME slice (#4740)
+- **work:** SPEC #3820 Phase 5 完了 slice の Work event を記録する
+- **work:** SPEC #3820 Phase 6 slice の Work event を記録する
+
+### Testing
+
+- **core:** Coordination の HOME fixture をスレッドごとに隔離する
+- **cli:** Execution_state の HOME fixture をスレッドごとに隔離する
+- **index-coordinator:** Signal waiter release through a channel (#4740)
+- **hook:** Codex の thread ID fixture を隔離する (#4072)
+- **slack:** Isolate the shared store home fixture (#4072)
+- **github:** Isolate the gh auth capture fixture (#4072)
+- **index-coordinator:** Defer the early claimant with a zero budget (#4740)
+- **perf:** Gate five inventory route budgets in CI
+- **perf:** 経路予算ゲートが最新の workspace snapshot を見失わないようにする
+- **hook:** Isolate the board reminder home fixture (#4072)
+- **github:** Isolate HTTP client environment fixtures (#4072)
+- **usage:** Pin transcript and rollout mtimes instead of sleeping (#4740)
+- **hook:** Observe board decoder release order
+- **hook:** Document decoder watchdog boundary
+- **hook:** Isolate session and managed hook health fixtures (#4072)
+- **pm:** Pass native fixture environment to the child
+- **pm:** Isolate the delivery acknowledgement session
+- **pm:** Pin fixture budgets across owner workers
+- **runtime:** Scope codex fixtures to owner workers
+- **perf:** P08 検索と P18 スクロールの予算ゲートを追加する (#3820)
+- **env:** Isolate owner launch and monitor fixtures
+- **env:** Isolate startup hook repair fixtures
+- **env:** Inject PATH into startup hook lookup
+- **owner-fixture:** Wait for the bound owner's health reply at fixture startup (#4740)
+- **env:** Isolate Claude and Grok continuation preflight
+- **env:** Isolate PM delivery home fixtures
+- **env:** Pin Board and Work projection home fixtures
+- **env:** Isolate continuation completion home fixtures
+- **env:** Pin workspace resume home fixtures
+- **env:** Isolate startup status home fixtures
+- **env:** Pin startup restore and reaper homes
+- **env:** Isolate remaining UI trace home fixtures
+- **env:** Isolate workspace watcher home fixtures
+- **env:** Isolate execution recovery home fixtures
+- **env:** Isolate terminal lifecycle home fixtures
+- **env:** Isolate remaining workspace resume home fixtures
+- **env:** Isolate PM wake home fixtures
+- **env:** Isolate PM context home fixtures
+- **env:** Isolate PM registration home fixtures
+- **env:** Isolate monitor feedback home fixtures
+- **env:** Isolate managed launch home fixtures
+- **env:** Isolate logging filter fixtures
+- **env:** Isolate workspace transaction logging fixtures
+- **env:** Isolate deadline budget environment fixtures
+- **env:** Use the hidden command wrapper for budget tests
+- **env:** Pass agent environment fixtures directly to children
+- **env:** Carry fixture home across readiness executors
+- **env:** Pin strict-target home across asynchronous fixtures
+- **env:** Isolate Docker binary and timeout fixtures
+- **env:** Isolate Issue Monitor settings home fixtures
+- **env:** Isolate Build workflow home fixtures
+- **env:** Isolate the Board CLI session fixture
+- **env:** Isolate PM CLI and report fixtures
+- **env:** Isolate Knowledge Bridge home fixtures
+- **env:** Isolate trusted verification record fixtures
+- **env:** Isolate daemon publisher home fixtures
+- **env:** Isolate Work event settlement home fixtures
+- **env:** Isolate inherited Codex preflight redaction
+- **env:** Isolate reviewed Git and diagnosis fixtures
+- **env:** Isolate inherited Git process fixtures
+- **env:** Isolate LOCALAPPDATA update fixtures
+- **env:** Isolate pane WebSocket configuration fixtures
+- **env:** Isolate managed assets environment fixtures
+- **env:** Isolate PM fixtures from home and Git config
+- **env:** Isolate Work projection home fixtures
+- **env:** Isolate execution status and blocked session fixtures
+- **env:** Isolate PR authority fixtures from home and Git config
+- **env:** Isolate workspace caller session fixtures
+- **env:** Isolate feedback Git identity overrides
+- **env:** Isolate launch contract home fixtures
+- **env:** Isolate terminal bridge home fixtures
+- **env:** Isolate workspace JSON caller session fixtures
+- **env:** Isolate queued Board home fixtures
+- **env:** Isolate local clone protocol fixture
+- **env:** Isolate Issue Monitor fallback home fixtures
+- **env:** Isolate inherited coordination Git directory
+- **env:** Isolate execution recovery session fixtures
+- **env:** Isolate queued Issue Monitor scan home fixtures
+- **env:** Isolate Issue Monitor local driver home fixtures
+- **env:** Isolate verification authority home fixtures
+- **env:** Isolate execution PR handoff caller session
+- **env:** Remove unused coordination fixture lock import
+- **env:** Isolate agent project authority home fixtures
+- **env:** Isolate duplicate runtime census home fixtures
+- **env:** Isolate concern JSON home fixtures
+- **env:** Isolate registered PM repair caller session
+- **verify:** Isolate drift fixture from global Git excludes
+
+### Ci
+
+- **test:** Rust job の上限を経路予算ゲートを含む step 予算の合計以上に引き上げる
+
 ## [9.181.4] - 2026-12-02
 
 ### Bug Fixes

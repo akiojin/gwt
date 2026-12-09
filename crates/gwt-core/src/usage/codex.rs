@@ -369,7 +369,7 @@ pub fn parse_codex_session(session_id: &str, jsonl: &str) -> SessionUsage {
 
 /// Resolve the effective Codex home directory.
 pub fn codex_home() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CODEX_HOME") {
+    if let Ok(dir) = crate::env::var("CODEX_HOME") {
         if !dir.is_empty() {
             return Some(PathBuf::from(dir));
         }
@@ -593,6 +593,16 @@ mod tests {
             .open(auth)
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified((now() - Duration::seconds(60)).into()))
+            .unwrap();
+    }
+
+    /// Pin a file's mtime so ordering tests do not sleep to tell files apart.
+    fn set_modified(path: &Path, at: UtcTimestamp) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(at.into()))
             .unwrap();
     }
 
@@ -960,9 +970,12 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         let older = day.join("rollout-2026-06-02T08-00-00-aaaa.jsonl");
         let newer = day.join("rollout-2026-06-02T09-00-00-bbbb.jsonl");
-        fs::write(&older, serde_json::json!({"timestamp": (now() - Duration::seconds(1)).to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":1.0}},"info":{}}}).to_string()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Written newest-first with explicit mtimes: only the mtime, not the
+        // write order, makes `newer` the newest.
         fs::write(&newer, serde_json::json!({"timestamp": now().to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":2.0}},"info":{}}}).to_string()).unwrap();
+        fs::write(&older, serde_json::json!({"timestamp": (now() - Duration::seconds(1)).to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":1.0}},"info":{}}}).to_string()).unwrap();
+        set_modified(&newer, now());
+        set_modified(&older, now() - Duration::seconds(60));
         let picked = newest_rollout(dir.path()).unwrap();
         assert_eq!(picked, newer);
         let acc = read_codex_account(dir.path(), now());
@@ -987,12 +1000,14 @@ mod tests {
             serde_json::json!({"timestamp": now().to_rfc3339(), "payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":7.0}},"info":{}}}).to_string(),
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(
             &newer,
             r#"{"payload":{"type":"session_meta","payload":{"id":"bbbb"}}}"#,
         )
         .unwrap();
+        set_modified(&older, now() - Duration::seconds(60));
+        set_modified(&newer, now());
+        assert_eq!(newest_rollout(dir.path()).unwrap(), newer);
         let acc = read_codex_account(dir.path(), now());
         assert_eq!(acc.state, UsageState::Ok);
         assert_eq!(acc.windows[0].used_percent, 7.0);
@@ -1090,9 +1105,12 @@ mod tests {
         fs::create_dir_all(&day).unwrap();
         let older = day.join("rollout-2026-05-28T08-00-00-aaaa.jsonl");
         let newer = day.join("rollout-2026-05-28T09-00-00-bbbb.jsonl");
-        fs::write(&older, "{}").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Written newest-first with explicit mtimes: only the mtime, not the
+        // write order, decides the result order.
         fs::write(&newer, "{}").unwrap();
+        fs::write(&older, "{}").unwrap();
+        set_modified(&newer, now());
+        set_modified(&older, now() - Duration::seconds(60));
         // Files that are not `rollout-*.jsonl` are ignored.
         fs::write(day.join("other.jsonl"), "{}").unwrap();
         let found = rollouts_modified_since(dir.path(), std::time::SystemTime::UNIX_EPOCH, 10);

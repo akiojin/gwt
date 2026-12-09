@@ -155,6 +155,43 @@ test("Issue #4923: review launch failure appears once in notification history", 
   await page.screenshot({ path: testInfo.outputPath("review-launch-failure.png"), fullPage: true });
 });
 
+test("automatic review capacity holds appear as an informational notice", async ({ page }, testInfo) => {
+  const message = "Automatic restore skipped: auto_capacity_hold";
+  await page.evaluate((message) => {
+    window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
+      detail: { kind: "issue_monitor_toast", level: "info", issue_number: 3200, message },
+    }));
+  }, message);
+  const bell = page.locator("#op-notifications-button");
+  await expect(bell.locator(".app-head__count")).toHaveText("1");
+  await expect(bell.locator(".app-head__count")).not.toHaveAttribute("data-has-error", "true");
+  await bell.click();
+  const rows = page.locator("#notification-center .notification-center__item");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-level", "info");
+  await expect(rows.first()).toContainText(message);
+  await expect(page.locator("#wizard-modal")).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath("automatic-review-capacity-hold.png"), fullPage: true });
+});
+
+// SPEC #3340 FR-012 / AS-08: a refused Restart is visible with its reason and
+// the way to continue, in the toast and in the notification history.
+test("SPEC #3340 AS-08: a refused Restart shows its reason and the Resume route", async ({ page }, testInfo) => {
+  const reason = "The agent worktree no longer exists.";
+  await page.evaluate((payload) => {
+    window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
+  }, { kind: "window_command_error", id: "notification-project::agent-1", operation: "restart", message: reason });
+  const toast = page.locator(".toast-alerts__item").filter({ hasText: "Restart failed" });
+  await expect(toast).toBeVisible();
+  await expect(toast).toContainText(`${reason} Resume the agent from its Work instead.`);
+  await page.screenshot({ path: testInfo.outputPath("restart-refused-toast.png"), fullPage: true });
+  await page.locator("#op-notifications-button").click();
+  const rows = page.locator("#notification-center .notification-center__item");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Restart failed");
+  await expect(rows.first()).toContainText(reason);
+});
+
 test("Issue #5016 AC-HS3: identical Issues notices aggregate into one counted row", async ({ page }, testInfo) => {
   const inject = (detail: Record<string, unknown>) => page.evaluate((payload) => {
     window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
