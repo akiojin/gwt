@@ -645,6 +645,56 @@ fn changed_files_on_develop_push_use_the_push_commit_range() {
     );
 }
 
+/// Issue #5170: a pending develop push run can be replaced before it starts
+/// (one group per workflow). The next run must classify everything since the
+/// last pushed tree this workflow ran to completion, or a product push
+/// replaced by a docs-only push would lose its flake and Windows E2E checks.
+/// `scripts/test_ci_push_range.py` pins the selection itself.
+#[test]
+fn a_replaced_develop_push_stays_in_the_changed_file_classification() {
+    let doc = workflow(TEST_WORKFLOW);
+    let steps = job(&doc, CHANGES_JOB)["steps"].as_sequence().unwrap();
+    let history = steps
+        .iter()
+        .position(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("ci-push-runs.json") && run.contains("event=push"))
+        })
+        .expect("the gate job must read this workflow's push run history");
+    assert_eq!(
+        steps[history]["if"].as_str(),
+        Some("github.event_name == 'push'")
+    );
+    assert_eq!(
+        steps[history]["continue-on-error"].as_bool(),
+        Some(true),
+        "{TEST_WORKFLOW}: an unreadable history must fall back, not fail the gate"
+    );
+    let classify = steps
+        .iter()
+        .position(|step| step["id"].as_str() == Some("classify"))
+        .unwrap();
+    assert!(history < classify);
+    let script = steps[classify]["run"].as_str().unwrap();
+    assert!(
+        script.contains("scripts/ci_push_range.py") && script.contains("ci-push-runs.json"),
+        "{TEST_WORKFLOW}: push classification must start from the last completed push tree"
+    );
+    assert!(
+        script.contains("git diff --name-only --no-renames \"$push_base\" \"$PUSH_HEAD\""),
+        "{TEST_WORKFLOW}: the classified range must use the selected base"
+    );
+    assert!(
+        script.contains("conservative=true") && script.contains("docs_only=false"),
+        "{TEST_WORKFLOW}: an unknown base must not let the path filter skip jobs"
+    );
+    assert!(
+        repo_root().join("scripts/test_ci_push_range.py").is_file(),
+        "the base selection needs its own behavioural tests"
+    );
+}
+
 /// Issue #5170 (2026-12-09): 71 of 136 queued runs were develop pushes, 17-19
 /// per workflow, because each pushed tree had its own group. One group per
 /// workflow keeps the running tree and only the newest pending one: GitHub
