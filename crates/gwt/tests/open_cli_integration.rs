@@ -14,8 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How long a launch that must not happen is given to show up. Load can only
+/// delay such a launch, so this wait never fails a correct `gwt open`.
+const LAUNCH_SETTLE: Duration = Duration::from_secs(10);
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -109,19 +111,18 @@ impl Fixture {
                 File::create(self.temp.path().join("stderr.log")).expect("stderr"),
             ));
         let child = command.spawn().expect("spawn isolated gwt");
-        let server = Server::wait_until_ready(child, &url_path);
+        let mut server = Server::wait_until_ready(child, &url_path);
         // The browser URL handoff precedes the tray lock URL update; `gwt
-        // open` discovers the server through the lock.
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        // open` discovers the server through the lock. A live server always
+        // publishes it, so the wait ends on the URL or on the server's exit.
         while self.lock_payload().0["url"]
             .as_str()
             .unwrap_or_default()
             .is_empty()
         {
-            assert!(
-                Instant::now() < deadline,
-                "tray lock never published its URL"
-            );
+            if let Some(status) = server.child.try_wait().expect("inspect child") {
+                panic!("gwt exited before its tray lock published the URL ({status})");
+            }
             std::thread::sleep(POLL_INTERVAL);
         }
         server
@@ -139,17 +140,21 @@ impl Fixture {
         command.output().expect("run gwt open")
     }
 
-    /// URLs the fake browser launcher received, waiting briefly for the
-    /// detached launcher to write.
-    fn opened_urls(&self, expected: usize) -> Vec<String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+    /// URLs the fake browser launcher has received so far.
+    fn opened_urls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.opened)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Waits for the detached launcher of a successful `gwt open` to record
+    /// its URL. The launch always happens, so only the launch ends the wait.
+    fn wait_for_opened_urls(&self, expected: usize) -> Vec<String> {
         loop {
-            let urls: Vec<String> = std::fs::read_to_string(&self.opened)
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_string)
-                .collect();
-            if urls.len() >= expected || Instant::now() >= deadline {
+            let urls = self.opened_urls();
+            if urls.len() >= expected {
                 return urls;
             }
             std::thread::sleep(POLL_INTERVAL);
@@ -175,14 +180,13 @@ impl Fixture {
             .expect("lock metadata")
             .permissions()
             .mode();
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
         let payload = loop {
             // set_url rewrites the locked file in place. Readiness can race
             // that rewrite, so observe a complete payload before asserting it.
             let contents = std::fs::read_to_string(&lock).expect("read lock");
             match serde_json::from_str(&contents) {
                 Ok(payload) => break payload,
-                Err(error) if error.is_eof() && Instant::now() < deadline => {
+                Err(error) if error.is_eof() => {
                     std::thread::sleep(POLL_INTERVAL);
                 }
                 Err(error) => panic!("lock json: {error}"),
@@ -199,16 +203,23 @@ struct Server {
 
 impl Server {
     fn wait_until_ready(child: Child, url_path: &Path) -> Self {
-        Self::wait_until_ready_before(child, url_path, Instant::now() + STARTUP_TIMEOUT)
+        Self::wait_until_ready_while(child, url_path, || true)
     }
 
-    fn wait_until_ready_before(child: Child, url_path: &Path, deadline: Instant) -> Self {
+    /// Readiness ends on a healthy server or on the child's exit.
+    /// `keep_waiting` lets a test abandon the wait while the child is alive.
+    fn wait_until_ready_while(
+        child: Child,
+        url_path: &Path,
+        keep_waiting: impl Fn() -> bool,
+    ) -> Self {
         // Establish ownership before any fallible readiness work.
         let mut server = Self {
             child,
             url: String::new(),
         };
         let client = reqwest::blocking::Client::builder()
+            // test-hygiene: allow-wall-clock-deadline Bounds one health probe inside the readiness loop. Expiry only starts the next probe and never decides the test.
             .timeout(Duration::from_millis(500))
             .build()
             .expect("client");
@@ -228,7 +239,7 @@ impl Server {
                     return server;
                 }
             }
-            assert!(Instant::now() < deadline, "gwt did not become ready");
+            assert!(keep_waiting(), "gwt did not become ready");
             std::thread::sleep(POLL_INTERVAL);
         }
     }
@@ -260,7 +271,7 @@ fn readiness_failure_reaps_owned_child() {
     let pid = child.id();
     let mut cleanup = OwnedPid(Some(pid));
     let outcome = std::panic::catch_unwind(|| {
-        Server::wait_until_ready_before(child, &temp.path().join("missing-url"), Instant::now());
+        Server::wait_until_ready_while(child, &temp.path().join("missing-url"), || false);
     });
     assert!(outcome.is_err());
     assert!(!pid_exists(pid), "readiness panic leaked child {pid}");
@@ -283,7 +294,9 @@ fn no_tray_exits_when_its_parent_is_killed() {
     owner.child.kill().expect("kill fixture parent");
     owner.child.wait().expect("reap fixture parent");
     // Observe the actual process exit rather than assuming a scheduling interval.
+    // test-hygiene: allow-wall-clock-deadline Contract under test: the child exits once its parent is gone. Without the bound a surviving child would hold the test open and outlive it, because the SIGKILL cleanup below would never run.
     let deadline = Instant::now() + Duration::from_secs(20);
+    // test-hygiene: allow-wall-clock-deadline Reads the survival bound declared above.
     while pid_exists(pid) && Instant::now() < deadline {
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -301,7 +314,9 @@ impl Drop for Server {
         unsafe {
             libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
         }
+        // test-hygiene: allow-wall-clock-deadline Grace period for the graceful shutdown before SIGKILL. Expiry escalates the cleanup and never decides the test.
         let deadline = Instant::now() + Duration::from_secs(10);
+        // test-hygiene: allow-wall-clock-deadline Reads the grace period declared above.
         while Instant::now() < deadline {
             if self.child.try_wait().ok().flatten().is_some() {
                 return;
@@ -356,12 +371,12 @@ fn gwt_open_path_opens_the_project_then_launches_its_url() {
     // Argument-free `gwt open` still opens the Hub.
     let root = fixture.gwt_open(&[]);
     assert!(root.status.success(), "{root:?}");
-    assert_eq!(fixture.opened_urls(1), vec![server.url.clone()]);
+    assert_eq!(fixture.wait_for_opened_urls(1), vec![server.url.clone()]);
 
     // `gwt open <path>` opens the unopened Project, then its per-project URL.
     let opened = fixture.gwt_open(&[&project]);
     assert!(opened.status.success(), "{opened:?}");
-    let urls = fixture.opened_urls(2);
+    let urls = fixture.wait_for_opened_urls(2);
     assert_eq!(urls.len(), 2, "{urls:?}");
     let project_url = &urls[1];
     let key = project_url
@@ -394,7 +409,8 @@ fn gwt_open_path_opens_the_project_then_launches_its_url() {
         .chain(String::from_utf8_lossy(&missing.stderr).chars())
         .collect::<String>()
         .contains("422"));
-    assert_eq!(fixture.opened_urls(3).len(), 2, "no launch after a failure");
+    std::thread::sleep(LAUNCH_SETTLE);
+    assert_eq!(fixture.opened_urls().len(), 2, "no launch after a failure");
     let pid = server.child.id();
     drop(server);
     assert!(
