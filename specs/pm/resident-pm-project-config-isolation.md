@@ -2,7 +2,7 @@
 id: resident-pm-project-config-isolation
 title: 常駐 PM をプロジェクト設定から隔離する — PM の起動と挙動はプロジェクトの形状に結合しない
 area: pm
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -51,7 +51,7 @@ supersedes_issues:
 
 - **FR-001**: PM の起動経路は、対象リポジトリが `.claude/` 配下に置いた任意のファイル（symlink・ディレクトリ・実行属性・未知の拡張子を含む）によって失敗してはならない。
 - **FR-002**: gwt managed asset のトランザクションは、gwt が所有するパス集合のみを対象とする。project 所有のノードは走査・バックアップ・削除の対象にしない。
-- **FR-002a**: gwt-skills の通常配布経路（`crates/gwt-skills/src/distribute.rs` の `fs::write` と `prune_dir_against_source` 再帰）は、書き込み対象とその祖先が symlink である場合に拒否しなければならない。現状これらは symlink を辿るため、managed skill ディレクトリが symlink であれば worktree 外の実体を改変できる。`pm_repoint_existing_file` の guard は collision 経路のみを守り、通常再生成を守らない。
+- **FR-002a**: gwt-skills の通常配布経路（`crates/gwt-skills/src/distribute.rs` の `fs::write` と `prune_dir_against_source` 再帰）は、書き込み対象とその祖先が symlink である場合に拒否しなければならない。現状これらは symlink を辿るため、managed skill ディレクトリが symlink であれば **worktree 外の実体を改変できる**。#4484 担当 agent が一時 repo の probe で実証済み（`.claude/skills/gwt-agent` を外部 sentinel への symlink にして `distribute_to_worktree` を呼ぶと Ok を返し、外部の SKILL.md が改変された）。`pm_repoint_existing_file` の guard は collision 経路のみを守り、通常再生成を守らない。
 - **FR-002b**: FR-002a の検査は既存 managed namespace の書き込み対象と祖先に限定する。一般の project 所有 symlink と `.gwt/hermes` の資格情報 symlink は検査対象外とし、保持する。gwt-skills の各 writer への横断 guard は本仕様の範囲外とする。
 - **FR-003**: PM セッションに agent configuration として供給されるもの（skills / agents / commands / hooks / MCP / instruction ファイル）は、gwt が生成・所有するものに限定する。project 所有の同種ファイルを PM の agent configuration として読み込ませない。
 - **FR-003a**: FR-003 は PM の読み取りを制限しない。PM は project のソース・ドキュメント・`AGENTS.md` を含む任意のファイルを *data* として読めなければならない。PM が project を把握できなくなる実装は FR-003 の充足とみなさない。
@@ -95,3 +95,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4486 から転記（#8148 第11弾）。
+- v2 r1（2026-12-08、#8149）：機能要件 1 行・受け入れ基準 0 行（計 1 行）の文面を、原典（Issue #4486 の 本文の spec）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。

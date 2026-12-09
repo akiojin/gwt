@@ -2,8 +2,8 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 1
-revision: 3
+version: 2
+revision: 1
 status: current
 depends_on:
   - agent-color-coding
@@ -102,8 +102,8 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-007**: 本文は Mona Sans、数値・ID・ターミナル表示は JetBrains Mono を用いる。
 - **FR-008**: Active な agent ウィンドウは agent 色の pulse rim を表示する。状態が idle / blocked / done に遷移すると rim が変化または消失する。
 - **FR-009**: Status Strip は秒単位で更新されるライブセクションクロック + active / idle / blocked カウンタ + ライブインジケータを表示する。
-- **FR-010**: Command Palette を ⌘P で開く。プロジェクト切替・サーフェス起動・Agent 起動などのアクションを fuzzy 検索可能に提供する。
-- **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。
+- **FR-010**: Command Palette を ⌘P で開く。プロジェクト切替・サーフェス起動・Agent 起動などのアクションを fuzzy 検索可能に提供する。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-012**: Branch Cleanup / Migration などの既存モーダルは Drawer pattern (slide-over) に置換される。
 - **FR-013**: 通常テーマでは xterm.js の本文テーマ (foreground / background / ANSI palette) は Dark Operator palette に固定する。terminal window の chrome（タイトルバー・タブ strip・操作部・外枠 border）は overall theme に追従する。一方、terminal window の body 領域（`.surface-terminal .window-body` および `.terminal-root` の padding を含む xterm 周辺）は xterm の Dark Operator background と連続させるため、Light テーマでも Dark Operator background (`var(--color-canvas-dark)` 相当) に固定する。tabbed window で `.surface-terminal` 以外のサーフェスがアクティブな場合は、その body は通常のテーマ色 (`var(--color-surface)`) を保つ。forced-colors: active では system colors を優先する。
 - **FR-014**: SPEC-2133 で確定した Agent 色トークンの semantic mapping は保持される。Dark/Light で chroma/lightness のみ再調整する。
@@ -117,14 +117,14 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-022**: Bottom Window controls (Tile / Stack / Windows / Add window) は既定で auto-hide とし、canvas 内 bottom-right の peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として展開する。Tile / Stack / Windows / Add window は一つの連続した hover 維持対象として配置し、peek 帯から Add window へ移動する途中で Palette / Zoom controls や空白を横断する必要がないようにする。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` 永続化機構は提供しない。Palette と Zoom controls は対象外として元位置で常時表示する。
 - **FR-023**: Sidebar は `Layers → Quick → Active Work` の順で表示し、伸縮する Active Work agent list が Quick 操作導線を画面外へ押し下げない。
 - **FR-024**: テーマ切替 UI は AUTO / DARK / LIGHT を並列表示する 3 択 segmented control とする。サイクル方式は採用しない。各ボタンは `aria-pressed` を排他的に持ち、現在の preference を視覚的に明示する。`role="group"` でラップし、左右矢印キーで focus 移動、Enter/Space で確定する。AUTO 選択時は副次インジケータ（`▮` / `▯`）で effective theme を読み取れる。
-- **FR-025**: 全ペイント可能領域（Project Bar / Sidebar Layers / Quick / Active Work / Branches / Agent window chrome / Floating actions / Board / Dialog / Modal / Drawer / Toast / Hotkey overlay）は `var(--color-*)` トークン経由でのみ前景・背景を指定する。インラインや hex/rgb のハードコードは禁止し、harness の `REQUIRED_PAIRS` は当該コンポーネントが実際に使う前景・背景ペアを網羅する。
+- **FR-025**: 全ペイント可能領域（Project Bar / Sidebar Layers / Quick / Active Work / Branches / Agent window chrome / Floating actions / Board / Dialog / Modal / Drawer / Toast / Hotkey overlay）は `var(--color-*)` トークン経由でのみ前景・背景を指定する。インラインや hex/rgb のハードコードは禁止し、harness の `REQUIRED_PAIRS` は当該コンポーネントが実際に使う前景・背景ペアを網羅する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-026**: Light テーマは WCAG text contrast だけでなく、surface stack (`canvas` / `surface` / `surface-elevated`)、通常/強調 border、active tint の視覚分離を token-level regression test で保証する。既存 token 名は維持し、値の調整で改善する。
 - **FR-027**: Developer readability defaults として既存 Mona Sans / Hubot Sans / JetBrains Mono stack を維持しつつ、UI の最小 typography token は `--type-xs >= 0.75rem`、`--type-sm >= 0.875rem` とし、mono utility / counters / terminal の line-height は 1.4 以上（xterm は 1.25 以上）を既定にする。
 - **FR-028**: xterm.js terminal runtime は `var(--font-mono)` stack、`fontSize >= 14`、`lineHeight >= 1.25` を既定にし、theme toggle による Dark Operator palette 固定契約 (FR-013) は維持する。
 - **FR-029**: Hubot Sans condensed / display typography は見出し・chrome label 用途に限定し、開発作業で読む本文・説明・ID・path・log-like 情報は Mona Sans または JetBrains Mono の通常幅で描画する。
 - **FR-030**: Sidebar Layer ボタン (`.op-layer`) などサイドバー操作の `<button>` 要素は UA default chrome（border / background / appearance）を解除し、状態表現は `.op-layer__indicator` の active 色変化、label 色、および token 駆動の focus ring のみで完結させる。WebView2 / Chromium / WebKit のいずれの runtime でも灰色 UA chrome が描画されないことを構造テストで固定する。
 - **FR-031**: Sidebar / Window controls の hover-reveal は state machine `idle → opening → open → closing → idle` で表現される。`opening` への遷移は pointer hover / keyboard focus / pointer tap に対して open delay = 0ms、`closing` への遷移は panel + peek 領域からの pointer 離脱・focus-out 後 close delay 200〜400ms で起動する。Window controls では peek 帯と Tile / Stack / Windows / Add window の連続 control group のいずれかへ pointerenter / focusin した時点で close timer をキャンセルする。`prefers-reduced-motion: reduce` 環境では slide-in / slide-out アニメは instant snap (transition: none) に縮退する。
-- **FR-032**: 起動時に旧仕様の永続化キー `localStorage["gwt:ui:sidebar-collapsed"]` と `localStorage["gwt:ui:window-controls"]` を 1 回だけ `removeItem` で migration し、新仕様の auto-hide 既定に統合する。Hotkey overlay の "Toggle sidebar / ⌘\" 行と `wireGlobalHotkeys` の `Cmd+\` 登録、`<<` / `>>` / `vv` / `^^` chip ボタン (`op-sidebar-edge-toggle` / `op-window-controls-edge-toggle`) は廃止する。
+- **FR-032**: 起動時に旧仕様の永続化キー `localStorage["gwt:ui:sidebar-collapsed"]` と `localStorage["gwt:ui:window-controls"]` を 1 回だけ `removeItem` で migration し、新仕様の auto-hide 既定に統合する。Hotkey overlay の "Toggle sidebar / ⌘\" 行と `wireGlobalHotkeys` の `Cmd+\` 登録、`<<` / `>>` / `vv` / `^^` chip ボタン (`op-sidebar-edge-toggle` / `op-window-controls-edge-toggle`) は廃止する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### Text-First Addendum
 
@@ -140,12 +140,12 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-039**: `WaitingInput` を独立 telemetry 状態 `needs_input`（専用色＋pulse）として surface する。`window-runtime-state.js::mapAgentTelemetryState` の `waiting`→`idle` 潰しをやめる。status strip に WAITING セルを追加（`recomputeOperatorTelemetry`）、Fleet Minimap セルを loud pulse。
 - **FR-040**: in-app attention トーストを needs_input/blocked/error/done で（在席中でも）出し、click で当該エージェントへ frame 移動。既存 desktop 通知ロジック（離席＋5 分）は維持。
 - **FR-041**: `stop_window`（新 protocol）— PTY を kill するが window/出力を保持。停止後は `stopped` 状態、再実行可能。window chrome に close（×）とは別の停止コントロールを追加。
-- **FR-042**: 到達可能な「全停止」（command rail / palette / status strip）を確認付きで提供し `stop_all_runtimes` に接続。
+- **FR-042**: 到達可能な「全停止」（command rail / palette / status strip）を確認付きで提供し `stop_all_runtimes` に接続。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-043**: `pane_send_input` を UI 配線し、focused/選択エージェントへ 1 行注入できる送信 affordance。
 - **FR-044**: error/stopped エージェントを同 preset/config で relaunch する「再実行」を window から提供（出力保持オプション）。
 - **FR-045**: 各 agent window の last activity（最終出力行/直近アクション）を軽量に projection し、Fleet Minimap tooltip / switcher 行 /（任意で）status strip に `dynamic_title`＋最終行を surface。
-- **FR-046**: Agent Kanban のレーンを状態駆動にする（`data-agent-state`→レーン自動移動、手動 drag は override）。needs_input/blocked は注意レーンへ自動。※ 2026-06-21 Phase 2 で drop（差異注記参照）。
-- **FR-047**: mission 収束インジケータ（done/total・in-flight 時間）を status strip か Kanban ヘッダに表示。
+- **FR-046**: Agent Kanban のレーンを状態駆動にする（`data-agent-state`→レーン自動移動、手動 drag は override）。needs_input/blocked は注意レーンへ自動。※ 2026-06-21 Phase 2 で drop（差異注記参照）。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-047**: mission 収束インジケータ（done/total・in-flight 時間）を status strip か Kanban ヘッダに表示。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### 2026-06-25 Follow-up: Agent Status Vocabulary Alignment
 
@@ -191,7 +191,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-064**: Dark and Light contrast checks include the core app-wide text surfaces and remain green after the text-first hardening（原典 SC-015）。
 - **AC-065**: Browser verification provides Light and Dark evidence for the Canvas terminal/readable-window path before PR work is considered ready（原典 SC-016）。
 - **AC-066〜AC-074**: US-9〜US-12 の受け入れシナリオ（US-9: 2 件、US-10: 4 件、US-11: 1 件、US-12: 2 件）。
-- **AC-075〜AC-080**: Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示と気づき、全停止、1 行指示、Kanban 自動配置、last activity 表示等）。
+- **AC-075〜AC-080**: Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示と気づき、全停止、1 行指示、Kanban 自動配置、last activity 表示等）。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-081**: エージェントの最新 activity（dynamic_title_detail）が Fleet Minimap hover と Window Switcher 行でターミナルを開かずに読める（Phase 2 受け入れ、FR-045）。
 - **AC-082**: Status Strip の MISSION セルが done/total を表示し、全 stopped で complete 状態になる（Phase 2 受け入れ、FR-047）。
 - **AC-083〜AC-087**: 2026-06-25 Follow-up の受け入れシナリオ 1〜5（語彙整合）。
@@ -240,3 +240,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B16 として、項目133 を統合し、FR-056・AC-092 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B15 として、項目80・110・118・120 を統合し、FR-052〜FR-055・AC-088〜AC-091 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1（2026-12-04、#8148）：Issue #2356 から転記。基底仕様（FR-001〜032）に、Quiet Work UI Addendum、Text-First Addendum（FR-033〜038）、Operator 安心 Addendum（FR-039〜047）、Phase 2 記録（FR-046 drop、2026-06-21）、語彙整合 Follow-up（FR-048〜051、2026-06-25）を帰属つきで取り込んだ。本仕様は 2026-05-10 に完了宣言されている（PR #2604）。
+- v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 8 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-042、AC-075〜AC-080、FR-010、FR-011、FR-025、FR-032、FR-046、FR-047。文面は変えていない。

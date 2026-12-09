@@ -5454,6 +5454,7 @@ fn app_runtime_agent_failed_after_migration_keeps_new_same_failure() {
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let failure = legacy_issue_monitor_git_failure(&repo);
@@ -5556,6 +5557,7 @@ fn app_runtime_agent_failed_rebases_concurrent_daemon_migration_before_fresh_fai
             issue_monitor_autonomous_handoff: None,
             issue_monitor_autonomous_submit_started: false,
             issue_monitor_review_dispatch: false,
+            pending_review_dispatch: None,
         },
     );
     let failure = legacy_issue_monitor_git_failure(&repo);
@@ -6642,6 +6644,10 @@ fn issue_7087_open_project_reconnects_after_daemon_restart_and_materializes_deli
                 // test-hygiene: allow-wall-clock-deadline This hang guard cannot establish subscription readiness.
                 Instant::now() < deadline,
                 "timed out waiting for {label}"
+            );
+            // SPEC #4740: the test judges the committed control, not how fast it commits.
+            let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+                &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
             );
             gwt::daemon_publisher::publish_durable_issue_monitor_control(
                 &root,

@@ -2,8 +2,8 @@
 id: operator-ui-refinement
 title: Operator UI Refinement — Command Rail / Telemetry Tabs / Close Guard / Full-surface polish
 area: gui
-version: 1
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on:
   - operator-design-system
@@ -113,10 +113,10 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 ## 機能要件
 
 - **FR-001**: `#app` グリッドを 2 カラム化（`56px 1fr`）し、Command Rail を `"projectbar projectbar" / "rail canvas" / "strip strip"` のレイアウトでドックする
-- **FR-002**: Command Rail は既存の操作 ID（`#tile-button` `#stack-button` `#align-button` `#window-list-button` `#add-button` `#op-palette-button` `#update-cta-anchor` `#op-workspace-overview-entry`）と `data-cmd` 属性を維持し、app.js の配線変更を不要にする
+- **FR-002**: Command Rail は既存の操作 ID（`#tile-button` `#stack-button` `#align-button` `#window-list-button` `#add-button` `#op-palette-button` `#update-cta-anchor` `#op-workspace-overview-entry`）と `data-cmd` 属性を維持し、app.js の配線変更を不要にする（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-003**: レールアイテムは 40×40 の ghost ボタン + Unicode シンボルアイコンで構成し、ホバーでフライアウトチップ（ラベル + 実在ショートカット）を表示する（2026-06-20 Update で Board / Logs のレール列挙は撤去された。下記の差異注記を参照）
 - **FR-004**: `.op-sidebar-peek` 要素、`html[data-op-sidebar]` 属性管理、operator-shell.js の sidebar hover-reveal ロジックを撤去する
-- **FR-005**: `.window-list-panel` は Command Rail 右側にアンカーするポップオーバーへ変更する（2026-06-20 Update で全プロジェクトタブ列挙へ拡張された。下記の差異注記を参照）
+- **FR-005**: `.window-list-panel` は Command Rail 右側にアンカーするポップオーバーへ変更する（2026-06-20 Update で全プロジェクトタブ列挙へ拡張された。下記の差異注記を参照）（廃止済み：設計正本 #7007 項目 3 の決定「複数プロジェクトの横断統一はしない」により、この行のうち「横断統一」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-006**: `window-tabs-renderer.js` のタブデータにエージェント runtime state とエージェント色を伝搬し、各 `.window-tab` に `data-agent-state` / エージェント色を付与、短い英字ラベルの状態ピル要素を描画する
 - **FR-007**: タブの × はホバー/フォーカス時のみ表示し、クリックは直接 `close_window` を送信せず確認コールバックを呼ぶ
 - **FR-008**: 新規 `window-close-confirm-modal.js` を追加し、タイトルバー × とタブ × の両方を常時確認モーダル経由にする。モジュールは `embedded_web.rs` の `ROOT_JS_MODULE_ASSETS` に登録する
@@ -134,7 +134,7 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 
 - **2026-06-12 Update（origin/develop / PR #3045 との統合判断）**：close 確認ポリシーは「常に確認」を維持し、develop の実行中のみ確認機構（window-close-guard.js）は撤去して Close Guard へ一本化。サーフェス入口ラベルは SPEC-2359（#2359、未判定）FR-392 の3層モデルに準拠し、レールの Work 入口は「Workspace」表記とする（AS-1.3 の「Work」は Workspace に読み替える）。Update CTA はレール内アンカー + バッジが不採用となり、右下固定の CTA（PR #3045 検証済み）を採用（AS-1.5 のレール表示は読み替える）。接続断フルスクリーンオーバーレイ（SPEC-2359 FR-399）を develop から取り込み、接続表示はステータス帯 + オーバーレイの 2 系統とする（FR-010 の「一本化」はヒントバー廃止の意図として維持）。
 - **2026-06-20 Update（Command Rail から Board / Logs を撤去）**：Navigate グループは Start Work / Workspace のみとし、Board / Logs のレールアイコンボタンは撤去する（AS-1.3 / FR-003 のレール列挙はこの改訂で読み替える）。アクセス経路は機能削除ではなく、Add Window モーダルの preset、Command Palette、ホットキー ⌘B / ⌘L の 3 経路で維持する。回帰防止として operator-chrome-structure.test.mjs がレール内に `data-cmd="open-board"` / `data-cmd="open-logs"` が存在しないことと 3 経路の残存を assert し、rail item 数の下限は 10 → 8 に変更された。
-- **2026-06-20 Update（Windows 一覧を全プロジェクトタブ横断に）**：バッジは `windowMap.size`（mount 済み全タブ）を数える一方、一覧は backend `list_windows` がアクティブタブのみを返し不一致になっていた。AS-1.4 は「開いている全プロジェクトタブのウィンドウ合計」を表示することに改訂され、実装は `appState.tabs[].workspace.windows` 由来の真値（`allProjectWindowIds().length`）を用いる。FR-005 は、ポップオーバーが全プロジェクトタブのウィンドウを列挙し（backend `list_windows_event` を全 `self.tabs` 列挙へ拡張、フロントはタブ所属でグループ化、2 タブ以上ではプロジェクトグループ見出しを出しアクティブタブのグループを先頭に置く、単一タブ時はフラット表示）、非アクティブタブのエントリ選択でそのタブへ切替えてフォーカスすること（クロスタブ focus）に改訂された。
+- **2026-06-20 Update（Windows 一覧を全プロジェクトタブ横断に）**：バッジは `windowMap.size`（mount 済み全タブ）を数える一方、一覧は backend `list_windows` がアクティブタブのみを返し不一致になっていた。AS-1.4 は「開いている全プロジェクトタブのウィンドウ合計」を表示することに改訂され、実装は `appState.tabs[].workspace.windows` 由来の真値（`allProjectWindowIds().length`）を用いる。FR-005 は、ポップオーバーが全プロジェクトタブのウィンドウを列挙し（backend `list_windows_event` を全 `self.tabs` 列挙へ拡張、フロントはタブ所属でグループ化、2 タブ以上ではプロジェクトグループ見出しを出しアクティブタブのグループを先頭に置く、単一タブ時はフラット表示）、非アクティブタブのエントリ選択でそのタブへ切替えてフォーカスすること（クロスタブ focus）に改訂された。データソース整合：バッジは `appState` 由来の真値（`allProjectWindowIds().length`）に統一し、一覧は全タブ列挙へ拡張した `list_windows` を `appState` のタブ所属でグループ化する（既存の request/response 往復は維持し dead code を作らない）。empty state（`updateCanvasEmptyState` の `windowMap.size`）は本改訂の対象外。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B15）
 
@@ -147,9 +147,9 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 
 - **AC-001**: AS-1.1 — アプリ起動時、左端に 56px の Command Rail が常時表示され、キャンバスはレールの右側で完結する（オーバーレイしない）。
 - **AC-002**: AS-1.2 — レールアイテムにポインタを乗せると、ラベルと実在するキーボードショートカットを示すフライアウトチップが右側に表示される。
-- **AC-003**: AS-1.3 — Start Work / Work / Board / Logs / Tile / Stack / Align / Windows 一覧 / Add window / Command Palette / Update（利用可能時のみ）が Unicode シンボルのアイコンで表示され、既存のクリック動作がすべて機能する（2026-06-12／06-20 Update による読み替えは機能要件の差異注記に従う）。
-- **AC-004**: AS-1.4 — Windows アイテムには開いているウィンドウ数のバッジが表示される（2026-06-20 Update で全プロジェクトタブ横断の合計に改訂）。
-- **AC-005**: AS-1.5 — 更新が利用可能になると Update アイテムが出現しパルスで注意を引く（2026-06-12 Update で右下固定 CTA に変更）。
+- **AC-003**: AS-1.3 — Start Work / Work / Board / Logs / Tile / Stack / Align / Windows 一覧 / Add window / Command Palette / Update（利用可能時のみ）が Unicode シンボルのアイコンで表示され、既存のクリック動作がすべて機能する（2026-06-12／06-20 Update による読み替えは機能要件の差異注記に従う）。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **AC-004**: AS-1.4 — Windows アイテムには開いているウィンドウ数のバッジが表示される（2026-06-20 Update で全プロジェクトタブ横断の合計に改訂）。（廃止済み：設計正本 #7007 項目 3 の決定「複数プロジェクトの横断統一はしない」により、この行のうち「横断統一」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **AC-005**: AS-1.5 — 更新が利用可能になると Update アイテムが出現しパルスで注意を引く（クリックで既存の更新 CTA フローが開く）（2026-06-12 Update で右下固定 CTA に変更）。
 - **AC-006**: AS-1.6 — 旧 6px ピークバンドと hover-reveal 動作は撤去される。
 - **AC-007**: AS-2.1 — タブ化されたウィンドウの各タブに、エージェント色の左リムと実行状態ピルが表示される。
 - **AC-008**: AS-2.2 — 状態ピルは `START` / `RUN` / `IDLE` / `WAIT` / `BLOCK` / `DONE` の短い英字ラベル、色、太めのリムで区別され、連続点滅には依存しない。
@@ -159,17 +159,17 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 - **AC-012**: AS-3.2 — エージェントが running の場合、モーダルに警告表示（destructive 強調）が出る。
 - **AC-013**: AS-3.3 — Cancel（デフォルトフォーカス）/ Esc / バックドロップクリックで閉じずに戻る。Close window（destructive スタイル）で初めて `close_window` が送信される。
 - **AC-014**: AS-3.4 — 確認モーダルは既存の focus-trap / `.modal-shell` 契約に従う。
-- **AC-015**: AS-4.1 — キャンバス上部の常時ヒントバーが撤去され、操作ガイドは ⌘? ホットキーオーバーレイに統合される。
+- **AC-015**: AS-4.1 — キャンバス上部の常時ヒントバー（Drag windows | Scroll/drag canvas ...）が撤去され、操作ガイドは ⌘? ホットキーオーバーレイに統合される。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-016**: AS-4.2 — 接続状態表示はステータス帯の ONLINE セルに一本化される（2026-06-12 Update で接続断オーバーレイが加わり 2 系統）。
 - **AC-017**: AS-4.3 — ステータス帯のラベルが明確化される（WK → WORK 等）。
-- **AC-018**: AS-4.4 — テーマトグルがコンパクト化され、プロジェクトタブのアクティブ状態が明確になる。
+- **AC-018**: AS-4.4 — テーマトグルがコンパクト化され、プロジェクトタブのアクティブ状態が明確になる。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-019**: AS-4.5 — ウィンドウが 1 つもないキャンバスには、最初のウィンドウ追加へ誘導する empty state が表示される。
 - **AC-020**: AS-5.1 — 全モーダルでボタンが primary（画面に 1 つ）/ ghost / destructive の階層に統一される。
 - **AC-021**: AS-5.2 — モーダルのヘッダ（kicker + タイトル）とフッタの構造・余白が統一される。
 - **AC-022**: AS-5.3 — `.modal-shell` / `.modal-backdrop` のクラス契約と focus guard 動作は維持される。
 - **AC-023**: AS-6.1 — 各サーフェスに共通プリミティブ（セクションヘッダ、リスト行、カード、スクロールバー、focus ring、empty state）が適用される。
 - **AC-024**: AS-6.2 — ダーク / ライト両テーマで WCAG AA コントラストが維持される（検証方法：contrast.test.mjs PASS）。
-- **AC-025**: AS-1.4a（2026-06-20 Update 追加）— 2 つのプロジェクトタブ（例: 2 窓 + 3 窓）が開いているとき、Windows バッジは 5 を表示し、ポップオーバー一覧にも 5 件が出る（件数一致）。
+- **AC-025**: AS-1.4a（2026-06-20 Update 追加）— 2 つのプロジェクトタブ（例: 2 窓 + 3 窓）が開いているとき、Windows バッジは 5 を表示し、ポップオーバー一覧にも 5 件が出る（件数一致）。（廃止済み：設計正本 #7007 項目 3 の決定「複数プロジェクトの横断統一はしない」により、この行のうち「横断統一」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-026**: AS-1.4b（2026-06-20 Update 追加）— 非アクティブタブのウィンドウをポップオーバーから選択すると、そのタブへ切替わり当該ウィンドウがフォーカスされる。
 - **AC-027**: ユーザーがサイドバー（Command Rail）・タブ状態表示・close 確認・全体の視覚品質を視覚確認し、改善を confirmed と判定する（原典 成功基準）。
 - **AC-028**: `bash scripts/run-frontend-unit-tests.sh` 全 PASS（contrast / chrome-structure / renderers 含む）（原典 成功基準）。
@@ -193,3 +193,5 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B15 として、項目98・126 を統合し、FR-018・FR-019・AC-033・AC-034 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1（2026-12-04、#8148）：Issue #3038 から転記。受け入れシナリオと成功基準へ AC 番号を付番した。
+- v2 r1（2026-12-08、#8149）：原典（Issue #3038 のコメント 4755929626）と箇条単位で照合し、切り詰められていた受け入れ基準 2 件（AC-005・AC-015）の文面を原典の全文へ差し替えた（AC-005 は「クリックで既存の更新 CTA フローが開く」、AC-015 はヒントバーの文言の括弧書きが落ちていた）。機能要件の差異注記（2026-06-20 Update、Windows 一覧）に、落ちていた「データソース整合」の箇条を原文で追記した。追加 0 件。
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-002、AC-003、AC-015、AC-018、FR-005、AC-004、AC-025。文面は変えていない。

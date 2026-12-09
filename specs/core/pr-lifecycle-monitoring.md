@@ -2,7 +2,7 @@
 id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -14,73 +14,84 @@ supersedes_issues:
 
 # PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 
-> 転記注記: 原典は Issue #3835 の本文格納型 SPEC（spec=本文、plan=コメント ID 5486439543）。本文には 2026-09-07 の FR-5735 追補（#5735 対応）と、2026-09-11 の Addendum（AC-12〜AC-17、PM ready 化権限と draft 化抑止）が含まれ、本転記はその統合状態を転記する。FR-001〜FR-008 は原典 ID を保持し、原典 AC-1〜AC-17 を AC-001〜AC-017 へ対応づけた（原典のチェック欄は持ち越さない）。原典 AC-5735-1〜AC-5735-4 は AC-5735-1〜AC-5735-4 として ID を保持する。原典の成功基準は AC-001〜AC-017 に包含される要約として扱った。原典に独立した非機能要件の節はないため「なし」と明記する。状態注記: Issue は completed でクローズ。原典 AC-3〜AC-10・AC-12〜AC-17 は未チェックのままクローズされており、本転記はその状態をそのまま保持する（達成済みとは記録しない）。原典の関連 Issue #4141 の節は散文要件であり、FR 化せず振る舞いに要約した。その節の受け入れは AC-012 の前提条件として #4141 側に残る。#5108（PR 操作の権限が PM に無く、毎回 owner へエスカレーションされる）の節は問題記録であり、受け入れは #5108 が保持する。
+> 転記注記: 原典は Issue #3835（題名「SPEC: 【#3781 後継】PR ライフサイクル監視 — 分類を機械化し、全緑 Draft の Ready 化まで PM が自動で進める」、2026-09-01 起票、本文の最終更新 2026-10-19）の本文格納型 SPEC（spec=本文、tasks=本文、plan=コメント ID 5486519121）。本文には 2026-09-11 の Spec Addendum（オーナー裁定 案 A、AC-12〜AC-17）と、後から追記された「Issue #4141」「Issue #5108」「Issue #5735」の各節（FR-5735、AC-5735-1〜AC-5735-4 を含む。Issue #5735 の起票は 2026-10-18）が含まれ、本転記はその統合状態を転記する。FR-001〜FR-008 と FR-5735 は原典 ID を保持し、原典 AC-1〜AC-17 を AC-001〜AC-017 へ対応づけた。原典 AC-5735-1〜AC-5735-4 は ID を保持する。原典のチェック欄は持ち越さない。現在の原典では AC-1・AC-2・AC-11 がチェック済み、AC-3〜AC-10・AC-12〜AC-17・AC-5735-1〜AC-5735-4 は未チェックである（tasks 側は T-4141-3 と T-5735 系を除きチェック済み）。Issue は completed でクローズ済み（2026-09-21）。原典の「Issue #4141」「Issue #5108」の節は FR／AC の番号を持たない散文であり、振る舞いへ原文で転記した。原典の成功基準は振る舞いへ原文で転記した。原典に用語（ユビキタス言語）の節と独立した非機能要件の節はないため「なし」と明記する。設計は plan（コメント ID 5486519121）から転記した。
 
 ## 目的と対象範囲
 
-PM は PR の状態を把握する手段を持たない。実測（2026-08-31、PR #3832 に対して）: PR #3832 は created → CI passed → auto-merge enabled → merged と正常に進んだのに、PM は 4 回の報告で 4 回とも「CI がまだ実行中です」と答え、根拠は `execution.status` の plan output だけだった。PR が生まれた後の一切（CI 結果、reviewable 状態、マージ可否、コンフリクト、auto-merge の armed/merged）は PM から見えない。さらに gwt の自動化が作った PR は #3706（SPEC）が前提とする「エージェント本人が `gh pr view` で確認する」手順を踏まないため、その PR は誰からも監視されない。
+Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが、PM が判断に必要な情報を `pr.list` が返さないため、毎周回 PM が git を手で叩いて補完している。本仕様は不足情報を API 側に持たせ、全緑 Draft の Ready 化までを PM の自動処置として確定する。
 
-欠陥の実証: #3757（Issue Monitor 無効時の自己回復）の Phase 1 テストが欠けたまま PR が作られ、CI が `test` ジョブで赤になった（`test_monitor_disabled_does_not_auto_start_or_scan: assertion left == right failed, left: Some((...)), right: None`）。この赤は PM が観測できなかったため、ユーザーがスクリーンショットで指摘するまで放置された。
+現状の欠陥（2026-08-31 実測）。open PR 3 件（#3726 / #3598 / #3593）を PM が棚卸しした際に必要だった手作業は次のとおり。
 
-背景の訂正（2026-08-31 21:14、実測）: #3706 の AC-2/AC-5 が前提とした「PR 作成経路は `pr.create` のみ」も「`gh pr create` が deny される」も誤りだった。deny 規則は `pretooluse-policy` の Bash 許可ポリシーにのみあり、Managed Hook の `tool_policy`（`gwtd` 側）には PR 作成の deny が無い。`pr.create` が失敗する Issue では agent が raw `gh pr create` にフォールバックして成功し、PR #3840/#3841 はこの経路で生まれた。この訂正は前提を弱めるのではなく強める: 監視を `pr.create` の operation 結果に結びつける設計は経路依存で壊れるため、本仕様の監視対象は「GitHub 上に存在する PR」そのものでなければならない。
+| 不足情報 | PM が代わりにやったこと |
+| --- | --- |
+| head branch が返らない | `pr.list` / `pr.view` のどちらにも head ref が無い。#3726 の owner を特定するため、remote の `work/*` を 789 本列挙し、tip commit の subject を PR title と照合して `work/issue-3712` だと突き止めた |
+| owner Issue が返らない | `closing_issues` が 3 件とも空。PR 本文の `Closes #N` が無い PR では owner が辿れず、誰を再起動すべきか分からない |
+| CONFLICTED の中身が返らない | `mergeable: CONFLICTING` としか分からない。PM が `git merge-tree --write-tree --name-only` を手で実行して衝突ファイルを列挙した（#3593 は 13 ファイル、#3726 は 10 ファイル、#3598 は 4 ファイル） |
+| base からの遅れが返らない | #3726 が 265 コミット遅れであることは `git rev-list --count` を叩いて初めて分かった |
+| CI summary が誤解を招く | `ci: PENDING` は SKIPPED があるだけで全緑のことがある。個別 state を数えないと判別できない（#3831 が実例） |
 
-本仕様は 3 つの欠落を対象とする。(1) 観測の欠落: gwt backend が PR 状態を読む operation を持たない。(2) 検知の欠落: CI 失敗やコンフリクトのような異常を PM が周回ごとに知る仕組みが無い。(3) 保証の欠落: PR が作られた時点で誰かが監視責任を持つ契約が無い。
+この手作業は毎周回発生し、しかも `gh` 系コマンドは PM セッションで hook により禁止されているため、代替経路の発明に時間を取られる。
+
+2026-09-11 の Spec Addendum（オーナー裁定）の根拠となった 2026-09-10 の実測: open PR 25 本（BEHIND 20 / CONFLICTED 4 / IN-PROGRESS 1）、全チェック緑 18 本（BEHIND でないのは #4246 の 1 本のみ）、最長滞留は PR #4144 の 27 時間・50 サイクル無変化、CI 実行中 0 本。「Draft で作って終わり」になり、次の一手を打てる主体が存在しなかった。agent は規約で Ready 化せず、PM は権限未定かつ `update-branch` の手段も無く、オーナーは何が確認待ちかを列挙できない（`deferred_user_verification` 未実装）。
 
 ## 対象外
 
-- マージ実行そのもの（auto-merge 有効化・マージ・ブランチ削除）は既存の仕組みの責務であり、本仕様は監視のみを扱う。
-- CI 失敗の自動修正は行わない。PM が Issue へ戻して再計画する経路を用意するに留まる。
-- PR レビューの自動生成（コードレビューコメント）は対象外。
+- auto-merge workflow の挙動変更（ラベルを見ない件）は別 owner。
+- CI 自体の安定化（flake 対策）は本仕様の範囲外。
+- （2026-09-11 追加）マージそのものの自動化は含めない。本仕様は Ready 化までを担当し、実際のマージは `auto-merge.yml` と既存の保護ルールに委ねる。
 
 ## 用語
 
-- **PR ライフサイクル**: PR の作成から CI 結果確定・レビュー・マージまたはクローズまでの状態遷移。
-- **健全な停滞**: draft 状態で `updated_at` が進んでいない PR のうち、正当な理由（実装中・判断待ち）で止まっているもの。
+なし（原典に用語の節はない）。
 
 ## 振る舞い
 
-- シナリオ 1: エージェントが PR を作成した。PM が次の周回で PR 一覧を読み、PR 番号・対象 Issue・状態を把握して報告に含める。
-- シナリオ 2: PR の CI が失敗した。PM は次の周回で異常として検知し、失敗したジョブ名と失敗テスト名を添えて、対象 Issue への差し戻しを提案する。
-- シナリオ 3: PR がコンフリクトを起こした。PM は「マージ不可・要 rebase」と報告する。自動 rebase はしない。
-- シナリオ 4: PM が `pr-monitor-status` で監視状態を照会する。PR の状態と健全性が返り、未完了の CI は `pending` として返る。PM は推測で「CI 実行中」と報告しない。
-- Issue #4141 の節（散文要件）: PR #4118 のような「PR はマージされたが Issue が open のまま残る」不整合を防ぐため、Issue の close は本文の文言ではなく PR の merged 状態という観測で決める。close 候補は Issue 一覧に載せ、PM が close する。マージされた PR は、その時点で自動的に close されるのではなく、候補として提示される。close の実行は PM の明示的な行為である。`pr-monitor-status` は close 候補を報告に含める。マージされた PR に紐づく Issue が open のままである状態を、PM が「マージ済みだが Issue は open のまま」と報告できる。
-- #5108 の節（問題記録）: PR 操作の権限が PM に無いため、auto-merge の有効化・PR の close 等が毎回 owner へエスカレーションされる。本仕様の範囲ではこの記録を保持し、受け入れは #5108 が持つ。
+- シナリオ 1（全緑 Draft が自動で Ready になる）: Draft PR の CI が individual state で FAILURE 0 / IN_PROGRESS 0、CodeRabbit 完了、unresolved thread 0。PM は `pr.list` の分類だけを見て `pr.ready` を実行し、担当 agent の復帰を待たない。
+- シナリオ 2（conflict の中身が最初から分かる）: CONFLICTED の PR について、`pr.list` が衝突ファイル一覧と base からの遅れコミット数を返す。PM は git を叩かずに「機械的に解けるか / 設計判断が要るか」を判定し、後者はユーザーへ提案する。
+- シナリオ 3（owner 不在 PR の担当が分かる）: PR から head branch と owner Issue が返るため、PM は `work/issue-N` から owner を即座に特定し、その Issue を requeue して再起動できる。
+- シナリオ 4（誤って生きた作業を閉じない）: PM は PR を close しない。stale / 全面 conflict の PR は分類と根拠を添えてユーザーへ提案し、裁定を待つ。
+- 成功基準（原典）: PM が open PR の棚卸しで git コマンドを一切実行しない。全緑 Draft が担当 agent の復帰を待たずに Ready 化される。PM が PR を勝手に close しない。
+- 2026-09-11 Spec Addendum の裁定: オーナーの問いは「自動実行の PR を Draft にするなら、誰が Ready 化を承認するのか。ユーザーなら結局マージされないのではないか。それは PM の役割なのに gwt に機能が無い」。裁定は案 A。機械的に確認できる条件が揃った場合に限り、PM が Ready 化してよい。ユーザーの視覚確認は「UI 変更があり、かつ agent の headed E2E が pass でない」場合に限定する。
+- 2026-09-11 Spec Addendum が確定した接続: 原典 AC-6 / AC-7 は既にこの設計だったが、本仕様の起票（2026-08-31）の後に autonomous execution の `deferred` 規約が追加された（Issue #4001 / #4217、2026-09-06）ため、両者の接続が未定義になっていた。AGENTS.md は「deferred (autonomous execution) の PR は Ready にしない」とし、AC-6 / AC-7 は「全緑 Draft は PM が Ready 化する」とする。自動実行の PR は全部 deferred なので、このままだと AC-7 が発動しない。確定: `deferred` は「ユーザーの視覚確認を経ていない」という事実の記録であり、Ready 化の禁止そのものではない。追加の受け入れ基準（AC-012〜AC-017）の条件が機械的に満たされるとき、PM は `deferred` のまま Ready 化してよい。
+- Issue #4141 の節（既存 PR 状態フィールドの正当性）: StatusContext は state、CheckRun は status/conclusion から共通 CI 判定を行う。SUCCESS / SKIPPED / NEUTRAL は成功、実行中や結果欠落は PENDING、空 rollup は UNKNOWN とし、一覧と詳細の判定を一致させる。SKIPPED 自体ではなく StatusContext の conclusion 欠落が恒久 PENDING の原因である。closing refs が空の場合は branch 由来 owner の GitHub state を一括取得し、PR updatedAt に依存せず一覧 TTL ごとに再確認する。owner 取得は既存 hydration 枠の内数として通常最大 31 call（legacy list fallback 時 32）、TTL 内 0 call を維持し、GraphQL 実 cost/remaining を既存 BudgetLedger で精算する。定常 light read は owner 再確認により 1→2 call となる。個別 CI 件数集計や期待チェック網羅性に基づく Ready 判定はこの修正の対象外。実装対象は `crates/gwt-git/src/pr_status.rs`。
+- 2026-09-29 の AC-11 実測証跡（Issue #4529）: <https://github.com/akiojin/gwt/issues/4529#issuecomment-5877867780>。PM が実 PR 3 件を `pr.list` 行のみで triage、補完 git/gh 呼び出し 0 回。原因診断は測定区間外。
+- Issue #5108 の節（`pr.checks` の要約と明細の一致）: 既存の CI individual-state 契約を `pr.checks` に適用する。要約は表示する check 明細の同じ snapshot から既存集計で導出し、QUEUED / IN_PROGRESS / PENDING / WAITING / REQUESTED があれば PENDING と未完了件数を返す。未完了行すべての required metadata が既知なら required の未完了件数も表示し、不明な未完了行がある場合は件数を省略して推測しない。GitHub mergeStateStatus を Merge 表示の正本とし、BLOCKED / BEHIND / UNSTABLE を MERGEABLE と表示しない。`gh pr checks` の exit 8 は未完了結果として読み取る。canonical JSON envelope は同じ summary / ci_status / merge_status / check_counts を data に返し、既存 output の text は保持する。受け入れ基準と配送 owner は Issue #5108 の AC-1〜4。本修正は読み取り要約だけを対象とし、PM guidance / Ready 判定 / merge queue / auto-merge / GUI / 共通 CI classifier を変更しない。required membership を知るためだけの追加 GitHub read は行わない。
 
 ## 機能要件
 
-- **FR-001**: 新 operation `pr.list`（または同等名）を追加する。オープンな PR の一覧と、各 PR の状態（CI 結果・レビュー状態・マージ可能性・auto-merge 状態・draft か否か）を返す。
-- **FR-002**: `pr.list` の対象は GitHub 上に存在する PR そのものであり、gwt の operation 経由で作られたかどうかを問わない。
-- **FR-003**: CI が失敗した PR は、失敗ジョブ名と失敗テスト名を含む異常として区別して返す。
-- **FR-004**: コンフリクト状態の PR は「マージ不可」として区別して返す。
-- **FR-005**: PM の毎周回の定型業務に PR 監視を含める。異常のある PR は報告に必ず含め、正常な PR は件数のみでよい。
-- **FR-006**: PR が作成された時点で、その PR は PM の監視対象に自動的に入る。作成経路（`pr.create` / raw `gh pr create` / 人手）を問わない。
-- **FR-007**: `pr.list` は GUI event-loop が飽和していても応答する。大量の PR を返す場合でも、PR 状態の取得に GUI のレンダリング経路を経由しない。
-- **FR-008**: PM が「CI がまだ実行中です」と報告するのは、`pr.list` が当該 PR の CI 状態を `pending` と返した場合に限る。推測による報告を禁止する。
-- **FR-5735**: （#5735 追補）PR #5700 が draft のまま放置され、レビュー・マージへ進まなかった問題への対処。PM は draft PR を検知し、ready 化の判断材料（CI 状態・レビュー状態・変更内容の要約）を提示する。draft のまま一定期間変化が無い PR は「健全な停滞」かどうかの判定対象とする。
+- **FR-001**: `pr.list` / `pr.view` が head branch 名を返す。
+- **FR-002**: owner Issue を返す。`closing_issues` が空の場合は head branch 名からの導出（`work/issue-N` → #N）を fallback として使い、導出したことを示す。
+- **FR-003**: CI 状態は summary だけでなく individual state の集計（SUCCESS / FAILURE / SKIPPED / IN_PROGRESS の件数）を返す。
+- **FR-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す。
+- **FR-005**: `lifecycle` の分類に、PM が自動処置してよい `READY_TO_PROMOTE`（全緑 Draft）を追加する。
+- **FR-006**: gwt-pm skill に「`READY_TO_PROMOTE` の PR は PM がユーザー確認なしに `pr.ready` を実行する」を定型業務として記載する。
+- **FR-007**: conflict 解消と PR の close は PM の自動処置に含めない。分類と根拠を添えた提案までとし、実行はユーザー裁定後とする。
+- **FR-008**: 提案フォーマットを定める。最低限「PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨」を含める。
+- **FR-5735**: （Issue #5735: PR inventory freshness）Live inventory uses the current open PR set and excludes rows explicitly marked MERGED/CLOSED. Cached rows lacking a state remain compatible. A budget-throttled snapshot is visibly stale on every row, cannot recommend an executable owner relaunch or PR mutation, and cannot establish that a branch has no open PR. Stale reads do not advance lifecycle history. TTL reuse and existing GitHub budget limits remain unchanged.
 
 ## 受け入れ基準
 
-- **AC-001**: `pr.list` が 1 回の呼び出しでオープンな PR の一覧と各 PR の状態（CI・レビュー・マージ可能性・auto-merge・draft）を返す（検証方法：原典 AC-1）。
-- **AC-002**: CI が失敗した PR が失敗ジョブ名・失敗テスト名付きで異常として区別される（検証方法：原典 AC-2）。
-- **AC-003**: コンフリクト状態の PR が「マージ不可」として区別される（検証方法：原典 AC-3）。
-- **AC-004**: raw `gh pr create` で作られた PR も監視対象に含まれる（検証方法：原典 AC-4）。
-- **AC-005**: PM が PR の状態を報告する際、その根拠が `pr.list` の出力である（検証方法：原典 AC-5）。
-- **AC-006**: CI が `pending` でない PR について PM が「CI 実行中」と報告しない（検証方法：原典 AC-6）。
-- **AC-007**: draft PR が一覧に含まれ、draft であることが明示される（検証方法：原典 AC-7）。
-- **AC-008**: `pr.list` が GUI event-loop 飽和時にも応答する（検証方法：原典 AC-8）。
-- **AC-009**: PR 作成直後の周回で、その PR が PM の監視対象として現れる（検証方法：原典 AC-9）。
-- **AC-010**: マージ済み PR に紐づく Issue が open の場合、close 候補として報告される（検証方法：原典 AC-10、#4141 節）。
-- **AC-011**: close 候補の提示だけでは Issue は close されず、PM の明示的な行為でのみ close される（検証方法：原典 AC-11）。
-- **AC-012**: （Addendum、2026-09-11 PM 裁定）PM が PR を ready 化（draft 解除）できる権限を持つ。ready 化は PM の判断で行い、owner の承認を要しない（検証方法：原典 AC-12）。前提条件: #4141 の close 候補の仕組みが動作していること。
-- **AC-013**: （Addendum）PM が ready 化した PR が、自動的に draft へ戻されることがない（検証方法：原典 AC-13）。
-- **AC-014**: （Addendum）draft 化の抑止は、draft へ戻す自動処理が存在しないことで保証される（検証方法：原典 AC-14）。
-- **AC-015**: （Addendum）PR の更新ブランチ（update-branch）操作が PM の権限範囲に含まれる（検証方法：原典 AC-15）。
-- **AC-016**: （Addendum）PR の状態遷移（draft → ready 等）が PM の監視で観測できる（検証方法：原典 AC-16）。
-- **AC-017**: （Addendum）ready 化の判断材料として CI 状態・レビュー状態が PM に提示される（検証方法：原典 AC-17）。
-- **AC-5735-1**: draft のまま放置された PR が PM の報告に現れる（検証方法：原典 AC-5735-1）。
-- **AC-5735-2**: draft PR について ready 化の判断材料（CI 状態・レビュー状態・変更要約）が提示される（検証方法：原典 AC-5735-2）。
-- **AC-5735-3**: 健全な停滞と判定された draft PR は異常として報告されない（検証方法：原典 AC-5735-3）。
-- **AC-5735-4**: draft PR の放置が解消される経路（ready 化または close）が PM の報告に含まれる（検証方法：原典 AC-5735-4）。
+- **AC-001**: `pr.list` / `pr.view` が head branch 名を返す（検証方法：原典 AC-1）。
+- **AC-002**: owner Issue を返す。`closing_issues` が空の場合は head branch の `work/issue-N` から導出し、導出元（確定 / 推測）を戻り値で区別できる（検証方法：原典 AC-2）。
+- **AC-003**: CI は individual state の集計を返し、SKIPPED のみで summary が PENDING になる状態を全緑と区別できる（検証方法：原典 AC-3）。
+- **AC-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す（検証方法：原典 AC-4）。
+- **AC-005**: 衝突計測は CONFLICTING の PR にのみ実行され、GitHub API リクエストを消費しない（検証方法：原典 AC-5）。
+- **AC-006**: `lifecycle` に `READY_TO_PROMOTE`（Draft かつ FAILURE 0 かつ IN_PROGRESS 0 かつ CodeRabbit 完了 かつ unresolved thread 0）が追加される（検証方法：原典 AC-6）。
+- **AC-007**: `pm_guidance.rs` に自動 `pr.ready` の定型業務が入り、parity テストが通る（検証方法：原典 AC-7）。
+- **AC-008**: PM 契約に PR を close する operation を追加しない（検証方法：原典 AC-8）。
+- **AC-009**: 提案フォーマット（PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨）が定義され parity テストで固定される（検証方法：原典 AC-9）。
+- **AC-010**: `pr.list` の毎周回リクエスト数が本修正の前後で増えていない（検証方法：原典 AC-10）。
+- **AC-011**: 実データの open PR 棚卸しで、PM が git コマンドを一切実行せずに分類できる（検証方法：原典 AC-11）。
+- **AC-012**: PM が Ready 化してよい条件を `READY_TO_PROMOTE` の定義に統合する。全条件が機械的に判定可能であること: 個別チェックに FAILURE 0 / queued・in_progress 0 / `mergeable == MERGEABLE`（BEHIND でない）/ unresolved review thread 0 / PR 本文に `Agent Visual Check: pass` または `n/a (no UI surface)`（検証方法：原典 AC-12）。
+- **AC-013**: `User Verification Result: deferred (autonomous execution)` の PR も、AC-12 を満たせば Ready 化できる。`deferred` 単独を Ready 化の拒否理由にしない。ただし `Agent Visual Check: fail(...)` の PR は Ready 化しない（UI 変更が未検証のため）（検証方法：原典 AC-13）。
+- **AC-014**: `pr.list` が `deferred_user_verification` を返す。現状は返らず、`include: ["body"]` を渡しても body すら返らない（2026-09-11 実測）。オーナーが「いま何が視覚確認待ちか」を列挙できること（検証方法：原典 AC-14）。
+- **AC-015**: `pr.update_branch`（または同等）を PM surface から実行できる。BEHIND は AC-12 の阻害要因であり、解消手段が無ければ AC-7 は永久に発動しない。衝突がある場合は拒否して CONFLICTED を返す（検証方法：原典 AC-15）。
+- **AC-016**: `update-branch` は直列化する。1 本マージすると open PR 全部が BEHIND に戻るため、`READY_TO_PROMOTE` に最も近い 1 本から順に処理し、fan-out しない（検証方法：原典 AC-16）。
+- **AC-017**: `default_action_executable` は、実際に呼び出せる operation が存在する場合にのみ true を返す。2026-09-10 時点では `update-branch` に対して true を返すが、該当 operation は存在しない（検証方法：原典 AC-17）。
+- **AC-5735-1**: Refresh replaces the old set, removes merged/closed PRs, and includes newly opened PRs.（検証方法：原典 AC-5735-1）
+- **AC-5735-2**: Throttled cache rows expose stale provenance and a non-executable recovery action; lifecycle history is unchanged.（検証方法：原典 AC-5735-2）
+- **AC-5735-3**: Stale inventory reports unlanded branch stocktake as unknown rather than false has_open_pr or zero branches; fresh/cache-within-TTL stocktake remains available.（検証方法：原典 AC-5735-3）
+- **AC-5735-4**: Existing TTL zero-call and hydration/budget tests pass; verified source is included by origin/develop.（検証方法：原典 AC-5735-4）
 
 ## 非機能要件
 
@@ -88,8 +99,28 @@ PM は PR の状態を把握する手段を持たない。実測（2026-08-31、
 
 ## 依存仕様
 
-なし。関連する既存 Issue: #3706（PR 作成と CI 確認の契約。本仕様はその前提の訂正を含む）、#4141（マージ済み PR と Issue close の不整合。AC-010〜AC-012 の前提）、#5108（PR 操作権限の PM への付与。問題記録として保持）、#5735（draft PR の放置。FR-5735 / AC-5735 の出典）。
+なし。原典の「依存」の節: Issue #4141 — `ci_status` が SKIPPED を PENDING に数える。これを直さないと AC-12 の「FAILURE 0 / 実行中 0」判定が集計から導けない。本仕様の前提条件。Issue #4248 — 集計と権威ある行の不一致（同系統）。原典の「吸収する既存 Issue」の節: Issue #3540（PR 作成後の delivery 監視が無主化する）— FR-005 / FR-006 が bounded polling 到達後の引き取り手を定める。
+
+## 設計
+
+原典 plan（コメント ID 5486519121）から転記する。
+
+- 方針: もっともシンプルな解として、新しい監視ループを作らず、既に PM が毎周回呼んでいる `pr.list` の戻り値を厚くするだけにする。PM 側の手作業（git 直叩き）は、すべて「返ってこない情報を自分で取りに行く」ことが原因なので、返せば消える。採用理由: 呼び出し回数を増やさず、PM 契約の変更も 1 箇所で済むため。
+- 取得層（`crates/gwt/src/cli/pr/`）: 既存の PR 取得に head branch と individual check state を追加する。GitHub API から 1 回で取れるため追加リクエストは発生させない。
+- 導出層: owner Issue を `closing_issues` → head branch の `work/issue-N` パターンの順で解決する。導出元を戻り値に含め、推測であることを呼び出し側が区別できるようにする。
+- 衝突計測層: `mergeable == CONFLICTING` のときだけ `git merge-tree --write-tree --name-only` 相当を実行し、衝突ファイル一覧と `rev-list --count` の遅れ数を返す。CONFLICTING でない PR には実行しない（コスト対策）。plan は `crates/gwt-core` に置くとしていたが、実装は `crates/gwt-git/src/merge_conflict.rs` に置いた（原典 tasks の 2026-09-19 実装メモ。PR 状態の計測であり `pr_status.rs` と同じ crate に置く方が依存が素直なため）。
+- 分類層: `lifecycle` に `READY_TO_PROMOTE` を追加する。判定は「Draft かつ FAILURE 0 かつ IN_PROGRESS 0 かつ CodeRabbit 完了 かつ unresolved thread 0」。
+- 契約層（`crates/gwt-skills/src/pm_guidance.rs`）: `READY_TO_PROMOTE` の自動 `pr.ready` と、close / conflict 解消の提案フォーマットを記載する。
+- GraphQL 予算への配慮: `pr.list` は PM が毎周回呼ぶため、リクエスト数を増やさないことを設計制約とする。individual check state と head branch は既存クエリのフィールド追加で取れる。衝突計測はローカル git のみで行い、API を消費しない。Issue #3821 が扱う GraphQL 予算枯渇と衝突しないことを確認する。
+- 権限の境界（FR-007 の構造的保証）: PM が close できてしまう経路を作らないため、`pr.close` 相当を PM 契約に追加しない。提案は Board / 会話への出力に留め、実行 operation を持たせない。
+- リスク: 衝突計測のコスト（大きなリポジトリで `merge-tree` が遅い可能性がある。CONFLICTING の PR にのみ実行し、件数は通常 1 桁なので許容範囲と判断する。計測が閾値を超えた場合はファイル一覧を省略して件数のみ返す）。owner 導出の誤り（branch 名からの導出は推測であり、branch 名が規約から外れた PR では誤る。導出元を戻り値に含めることで、PM が推測と確定を区別できるようにする）。
+- 2026-09-11 Plan Addendum（PM の Ready 権限、オーナー裁定 A）: 既存の「取得層 / 導出層 / 衝突計測層」に手を入れず、判定層と実行層を 1 つずつ足す。判定層は `READY_TO_PROMOTE` の述語に AC-12 の条件を統合する。入力は個別チェックの state・mergeable・unresolved thread・PR 本文の Agent Visual Check 行のみで、すべて `pr.list` / `pr.checks` の戻り値で足りる。実行層は `pr.update_branch` を追加し、BEHIND を解消できるようにする。GitHub の Update branch 相当で、衝突時は実行せず CONFLICTED を返す。新しい監視ループを作らない方針は維持する。
+- 実装順（Plan Addendum）: Issue #4141（`ci_status` の SKIPPED 誤算入）を先に直す。AC-12 の「FAILURE 0 / 実行中 0」を集計から導くため、集計が正しくないと判定層が書けない。
+- 直列化の置き場所（Plan Addendum）: AC-16 の直列化は PM 側の定型業務（`pm_guidance.rs`）に置く。operation 自体は 1 本ずつ実行するだけにし、「次にどれを update するか」の選択を guidance が持つ。理由: 1 本マージするたびに全 PR が BEHIND に戻るため、選択はその時点の状態に依存し、operation 側に固定できない。
+- 避ける設計（Plan Addendum）: `auto-merge.yml` を変更しない。autonomous PR を最初から Ready で作る案（C）は採らない（検証不十分な PR が auto-merge に乗るため。2026-09-10 に PR #4218 が誤って Ready 化され、PM が `pr.draft` で戻した実例がある）。マージ自体は自動化しない。
+- Issue #5735 の計画: prevent stale PR inventories from producing false PM actions while preserving budget-aware cache reuse. Use explicit stale degradation because it preserves the zero-call TTL and refusal contract. Add state filtering to the existing light query without extra calls. Skip stale history/branch classification, expose unknown branch stocktake in JSON, and retain fresh recovery. Preserve public `parse_pr_inventory_json_with` behavior for consumers that classify MERGED PRs; filter terminal rows only at the actual live inventory `parse_inventory_rows` and `cache.items` boundaries.
 
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #3835 から転記（#8148 第10弾）。Addendum（2026-09-11）と FR-5735 追補（2026-09-07）を含む統合状態を転記。
+- v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3835 の本文、設計は plan のコメント 5486519121）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-008 と FR-5735 の 9 件すべて、AC は AC-015 を除く 20 件、および目的・対象外・用語・振る舞い・依存仕様。転記注記の plan コメント ID と FR-5735 追補の日付も原典と合っていなかった）。

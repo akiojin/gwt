@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn rejected_disabled_scans_do_not_schedule_themselves() {
+    let _prefs_budget = pin_prefs_hang_guard();
     let _env = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

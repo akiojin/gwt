@@ -824,7 +824,13 @@ async fn request_window_list(
     ws_url: &str,
     project_root: &str,
 ) -> Result<Vec<PersistedWindowState>, String> {
-    request_window_list_with_timeout(ws_url, project_root, BACKEND_RESPONSE_TIMEOUT).await
+    request_window_list_with_timeout(
+        ws_url,
+        project_root,
+        BACKEND_RESPONSE_TIMEOUT,
+        BACKEND_RESPONSE_TIMEOUT,
+    )
+    .await
 }
 
 /// Fleet requests have one short absolute budget and never fall back to a
@@ -942,10 +948,15 @@ fn fleet_close_reply(value: &Value, request_id: &str, id: &str) -> Option<Result
     })
 }
 
+/// `response_timeout` bounds the lightweight `list_windows` round and
+/// `fallback_timeout` the compatibility round that follows it. Production
+/// passes the same budget for both; they are separate so a caller can wait the
+/// first round out without also racing the second round's reply.
 async fn request_window_list_with_timeout(
     ws_url: &str,
     project_root: &str,
     response_timeout: Duration,
+    fallback_timeout: Duration,
 ) -> Result<Vec<PersistedWindowState>, String> {
     let mut socket = connect_pane_websocket(ws_url).await?;
     send_frontend_event(&mut socket, json!({ "kind": "list_windows" })).await?;
@@ -980,7 +991,7 @@ async fn request_window_list_with_timeout(
     // budget, so only a backend that truly ignores the request pays the
     // second round and the heavier reply it triggers.
     send_frontend_event(&mut socket, json!({ "kind": "frontend_ready" })).await?;
-    next_workspace_windows_with_timeout(&mut socket, project_root, "pane list", response_timeout)
+    next_workspace_windows_with_timeout(&mut socket, project_root, "pane list", fallback_timeout)
         .await
 }
 
@@ -2354,6 +2365,10 @@ mod tests {
     use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     use super::*;
+
+    /// Upper bound for a wait whose verdict is the outcome, not the elapsed
+    /// time. It only keeps a wedged test from hanging.
+    const PANE_TEST_HANG_GUARD: Duration = Duration::from_secs(30);
 
     fn s(value: &str) -> String {
         value.to_string()
@@ -3860,29 +3875,35 @@ mod tests {
                     {
                         break;
                     }
+                    // test-hygiene: allow-short-duration Spacing of the fixture's unrelated frames; the client's own deadline decides.
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             });
 
-            let started = std::time::Instant::now();
-            let error = read_pane_snapshot_with_timeout(
-                &format!("ws://{address}/internal/pane-ws"),
-                project_root,
-                pane_id,
-                DEFAULT_READ_LINES,
-                Duration::from_millis(50),
+            // The mock keeps sending unrelated frames until the client hangs
+            // up, so a budget that restarted per frame would never expire.
+            // Returning at all is the verdict; the outer timeout only turns
+            // that hang into a failure.
+            // test-hygiene: allow-wall-clock-deadline Hang guard; a per-frame budget never returns under the mock's endless frames.
+            let error = tokio::time::timeout(
+                PANE_TEST_HANG_GUARD,
+                read_pane_snapshot_with_timeout(
+                    &format!("ws://{address}/internal/pane-ws"),
+                    project_root,
+                    pane_id,
+                    DEFAULT_READ_LINES,
+                    // test-hygiene: allow-short-duration Absolute budget the read waits out; the mock never completes the sync, so a longer value only slows the test.
+                    Duration::from_millis(50),
+                ),
             )
             .await
+            .expect("unrelated frames extended pane.read beyond its budget")
             .expect_err("missing completion must hit the absolute deadline");
             server.await.expect("pane deadline mock task");
 
             assert!(
                 error.starts_with("pane read: pane_sync_incomplete"),
                 "{error}"
-            );
-            assert!(
-                started.elapsed() < Duration::from_millis(500),
-                "unrelated frames extended pane.read beyond its budget"
             );
         });
     }
@@ -4077,6 +4098,9 @@ mod tests {
             let error = request_window_list_with_timeout(
                 &format!("ws://{address}/internal/pane-ws"),
                 "/repo/project",
+                // test-hygiene: allow-short-duration Budget both rounds wait out against a mock that stays silent until released; a longer value only slows the test.
+                Duration::from_millis(20),
+                // test-hygiene: allow-short-duration Same waited-out budget for the fallback round.
                 Duration::from_millis(20),
             )
             .await
@@ -4230,7 +4254,11 @@ mod tests {
             let windows = request_window_list_with_timeout(
                 &format!("ws://{address}/internal/pane-ws"),
                 project_root,
+                // test-hygiene: allow-short-duration Light-route budget the client waits out; the old backend never answers `list_windows`, so a longer value only slows the test.
                 Duration::from_millis(50),
+                // The fallback round's reply is what the test asserts on, so it
+                // is bounded by a hang guard, not by the budget waited out above.
+                PANE_TEST_HANG_GUARD,
             )
             .await
             .expect("pane list must answer through the compatibility fallback");
@@ -5064,6 +5092,7 @@ mod tests {
                     {
                         break;
                     }
+                    // test-hygiene: allow-short-duration Spacing of the fixture's unrelated frames; the client's own deadline decides.
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             });
@@ -5127,23 +5156,27 @@ mod tests {
             let (mut socket, _) = connect_async(format!("ws://{address}/internal/pane-ws"))
                 .await
                 .expect("connect flood websocket");
-            let started = std::time::Instant::now();
 
-            let error = wait_for_pane_close_acceptance(
-                &mut socket,
-                "expected-request",
-                "tab-self::agent-self",
-                Duration::from_millis(50),
+            // The mock floods unrelated frames until the client hangs up, so a
+            // deadline that restarted per frame would never expire. Returning
+            // at all is the verdict; the outer timeout only turns that hang
+            // into a failure.
+            // test-hygiene: allow-wall-clock-deadline Hang guard; a per-frame deadline never returns under the mock's flood.
+            let error = tokio::time::timeout(
+                PANE_TEST_HANG_GUARD,
+                wait_for_pane_close_acceptance(
+                    &mut socket,
+                    "expected-request",
+                    "tab-self::agent-self",
+                    // test-hygiene: allow-short-duration Absolute deadline the wait exhausts; the mock never sends the acceptance, so a longer value only slows the test.
+                    Duration::from_millis(50),
+                ),
             )
             .await
+            .expect("absolute deadline was extended by unrelated traffic")
             .expect_err("unrelated frames must not extend the absolute deadline");
 
             assert!(error.contains("timed out"), "{error}");
-            assert!(
-                started.elapsed() < Duration::from_millis(500),
-                "absolute deadline was extended by unrelated traffic: {:?}",
-                started.elapsed()
-            );
             drop(socket);
             server.abort();
             let _ = server.await;

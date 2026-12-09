@@ -9491,7 +9491,7 @@ impl AppRuntime {
                     .windows
                     .iter()
                     .filter(|window| window.preset.requires_process())
-                    .map(move |window| {
+                    .filter_map(move |window| {
                         let window_id = combined_window_id(&tab.id, &window.id);
                         // The pane exists before its provider Session is saved. Keep
                         // that materialization visible to the Monitor during bootstrap.
@@ -9499,6 +9499,14 @@ impl AppRuntime {
                             &window_id,
                             &tab.project_root,
                         );
+                        if pending
+                            .is_some_and(|feedback| feedback.pending_review_dispatch.is_some())
+                            && window.session_id.is_none()
+                        {
+                            // The review reservation already covers this window.
+                            // Binding the placeholder would prevent exact deferral.
+                            return None;
+                        }
                         let (session_issue, monitor_owned) = window
                             .session_id
                             .as_deref()
@@ -9516,7 +9524,7 @@ impl AppRuntime {
                             .and_then(|context| context.issue_monitor_issue_number)
                             .or(window.linked_issue_number)
                             .or(session_issue);
-                        gwt::IssueMonitorWindowObservation {
+                        Some(gwt::IssueMonitorWindowObservation {
                             monitor_owned: pending.is_some_and(|context| {
                                 context.issue_monitor_issue_number.is_some()
                             }) || monitor_owned,
@@ -9540,7 +9548,7 @@ impl AppRuntime {
                             issue_number,
                             status: window.status,
                             window_id,
-                        }
+                        })
                     })
             })
             .collect();
@@ -16851,8 +16859,16 @@ impl AppRuntime {
                         Some(failure.detail),
                     ),
                 Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => {
-                    let mut events =
-                        self.owner_launch_failure_feedback_events(&context, &window_id, &detail);
+                    let deferred_review = self
+                        .pending_launch_feedback_contexts
+                        .get(&window_id)
+                        .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
+                        .filter(|_| gwt::machine_agent_admission::is_auto_capacity_hold(&detail));
+                    let mut events = if let Some(dispatch) = deferred_review {
+                        self.defer_issue_monitor_review_dispatch_events(&context, dispatch)
+                    } else {
+                        self.owner_launch_failure_feedback_events(&context, &window_id, &detail)
+                    };
                     events.extend(self.apply_owner_window_removed_projection(&context, &window_id));
                     events
                 }

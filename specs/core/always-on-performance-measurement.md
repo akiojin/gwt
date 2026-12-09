@@ -2,7 +2,7 @@
 id: always-on-performance-measurement
 title: 常時パフォーマンス計測基盤 — UI 応答・operation 実行時間・メモリの永続計測とパフォーマンスバジェット
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -34,6 +34,7 @@ gwt には計測基盤が部分的にしか存在しない。Runtime Health poll
 - violation からの Issue 自動起票
 - 既存ログ・過去データの遡及分析やインポート
 - SQLite 等の DB 導入（DB なし設計方針を維持し、JSONL のみ）
+- 2026-09-09 Amendment の境界: #4143 の復元ポリシー変更を本 PR に混在させない（#4143 は復元対象選別の独立した後続・関連 owner）
 - #4292 Amendment の対象外: GUI、個別処理の高速化、既存ログの再計算
 - #5230 slice の対象外: PM/Monitor/execution authority 契約や frontend presentation の変更
 
@@ -50,7 +51,7 @@ gwt には計測基盤が部分的にしか存在しない。Runtime Health poll
 
 Primary User Story（原典）: gwt の開発者・ユーザーは、gwt を普段どおり使っているだけで UI の反応速度・アクションの実行速度・メモリ使用量が自動で記録され、あとから「どこがいつから遅くなったか」を数値で確認できる。基準を下回る劣化は CI で develop 到達前に落ち、実環境でのみ現れる劣化は violation として記録され PM が根拠付きで Issue 化できる。具体的な受け入れシナリオは受け入れ基準 AC-001〜AC-007 のとおり。
 
-起動フェーズ計測（2026-09-09 Amendment）の振る舞い: 起動後に直近の起動内訳を問い合わせると、同一プロセス起動 ID に属するフェーズだけが返り、復元件数と各フェーズの開始オフセット・所要時間を比較できる。初回描画、canvas-ready、復元キュー drain、PTY 作成、入力可能時刻を区別し、ユーザーが実際にキーを押すまでの待ち時間を time-to-interactive に含めない。復元ターミナルでは frontend の初回 fit 完了と backend の入力受付用 PTY writer 登録の両条件が成立した時刻を記録し、未成立は未計測として表す。
+起動フェーズ計測（2026-09-09 Amendment）の振る舞い: 起動後に直近の起動内訳を問い合わせると、同一プロセス起動 ID に属するフェーズだけが返り、復元件数と各フェーズの開始オフセット・所要時間を比較できる。初回描画、canvas-ready、復元キュー drain、PTY 作成、入力可能時刻を区別し、ユーザーが実際にキーを押すまでの待ち時間を time-to-interactive に含めない。復元ターミナルでは frontend の初回 fit 完了と backend の入力受付用 PTY writer 登録の両条件が成立した時刻を記録する。通知の到着順に依存せず、未成立は未計測として表す。初回描画は初回 workspace 表示後の描画機会を確認して通知する。従来の canvas bounds 通知を描画完了と読み替えない。ブラウザが接続されない起動や index 未準備は欠測を明示する。
 
 ## 機能要件
 
@@ -72,9 +73,9 @@ Primary User Story（原典）: gwt の開発者・ユーザーは、gwt を普�
 - **FR-016**（同 Amendment）: process start → first frame の予算は復元 0 件で 2000ms、復元ありで 5000ms。従来の canvas-ready 3000ms は異なる指標として区別する。TTI の改善前後も必ず記録し、実測前に原因や達成値を推定しない
 - **FR-017**（同 Amendment）: 改善前のフェーズ実測から 100ms 以上の同期 I/O を特定し、その処理だけを非同期化または遅延化する。復元選別 → generation reaper → monitor dispatch の正しさを維持する
 - **FR-018**（2026-09-28 front door 予算、#4730。転記時に付番）: Windows の isolated HOME / 1500 sessions / 300 worktrees fixture で、process_start→tray_ready は p95 <= 2000ms、tray Open→受付（browser request または起動中表示）は p95 <= 500ms。起動後 0〜10 分の native event loop dispatch は各 500ms 以下。100ms を超えた未完了 handler は終了を待たず event 名付き watchdog 警告を記録する。起動 phase は git spawn 回数/所要時間も記録する。既存 first_frame / terminal budget は維持する。数値完了は同一 fixture の control/treatment と CI 回帰を必須とする
-- **FR-019**（#5230、転記時に付番）: 5 秒間 active な dispatch は、handler が返る前に host-scoped な `errors.list` 診断を記録する。既存の 100ms timing 警告は維持する。durable row は dispatch variant、開始・検出時刻、monotonic 経過時間、GUI PID とコンパイル済み version、プロセス RSS と計測済み CPU sample（サンプリング間隔つき）を同定する。プロセス資源は runtime tree 全体ではなく GUI プロセスを記述する。入力ペイロード・端末内容・資格情報・プロジェクトパスは採取しない。既存の dispatch watchdog を拡張し、新しい定期 resource poller は導入しない（定期資源の owner は既存 health poller）
-- **FR-020**（#5230 diagnostic reliability、2026-10-11。転記時に付番）: 初回の 100ms tracing 警告は、logging subscriber がブロックしても watchdog が 5 秒の durable 報告へ到達することを妨げてはならない。Dispatch timing 警告は bounded で nonblocking な handoff で単一の warning worker へ渡し、watchdog を唯一の observer かつ on-demand resource sampler として維持する。GUI は shutdown 時に warning worker を待たない
-- **FR-021**（#5230 diagnostic ledger contention、2026-10-13。転記時に付番）: on-demand stall の append は、他の errors.lock holder を無期限に待ってはならない（watchdog shutdown が observer を join するため）。append 直前に既存 ScopedOperationDeadline で 2 秒の lock-wait deadline を設定する。contention が deadline を超えたら失敗を bounded warning worker へ返し、別の worker・retry loop・polling source・共有 ledger policy の変更は導入しない。成功した host 永続化は引き続き必須
+- **FR-019**（#5230、転記時に付番）: A dispatch that remains active for five seconds records a host-scoped `errors.list` diagnostic before its handler returns. Preserve the existing 100ms timing warning. The durable row identifies the dispatch variant, start and detection times, monotonic elapsed duration, GUI PID and compiled version, process RSS and a measured CPU sample (with its sampling interval). Process resources describe the GUI process, not the entire runtime tree. Capture no input payload, terminal content, credential or project path. Extend the existing dispatch watchdog; introduce no new periodic resource poller. The existing health poller remains the periodic resource owner. A long-stall diagnostic may take an on-demand current-process sample on the watchdog thread, with explicit sampling timing. Establish a valid CPU counter baseline before timing the measured interval, including cold process counters on Windows; a busy-interval regression must reject a value averaged since boot. OS and ledger I/O must occur outside the mutex used by GUI dispatch guards so diagnostic work cannot create another UI stall. Fast dispatches must not create error records; long-stall reporting must continue after the existing initial timing warning.
+- **FR-020**（#5230 diagnostic reliability、2026-10-11。転記時に付番）: The initial 100ms tracing warning must not prevent the watchdog from reaching its five-second durable report when a logging subscriber blocks. Dispatch timing warnings through a bounded, nonblocking handoff to one warning worker; keep the existing watchdog as the only observer and on-demand resource sampler. The GUI must not wait for the warning worker during shutdown. A regression deliberately blocks the initial warning, advances the active dispatch duration, and proves durable reporting and guard completion still progress. This fixes AC-1 observation reliability; it is not proof of the original Windows freeze cause (AC-2/3). Changed-file boundaries remain unchanged.
+- **FR-021**（#5230 diagnostic ledger contention、2026-10-13。転記時に付番）: The on-demand stall append must not wait indefinitely for another errors.lock holder, because watchdog shutdown joins its observer. Set a two-second lock-wait deadline with the existing ScopedOperationDeadline immediately before append. If contention outlasts that deadline, return the failure to the bounded warning worker; do not introduce another worker, retry loop, polling source, or a shared ledger policy change. Existing successful host persistence remains required. This addresses AC-1 diagnostic reliability, not proof of the original freeze cause.
 
 ### #4292 Amendment: プロセスをまたぐ継続超過検知（実行 owner は #4292）
 
@@ -132,3 +133,4 @@ Issue #5230 slice の変更ファイル境界（原典）: `crates/gwt/src/dispa
 ## 変更履歴
 
 - 2026-12-04: Issue #3700 から転記（version 1, revision 1）
+- v2 r1（2026-12-08、#8149）：原典（Issue #3700 のコメント 5863106503）と照合し直した。FR-019〜FR-021 の 3 件を原典の全文（英文のまま）へ差し替えた（v1 の和訳は、on-demand sample と CPU counter baseline、GUI dispatch guard の mutex 外での I/O、fast dispatch の扱い、回帰試験の定め、AC-1 に限る旨の文が落ちていた）。振る舞いの起動フェーズ計測に、2026-09-09 Amendment の受け入れシナリオから落ちていた 1 句と 1 箇条を戻し、対象外に #4143 の境界を 1 項目足した。
