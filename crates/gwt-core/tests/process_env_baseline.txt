@@ -413,8 +413,6 @@ process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pm_reporting_recei
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pre_tool_use_keeps_recovery_reachable_for_stale_binding_without_a_host_bridge
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_delivers_the_registered_agents_personality
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_injects_standing_user_instructions_for_the_pm
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_legacy_pending_goal_when_started_from_subdirectory
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_pending_goal_from_dispatch_worktree
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_keeps_board_context_when_runtime_writer_deadline_expires
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_live_notification_observes_verified_delivery
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|warm_hook_p95
