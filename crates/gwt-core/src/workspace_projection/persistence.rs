@@ -10372,6 +10372,7 @@ fn close_projection_history_for_publication(
     let mut accepted = BTreeMap::new();
     let mut previous_snapshot = None;
     let mut previous_proof_bound = None;
+    let mut moved_boundary = None;
     if let Some(previous) = previous {
         let decoded = match serde_json::from_slice::<WorkItemsProjection>(previous) {
             Ok(raw) => Some(raw),
@@ -10393,7 +10394,7 @@ fn close_projection_history_for_publication(
                 Ok(()) => {
                     if inherit {
                         raw.compact_inline_events();
-                        inherit_compacted_close_events(
+                        moved_boundary = inherit_compacted_close_events(
                             projection,
                             &raw,
                             &old.events,
@@ -10417,6 +10418,22 @@ fn close_projection_history_for_publication(
     let count = |events: &ProjectedCloseEvents| events.values().map(BTreeMap::len).sum::<usize>();
     let inherited = count(&accepted);
     collect_projected_close_events(projection, &mut accepted)?;
+    // The proven closes this publication leaves behind: the next close
+    // recovery folds them again.
+    let mut not_carried = 0usize;
+    let mut not_carried_sample = None;
+    for (work, events) in previous_snapshot
+        .iter()
+        .flat_map(|snapshot| &snapshot.events)
+    {
+        let kept = accepted.get(work);
+        for id in events.keys() {
+            if !kept.is_some_and(|kept| kept.contains_key(id)) {
+                not_carried += 1;
+                not_carried_sample.get_or_insert((work, id));
+            }
+        }
+    }
     tracing::info!(
         inherit,
         previous_proof_bound = ?previous_proof_bound,
@@ -10425,10 +10442,17 @@ fn close_projection_history_for_publication(
             .map_or(0, |snapshot: &CloseProjectionSnapshot| count(&snapshot.events)),
         inherited,
         accepted = count(&accepted),
+        not_carried,
+        not_carried_sample = ?not_carried_sample,
+        moved_boundary = ?moved_boundary,
         "work close proof prepared for publication"
     );
     Ok((accepted, previous_snapshot))
 }
+
+/// How many compacted Works did not inherit, and the first one: its id, the
+/// published boundary and the boundary the new projection holds.
+type MovedCompactionBoundary = (usize, (String, UtcTimestamp, Option<UtcTimestamp>));
 
 fn inherit_compacted_close_events(
     projection: &WorkItemsProjection,
@@ -10436,7 +10460,8 @@ fn inherit_compacted_close_events(
     previous_proof: &ProjectedCloseEvents,
     raw_close_events: &ProjectedCloseEvents,
     accepted: &mut ProjectedCloseEvents,
-) {
+) -> Option<MovedCompactionBoundary> {
+    let mut moved = None;
     let mut current_by_id = HashMap::with_capacity(projection.work_items.len());
     for item in &projection.work_items {
         current_by_id.entry(item.id.as_str()).or_insert(item);
@@ -10445,11 +10470,14 @@ fn inherit_compacted_close_events(
         let Some(boundary) = old.events_compacted_through() else {
             continue;
         };
-        if current_by_id
+        let current = current_by_id
             .get(old.id.as_str())
-            .and_then(|item| item.events_compacted_through())
-            != Some(boundary)
-        {
+            .and_then(|item| item.events_compacted_through());
+        if current != Some(boundary) {
+            // Issue #8121: which Work stopped inheriting, and how its boundary
+            // differs from the published one.
+            let (count, _) = moved.get_or_insert((0usize, (old.id.clone(), boundary, current)));
+            *count += 1;
             continue;
         }
         let replayable = old
@@ -10471,6 +10499,7 @@ fn inherit_compacted_close_events(
             }
         }
     }
+    moved
 }
 
 fn prepare_work_items_publication(
