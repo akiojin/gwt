@@ -1134,9 +1134,8 @@ fn ephemeral_intake_session_stop_removes_clean_worktree_and_emits_no_paused_work
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1189,9 +1188,8 @@ fn ephemeral_intake_session_stop_keeps_dirty_worktree() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -1230,9 +1228,8 @@ fn ephemeral_intake_cleanup_keeps_worktree_when_codex_trust_cannot_be_revoked() 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -1267,9 +1264,8 @@ fn docker_ephemeral_intake_cleanup_removes_exact_host_trust_and_preserves_unrela
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", temp.path().join(".codex"));
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -3146,7 +3142,7 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let (owner, mut source, _) = managed_bound_resume_source(temp.path());
     source.restore_window_on_startup = true;
     source
@@ -3212,7 +3208,7 @@ fn production_bound_agent_launch_publishes_exact_runtime_and_natural_exit_retain
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let (owner, source, mut config) = managed_bound_resume_source(temp.path());
     let project = temp.path().join("repo");
     let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -3689,7 +3685,7 @@ fn production_bound_agent_launch_rejects_replaced_identity_without_runtime_sidec
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let (owner, source, _) = managed_bound_resume_source(temp.path());
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let runtime_path = gwt_agent::runtime_state_path(&sessions, &source.id);
@@ -4117,9 +4113,8 @@ fn app_runtime_agent_error_exit_promotes_exact_resume_failure_diagnostic() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _custom = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _home = ScopedGwtHome::set(temp.path());
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let (owner, probe, mut runtime, mut observed) = managed_exit_fixture(
         temp.path(),
         1,
@@ -5008,10 +5003,9 @@ fn provider_usage_limit_keeps_the_pane_out_of_the_done_state() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let codex_home = temp.path().join("codex-home");
-    let _codex_home = ScopedEnvVar::set("CODEX_HOME", &codex_home);
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", &codex_home);
     let repo = temp.path().join("quota-project");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
@@ -5096,7 +5090,7 @@ fn provider_usage_limit_keeps_the_pane_out_of_the_done_state() {
     )
     .unwrap();
     probe.with_agent_environment(|| {
-        let _thread = ScopedEnvVar::set("CODEX_THREAD_ID", &conversation);
+        let _thread = ScopedEnvOverride::set("CODEX_THREAD_ID", &conversation);
         gwt::daemon_runtime::handle_runtime_state(
             "SessionStart",
             &serde_json::json!({"session_id": conversation}).to_string(),
@@ -5207,7 +5201,8 @@ fn app_runtime_manual_launch_wizard_injects_hermes_launch_choices() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _hermes_home = ScopedEnvVar::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
+    let _hermes_home =
+        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
@@ -5234,9 +5229,9 @@ fn app_runtime_knowledge_launch_wizard_injects_hermes_launch_choices() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _hermes_home = ScopedEnvVar::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
+    let _home = ScopedGwtHome::set(temp.path());
+    let _hermes_home =
+        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -5280,7 +5275,8 @@ fn app_runtime_start_work_wizard_injects_hermes_launch_choices() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _hermes_home = ScopedEnvVar::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
+    let _hermes_home =
+        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
     let workspace_home = temp.path().join("workspace");
     let _ = init_managed_workspace_with_develop_worktree(&workspace_home);
     let tab = sample_project_tab(
@@ -5313,9 +5309,9 @@ fn app_runtime_issue_monitor_configure_profile_wizard_injects_hermes_launch_choi
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    let _hermes_home = ScopedEnvVar::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
+    let _home = ScopedGwtHome::set(temp.path());
+    let _hermes_home =
+        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);

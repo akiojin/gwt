@@ -1601,9 +1601,9 @@ impl WorktreeManager {
 }
 
 fn push_args_with_github_token_helper(push_refspec: &str) -> Vec<String> {
-    let token_env = if std::env::var_os("GH_TOKEN").is_some() {
+    let token_env = if gwt_core::env::var_os("GH_TOKEN").is_some() {
         Some("GH_TOKEN")
-    } else if std::env::var_os("GITHUB_TOKEN").is_some() {
+    } else if gwt_core::env::var_os("GITHUB_TOKEN").is_some() {
         Some("GITHUB_TOKEN")
     } else {
         None

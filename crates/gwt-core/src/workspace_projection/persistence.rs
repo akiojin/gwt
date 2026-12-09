@@ -4783,7 +4783,7 @@ fn decode_workspace_work_items(
 
 #[cfg(debug_assertions)]
 fn mark_playwright_work_items_decode_started(path: &Path) {
-    if std::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
+    if crate::env::var("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS").as_deref() != Ok("1") {
         return;
     }
     let directory = crate::paths::gwt_home().join("issue-3777-active-work-rendezvous");

@@ -1546,7 +1546,7 @@ fn launch_wizard_memory_cache_load_does_not_block_on_agent_detection() {
     // Agent detection runs on a worker thread, which a thread-local pin does
     // not reach; PATH stays a process-level write here.
     let _path = ScopedEnvVar::set("PATH", path_with_tool_parent(&gated_agy));
-    let _no_custom = ScopedEnvVar::set(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV, "1");
+    let _no_custom = ScopedEnvOverride::set(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV, "1");
     let sessions_dir = temp.path().join("sessions");
     fs::create_dir_all(&sessions_dir).expect("create sessions dir");
 
