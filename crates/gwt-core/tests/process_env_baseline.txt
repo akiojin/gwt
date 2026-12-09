@@ -413,8 +413,6 @@ process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pm_reporting_recei
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|pre_tool_use_keeps_recovery_reachable_for_stale_binding_without_a_host_bridge
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_delivers_the_registered_agents_personality
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|session_start_injects_standing_user_instructions_for_the_pm
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_legacy_pending_goal_when_started_from_subdirectory
-process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_appends_pending_goal_from_dispatch_worktree
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_keeps_board_context_when_runtime_writer_deadline_expires
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|user_prompt_submit_live_notification_observes_verified_delivery
 process-env-write|crates/gwt/src/cli/hook/event_dispatcher.rs|warm_hook_p95
@@ -663,7 +661,6 @@ process-env-write|crates/gwt/tests/hook_diagnostics_test.rs|hook_handler_failure
 process-env-write|crates/gwt/tests/hook_diagnostics_test.rs|pm_prompt_profile_records_receipt_failure_as_error
 process-env-write|crates/gwt/tests/hook_diagnostics_test.rs|user_prompt_submit_profile_is_content_free_and_uses_exact_allowlist
 process-env-write|crates/gwt/tests/hook_exit_codes_test.rs|event_dispatcher_keeps_blocked_stop_runtime_state_running
-process-env-write|crates/gwt/tests/hook_exit_codes_test.rs|event_dispatcher_non_blocking_events_are_silent_without_live_runtime
 process-env-write|crates/gwt/tests/hook_exit_codes_test.rs|event_dispatcher_preserves_pre_tool_use_block_json_contract
 process-env-write|crates/gwt/tests/hook_exit_codes_test.rs|grok_question_denial_exposes_the_handoff_reason_on_stderr
 process-env-write|crates/gwt/tests/hook_exit_codes_test.rs|stale_lane_file_does_not_alter_hook_dispatch_behavior
