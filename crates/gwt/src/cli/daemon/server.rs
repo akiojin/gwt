@@ -481,6 +481,21 @@ pub(crate) struct OwnerDaemonFixture {
 
 #[cfg(any(test, feature = "test-gh-guard"))]
 impl OwnerDaemonFixture {
+    /// SPEC #4740: an outcome fixture is not about how fast the prefs lock is
+    /// granted, so that deadline only guards a wedged lock. It is read on the
+    /// fixture owner's threads, where a test thread's pin cannot reach, so
+    /// each of those threads takes this pin. A test that is about the
+    /// deadline sets the process-wide override, which is left to win.
+    pub(crate) fn prefs_budget_pin() -> Option<gwt_core::deadline_budget::ScopedDeadlineBudget> {
+        gwt_core::env::var_os(&ISSUE_MONITOR_PREFS_BUDGET.env_var())
+            .is_none()
+            .then(|| {
+                gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
+                    &ISSUE_MONITOR_PREFS_BUDGET,
+                )
+            })
+    }
+
     pub(crate) fn bind(root: &Path, endpoint_path: &Path) -> Result<Self, String> {
         let scope = RuntimeScope::from_project_root(root, gwt_core::daemon::RuntimeTarget::Host)
             .map_err(|error| error.to_string())?;
@@ -496,6 +511,9 @@ impl OwnerDaemonFixture {
             uuid::Uuid::new_v4().to_string(),
             env!("CARGO_PKG_VERSION").into(),
         );
+        // The startup lease and the first authority attempt read the prefs
+        // budget on this thread, before the fixture owner's threads exist.
+        let _prefs_budget = Self::prefs_budget_pin();
         let lease =
             acquire_daemon_startup_lease(&endpoint.scope).map_err(|error| error.to_string())?;
         let bound = bind_daemon(&endpoint, &socket_path, endpoint_path, lease)
@@ -728,6 +746,7 @@ async fn monitor_fixture_idle_waits_for_initial_scan() {
 #[cfg(test)]
 #[tokio::test]
 async fn disabled_empty_monitor_skips_periodic_scans_but_keeps_explicit_scan_now() {
+    let _prefs_budget = pin_prefs_hang_guard();
     let temp = tempfile::tempdir().unwrap();
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let root = temp.path().join("project");
@@ -1217,6 +1236,10 @@ fn periodic_scan_guard_ignores_ledger_residue_on_a_disabled_monitor() {
 #[cfg(test)]
 #[test]
 fn periodic_read_max_age_defaults_to_the_production_budget_and_zero_means_fresh() {
+    // SPEC #4740: this reads the production default itself, so load mode's
+    // spent budget is not the value under test.
+    let _load_mode =
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_core::deadline_budget::LOAD_MODE_ENV);
     assert_eq!(
         issue_monitor_periodic_read_max_age(),
         Some(crate::issue_monitor_worker::ISSUE_MONITOR_PERIODIC_READ_MAX_AGE)
@@ -8773,6 +8796,7 @@ fn spawn_issue_monitor_effect(
         ) {
             let _ = fs::write(started, b"started");
             while !Path::new(&release).exists() && Instant::now() < deadline {
+                // test-hygiene: allow-short-duration Polling interval while the test holds the effect; the release file decides.
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -11159,6 +11183,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn issue_closed_control_retires_live_and_durable_membership_without_resurrection() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let prefs_path = temp.path().join("monitor.json");
@@ -11250,6 +11275,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn agent_failed_from_launch_rejects_durable_same_window_successor() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11295,6 +11321,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn agent_failed_from_launch_rejects_unbound_source_that_became_bound_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11469,6 +11496,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn consumed_delivery_launched_receipt_replay_converges_stale_volatile_state() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11542,6 +11570,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn off_receipt_replay_clears_stale_launch_tracking_without_masking_mixed_intent() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         for config_set in [true, false] {
             let temp = TempDir::new().unwrap();
             let _home = ScopedGwtHome::set(temp.path());
@@ -11640,6 +11669,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn terminal_delivery_receipt_replays_a_source_first_seen_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -11722,6 +11752,7 @@ mod agent_failure_source_contract_tests {
 
     #[test]
     fn quota_clear_receipt_preserves_the_reset_first_seen_on_disk() {
+        let _prefs_budget = super::pin_prefs_hang_guard();
         let temp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let _clock = ScopedOperationClock::set(Instant::now());
@@ -12910,10 +12941,9 @@ mod tests {
             );
         });
 
-        assert_eq!(
-            rx.recv_timeout(HANG_GUARD).ok(),
-            Some(true),
-            "duplicate start must promptly refuse to serve a live socket"
+        assert!(
+            gwt_core::test_support::recv_event(&rx, "duplicate start result"),
+            "duplicate start must refuse to serve a live socket"
         );
         assert!(
             socket_path.exists(),
@@ -12952,35 +12982,35 @@ mod tests {
         let task = tokio::spawn(super::heal_endpoint_descriptor_loop(
             Arc::new(endpoint.clone()),
             endpoint_path.clone(),
+            // test-hygiene: allow-short-duration Heal period the loop under test consumes; the restored descriptor decides.
             Duration::from_millis(20),
             Arc::clone(&shutdown),
             projection,
         ));
 
         fs::remove_file(&endpoint_path).expect("simulate descriptor loss");
-        let restored = tokio::time::timeout(HANG_GUARD, async {
-            loop {
-                if let Ok(payload) = fs::read(&endpoint_path) {
-                    if let Ok(candidate) = serde_json::from_slice::<DaemonEndpoint>(&payload) {
-                        if candidate.pid == endpoint.pid
-                            && candidate.auth_token == endpoint.auth_token
-                            && candidate.bind == endpoint.bind
-                        {
-                            break candidate;
-                        }
+        // The heal loop keeps running until shutdown below, so the restored
+        // descriptor is awaited itself; a loop that never heals is reported
+        // by the per-test timeout.
+        let restored = loop {
+            if let Ok(payload) = fs::read(&endpoint_path) {
+                if let Ok(candidate) = serde_json::from_slice::<DaemonEndpoint>(&payload) {
+                    if candidate.pid == endpoint.pid
+                        && candidate.auth_token == endpoint.auth_token
+                        && candidate.bind == endpoint.bind
+                    {
+                        break candidate;
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        })
-        .await
-        .expect("self-heal must restore a usable endpoint descriptor");
+            tokio::time::sleep(POLL).await;
+        };
         assert_eq!(restored.pid, endpoint.pid);
         assert_eq!(restored.auth_token, endpoint.auth_token);
         assert_eq!(restored.bind, endpoint.bind);
 
         shutdown.request();
-        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = task.await;
     }
 
     #[test]
@@ -13612,6 +13642,12 @@ exit 0
     /// test deliberately exhausts).
     const HANG_GUARD: Duration = Duration::from_secs(60);
 
+    /// How often a fixture re-reads a condition that has no notification: a
+    /// file another process writes, a pid's liveness, durable prefs. The loop
+    /// around it carries its own hang bound; no verdict depends on this value.
+    // test-hygiene: allow-short-duration Polling interval inside hang-guard loops; the observed condition decides.
+    const POLL: Duration = Duration::from_millis(10);
+
     /// Issue #4096: commit an executor result the way every effect-commit test
     /// must. Each test owns its `prefs_path`, but the production 250 ms prefs
     /// budget still decided their verdict on a loaded runner: a durable write
@@ -13688,27 +13724,27 @@ exit 0
         what: &str,
         mut attempt: impl FnMut() -> std::io::Result<T>,
     ) -> T {
-        let started = Instant::now();
         loop {
             match attempt() {
                 Ok(value) => return value,
+                // The refusal clears when the forked child execs, so it is
+                // waited out with no bound of its own: a writer that outlives
+                // a fork window is a leak, and the per-test timeout reports it.
                 Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    assert!(
-                        started.elapsed() < HANG_GUARD,
-                        "{what}: still refused as busy after {HANG_GUARD:?}; \
-                         a writer that outlives a fork window is a leak, not a race"
-                    );
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(POLL);
                 }
                 Err(error) => panic!("{what}: {error}"),
             }
         }
     }
 
+    /// Wait for a marker file that a fake `gh` or a daemon effect in another
+    /// process creates. No notification exists for it, so it is re-read.
     async fn wait_for_path(path: &Path) -> bool {
+        // test-hygiene: allow-wall-clock-deadline No event exists for a file another process creates. Callers hold a scan or an effect blocked while they wait and report this result with their diagnostics; a regression would otherwise wait for the release that follows.
         tokio::time::timeout(HANG_GUARD, async {
             while !path.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -13775,13 +13811,14 @@ exit 0
                         format!("read active owner root {}: {error}", active_root.display());
                 }
             }
+            // test-hygiene: allow-wall-clock-deadline No event exists for an owner marker another process renames into place. The fake gh stays blocked until the caller releases it, so only a bound turns a missing owner into the recorded last observation.
             if started.elapsed() >= HANG_GUARD {
                 return Err(format!(
                     "fake gh did not publish a live owner within {HANG_GUARD:?}; \
                      last observation: {last_observation}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -13924,7 +13961,6 @@ exit 0
         /// `block` mode never removes the ready marker before it is released,
         /// and a child that exited will not publish anything later.
         async fn wait_until_ready(&mut self) {
-            let started = Instant::now();
             while !self.markers.ready.exists() {
                 if let Some(status) = self.child.try_wait().expect("poll blocking fake gh") {
                     self.reaped = true;
@@ -13935,13 +13971,7 @@ exit 0
                     );
                     return;
                 }
-                assert!(
-                    started.elapsed() < HANG_GUARD,
-                    "{} fake gh is still running after {HANG_GUARD:?} \
-                     without publishing its markers",
-                    self.markers.name
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         }
 
@@ -14151,7 +14181,6 @@ exit 0
     /// Wait until `pid` is an unreaped zombie. Only the caller reaps it, so the
     /// state is terminal once reached and load can only delay this wait.
     async fn wait_until_zombie(pid: u32) {
-        let started = Instant::now();
         loop {
             let output = gwt_core::process::hidden_command("ps")
                 .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -14163,11 +14192,7 @@ exit 0
             {
                 return;
             }
-            assert!(
-                started.elapsed() < HANG_GUARD,
-                "killed fake gh must remain unreaped for the test"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -14592,9 +14617,13 @@ exit 0
         // like from the daemon's side.
         drop(client);
 
+        // The workload ends by itself after 120 seconds, so an unbounded wait
+        // would pass without any reclamation. The bound is the verdict.
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the daemon reclaims the workload long before its own 120 second lifetime ends.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        // test-hygiene: allow-wall-clock-deadline Reads the reclamation bound declared above.
         while alive(accepted.pid) && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(POLL).await;
         }
         assert!(
             !alive(accepted.pid),
@@ -14769,13 +14798,10 @@ exit 0
         );
 
         drop(materializer);
-        tokio::time::timeout(HANG_GUARD, async {
-            while hub.issue_monitor_materializer_connected() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("materializer lease released after EOF");
+        // The connection task releases the lease when it reads EOF.
+        while hub.issue_monitor_materializer_connected() {
+            tokio::task::yield_now().await;
+        }
         assert!(
             !hub.issue_monitor_materializer_connected(),
             "observer connections must not keep the materializer lease alive"
@@ -21677,9 +21703,10 @@ exit 0
             std::thread::sleep(hold);
             fs2::FileExt::unlock(&lock).expect("release prefs lock");
         });
-        acquired_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("the injected prefs lock holder must take the lock");
+        gwt_core::test_support::recv_event(
+            &acquired_rx,
+            "the injected prefs lock holder must take the lock",
+        );
         holder
     }
 
@@ -22190,12 +22217,13 @@ exit 0
     /// markers, so a test can observe repeated fake-gh invocations rather than
     /// only the first one.
     async fn wait_for_marker_count(path: &Path, expected: usize) -> bool {
+        // test-hygiene: allow-wall-clock-deadline No event exists for lines a fake gh in another process appends. Callers hold the current scan blocked while they wait for the next one and report this result with their diagnostics; a regression would otherwise wait for the release that follows.
         tokio::time::timeout(HANG_GUARD, async {
             loop {
                 if fs::read_to_string(path).unwrap_or_default().lines().count() >= expected {
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -22304,10 +22332,7 @@ exit 0
         // teardown wait out another full budget.
         fs::write(&release_scan_path, "release").expect("release the hung fake gh");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(
             first_scan_started,
@@ -22467,10 +22492,7 @@ exit 0
             .await;
         shutdown.request();
         fs::write(&effect_release, b"release").expect("release denied claim executor");
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         drop(_materializer);
         drop(_client_marker);
         drop(_effect_release);
@@ -22755,6 +22777,7 @@ exit 0
             Ok(receipt) => {
                 // OFF denies the permit before it commits. Observe its durable
                 // fence before releasing the executor, without awaiting its ACK.
+                // test-hygiene: allow-wall-clock-deadline Contract under test: OFF writes its durable fence while the denied executor is still held. A regression waits for the release below.
                 let _ = tokio::time::timeout(HANG_GUARD, async {
                     while crate::load_issue_monitor_prefs(&prefs_path)
                         .is_ok_and(|prefs| prefs.enabled)
@@ -22772,10 +22795,7 @@ exit 0
         };
         shutdown.request();
         fs::write(&effect_release, b"release").expect("release denied executor");
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("bounded worker shutdown")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert_eq!(
             scans,
@@ -23018,10 +23038,7 @@ exit 0
             .and_then(|record| record.last_heartbeat.as_deref())
             .map(str::to_string);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         drop(_http_client);
         drop(_mutation);
@@ -23174,10 +23191,7 @@ exit 0
             "stale startup snapshot must not begin a grant before OFF commits"
         );
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test]
@@ -23272,7 +23286,7 @@ exit 0
         let reaped = match ready_pid.as_ref() {
             Ok(pid) => tokio::time::timeout(HANG_GUARD, async {
                 while process_exists(*pid) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::time::sleep(POLL).await;
                 }
             })
             .await
@@ -23468,6 +23482,7 @@ exit 1
         })
         .await
         .expect("worker accepts autonomous OFF");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: OFF queues the compensation while the arm command is still held. A regression waits for the arm release below.
         tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load OFF prefs");
@@ -23484,7 +23499,7 @@ exit 1
                 {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -23495,18 +23510,15 @@ exit 1
             wait_for_path(&disarm_done).await,
             "compensating disarm must run after the stale arm result"
         );
-        tokio::time::timeout(HANG_GUARD, async {
-            loop {
-                let prefs =
-                    crate::load_issue_monitor_prefs(&prefs_path).expect("load settled prefs");
-                if prefs.pending_effects.is_empty() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        // The disarm has run and nothing is held any more: its result settles
+        // the exact journal tuple, so that state is awaited itself.
+        loop {
+            let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load settled prefs");
+            if prefs.pending_effects.is_empty() {
+                break;
             }
-        })
-        .await
-        .expect("disarm result must settle exact journal tuple");
+            tokio::time::sleep(POLL).await;
+        }
         let settled = crate::load_issue_monitor_prefs(&prefs_path).expect("reload settled prefs");
         let calls = fs::read_to_string(&effect_calls).expect("read effect calls");
         assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["arm", "disarm"]);
@@ -23522,10 +23534,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test]
@@ -23617,6 +23626,7 @@ exit 1
 
         tokio::time::sleep(Duration::from_millis(350)).await;
         shutdown.request();
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the worker exits while the prefs lock is still held. A regression waits for the unlock below.
         tokio::time::timeout(HANG_GUARD, worker)
             .await
             .expect("worker shutdown is bounded despite the lock")
@@ -23696,6 +23706,9 @@ exit 1
 
     #[test]
     fn startup_marker_epoch_exhaustion_is_recovery_blocked_and_retained() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -23907,13 +23920,11 @@ exit 1
         // Releasing the lock must not allow a new authority attempt once the
         // startup-wide budget has already expired.
         drop(local_lease);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: startup ends once its budget is spent. A regression never publishes a status, so only a bound observes it.
         let status = tokio::time::timeout(HANG_GUARD, hub.wait_for_issue_monitor_status()).await;
         let control = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         let status = status
             .expect("startup reaches a terminal state")
             .expect("blocked recovery remains readable");
@@ -23983,8 +23994,10 @@ exit 1
                     ..Default::default()
                 },
             );
+            // test-hygiene: allow-wall-clock-deadline The blocking slot stays occupied until the release below; a missing submission must reach that release instead of hanging.
             let queued = tokio::time::timeout(HANG_GUARD, submitted.notified()).await;
             let status =
+                // test-hygiene: allow-wall-clock-deadline Contract under test: the queue wait ends on the startup budget while the slot is still occupied. A regression waits for the release below.
                 tokio::time::timeout(HANG_GUARD, hub.wait_for_issue_monitor_status()).await;
             let control = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
             // Always release our blocking thread before assertions, including
@@ -23993,10 +24006,7 @@ exit 1
             blocker.await.expect("blocker exits");
             drop(local_lease);
             shutdown.request();
-            tokio::time::timeout(HANG_GUARD, worker)
-                .await
-                .expect("worker shutdown")
-                .expect("worker exits");
+            worker.await.expect("worker exits");
             queued.expect("retry was actually queued in the occupied pool");
             let status = status
                 .expect("queue wait obeys startup budget")
@@ -24376,8 +24386,10 @@ exit 1
                     ..Default::default()
                 },
             );
+            // test-hygiene: allow-wall-clock-deadline The prefs lock stays held until the unlock below; a retry that never starts must reach that unlock instead of hanging.
             let running = tokio::time::timeout(HANG_GUARD, started.notified()).await;
             shutdown.request();
+            // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown joins the retry while the prefs lock is still held. A regression waits for the unlock below.
             let stopped = tokio::time::timeout(HANG_GUARD, worker).await;
             FileExt::unlock(&lock).expect("unlock after worker exit");
             // With one blocking slot, this barrier drains any attempt the
@@ -24455,25 +24467,23 @@ exit 1
                 }
             });
 
+            // A control that stays unacknowledged emits no event to wait for.
+            // Load can only keep the publisher pending, so this window never
+            // fails a correct worker.
+            // test-hygiene: allow-short-duration Settle window for a negative assertion; load cannot turn it into a failure.
             tokio::time::sleep(Duration::from_millis(75)).await;
             assert!(
                 !publisher.is_finished(),
                 "fence-less contention keeps controls in Starting"
             );
             drop(local_lease);
-            let publish_result = tokio::time::timeout(HANG_GUARD, publisher)
-                .await
-                .expect("publisher reaches Ready after lease release")
-                .expect("publisher task joins");
+            let publish_result = publisher.await.expect("publisher task joins");
             assert!(
                 publish_result.is_ok(),
                 "the retried daemon owns and commits the control: {publish_result:?}"
             );
             shutdown.request();
-            tokio::time::timeout(HANG_GUARD, worker)
-                .await
-                .expect("worker shutdown is bounded")
-                .expect("worker exits cleanly");
+            worker.await.expect("worker exits cleanly");
         });
     }
 
@@ -24542,10 +24552,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -24571,11 +24578,18 @@ exit 1
             .expect("hold GUI fallback authority");
         let hub = BroadcastHub::new();
         let shutdown = Arc::new(DaemonShutdown::new());
-        let worker = super::spawn_issue_monitor_worker_with_config(
+        let retry_started = Arc::new(tokio::sync::Notify::new());
+        let worker = super::spawn_issue_monitor_worker_with_config_timeout_and_hooks(
             scope,
             hub,
             Arc::clone(&shutdown),
             crate::IssueMonitorConfig::default(),
+            super::ISSUE_MONITOR_SCAN_TIMEOUT,
+            super::IssueMonitorWorkerTestHooks {
+                startup_timeout: Some(HANG_GUARD),
+                startup_retry_started: Some(Arc::clone(&retry_started)),
+                ..Default::default()
+            },
         );
         let prefs_lock = fs::OpenOptions::new()
             .create(true)
@@ -24588,25 +24602,32 @@ exit 1
             .lock_exclusive()
             .expect("hold prefs lock across retry");
 
-        let timer_started_at = Instant::now();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // This runtime has one async thread, the one running this test. A
+        // retry load on it would wait for the prefs lock this task holds,
+        // under the budget pinned here and the startup deadline above, so
+        // this task would not be polled again for `HANG_GUARD`. Half of that
+        // separates the two cases by far more than any scheduling delay.
+        let _load_budget = pin_prefs_hang_guard();
+        let lock_held_at = Instant::now();
+        retry_started.notified().await;
         assert!(
-            timer_started_at.elapsed() < Duration::from_millis(200),
-            "blocking retry load starved the async timer for {:?}",
-            timer_started_at.elapsed()
+            // test-hygiene: allow-wall-clock-deadline Half of what an on-thread load would block for; scheduling delay cannot reach it.
+            lock_held_at.elapsed() < HANG_GUARD / 2,
+            "the retry load held the async thread for {:?}",
+            lock_held_at.elapsed()
         );
 
         prefs_lock.unlock().expect("release prefs lock");
         drop(local_lease);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker stops")
-            .expect("worker joins");
+        worker.await.expect("worker joins");
     }
 
     #[test]
     fn startup_lifetime_lease_blocks_overlap_and_recovers_after_owner_drop() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -24832,10 +24853,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         let mut published_events = Vec::new();
         loop {
             match events.try_recv() {
@@ -24938,6 +24956,9 @@ exit 1
 
     #[test]
     fn live_lifetime_authority_fence_blocks_overlapping_ready() {
+        // SPEC #4740: the subject is the authority verdict. A spent attempt
+        // budget returns retry-pending before that verdict is reached.
+        let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
         crate::save_issue_monitor_prefs(
@@ -25090,6 +25111,11 @@ exit 1
             ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS", "60000");
         let _worker_control_budget =
             ScopedEnvVar::set("GWT_TEST_BUDGET_DURABLE_ISSUE_MONITOR_CONTROL_MS", "60000");
+        // SPEC #4740: the retry runs on a blocking-pool thread, where the test
+        // thread's pin cannot reach. Its attempt budget is not the subject:
+        // the retry must reach the verdict once the lock is released.
+        let _worker_attempt_budget =
+            ScopedEnvVar::set("GWT_TEST_BUDGET_ISSUE_MONITOR_STARTUP_ATTEMPT_MS", "60000");
         let temp = TempDir::new().expect("tempdir");
         let home = temp.path().join("home");
         let _home = ScopedGwtHome::set(&home);
@@ -25159,6 +25185,7 @@ exit 1
             Some(Arc::new(lease)),
         );
         drop(initial_budget);
+        // test-hygiene: allow-wall-clock-deadline The prefs lock stays held until the unlock below; a worker that neither retries nor reports must reach that unlock instead of hanging.
         let retry_observed = tokio::time::timeout(HANG_GUARD, async {
             tokio::select! {
                 _ = submitted.notified() => true,
@@ -25195,10 +25222,7 @@ exit 1
             crate::load_issue_monitor_authority_fence(&prefs_path).expect("recovered fence");
         let recovered = crate::load_issue_monitor_prefs(&prefs_path).expect("recovered prefs");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("bounded shutdown")
-            .expect("worker joins");
+        worker.await.expect("worker joins");
 
         assert!(
             retry_observed,
@@ -25505,9 +25529,8 @@ exit 1
             release_rx.recv().expect("release scan");
             Ok(late)
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("scan entered blocking pool");
+        gwt_core::test_support::recv_event(&started_rx, "scan entered blocking pool");
+        // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorScan {
             revision: 7,
@@ -25536,12 +25559,8 @@ exit 1
             .is_some_and(|error| error.contains("outer watchdog stage")));
 
         release_tx.send(()).expect("release scan");
-        let (captured_revision, captured_epoch, captured_deadline, result) = tokio::time::timeout(
-            HANG_GUARD,
-            super::wait_for_issue_monitor_scan(&mut in_flight),
-        )
-        .await
-        .expect("started scan eventually joins");
+        let (captured_revision, captured_epoch, captured_deadline, result) =
+            super::wait_for_issue_monitor_scan(&mut in_flight).await;
         assert_eq!(captured_revision, 7);
         assert_eq!(captured_epoch, 11);
         let late_result = result
@@ -25670,6 +25689,7 @@ exit 1
                 },
             ))
         );
+        // test-hygiene: allow-short-duration Real expiry; the lock is released only after this deadline has passed.
         let deadline = Instant::now() + Duration::from_millis(30);
         let thread_prefs_path = prefs_path.clone();
         let (started_tx, started_rx) = mpsc::channel();
@@ -25687,10 +25707,10 @@ exit 1
             );
             (accepted, canonical)
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("accept thread started");
-        std::thread::sleep(Duration::from_millis(80));
+        gwt_core::test_support::recv_event(&started_rx, "accept thread started");
+        // Hold the lock until the scan deadline has passed, however late this
+        // thread is scheduled.
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         FileExt::unlock(&lock).expect("release prefs lock after scan deadline");
         let (accepted, canonical) = join.join().expect("accept thread joins");
 
@@ -25784,9 +25804,8 @@ exit 1
                 completed_at: "2026-07-27T00:00:00Z".to_string(),
             }
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("effect entered blocking pool");
+        gwt_core::test_support::recv_event(&started_rx, "effect entered blocking pool");
+        // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorEffect {
             effect: effect.clone(),
@@ -25812,13 +25831,9 @@ exit 1
             .is_some_and(|error| error.contains("remote outcome unknown")));
 
         release_tx.send(()).expect("release effect");
-        let completed = tokio::time::timeout(
-            HANG_GUARD,
-            super::wait_for_issue_monitor_effect(&mut in_flight),
-        )
-        .await
-        .expect("started effect eventually joins")
-        .expect("effect task joins cleanly");
+        let completed = super::wait_for_issue_monitor_effect(&mut in_flight)
+            .await
+            .expect("effect task joins cleanly");
         assert_eq!(completed.effect.effect_id, effect.effect_id);
     }
 
@@ -25849,9 +25864,7 @@ exit 1
                 started_tx.send(()).expect("signal blocker");
                 release_rx.recv().expect("release blocker");
             });
-            started_rx
-                .recv_timeout(HANG_GUARD)
-                .expect("blocking pool occupied");
+            gwt_core::test_support::recv_event(&started_rx, "blocking pool occupied");
             let effect = crate::PendingIssueMonitorEffect::prepared(
                 "release:claim:42:7:8",
                 8,
@@ -26057,9 +26070,7 @@ exit 1
                 started_tx.send(()).expect("signal blocker");
                 release_rx.recv().expect("release blocker");
             });
-            started_rx
-                .recv_timeout(HANG_GUARD)
-                .expect("blocking pool occupied");
+            gwt_core::test_support::recv_event(&started_rx, "blocking pool occupied");
 
             let permit = super::IssueMonitorEffectPermit::new();
             let effect = crate::PendingIssueMonitorEffect {
@@ -27635,10 +27646,7 @@ exit 1
         assert!(!status.enabled);
         assert!(!status.autonomous_mode);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("recovery-blocked worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         assert!(
             !scan_started.exists(),
             "recovery-blocked worker must not enter its immediate first scan"
@@ -30051,9 +30059,8 @@ exit 1
         write_issue_monitor_prefs_without_lock(&prefs_path, &newer_disk);
         FileExt::unlock(&lock).expect("release Issues prefs lock");
 
-        let (persisted, committed_monitor) = done_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("daemon writer completes after unlock");
+        let (persisted, committed_monitor) =
+            gwt_core::test_support::recv_event(&done_rx, "daemon writer completes after unlock");
         writer.join().expect("daemon writer thread");
         assert!(persisted, "daemon persist succeeds after contention clears");
         let committed =
@@ -30254,9 +30261,10 @@ exit 1
                 .send((commit, monitor))
                 .expect("return committed control state");
         });
-        contended_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("control transaction reaches the held sibling lock");
+        gwt_core::test_support::recv_event(
+            &contended_rx,
+            "control transaction reaches the held sibling lock",
+        );
         assert!(
             matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
             "the contended transaction cannot commit before the sibling lock is released"
@@ -30265,9 +30273,10 @@ exit 1
         write_issue_monitor_prefs_without_lock(&prefs_path, &crate::IssueMonitorPrefs::default());
         FileExt::unlock(&lock).expect("release Issues prefs lock");
 
-        let (commit, committed_monitor) = done_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("control transaction completes after unlock");
+        let (commit, committed_monitor) = gwt_core::test_support::recv_event(
+            &done_rx,
+            "control transaction completes after unlock",
+        );
         writer.join().expect("control writer thread");
         assert!(matches!(
             commit,
@@ -30735,12 +30744,14 @@ exit 1
         tokio::time::sleep(Duration::from_millis(650)).await;
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: OFF commits while the in-flight effect is still held. A regression waits for the effect release below.
         tokio::time::timeout(HANG_GUARD, off_receipt)
             .await
             .expect("OFF receipt resolves after retry")
             .expect("OFF publisher joins")
             .expect("durable OFF commit is acknowledged");
 
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the OFF commit and its compensation are durable while the in-flight effect is still held. A regression waits for the effect release below.
         let committed = tokio::time::timeout(HANG_GUARD, async {
             loop {
                 let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
@@ -30763,7 +30774,7 @@ exit 1
                 {
                     break prefs;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
@@ -30771,10 +30782,7 @@ exit 1
         let stable = crate::load_issue_monitor_prefs(&prefs_path).expect("reload stable prefs");
         fs::write(&effect_release, b"release").expect("release in-flight effect");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(
             failed_status.is_some(),
@@ -30903,9 +30911,8 @@ exit 1
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
         for publisher in publishers {
-            tokio::time::timeout(HANG_GUARD, publisher)
+            publisher
                 .await
-                .expect("ordered control receipt resolves")
                 .expect("ordered control publisher joins")
                 .expect("ordered durable control commits");
         }
@@ -30916,16 +30923,13 @@ exit 1
                 if prefs.enabled && prefs.effect_authority_epoch == 11 {
                     break prefs;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(POLL).await;
             }
         })
         .await
         .ok();
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         let mut permit = super::IssueMonitorEffectPermit::new();
         let old = permit.capture();
@@ -31036,20 +31040,19 @@ exit 1
         assert!(!queued.is_finished(), "FIFO successor has no ACK yet");
 
         shutdown.request();
+        // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown rejects the pending receipt while the prefs lock is still held. A regression waits for the unlock below.
         let pending_result = tokio::time::timeout(HANG_GUARD, pending)
             .await
             .expect("pending receipt resolves")
             .expect("pending publisher joins");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown rejects the queued receipt while the prefs lock is still held. A regression waits for the unlock below.
         let queued_result = tokio::time::timeout(HANG_GUARD, queued)
             .await
             .expect("queued receipt resolves")
             .expect("queued publisher joins");
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(pending_result.is_err());
         assert!(queued_result.is_err());
@@ -31293,6 +31296,7 @@ exit 1
 
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the heartbeat commits while the captured scan is still held. A regression waits for the scan release below.
         tokio::time::timeout(HANG_GUARD, receipt)
             .await
             .expect("heartbeat receipt resolves after retry")
@@ -31311,10 +31315,7 @@ exit 1
             .find(|record| record.issue_number == 43)
             .and_then(|record| record.last_heartbeat.as_deref());
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits");
+        worker.await.expect("worker exits");
 
         assert_eq!(heartbeat, Some(committed_heartbeat));
         assert!(
@@ -32101,9 +32102,6 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 }

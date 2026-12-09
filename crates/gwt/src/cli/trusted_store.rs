@@ -568,6 +568,7 @@ mod tests {
         });
         acquired_rx.recv().unwrap();
         let mut ran = false;
+        // test-hygiene: allow-short-duration Wait the second writer exhausts against a lease held until release; a longer value only slows the test.
         let err = with_write_lease_wait(&worktree, Duration::from_millis(50), || {
             ran = true;
             Ok(())

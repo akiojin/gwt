@@ -3,7 +3,7 @@ id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-kanban-queue-surface
@@ -54,6 +54,12 @@ supersedes_issues:
 - **FR-SI2**: 共有保存 core は legacy boolean を互換データとして保持してよいが、それ単独では Codex Fast を有効化しない。明示的な共有 speed は永続化された Session launch_args と実際の provider argv へ届かなければならない（2026-11-12 amendment）。
 - **FR-NRP1**: native renderer の reentry 時に、browser receive boundary と同一 runtime の snapshot accepted/applied カウンタを ready/drained 状態とともに原子的に取得し、settled baseline から測る。既存 xterm node と開いている接続を boundary で固定し、置換は fail closed とする。freshness は自らの post-boundary の terminal_output / terminal_snapshot のみで判定し、accepted カウンタの増加と観測した自 snapshot receipt を正確に対応づけ、最新の accepted snapshot が完全に applied されていることを要求する（2026-11-12 amendment。要旨）。
 - **FR-NRP2**: reentry 時の自 sent grid を独立に観測し、正の有限な cols/rows と現在の frontend metrics の一致を要求する。この小さな witness は reentry で reset/arm する。物理 resize ACK を主張しない（2026-11-12 amendment。要旨）。
+
+### #7007 設計項目からの統合（2026-12-05、バッチ B18）
+
+- **FR-004**: プロジェクト側のエージェント画面（担当の履歴・予定）には、プロジェクトに関わる情報だけを出す。各カードに、エージェントのマスタ属性（推論・速度・性格のチップ）と環境変数のチップは出さない（マスタ属性はエージェント設定で、環境変数はプロジェクト設定で見るもの）。実行環境の表示と、それに付随する使用量の表示は残す（#7007 項目129）
+- **FR-005**: プロジェクト側のエージェント履歴は、PM を含む全員分を横断で見る形とし、エージェント履歴には PM の行を含める。担当予定の方は、PM は課題を持たないため対象外とする（#7007 項目169。項目68の「エージェント履歴から PM の行を外す」部分を置き換える）
+- **FR-006**: プロジェクト側のエージェント画面の見出しは「エージェント履歴・予定」とし、エージェント台帳と名前を分ける。エージェント履歴の表の列名は「ツール」ではなく「実行環境」とする（#7007 項目140の是正単位 (a)）
 
 ## 受け入れ基準
 
@@ -156,6 +162,11 @@ supersedes_issues:
 - **AC-83b**: 新規登録が既存の休止 member の名前と衝突したとき、エラー文はその member を名指しし、Team 一覧の該当行へ移動できる。利用者は、その member の復帰か、AC-050 の rename かを選べる（検証方法：原典 AC-83b）。
 - **AC-83c**: AC-83a / 83b を、休止 member を含む roster を入力にした unit 回帰と、実 headed（dark / light）で検証する（検証方法：原典 AC-83c）。
 
+### #7007 設計項目からの統合（2026-12-05、バッチ B18）
+
+- **AC-089**: プロジェクト側のエージェント画面の各カードに、推論・速度・性格のチップと環境変数のチップが無く、実行環境と使用量の表示がある（検証方法：画面の表示確認）（#7007 項目129）。
+- **AC-090**: エージェント履歴に PM の行が含まれ、担当予定には PM が現れない。画面の見出しが「エージェント履歴・予定」であり、履歴の表の列名が「実行環境」である（検証方法：画面の表示確認）（#7007 項目169・項目140の是正単位 (a)）。
+
 ## 非機能要件
 
 なし（原典に独立した非機能要件の節はない）。
@@ -177,3 +188,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4777 から転記（#8148 第12弾）。
+- v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目129・169 と項目140の是正単位 (a) を統合し、FR-004〜FR-006・AC-089・AC-090 を追記した。対応表は specs/MIGRATION.md を参照。

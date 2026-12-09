@@ -1092,7 +1092,8 @@ mod tests {
     }
 
     struct DegradedEndpointServer {
-        runtime: Runtime,
+        // Owns the server task; dropping it stops the fixture.
+        _runtime: Runtime,
         shutdown: Option<oneshot::Sender<()>>,
         calls: mpsc::Receiver<DegradedEndpointCall>,
         base_url: String,
@@ -1137,7 +1138,7 @@ mod tests {
                     .expect("serve degraded endpoints");
             });
             Self {
-                runtime,
+                _runtime: runtime,
                 shutdown: Some(shutdown),
                 calls,
                 base_url: format!("http://127.0.0.1:{}", address.port()),
@@ -1158,8 +1159,6 @@ mod tests {
             if let Some(shutdown) = self.shutdown.take() {
                 let _ = shutdown.send(());
             }
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         }
     }
 
@@ -2474,26 +2473,27 @@ mod tests {
     /// waiting UI while some other guard debates the same call.
     #[test]
     fn pre_tool_use_converts_an_autonomous_question_before_any_other_policy() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
         init_git_repo(worktree.path());
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
+        let _home = ScopedGwtHome::set(worktree.path());
         let session_id = "session-question-guard";
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session_id);
         let runtime_path = worktree.path().join("runtime.json");
         let before = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Idle);
         before.save(&runtime_path).unwrap();
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let _autonomous =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
         let _autonomous_issue =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
 
         let input = serde_json::json!({
             "tool_name": "AskUserQuestion",
@@ -2522,22 +2522,23 @@ mod tests {
     /// tool passes straight through.
     #[test]
     fn pre_tool_use_leaves_a_human_driven_question_alone() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
         init_git_repo(worktree.path());
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
-        let _runtime_path = ScopedEnvVar::unset(GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let _autonomous =
-            ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+            ScopedEnvOverride::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
         let _autonomous_issue =
-            ScopedEnvVar::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
+            ScopedEnvOverride::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV);
 
         let input = serde_json::json!({
             "tool_name": "AskUserQuestion",
@@ -2774,22 +2775,23 @@ mod tests {
     /// boundary, so it survives context compaction.
     #[test]
     fn session_start_injects_the_autonomous_decision_policy() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
         init_git_repo(worktree.path());
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "session-policy");
-        let _runtime_path = ScopedEnvVar::unset(GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-policy");
+        let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let _autonomous =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
         let _autonomous_issue =
-            ScopedEnvVar::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
+            ScopedEnvOverride::set(crate::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3478");
 
         let output =
             handle_with_input("SessionStart", "{}", worktree.path(), None).expect("hook output");
@@ -2899,17 +2901,18 @@ mod tests {
 
     #[test]
     fn user_prompt_submit_appends_pending_goal_from_dispatch_worktree() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _runtime_path = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         write_pending_goal(worktree.path());
 
         let output = handle_with_input("UserPromptSubmit", "{}", worktree.path(), None)
@@ -3081,6 +3084,8 @@ mod tests {
 
     #[test]
     fn user_prompt_submit_appends_legacy_pending_goal_when_started_from_subdirectory() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3088,13 +3093,12 @@ mod tests {
         init_git_repo(worktree.path());
         let subdir = worktree.path().join("nested/agent");
         std::fs::create_dir_all(&subdir).unwrap();
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _runtime_path = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         write_pending_goal(worktree.path());
 
         let output =
@@ -3133,23 +3137,24 @@ mod tests {
     // gates (e.g. the P11 obligation gate) apply to everyone equally.
     #[test]
     fn intake_shaped_stop_never_hits_the_artifact_gate() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
+        let _home = ScopedGwtHome::set(worktree.path());
         let sessions_dir = worktree.path().join(".gwt").join("sessions");
         let mut session = Session::new(worktree.path(), "intake/curate", AgentId::ClaudeCode);
         session.agent_session_id = Some("agent-intake".to_string());
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_env = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_env = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
         let prompt_input = serde_json::json!({
             "prompt": "このバグ報告を Issue に登録して",
@@ -3195,23 +3200,24 @@ mod tests {
     // Record blocks Stop until the session settles it, then passes.
     #[test]
     fn execution_control_lifecycle_blocks_until_settled() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
+        let _home = ScopedGwtHome::set(worktree.path());
         let sessions_dir = worktree.path().join(".gwt").join("sessions");
         let mut session = Session::new(worktree.path(), "work/issue-42", AgentId::ClaudeCode);
         session.agent_session_id = Some("agent-exec".to_string());
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_env = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_env = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
         // Launch materialization wrote the record (plain Issue — no
         // build.start was ever called, T-109).
@@ -3255,6 +3261,8 @@ mod tests {
 
     #[test]
     fn stop_allows_legitimate_completion_report_without_scanning_prose() {
+        use gwt_core::test_support::ScopedEnvOverride;
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3265,11 +3273,11 @@ mod tests {
         let session_id = session.id.clone();
         session.save(&sessions_dir).unwrap();
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let transcript = worktree.path().join("transcript.jsonl");
         std::fs::write(
             &transcript,

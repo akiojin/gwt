@@ -903,6 +903,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "queued stale refresh never invoked the issues rebuild"
             );
+            // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the runner log decides.
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert!(

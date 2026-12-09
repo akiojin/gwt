@@ -13358,7 +13358,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             let remote = root.path().join("upstream.git");
             fs::create_dir_all(&repo).expect("create fixture repository");
 
-            let bare = gwt_core::process::hidden_command("git")
+            let bare = gwt_core::test_support::fixture_git_command(root.path())
                 .args(["init", "--bare", "-q"])
                 .arg(&remote)
                 .output()
@@ -13368,7 +13368,7 @@ fn default_integration_test_builds_a_guarded_binary() {
                 "initialize bare upstream: {}",
                 String::from_utf8_lossy(&bare.stderr)
             );
-            let init = gwt_core::process::hidden_command("git")
+            let init = gwt_core::test_support::fixture_git_command(root.path())
                 .args(["init", "-q", "-b", "main"])
                 .arg(&repo)
                 .output()
@@ -13388,6 +13388,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             fixture.git_ok(&["config", "user.email", "settlement@example.com"]);
             fixture.git_ok(&["config", "user.name", "Settlement Test"]);
             fixture.git_ok(&["config", "commit.gpgsign", "false"]);
+            // Settlement reads back this temporary file remote using normal Git.
+            fixture.git_ok(&["config", "--local", "protocol.file.allow", "always"]);
             fixture.git_ok(&[
                 "remote",
                 "add",
@@ -13406,9 +13408,8 @@ fn default_integration_test_builds_a_guarded_binary() {
         }
 
         fn git_output(&self, args: &[&str]) -> std::process::Output {
-            gwt_core::process::hidden_command("git")
+            gwt_core::test_support::fixture_git_command(&self.repo)
                 .args(args)
-                .current_dir(&self.repo)
                 .output()
                 .unwrap_or_else(|error| panic!("spawn git {args:?}: {error}"))
         }

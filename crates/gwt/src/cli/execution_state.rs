@@ -28691,6 +28691,7 @@ mod tests {
         let error = with_current_active_execution_binding_lease_wait(
             &gwt_core::paths::gwt_sessions_dir(),
             &expected,
+            // test-hygiene: allow-short-duration Wait the call exhausts against a Session lease held until release; a longer value only slows the test.
             std::time::Duration::from_millis(25),
             || "must-not-run",
         )

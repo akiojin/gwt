@@ -2008,8 +2008,10 @@ mod tests {
         let error = publish_issue_monitor_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
+            // test-hygiene: allow-short-duration Publish budget the bootstrap below must exhaust; the sleep is longer by construction and load only lengthens it.
             Duration::from_millis(5),
             |_| {
+                // test-hygiene: allow-short-duration Bootstrap work that outlasts the 5ms budget above; sleeping never returns early.
                 std::thread::sleep(Duration::from_millis(10));
                 true
             },

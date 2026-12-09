@@ -911,7 +911,7 @@ pub(super) fn append_codex_trust_health_for_doctor(
 }
 
 fn default_codex_config_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("CODEX_HOME")
+    gwt_core::env::var_os("CODEX_HOME")
         .filter(|home| !home.is_empty())
         .map(std::path::PathBuf::from)
         .map(|home| home.join("config.toml"))
@@ -924,6 +924,9 @@ fn default_codex_config_path() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use gwt_agent::{GWT_SESSION_ID_ENV, GWT_SESSION_RUNTIME_PATH_ENV};
+    use gwt_core::test_support::ScopedEnvOverride;
+
     fn with_delivery_source(test: impl FnOnce(&std::path::Path, &std::path::Path)) {
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -939,9 +942,8 @@ mod tests {
         gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running)
             .save(&runtime)
             .unwrap();
-        let _sid = gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-        let _runtime =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &runtime);
+        let _sid = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime);
         test(&worktree, &runtime);
     }
 
@@ -950,7 +952,7 @@ mod tests {
         with_delivery_source(|worktree, runtime| {
             std::fs::remove_file(runtime).unwrap();
             let sessions = gwt_agent::sessions_dir_from_runtime_path(runtime).unwrap();
-            let id = std::env::var("GWT_SESSION_ID").unwrap();
+            let id = gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap();
             let metadata = sessions.join(format!("{id}.toml"));
             let before = std::fs::read(&metadata).unwrap();
             let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -1190,16 +1192,16 @@ mod tests {
 
     // -------------------------------------------------------------------
     // SPEC-1942 SC-025 follow-up: hook-family helper tests relocated
-    // from cli.rs. Shared test infrastructure (ScopedEnvVar,
-    // commands_for_event) lives in cli/test_support.rs.
+    // from cli.rs. Use the shared commands_for_event helper.
     // -------------------------------------------------------------------
 
     use std::fs;
 
+    use gwt_skills::settings_local::ScopedHookBin;
     use tempfile::tempdir;
 
     use crate::cli::env::{InternalCommandOutput, TestEnv};
-    use crate::cli::test_support::{commands_for_event, ScopedEnvVar};
+    use crate::cli::test_support::commands_for_event;
 
     use super::*;
 
@@ -1481,7 +1483,7 @@ mod tests {
         let hook_bin = temp.path().join("bin/gwtd");
         fs::create_dir_all(hook_bin.parent().unwrap()).expect("create bin dir");
         fs::write(&hook_bin, "#!/bin/sh\n").expect("write hook bin");
-        let _hook_bin = ScopedEnvVar::set("GWT_HOOK_BIN", &hook_bin);
+        let _hook_bin = ScopedHookBin::set(&hook_bin);
 
         let settings_path = temp.path().join(".claude/settings.local.json");
         fs::create_dir_all(settings_path.parent().unwrap()).expect("create .claude");
