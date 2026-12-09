@@ -2,8 +2,8 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 1
-revision: 4
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -240,7 +240,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-HBIN-5270-2**: The selected fallback is propagated unchanged to browser-check repair, trust registration, health audit, and isolated GUI generation. An unavailable or malformed resolver response fails closed. Do not duplicate installed/PATH priority in browser-check or its shared-root verification fixtures.
 - **FR-HBIN-5270-3**: Preserve managed-only trust and the existing per-file command/hash/recovery diagnostics. Regeneration logs must identify the writer process, destination, and effective fallback so future conflicting writes can be traced.
 - **FR-4267-1**: Pass the existing ManagedAssetTarget through both generated-guidance render/write paths, including explicitly opted-in PM policy regeneration. Share the rendering/selection mechanism and retain one common body per asset.
-- **FR-4267-2**: Empty Claude/Codex sections preserve existing output bytes. Nonempty sections are selected only for their target, inside managed markers, with deterministic atomic materialization. Other targets receive only common content.
+- **FR-4267-2**: Empty Claude/Codex sections preserve existing output bytes. Nonempty sections are selected only for their target, inside managed markers, with deterministic atomic materialization. Other targets receive only common content. Acceptance: Issue #4267 AC-1..7 owns verification and delivery. Use nonempty test fixtures to prove different generated bodies; production provider-specific content stays empty under AC-4. Do not add prompts, new provider/config abstractions, CODEX_HOME behavior, or UI.
 - **FR-PUBLISH-5609-1**: Shared managed-asset text/byte reads and publication retry only Windows os5/os32 failures with short exponential backoff bounded to approximately one second. Exhaustion returns the original error with route/path diagnostics; unrelated failures return immediately.
 - **FR-PUBLISH-5609-2**: Preserve complete old/new publication, staging cleanup, reader success/content assertions, generated content, and non-Windows behavior. The multiprocess reader uses the production shared helper without accepting/skipping errors.
 - **FR-LC-001**: 既build.abortの狭い例外。current integrity-valid Blocked ECR/既Session binding/同owner/一意Done Work/同active技能/非空reasonを正規lease内で検査する。存在しないWork世代fieldを新設・推定せず、既ECR/Session/Workの実bindingで検査する。
@@ -400,3 +400,4 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目210 を統合し、FR-216・AC-108 を追記した。対応表は specs/MIGRATION.md を参照。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1927（SPEC-9: インフラ — ビルド配信・Docker UI・組込スキル・フック）の US-3（エージェント起動時の埋め込みスキル配布）・US-4（管理対象 Claude/Codex hook 設定の生成）・US-5（方法論ベースのスキル統合）・US-6（設計フェーズへの DDD 統合）・US-7（アーキテクチャフィードバックループ）の DESIGN ドメイン分を本仕様へ束ねた。根拠は #1927 自身のドメイン分割コメントで、配分先として #1935 が明示されている。本仕様の対象範囲（埋め込みスキル bundle の配布、managed hook 設定の生成と self-heal、方法論ベースのスキル群、Coordination Guidance の生成、health/doctor 基盤）がこの配分に対応する。#1927 の残りの US も全て後継が確定している（US-1 は release-flow、US-2 は docker-devcontainer-ui、US-8 は semantic-search-infrastructure へ束ね）。#1927 は COMPLETED クローズされたもので、不採用ではない。
 - v1 r4（2026-12-08、#8149）：原典（Issue #1935 の spec コメント 6623555470 / 6623555809）の現行版に ID つきの定義行があり本ファイルに定義行が無かった 12 件（FR-033h・FR-033i・FR-033j、FR-BC-001〜FR-BC-004、FR-HBIN-011・FR-HBIN-012、SC-033h・SC-033i・SC-033j）を、原典の ID と文面のまま追加した。既存の行は変更なし。
+- v2 r1（2026-12-09、#8149）：原典（Issue #1935 の spec コメント 6623555809、「Issue #4267: Provider-specific generated guidance」）で FR-4267-2 の直後に続き、仕様のどこにも無かった「Acceptance: …」の行（FR-4267-1・FR-4267-2 の受け入れ条件と、足してはならないものの列挙。1 行）を、FR-4267-2 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
