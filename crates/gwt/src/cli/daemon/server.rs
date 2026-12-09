@@ -12941,10 +12941,9 @@ mod tests {
             );
         });
 
-        assert_eq!(
-            rx.recv_timeout(HANG_GUARD).ok(),
-            Some(true),
-            "duplicate start must promptly refuse to serve a live socket"
+        assert!(
+            gwt_core::test_support::recv_event(&rx, "duplicate start result"),
+            "duplicate start must refuse to serve a live socket"
         );
         assert!(
             socket_path.exists(),
@@ -21715,9 +21714,10 @@ exit 0
             std::thread::sleep(hold);
             fs2::FileExt::unlock(&lock).expect("release prefs lock");
         });
-        acquired_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("the injected prefs lock holder must take the lock");
+        gwt_core::test_support::recv_event(
+            &acquired_rx,
+            "the injected prefs lock holder must take the lock",
+        );
         holder
     }
 
@@ -22342,10 +22342,7 @@ exit 0
         // teardown wait out another full budget.
         fs::write(&release_scan_path, "release").expect("release the hung fake gh");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(
             first_scan_started,
@@ -22505,10 +22502,7 @@ exit 0
             .await;
         shutdown.request();
         fs::write(&effect_release, b"release").expect("release denied claim executor");
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         drop(_materializer);
         drop(_client_marker);
         drop(_effect_release);
@@ -22810,10 +22804,7 @@ exit 0
         };
         shutdown.request();
         fs::write(&effect_release, b"release").expect("release denied executor");
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("bounded worker shutdown")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert_eq!(
             scans,
@@ -23056,10 +23047,7 @@ exit 0
             .and_then(|record| record.last_heartbeat.as_deref())
             .map(str::to_string);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         drop(_http_client);
         drop(_mutation);
@@ -23212,10 +23200,7 @@ exit 0
             "stale startup snapshot must not begin a grant before OFF commits"
         );
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test]
@@ -23560,10 +23545,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test]
@@ -23655,6 +23637,7 @@ exit 1
 
         tokio::time::sleep(Duration::from_millis(350)).await;
         shutdown.request();
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the worker exits while the prefs lock is still held. A regression waits for the unlock below.
         tokio::time::timeout(HANG_GUARD, worker)
             .await
             .expect("worker shutdown is bounded despite the lock")
@@ -23948,13 +23931,11 @@ exit 1
         // Releasing the lock must not allow a new authority attempt once the
         // startup-wide budget has already expired.
         drop(local_lease);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: startup ends once its budget is spent. A regression never publishes a status, so only a bound observes it.
         let status = tokio::time::timeout(HANG_GUARD, hub.wait_for_issue_monitor_status()).await;
         let control = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         let status = status
             .expect("startup reaches a terminal state")
             .expect("blocked recovery remains readable");
@@ -24024,8 +24005,10 @@ exit 1
                     ..Default::default()
                 },
             );
+            // test-hygiene: allow-wall-clock-deadline The blocking slot stays occupied until the release below; a missing submission must reach that release instead of hanging.
             let queued = tokio::time::timeout(HANG_GUARD, submitted.notified()).await;
             let status =
+                // test-hygiene: allow-wall-clock-deadline Contract under test: the queue wait ends on the startup budget while the slot is still occupied. A regression waits for the release below.
                 tokio::time::timeout(HANG_GUARD, hub.wait_for_issue_monitor_status()).await;
             let control = hub.publish_issue_monitor_control(DaemonFrame::Ack).await;
             // Always release our blocking thread before assertions, including
@@ -24034,10 +24017,7 @@ exit 1
             blocker.await.expect("blocker exits");
             drop(local_lease);
             shutdown.request();
-            tokio::time::timeout(HANG_GUARD, worker)
-                .await
-                .expect("worker shutdown")
-                .expect("worker exits");
+            worker.await.expect("worker exits");
             queued.expect("retry was actually queued in the occupied pool");
             let status = status
                 .expect("queue wait obeys startup budget")
@@ -24417,8 +24397,10 @@ exit 1
                     ..Default::default()
                 },
             );
+            // test-hygiene: allow-wall-clock-deadline The prefs lock stays held until the unlock below; a retry that never starts must reach that unlock instead of hanging.
             let running = tokio::time::timeout(HANG_GUARD, started.notified()).await;
             shutdown.request();
+            // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown joins the retry while the prefs lock is still held. A regression waits for the unlock below.
             let stopped = tokio::time::timeout(HANG_GUARD, worker).await;
             FileExt::unlock(&lock).expect("unlock after worker exit");
             // With one blocking slot, this barrier drains any attempt the
@@ -24506,19 +24488,13 @@ exit 1
                 "fence-less contention keeps controls in Starting"
             );
             drop(local_lease);
-            let publish_result = tokio::time::timeout(HANG_GUARD, publisher)
-                .await
-                .expect("publisher reaches Ready after lease release")
-                .expect("publisher task joins");
+            let publish_result = publisher.await.expect("publisher task joins");
             assert!(
                 publish_result.is_ok(),
                 "the retried daemon owns and commits the control: {publish_result:?}"
             );
             shutdown.request();
-            tokio::time::timeout(HANG_GUARD, worker)
-                .await
-                .expect("worker shutdown is bounded")
-                .expect("worker exits cleanly");
+            worker.await.expect("worker exits cleanly");
         });
     }
 
@@ -24587,10 +24563,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -24658,10 +24631,7 @@ exit 1
         prefs_lock.unlock().expect("release prefs lock");
         drop(local_lease);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker stops")
-            .expect("worker joins");
+        worker.await.expect("worker joins");
     }
 
     #[test]
@@ -24894,10 +24864,7 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         let mut published_events = Vec::new();
         loop {
             match events.try_recv() {
@@ -25229,6 +25196,7 @@ exit 1
             Some(Arc::new(lease)),
         );
         drop(initial_budget);
+        // test-hygiene: allow-wall-clock-deadline The prefs lock stays held until the unlock below; a worker that neither retries nor reports must reach that unlock instead of hanging.
         let retry_observed = tokio::time::timeout(HANG_GUARD, async {
             tokio::select! {
                 _ = submitted.notified() => true,
@@ -25265,10 +25233,7 @@ exit 1
             crate::load_issue_monitor_authority_fence(&prefs_path).expect("recovered fence");
         let recovered = crate::load_issue_monitor_prefs(&prefs_path).expect("recovered prefs");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("bounded shutdown")
-            .expect("worker joins");
+        worker.await.expect("worker joins");
 
         assert!(
             retry_observed,
@@ -25575,9 +25540,7 @@ exit 1
             release_rx.recv().expect("release scan");
             Ok(late)
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("scan entered blocking pool");
+        gwt_core::test_support::recv_event(&started_rx, "scan entered blocking pool");
         // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorScan {
@@ -25607,12 +25570,8 @@ exit 1
             .is_some_and(|error| error.contains("outer watchdog stage")));
 
         release_tx.send(()).expect("release scan");
-        let (captured_revision, captured_epoch, captured_deadline, result) = tokio::time::timeout(
-            HANG_GUARD,
-            super::wait_for_issue_monitor_scan(&mut in_flight),
-        )
-        .await
-        .expect("started scan eventually joins");
+        let (captured_revision, captured_epoch, captured_deadline, result) =
+            super::wait_for_issue_monitor_scan(&mut in_flight).await;
         assert_eq!(captured_revision, 7);
         assert_eq!(captured_epoch, 11);
         let late_result = result
@@ -25759,9 +25718,7 @@ exit 1
             );
             (accepted, canonical)
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("accept thread started");
+        gwt_core::test_support::recv_event(&started_rx, "accept thread started");
         // Hold the lock until the scan deadline has passed, however late this
         // thread is scheduled.
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
@@ -25858,9 +25815,7 @@ exit 1
                 completed_at: "2026-07-27T00:00:00Z".to_string(),
             }
         });
-        started_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("effect entered blocking pool");
+        gwt_core::test_support::recv_event(&started_rx, "effect entered blocking pool");
         // test-hygiene: allow-short-duration Real expiry the test waits out; the task is held by a channel, so a late wake-up still expires.
         let deadline = Instant::now() + Duration::from_millis(25);
         let mut in_flight = Some(super::InFlightIssueMonitorEffect {
@@ -25887,13 +25842,9 @@ exit 1
             .is_some_and(|error| error.contains("remote outcome unknown")));
 
         release_tx.send(()).expect("release effect");
-        let completed = tokio::time::timeout(
-            HANG_GUARD,
-            super::wait_for_issue_monitor_effect(&mut in_flight),
-        )
-        .await
-        .expect("started effect eventually joins")
-        .expect("effect task joins cleanly");
+        let completed = super::wait_for_issue_monitor_effect(&mut in_flight)
+            .await
+            .expect("effect task joins cleanly");
         assert_eq!(completed.effect.effect_id, effect.effect_id);
     }
 
@@ -25924,9 +25875,7 @@ exit 1
                 started_tx.send(()).expect("signal blocker");
                 release_rx.recv().expect("release blocker");
             });
-            started_rx
-                .recv_timeout(HANG_GUARD)
-                .expect("blocking pool occupied");
+            gwt_core::test_support::recv_event(&started_rx, "blocking pool occupied");
             let effect = crate::PendingIssueMonitorEffect::prepared(
                 "release:claim:42:7:8",
                 8,
@@ -26132,9 +26081,7 @@ exit 1
                 started_tx.send(()).expect("signal blocker");
                 release_rx.recv().expect("release blocker");
             });
-            started_rx
-                .recv_timeout(HANG_GUARD)
-                .expect("blocking pool occupied");
+            gwt_core::test_support::recv_event(&started_rx, "blocking pool occupied");
 
             let permit = super::IssueMonitorEffectPermit::new();
             let effect = crate::PendingIssueMonitorEffect {
@@ -27710,10 +27657,7 @@ exit 1
         assert!(!status.enabled);
         assert!(!status.autonomous_mode);
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("recovery-blocked worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
         assert!(
             !scan_started.exists(),
             "recovery-blocked worker must not enter its immediate first scan"
@@ -30126,9 +30070,8 @@ exit 1
         write_issue_monitor_prefs_without_lock(&prefs_path, &newer_disk);
         FileExt::unlock(&lock).expect("release Issues prefs lock");
 
-        let (persisted, committed_monitor) = done_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("daemon writer completes after unlock");
+        let (persisted, committed_monitor) =
+            gwt_core::test_support::recv_event(&done_rx, "daemon writer completes after unlock");
         writer.join().expect("daemon writer thread");
         assert!(persisted, "daemon persist succeeds after contention clears");
         let committed =
@@ -30329,9 +30272,10 @@ exit 1
                 .send((commit, monitor))
                 .expect("return committed control state");
         });
-        contended_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("control transaction reaches the held sibling lock");
+        gwt_core::test_support::recv_event(
+            &contended_rx,
+            "control transaction reaches the held sibling lock",
+        );
         assert!(
             matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
             "the contended transaction cannot commit before the sibling lock is released"
@@ -30340,9 +30284,10 @@ exit 1
         write_issue_monitor_prefs_without_lock(&prefs_path, &crate::IssueMonitorPrefs::default());
         FileExt::unlock(&lock).expect("release Issues prefs lock");
 
-        let (commit, committed_monitor) = done_rx
-            .recv_timeout(HANG_GUARD)
-            .expect("control transaction completes after unlock");
+        let (commit, committed_monitor) = gwt_core::test_support::recv_event(
+            &done_rx,
+            "control transaction completes after unlock",
+        );
         writer.join().expect("control writer thread");
         assert!(matches!(
             commit,
@@ -30810,6 +30755,7 @@ exit 1
         tokio::time::sleep(Duration::from_millis(650)).await;
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: OFF commits while the in-flight effect is still held. A regression waits for the effect release below.
         tokio::time::timeout(HANG_GUARD, off_receipt)
             .await
             .expect("OFF receipt resolves after retry")
@@ -30846,10 +30792,7 @@ exit 1
         let stable = crate::load_issue_monitor_prefs(&prefs_path).expect("reload stable prefs");
         fs::write(&effect_release, b"release").expect("release in-flight effect");
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(
             failed_status.is_some(),
@@ -30978,9 +30921,8 @@ exit 1
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
         for publisher in publishers {
-            tokio::time::timeout(HANG_GUARD, publisher)
+            publisher
                 .await
-                .expect("ordered control receipt resolves")
                 .expect("ordered control publisher joins")
                 .expect("ordered durable control commits");
         }
@@ -30997,10 +30939,7 @@ exit 1
         .await
         .ok();
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         let mut permit = super::IssueMonitorEffectPermit::new();
         let old = permit.capture();
@@ -31111,20 +31050,19 @@ exit 1
         assert!(!queued.is_finished(), "FIFO successor has no ACK yet");
 
         shutdown.request();
+        // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown rejects the pending receipt while the prefs lock is still held. A regression waits for the unlock below.
         let pending_result = tokio::time::timeout(HANG_GUARD, pending)
             .await
             .expect("pending receipt resolves")
             .expect("pending publisher joins");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: shutdown rejects the queued receipt while the prefs lock is still held. A regression waits for the unlock below.
         let queued_result = tokio::time::timeout(HANG_GUARD, queued)
             .await
             .expect("queued receipt resolves")
             .expect("queued publisher joins");
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
 
         assert!(pending_result.is_err());
         assert!(queued_result.is_err());
@@ -31368,6 +31306,7 @@ exit 1
 
         FileExt::unlock(&lock).expect("release prefs lock");
         drop(contended_budget);
+        // test-hygiene: allow-wall-clock-deadline Contract under test: the heartbeat commits while the captured scan is still held. A regression waits for the scan release below.
         tokio::time::timeout(HANG_GUARD, receipt)
             .await
             .expect("heartbeat receipt resolves after retry")
@@ -31386,10 +31325,7 @@ exit 1
             .find(|record| record.issue_number == 43)
             .and_then(|record| record.last_heartbeat.as_deref());
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits");
+        worker.await.expect("worker exits");
 
         assert_eq!(heartbeat, Some(committed_heartbeat));
         assert!(
@@ -32176,9 +32112,6 @@ exit 1
         );
 
         shutdown.request();
-        tokio::time::timeout(HANG_GUARD, worker)
-            .await
-            .expect("worker shutdown is bounded")
-            .expect("worker exits cleanly");
+        worker.await.expect("worker exits cleanly");
     }
 }
