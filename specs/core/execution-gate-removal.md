@@ -2,12 +2,14 @@
 id: execution-gate-removal
 title: 作業を止める実行ゲートの全廃（多重起動抑制の全廃から拡大）
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
-depends_on: []
+depends_on:
+  - hooks-redesign-gate-triage
 issues:
   - 3590
+  - 8149
 supersedes_issues:
   - 3590
 ---
@@ -65,7 +67,9 @@ US-1〜US-6 の期待挙動: 生きた generation があっても Launch は成�
 
 Edge Cases（原典）: 同一 worktree で 2 つの session が同時に append-only な Work log（`.gwt/work/events.jsonl`）へ書き込む。同一 branch に対して 2 つの session が同時に commit / push する。同一 owner に対して 2 つの session が同時に `verify.run` / `pr.create` を実行する。撤去対象の記録（generation ledger 等）を参照している既存の recovery operation が、参照先を失う。
 
-FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、FR-003（`max_active` 設定・GUI 制御の撤去）は現行運用と正面から矛盾することが 2026-09-23 の T-018 実測で示された。`occupied_slot_count() >= max_active` が admission の上限で、GUI と `issue.monitor.config.set` から操作され、#4117 は PM が heavy verification lease の飽和対策として `max_active` を 5 → 2 に下げた運用を前提にし、#4328 AC-3 は「生存窓がある間は `max_active` を超えない」を要件として確定し、`agent_resource_policy.rs`（FR-239）は CPU 上限と build 並列度を `max_active` から導出している。2026-08-15 の実害は cap の存在ではなく stale claim が枠を占有したことが原因である。2026-10-01 の PM 裁定はこの分析を採用し、FR-003 を「cap の撤去」から「生存していない launch が枠を占有しない」へ改訂した。加えて 2026-09-30 には逆向きの実害（同一 Issue の窓が 14 本まで増殖し Codex のセッションを焼き続け、PM の停止操作は authority 障害で全拒否され人の介入が必要になった）が観測されており、cap を撤去していたら増殖は止まらなかった。#4804（「同一 Issue の同時 launch を 1 本に制限する」）との関係は層が違うため矛盾しない。本 SPEC が撤去するものは停止・消滅した generation を理由に新規起動を拒否するゲートであり、#4804 が足すものは生きた窓が既にある Issue に 2 本目を立てないガードである。**「生きていないものは妨げない。生きているものは重複させない。」** これが両者の共通線であり、実装時に同じ生存判定を共有する。
+FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、FR-003（`max_active` 設定・GUI 制御の撤去）は現行運用と正面から矛盾することが 2026-09-23 の T-018 実測で示された。`occupied_slot_count() >= max_active` が admission の上限で、GUI と `issue.monitor.config.set` から操作され、#4117 は PM が heavy verification lease の飽和対策として `max_active` を 5 → 2 に下げた運用を前提にし、#4328 AC-3 は「生存窓がある間は `max_active` を超えない」を要件として確定し、`agent_resource_policy.rs`（FR-239）は CPU 上限と build 並列度を `max_active` から導出している。2026-08-15 の実害は cap の存在ではなく stale claim が枠を占有したことが原因である。2026-10-01 の PM 裁定はこの分析を採用し、FR-003 を「cap の撤去」から「生存していない launch が枠を占有しない」へ改訂した。加えて 2026-09-30 には逆向きの実害（同一 Issue の窓が 14 本まで増殖し Codex のセッションを焼き続け、PM の停止操作は authority 障害で全拒否され人の介入が必要になった）が観測されており、cap を撤去していたら増殖は止まらなかった。#4804（「同一 Issue の同時 launch を 1 本に制限する」）との関係は層が違うため矛盾しない。本 SPEC が撤去するものは停止・消滅した generation を理由に新規起動を拒否するゲートであり、#4804 が足すものは生きた窓が既にある Issue に 2 本目を立てないガードである。**「生きていないものは妨げない。生きているものは重複させない。」** これが両者の共通線であり、実装時に同じ生存判定を共有する。（2026-12-10 のオーナー裁定 C07 で置き換え：「生きているものは重複させない」を起動の拒否として実装しない。担当の数の規則は PM の割り当て規則として持ち、2 人目が現れても起動は成功する。FR-030・FR-031 と specs/core/same-worktree-cohabitation.md を参照）
+
+止める規則の線引き（2026-12-10 のオーナー裁定 C07）: 本 SPEC の「起動要求は常に成功する」と、同じ worktree の担当の数に関する許可（Issue #8144 の「既定 1 担当、PM の許可で同居」）の関係を次のとおり定める。許可は PM の割り当て規則であり、起動の拒否ではない。PM が割り当てていない 2 人目が同じ worktree に現れても、その起動は成功する。一方、外部の事情による開始待ち（設計者席の推奨が挙げた例は、実行環境の利用上限と未サインイン）は本 SPEC の撤去対象に当たらないため残し、待ちには戻る時刻を表示する。今後新しく足す停止は、specs/skills/hooks-redesign-gate-triage.md の 3 問（満たせるか／見えるか／誤爆しないか）を通ったものに限る。同居の規則の中身は specs/core/same-worktree-cohabitation.md が持つ。
 
 2026-10-01 実測（原典）: 記帳ゲートが 1 日で 4 件の起動を止めた。#3894 は `workspace.update` が transport_failure で失敗し、`workspace.ensure` は応答せず、PreToolUse が identity 未登録で通常コマンドを拒否した。#4466 は `workspace.ensure` prerequisite probe が canonical execution container の他 Work への attach を理由に拒否した。#4832 は `workspace.ensure` が workspace state transaction external commit is unresolved で止まった。#4777 は `workspace.ensure` が already-assigned を返した後も `workspace.update` が HTTP 409 transaction_conflict となった（2026-09-30）。4 件とも実装に 1 行も着手できないまま execution.blocked を宣言している。FR-026（配信と記帳を分ける）が成立していれば、少なくとも作業自体は進められた。
 
@@ -110,6 +114,11 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - **FR-3590-T1**（2026-10-13 追補、takeover 後の settlement 残留）: 正規の takeover/reopen（ledger に監査記録された単一 writer、#3393 FR-012）を経た現 Session の terminal receipt は、現 generation の完了を認可する対象に含める。foreign/tampered/未監査 takeover は従来どおり拒否する。観測: takeover 後の現 Session が build.complete を正常終了したのに、同じ generation の Work receipt の Session/ledger binding が現 takeover を認可しない旨の warning が出た。execution.status の `settlement_obligation_open=true` も残った。根拠: #5216 追補は「別 Session/後継 generation の receipt と action obligation は変更しない」と定めており、takeover は「別 Session」側に落ちる。`verification_record.rs:2432` の `work_event_receipt_authorizes_current_generation` も takeovers を unauthorized と明記している。
 - **FR-3590-T2**（2026-10-13 追補、Stop ゲートは in_force の monitor wait 宣言を参照する）: wait 宣言が in_force の間、Stop の 4 経路（build lifecycle、ECR、prompt-to-action P11、PR 再通知）は決済要求ではなく「待機継続」を返す。wait が満了・解除されたら従来の評価に戻る。観測: `issue.monitor.wait`（他 Issue の着地待ち）を登録した窓に、ターン終了のたびに「gwt-build-spec for SPEC-N is still active (phase: verify). Continue … build.complete … build.abort」が返る（#5342、2026-10-13。2026-09-27 コメントの SPEC-3340 も同族）。根拠: `state_file_stop_check.rs:24-62` の `decide()` は stop_hook_active、skill-state active、session だけを見ており、wait を参照しない。hook 配下で wait を扱うのは `workflow_policy.rs:1952` だけ。
 - **FR-3590-T3**（2026-10-23、canonical container aliases and terminal settlement）: PM 裁定 Board fc533851-b594-45a1-9057-83337e9853c1 により raw feedback Issue #6128 を本 SPEC へ吸収する（Issue #6128 は独立実装 owner ではなく観測証跡）。portable event の owning-root 文脈を正しく扱い、同一物理 container の表記差と PR 付加情報だけで正当な PR metadata・terminal confirmation を拒否しない。既存の汚染された terminal Work にも、trusted state 手編集・重複 PR・Done の再発行を伴わない正規の修復・精算経路を提供する。異なる Work/owner/Session や物理 worktree の真の authority 競合は既存どおり保護する。
+- **FR-030**: 同じ worktree の担当の数に関する許可（同居の許可）は、PM の割り当て規則として実装する。起動の拒否として実装してはならない。（オーナー裁定 2026-12-10、C07）
+- **FR-031**: PM が割り当てていない 2 人目の担当が同じ worktree に現れても、その起動は成功する。同居の許可が無いことを理由に、起動を拒否・保留・剪定してはならない。（オーナー裁定 2026-12-10、C07）
+- **FR-032**: 外部の事情による開始待ちは残す。外部の事情とは gwt の記帳の都合ではない事情を指し、設計者席の推奨が挙げた例は実行環境の利用上限と未サインインである。（オーナー裁定 2026-12-10、C07）
+- **FR-033**: 外部の事情による開始待ちには、戻る時刻（待ちが解けて開始できる見込みの時刻）を表示する。（オーナー裁定 2026-12-10、C07）
+- **FR-034**: 新しく足す停止（正当な作業の進行を止めうる規則）は、specs/skills/hooks-redesign-gate-triage.md の 3 問（満たせるか／見えるか／誤爆しないか）を通ったものに限る。3 問を通らない停止を足してはならない。（オーナー裁定 2026-12-10、C07）
 
 ## 受け入れ基準
 
@@ -126,7 +135,7 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - **AC-011**（原典 AC-5）: 記帳ゲートの拒否文言が案内する復旧手順は、そのゲート自身が次に評価する条件だけを変える（FR-027）。
 - **AC-012**（原典 AC-6）: `CommitNotPushed` / `RemoteDiverged` の拒否文言が、比較した 2 つの ref と SHA を示す（FR-028）。
 - **AC-013**（原典 AC-7）: 上記 4 件（#3894 / #4466 / #4832 / #4777）の拒否形がいずれも再現しないことを、当該の操作列で検証する。
-- **AC-014**（原典 AC-8）: 本 SPEC の変更が #4804 の「生きた窓がある Issue に 2 本目を立てない」を壊さない。両者が同じ生存判定を共有している。
+- **AC-014**（原典 AC-8）: 本 SPEC の変更が #4804 の「生きた窓がある Issue に 2 本目を立てない」を壊さない。両者が同じ生存判定を共有している。（2026-12-10 のオーナー裁定 C07 で置き換え：2 本目を立てない規則は PM の割り当て規則として守り、起動の拒否としては守らない。2 人目が現れた場合の起動は成功する。AC-025・AC-026 を参照）
 - **AC-015**（原典 AC-9）: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --workspace --all-targets --all-features -- -D warnings` が PASS する。
 - **AC-016**（原典 AC-T1-1）: takeover → 最終 Done → push → fresh verification → MERGED → build.complete の後、`settlement_obligation_open=false` になり、receipt binding の warning が出ない（回帰テストを実 ledger で固定する）。
 - **AC-017**（原典 AC-T1-2）: 未監査の takeover と foreign Session では、従来どおり obligation を閉じない（negative テスト）。
@@ -137,6 +146,10 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - **AC-022**（原典 AC-T3-1）: 同一 Work 内の absolute/null-PR と owning-root に由来する relative-dot/PR を再現する fixture で、正当な pr.edit metadata 記録と build.complete の Done 確認が成功し、新たな同型重複を作らない。
 - **AC-023**（原典 AC-T3-2）: 既存の当該 Done Work を手編集・新 PR・新 Done イベントなしで正規修復でき、owner/Session/Done・Discarded の単調性・immutable event 監査を保つ。修復後の再実行は冪等である。
 - **AC-024**（原典 AC-T3-3）: 異なる物理 worktree、別 Work、foreign owner/Session、由来を証明できない relative path、改ざんは曖昧さを隠して認可しない。実際の既存保護契約を negative fixture で維持する。
+- **AC-025**: ある worktree に PM が割り当てた実装担当が 1 人稼働している状態で、PM の割り当てに無い 2 人目の担当を同じ worktree で起動すると、起動が成功する。同居の許可が無いことを理由にした拒否・保留・error pane は発生しない（検証方法：自動テスト。FR-030・FR-031）。
+- **AC-026**: 同居の許可の有無は PM の割り当ての記録にだけ現れ、起動経路の入力に使われていない（検証方法：起動経路の入力の確認と自動テスト。FR-030）。
+- **AC-027**: 外部の事情（実行環境の利用上限、未サインイン）で開始を待っている担当について、待ちの表示に戻る時刻が出る（検証方法：待ちの状態を再現した画面と `gwtd` の応答の確認。FR-032・FR-033）。
+- **AC-028**: 本版より後に足された停止のそれぞれについて、3 問（満たせるか／見えるか／誤爆しないか）の判定結果が記録されている。判定結果の無い停止が存在しない（検証方法：停止の一覧と判定記録の突き合わせ。FR-034）。
 
 ## 非機能要件
 
@@ -146,7 +159,9 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 
 ## 依存仕様
 
-- 依存する仕様はない（front matter の depends_on は空）。関連する所有関係は次のとおりである。
+- 依存する仕様はない（front matter の depends_on は空）。関連する所有関係は次のとおりである。（2026-12-10 のオーナー裁定 C07 で置き換え：v4 で hooks-redesign-gate-triage を depends_on に足した。次の 2 行を参照）
+- specs/skills/hooks-redesign-gate-triage.md：新しく足す停止を通す 3 問の正本（FR-034）。
+- specs/core/same-worktree-cohabitation.md：同じ worktree に複数の担当が同居する規則の正本。同仕様が本仕様に依存するため、本仕様の depends_on には載せない（FR-030・FR-031 の相手側）。
 - SPEC #3576（重量級検証の直列化）: CPU 資源の直列化であり多重起動抑制ではないため対象外（転記先は heavy-verification-serialization）。
 - SPEC #2359 W-37: Issue #3473（独立 startup safety owner）の canonical contract。W-17 / FR-398 は in-flight launch dedup で、2026-08-31 ユーザー裁定により撤去対象外。
 - 吸収する既存 Issue（本 SPEC の実装で解消されるべきもの、原典の Related Artifacts）: #3426（生きた generation により Launch が失敗し error pane を生成する、FR-001 / FR-008）、#3472（Completed generation を持つ owner への fresh launch が拒否される、FR-001 / FR-002）、#3443（再開可能な foreign Idle Work が競合判定から除外される、FR-007）、#3034（Launch/Resume の操作ロック不在による二重実行 race、FR-004 / NFR-003）、#3458（`execution.adopt` が execution binding を install しない、FR-010）、#3578（PM から stale claim を解放できない、FR-004 / FR-005 — claim 撤去により問題自体が消滅する）。#3473 は当初この一覧に含まれていたが 2026-08-24 PM supersession で独立 owner へ分離された。
@@ -174,3 +189,4 @@ FR-003 改訂の経緯（原典）: Phase 2 と現行運用の矛盾として、
 - 2026-12-04: Issue #3590 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：機能要件 1 行・受け入れ基準 0 行（計 1 行）の文面を、原典（Issue #3590 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典（Issue #3590 の spec コメント 5660147785、2026-12-06 更新）と箇条単位で照合した。切り詰めの差し戻し 3 件（FR-002：2026-08-24 PM supersession の後続の 1 文。FR-3590-T1・FR-3590-T2：観測・根拠の文面を原典の全文に戻した。ファイル位置の識別子と拒否文言が落ちていた）、原典にあって本ファイルに無かった要件の追加 1 件（FR-029：2026-12-06「AC-3 と SPEC #3200 FR-052 の再送契約」節。転記後に原典へ足された節）。振る舞いの 2 箇所（Issue #4395 の受け入れと検証コマンドの区別、Issue #5216 の別スライスの但し書きと受け入れ）と対象外の 1 箇所（FR-3590-T3 の「既存PR #6122の配送成立は取り消さない」）を原典の文面で補った。受け入れ基準・非機能要件は変更なし。
+- v4 r1（2026-12-10、#8149）：オーナー裁定（2026-12-10、C07「止める規則の線引き」）を反映した。追加は FR-030〜FR-034、AC-025〜AC-028、振る舞いの「止める規則の線引き」の段落、依存仕様 2 行、depends_on の hooks-redesign-gate-triage、issues の 8149。既存の行は消さず、裁定と食い違う 3 箇所（振る舞いの FR-003 改訂の経緯の末尾「生きているものは重複させない」、AC-014、依存仕様の 1 行目）に行末の注記を付けた。同居の規則の中身は新規の specs/core/same-worktree-cohabitation.md に置いた。
