@@ -126,7 +126,7 @@ sha2.workspace = true
 ring = "0.17"
 # SPEC #6476 T-003l1u: coordinator TLS material, same version/features as the
 # rustls/tokio-rustls already locked through reqwest; ring provider only.
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 zeroize = "1"
