@@ -62,7 +62,7 @@ fn runtime_state_invalid_event_exits_one() {
     // surfaces `InvalidEvent`.
     let tmp = tempfile::tempdir().unwrap();
     let runtime_path = tmp.path().join("runtime-state.json");
-    let _runtime_path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
+    let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
     let mut env = TestEnv::new(tmp.path().to_path_buf());
     let code = dispatch(
