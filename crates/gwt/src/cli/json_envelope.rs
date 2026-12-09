@@ -3807,7 +3807,7 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "pm-delegated-test",
         );
@@ -3879,11 +3879,12 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _session = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "pm-delegated-test",
         );
-        let _pane = gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
+        let _pane =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_PANE_WS_URL_ENV);
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let prefs = serde_json::from_value(json!({"registration":{
@@ -4900,7 +4901,7 @@ mod tests {
     #[test]
     fn verify_run_deferral_is_success_with_structured_recovery() {
         use gwt_core::index_coordinator::{JobAdmission, JobPriority, TargetKey};
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         use std::time::Duration;
 
         let _lock = crate::env_test_lock()
@@ -4908,9 +4909,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path().join("gwt-home"));
-        let _config_home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-5085");
+        let _config_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-5085");
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         gwt_config::Settings::update_global(|settings| {
             settings.verification.disk_budget_bytes = Some(0);
@@ -4952,15 +4952,14 @@ mod tests {
 
     #[test]
     fn verify_run_test_failure_and_execution_failure_are_distinct() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path().join("gwt-home"));
-        let _config_home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-5085-fail");
+        let _config_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-5085-fail");
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         gwt_config::Settings::update_global(|settings| {
             settings.verification.disk_budget_bytes = Some(0);
@@ -5040,7 +5039,8 @@ mod tests {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = gwt_core::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = tempfile::tempdir().unwrap();
         let mut env = TestEnv::new(repo.path().to_path_buf());
         env.stdin = envelope("verify.run", json!({"commands": ["git --version"]}));
@@ -5061,15 +5061,14 @@ mod tests {
     #[test]
     fn verify_run_persists_deferred_user_verification() {
         use crate::cli::verification_record;
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
 
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let temp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         // Result persistence is independent of the host's free disk space.
         gwt_config::Settings::update_global(|settings| {
             settings.verification.disk_budget_bytes = Some(0);
@@ -5079,7 +5078,7 @@ mod tests {
         })
         .expect("fixture disk admission");
         let _session =
-            ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-4217-verification");
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-4217-verification");
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let mut env = TestEnv::new(repo.clone());
@@ -5105,15 +5104,14 @@ mod tests {
     #[test]
     fn verify_run_rejects_autonomous_confirmation_and_allows_correction() {
         use crate::cli::verification_record;
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let temp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         // Confirmation authority is independent of the host's free disk space.
         let _gwt_home = ScopedGwtHome::set(temp.path().join("gwt-home"));
         gwt_config::Settings::update_global(|settings| {
@@ -5130,8 +5128,8 @@ mod tests {
                 .disk_budget_bytes,
             Some(0)
         );
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "session-4237");
-        let _legacy = ScopedEnvVar::unset("GWT_AUTONOMOUS_EXECUTION");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "session-4237");
+        let _legacy = ScopedEnvOverride::unset("GWT_AUTONOMOUS_EXECUTION");
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let mut session = gwt_agent::Session::new(&repo, "test", gwt_agent::AgentId::Codex);
@@ -5185,8 +5183,8 @@ mod tests {
             Some("n/a (autonomous)")
         );
 
-        let _legacy = ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _unknown = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "legacy-4237");
+        let _legacy = ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _unknown = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "legacy-4237");
         env.stdout.clear();
         env.stdin = envelope(
             "verify.run",
@@ -5380,7 +5378,7 @@ mod tests {
             |_| false,
         )
         .expect("register PM");
-        let _other = gwt_core::test_support::ScopedEnvVar::set(
+        let _other = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_ID_ENV,
             "some-other-session",
         );
@@ -5460,8 +5458,10 @@ mod tests {
             |_| false,
         )
         .expect("register PM");
-        let _pm =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let _pm = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "pm-session",
+        );
 
         let mut env = TestEnv::new(project_root.clone());
         env.stdin = envelope(
@@ -5819,8 +5819,10 @@ mod tests {
         let _ambient = gwt_core::test_support::ScopedEnvOverride::unset(
             gwt_agent::session::GWT_SESSION_ID_ENV,
         );
-        let _provider_actor =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", RAW_PROVIDER_ACTOR_ID);
+        let _provider_actor = gwt_core::test_support::ScopedEnvOverride::set(
+            "CODEX_THREAD_ID",
+            RAW_PROVIDER_ACTOR_ID,
+        );
 
         match err(
             "workspace.update",
@@ -5847,8 +5849,10 @@ mod tests {
 
         for provider_actor_id in [None, Some(RAW_PROVIDER_ACTOR_ID)] {
             let _provider_actor = match provider_actor_id {
-                Some(value) => gwt_core::test_support::ScopedEnvVar::set("CODEX_THREAD_ID", value),
-                None => gwt_core::test_support::ScopedEnvVar::unset("CODEX_THREAD_ID"),
+                Some(value) => {
+                    gwt_core::test_support::ScopedEnvOverride::set("CODEX_THREAD_ID", value)
+                }
+                None => gwt_core::test_support::ScopedEnvOverride::unset("CODEX_THREAD_ID"),
             };
             let command = ok(
                 "workspace.update",
@@ -7870,12 +7874,12 @@ mod tests {
     fn board_show_page(params: Value) -> Value {
         use gwt_core::{
             coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind},
-            test_support::{ScopedEnvVar, ScopedGwtHome},
+            test_support::{ScopedEnvOverride, ScopedGwtHome},
         };
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         for index in 0..25 {
@@ -7930,11 +7934,11 @@ mod tests {
     /// and `unresolved:true` narrows the read to the open ones.
     #[test]
     fn board_show_reports_escalation_resolution_before_and_after_resolve() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::session::GWT_SESSION_ID_ENV);
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let mut env = TestEnv::new(temp.path().to_path_buf());
@@ -8540,7 +8544,7 @@ mod tests {
 
     #[test]
     fn pm_report_post_requires_pm_authority_except_for_direct_cli() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8572,7 +8576,7 @@ mod tests {
             CliCommand::Pm(command) => command,
             other => panic!("unexpected report command: {other:?}"),
         };
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let mut output = String::new();
         assert_eq!(
             crate::cli::pm::run(&mut env, post(), &mut output).unwrap(),
@@ -8601,7 +8605,7 @@ mod tests {
             .target(&target)
             .expect("post queues Reports")
             .desired_epoch();
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "registered-pm");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "registered-pm");
         output.clear();
         let error = crate::cli::pm::run(&mut env, post(), &mut output).unwrap_err();
         assert!(error.to_string().contains("registered PM"), "{error}");
@@ -8746,7 +8750,7 @@ mod tests {
 
     #[test]
     fn pm_status_set_requires_pm_authority_and_preserves_registration_diagnostics() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8764,7 +8768,7 @@ mod tests {
             CliCommand::Pm(command) => command,
             other => panic!("unexpected status command: {other:?}"),
         };
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let mut output = String::new();
         assert_eq!(
             crate::cli::pm::run(&mut env, set(), &mut output).unwrap(),
@@ -8774,7 +8778,7 @@ mod tests {
         assert_eq!(saved["status"]["stale_after_minutes"], 15);
         assert_eq!(saved["status"]["items"][0]["kind"], "waiting");
         assert_eq!(saved["status"]["next_trigger"], "CI completes");
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "registered-pm");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "registered-pm");
         output.clear();
         let error = crate::cli::pm::run(&mut env, set(), &mut output).unwrap_err();
         assert!(error.to_string().contains("registered PM"), "{error}");
@@ -8812,13 +8816,13 @@ mod tests {
 
     #[test]
     fn status_store_is_shared_by_originless_repo_pm_checkout_and_nested_cwd() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = home.path().join("repo");
         let git_dir = repo.join(".git");
         let admin = git_dir.join("worktrees/pm");
@@ -8855,7 +8859,7 @@ mod tests {
         )
         .unwrap();
         {
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
             crate::cli::hook::pm_reporting::handle_user_prompt_submit(
                 &pm,
                 r#"{"prompt":"What is happening now?"}"#,
@@ -8942,7 +8946,7 @@ mod tests {
 
     #[test]
     fn pm_peer_two_project_runtime_roundtrip_and_unavailable() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9004,16 +9008,16 @@ mod tests {
                 .map(|_| serde_json::from_str::<Value>(&output).unwrap())
         };
         let request = json!({"project":b,"kind":"request","text":"Please checkpoint"});
-        let _direct = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _direct = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         assert!(send(&a, request.clone()).is_err());
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "implementation-agent");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "implementation-agent");
         assert!(send(&a, request.clone()).is_err());
-        let _pm_a = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let _pm_a = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let sent = send(&a, request.clone()).unwrap();
         assert_eq!(sent["status"], "queued");
         assert!(crate::cli::pm::peer_context(&a).unwrap().is_empty());
         {
-            let _pm_b = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
+            let _pm_b = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-b");
             let context = crate::cli::pm::peer_context(&b).unwrap();
             assert!(
                 context.contains("Please checkpoint")
@@ -9390,13 +9394,13 @@ mod tests {
     #[test]
     fn pm_pause_resume_preserve_registration_and_rearm_only_on_transition() {
         use crate::pm_registry;
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path().join("state"));
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let mut env = TestEnv::new(repo.clone());
@@ -9446,12 +9450,12 @@ mod tests {
             clock,
             "repeated Resume must not re-arm an already active loop"
         );
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "unrelated-agent");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "unrelated-agent");
         assert!(
             crate::cli::run_collect(&mut env, ok("pm.pause", json!({}))).is_err(),
             "an unrelated Agent must not control the PM"
         );
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
         let (_, out) = crate::cli::run_collect(&mut env, ok("pm.pause", json!({}))).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&out).unwrap()["paused"],
@@ -9477,14 +9481,14 @@ mod tests {
     #[test]
     fn pm_auto_start_set_preserves_residency_and_requires_pm_authority() {
         use crate::pm_registry;
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path().join("state"));
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let mut env = TestEnv::new(repo.clone());
@@ -9506,11 +9510,11 @@ mod tests {
         expected.settings.auto_start = false;
         assert_eq!(pm_registry::load_pm_prefs(&path).unwrap(), expected);
 
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "unrelated-agent");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "unrelated-agent");
         assert!(crate::cli::run_collect(&mut env, set(true)).is_err());
         assert_eq!(pm_registry::load_pm_prefs(&path).unwrap(), expected);
 
-        let _pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
         let (_, output) = crate::cli::run_collect(
             &mut env,
             ok(
@@ -9543,7 +9547,7 @@ mod tests {
     #[test]
     fn pm_agent_add_is_published_and_registers_one_member() {
         use crate::{agent_names, pm_registry};
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _lock = crate::env_test_lock()
             .lock()
@@ -9585,12 +9589,12 @@ mod tests {
         let registry_path = crate::agent_registry::path();
         let registry_before = std::fs::read(&registry_path).unwrap();
         {
-            let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "another-agent");
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "another-agent");
             assert!(crate::cli::run_collect(&mut env, add()).is_err());
             assert_eq!(std::fs::read(&registry_path).unwrap(), registry_before);
         }
 
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "resident");
         assert!(crate::cli::run_collect(
             &mut env,
             ok(
@@ -11225,11 +11229,11 @@ mod tests {
             gwt_core::paths::gwt_sessions_dir().join("runtime/123/name-session.json");
         std::fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
         std::fs::write(&runtime_path, "{}").unwrap();
-        let _runtime_path = gwt_core::test_support::ScopedEnvVar::set(
+        let _runtime_path = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             &runtime_path,
         );
-        let _token = gwt_core::test_support::ScopedEnvVar::set(
+        let _token = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "name-capability",
         );
@@ -11274,7 +11278,7 @@ mod tests {
                 }
             });
         });
-        let _ws_url = gwt_core::test_support::ScopedEnvVar::set(
+        let _ws_url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_PANE_WS_URL_ENV,
             format!("ws://{address}/internal/pane-ws"),
         );
@@ -11724,8 +11728,10 @@ mod tests {
         let _guard = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ambient =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::session::GWT_SESSION_ID_ENV, "s");
+        let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::session::GWT_SESSION_ID_ENV,
+            "s",
+        );
         let command = ok(
             "workspace.update",
             json!({"agent_session": "s", "summary": Value::Null, "status": Value::Null}),
@@ -11876,7 +11882,7 @@ mod tests {
             let _guard = crate::env_test_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ambient = gwt_core::test_support::ScopedEnvVar::set(
+            let _ambient = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::session::GWT_SESSION_ID_ENV,
                 "s",
             );

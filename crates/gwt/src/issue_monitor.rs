@@ -8491,7 +8491,7 @@ pub fn clear_issue_monitor_authority_fence(
         fs::remove_file(&path)?;
         #[cfg(test)]
         if let Some(fail_once) =
-            std::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_FENCE_PARENT_SYNC_ONCE")
+            gwt_core::env::var_os("GWT_TEST_FAIL_ISSUE_MONITOR_FENCE_PARENT_SYNC_ONCE")
         {
             let fail_once = std::path::PathBuf::from(fail_once);
             if fail_once.exists() {
