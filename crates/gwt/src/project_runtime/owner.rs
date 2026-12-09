@@ -15941,15 +15941,32 @@ mod tests {
         assert!(!issuer.authenticates_token(&token));
     }
 
-    /// Issue #8128: serialize the descriptor-counting tests in this module
-    /// so their panes cannot pollute each other's process-wide fd table.
-    /// A tokio mutex is used because the guard is held across awaits.
+    /// Issue #8128: the descriptor counts below are process-wide, and the
+    /// other PTY tests of this binary open and close terminals concurrently
+    /// under an in-process `cargo test`. Each counting test therefore
+    /// re-executes itself alone in a child process. Returns `true` only
+    /// inside that child, where the body may measure the fd table.
     #[cfg(unix)]
-    async fn tty_fd_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-            .lock()
-            .await
+    fn runs_alone_for_tty_fd_count(test: &str) -> bool {
+        const ISOLATED_ENV: &str = "GWT_OWNER_TTY_FD_TEST_ISOLATED";
+        if std::env::var_os(ISOLATED_ENV).is_some() {
+            return true;
+        }
+        let output = gwt_core::process::resolved_command(
+            gwt_core::process::ProcessPlanRequest::new(std::env::current_exe().unwrap()),
+        )
+        .unwrap()
+        .args(["--exact", test, "--nocapture"])
+        .env(ISOLATED_ENV, "1")
+        .output()
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{test} must run and pass alone\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
     }
 
     #[cfg(unix)]
@@ -15975,9 +15992,10 @@ mod tests {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
             }
         }
+        // test-hygiene: allow-wall-clock-deadline Bounds reaping the killed fixture child; the exit status is the completion proof.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while pty.try_wait().unwrap().is_none() {
-            // test-hygiene: allow-wall-clock-deadline Bounds reaping the killed fixture child; the exit status is the completion proof.
+            // test-hygiene: allow-wall-clock-deadline Expiry check of the reap bound above; the exit status is the completion proof.
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -16007,7 +16025,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn failed_pane_retirement_releases_descriptors_while_retained() {
-        let _fd_guard = tty_fd_test_lock().await;
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::failed_pane_retirement_releases_descriptors_while_retained",
+        ) {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         let (state, receiver, handle) = owner_fixture(root.path());
@@ -16158,7 +16180,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn failed_agent_retirement_releases_descriptors_while_retained() {
-        let _fd_guard = tty_fd_test_lock().await;
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::failed_agent_retirement_releases_descriptors_while_retained",
+        ) {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -16297,7 +16323,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_handoff_records_unproven_pane_retirement_without_reallocating_on_restart() {
-        let _fd_guard = tty_fd_test_lock().await;
+        if !runs_alone_for_tty_fd_count(
+            "project_runtime::owner::tests::shutdown_handoff_records_unproven_pane_retirement_without_reallocating_on_restart",
+        ) {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
         settle_tty_fds();

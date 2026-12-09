@@ -13,7 +13,7 @@ use std::{
 
 use gwt_terminal::{
     pty::{run_start_gate_from_env, SpawnConfig},
-    PtyHandle,
+    PtyHandle, TerminalError,
 };
 
 const HELPER_ROLE_ENV: &str = "GWT_TERMINAL_FD_TEST_START_GATE_HELPER";
@@ -133,6 +133,19 @@ fn sleep_config() -> SpawnConfig {
     }
 }
 
+/// A spawn failure only counts as descriptor exhaustion when its diagnostic
+/// says so; a full host PTY pool or any other creation failure must not
+/// satisfy the EMFILE test.
+fn assert_fd_exhaustion(error: &TerminalError) {
+    let TerminalError::PtyCreationFailed { reason } = error else {
+        panic!("expected PtyCreationFailed, got: {error}");
+    };
+    assert!(
+        reason.to_ascii_lowercase().contains("too many open files"),
+        "spawn must fail with descriptor exhaustion (EMFILE), got: {reason}"
+    );
+}
+
 /// Runs only as the re-executed child of
 /// [`emfile_exhaustion_fails_cleanly_without_fd_growth`], under a tiny
 /// RLIMIT_NOFILE imposed by the parent's shell. The verdict is based on
@@ -148,7 +161,8 @@ fn emfile_helper_process() {
     for _ in 0..128 {
         match PtyHandle::spawn(sleep_config()) {
             Ok(handle) => held.push(handle),
-            Err(_) => {
+            Err(error) => {
+                assert_fd_exhaustion(&error);
                 exhausted = true;
                 break;
             }
@@ -162,10 +176,10 @@ fn emfile_helper_process() {
     // Every further attempt must surface the failure instead of spinning
     // or leaking a partially opened PTY.
     for _ in 0..10 {
-        assert!(
-            PtyHandle::spawn(sleep_config()).is_err(),
-            "spawn under exhaustion must keep failing"
-        );
+        let error = PtyHandle::spawn(sleep_config())
+            .err()
+            .expect("spawn under exhaustion must keep failing");
+        assert_fd_exhaustion(&error);
     }
     assert_eq!(
         open_tty_fds(),
@@ -194,12 +208,13 @@ fn emfile_helper_process() {
 fn emfile_exhaustion_fails_cleanly_without_fd_growth() {
     let _guard = pty_test_lock();
     let exe = std::env::current_exe().expect("test exe");
-    let script = format!(
-        "ulimit -n 96; exec '{}' --exact emfile_helper_process --nocapture",
-        exe.display()
-    );
+    // The executable is passed as "$1" so no path is ever spliced into the
+    // script text; "emfile-helper" is the shell's argv0.
     let output = std::process::Command::new("/bin/sh")
-        .args(["-c", &script])
+        .arg("-c")
+        .arg(r#"ulimit -n 96 && exec "$1" --exact emfile_helper_process --nocapture"#)
+        .arg("emfile-helper")
+        .arg(&exe)
         .env(EMFILE_HELPER_ENV, "1")
         .output()
         .expect("run the emfile helper process");
