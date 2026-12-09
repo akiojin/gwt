@@ -2,7 +2,7 @@
 id: coordination-domain
 title: Coordination ドメイン — Shared Board・Agent Card・repo-local Provider
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -29,6 +29,7 @@ Coordination ドメイン（Shared Board、Agent Card、repo-local Provider）�
 - Slack / Teams 固有 delivery implementation（#2963）。
 - Board 本体への独立 facet 追加（PM裁定 2026-10-21、Board 8a042d22 で範囲外と確定。受入面は Recovery Center 側の2 facet）。
 - GUI、provider/storage projection（#4406）、archive pagination、board.show 以外の operation の validation（#4444 amendment の範囲外事項）。
+- Store-format migration、Recovery Center layout redesign（#4252 amendment の範囲外事項。原典：No Store-format migration or Recovery Center layout redesign is included）。
 - Historical Board posts、Board UI、manual Board posting、Stop lifecycle behavior（#6906 amendment の範囲外事項）。
 
 ## 用語
@@ -90,6 +91,8 @@ A running implementation Session can receive repeated SessionStart events after 
 - **AC-005**: Explicit limit, default cap, unknown-key refusal, readable payload estimate, and regression verification satisfy Issue #4444 AC-1 through AC-6（原典 AC-4444-1。原典ではチェック欄付きで記録されていたが、チェック欄は持ち越さない）。
 - **AC-006**: Issue #4252 AC-1 through AC-5 pass on the delivered source, including independent-client replay/refresh, closed-tab refusal, deleted-worktree discovery, and no-write not_found regressions（原典 AC-4252-1。同上）。
 - **AC-007**: Issue #6906 AC-1 through AC-3 have regression evidence and are delivered to develop（原典 AC-6906-1。同上）。
+- **AC-008**: Regression tests for limit:15, unknown key refusal, and default cap pass; cargo test -p gwt --all-features and cargo clippy --all-targets --all-features -- -D warnings pass（原典 2026-09-18 Amendment「Success criteria」。元は ID なし、転記時に付番）。
+- **AC-009**: Run the targeted recovery_store/runtime/controller regressions plus the approved CI-backed pre-pr verification matrix. UI behavior is verified with isolated checkout headed Chromium in dark/light themes and zero console/page errors. Required CI supplies broader Rust/clippy/coverage gates before delivery（原典 Issue #4252 amendment「Success criteria and related artifacts」。元は ID なし、転記時に付番）。
 
 ## 非機能要件
 
@@ -111,3 +114,4 @@ A running implementation Session can receive repeated SessionStart events after 
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1974 から転記。原典は本文格納型で、本文の上書きにより現行形は 2026-08-07 baseline reconstruction と後続 Amendment 群であることを転記注記に記録した。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1974 の本文の spec 節）と箇条単位で照合した。FR 17 件と AC-001〜AC-007 は原典と同文。原典にあって本ファイルに無かった 2026-09-18 Amendment（#4444）の Success criteria を AC-008、Issue #4252 amendment の Success criteria を AC-009 として原文のまま追加し、対象外に #4252 amendment の「Store-format migration、Recovery Center layout redesign を含まない」を追加した。差し替え 0 件、追加 2 件。
