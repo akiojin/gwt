@@ -2,8 +2,8 @@
 id: frontend-shared-state-model
 title: フロントエンドの共有状態モデルとプル形式描画を gwt の標準方式にする
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on:
   - frontend-protocol
@@ -68,7 +68,7 @@ gwt のフロントエンドは、各画面が個別に状態を持ち、バッ�
 
 ### APC-XTERM coherent frontend correction — PM0381 (2026-10-31)
 
-- **FR-APC-XTERM-1**: snapshotと後続bytesから復元されたAPC内のUnicode scalarは、実Paneと同様に非表示のままignore状態に留まり、console parsing errorを出さない。既APC-CONT-AC2の実frontend受入を、原失敗assert/errors0を保持して達成する。
+- **FR-APC-XTERM-1**: snapshotと後続bytesから復元されたAPC内のUnicode scalarは、実Paneと同様に非表示のままignore状態に留まり、console parsing errorを出さない。既APC-CONT-AC2の実frontend受入を、原失敗assert/errors0を保持して達成する。 最小共有実装境界: vendored xterm6.0.0のSOS/PM/APC共有ignore state7で欠けたnonASCII遷移1cellだけをignore/stayへ補う。SOS/PM専用機能へ拡張しないが、この共通cellは同stateを使うSOS/PMにも作用する点を明示する。BEL/CAN/SUB/ESC-ST/OSC/DCSの既cell、native他control helper、新state/wire/依存/versionは変更しない。全APC/全protocol保証とはしない。
 
 ## 受け入れ基準
 
@@ -115,3 +115,4 @@ gwt のフロントエンドは、各画面が個別に状態を持ち、バッ�
 
 - v1 r1（2026-12-04）：初版。Issue #5016 から転記（#8148 第13弾）。転記時に FR-001〜FR-011 を付番し、AC の番号衝突（旧 AC-14 と 2026-10-13 追補 AC-14）を連番化して解消した。
 - v1 r2（2026-12-08、#8149）：原典（Issue #5016 の spec コメント 6817488962）の現行版に ID つきの定義行があり本ファイルに無かった機能要件 2 件（FR-APC-CONT-1、FR-APC-XTERM-1）を、原典の ID と文面のまま追加した。既存の行は変更なし。
+- v2 r1（2026-12-09、#8149）：原典（Issue #5016 の spec コメント 6817488962）で FR-APC-XTERM-1 の直後に続き、仕様のどこにも無かった「最小共有実装境界: …」の行（この要件の実装が触れてよい範囲と変更しない範囲。1 行）を、FR-APC-XTERM-1 の行の末尾へ原文のまま戻した。同じ箇所に続く「原証拠: …」と「親OPEN/…」の 2 行は証跡と状態の記録であり、配送スライスの受入れは各スライスの証跡に置く本ファイルの方針（受け入れ基準の節の注記）に従って転記していない。ID・既存の文面・ほかの行は変えていない。
