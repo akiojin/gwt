@@ -72,6 +72,8 @@ pub(super) enum SourceStamp {
     Update(Value),
     Preferences(String),
     Trees(u64),
+    #[cfg(unix)]
+    SessionRoot(u64, u64),
 }
 
 /// Shared by viewers of one Project and serialized on the blocking pool.
@@ -127,7 +129,7 @@ impl PmReportsReader {
                 ],
                 crate::issue_monitor_prefs_path_for_repo_path(repo),
             ));
-            self.trees = Some(TreeWatch::new(vec![
+            self.trees = Some(TreeWatch::new([
                 gwt_core::paths::gwt_sessions_dir(),
                 crate::issue_cache::issue_cache_root_for_repo_path_or_detached(repo),
             ]));
@@ -289,7 +291,7 @@ fn preferences_input(
 }
 
 struct TreeWatch {
-    roots: Vec<PathBuf>,
+    roots: [PathBuf; 2],
     stamps: Vec<SourceStamp>,
     revision: Arc<AtomicU64>,
     healthy: Arc<AtomicBool>,
@@ -297,7 +299,7 @@ struct TreeWatch {
 }
 
 impl TreeWatch {
-    fn new(roots: Vec<PathBuf>) -> Self {
+    fn new(roots: [PathBuf; 2]) -> Self {
         Self {
             roots,
             stamps: Vec::new(),
@@ -307,16 +309,35 @@ impl TreeWatch {
         }
     }
 
+    fn root_stamps(&self) -> io::Result<Vec<SourceStamp>> {
+        let [sessions, issues] = &self.roots;
+        let mut stamps = Vec::with_capacity(2);
+        // Creating a Session lock holder changes the directory mtime. Keep the
+        // watcher installed on the same directory; replacing it needs a rearm.
+        #[cfg(unix)]
+        if sessions
+            .canonicalize()
+            .is_ok_and(|actual| actual == *sessions)
+        {
+            use std::os::unix::fs::MetadataExt;
+            let directory = fs::metadata(sessions)?;
+            stamps.push(SourceStamp::SessionRoot(directory.dev(), directory.ino()));
+        } else {
+            // A symlinked root can receive events in the target's spelling.
+            // Preserve the existing metadata fallback there and on lookup errors.
+            stamp(sessions, &mut stamps)?;
+        }
+        #[cfg(not(unix))]
+        stamp(sessions, &mut stamps)?;
+        stamp(issues, &mut stamps)?;
+        Ok(stamps)
+    }
+
     fn observe(&mut self, inputs: &mut Vec<SourceStamp>) -> bool {
         use notify::Watcher;
-        let mut stamps = Vec::new();
-        if self
-            .roots
-            .iter()
-            .any(|root| stamp(root, &mut stamps).is_err())
-        {
+        let Ok(stamps) = self.root_stamps() else {
             return false;
-        }
+        };
         if self.watcher.is_none() || !self.healthy.load(Ordering::SeqCst) || self.stamps != stamps {
             self.watcher = None;
             self.healthy.store(true, Ordering::SeqCst);
@@ -360,13 +381,26 @@ impl TreeWatch {
     }
 }
 
-fn relevant_tree_change(event: &notify::Event, roots: &[PathBuf]) -> bool {
+fn relevant_tree_change(event: &notify::Event, [sessions, issues]: &[PathBuf; 2]) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
     !event.kind.is_access()
         && (event.paths.is_empty()
             || event.paths.iter().any(|path| {
-                roots
-                    .iter()
-                    .any(|root| path.starts_with(root) || root.starts_with(path))
+                if path.starts_with(issues) || issues.starts_with(path) {
+                    return true;
+                }
+                // The lock holder is bookkeeping. A paired rename or another
+                // path in the same notification can still affect the card.
+                let holder = path.parent() == Some(sessions.as_path())
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with('.') && name.ends_with(".lock.holder.json")
+                        });
+                !holder && (path.starts_with(sessions) || sessions.starts_with(path))
             }))
 }
 
@@ -753,16 +787,60 @@ mod tests {
     #[test]
     fn tree_notifications_ignore_our_reads_and_notice_changes_below_roots() {
         let root = PathBuf::from("sessions");
-        let roots = vec![root.clone()];
+        let roots = [root.clone(), PathBuf::from("issues")];
         let changed =
             notify::Event::new(notify::EventKind::Any).add_path(root.join("runtime/42/pane.json"));
         assert!(relevant_tree_change(&changed, &roots));
+        let bookkeeping = notify::Event::new(notify::EventKind::Any)
+            .add_path(root.join(".pane.lock.holder.json"));
+        assert!(!relevant_tree_change(&bookkeeping, &roots));
+        assert!(relevant_tree_change(
+            &bookkeeping.clone().set_flag(notify::event::Flag::Rescan),
+            &roots,
+        ));
+        let ledger_replaced = bookkeeping.clone().add_path(root.join("pane.toml"));
+        assert!(relevant_tree_change(&ledger_replaced, &roots));
+        let issue_changed = notify::Event::new(notify::EventKind::Any)
+            .add_path(roots[1].join(".pane.lock.holder.json"));
+        assert!(relevant_tree_change(&issue_changed, &roots));
         let read = notify::Event::new(notify::EventKind::Access(notify::event::AccessKind::Any))
             .add_path(root.join("pane.toml"));
         assert!(!relevant_tree_change(&read, &roots));
         let outside =
             notify::Event::new(notify::EventKind::Any).add_path(PathBuf::from("unrelated"));
         assert!(!relevant_tree_change(&outside, &roots));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_root_stamp_ignores_holder_churn_and_detects_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().canonicalize().unwrap().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let watcher = TreeWatch::new([sessions.clone(), temp.path().join("issues")]);
+        let before = watcher.root_stamps().unwrap();
+        fs::write(sessions.join(".pane.lock.holder.json"), b"holder").unwrap();
+        assert!(before == watcher.root_stamps().unwrap());
+        fs::rename(&sessions, temp.path().join("old")).unwrap();
+        assert!(before != watcher.root_stamps().unwrap());
+        fs::create_dir(&sessions).unwrap();
+        assert!(before != watcher.root_stamps().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_session_root_keeps_the_directory_metadata_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let sessions = dir.join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let alias = dir.join("alias");
+        std::os::unix::fs::symlink(sessions, &alias).unwrap();
+        let watcher = TreeWatch::new([alias, dir.join("issues")]);
+        assert!(matches!(
+            watcher.root_stamps().unwrap()[0],
+            SourceStamp::File(_, Some(_))
+        ));
     }
 
     #[cfg(unix)]
