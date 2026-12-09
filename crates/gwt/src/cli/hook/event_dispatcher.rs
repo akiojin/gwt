@@ -2901,17 +2901,18 @@ mod tests {
 
     #[test]
     fn user_prompt_submit_appends_pending_goal_from_dispatch_worktree() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let worktree = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _runtime_path = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         write_pending_goal(worktree.path());
 
         let output = handle_with_input("UserPromptSubmit", "{}", worktree.path(), None)
@@ -3083,6 +3084,8 @@ mod tests {
 
     #[test]
     fn user_prompt_submit_appends_legacy_pending_goal_when_started_from_subdirectory() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3090,13 +3093,12 @@ mod tests {
         init_git_repo(worktree.path());
         let subdir = worktree.path().join("nested/agent");
         std::fs::create_dir_all(&subdir).unwrap();
-        let _home = ScopedEnvVar::set("HOME", worktree.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", worktree.path());
-        let _session_id = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        let _runtime_path = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _home = ScopedGwtHome::set(worktree.path());
+        let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _runtime_path = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         write_pending_goal(worktree.path());
 
         let output =
