@@ -115,10 +115,9 @@ impl Fixture {
         // The browser URL handoff precedes the tray lock URL update; `gwt
         // open` discovers the server through the lock. A live server always
         // publishes it, so the wait ends on the URL or on the server's exit.
-        while self.lock_payload().0["url"]
-            .as_str()
-            .unwrap_or_default()
-            .is_empty()
+        while self
+            .try_lock_payload()
+            .is_none_or(|(payload, _)| payload["url"].as_str().unwrap_or_default().is_empty())
         {
             if let Some(status) = server.child.try_wait().expect("inspect child") {
                 panic!("gwt exited before its tray lock published the URL ({status})");
@@ -161,7 +160,19 @@ impl Fixture {
         }
     }
 
+    /// The tray lock once its in-place rewrite is complete. Only for callers
+    /// that hold a server whose lock already published its URL.
     fn lock_payload(&self) -> (serde_json::Value, u32) {
+        loop {
+            if let Some(lock) = self.try_lock_payload() {
+                return lock;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// `None` while `set_url` is rewriting the locked file in place.
+    fn try_lock_payload(&self) -> Option<(serde_json::Value, u32)> {
         let run = self.home.join(".gwt/run");
         let lock = std::fs::read_dir(&run)
             .expect("run dir")
@@ -180,19 +191,13 @@ impl Fixture {
             .expect("lock metadata")
             .permissions()
             .mode();
-        let payload = loop {
-            // set_url rewrites the locked file in place. Readiness can race
-            // that rewrite, so observe a complete payload before asserting it.
-            let contents = std::fs::read_to_string(&lock).expect("read lock");
-            match serde_json::from_str(&contents) {
-                Ok(payload) => break payload,
-                Err(error) if error.is_eof() => {
-                    std::thread::sleep(POLL_INTERVAL);
-                }
-                Err(error) => panic!("lock json: {error}"),
-            }
-        };
-        (payload, mode & 0o777)
+        // Readiness can race the rewrite, so only a complete payload is returned.
+        let contents = std::fs::read_to_string(&lock).expect("read lock");
+        match serde_json::from_str(&contents) {
+            Ok(payload) => Some((payload, mode & 0o777)),
+            Err(error) if error.is_eof() => None,
+            Err(error) => panic!("lock json: {error}"),
+        }
     }
 }
 
