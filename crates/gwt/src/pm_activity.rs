@@ -103,7 +103,7 @@ pub(crate) fn record_successful_operation(repo: &Path, operation: &str) {
     if PmActivity::from_operation(operation).is_none() {
         return;
     }
-    let Ok(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
+    let Ok(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
         return;
     };
     if session_id.is_empty() {

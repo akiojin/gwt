@@ -155,6 +155,25 @@ test("Issue #4923: review launch failure appears once in notification history", 
   await page.screenshot({ path: testInfo.outputPath("review-launch-failure.png"), fullPage: true });
 });
 
+test("automatic review capacity holds appear as an informational notice", async ({ page }, testInfo) => {
+  const message = "Automatic restore skipped: auto_capacity_hold";
+  await page.evaluate((message) => {
+    window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
+      detail: { kind: "issue_monitor_toast", level: "info", issue_number: 3200, message },
+    }));
+  }, message);
+  const bell = page.locator("#op-notifications-button");
+  await expect(bell.locator(".app-head__count")).toHaveText("1");
+  await expect(bell.locator(".app-head__count")).not.toHaveAttribute("data-has-error", "true");
+  await bell.click();
+  const rows = page.locator("#notification-center .notification-center__item");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-level", "info");
+  await expect(rows.first()).toContainText(message);
+  await expect(page.locator("#wizard-modal")).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath("automatic-review-capacity-hold.png"), fullPage: true });
+});
+
 // SPEC #3340 FR-012 / AS-08: a refused Restart is visible with its reason and
 // the way to continue, in the toast and in the notification history.
 test("SPEC #3340 AS-08: a refused Restart shows its reason and the Resume route", async ({ page }, testInfo) => {

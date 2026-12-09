@@ -707,11 +707,22 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                 .as_sequence()
                 .is_some_and(|needs| needs.iter().any(|n| n.as_str() == Some(dependency)))
     };
+    // Issue #5170 (pr-ci-throughput FR-021): a change whose files are all spec
+    // Markdown skips these jobs. Nothing they build or test reads a spec
+    // file, so the delegation still holds. Only the exact decision is
+    // accepted; any other condition could skip a change these jobs cover.
+    let status_guard = |job: &Value, status: &str, decision: &str| {
+        let condition = job["if"].as_str();
+        condition == Some(&format!("${{{{ {status} }}}}"))
+            || condition == Some(&format!("${{{{ {status} && {decision} != 'true' }}}}"))
+    };
+    let test_decision = "needs.source-sync.outputs.specs_only";
+    let coverage_decision = "needs.specs-only.outputs.specs_only";
     let rust_gate = &test["jobs"]["test-rust-required"];
     require(
         rust_gate["name"].as_str() == Some("Test (Rust)")
             && depends(rust_gate, "test")
-            && rust_gate["if"].as_str() == Some("${{ !cancelled() }}")
+            && status_guard(rust_gate, "!cancelled()", test_decision)
             && contains(rust_gate, "test \"$RUST_RESULT\" = success")
             && rust_gate["steps"][0]["env"]["RUST_RESULT"].as_str()
                 == Some("${{ needs.test.result }}"),
@@ -836,7 +847,7 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
                 .as_sequence().is_some_and(|shards| {
                     shards.iter().filter_map(serde_yaml::Value::as_u64).collect::<Vec<_>>() == [1, 2, 3, 4, 5, 6]
                 })
-            && coverage_job["needs"].as_str() == Some("coverage-shard")
+            && depends(coverage_job, "coverage-shard")
             && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --nextest --partition slice:${{ matrix.shard }}/6 --export-dir target/coverage-export -- --workspace --all-features", Some(modern))
             && contains_guarded(coverage_shard, "node scripts/coverage-summary.mjs --output-path target/coverage-export/coverage-summary.json --nextest -- --workspace --all-features", Some(legacy_first))
             && contains(coverage_job, "test \"$COVERAGE_SHARDS_RESULT\" = success")
@@ -929,13 +940,13 @@ fn validate_pre_pr_ci(worktree: &Path, required: &[String]) -> Result<(), String
         )?;
     }
     require(
-        coverage_job["if"].as_str() == Some("${{ always() }}")
-            && coverage_shard.get("if").is_none()
+        status_guard(coverage_job, "always()", coverage_decision)
+            && (coverage_shard.get("if").is_none()
+                || status_guard(coverage_shard, "!cancelled()", coverage_decision))
             // A source-sync failure must not skip the workspace tests. This
             // status-only guard overrides implicit success() without filtering sources.
-            && test["jobs"]["test"].get("if").is_none_or(|condition| {
-                condition.as_str() == Some("${{ !cancelled() }}")
-            }),
+            && (test["jobs"]["test"].get("if").is_none()
+                || status_guard(&test["jobs"]["test"], "!cancelled()", test_decision)),
         "unconditional delegated jobs",
     )?;
     Ok(())
@@ -1331,6 +1342,11 @@ mod tests {
         assert!(validate_pre_pr_ci(dir.path(), &required).is_ok());
         for (before, after) in [
             ("grep -q '^  coverage-shard:'", "grep -q '^  optional-shard:'"),
+            // Issue #5170: only the exact specs-only decision may skip coverage.
+            (
+                "needs.specs-only.outputs.specs_only != 'true'",
+                "needs.specs-only.outputs.specs_only == 'true'",
+            ),
             ("steps.cache-mode.outputs.rolling == 'true'", "steps.cache-mode.outputs.rolling == 'unknown'"),
             ("python3 scripts/ci_coverage_cache.py restore", "echo skip content verification"),
             (
@@ -1393,10 +1409,25 @@ mod tests {
         let original =
             std::fs::read_to_string(dir.path().join(".github/workflows/test.yml")).unwrap();
         let job_header = "  test:\n    name: Test (Rust workspace ${{ matrix.shard }}/6)\n";
-        let guarded = format!("{job_header}    if: ${{{{ !cancelled() }}}}\n");
+        let guarded = format!(
+            "{job_header}    if: ${{{{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}}}\n"
+        );
         for (condition, accepted) in [
             ("", true),
             ("    if: ${{ !cancelled() }}\n", true),
+            // Issue #5170: the specs-only decision is the one accepted filter.
+            (
+                "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}\n",
+                true,
+            ),
+            (
+                "    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only == 'true' }}\n",
+                false,
+            ),
+            (
+                "    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' }}\n",
+                false,
+            ),
             ("    if: github.event_name == 'pull_request'\n", false),
             (
                 "    if: ${{ !cancelled() && needs.source-sync.outputs.base_only == 'false' }}\n",

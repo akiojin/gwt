@@ -1,6 +1,144 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.186.0] - 2026-12-09
+
+### Bug Fixes
+
+- **capacity:** 自律実装の起動直前に Auto の機械上限を再確認する
+- **skills:** Gemini 残骸と追跡済み legacy index で worktree を汚さない (#2790)
+- **skills:** Legacy index の追跡確認を deadline に従わせ、target 無しでも Gemini 残骸を除外する (#2790)
+- **capacity:** Defer reviews at the auto process limit
+- **capacity:** Hold automatic review restore at the auto limit
+- **capacity:** Preserve review source during restore reconciliation
+- **hook:** Honor scoped Codex trust config path
+- **agent:** Codex の reasoning summary 指定を model_reasoning_summary に修正する (#8298)
+
+### Documentation
+
+- **specs:** #7007 変換バッチB1として廃止10件を記録する
+- **specs:** #7007 変換バッチB2として廃止10件を記録する
+- **specs:** #7007 変換バッチB3として廃止9件を記録する
+- **specs:** #7007 変換バッチB4として廃止8件を記録する
+- **specs:** #7007 変換バッチB5として廃止8件・スキップ2件を記録する
+- **specs:** #7007 変換バッチB6として廃止4件・分解1件を記録する
+- **specs:** #7007 変換バッチB7として統合9件を記録する
+- **specs:** #7007 変換バッチB8として統合10件を記録する
+- **specs:** #7007 変換バッチB9として統合8件を記録する
+- **specs:** #7007 変換バッチB10として統合10件を記録する
+- **specs:** #7007 変換バッチB11として統合10件を記録する
+- **specs:** #7007 変換バッチB12として統合10件を記録する
+- **specs:** #7007 変換バッチB13として統合10件を記録する
+- **specs:** #7007 変換バッチB14として統合10件を記録する
+- **specs:** #7007 変換バッチB15として統合10件を記録する
+- **specs:** #7007 変換バッチB16として統合10件を記録する
+- **specs:** #7007 変換バッチB17として統合10件を記録する
+- **specs:** #7007 変換バッチB18として統合8件を記録する
+- **specs:** #7007 変換バッチB19として統合4件を記録する
+- **specs:** #7007 変換バッチB20として新規10件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB21として新規10件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB22として新規10件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB23として新規10件と申し送り2件を記録する
+- **specs:** #7007 変換バッチB24として新規10件を記録する
+- **specs:** #7007 変換バッチB25として新規10件を記録する
+- **specs:** #7007 変換バッチB26として新規8件と申し送り1件を記録する
+- **specs:** #7007 変換バッチB27として新規10件と申し送り2件を記録する
+- **specs:** #7007 変換バッチB28として新規6件を記録する
+- **specs:** #7007 変換バッチB29として意味変更D1・D2を確定し廃止4件と統合1件を記録する
+- **specs:** #7007 変換バッチB30として意味変更D3・D4・D5・D6を確定する
+- **specs:** 行頭の #7007 をエスケープし markdownlint MD018 を解消する（#8212）
+- **specs:** Board-window を Discussions 正本の前提へ改める変更要求ドラフト
+- **specs:** Github-issue-pr-browsing の PR ダッシュボード基準を欠番にする変更要求ドラフト
+- **specs:** Knowledge-bridge-window の段階のドラッグ変更を取り下げる変更要求ドラフト
+- **specs:** Spec-registration-skill に仕様ファイルへの登録を追加する（v2 r1）
+- **specs:** Console-window を retired にする変更要求ドラフト
+- **specs:** 議論モード（複数エージェントの協働）の仕様ドラフトを追加する
+- **specs:** 議論モード仕様へエージェント設定の決定（2026-12-08）を反映する（#8149）
+- **specs:** 議論モード仕様へ同居の許可と採用条件の決定（2026-12-03）を反映する（#8149）
+- **specs:** 未判定138件の再判定を対応表に記録し issue-spec-store を起草する（#8149）
+
+### Features
+
+- **skills:** 設計が要る登録に仕様ファイル＋PR の経路を追加する
+
+### Miscellaneous Tasks
+
+- **work:** Record Codex home fixture verification
+- **work:** Disk target 計測スライスの Work event を記録
+- **work:** Disk target 計測スライスの最終 Work event を記録
+- **work:** Record Issue 3200 post-merge settlement handoff
+- **work:** SPEC 3200 の受け入れ証跡同期を記録
+- **work:** Issue 3200 の Auto 機械上限スライスの Work 証跡を記録
+- **work:** Issue #2790 の Work event を記録する
+- **work:** SPEC 3200 の develop 配信精算を記録
+- **work:** SPEC 3200 の現世代の配信確認を記録
+- **work:** Issue 4740 の index / search スライスの Work 証跡を記録
+- **work:** #4740 統合テスト台帳スライスの Work イベントを記録する
+- **work:** #4740 統合テスト台帳スライス配信後の Work イベントを記録する
+- **work:** #4740 POLL-CLOCK スライス配信後の Work イベントを記録する
+- **work:** #4740 DEADLINE-READ スライス配信後の Work イベントを記録する
+- **work:** #4740 SHRINK-INVENTORY スライス配信後の Work イベントを記録する
+- **work:** Settle Hook settings refresh delivery
+- **work:** #4740 SHRINK-PM スライス配信後の Work イベントを記録する
+- **work:** #4740 SHRINK-LIB スライス配信後の Work イベントを記録する
+- **work:** #4740 SHRINK-REMEASURE スライス完了後の Work イベントを記録する
+- **work:** #4740 SKILLS-LOCK-EVENT スライスの Work イベントを記録する
+- **work:** Deliver pending Work event shards
+- **work:** #4740 SKILLS-LOCK-EVENT スライス配信後の Work イベントを記録する
+- **work:** #4740 LEASE-LOCK-EVENT スライスの Work イベントを記録する
+- **work:** Record PR 8293 settlement
+- **work:** Record pending goal fixture verification
+- **work:** #4740 SERVER-HANG-GUARD スライスの Work イベントを記録する
+- **work:** #4740 前スライス精算の Work イベントを記録する
+- **work:** #8298 の Work イベントを記録する
+- **work:** #4740 EMBEDDED-SOCKET-EVENT スライスの Work イベントを記録する
+
+### Testing
+
+- **assets:** Isolate synchronous Codex home fixtures
+- **daemon:** Daemon テストから短い実時間リテラルの台帳行を除く (#4740)
+- **artifacts:** Isolate ledger fixture home (#4072)
+- **index:** Index / search テストから短い実時間リテラルの台帳行を除く (#4740)
+- **workspace:** Isolate JSON dispatch fixture environment (#4072)
+- **hook:** Scope the pending Work-event Stop fixture
+- **hook:** Isolate Work event fixture Git configuration
+- **gwt:** 統合テストから短い実時間リテラルの台帳行を除く (#4740)
+- **hook:** Isolate two more Work-event Stop fixtures
+- **hook:** Pin file transport in the settlement fixture
+- **hook:** Isolate the public Stop settlement fixture
+- **gwt:** ポーリング間隔と Drop の sleep から短い実時間の台帳行を除く (#4740)
+- **hook:** Isolate the Stop execution lifecycle fixture
+- **hook:** Isolate two Stop regression fixtures
+- **gwt:** 期限そのものを読むテストから短い実時間の台帳行を除く (#4740)
+- **hook:** Isolate autonomous policy fixtures (#4072)
+- **hook:** Scope corrupt session fixture environments
+- **hook:** Isolate managed health fixture environments
+- **hook:** Scope branch freshness session fixture
+- **gwt:** 負荷モードで結果を判定するテストとフィクスチャへ期限を届ける (#4740)
+- **hook:** Isolate navigation session fixtures
+- **hook:** Scope delivery session fixtures
+- **hook:** Scope settings refresh hook binary
+- **gwt:** 負荷モードでフィクスチャの hook-live 配信と wake 配信の期限を届ける (#4740)
+- **hook:** Scope the Hermes refresh fixture
+- **hook:** Gate the Hermes fixture import on Unix
+- **gwt:** 負荷モードで残った lib と統合テストの 18 件に期限を届ける (#4740)
+- **hook:** Scope PM delivery receipt sessions
+- **hook:** Scope action obligation sessions
+- **skills:** Codex config lock のテストを競合の観測で待つ形に移す (#4740)
+- **hook:** Isolate the Codex tool-use session fixture
+- **agent:** Session lease と設定 lock のテストを競合の観測で待つ形に移す (#4740)
+- **hook:** Scope the invalid runtime event fixture
+- **daemon:** Server.rs のハング上限つき待ちを事象待ちへ移す (#4740)
+- **hook:** Isolate pending goal fixture environments
+- **server:** Embedded_server.rs の WebSocket 事象待ちから実時間の上限を外す (#4740)
+- **hook:** Isolate silent dispatch fixture environment
+- **cli:** Isolate skill exit CLI fixture environment
+- **daemon:** Server.rs の状態ポーリング待ちを読み分ける (#4740)
+
+### Ci
+
+- Specs/ の形式と整合性を検査する spec-validate を追加する
+
 ## [9.185.0] - 2026-12-07
 
 ### Bug Fixes

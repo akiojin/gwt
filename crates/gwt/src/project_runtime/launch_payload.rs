@@ -326,6 +326,9 @@ pub struct LaunchFeedbackContext {
     /// review window, drops the implementation claim, and takes an active
     /// slot while the implementation window is still running.
     pub issue_monitor_review_dispatch: bool,
+    /// The GUI retains the original request while the fresh review is pending.
+    #[serde(skip)]
+    pub pending_review_dispatch: Option<std::sync::Arc<crate::AutonomousReviewDispatch>>,
 }
 
 impl LaunchFeedbackContext {

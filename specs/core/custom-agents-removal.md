@@ -3,7 +3,7 @@ id: custom-agents-removal
 title: "Custom Agents 機能を廃止する — Hermes / OpenClaw / OpenCode 等が組み込みエージェントになり不要"
 area: core
 version: 1
-revision: 3
+revision: 4
 status: current
 depends_on: []
 issues:
@@ -44,10 +44,10 @@ supersedes_issues:
 
 ### Scope (要設計)
 
-1. Settings の Custom Agents 項目、Launch Wizard / Monitor 起動プロファイル / PM 起動プロファイルからカスタムエージェントの選択・追加経路を撤去する。
-2. 保存済みのカスタムエージェント設定と、それを参照する起動プロファイル・保存済みセッションは、Gemini 撤去（Issue #4660）と同様に「対象を名指しする警告を出して無視し、元ファイルは変更しない」移行とする。起動プロファイルがカスタムのみの場合は、Monitor が原因を名指しして起動不可を示す。
-3. README / README.ja / 関連 SPEC の記述を更新する。
-4. 不要になったコード・テストを削除する。
+- **FR-001**: Settings の Custom Agents 項目、Launch Wizard / Monitor 起動プロファイル / PM 起動プロファイルからカスタムエージェントの選択・追加経路を撤去する。
+- **FR-002**: 保存済みのカスタムエージェント設定と、それを参照する起動プロファイル・保存済みセッションは、Gemini 撤去（Issue #4660）と同様に「対象を名指しする警告を出して無視し、元ファイルは変更しない」移行とする。起動プロファイルがカスタムのみの場合は、Monitor が原因を名指しして起動不可を示す。
+- **FR-003**: README / README.ja / 関連 SPEC の記述を更新する。
+- **FR-004**: 不要になったコード・テストを削除する。
 
 ## 受け入れ基準
 
@@ -71,4 +71,5 @@ supersedes_issues:
 
 ## 変更履歴
 
+- v1 r4（2026-12-08、#8149）：機能要件の節の番号つきの箇条に FR-001〜FR-004 を付番した（元は ID なし。文面は変えていない）。
 - v1 r1（2026-12-03）：Issue #7026 から移行（初版）

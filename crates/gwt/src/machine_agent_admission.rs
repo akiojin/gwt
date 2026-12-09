@@ -11,22 +11,32 @@ use crate::{
 
 pub(crate) const AUTO_CAPACITY_HOLD_PREFIX: &str = "Machine Agent Auto capacity hold:";
 
+pub fn is_auto_capacity_hold(detail: &str) -> bool {
+    detail.starts_with(AUTO_CAPACITY_HOLD_PREFIX)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AdmissionScope {
+    Monitor { unattended: bool },
+    AutomaticReviewRestore,
+}
+
 /// Call from a blocking worker. The callback must publish the child's durable
 /// runtime identity before returning success; no reservation survives this call.
-pub fn with_admission<T>(
+pub(crate) fn with_admission<T>(
     sessions_dir: &Path,
-    unattended: bool,
+    scope: AdmissionScope,
     spawn: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     with_inventory(
-        unattended,
+        scope,
         || crate::session_inventory::observe_machine_sessions(sessions_dir),
         spawn,
     )
 }
 
 fn with_inventory<T>(
-    unattended: bool,
+    scope: AdmissionScope,
     observe: impl FnOnce() -> MachineSessionInventory,
     spawn: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -44,16 +54,15 @@ fn with_inventory<T>(
     let policy = crate::machine_agent_settings::ensure_migrated()
         .map_err(|error| format!("Machine agent admission cannot read its policy: {error}; repair machine agent settings before retrying"))?;
     let manual = policy.mode == IssueMonitorMaxActiveMode::Manual;
-    let limit = if manual {
-        Some(
+    let limit = match (scope, manual) {
+        (AdmissionScope::AutomaticReviewRestore, true)
+        | (AdmissionScope::Monitor { unattended: false }, false) => None,
+        (AdmissionScope::Monitor { .. }, true) => Some(
             policy
                 .manual_limit
                 .ok_or("Machine agent Manual limit is unavailable")?,
-        )
-    } else if unattended {
-        crate::agent_capacity::fresh_machine_budget()
-    } else {
-        None
+        ),
+        (_, false) => crate::agent_capacity::fresh_machine_budget(),
     };
     let Some(limit) = limit else {
         // The Monitor's accepted limit still applies when its Auto sample is
@@ -202,14 +211,23 @@ mod tests {
         };
 
         assert_eq!(
-            with_inventory(false, || observe(3), || Ok("attended spawn")),
+            with_inventory(
+                AdmissionScope::Monitor { unattended: false },
+                || observe(3),
+                || Ok("attended spawn")
+            ),
             Ok("attended spawn")
         );
-        let refusal = with_inventory(true, || observe(3), || Ok("unexpected spawn")).unwrap_err();
+        let refusal = with_inventory(
+            AdmissionScope::Monitor { unattended: true },
+            || observe(3),
+            || Ok("unexpected spawn"),
+        )
+        .unwrap_err();
         assert!(refusal.contains("3/3"), "{refusal}");
         assert_eq!(
             with_inventory(
-                true,
+                AdmissionScope::Monitor { unattended: true },
                 || observe(2),
                 || {
                     assert_admission_locked();
@@ -240,7 +258,7 @@ mod tests {
                     let _home = ScopedGwtHome::set(home);
                     start.wait();
                     with_inventory(
-                        true,
+                        AdmissionScope::Monitor { unattended: true },
                         || {
                             assert_admission_locked();
                             MachineSessionInventory {
@@ -289,10 +307,14 @@ mod tests {
         };
         manual(3);
         assert_eq!(
-            with_inventory(true, inventory, || {
-                assert_admission_locked();
-                Err::<(), _>("spawn failed".into())
-            }),
+            with_inventory(
+                AdmissionScope::Monitor { unattended: true },
+                inventory,
+                || {
+                    assert_admission_locked();
+                    Err::<(), _>("spawn failed".into())
+                }
+            ),
             Err("spawn failed".into())
         );
         drop(
@@ -303,13 +325,20 @@ mod tests {
             .expect("a failed callback releases the shared lock"),
         );
         assert_eq!(
-            with_inventory(true, inventory, || Ok("recovered")).unwrap(),
+            with_inventory(
+                AdmissionScope::Monitor { unattended: true },
+                inventory,
+                || Ok("recovered")
+            )
+            .unwrap(),
             "recovered"
         );
         manual(2);
-        let refusal = with_inventory(true, inventory, || -> Result<(), String> {
-            panic!("full cap must refuse before spawn")
-        })
+        let refusal = with_inventory(
+            AdmissionScope::Monitor { unattended: true },
+            inventory,
+            || -> Result<(), String> { panic!("full cap must refuse before spawn") },
+        )
         .unwrap_err();
         assert!(refusal.contains("2/2"), "{refusal}");
     }
@@ -344,7 +373,7 @@ mod tests {
             );
             assert!(observed.sessions.is_empty());
             let result = with_inventory(
-                true,
+                AdmissionScope::Monitor { unattended: true },
                 || MachineSessionInventory {
                     uncertainties: observed.uncertainties,
                     ..Default::default()
@@ -368,7 +397,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         manual(4);
         let refusal = with_inventory(
-            true,
+            AdmissionScope::Monitor { unattended: true },
             || MachineSessionInventory {
                 uncertainties: vec![SessionObservationUncertainty {
                     runtime_path: PathBuf::from("unknown.json"),
@@ -388,7 +417,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             with_inventory(
-                true,
+                AdmissionScope::Monitor { unattended: true },
                 || panic!("Auto keeps measured admission upstream"),
                 || Ok("allowed")
             )
@@ -424,7 +453,12 @@ mod tests {
         );
         manual(8);
         assert_eq!(
-            with_admission(&sessions, true, || Ok("launched")).unwrap(),
+            with_admission(
+                &sessions,
+                AdmissionScope::Monitor { unattended: true },
+                || Ok("launched")
+            )
+            .unwrap(),
             "launched"
         );
 
@@ -432,9 +466,11 @@ mod tests {
         runtime.child_started_at = Some(started);
         runtime.save(&path).unwrap();
         manual(1);
-        let refusal = with_admission(&sessions, true, || -> Result<(), String> {
-            panic!("the live worker already occupies the Manual slot")
-        })
+        let refusal = with_admission(
+            &sessions,
+            AdmissionScope::Monitor { unattended: true },
+            || -> Result<(), String> { panic!("the live worker already occupies the Manual slot") },
+        )
         .unwrap_err();
         assert!(refusal.contains("1/1"), "{refusal}");
     }
