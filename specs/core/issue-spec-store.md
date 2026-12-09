@@ -2,7 +2,7 @@
 id: issue-spec-store
 title: GitHub Issue ベース SPEC ストア — issue.spec 操作と Issue キャッシュ
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -21,7 +21,7 @@ supersedes_issues:
 
 # GitHub Issue ベース SPEC ストア — issue.spec 操作と Issue キャッシュ
 
-> 転記注記：出典は Issue #1930（SPEC-12）のコメントに格納された SPEC 本体（`artifact:spec`、issuecomment-4203589085）であり、2026-04-15 Frontend Migration Note、2026-05-10 owner reconciliation、2026-08-13 Addendum（Per-resource Issue Cache Freshness）を含む。原典の受け入れシナリオ（US-1〜US-9 の 34 件）は AC-001〜AC-034 へ、成功基準 SC-001〜SC-011 は AC-035〜AC-045 へ、Addendum の AS-012-1〜AS-012-10 は AC-046〜AC-055 へ、SC-012〜SC-014 は AC-056〜AC-058 へ対応づけた（各行に原典番号を併記）。FR は原典 ID を保持する（原典で FR-009・FR-027・FR-028・FR-038・FR-039・FR-046〜FR-049 は欠番。FR-019a〜c・FR-022a〜k は原典の枝番）。内容は原文どおり転記し、現行との食い違いは差異注記に留めた。 追記（v2 r1、2026-12-08）: 原典（コメント 4203589085）と 1 行ずつ照合し、原典の語句が落ちていた 3 件を原典の全文に差し替えた：FR-029（「普遍化のため」「SPEC ファイル本文」）、AC-010（原典の When「キャッシュを確認」）、AC-016（原典の Given「dry-run で問題なし」）。この 2 件の受け入れ基準は原典の Given／When／Then の形のまま書いた。ほかの受け入れ基準は、原典の Given／When／Then を文につないだ形（語句の欠落なし）のままである。2026-08-13 Addendum（FR-022a〜k、AC-046〜AC-058）は原典が英語で、本ファイルは日本語訳である（欠落なし）。
+> 転記注記：出典は Issue #1930（SPEC-12）のコメントに格納された SPEC 本体（`artifact:spec`、issuecomment-4203589085）であり、2026-04-15 Frontend Migration Note、2026-05-10 owner reconciliation、2026-08-13 Addendum（Per-resource Issue Cache Freshness）を含む。原典の受け入れシナリオ（US-1〜US-9 の 34 件）は AC-001〜AC-034 へ、成功基準 SC-001〜SC-011 は AC-035〜AC-045 へ、Addendum の AS-012-1〜AS-012-10 は AC-046〜AC-055 へ、SC-012〜SC-014 は AC-056〜AC-058 へ対応づけた（各行に原典番号を併記）。FR は原典 ID を保持する（原典で FR-009・FR-027・FR-028・FR-038・FR-039・FR-046〜FR-049 は欠番。FR-019a〜c・FR-022a〜k は原典の枝番）。内容は原文どおり転記し、現行との食い違いは差異注記に留めた。 追記（v2 r1、2026-12-08）: 原典（コメント 4203589085）と 1 行ずつ照合し、原典の語句が落ちていた 3 件を原典の全文に差し替えた：FR-029（「普遍化のため」「SPEC ファイル本文」）、AC-010（原典の When「キャッシュを確認」）、AC-016（原典の Given「dry-run で問題なし」）。この 2 件の受け入れ基準は原典の Given／When／Then の形のまま書いた。ほかの受け入れ基準は、原典の Given／When／Then を文につないだ形（語句の欠落なし）のままである。2026-08-13 Addendum（FR-022a〜k、AC-046〜AC-058）は原典が英語で、本ファイルは日本語訳である（欠落なし）。 追記（v3 r1、2026-12-09）: 原典に同じ ID の無い行（受け入れ基準、FR 群 G）を含む全 151 行を、原典（Issue #1930 のコメント 4203589085 と、Issue #4250・#4390・#4613・#4838・#7825 の本文、Issue #1714 のコメント 4087835865）の箇条と突き合わせ、語句が落ちていた 4 件を原典の全文に差し替えた：AC-005（原典の Given「のみ必要」と When「それぞれ」）、AC-007（原典の Given「SPEC 2001」）、FR-056（元 Issue #4390 の AC-1 の第 2 文）、FR-065（元 Issue #4838 の AC-3 の再実行の文）。AC-005・AC-007 は原典の Given／When／Then の形のまま書いた。エッジケース 2 項目と対象外 3 項目の、落ちていた語句も原典どおりに戻した。
 >
 > 位置づけ（2026-12-07、#8149）：#1930 は未判定リストで「統治面の後継は仕様のファイル管理（spec-management、#8148）」とされ、振る舞い面の置き場が決まっていなかった。現行コードとの照合で、`issue.spec.*` の操作群と Issue キャッシュは製品機能として残っており、所有する仕様ファイルが specs/ に無いことを確認した（`crates/gwt/src/cli/operation_catalog.rs:558-598` に 11 operation、`crates/gwt-github/src/`、`crates/gwt/src/cli/issue_spec/`）。本ファイルはその振る舞い面を所有する。「SPEC の正本をどこに置くか」は spec-management が所有し、本ファイルは定めない。
 >
@@ -63,13 +63,13 @@ gwt が管理する SPEC は過去 3 度にわたり保管場所を変えてき�
 
 ## 対象外
 
-- GitHub Projects との自動連携
+- GitHub Projects との自動連携（将来 SPEC で検討）
 - GraphQL mutation による本文編集（REST PATCH で十分）
-- 楽観ロック／OCC
+- 楽観ロック / OCC（将来 SPEC で検討）
 - 複数リポジトリ横断の SPEC 管理
 - 過去 commit メッセージや既にマージ済み PR 本文の書き換え（git 履歴は不変）
 - Webhook 駆動のリアルタイム同期
-- Issue コメントへの CI／bot 投稿との共存設計
+- Issue コメントへの CI/bot 投稿との共存設計（汎用 `gwt-issue` 側で対応）
 - REST ETag migration、linked pull request conditional transport、shared transport cache schema（2026-08-13 Addendum）
 - SPEC の正本の所在と仕様ファイルの形式・変更手続き（spec-management が所有。位置づけ参照）
 
@@ -136,9 +136,9 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 - GraphQL レート制限（1 時間 5000 ポイント）— 1 SPEC あたり 1 ポイント換算で、通常使用では到達しない。バッチ `pull --all` は 200 SPEC 以下を想定する。
 - ネットワーク未接続 — 読み取りは cache を返し 0 API コール。書き込みは明示エラー終了（キューイングしない）。
 - `gh auth` 未認証 — 最初の CLI 実行時にエラーメッセージと `gh auth login` への誘導を表示する。
-- リポジトリ移動 — 別経路が必要（本仕様では対応しない）。
+- Issue の転送・番号付け替え — GitHub Issue は転送できないため考慮不要。ただしリポジトリ移動時は `gwt issue migrate-repo` のような別経路が必要（本 SPEC では対応しない）。
 - マイグレーション途中失敗 — `migration-report.json` にスナップショットを書き続ける。再実行時は既作成 Issue を検出してスキップする。
-- マイグレーション後の commit／PR 本文に残る旧 SPEC-N 参照 — git 履歴は書き換えず、現在参照されるドキュメントのみ自動置換する。
+- マイグレーション後の commit/PR 本文に残る旧 SPEC-N 参照 — git 履歴は書き換えず、README/CLAUDE.md/AGENTS.md/現行 tasks 等の *現在* 参照されるドキュメントのみ自動置換。過去履歴内の参照は古い ID として残す。
 - Issue validation sidecar が無い・読めない・不正・generation が不安定な場合は未検証として扱い、無条件の全件取得を要する（Addendum）。
 - 検証時刻が現在時刻より未来の sidecar は新鮮ではなく、リモートでの再検証を要する（Addendum）。
 - linked pull request の更新失敗は Issue 内容のキャッシュに影響しないが、linked pull request の読み取りは失敗する（Addendum）。
@@ -232,7 +232,7 @@ Issue、そのコメント、linked pull request を読むエージェントと�
 
 索引の形式不正と修復経路（Issue #4390）:
 
-- **FR-056**: `sections` index の形式不正を検出したとき、`issue.edit` を拒否しない。本文の全置換は index の正否に依存しない操作であり、解析できない SPEC 構造の修復経路になる（元 Issue #4390 の AC-1）。
+- **FR-056**: `sections` index の形式不正を検出したとき、`issue.edit` を拒否しない。本文の全置換は index の正否に依存しない操作であり、「壊れているから直せない」は閉路である（元 Issue #4390 の AC-1）。
 - **FR-057**: 不正 index の Issue でも `issue.comment` を拒否しない。コメントは本文と独立しており、index の正否に依存しない（元 Issue #4390 の AC-7）。
 - **FR-058**: `issue.spec.repair` は spec section の無い Issue も扱える（元 Issue #4390 の AC-2）。
 
@@ -247,7 +247,7 @@ section 書き込みの索引整合性（Issue #4613）:
 repair の自己拒否の解消と edit の結果契約（Issue #4838）:
 
 - **FR-064**: `issue.spec.repair` は、マーカーが壊れた SPEC に対して実行できる。整合性チェックで自分自身を拒否しない（元 Issue #4838 の AC-1）。
-- **FR-065**: `issue.spec.edit` が `ok:false` を返すのは、書き込みが成立していない場合だけである。書き込みの確定点（cleanup 開始）より後の失敗（最終 fetch の失敗など）は `ok:false` にせず、「書き込み済み・確認未了」と区別できる結果（`outcome: committed_unverified`）で返す。通信結果が不明な場合の厳密な全か無かは保証しない（FR-059 の host-local の保証範囲に従う）（元 Issue #4838 の AC-3、PM 裁定 2026-11-04 で改訂後）。
+- **FR-065**: `issue.spec.edit` が `ok:false` を返すのは、書き込みが成立していない場合だけである。書き込みの確定点（cleanup 開始）より後の失敗（最終 fetch の失敗など）は `ok:false` にせず、「書き込み済み・確認未了」と区別できる結果（例: `outcome: committed_unverified`）で返す。`ok:false` の後に同じ edit を再実行しても SPEC は壊れない（マーカーが二重にならない）。通信結果が不明な場合の厳密な全か無かは保証しない（#4613 の host-local 保証の裁定に従う）（元 Issue #4838 の AC-3、PM 裁定 2026-11-04 で改訂後）。
 - **FR-066**: section の本文にマーカーが含まれていた場合、書き込む前に拒否する。拒否文は「マーカーは operation が付けるので本文に含めない」と述べる（元 Issue #4838 の AC-4）。
 - **FR-067**: SPEC のマーカーが壊れている Issue は `issue.monitor.status` から観測でき、`needs_human_reason` にその旨が出る（元 Issue #4838 の AC-5）。
 
@@ -271,12 +271,12 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 ### US-2
 
 - **AC-004**: SPEC 2001 がキャッシュ済みのとき `gwt issue spec 2001 --section tasks` を実行すると、tasks セクションのみを stdout に出力する（body／comment の配置は透過的）（原典 US-2 シナリオ 1）。
-- **AC-005**: エージェントが spec と tasks のみを `--section` 指定で取得すると、plan／research／data-model／quickstart は一切読み込まれず、コンテキストサイズは要求セクションの合計サイズに比例する（原典 US-2 シナリオ 2）。
+- **AC-005**: Given エージェントが spec と tasks のみ必要、When それぞれ `--section` 指定で取得、Then plan/research/data-model/quickstart は一切読み込まれず、コンテキストサイズは要求セクションの合計サイズに比例する（原典 US-2 シナリオ 2）。
 - **AC-006**: 存在しないセクション名を指定すると、非ゼロ終了コードと、利用可能なセクション一覧を stderr に出力する（原典 US-2 シナリオ 3）。
 
 ### US-3
 
-- **AC-007**: `gwt issue spec 2001 --edit tasks -f new_tasks.md` を実行すると、その他セクション（spec／plan／research ほか）は 1 バイトも変更されず、tasks のセクションだけが GitHub 上で更新される（原典 US-3 シナリオ 1）。
+- **AC-007**: Given SPEC 2001、When `gwt issue spec 2001 --edit tasks -f new_tasks.md` を実行、Then その他セクション（spec/plan/research/...）は 1 バイトも変更されず、tasks のセクションだけが GitHub 上で更新される（原典 US-3 シナリオ 1）。
 - **AC-008**: tasks がハイブリッド配置の本文側にあるとき `--edit tasks` を実行すると、REST PATCH `/repos/:o/:r/issues/:n` が 1 回だけ呼ばれる（原典 US-3 シナリオ 2）。
 - **AC-009**: plan がコメント側にあるとき `--edit plan` を実行すると、対応するコメント ID に対して REST PATCH `/repos/:o/:r/issues/comments/:cid` が 1 回だけ呼ばれ、本文側は触らない（原典 US-3 シナリオ 3）。
 - **AC-010**: Given 書き込み後、When キャッシュを確認、Then ローカルのセクション分割ファイルと index マップが atomic に更新されている。（原典 US-3 シナリオ 4）。
@@ -404,3 +404,4 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 - v1 r1（2026-12-07、#8149）：Issue #1930 から転記。原典はコメント格納型（`artifact:spec`）で、2026-08-13 Addendum を含む。未判定リストの再判定（現行コードとの照合）で、振る舞い面を所有する仕様ファイルとして新設した。現行との食い違い 7 件を差異注記として記録し、内容は原文どおりとした。#4250・#4390・#4613・#4838・#7825・#1327・#1714（キャッシュ同期部分）の束ねは未実施。
 - v1 r2（2026-12-08、#8149）：未判定リストの再判定で本ファイルへ束ねるとされた Issue #4250・#4390・#4613・#4838・#7825・#1327・#1714（キャッシュ部分）を束ねた。FR 群 G（FR-054〜FR-070）と受け入れ基準 AC-059〜AC-076 を追記し、原典の記述のうち後続の Issue と逆になるものを差異注記 (8) に記録した（原典の文面は変えていない）。現行コードで確かめられなかった受け入れ基準は転記せず、冒頭の注記に列挙した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1930 の spec コメント 4203589085）と 1 行ずつ照合し、原典の語句が落ちていた 3 件（FR-029、AC-010、AC-016）を原典の全文に差し替えた。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 3 件）
+- v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行を含む全 151 行を原典の箇条と突き合わせ、本文が原典の切り詰めだった 4 件（AC-005、AC-007、FR-056、FR-065）を原典の全文に差し替えた。振る舞いのエッジケース 2 項目（Issue の転送・番号付け替え、マイグレーション後の旧 SPEC-N 参照）と、対象外 3 項目（GitHub Projects、楽観ロック、CI/bot 投稿）の落ちていた語句を原典どおりに戻した。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 4 件）
