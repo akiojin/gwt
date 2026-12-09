@@ -2,8 +2,8 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 3
-revision: 2
+version: 4
+revision: 1
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -970,7 +970,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 
 - **AC-3431-DCLASS1**: typed MERGED/CLOSED-unmerged、既知CI failure（cancelled/timed-outを含む）/changes requested/unresolved threads/conflict/同期が必要なBEHINDを分類する。既知blockerは他dimensionのpending/unknownに隠さない。CI pendingとgreenは観測が揃えば保持となり、未取得checks/threads/mergeabilityはUNKNOWNとして保持する。
 - **AC-3431-DCLASS2**: strict=falseと既存非Draft merge queueのBEHINDは同期理由にしない。strict=true/不明は従来境界を維持。既head/check/review/threadのraw事実から派生し、inventoryのderived lifecycleやcompletionのbody/CodeRabbit/承認条件を新watch品質gateへ流用しない。入力・既API・Monitor/quality/authority/terminal履歴を変更しない。
-- **AC-3431-DCLASS3**: 既関連test→期待RED→最小GREEN、独立review、fresh全canonical pre-pr、通常commit/hooks/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverageとfetched configured-base包含を記録する。
+- **AC-3431-DCLASS3**: 既関連test→期待RED→最小GREEN、独立review、fresh全canonical pre-pr、通常commit/hooks/push、Ready Refs PR/auto-merge、exact-head必須CI/scoped coverageとfetched configured-base包含を記録する。 新しいremote取得・schema/store・GUIは対象外。
 
 ### Failed genesis member settlement (2026-10-28)（原典）
 
@@ -1078,3 +1078,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v2 r1（2026-12-05）：意味変更（変換計画の別表 D3）。#7007 設計項目の変換バッチ B30 として、項目123と「指定なし＝全体」の関係を確定した。FR-179 を、範囲タグの確定手順（明示指定→自動判定→全体フォールバック。判定できない場合も送信を止めない）として書き換え、項目123本文の「聞き返す」フォールバックを範囲確定の手続きとしては全体フォールバックに置き換えた。AC-064 も確定形に合わせた。根拠はオーナー決定（2026-12-04 17:45、DECISIONS.md「スコープ指定なし＝全体」：指定なしの発言は全体として扱い、送信をブロックしない）と、範囲タグは送信時に固定するという共通 PM の設計（再構築計画 §5.5）。範囲の解釈の正本は specs/pm/common-pm-per-terminal.md（同バッチで v2 へ版上げ）。対応表は specs/MIGRATION.md を参照。
 - v3 r1（2026-12-08、#8149）：機能要件 25 行・受け入れ基準 0 行（計 25 行）の文面を、原典（Issue #3431 の spec コメント）の同じ ID の定義の全文に差し替えた。v2 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r2（2026-12-08、#8149）：原典（Issue #3431 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 7 行・受け入れ基準 346 行（計 353 行：AS-PM- 系 135、AC-4346- 系 3、AS-3431-P 系 2、AC-3431- 系 161、AC-R7- 系 3、AC-X 系 5、AC-3852- 系 2、AC-6235- 系 4、AC-UTASK- 系 21、AC-6691- 系 3、AC-6722- 系 4、AC-6890- 系 3、FR-ASK- 系 1、FR-CHAT- 系 5、FR-PM- 系 1）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典で同じ ID が別の内容で 2 度定義されている AC-3431-RD1〜AC-3431-RD4 は改番せず原典の節名を併記して区別し、AS-PM-CONFIG-001 は当初の文と「（改訂）」の文の両方を、AS-PM-WORKTREE-TURN-001 は定義と clarification の両方を収録した。AC-3431-CHAT-1 には原典の supersede の注記を添えた。見出し型の AS-3431-P1／AS-3431-P2 は Given／When／Then を 1 行につないだ。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-UTASK-001〜AC-UTASK-017、AC-3431-ASK-2、AC-3431-ASK-3、AC-3431-CHAT-3〜AC-3431-CHAT-6）。転記注記の「各節の要約内に保持した」を、収録の事実に合わせて直した。
+- v4 r1（2026-12-09、#8149）：原典（Issue #3431 の spec コメント 7172891848、「T235 配送観測のpure分類」）で AC-3431-DCLASS3 の直後に続く行のうち、仕様のどこにも無かった対象外の 1 文（「新しいremote取得・schema/store・GUIは対象外。」）を、AC-3431-DCLASS3 の行の末尾へ原文のまま戻した。同じ行の残り（T235〜T238 と親 SPEC の未完了の状態、User Verification Result、Agent Visual Check）は状態と配送の記録であり転記していない。ID・既存の文面・ほかの行は変えていない。
