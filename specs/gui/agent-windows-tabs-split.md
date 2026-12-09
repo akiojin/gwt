@@ -2,8 +2,8 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on:
   - issue-kanban-queue-surface
@@ -72,7 +72,7 @@ supersedes_issues:
 
 - **FR-PA1**: 既存のlock/CAS/権限・source reservation検証を維持し、target memberを実際に変更する予約保存の前に現行の静的適合条件を検査する。同fileの最小private判定を共有してよいが、別policy/store/public APIを作らない。
 - **FR-PA2**: queue_order/unreserved のprimary/provider条件は維持する。PM裁定be9391bc（Issue #6749）により、明示的なAssignedByYou予約とそのexact pending deliveryは、選択済み予約先member自身の登録providerに一致するprofileで解決する。未選択profileやmember/tool不一致は許可せず、静的不適合を従来のbusy/assignment待ちと区別して返す。既存のString error/reason契約を使用し、UI/wire/schemaを変更しない。
-- **FR-PA3**: legacy unbound poolは現行経路を維持する。foreign host/project、休止者、switch pin、pending claim/deliveryとexact member replayの既存防御を保持する。permission/model/runtimeを診断へ丸ごと出さない。
+- **FR-PA3**: legacy unbound poolは現行経路を維持する。foreign host/project、休止者、switch pin、pending claim/deliveryとexact member replayの既存防御を保持する。permission/model/runtimeを診断へ丸ごと出さない。 境界: 先頭だけ異なるprovider、同providerでもmember profileが未選択、保存後のprimary選択変更により不適合となった旧予約を扱う。busy・quota・stale CAS・別projectの同じIssue番号を同じ理由へ畳み込まない。
 
 ### 有限追補: 添付 Queued100% の正しい操作完了（PM ff27260f / ebc06ef6）（原典）
 
@@ -278,3 +278,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B18 として、項目129・169 と項目140の是正単位 (a) を統合し、FR-004〜FR-006・AC-089・AC-090 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：機能要件 3 行・受け入れ基準 52 行（計 55 行）の文面を、原典（Issue #4777 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・ほかの節は変更なし。行末の注記は、FR-NRP1／FR-NRP2 の「要旨」の表記と、AC-032 の原典の箇条を要約した括弧書き（全文への差し替えに伴って外した）を除き変更なし。
 - v2 r2（2026-12-08、#8149）：原典（Issue #4777 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 12 行・受け入れ基準 33 行（計 45 行：AC-R 系 5、AS-T25-WORKS- 系 3、FR-T27-PM 系 4、AC-4777- 系 14、AS-PA 系 4、FR-PA 系 3、FR-AQ- 系 4、FR-PM- 系 1、AC-WR 系 3、AC-SH 系 2、AC-SI 系 1、AC-NRP 系 1）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。原典でユーザーストーリーの行の途中に書かれている AS-PA1〜AS-PA4 は、定義ごとに行を分けた。原典のチェック欄は持ち越していない（追記分のうち原典で未チェックのものは AC-WR1〜AC-WR3）。
+- v3 r1（2026-12-09、#8149）：原典（Issue #4777 の spec コメント 6919195972、「Requirements / Edge Cases」）で FR-PA3 の直後に続き、仕様のどこにも無かった「境界: …」の行（FR-PA1〜FR-PA3 が扱う境界条件。1 行）を、FR-PA3 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
