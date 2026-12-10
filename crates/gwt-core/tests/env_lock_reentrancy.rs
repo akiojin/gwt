@@ -20,9 +20,9 @@ use std::time::Duration;
 use gwt_core::test_support::env_lock;
 
 /// Upper bound for one scenario. Exceeding it means the lock deadlocked, which
-/// must surface as a failure rather than a hang. Generous enough for a loaded
-/// CI runner and far above the 100ms test-hygiene floor.
-const BUDGET: Duration = Duration::from_millis(10_000);
+/// must surface as a failure rather than a hang. Completion decides the
+/// verdict; the shared hang guard only turns a deadlock into a failure.
+const BUDGET: Duration = gwt_core::deadline_budget::HANG_GUARD;
 
 /// Runs `body` on a worker thread and fails if it neither finishes nor panics
 /// within [`BUDGET`].
@@ -32,6 +32,7 @@ fn run_bounded(what: &str, body: impl FnOnce() + Send + 'static) {
         body();
         let _ = tx.send(());
     });
+    // test-hygiene: allow-wall-clock-deadline Deadlock detector; the worker's completion decides the verdict.
     match rx.recv_timeout(BUDGET) {
         Ok(()) => {}
         Err(RecvTimeoutError::Timeout) => {
