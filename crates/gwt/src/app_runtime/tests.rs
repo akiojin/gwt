@@ -423,7 +423,10 @@ fn init_workspace_home_with_child_bare(workspace_home: &Path) -> PathBuf {
         "https://github.com/example/repo-{:x}.git",
         remote_suffix(workspace_home)
     );
-    let init = gwt_core::process::hidden_command("git")
+    // Host Git configuration (for example a template that already defines
+    // `origin`) must not reach the fixture: `ScopedGwtHome` does not move a
+    // child process HOME.
+    let init = fixture_git_command(workspace_home)
         .args(["init", "--bare", bare_repo.to_str().unwrap()])
         .output()
         .expect("git init bare");
@@ -432,7 +435,7 @@ fn init_workspace_home_with_child_bare(workspace_home: &Path) -> PathBuf {
         "git init bare failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let remote_add = gwt_core::process::hidden_command("git")
+    let remote_add = fixture_git_command(workspace_home)
         .args([
             "-C",
             bare_repo.to_str().unwrap(),
