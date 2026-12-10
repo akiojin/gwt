@@ -639,13 +639,16 @@ pub(crate) fn forget_memoized_file(repo_path: &Path) {
         .remove(&cache_path(repo_path));
 }
 
+/// What the cache file holds once the scan-end [`flush`] has run.
 #[cfg(test)]
 pub(crate) fn cached_branch_tips(repo_path: &Path) -> Vec<String> {
+    flush(repo_path);
     load(&cache_path(repo_path)).entries.into_keys().collect()
 }
 
 #[cfg(test)]
 pub(crate) fn cached_lineage_bases(repo_path: &Path, branch_sha: &str) -> Vec<String> {
+    flush(repo_path);
     load(&cache_path(repo_path))
         .entries
         .remove(branch_sha)

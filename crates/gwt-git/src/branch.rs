@@ -1013,6 +1013,8 @@ mod tests {
                 .unwrap(),
             None
         );
+        // A restart after the scan-end flush, not after a crash mid-scan.
+        flush_cleanup_verdict_cache(repo);
         crate::merge_verdict_cache::forget_memoized_file(repo);
 
         let mut restarted = CleanupReadinessCache::default();
