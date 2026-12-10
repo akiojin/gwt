@@ -511,6 +511,7 @@ mod tests {
         assert_eq!(detected.version, None);
         // A fixture that exits early must not pass as a bounded hanging probe.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Lower bound only: load can lengthen the probe but never shorten it below its own timeout.
             elapsed >= VERSION_PROBE_TIMEOUT,
             "the hanging fixture must reach the probe deadline: \
              took {elapsed:?}, bound is {VERSION_PROBE_TIMEOUT:?}"
@@ -526,6 +527,7 @@ mod tests {
         // The two outcomes are 5s apart from 30s, so any threshold between them
         // separates them with seconds of margin instead of milliseconds.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a bounded probe returns near 5s and an unbounded one at 30s; no event exposes which happened.
             elapsed < hang / 2,
             "the probe must stop waiting on a child that never returns: \
              took {elapsed:?}, bound is {VERSION_PROBE_TIMEOUT:?}, \
