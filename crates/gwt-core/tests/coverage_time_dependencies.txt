@@ -12,10 +12,6 @@
 # Aliased imports, arbitrary data flow and indirect custom helpers are not resolved.
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_kills_descendants_when_job_is_unavailable|letdeadline=Instant::now()+Duration::from_secs(30)|1
 crates/gwt-git/src/worktree.rs|run_command_with_timeout_kills_descendants_when_job_is_unavailable|whilewindows_process_alive(pid)&&Instant::now()<deadline|1
-crates/gwt-github/src/client/fake.rs|resolution_deadline_uses_one_absolute_expiry_and_caps_connect_time|letexpires_at=Instant::now()+Duration::from_secs(10)|1
-crates/gwt-github/src/client/http.rs|reqwest_execute_stops_delayed_loopback_response_at_scoped_deadline|assert!(elapsed<Duration::from_millis(750),)|1
-crates/gwt-github/src/client/http.rs|reqwest_execute_with_deadline_uses_earlier_scoped_deadline|assert!(elapsed<Duration::from_millis(750),)|1
-crates/gwt-github/src/client/http.rs|stalled_gh_auth_is_terminated_at_the_absolute_deadline|assert!(started.elapsed()<Duration::from_secs(2))|1
 crates/gwt-terminal/tests/pty_start_gate_test.rs|close|assert!(Instant::now()<=deadline,)|1
 crates/gwt-terminal/tests/pty_start_gate_test.rs|close|letdeadline=Instant::now()+Duration::from_secs(5)|1
 crates/gwt-terminal/tests/pty_start_gate_test.rs|close|self.drained.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect().expect()|1
