@@ -941,8 +941,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
         let active = tempfile::tempdir().expect("Active obligation repository");
         materialize_execution(active.path(), 3442, "session-active-handoff", false);
@@ -987,8 +986,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("transitioning obligation repository");
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let session_id = "session-transitioning-handoff";
@@ -1028,8 +1026,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let worktree = tempfile::tempdir().expect("tampered Completed obligation repository");
         let session_id = "session-tampered-completed-handoff";
         materialize_execution(worktree.path(), 3442, session_id, true);
@@ -1062,8 +1059,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let completed = tempfile::tempdir().expect("Completed obligation repository");
         let session_id = "session-completed-retry";
         materialize_execution(completed.path(), 3442, session_id, true);

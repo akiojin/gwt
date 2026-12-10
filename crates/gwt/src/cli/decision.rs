@@ -129,7 +129,7 @@ pub fn run<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use crate::cli::env::TestEnv;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use serde_json::{json, Value};
     use std::path::Path;
 
@@ -187,7 +187,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
 
         let error = invoke(&repo, "decision.register", json!({"issue": 7742})).unwrap_err();
         for field in ["kind", "target", "question", "materials"] {
@@ -213,7 +213,7 @@ mod tests {
         forged["session_id"] = json!("someone-else");
         assert!(invoke(&repo, "decision.register", forged).is_err());
 
-        let _other = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
+        let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
         let second = invoke(&repo, "decision.register", product(" queue  STORAGE ")).unwrap();
         assert_eq!(second["created"], false);
         assert_eq!(second["duplicate_of_existing"], true);
@@ -239,7 +239,7 @@ mod tests {
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         register_pm(&repo, "pm-a");
-        let agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
         let kept = invoke(&repo, "decision.register", product("storage")).unwrap();
         let bundled = invoke(&repo, "decision.register", product("persistence")).unwrap();
         let (kept, bundled) = (
@@ -259,7 +259,7 @@ mod tests {
         }
         drop(agent);
 
-        let pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let deferred = invoke(&repo, "decision.defer", json!({"id": bundled})).unwrap();
         assert_eq!(deferred["waiting_count"], 2, "deferring is not a decision");
         let merged = invoke(
@@ -280,7 +280,7 @@ mod tests {
         drop(pm);
 
         // A session that asks later reads the recorded answer.
-        let _late = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-c");
+        let _late = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-c");
         let attached = invoke(&repo, "decision.attach", json!({"id": bundled})).unwrap();
         assert_eq!(attached["decision"]["answer"]["text"], "Keep JSON");
         let all = invoke(
@@ -309,13 +309,13 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
         let id = invoke(&repo, "decision.register", product("storage")).unwrap()["decision"]["id"]
             .as_str()
             .unwrap()
             .to_owned();
         drop(agent);
-        let _user = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _user = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         // Without a session there is nobody to resume, so nothing is registered.
         assert!(invoke(&repo, "decision.register", product("other")).is_err());
         let answered = invoke(

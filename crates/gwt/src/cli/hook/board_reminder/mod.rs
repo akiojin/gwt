@@ -1003,8 +1003,8 @@ fn resolve_narrative_language() -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::test_support::ScopedEnvVar;
     use gwt_agent::AgentId;
+    use gwt_core::test_support::ScopedEnvOverride;
     use gwt_core::{
         coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind},
         workspace_projection::{
@@ -2299,18 +2299,19 @@ mod tests {
         projection.agents.push(agent);
         save_workspace_projection(&repo, &projection).expect("save projection");
 
-        std::env::remove_var(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV);
+        let _ordinary = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
+        );
         assert!(
             agent_title_summary_missing(&session).expect("ordinary session title check"),
             "an ordinary agent without a title must still be reminded"
         );
 
-        std::env::set_var(
+        let _pm = gwt_core::test_support::ScopedEnvOverride::set(
             crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
             temp.path().join("pm-scratch"),
         );
         let pm_result = agent_title_summary_missing(&session);
-        std::env::remove_var(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV);
 
         assert!(
             !pm_result.expect("pm session title check"),
@@ -2712,8 +2713,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(repo.join(".gwt/work")).expect("repo work dir");
         // Memory source present so the memory reminder is in play for intake too.
@@ -2785,8 +2785,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo_a = home.path().join("repo-a");
         let repo_b = home.path().join("repo-b");
         init_repo(&repo_a, "https://github.com/example/repo-a.git");
@@ -2796,7 +2795,7 @@ mod tests {
         session
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("save session");
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         let now = UtcTimestamp::now();
 
         post_entry(
@@ -2838,8 +2837,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let session = make_session(dir.path(), "feature/me", "Codex");
         save_projection(
             dir.path(),
@@ -2896,8 +2894,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let session = make_session(dir.path(), "feature/me", "Codex");
         save_projection(
             dir.path(),
@@ -3450,8 +3447,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         fixture.append_event("terminal-update-awaiting-delivery");
         crate::cli::verification_record::save_work_event_settlement_record(
