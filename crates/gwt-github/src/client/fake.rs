@@ -1370,12 +1370,18 @@ mod owner_repository_tests {
 
     #[test]
     fn resolution_deadline_uses_one_absolute_expiry_and_caps_connect_time() {
-        let expires_at = Instant::now() + Duration::from_secs(10);
+        let total = Duration::from_secs(3600);
+        // test-hygiene: allow-wall-clock-deadline Origin of an absolute expiry, not a wait: an hour ahead of host time so host expiry cannot decide the verdict.
+        let expires_at = Instant::now() + total;
         let deadline = ResolutionDeadline::at(expires_at, Duration::from_secs(3));
 
         assert_eq!(deadline.expires_at(), expires_at);
-        assert!(deadline.remaining("list issues").unwrap() <= Duration::from_secs(10));
-        assert!(deadline.remaining("list issues").unwrap() > Duration::from_secs(9));
+        // The remaining time is measured against the one absolute expiry: it
+        // can only fall between the reads of the clock that bracket the call.
+        let remaining = deadline.remaining("list issues").unwrap();
+        let after = Instant::now();
+        assert!(remaining <= total);
+        assert!(remaining >= expires_at.saturating_duration_since(after));
         assert_eq!(
             deadline.connect_timeout("list issues").unwrap(),
             Duration::from_secs(3)
