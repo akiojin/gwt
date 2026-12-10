@@ -615,9 +615,6 @@ fn the_required_windows_check_requires_successful_core_stability() {
             "test-windows-rust",
             "test-windows-rust-lib",
             "test-windows-warm",
-            // Issue #5170: the live browser checks moved out of the provider
-            // launch job; ci_pre_pr_contract_test pins how they are required.
-            "test-windows-live",
             "source-sync"
         ]
     );
