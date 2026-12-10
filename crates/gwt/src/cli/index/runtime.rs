@@ -190,7 +190,7 @@ pub(crate) fn run_runner_rebuild_with_repair(
 // Fixture selection belongs to process execution, never canonical argv generation.
 #[cfg(test)]
 pub(crate) fn rebuild_runner_fixture_args() -> Option<Vec<OsString>> {
-    if std::env::var_os("GWT_INDEX_TEST_REBUILD_FAILURE").as_deref()
+    if gwt_core::env::var_os("GWT_INDEX_TEST_REBUILD_FAILURE").as_deref()
         == Some(std::ffi::OsStr::new("1"))
     {
         return Some(vec![
@@ -200,7 +200,8 @@ pub(crate) fn rebuild_runner_fixture_args() -> Option<Vec<OsString>> {
             OsString::from("--nocapture"),
         ]);
     }
-    if std::env::var_os("GWT_INDEX_TEST_REBUILD_HANG").as_deref() == Some(std::ffi::OsStr::new("1"))
+    if gwt_core::env::var_os("GWT_INDEX_TEST_REBUILD_HANG").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
     {
         return Some(vec![
             OsString::from("--ignored"),
