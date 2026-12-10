@@ -6151,6 +6151,10 @@ mod tests {
         let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let (repo, linked) = two_worktree_fixture(temp.path());
         let work_items_path = temp.path().join("state/works.json");
+        // A store nobody wrote to for the settle window is the usual state, and
+        // a slow run reaches it by itself; backdate it so every run does.
+        #[cfg(unix)]
+        settle_event_store(&repo);
         let state_path = temp.path().join("state/work-events-intake.json");
         ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
 
@@ -6180,13 +6184,19 @@ mod tests {
         assert!(deletion.projection_rebuilt, "{deletion:?}");
         assert_matches_fresh("deletion");
 
+        // Shards are immutable, so a change is a replacement: it moves the
+        // bucket's stamp, as a checkout does. Rewriting the file in place
+        // leaves the stamp alone and is invisible once the store has settled.
         let main_shard = write_shard(&repo, "evt-group-main", "work-group-main");
+        let staged = main_shard.with_extension("tmp");
+        std::fs::copy(&main_shard, &staged).expect("stage shard");
         std::fs::File::options()
             .write(true)
-            .open(&main_shard)
-            .expect("open shard")
+            .open(&staged)
+            .expect("open staged shard")
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
-            .expect("touch shard");
+            .expect("touch staged shard");
+        std::fs::rename(&staged, &main_shard).expect("replace shard");
         let change = ingest_project_work_events_paths(&repo, &work_items_path, &state_path);
         assert!(change.projection_rebuilt, "{change:?}");
         assert_matches_fresh("change");
