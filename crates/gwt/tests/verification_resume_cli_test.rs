@@ -393,7 +393,7 @@ fn three_deferred_agents_resume_through_their_own_panes_and_finish() {
 
 fn seed_active_owner(repo: &Path, session: &str) {
     let _env_lock = gwt_core::test_support::env_lock().lock().unwrap();
-    let _session = gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", session);
+    let _session = gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", session);
     gwt::cli::execution_state::materialize_at_launch(
         repo,
         gwt::cli::execution_state::ExecutionOwnerKind::Issue,

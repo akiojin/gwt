@@ -22,17 +22,16 @@ fn user_prompt_submit_profile_is_content_free_and_uses_exact_allowlist() {
     session.save(&sessions_dir).expect("save Session");
     let runtime_path = runtime_state_path(&sessions_dir, &session.id);
 
-    let _home = ScopedEnvVar::set("HOME", tmp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", tmp.path());
-    let _profile = ScopedEnvVar::set("GWT_HOOK_PROFILE_PATH", &profile_path);
-    let _gwt_session_id = ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-    let _runtime_path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
-    let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
-    let _forward_url = ScopedEnvVar::set(
+    let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+    let _profile = ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", &profile_path);
+    let _gwt_session_id = ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
+    let _runtime_path = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
+    let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+    let _forward_url = ScopedEnvOverride::set(
         "GWT_HOOK_FORWARD_URL",
         "http://127.0.0.1:1/private-provider-url",
     );
-    let _forward_token = ScopedEnvVar::set("GWT_HOOK_FORWARD_TOKEN", "private-hook-token");
+    let _forward_token = ScopedEnvOverride::set("GWT_HOOK_FORWARD_TOKEN", "private-hook-token");
 
     let mut env = TestEnv::new(tmp.path().to_path_buf());
     env.stdin = serde_json::json!({
@@ -108,7 +107,7 @@ fn env_test_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
 }
 
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::ScopedEnvOverride;
 
 fn record_keys(record: &Value) -> BTreeSet<&str> {
     record
@@ -125,12 +124,11 @@ fn pm_prompt_profile_records_receipt_failure_as_error() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-    let _session = ScopedEnvVar::set("GWT_SESSION_ID", "pm-profile-session");
-    let _runtime = ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let _session = ScopedEnvOverride::set("GWT_SESSION_ID", "pm-profile-session");
+    let _runtime = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
     let profile = home.path().join("hook-profile.jsonl");
-    let _profile = ScopedEnvVar::set("GWT_HOOK_PROFILE_PATH", &profile);
+    let _profile = ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", &profile);
     let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(home.path());
     std::fs::create_dir_all(&worktree).unwrap();
     let store = worktree.parent().unwrap().parent().unwrap();
@@ -178,12 +176,12 @@ fn hook_event_writes_opt_in_handler_timing_without_stdout_noise() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = tempfile::tempdir().unwrap();
     let profile_path = tmp.path().join("hook-profile.jsonl");
-    let _profile = ScopedEnvVar::set("GWT_HOOK_PROFILE_PATH", &profile_path);
-    let _gwt_session_id = ScopedEnvVar::unset("GWT_SESSION_ID");
-    let _runtime_path = ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
-    let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
-    let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
-    let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
+    let _profile = ScopedEnvOverride::set("GWT_HOOK_PROFILE_PATH", &profile_path);
+    let _gwt_session_id = ScopedEnvOverride::unset("GWT_SESSION_ID");
+    let _runtime_path = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+    let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+    let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
 
     let mut env = TestEnv::new(tmp.path().to_path_buf());
     env.stdin = serde_json::json!({
@@ -274,14 +272,12 @@ fn hook_handler_failure_is_recorded_in_the_error_ledger_with_handler_context() {
     // `runtime-state` handler fail with an I/O error.
     std::fs::create_dir_all(&runtime_path).expect("invalid runtime-state destination");
 
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-    let _gwt_session_id = ScopedEnvVar::set("GWT_SESSION_ID", &session.id);
-    let _runtime_path = ScopedEnvVar::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
-    let _profile_path = ScopedEnvVar::unset("GWT_HOOK_PROFILE_PATH");
-    let _forward_url = ScopedEnvVar::unset("GWT_HOOK_FORWARD_URL");
-    let _forward_token = ScopedEnvVar::unset("GWT_HOOK_FORWARD_TOKEN");
-    let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+    let _gwt_session_id = ScopedEnvOverride::set("GWT_SESSION_ID", &session.id);
+    let _runtime_path = ScopedEnvOverride::set("GWT_SESSION_RUNTIME_PATH", &runtime_path);
+    let _profile_path = ScopedEnvOverride::unset("GWT_HOOK_PROFILE_PATH");
+    let _forward_url = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
+    let _forward_token = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_TOKEN");
+    let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     const PROMPT_SENTINEL: &str = "PROMPT_BODY_MUST_NOT_BE_RETAINED_3541";
     const TOKEN_SENTINEL: &str = "BEARER_TOKEN_MUST_NOT_BE_RETAINED_3541";

@@ -13,7 +13,7 @@ use gwt_agent::{session::GWT_SESSION_ID_ENV, AgentId, Session, GWT_SESSION_RUNTI
 use gwt_core::process::hidden_command;
 use gwt_core::{
     paths::gwt_sessions_dir,
-    test_support::{ScopedEnvVar, ScopedGwtHome},
+    test_support::{ScopedEnvOverride, ScopedGwtHome},
     workspace_projection::{
         save_workspace_projection, WorkspaceAgentAffiliationStatus, WorkspaceAgentSummary,
         WorkspaceProjection, WorkspaceStatusCategory,
@@ -365,7 +365,7 @@ fn with_temp_home<T>(f: impl FnOnce(&TempDir) -> T) -> T {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().expect("temp home");
     let _home = ScopedGwtHome::set(home.path());
-    let _session_id = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+    let _session_id = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
 
     f(&home)
 }
@@ -380,11 +380,11 @@ fn structured_prompt_obligation_still_blocks_stop() {
         let session_id = session.id.clone();
         session.save(&sessions_dir).expect("save session");
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
         let prompt = json!({
             "prompt": "バグを修正して、検証してください",
@@ -427,11 +427,11 @@ fn completion_and_history_prose_do_not_block_stop() {
         let session_id = session.id.clone();
         session.save(&sessions_dir).expect("save session");
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let transcript = worktree.path().join("transcript.jsonl");
         std::fs::write(
             &transcript,
@@ -718,7 +718,7 @@ fn unassigned_agent_without_title_summary_is_not_title_blocked() {
     with_temp_home(|home| {
         let repo_path = init_repo(home);
         let session_id = save_session(&repo_path, "work/unassigned", Some(1942));
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         projection
             .agents
@@ -749,7 +749,7 @@ fn actionable_unassigned_agent_can_mutate_without_forced_workspace_affiliation()
     with_temp_home(|home| {
         let repo_path = init_repo(home);
         let session_id = save_session(&repo_path, "work/unassigned", Some(1942));
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         let mut agent = unassigned_workspace_agent(&session_id);
         agent.title_summary = Some("Workspace materialization".to_string());
@@ -781,7 +781,7 @@ fn actionable_unassigned_agent_can_run_workspace_ensure_command() {
     with_temp_home(|home| {
         let repo_path = init_repo(home);
         let session_id = save_session(&repo_path, "work/unassigned", Some(1942));
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         let mut agent = unassigned_workspace_agent(&session_id);
         agent.title_summary = Some("Workspace materialization".to_string());
@@ -826,7 +826,7 @@ fn assigned_agent_without_ensured_container_is_not_bricked_by_title_guard() {
             .trim()
             .to_string();
         let session_id = save_session(&repo_path, &branch, None);
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         let mut agent = workspace_agent(&session_id, "Implement assigned work", "");
         agent.title_summary = None;
@@ -984,7 +984,7 @@ fn allows_plan_file_write_under_home_claude_plans_without_owner() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().expect("temp home");
-    let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
+    let _home_env = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let plan_path = home.path().join(".claude/plans/3267-release.md");
     let event = event(
         "Write",
