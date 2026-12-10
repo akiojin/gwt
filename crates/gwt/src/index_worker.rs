@@ -658,7 +658,7 @@ pub const GWT_INDEX_TEST_FIXTURE_ENV: &str = "GWT_INDEX_TEST_FIXTURE";
 /// surface as a synthetic `Error` status so the GUI / orchestrator path
 /// behaves the same as a real runner failure.
 fn test_fixture_status_path() -> Option<String> {
-    let path = std::env::var(GWT_INDEX_TEST_FIXTURE_ENV).ok()?;
+    let path = gwt_core::env::var(GWT_INDEX_TEST_FIXTURE_ENV).ok()?;
     if path.trim().is_empty() {
         return None;
     }
@@ -764,7 +764,7 @@ struct ProbeInputSelection {
 const DEFAULT_ALL_WORKTREE_STATUS_BATCH_LIMIT: usize = 32;
 
 fn all_worktree_status_batch_limit() -> usize {
-    std::env::var("GWT_INDEX_STATUS_WORKTREE_BATCH_LIMIT")
+    gwt_core::env::var("GWT_INDEX_STATUS_WORKTREE_BATCH_LIMIT")
         .ok()
         .and_then(|raw| raw.parse::<usize>().ok())
         .filter(|limit| *limit > 0)
