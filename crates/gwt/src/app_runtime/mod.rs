@@ -655,13 +655,13 @@ impl BlockingTaskSpawner {
             }
             #[cfg(test)]
             Self::Thread => {
-                let gwt_home = gwt_core::test_support::gwt_home_override();
+                // The fixture's thread-local environment (SPEC #4072) does
+                // not cross `thread::spawn`; the worker installs a copy.
+                let env_overrides = gwt_core::env::overrides();
                 thread::Builder::new()
                     .name("gwt-blocking-task".to_string())
                     .spawn(move || {
-                        let _gwt_home = gwt_home
-                            .as_ref()
-                            .map(gwt_core::test_support::ScopedGwtHome::set);
+                        let _env_overrides = env_overrides.install();
                         task();
                     })
                     .map(drop)
