@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 5
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -122,7 +122,7 @@ supersedes_issues:
 
 ## 受け入れ基準
 
-- **AC-001**: Kanban の Active 列の各カードが、担当エージェントの最新出力を数行そのまま表示する。走っている launch が 3 本なら 3 本すべてが同時に見える（検証方法：原典 AC-1）。
+- **AC-001**: Kanban の Active 列の各カードが、担当エージェントの最新出力を数行そのまま表示する。走っている launch が 3 本なら 3 本すべてが同時に見える（検証方法：原典 AC-1）。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-002**: 走っているエージェントを等分に並べる一覧面がある。配置はアプリが決め、ユーザーは座標を指定しない（検証方法：原典 AC-2。2026-10-24 改訂で「等分に並べる一覧面」は縦 1 列のリストへ置き換えられた。グリッドのカードは使わない）。
 - **AC-003**: エージェントのウィンドウをタブとして開ける。タブは切り替えとクローズができる。クローズは画面を閉じるだけで、エージェントを停止させてはならない（PM 裁定 2026-10-05）。クローズしたタブは同じエージェントを再度開ける（検証方法：原典 AC-3。2026-10-24 改訂で Agents 面ではタブを使わず AC-018 の全画面端末で開く）。
 - **AC-004**: 編集領域を 2 つに分割できる。分割は解除できる。各面は開く対象を独立に選べる。同じ対象を両面で開けること。「面ごとに独立したタブ列を持つ」要求は取り下げた（PM 裁定 2026-10-05）（検証方法：原典 AC-4）。
@@ -158,7 +158,7 @@ supersedes_issues:
 - **AC-034**: 「Active」の件数が、いまこの端末で動いているエージェント数と一致する。現行の `issueQueueColumn`（knowledge-kanban-surface.js）は、次のいずれかに当たる Issue を Active に数えている。生きた窓がある／monitor_state が launching・launched／Work 記録の active_agents が 1 以上（終了した窓の古い記録を含む）。そのため、動いている窓が 5 でも 18 と出た。 Active は、この端末で生きている窓に結びついた Issue だけにする。終了した窓の Work 記録と、別端末が担当中の Issue は、それと分かる別の表示（例:「別端末で稼働」「記録のみ」）に分ける。 Kanban・Works・Agents の 3 面で、稼働数が同じ値になる。 2026-10-25 補足: 起動失敗/queued/IDLEの古いWorkやwindow記録だけではActive・`FOCUS WINDOW`・`Shown in Agents`を表示しない。Focus/Shown/terminal faceは、backendが実childとcurrent incarnationを確認したlocal-live集合と、現在projectの実窓がwindow_id+session_idで一致する場合だけ出す。Issue #4499/#5016の古い記録19件、実paneがIssue #4777+PMのみのケースで、人数2（Issue1/PM1）・Activeカード1件と一致する。（検証方法：原典 AC-34、2026-10-24 追加）。
 - **AC-035**: Agentsは固定名簿＋Team/Past tabs・人数/容量バー・選択詳細/履歴・追加/休止、WorksはPM先頭の1agent1行＋直近3行・状態件数・当日tokens/$/着地PR・全体tokens/min・native fullscreenとする。相互リンクは選択memberとexact現作業へ到達する。構成・項目・操作は承認mockに合わせ、色/フォント/余白は既存themeへ合わせてよい。UI PRはmockと同じ面の実装画像を並べ、欠落/別形の理由と次taskを記す。無言の差分は未完了。取得不能値は欄を保ち「—」、サンプル値で埋めない。（検証方法：原典 AC-35、承認モックの一致）。
 - **AC-036**: 正規PM Sessionに結び付いた同じassigned agent_nameとPM role badgeを、PM surfaceのheader、Worksの先頭行、Agentsの先頭のPM identity行に表示する。PMという役割だけで実名を失わず、実名だけで役割を失わない。AgentsのPM identity行は実装memberの追加/予定/休止/人数/容量に含めない。名前未取得時はPM役割を保持し架空の名前を生成しない。実GUI/実headed dark/lightでPM1＋実装4を起動し、3面の同名＋PM badgeの一致、PM currenttask/provider/runtime state/実測Claude usage/model/graph/実Gitbranch、reload/restart後の継続、console/page error0を確認し3面を並置したscreenshotを残す。（検証方法：原典 AC-36、2026-10-25 追加）。
-- **AC-037**: The sidebar has no Stop all agents item or flyout. Existing individual-agent stop/restart controls and command-palette stop-all remain functional. Existing positive sidebar Stop-all structural/rail tests become absence contracts.（検証方法：原典 AC-37、2026-10-26 の user rail revisions）。
+- **AC-037**: The sidebar has no Stop all agents item or flyout. Existing individual-agent stop/restart controls and command-palette stop-all remain functional. Existing positive sidebar Stop-all structural/rail tests become absence contracts.（検証方法：原典 AC-37、2026-10-26 の user rail revisions）。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-038**: The sidebar has no List windows button, window-count badge or window-list panel. Remove the dedicated frontend rendering/open/close/list-only state/styles/models; shared window catalog and backend pane/window APIs remain where other features use them. Settings/Board remain reachable from existing sidebar items and agents through Works/Agents.（検証方法：原典 AC-38）。
 - **AC-039**: The Add Window dialog and plus button (#add-button) are removed. Logs, Index and Profile have direct sidebar entries using existing create_window/navigation routes; Issues, Board and Settings are not duplicated. When available sidebar height is insufficient, the sidebar scrolls vertically so every item remains reachable. Actual headed dark/light verifies absence, each surviving/new route, low-height scrolling and zero console/page errors.（検証方法：原典 AC-39）。
 - **AC-040**: memberはstable UUIDと保存済みprovider/model/reasoning/runtime/permissions設定を持ち、登録後も対応能力の範囲で編集できる。人物とtool永久固定という旧契約は最新の「エージェント設定も変更可」で改訂。現live Sessionの実設定と過去snapshotは別factとして保持。（検証方法：原典 AC-40、2026-10-26 PM 追補 3。旧契約「人物と tool 永久固定」は本 AC で改訂）。
@@ -174,8 +174,8 @@ supersedes_issues:
 - **AC-050**（T-25）: 新規登録で自由な表示名と対応 agent/provider/model/reasoning 等を選択できる。登録後 rename は同 member ID/担当履歴/進行中 Work を保持し、現在の表示名を関連表示へ追随させる。空名・正規化重複名（休止者を含む）を拒否し勝手な連番追加をしない。監査履歴は当時名 snapshot を保持する（検証方法：原典 AC-50）。
 - **AC-051**（T-25）: 登録済み member の編集は Edit/Save ボタンを挟まず inline autosave。IME 未確定・空/重複/無効 draft は canonical 値を破壊せず field error を表示する。saving/saved/error と retry、非同期応答の逆転/revision conflict を扱い、最新有効値を誤上書きしない。新規登録の Register 操作は維持する（検証方法：原典 AC-51）。
 - **AC-052**（T-25）: stable member ID / 保存 config revision / live Session actual launch config / immutable historical snapshot を区別し表示する。current Work と対応履歴/Past 表を分け、Issue・role・結果・開始/終了・当時 name/provider/model を保持する。取得不能は「—/不明」で埋め、捏造や実測 0 への置換をしない（検証方法：原典 AC-52）。
-- **AC-053**（T-25）: 登録/inline編集に「PMとして利用可能」を設け、eligible=trueからPM担当1名を選択。現在PMにもPMとPM可を別factで併記。選択PMは実装担当と同時選択できず、PMは実装slot外。登録人数変更でもmachine上限は維持。（検証方法：原典 AC-53。原典では未チェック）。
-- **AC-054**（T-25）: PM交代はsingletonを保ち、currentstatus/reports/decisions/pending asksのdurable briefを新PMへ引継ぐ。provider変更時は新native会話で開始し、異providerへ元native会話を移植するとは約束しない。途中失敗で依頼/責任が消えず、既存PM回復/再試行に到達できる。（検証方法：原典 AC-54。原典では未チェック）。
+- **AC-053**（T-25）: 登録/inline編集に「PMとして利用可能」を設け、eligible=trueからPM担当1名を選択。現在PMにもPMとPM可を別factで併記。選択PMは実装担当と同時選択できず、PMは実装slot外。登録人数変更でもmachine上限は維持。（検証方法：原典 AC-53。原典では未チェック）。（2026-12-10 のオーナー裁定で置き換え：PM は専用に固定し、選択式にしない。PM は端末に 1 人で、設定はプロジェクト単位にしない。PM のモデルは熟練度で持つ。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-021〜FR-024。削除せず明記して残す）
+- **AC-054**（T-25）: PM交代はsingletonを保ち、currentstatus/reports/decisions/pending asksのdurable briefを新PMへ引継ぐ。provider変更時は新native会話で開始し、異providerへ元native会話を移植するとは約束しない。途中失敗で依頼/責任が消えず、既存PM回復/再試行に到達できる。（検証方法：原典 AC-54。原典では未チェック）。（2026-12-10 のオーナー裁定で置き換え：PM は専用に固定し、選択式にしない。PM は端末に 1 人で、設定はプロジェクト単位にしない。PM のモデルは熟練度で持つ。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-021〜FR-024。削除せず明記して残す）
 - **AC-055**（T-25）: Issue Settingsは上部PM担当、enabled実装候補、queue/対象ラベル/自動登録/同時実行ポリシーをまとめる。人物固有の設定はAgents、install/authはToolsに集約。Issueヘッダーの既存自動実行・補充隣接操作とqueue正本を維持。（検証方法：原典 AC-55。原典では未チェック。2026-11-09 追補で Issue Settings で担当者や優先度を選ぶ部分は廃止された）。
 - **AC-056**（T-25）: Worksの既存RUNNING/WAITING/IDLE/ERROR/Active、Today total/input/cache/output/cost/landedPR、Fleet/各行30分tokens/min graphを1項目も削除しない。未取得graphはunknownのまま。PMは同じ一人一行一覧の先頭に名前/PM role/現在作業/次の動き/user actionを追加し、別巨大カードで既存情報を縮小しない。（検証方法：原典 AC-56。原典では未チェック）。
 - **AC-057**（T-25）: Works各行の名前/役割/目的/Issue/provider/model/経過/警告、実際のターミナル原文の抜粋（Settingsの整数3〜10行・既定3・即時反映/永続）、Input/Cache/Output、Context remaining、Branch/Ahead、Verification、Last actionを保持。Open terminal/戻る/前後Work/入力と既存リンクの意味を保つ。per-PR一覧へ置換しない。（検証方法：原典 AC-57。原典では未チェック）。
@@ -215,7 +215,7 @@ supersedes_issues:
 - **AC-046**（2026-11-09 追補）: Fast / Ultrafast は tool ごとに独立した設定として保存し、別 tool へ伝播しない（#4228）。保存した設定は AC-42 どおり次の新規起動から反映され、起動したエージェントの実際の起動引数・設定に反映されたことを、実 headed E2E（dark/light）と launch 引数の検証テストで確かめる。（検証方法：原典 AC-46（2026-11-09 追補）。原典では未チェック）。
 - **AC-085**（2026-11-09 追補、担当割り当て規則）: Issue Settings に、担当エージェントの選択や優先度を設定する欄が存在しない。担当の候補と優先順位は Agents ウィンドウの一覧（有効なメンバー）の並び順だけで決まる。Agents 一覧で並び順を変えると、保存・再読込・再起動の後も、その順が次の割り当てに使われる（検証方法：原典 AC-85（2026-11-09 追補）。原典では未チェック。添付修復節の AC-085 とは別内容）。
 - **AC-086**（2026-11-09 追補）: Issue の担当は次の順で決まる。(1) Issue 側に担当エージェントが明示指定されていれば、その人。(2) 明示指定が無ければ、同じ project・同じ SPEC/Issue の前回担当（AC-026 の条件どおり、共通名簿で idle かつ eligible のとき）。(3) どちらも無ければ、Agents 一覧の上から順に最初の空いている有効メンバー。明示指定された人が作業中・休止中のときは、その Issue は待機し、別の人には回さない。待機の理由を Issue と Agents に表示する（検証方法：原典 AC-86（2026-11-09 追補）。原典では未チェック）。
-- **AC-087**（2026-11-09 追補）: Issue 側で担当エージェントを明示指定・解除する操作がある（Issues の Kanban カード/詳細から）。明示指定の有無と指定先は Issue 上と Agents の「次の担当予定」（AC-033）に表示される。明示指定が無い Issue に、PM や Monitor が勝手に担当を固定しない（検証方法：原典 AC-87（2026-11-09 追補）。原典では未チェック）。
+- **AC-087**（2026-11-09 追補）: Issue 側で担当エージェントを明示指定・解除する操作がある（Issues の Kanban カード/詳細から）。明示指定の有無と指定先は Issue 上と Agents の「次の担当予定」（AC-033）に表示される。明示指定が無い Issue に、PM や Monitor が勝手に担当を固定しない（検証方法：原典 AC-87（2026-11-09 追補）。原典では未チェック）。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-088**（2026-11-09 追補）: (1)〜(3) の各経路と、明示指定先が作業中で待機する場合、前回担当が作業中で一覧順に回る場合を、既存の schedule の回帰テストで正例・負例として確認する（検証方法：原典 AC-88（2026-11-09 追補）。原典では未チェック）。
 - **AC-83a**: Team 一覧の休止 member 行に「復帰」操作があり、押すとその member だけが enabled に戻る（同じ stable ID・名前・tool・履歴を保持する）。人数を増やす操作で別の休止 member が戻ることはない（検証方法：原典 AC-83a、2026-11-10 追記）。
 - **AC-83b**: 新規登録が既存の休止 member の名前と衝突したとき、エラー文はその member を名指しし（例: 「小田 洋平（grok）が休止中で同じ名前を使っています」）、Team 一覧の該当行へ移動できる。利用者は、その member の復帰か、AC-50 の rename かを選べる。（検証方法：原典 AC-83b）。
@@ -332,3 +332,6 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v3 r1（2026-12-09、#8149）：原典（Issue #4777 の spec コメント 6919195972、「Requirements / Edge Cases」）で FR-PA3 の直後に続き、仕様のどこにも無かった「境界: …」の行（FR-PA1〜FR-PA3 が扱う境界条件。1 行）を、FR-PA3 の行の末尾へ原文のまま戻した。ID・既存の文面・ほかの行は変えていない。
 - v4 r1（2026-12-09、#8149）：原典に同じ ID の無い行を原典（Issue #4777 の spec コメント 6919194962／6919195504／6919195972／6919196346）と箇条単位で照合した。差し替え 1 件（AC-085 の 1 つ目〔原典の「無効メンバー一覧保持の有限修復」節の AC-85。行の括弧書きは「添付修復節」のまま〕：原典で AC-85 の直後に空行なしで続く「検証はplanの既commandを用いる。…」の 1 行が落ちていた）。原典の ID なしの規範的な箇条で仕様のどこにも無かった 40 件を、原典の文面のまま追加した（機能要件 FR-007〜FR-030 の 24 件：既存 AC の改訂・追補の本文・T-26／T-27 の設計と改訂関係・2026-11-10 改訂の箇条など。受け入れ基準 AC-091〜AC-103 の 13 件：ID なしのシナリオ・成功基準・受入の段落。「対象外」へ PA 節の Out of Scope 1 件、「振る舞い」へ T-24／T-25 のユーザーストーリー 2 件）。既存の ID の付け替えはない。原典で要件の群の後ろに空行をはさんで付く「Out of Scope:」「Non-goals:」「受入は…」の段落は、付け先が未決のため追加していない。
 - v5 r1（2026-12-10、#8149）：段落単位の欠け 5 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 5 行（「Out of scope:」「Non-goals:」の段落）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
+- v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-001、AC-087。文面は変えていない。
+- v7 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定と食い違う AC-053・AC-054 に「置き換え」を明記した。 既存の文面は変えていない。
+- v8 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：AC-037。文面は変えていない。

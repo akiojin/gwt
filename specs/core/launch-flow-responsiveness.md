@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -110,7 +110,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - FR-038: workspace_stateへprocess-lifetime monotonic navigation revisionを追加し、persisted migrationを要求しない。
 - FR-039: initiating clientへinteraction_id、revision、scope、outcome、canonical deltaを持つnavigation_resultをtargeted・PreserveOrder・non-coalescedで返す。workspace_stateのLatestWins coalescingへack責務を持たせない。
 - FR-040: frontendはauthoritative baseとordered pending reducersを分離し、stale revisionを無視する。accept/reject/target missing/disconnect/reconnectでpending lifecycleを決定論的に解消する。
-- FR-041: project tabとgrouped Agent/window tabのrender/input activationはlocal-firstとし、backend persistence、projection、full workspace broadcastを可視切替の前提にしない。
+- FR-041: project tabとgrouped Agent/window tabのrender/input activationはlocal-firstとし、backend persistence、projection、full workspace broadcastを可視切替の前提にしない。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-042: canvas focus/cameraはper-viewer localを維持する。共有navigation deltaはcanonical target/z-orderだけを扱い、remote result/full stateはcameraを移動しない。switching経路の固定180ms tweenを除く。
 - FR-043: navigation backendはin-memory authoritative mutationとnavigation_resultを先行し、disk persistence、Active Work projection、improvement refresh、full workspace stateをqueued/background follow-upへ分離する。
 - FR-044: RepoActivitySnapshot refreshはsingle-flight、同一worktree当たりrefreshごとに最大1 status、root/common-dir/worktree-list/bulk refsの集約、concurrency 2以下、10秒cacheを基本契約とし、projection hot pathをprocess-freeにする。
@@ -357,3 +357,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v4 r1（2026-12-08、#8149）：受け入れ基準 AC-001〜AC-005 の 5 件を原典（Issue #3170 のコメント 5946767761 の AS-1〜AS-5）の全文に差し替えた。v3 までの文面は原典の要約で、Given／When の条件と一部の語句が落ちていた（AC-005 は AS-5 ではなく FR-006〜FR-008 をまとめた文だった）。追加はない。機能要件、AC-006 以降、ほかの節は変えていない。（追加 0 件、差し替え 5 件）
 - v5 r1（2026-12-08、#8149）：原典（Issue #3170 のコメント 5946767761＋5946767980）にあって本ファイルに無かった ID なしの規範箇条を、原典の文面のまま足した。受け入れ基準 AC-063〜AC-110 の 48 件（2026-07-15 更新の「受け入れシナリオ 9」1 件、Addendum／Correction 15 節の成功基準 47 件）、機能要件 FR-104・FR-105 の 2 件（2026-10-01 の Issue #4816 節、2026-10-02 の Issue #4846 節）。設計節に 2026-07-19 Addendum の追加 Edge Cases 11 件、2026-07-26 Correction の Additional edge cases 4 件、本文 Edge Cases の Browser debug verification の 1 文を足した。既存の ID の行は変えていない。（追加 50 件、差し替え 0 件）
 - v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-037。文面は変えていない。
+- v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-041。文面は変えていない。

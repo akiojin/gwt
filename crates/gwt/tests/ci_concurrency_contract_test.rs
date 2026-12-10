@@ -1165,6 +1165,121 @@ fn the_spec_checks_run_on_every_change() {
     assert!(markdownlint, "lint.yml: `lint` must run Markdownlint");
 }
 
+/// The whole decision, command for command. A pathspec on the diff, a dropped
+/// parent-count guard or a second assignment to `files` would each call a
+/// change with Rust code specs-only.
+const SPECS_DECISION_COMMANDS: &[&str] = &[
+    "files=\"\"",
+    "if [ \"$(git rev-list --parents -n 1 HEAD | wc -w)\" -eq 3 ]; then",
+    "files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=\"\"",
+    "fi",
+    "echo \"$files\"",
+    "python3 scripts/ci_specs_only.py <<<\"$files\" | tee -a \"$GITHUB_OUTPUT\"",
+];
+
+/// The commands of a `run:` script, without comments and indentation.
+fn script_commands(run: &str) -> Vec<&str> {
+    run.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
+
+/// Steps of `Clippy & Rustfmt` that need the Rust toolchain and read no spec
+/// file, by `name`, or by `uses` prefix where the step has no name.
+const SPECS_SKIPPED_LINT_STEPS: &[&str] = &[
+    "Cache Linux GTK dependency packages",
+    "Install tray + GTK dependencies (Linux)",
+    "dtolnay/rust-toolchain@",
+    "Swatinem/rust-cache@",
+    "Install cargo-machete",
+    "Check unused dependencies",
+    "Run Clippy",
+    "Check formatting",
+    "Compile coverage build stamp tests",
+    "Check coverage build stamps",
+    "Check rustdoc warnings",
+];
+
+/// FR-021 / FR-022: `Clippy & Rustfmt` always runs, but on a specs-only pull
+/// request its Rust steps have nothing to check (5 of the job's 6 minutes,
+/// median of 12 on 2026-12-10). The job decides inside itself, so it never
+/// queues behind a gate, and a decision that failed runs every step.
+#[test]
+fn a_specs_only_change_skips_only_the_rust_steps_of_the_lint_job() {
+    let doc = workflow("lint.yml");
+    let steps = job(&doc, "lint")
+        .get("steps")
+        .and_then(Value::as_sequence)
+        .expect("lint steps");
+    let text = |step: &Value, key: &str| {
+        step.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    let checkout = &steps[0];
+    assert!(
+        text(checkout, "uses").starts_with("actions/checkout@")
+            && checkout["with"]["fetch-depth"].as_u64() == Some(2),
+        "lint.yml: `lint` must fetch the tested merge commit and its parents"
+    );
+
+    let decision = steps
+        .iter()
+        .find(|step| text(step, "id") == "specs")
+        .expect("lint.yml: `lint` must decide in a step with id `specs`");
+    assert_eq!(
+        text(decision, "if"),
+        format!("${{{{ {SPECS_TITLE_PREFILTER} }}}}"),
+        "lint.yml: only a spec-titled pull request is classified"
+    );
+    assert_eq!(
+        decision.get("continue-on-error").and_then(Value::as_bool),
+        Some(true),
+        "lint.yml: a failed decision must not fail the job; it leaves the output unset"
+    );
+    assert_eq!(
+        script_commands(&text(decision, "run")),
+        SPECS_DECISION_COMMANDS,
+        "lint.yml: the in-job decision must be the reviewed script, command for command"
+    );
+
+    let skip = "${{ steps.specs.outputs.specs_only != 'true' }}";
+    let mut skipped = Vec::new();
+    for step in steps {
+        if text(step, "id") == "specs" {
+            continue;
+        }
+        let label = match text(step, "name") {
+            name if name.is_empty() => text(step, "uses"),
+            name => name,
+        };
+        let rust_only = SPECS_SKIPPED_LINT_STEPS
+            .iter()
+            .any(|needle| label.starts_with(needle));
+        if rust_only {
+            assert_eq!(
+                text(step, "if"),
+                skip,
+                "lint.yml: `{label}` must run unless the decision is the literal `true`"
+            );
+            skipped.push(label);
+        } else {
+            assert!(
+                step.get("if").is_none(),
+                "lint.yml: `{label}` must run on every change"
+            );
+        }
+    }
+    assert_eq!(
+        skipped.len(),
+        SPECS_SKIPPED_LINT_STEPS.len(),
+        "lint.yml: every listed Rust step must exist, found {skipped:?}"
+    );
+}
+
 /// FR-020: one implementation decides, from the changed files, in every
 /// workflow. Outside test.yml the gate job exists only for that decision.
 #[test]
@@ -1206,9 +1321,10 @@ fn every_workflow_takes_the_specs_only_decision_from_one_script() {
             scripts.contains(SPECS_ONLY_SCRIPT),
             "{file}: `{SPECS_GATE_JOB}` must call `{SPECS_ONLY_SCRIPT}`"
         );
-        assert!(
-            scripts.contains("git diff --name-only --no-renames 'HEAD^1' HEAD"),
-            "{file}: `{SPECS_GATE_JOB}` must list the tested merge commit's files, both paths of a rename included"
+        assert_eq!(
+            script_commands(&scripts),
+            SPECS_DECISION_COMMANDS,
+            "{file}: `{SPECS_GATE_JOB}` must list the tested merge commit's files, both paths of a rename included, with the reviewed script"
         );
         let output = gate
             .get("outputs")

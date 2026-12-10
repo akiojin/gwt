@@ -2,7 +2,7 @@
 id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -147,7 +147,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **FR-008**: Codex のアカウント枠取得はローカルファイル読取のみであり、検出できたら既定で有効（自動 ON）とする。
 - **FR-009**: Claude Code の**アカウント枠取得**（Keychain 読取 + Anthropic 通信）は明示同意の **opt-in** とし、既定では無効とする。Settings の Usage & Limits で有効化でき、未 opt-in の間は Keychain 読取・外部通信を一切行わない（受け入れシナリオ 2・FR-012 の `Enable in Settings` と整合）。Claude の per-session 取得（ローカル transcript のみ）は opt-in 不要で常に自動取得する。
 - **FR-010**: 取得したスナップショットは `BackendEvent::ProviderUsage` として全 WebSocket クライアントへ broadcast され、フロントエンドはステータスバーに**安定サマリ**（`USAGE ⬡<週次%> ◇<週次%>`、回転なし）として常時表示する。フロント接続時（`FrontendReady`）に即時ポーリングを発火し、ページ読込直後の空表示を避ける。
-- **FR-011**: ステータスバー USAGE への**ホバー**で、全情報を集約した単一ポップオーバーを表示する（クリックで開く別ウィンドウ/モーダルは設けない）。ポップオーバーは**プロバイダ別カード**で構成し、各カードに全窓（5h・週次・Opus/Sonnet 週次・code-review 週次）を使用率バー + % + リセット時刻で、加えて消費（FR-024）と 7 日スパークラインを表示する。カーソルをポップオーバーに移すと保持・スクロールできる。
+- **FR-011**: ステータスバー USAGE への**ホバー**で、全情報を集約した単一ポップオーバーを表示する（クリックで開く別ウィンドウ/モーダルは設けない）。ポップオーバーは**プロバイダ別カード**で構成し、各カードに全窓（5h・週次・Opus/Sonnet 週次・code-review 週次）を使用率バー + % + リセット時刻で、加えて消費（FR-024）と 7 日スパークラインを表示する。カーソルをポップオーバーに移すと保持・スクロールできる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-012**: データ欠損・劣化時は該当プロバイダ行を残したまま状態理由を明示する（Claude 未 opt-in=`Enable in Settings`、Codex 未 session=`No data yet`、取得失敗=`Unavailable`、鮮度切れ=`stale <age>`）。
 - **FR-013**: Claude / Codex のアカウント枠取得有効状態は gwt 設定（`~/.gwt/config.toml` の `[usage]`）に永続化し、`#[serde(default)]` による後方互換マイグレーションを伴う（旧設定・欠損は Codex=ON / Claude account=OFF（opt-in）に解決する）。
 - **FR-014**: アカウント枠表示の対象は Codex と Claude Code のサブスク（OAuth）プールに限定し、API-key backend-override セッションや他エージェント種別は対象外として誤表示しない。
@@ -163,8 +163,8 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ### ホバーポップオーバー（単一サーフェスに集約）
 
-- **FR-021**: gwt は別ウィンドウ/モーダルを設けず、ステータスバー USAGE のホバーポップオーバー1面に全情報を集約する: プロバイダ別カード（アカウント枠の全窓バー + リセット + 消費 + スパークライン）に続けて、全 agent セッションの一覧（セッション名 / プロバイダ / モデル / 累計トークン / context 残量 / 枠到達）を表示する。
-- **FR-022**: ポップオーバーは開いている間も live 更新され、カーソルを移すと保持・スクロールできる（hover で表示、leave で短い遅延後に閉じる）。クリック/タッチでも表示できる。
+- **FR-021**: gwt は別ウィンドウ/モーダルを設けず、ステータスバー USAGE のホバーポップオーバー1面に全情報を集約する: プロバイダ別カード（アカウント枠の全窓バー + リセット + 消費 + スパークライン）に続けて、全 agent セッションの一覧（セッション名 / プロバイダ / モデル / 累計トークン / context 残量 / 枠到達）を表示する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-022**: ポップオーバーは開いている間も live 更新され、カーソルを移すと保持・スクロールできる（hover で表示、leave で短い遅延後に閉じる）。クリック/タッチでも表示できる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-023**: セッション一覧は対象外 session（API-key backend / 他種別）を枠・context 情報なしの識別可能な表示に留め、誤表示しない。
 
 ### 消費（日・週、Consumption）
@@ -234,7 +234,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 ### Codex のクレジット消費中表示（2026-11-10 追記）
 
 - **FR-CX-CREDITS-1**: Codex の `rate_limits.credits`（`has_credits` / `unlimited` / `balance`）を読み取り、`ProviderUsage` に保持する（後方互換、欠落時は表示しない）。
-- **FR-CX-CREDITS-2**: 週次または 5 時間枠が 100% で `has_credits=true` のとき、ステータスバーと Usage popover は「枠を使い切り、クレジットで稼働中」と区別して表示し、残高と直近の消費ペース（例: 1 時間あたり）を出す。`has_credits=false` で 100% のときだけ「Limit reached」と表示する。
+- **FR-CX-CREDITS-2**: 週次または 5 時間枠が 100% で `has_credits=true` のとき、ステータスバーと Usage popover は「枠を使い切り、クレジットで稼働中」と区別して表示し、残高と直近の消費ペース（例: 1 時間あたり）を出す。`has_credits=false` で 100% のときだけ「Limit reached」と表示する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B9）
 
@@ -261,7 +261,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-017**: `cargo test -p gwt --all-features` の protocol/event 契約テストとポーラー間隔テスト（Claude アカウント枠 ≥ 180s、GUI 切断で停止）が GREEN（原典 成功基準）。
 - **AC-018**: `cargo clippy --all-targets --all-features -- -D warnings` が警告ゼロ、`cargo fmt --check` が差分なし（原典 成功基準）。
 - **AC-019**: `cargo test -p gwt-core --all-features` の Consumption テストが GREEN（イベント→local 日付バケット、内訳算出、week_start 境界、空シリーズ）。`cargo test -p gwt --bin gwt` の poller テスト（force-refresh、provider mapping、active 判定、cached-fallback）が GREEN（原典 成功基準）。
-- **AC-020**: gwt-verify（WebView 視覚, `--mode pre-pr`）: gwt 起動 → ステータスバーに安定サマリ `USAGE ⬡% ◇%` → ホバーで集約ポップオーバー（Codex/Claude のカード: 5h/週次バー + リセット + 消費 Today/Week 内訳 + 7 日スパークライン、Sessions 一覧）をユーザー視覚確認 `confirmed`（原典 成功基準）。
+- **AC-020**: gwt-verify（WebView 視覚, `--mode pre-pr`）: gwt 起動 → ステータスバーに安定サマリ `USAGE ⬡% ◇%` → ホバーで集約ポップオーバー（Codex/Claude のカード: 5h/週次バー + リセット + 消費 Today/Week 内訳 + 7 日スパークライン、Sessions 一覧）をユーザー視覚確認 `confirmed`（原典 成功基準）。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-021**: frontend contract test が `CX` / `CC`、記号廃止、最大 window 代表値、79/80/94/95 境界、`limit_reached`、3 provider 以上の `+N`、accessible full summary、popover reset 時刻を固定する（原典 2026-08-30 follow-up 成功基準）。
 - **AC-022**: frontend contract / embedded web test が変更 CSS の Operator token 使用と raw color literal 非追加を固定する（原典 2026-08-30 follow-up 成功基準）。
 - **AC-023**: headed Chromium で dark / light の両 theme、normal / warning / danger、2 provider / 3 provider 以上、hover / click popover を確認し、console / page error がない。User Verification Result が `confirmed` になるまで PR を create / update しない（原典 2026-08-30 follow-up 成功基準）。
@@ -297,7 +297,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-6638-3**: Safe actual response evidence records the full window without credentials or account identifiers.（Issue #6638、原典 ID を保持）
 - **AC-6638-4**: Focused unit/DOM tests and isolated headed dark/light assertions pass in fresh canonical verification; the source is merged and contained by origin/develop before delivery is declared.（Issue #6638、原典 ID を保持）
 - **AC-CX-CREDITS-1**: 週次 100% かつ `has_credits=true` の応答を入力にすると、ステータスバーは `CX 100%` 単独ではなく、クレジット稼働中であることと残高を示す。`has_credits=false` の応答では従来どおり Limit reached を示す。両方を fixture テストで検証する。（原典 ID を保持）
-- **AC-CX-CREDITS-2**: Usage popover の Codex カードに、クレジット残高と、直近の観測から求めた 1 時間あたりの消費量が表示される。観測が 1 点しかないときは消費量を出さない。（原典 ID を保持）
+- **AC-CX-CREDITS-2**: Usage popover の Codex カードに、クレジット残高と、直近の観測から求めた 1 時間あたりの消費量が表示される。観測が 1 点しかないときは消費量を出さない。（原典 ID を保持）（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-CX-CREDITS-3**: 実 headed の dark / light で、クレジット稼働中の表示の証跡を残す。（原典 ID を保持）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B9）
@@ -338,3 +338,4 @@ status summary が表示されているとき、hover / focus / click / touch �
 - v1（2026-12-04、#8148）：Issue #2970 から転記。シナリオと成功基準へ AC 番号を付番し（AC-001〜AC-023）、原典 ID の AC 群（AC-029〜AC-041、Issue 番号付き AC 群）はそのまま保持した。UI 正本の popover 集約（差異注記 1）、#6638 addendum による supersede（差異注記 2）、#3784 AC-6〜8 の対象外精算（差異注記 3）を記録した。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B9 として、項目75（使用量の2種類の分離とアカウントの行への一元化）を統合し、FR-050・AC-024 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2970 のコメント 6814524941・6814525264）と照合し直した。原典にあって仕様に無かった ID なしの受け入れシナリオ 3 件（Issue #4256 の User scenario、Issue #5037・#5178 の Acceptance scenario）を AC-042〜AC-044 として原文で足した。あわせて、対象外に Issue #4256 の 1 項目を足し、目的の US-11 に落ちていた 1 文を戻し、設計の「Phase 11 と既存契約の優先関係」を要約から原典の表 7 行の原文へ差し替え、AC-5037-2 scope ruling の末尾 2 文を足した。差し替えた要件・受け入れ基準は無い。
+- v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 6 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-011、FR-021、FR-022、FR-CX-CREDITS-2、AC-020、AC-CX-CREDITS-2。文面は変えていない。
